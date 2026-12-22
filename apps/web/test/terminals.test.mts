@@ -7,7 +7,6 @@ import { chromium, type Browser, type Page } from "playwright";
 import { clientMessageSchema, parseServerMessage, type ClientMessage } from "@cairn/contract";
 
 import { createTerminalTransport } from "../src/features/transport/terminals.ts";
-import { createTerminalAttempt } from "../src/features/spawn/terminalAttempt.ts";
 import type { TerminalClient } from "../src/shared/fleet/terminals.ts";
 import type { TerminalFormProps } from "../src/features/spawn/components/TerminalForm.tsx";
 import type { FleetSnapshot, MachineFeed } from "../src/shared/fleet/model.ts";
@@ -46,8 +45,10 @@ function connected() {
   const receive = (message: Record<string, unknown>) => transport.receive(parseServerMessage(message));
   const list = (...terminals: unknown[]) => receive({ type: "terminal.list", requestId: listRequest.requestId, terminals });
   const lastId = () => (sent.at(-1) as Readonly<{ requestId: string }>).requestId;
-  return { sent, transport, client: transport.client, receive, list, listRequest, lastId };
+  const openId = () => sent.findLast((message) => message.type === "terminal.open")?.id;
+  return { sent, transport, client: transport.client, receive, list, listRequest, lastId, openId };
 }
+const FIELDS = { nodeId: "mac", workingDirectory: "build" } as const;
 
 void test("nothing is asked for until a page shows terminals", () => {
   const sent: ClientMessage[] = [];
@@ -59,17 +60,17 @@ void test("nothing is asked for until a page shows terminals", () => {
   assert.deepEqual(sent.map((message) => message.type), ["terminal.list.subscribe"]);
 });
 
-void test("an open works on a page without the Terminals group", async () => {
+void test("an open on a page without the Terminals group asks for the list while it waits", async () => {
   const sent: ClientMessage[] = [];
   const transport = createTerminalTransport((text) => { sent.push(clientMessageSchema.parse(JSON.parse(text))); return true; });
   transport.connect();
-  const opening = transport.client.open({ id: "one", nodeId: "mac", workingDirectory: "build" });
+  const opening = transport.client.open(FIELDS);
   const request = sent[0];
   assert.equal(request?.type, "terminal.open");
   const reply = { type: "terminal.opened", requestId: request.requestId, terminal: ROW };
   transport.receive(parseServerMessage(reply));
   assert.equal(await opening, null);
-  assert.equal(sent.length, 1);
+  assert.deepEqual(sent.map((message) => message.type), ["terminal.open", "terminal.list.subscribe"]);
 });
 
 void test("the list is asked for on each connection and dropped with it", () => {
@@ -102,20 +103,25 @@ void test("a closed terminal leaves the list", async () => {
 });
 
 void test("an open sends the machine, the folder and the label only", async () => {
-  const { sent, client, receive, lastId } = connected();
-  const opening = client.open({ id: "one", nodeId: "mac", workingDirectory: "build", label: "build" });
-  assert.deepEqual(sent.at(-1), { type: "terminal.open", requestId: lastId(), id: "one", nodeId: "mac",
-    workingDirectory: "build", label: "build" });
+  const { sent, client, receive, lastId, openId } = connected();
+  const opening = client.open({ ...FIELDS, label: "build" });
+  assert.deepEqual(sent.at(-1), { type: "terminal.open", requestId: lastId(), id: openId(), ...FIELDS, label: "build" });
   receive({ type: "terminal.opened", requestId: lastId(), terminal: ROW });
   assert.equal(await opening, null);
 });
 
-void test("a request whose connection drops reads as not confirmed", async () => {
+void test("a lost connection ends a close, and no open", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
   const { transport, client } = connected();
-  const opening = client.open({ id: "one", nodeId: "mac", workingDirectory: "build" });
+  let ended: string | null | undefined;
+  const opening = client.open(FIELDS).then((problem) => { ended = problem; });
   const closing = client.close("two");
   transport.disconnect();
-  assert.deepEqual([await opening, await closing], ["Terminal open not confirmed", "Terminal close not confirmed"]);
+  assert.equal(await closing, "Terminal close not confirmed");
+  assert.equal(ended, undefined);
+  context.mock.timers.tick(30_000);
+  await opening;
+  assert.equal(ended, "Terminal open not confirmed");
 });
 
 const feed = (fields: Partial<MachineFeed>): MachineFeed => ({ machine: "mac", machineName: "m1", feed: "live", since: null, ...fields });
@@ -144,24 +150,25 @@ void test("an offline machine cannot be chosen", () => {
   assert.ok(submitOff(offline));
 });
 
-void test("a retry after a lost reply uses the same ID, and the next terminal a new one", async () => {
-  const { sent, transport, client, receive, lastId } = connected();
-  let ids = 0;
-  const attempt = createTerminalAttempt(client, () => `id-${String(++ids)}`);
-  const draft = { nodeId: "mac", workingDirectory: "build", label: "" };
-  const lost = attempt.open(draft);
-  transport.disconnect();
-  assert.equal(await lost, "Terminal open not confirmed");
-  transport.connect();
-  const retried = attempt.open(draft);
-  receive({ type: "terminal.opened", requestId: lastId(), terminal: ROW });
-  assert.equal(await retried, null);
-  void attempt.open(draft);
-  void attempt.open({ ...draft, workingDirectory: "other" });
-  const opens = sent.filter((message) => message.type === "terminal.open");
-  assert.deepEqual(opens.map((message) => message.id), ["id-1", "id-1", "id-2", "id-3"]);
-  assert.ok(opens.every((message) => !("label" in message)));
-  transport.disconnect();
+void test("a retry uses the same ID, and other fields or a confirmed open a new one", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const { sent, client, receive, lastId, openId } = connected();
+  const retried = async () => {
+    const opening = client.open(FIELDS);
+    context.mock.timers.tick(30_000);
+    await opening;
+    return openId();
+  };
+  const first = await retried();
+  assert.equal(await retried(), first);
+  const confirmed = client.open(FIELDS);
+  receive({ type: "terminal.opened", requestId: lastId(), terminal: { ...ROW, id: first } });
+  await confirmed;
+  const next = await retried();
+  assert.notEqual(next, first);
+  void client.open({ ...FIELDS, workingDirectory: "other" });
+  assert.notEqual(openId(), next);
+  assert.ok(sent.every((message) => !("label" in message)));
 });
 
 const renderGroup = (client: TerminalClient): string => renderToStaticMarkup(createElement(contextModule.TerminalProvider,
@@ -192,37 +199,30 @@ void test("a closed terminal leaves the rail", () => {
   assert.equal(renderGroup(client), "");
 });
 
-void test("closing asks first, in the row's place", () => {
-  const asking = renderToStaticMarkup(createElement(groupModule.TerminalRow,
-    { terminal: ROW, machineName: "m1", confirming: true, problem: undefined, onAsk: () => undefined, onClose: () => undefined, onCancel: () => undefined }));
-  assert.match(asking, />Close build\?<.*>Close<.*>Cancel</su);
-});
 
 void test("a refused open and close answer with the sidecar's words", async () => {
   const { client, receive, lastId } = connected();
-  const opening = client.open({ id: "one", nodeId: "mac", workingDirectory: "nowhere" });
+  const opening = client.open({ nodeId: "mac", workingDirectory: "nowhere" });
   receive({ type: "error", requestId: lastId(), code: "validation-failed", message: "Folder is invalid" });
   const closing = client.close("one");
   receive({ type: "error", requestId: lastId(), code: "not-found", message: "Close this terminal in Herdr" });
   assert.deepEqual([await opening, await closing], ["Folder is invalid", "Close this terminal in Herdr"]);
 });
 
-void test("a pending answer keeps the ID, and the list showing it open ends the attempt", async () => {
-  const { sent, client, list, receive, lastId } = connected();
-  let ids = 0;
-  const attempt = createTerminalAttempt(client, () => `id-${String(++ids)}`);
-  const opened: string[] = [];
-  attempt.watch((label) => opened.push(label));
-  const draft = { nodeId: "mac", workingDirectory: "build", label: "logs" };
-  const first = attempt.open(draft);
-  receive({ type: "terminal.opened", requestId: lastId(), terminal: { ...ROW, id: "id-1", state: "pending" } });
-  assert.equal(await first, "Terminal is still opening");
-  list({ ...ROW, id: "id-1", state: "pending" });
-  assert.deepEqual(opened, []);
-  list({ ...ROW, id: "id-1" });
-  assert.deepEqual(opened, ["logs"]);
-  void attempt.open(draft);
-  assert.deepEqual(sent.filter((message) => message.type === "terminal.open").map((message) => message.id), ["id-1", "id-2"]);
+void test("a pending or unconfirmed reply ends nothing, and after thirty seconds the list names it", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const { client, list, receive, lastId, openId } = connected();
+  let ended: string | null | undefined;
+  const opening = client.open(FIELDS).then((problem) => { ended = problem; });
+  receive({ type: "terminal.opened", requestId: lastId(), terminal: { ...ROW, id: openId(), state: "pending" } });
+  receive({ type: "error", requestId: lastId(), code: "delivery-unconfirmed", message: "Terminal open not confirmed" });
+  list({ ...ROW, id: openId(), state: "pending" });
+  context.mock.timers.tick(29_999);
+  await Promise.resolve();
+  assert.equal(ended, undefined);
+  context.mock.timers.tick(1);
+  await opening;
+  assert.equal(ended, "Terminal is still opening");
 });
 
 let browser: Browser;
@@ -239,8 +239,8 @@ declare global {
 }
 
 /** The real Spawn page over the real terminal transport, so a click and a lost reply are what a browser does. */
-async function mountSpawnPage(): Promise<Page> {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+async function mountSpawnPage(width = 1280): Promise<Page> {
+  const page = await browser.newPage({ viewport: { width, height: 800 } });
   await page.addInitScript("window.IS_REACT_ACT_ENVIRONMENT = true");
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
@@ -284,39 +284,98 @@ async function fillTerminalForm(page: Page) {
   return { form, folder: form.getByPlaceholder("/workspace/project"), submit: form.getByRole("button", { name: "Open terminal" }) };
 }
 
-const openIds = (page: Page) => page.evaluate(() => window.terminalWire.sent.flatMap((message) => message.type === "terminal.open" ? [message.id] : []));
 const showList = (page: Page, ...terminals: unknown[]) => page.evaluate(async (rows) => {
   const asked = window.terminalWire.sent.findLast((message) => message.type === "terminal.list.subscribe") as Readonly<{ requestId: string }>;
   await window.terminalWire.receive({ type: "terminal.list", requestId: asked.requestId, terminals: rows });
 }, terminals);
 
-void test("after a lost reply, the list showing the terminal open makes the form say so", async () => {
+const answer = (page: Page, message: Record<string, unknown>) => page.evaluate((reply) => window.terminalWire.receive(reply), message);
+const openRequests = (page: Page) => page.evaluate(() => window.terminalWire.sent.flatMap((message) =>
+  message.type === "terminal.open" ? [{ id: message.id, requestId: message.requestId }] : []));
+async function viaMenu(page: Page, walk: string) {
+  await page.locator('[data-walk="app-menu"]').click();
+  await page.locator(`[data-walk="${walk}"]`).click();
+}
+
+void test("after a lost reply the form stays locked until the list shows the terminal open", async () => {
   const page = await mountSpawnPage();
   const { form, submit } = await fillTerminalForm(page);
   await submit.click();
-  const [id] = await openIds(page);
+  const [first] = await openRequests(page);
   await page.evaluate(() => window.terminalWire.reconnect());
-  await form.getByText("Terminal open not confirmed").waitFor();
-  await showList(page, { ...ROW, id });
+  assert.equal(await form.getByRole("textbox").last().isDisabled(), true);
+  await showList(page, { ...ROW, id: first?.id });
   assert.equal(await form.getByRole("status").textContent(), "Terminal opened");
   await page.close();
 });
 
-void test("switching to the agent form and back keeps the attempt's ID and the agent draft", async () => {
+void test("a late reply to an answered open writes nothing over the next one", async () => {
+  const page = await mountSpawnPage();
+  const { form, submit } = await fillTerminalForm(page);
+  await submit.click();
+  const [first] = await openRequests(page);
+  await showList(page, { ...ROW, id: first?.id });
+  await form.getByText("Terminal opened").waitFor();
+  await form.getByRole("textbox").last().fill("next");
+  await submit.click();
+  await answer(page, { type: "terminal.opened", requestId: first?.requestId, terminal: { ...ROW, id: first?.id } });
+  assert.equal(await form.getByText("Terminal opened").count(), 0);
+  await page.close();
+});
+
+void test("leaving the page and coming back uses the same ID for the same fields", async () => {
+  const page = await mountSpawnPage();
+  await (await fillTerminalForm(page)).submit.click();
+  await viaMenu(page, "agents-nav");
+  await viaMenu(page, "spawn-nav");
+  await (await fillTerminalForm(page)).submit.click();
+  const ids = (await openRequests(page)).map((request) => request.id);
+  assert.equal(new Set(ids).size, 1);
+  await page.close();
+});
+
+void test("switching to the agent form and back keeps both drafts", async () => {
   const page = await mountSpawnPage();
   const agentMachine = page.locator("#spawn-machine");
   await agentMachine.selectOption(await agentMachine.locator("option").nth(1).getAttribute("value"));
   await page.locator("#spawn-bypass").check();
-  const { folder, submit } = await fillTerminalForm(page);
-  await submit.click();
-  await page.evaluate(() => window.terminalWire.reconnect());
+  const { folder } = await fillTerminalForm(page);
   await page.getByRole("button", { name: "Agent", exact: true }).click();
   assert.equal(await page.locator("#spawn-bypass").isChecked(), true);
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   assert.equal(await folder.inputValue(), "/workspace/build");
-  await submit.click();
-  const ids = await openIds(page);
-  assert.deepEqual([ids.length, new Set(ids).size], [2, 1]);
+  await page.close();
+});
+
+void test("a hidden folder picker takes no keys", async () => {
+  const page = await mountSpawnPage();
+  const agentMachine = page.locator("#spawn-machine");
+  await agentMachine.selectOption(await agentMachine.locator("option").nth(1).getAttribute("value"));
+  await page.locator('[data-walk="spawn-working-directory"]').locator("..").getByRole("button", { name: "browse" }).click();
+  const panel = page.locator('[data-walk="spawn-working-directory-panel"]');
+  await panel.waitFor();
+  await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Agent", exact: true }).click();
+  assert.equal(await panel.count(), 1);
+  await page.close();
+});
+
+void test("on a phone the hidden Terminal form asks for no list", async () => {
+  const page = await mountSpawnPage(390);
+  await page.locator("#spawn-machine").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.terminalWire.sent.map((message) => message.type)), []);
+  await page.close();
+});
+
+void test("a confirmation does not come back with the list after a reconnect", async () => {
+  const page = await mountSpawnPage();
+  await showList(page, ROW);
+  const rail = page.getByRole("complementary", { name: "Fleet" });
+  await rail.getByRole("button", { name: "Close build" }).click();
+  await page.evaluate(() => window.terminalWire.reconnect());
+  await showList(page, ROW);
+  assert.equal(await rail.getByText("Close build?").count(), 0);
   await page.close();
 });
 
@@ -329,7 +388,9 @@ void test("focus returns to the Close button after Cancel, and stays in the rail
   await rail.getByRole("button", { name: "Cancel" }).click();
   assert.equal(await close.evaluate((button) => button === document.activeElement), true);
   await close.click();
+  await rail.getByText("Close build?").waitFor();
   await rail.getByRole("button", { name: "Close", exact: true }).click();
+  await showList(page);
   assert.equal(await rail.evaluate((aside) => aside.contains(document.activeElement)), true);
   await page.close();
 });

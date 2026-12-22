@@ -1,8 +1,10 @@
+import { Activity } from "react";
+
 const CHOICES = [["agent", "Agent"], ["terminal", "Terminal"]] as const;
 
 export type SpawnKind = "agent" | "terminal";
 
-/** Both forms stay mounted, so switching loses neither a chosen resume nor an open attempt's ID. */
+/** A hidden form keeps what was chosen in it and runs no effect, so it takes no keys and asks for nothing. */
 export function SpawnChoice({ value, onChange, agent, terminal }: Readonly<{
   value: SpawnKind;
   onChange: (value: SpawnKind) => void;
@@ -19,8 +21,8 @@ export function SpawnChoice({ value, onChange, agent, terminal }: Readonly<{
           </button>
         ))}
       </div>
-      <div hidden={value !== "agent"}>{agent}</div>
-      <div hidden={value !== "terminal"}>{terminal}</div>
+      <Activity mode={value === "agent" ? "visible" : "hidden"}>{agent}</Activity>
+      <Activity mode={value === "terminal" ? "visible" : "hidden"}>{terminal}</Activity>
     </>
   );
 }

@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 
 import type { FleetSnapshot, MachineFeed } from "../../../shared/fleet/model.js";
 import { useTerminalClient } from "../../../shared/fleet/terminals.ts";
 import { machineSupportsDirectoryListing, missingDirectoryCapability } from "../capabilities.js";
 import { listSpawnMachineOptions } from "../state.js";
-import { createTerminalAttempt, type TerminalDraft } from "../terminalAttempt.ts";
 import { WorkingDirectoryPicker } from "./WorkingDirectoryPicker.js";
+
+type TerminalDraft = Readonly<{ nodeId: string; workingDirectory: string; label: string }>;
 
 export interface TerminalFormProps {
   readonly snapshot: FleetSnapshot;
@@ -22,7 +23,6 @@ const labelClass = "grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2
 
 export function TerminalForm({ snapshot, initialDraft }: TerminalFormProps): React.JSX.Element {
   const client = useTerminalClient();
-  const attempt = useMemo(() => client === undefined ? undefined : createTerminalAttempt(client), [client]);
   const [draft, setDraft] = useState<TerminalDraft>({ nodeId: "", workingDirectory: "", label: "", ...initialDraft });
   const [status, setStatus] = useState<"idle" | "opening" | "opened" | Readonly<{ problem: string }>>("idle");
   const machines = useMemo(() => listSpawnMachineOptions(snapshot), [snapshot]);
@@ -30,21 +30,17 @@ export function TerminalForm({ snapshot, initialDraft }: TerminalFormProps): Rea
   const opening = status === "opening";
   const ready = feed?.feed === "live" && feed.terminals === true;
 
-  useEffect(() => attempt?.watch((label) => {
-    setDraft((current) => current.label.trim() === label ? { ...current, label: "" } : current);
-    setStatus("opened");
-  }), [attempt]);
-
   const update = (fields: Partial<TerminalDraft>): void => {
     setDraft((current) => ({ ...current, ...fields }));
     setStatus("idle");
   };
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    if (attempt === undefined || !ready || opening) return;
+    if (client === undefined || !ready || opening) return;
     setStatus("opening");
-    const problem = await attempt.open(draft);
-    if (problem === null) setDraft((current) => ({ ...current, label: "" }));
+    const label = draft.label.trim();
+    const problem = await client.open({ nodeId: draft.nodeId, workingDirectory: draft.workingDirectory.trim(),
+      ...(label === "" ? {} : { label }) });
     setStatus(problem === null ? "opened" : { problem });
   };
 

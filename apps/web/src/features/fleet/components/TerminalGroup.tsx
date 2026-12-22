@@ -1,15 +1,11 @@
 import { useRef, useState } from "react";
 
-import { useTerminalClient, useTerminalView, type Terminal } from "../../../shared/fleet/terminals.ts";
+import { useTerminalClient, useTerminalView, type Terminal, type TerminalClient, type TerminalView } from "../../../shared/fleet/terminals.ts";
 import type { MachineFeed } from "../types.js";
 
-const buttonClass = "button-quiet min-h-11 shrink-0 disabled:opacity-50";
+const buttonClass = "button-quiet pointer-coarse:min-h-[44px] shrink-0 disabled:opacity-50";
 
-/**
- * Exported for the confirmation test, which loads it through Vite, where Knip cannot see it.
- * @public
- */
-export function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, onAsk, onClose, onCancel }: Readonly<{
+function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, onAsk, onClose, onCancel }: Readonly<{
   terminal: Terminal;
   machineName: string;
   confirming: boolean;
@@ -49,13 +45,22 @@ export function TerminalRow({ terminal, machineName, confirming, problem, takeFo
 export function TerminalGroup({ feeds }: Readonly<{ feeds: readonly MachineFeed[] }>): React.JSX.Element | null {
   const client = useTerminalClient();
   const view = useTerminalView();
+  if (client === undefined || view === undefined || (view.terminals.length === 0 && view.problem === undefined)) {
+    return null;
+  }
+  return <TerminalList client={client} view={view} feeds={feeds} />;
+}
+
+/** Holds what was asked of the rows, so it goes when they do. */
+function TerminalList({ client, view, feeds }: Readonly<{
+  client: TerminalClient;
+  view: NonNullable<TerminalView>;
+  feeds: readonly MachineFeed[];
+}>): React.JSX.Element {
   const section = useRef<HTMLElement>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [problems, setProblems] = useState<Readonly<Record<string, string>>>({});
   const [cancelled, setCancelled] = useState<string | null>(null);
-  if (client === undefined || view === undefined || (view.terminals.length === 0 && view.problem === undefined)) {
-    return null;
-  }
   const close = async (id: string): Promise<void> => {
     setConfirming(null);
     setProblems((current) => Object.fromEntries(Object.entries(current).filter(([other]) => other !== id)));

@@ -2,7 +2,7 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 import type { TerminalListMessage, TerminalOpenMessage } from "@cairn/contract";
 
 export type Terminal = TerminalListMessage["terminals"][number];
-type TerminalOpenFields = Pick<TerminalOpenMessage, "id" | "nodeId" | "workingDirectory" | "label">;
+type TerminalOpenFields = Pick<TerminalOpenMessage, "nodeId" | "workingDirectory" | "label">;
 /** Absent until the sidecar has listed for a signed-in operator, so nobody else gets a group. */
 export type TerminalView = Readonly<{ terminals: readonly Terminal[]; problem?: string }> | undefined;
 
