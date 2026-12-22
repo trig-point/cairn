@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { harnessVersionIn } from "@cairn/contract/fleet";
 import * as scripts from "../dist/windows-powershell.js";
 import { withServiceCommandPolicy } from "../src/command-policy.ts";
+import * as powershell from "../src/windows-powershell.ts";
 import { readWindowsBootIdentity, runScript, runToolProcess, windowsUserData } from "../src/windows-powershell.ts";
 import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import { HOST_SERVICE_TEST_HANG_CEILING_MS as ceiling } from "./support/hang-ceiling.mts";
@@ -52,3 +54,117 @@ void test("a service command policy is handed the System32 Windows PowerShell, n
   await withServiceCommandPolicy({ capture, session: () => assert.fail("expected a captured command") }, () => runToolProcess("powershell.exe", ["-NoProfile"]));
   assert.deepEqual(programs, [join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")]);
 });
+
+const windowsOnly = { skip: process.platform !== "win32", timeout: ceiling };
+type Who = Readonly<{ pid: number; file: string; folder: string; probe: string | null }>;
+const WHO = "Emit @{ pid = $PID; file = [Environment]::GetCommandLineArgs()[-1]; folder = [Environment]::CurrentDirectory; probe = $env:CAIRN_DEFAULT_PROBE }";
+
+async function who(before = "", standalone = false): Promise<Who> {
+  const outcome = await runScript(undefined, "who", before + WHO, undefined, [], undefined, standalone);
+  assert.ok("answer" in outcome && !("failure" in outcome), JSON.stringify(outcome));
+  return outcome.answer as unknown as Who;
+}
+
+void test("unscoped default-runner calls reuse one helper process", windowsOnly, async () => {
+  const [first, second] = [await who(), await who()];
+  assert.equal(second.pid, first.pid);
+  assert.notEqual(first.pid, process.pid);
+});
+
+void test("a default helper that dies fails that call and the next one gets a new helper", windowsOnly, async () => {
+  const first = await who();
+  const died = await runScript(undefined, "die", "[Environment]::Exit(3)");
+  assert.ok("failure" in died, JSON.stringify(died));
+  assert.notEqual((await who()).pid, first.pid);
+});
+
+void test("aborting a signalled call outside a scope leaves the next call working", windowsOnly, async () => {
+  const first = await who();
+  const abort = new AbortController();
+  const hung = runScript(undefined, "hang", "Start-Sleep -Seconds 600", undefined, [], abort.signal);
+  await new Promise(settle => setImmediate(settle));
+  abort.abort();
+  const cancelled = await hung;
+  assert.ok("failure" in cancelled, JSON.stringify(cancelled));
+  assert.doesNotMatch(cancelled.failure.message, /require the shared PowerShell session/u);
+  assert.notEqual((await who()).pid, first.pid);
+});
+
+void test("a folder a default call ran from can be deleted, whether the call succeeded or failed", windowsOnly, async () => {
+  const start = process.cwd();
+  for (const [before, refused] of [["", false], ["throw 'refused'\n", true]] as const) {
+    const folder = mkdtempSync(join(tmpdir(), "cairn-held-folder-"));
+    process.chdir(folder);
+    let outcome;
+    try { outcome = await runScript(undefined, "from-folder", before + WHO); }
+    finally { process.chdir(start); }
+    if (refused) assert.match("failure" in outcome ? outcome.failure.message : "answered", /refused/u);
+    else assert.ok("answer" in outcome && !("failure" in outcome), JSON.stringify(outcome));
+    rmSync(folder, { recursive: true });
+    assert.equal(existsSync(folder), false);
+  }
+});
+
+void test("the default helper gets the environment and folder of the moment of the call", windowsOnly, async () => {
+  const start = process.cwd();
+  const folder = mkdtempSync(join(tmpdir(), "cairn-call-folder-"));
+  const first = who();
+  process.env.CAIRN_DEFAULT_PROBE = "at-call";
+  process.chdir(folder);
+  const queued = who();
+  process.chdir(start);
+  process.env.CAIRN_DEFAULT_PROBE = "later";
+  try {
+    await first;
+    const answer = await queued;
+    assert.deepEqual([answer.probe, realpathSync.native(answer.folder)], ["at-call", realpathSync.native(folder)]);
+  } finally {
+    delete process.env.CAIRN_DEFAULT_PROBE;
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+void test("standalone and isolated calls start their own process, and a scope inside isolation still shares", windowsOnly, async () => {
+  const shared = await who();
+  assert.notEqual((await who("", true)).pid, shared.pid);
+  await powershell.withIsolatedPowerShell(async () => {
+    const [first, second] = [await who(), await who()];
+    assert.equal(new Set([shared.pid, first.pid, second.pid]).size, 3);
+    const scoped = await powershell.withSharedPowerShell(async () => [await who(), await who()]);
+    assert.equal(scoped[0]!.pid, scoped[1]!.pid);
+    assert.notEqual(scoped[0]!.pid, shared.pid);
+  });
+});
+
+const exits = {
+  "returns": "",
+  "calls process.exit during a request": "void ask('Start-Sleep -Seconds 600');\nsetImmediate(() => setImmediate(() => process.exit(0)));",
+  "throws an uncaught error": "throw new Error('planted uncaught error');",
+} as const;
+
+for (const [how, ending] of Object.entries(exits)) {
+  void test(`a real Node process that ${how} ends at once and leaves no PowerShell or script folder`, windowsOnly, async context => {
+    const root = mkdtempSync(join(tmpdir(), "cairn-exit-proof-"));
+    context.after(() => rmSync(root, { recursive: true, force: true }));
+    const script = join(root, "child.mjs");
+    const source = pathToFileURL(join(import.meta.dirname, "../src/windows-powershell.ts")).href;
+    writeFileSync(script, `import { runScript } from ${JSON.stringify(source)};
+const ask = body => runScript(undefined, "who", body);
+const first = await ask(${JSON.stringify(WHO)});
+console.log(JSON.stringify(first.answer));
+${ending}
+`);
+    const guard = pathToFileURL(join(import.meta.dirname, "../../../scripts/test-process-guard.mts")).href;
+    const run = await runToolProcess(process.execPath, ["--import", guard, script]);
+    assert.equal(run.exitCode, how === "throws an uncaught error" ? 1 : 0, run.stderr);
+    assert.doesNotMatch(run.stderr, /EBUSY|EPERM|ENOTEMPTY|Cairn test guard/u);
+    const helper = JSON.parse(run.stdout.trim()) as Who;
+    // Ending a process is asynchronous on Windows; the test timeout bounds this.
+    while (isRunning(helper.pid)) await new Promise(settle => setImmediate(settle));
+    assert.equal(existsSync(dirname(helper.file)), false, helper.file);
+  });
+}
+
+function isRunning(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}

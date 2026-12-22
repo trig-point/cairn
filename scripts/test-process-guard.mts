@@ -157,5 +157,6 @@ process.on("exit", () => {
   }
   for (const name of names) if (CALL_LOG.test(name) && name !== logName) report(join(directory, name), `a guarded process (${name})`, true);
   report(join(directory, UNOWNED_LOG), "a process outside any test file", false);
-  rmSync(directory, { recursive: true, force: true });
+  // A process ended just above this listener can hold a file for a moment on Windows.
+  rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });

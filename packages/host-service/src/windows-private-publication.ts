@@ -1,4 +1,4 @@
-import { currentWindowsScriptSignal, quote, WINDOWS_ADD_TYPE_PRELUDE, readableError, runInSharedPowerShell, withPowerShellScript, windowsScriptExecutable, withSharedPowerShell, withWindowsScriptSignal } from "./windows-powershell.ts";
+import { currentWindowsScriptSignal, quote, WINDOWS_ADD_TYPE_PRELUDE, readableError, runInSharedPowerShell, hasSharedPowerShell, withPowerShellScript, windowsScriptExecutable, withSharedPowerShell, withWindowsScriptSignal } from "./windows-powershell.ts";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
@@ -216,7 +216,8 @@ export async function takePrivateRunLock(lockPath: string, options: PrivateDirec
  */
 export async function secureWindowsDirectories(directories: readonly string[], runner: WindowsPrivatePublicationProcess = defaultRunner, records?: string): Promise<readonly string[]> {
   const script = scriptFor(directories);
-  const result = await runPrivateScript("private-directories", script, runner);
+  // Drains once dispatched: the caller must not act on a folder a cancelled script is still changing.
+  const result = await runPrivateScript("private-directories", script, runner, undefined, true);
   const lines = result.stdout.split(/\r?\n/u).filter((candidate) => candidate.startsWith(RESULT_MARKER));
   const line = lines.length === 1 ? lines[0] : undefined;
   let answer: { status?: string; message?: string; narrowed?: unknown } = {};
@@ -587,7 +588,7 @@ export function createWindowsConfigWriteOperations(requested: WindowsPrivatePubl
     owned.set(destination, staged);
   };
   const commit = (temporary: string, target: string, baseline?: ConfigFileBaseline) =>
-    runner === defaultRunner ? withSharedPowerShell(() => publish(temporary, target, baseline)) : publish(temporary, target, baseline);
+    runner === defaultRunner && !hasSharedPowerShell() ? withSharedPowerShell(() => publish(temporary, target, baseline)) : publish(temporary, target, baseline);
 
   return {
     async createPrivateDirectory(path) { await secureWindowsDirectories([path], runner); },
