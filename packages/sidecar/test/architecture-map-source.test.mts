@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +14,7 @@ const START = Date.parse("2026-12-01T00:00:00.000Z");
 const FIRST = "a".repeat(40);
 const SECOND = "b".repeat(40);
 const CODE = "src/app.ts";
+const CAPTURED = JSON.parse(readFileSync(new URL("./fixtures/tracked-work/github-captured.json", import.meta.url), "utf8")) as { errors: { type: string; message: string }[] };
 
 type Call = Readonly<{ query: string; variables: Record<string, string>; authorization: string | null }>;
 type Entry = Record<string, unknown> | null;
@@ -41,7 +43,7 @@ async function setup(context: TestContext, repository = REPOSITORY) {
     files: goodFiles(),
     calls: [] as Call[],
     reply: undefined as (() => Response) | undefined,
-    head: { nameWithOwner: REPOSITORY } as Record<string, unknown> | null,
+    head: { nameWithOwner: REPOSITORY } as Record<string, unknown>,
   };
   const asked: string[] = [];
   const github = new GitHubMergeReader({
@@ -61,8 +63,7 @@ async function setup(context: TestContext, repository = REPOSITORY) {
         assert.equal(expression.slice(0, at), remote.commit);
         return [name, remote.files[expression.slice(at + 1)] ?? null] as const;
       });
-      const found = remote.head === null ? null
-        : { ...remote.head, defaultBranchRef: { target: { oid: remote.commit } }, ...Object.fromEntries(entries) };
+      const found = { ...remote.head, defaultBranchRef: { target: { oid: remote.commit } }, ...Object.fromEntries(entries) };
       return Promise.resolve(Response.json({ data: { rateLimit: { cost: 1, limit: 5000, remaining: 4000, resetAt: "2026-12-01T01:00:00Z" }, repository: found } }));
     },
   });
@@ -108,7 +109,7 @@ void test("each GitHub read that cannot finish is could-not-check with its reaso
     ["binary", remote => { remote.files = { ...goodFiles(), [CODE]: blob("run", { isBinary: true }) }; }, /binary/u],
     ["over the byte limit", remote => { remote.files = big(MAP_READ_CAPS.fileBytes + 1); }, /byte limit/u],
     ["rate limit", remote => { remote.reply = () => new Response("{}", { status: 429, headers: { "retry-after": "120" } }); }, /rate-limited/u],
-    ["refused repository", remote => { remote.head = null; }, /repository-unreadable/u],
+    ["refused repository", remote => { remote.reply = () => Response.json({ data: { repository: null }, errors: [{ ...CAPTURED.errors.find(error => error.type === "NOT_FOUND"), path: ["repository"] }] }); }, /read-error: Could not resolve to a Repository/u],
     ["another repository", remote => { remote.head = { nameWithOwner: "owner/renamed" }; }, /repository-mismatch/u],
     ["a partial reply", remote => { remote.reply = () => Response.json({ data: { repository: { nameWithOwner: REPOSITORY } }, errors: [{ message: "timeout" }] }); }, /read-error: timeout/u],
   ];

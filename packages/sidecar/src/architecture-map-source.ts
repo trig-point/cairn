@@ -1,17 +1,14 @@
 import { MAP_READ_CAPS, type RepositoryMapSource } from "./architecture-maps.ts";
-import type { GitHubMergeReader } from "./tracked-work-github.ts";
+import { REVISION, record, type GitHubMergeReader } from "./tracked-work-github.ts";
 
-/** What one text call may carry, so no reply holds the owner's slot for the whole byte limit; one file over it goes alone. */
+/** What one text call may carry, so no reply holds the owner's slot for the whole byte limit. */
 export const MAP_CALL_CAPS = { files: 50, bytes: 2 * 1024 * 1024 } as const;
-
-const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
 type Fields = Record<string, unknown>;
 type CouldNotRead = Readonly<{ kind: "could-not-check"; reason: string }>;
 type Blob = Readonly<{ path: string; bytes: number }>;
 
 const couldNot = (reason: string): CouldNotRead => ({ kind: "could-not-check", reason });
-const fields = (value: unknown): Fields | undefined => typeof value === "object" && value !== null && !Array.isArray(value) ? value as Fields : undefined;
 
 /** Reads a repository's files at one commit through GitHub, with the key of the repository's own owner and no other. */
 export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall">): RepositoryMapSource {
@@ -25,13 +22,13 @@ export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall">): Re
     const reply = await github.sendCall(owner, { query, variables: { owner, name, ...variables } }, signal, "map");
     if ("failure" in reply) return couldNot(reply.failure);
     if (reply.errors.length > 0) return couldNot(`read-error: ${String(reply.errors[0]!.message)}`);
-    const found = fields(reply.data.repository);
+    const found = record(reply.data.repository);
     if (found === undefined) return couldNot("repository-unreadable");
     if (String(found.nameWithOwner).toLowerCase() !== repository.toLowerCase()) return couldNot("repository-mismatch");
     return { kind: "found" as const, repository: found };
   }
 
-  /** One object per path, in order; `null` is a path the commit does not hold. */
+  /** One object per path, in order; `undefined` is a path the commit does not hold. */
   async function objects(repository: string, commit: string, paths: readonly string[], selection: string, signal: AbortSignal) {
     const parameters = paths.map((_, index) => `, $file${index}: String!`).join("");
     const aliases = paths.map((_, index) => `file${index}: object(expression: $file${index}) { __typename ... on Blob { ${selection} } }`).join("\n      ");
@@ -39,8 +36,8 @@ export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall">): Re
     const asked = await ask(repository, parameters, aliases, variables, signal);
     if (asked.kind !== "found") return asked;
     const entries = paths.map((_, index) => asked.repository[`file${index}`]);
-    if (entries.some(entry => entry !== null && fields(entry) === undefined)) return couldNot("malformed-response");
-    return { kind: "objects" as const, entries: entries.map(entry => fields(entry)) };
+    if (entries.some(entry => entry !== null && record(entry) === undefined)) return couldNot("malformed-response");
+    return { kind: "objects" as const, entries: entries.map(entry => record(entry)) };
   }
 
   /** Sizes come first, so a file over a limit is refused before any of its text is asked for. */
@@ -69,11 +66,10 @@ export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall">): Re
     async head(repository, signal) {
       const asked = await ask(repository, "", "defaultBranchRef { target { oid } }", {}, signal);
       if (asked.kind !== "found") return asked;
-      const commit = fields(fields(asked.repository.defaultBranchRef)?.target)?.oid;
-      return typeof commit === "string" && COMMIT.test(commit) ? { kind: "commit", commit } : couldNot("no default branch commit");
+      const commit = record(record(asked.repository.defaultBranchRef)?.target)?.oid;
+      return typeof commit === "string" && REVISION.test(commit) ? { kind: "commit", commit } : couldNot("no default branch commit");
     },
     async files(repository, commit, paths, signal) {
-      if (paths.length > MAP_READ_CAPS.pointerFiles) return couldNot("too many files");
       const sized = await sizes(repository, commit, paths, signal);
       if (sized.kind !== "sizes") return sized;
       const files = new Map<string, string>();

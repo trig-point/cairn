@@ -20,6 +20,7 @@ import { decodeTrackedWorkSummary } from "@cairn/contract/tracked-work-page";
 import { buildTrackedWorkPage } from "../src/tracked-work-page.ts";
 import { createTrackedWorkDispositions, loadItemEvidence } from "../src/tracked-work-read.ts";
 import { deriveTrackedWork } from "../src/tracked-work-state.ts";
+import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
 import { startTrackedWork, TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { busyStoreSetup, holdReadTransaction } from "./support/tracked-work-busy-store.mts";
@@ -1484,7 +1485,7 @@ void test("a Settings connection's key reaches no diagnostic or store row when L
  * Starts tracked work on one config connection whose key file is missing, with a stored item on it and one on
  * `gone-work`, which neither config nor the vault names. `logged` settles once a diagnostic starts with the prefix.
  */
-async function startWith(name: string, vault: CredentialVault, options: Readonly<{ ownerAccess?: (owner: string) => Promise<OwnerAccess>; schedule?: ReturnType<typeof steppedSchedule>["schedule"]; configWork?: boolean; fetchRequest?: typeof fetch; configKeyPath?: string; configNamesNoWorkspace?: boolean }> = {}) {
+async function startWith(name: string, vault: CredentialVault, options: Readonly<{ ownerAccess?: (owner: string) => Promise<OwnerAccess>; schedule?: ReturnType<typeof steppedSchedule>["schedule"]; configWork?: boolean; fetchRequest?: typeof fetch; configKeyPath?: string; configNamesNoWorkspace?: boolean; github?: GitHubMergeReader }> = {}) {
   const statePath = join(directory, `${name}.json`);
   const seeded = TrackedWorkStore.open(trackedWorkStorePath(statePath));
   if (seeded.kind !== "opened") return assert.fail(seeded.kind);
@@ -1500,7 +1501,7 @@ async function startWith(name: string, vault: CredentialVault, options: Readonly
   const connection = { tokenPath: configKeyPath, reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900, ...configNamesNoWorkspace ? {} : { workspace: "config-ws" } };
   // Startup reads only sidecar.linear and sidecar.webhooks.
   const config = { sidecar: { linear: { connections: configWork ? { "config-work": connection } : {} } } } as unknown as CairnConfig;
-  const started = await startTrackedWork({ config, statePath, quota: new LinearQuota(() => NOW), linearVault: vault, ...startOptions, github, diagnostics: (message) => {
+  const started = await startTrackedWork({ config, statePath, quota: new LinearQuota(() => NOW), linearVault: vault, ...startOptions, ...github === undefined ? {} : { github }, diagnostics: (message) => {
     const text = String(message);
     messages.push(text);
     printed.push(printedAs(message));
@@ -1562,11 +1563,16 @@ void test("stop waits a bounded time for a Settings vault read that never answer
 });
 
 void test("a start with only Settings connections builds the merge reader from the owner's GitHub access", async () => {
-  const run = await startWith("startup-vault-only", vaultOf(() => Promise.resolve(JSON.stringify(settingsRows))),
-    { ownerAccess: () => Promise.resolve({ kind: "no-access", reason: "missing" }), configWork: false });
+  let sent = 0;
+  // Built to fit one call in a read; the interval Tracked Work hands it fits more.
+  const github = new GitHubMergeReader({ access: () => Promise.resolve({ kind: "ready", token: "token", generation: "1" }), refreshIntervalMs: REQUEST_TIMEOUT_MS, caps: { aliasesPerCall: 1 }, now: () => NOW,
+    fetchRequest: () => { sent++; return Promise.resolve(Response.json({ data: { rateLimit: { cost: 1, limit: 5000, remaining: 4000, resetAt: new Date(NOW.getTime() + 3_600_000).toISOString() } } })); } });
+  const run = await startWith("startup-vault-only", vaultOf(() => Promise.resolve(JSON.stringify(settingsRows))), { github, configWork: false });
   await run.logged(readOf("gone-work"));
+  await github.readMerges([1, 2].map((number) => ({ connectionId: "github-work", externalId: `trig-point/cairn#${number}` })), new AbortController().signal);
   const adopted = [run.access.mergeReader, run.access.connections];
   await run.started.stop();
+  assert.equal(sent, 2);
   assert.deepEqual(adopted, [true, [{ connectionId: "settings-work", workspace: "settings-ws" }]]);
 });
 

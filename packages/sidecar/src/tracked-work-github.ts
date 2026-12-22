@@ -24,7 +24,7 @@ const RATE_LIMITED_SENT = "rate-limited-sent";
 const MINIMUM_CALL_POINTS = 1;
 /** The largest value of GraphQL's 32-bit signed `Int`, the type of `pullRequest(number:)`. */
 const GRAPHQL_INT_MAX = 2 ** 31 - 1;
-const REVISION = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+export const REVISION =/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const GITHUB_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u;
 
 export type SendReport = Readonly<{ owner: string; aliases: number; cost: number | null; remaining: number | null; limit: number | null; resetsAt: number | null }>;
@@ -43,15 +43,12 @@ type PrQuery<Role extends PrRole> = Readonly<{
   terminal: (result: RefreshResult<Role>) => boolean;
 }>;
 
-/**
- * The request timeout bounds the number of sends per read. Merge and keel use refreshIntervalMs, and PR status uses its
- * own polling interval. The refresh interval getter follows connections added or removed while the reader runs.
- */
+/** The request timeout bounds the number of sends per read. Merge and keel use refreshIntervalMs, and PR status uses its own polling interval. */
 export type GitHubMergeReaderOptions = Readonly<{
   access: (owner: string) => Promise<OwnerAccess>;
   /** Owners whose tokens are ready, tried when a URL owner's token cannot see a repository; otherwise, a moved repository stays unreadable. */
   readyOwners?: () => Promise<readonly string[]>;
-  refreshIntervalMs: number | (() => number);
+  refreshIntervalMs: number;
   fetchRequest?: typeof fetch;
   now?: () => Date;
   caps?: Partial<MergeReadCaps>;
@@ -109,13 +106,12 @@ export class GitHubMergeReader {
     this.#fetch = options.fetchRequest ?? fetch;
     this.#now = options.now ?? (() => new Date());
     this.#caps = { ...MERGE_READ_CAPS, ...options.caps };
-    const interval = options.refreshIntervalMs;
-    this.#refreshIntervalMs = typeof interval === "number" ? () => interval : interval;
-    const first = this.#refreshIntervalMs();
+    const first = options.refreshIntervalMs;
+    this.#refreshIntervalMs = () => first;
     if (!Number.isFinite(first) || first <= 0) throw new RangeError("The poll interval must be a positive number");
   }
 
-  /** Tracked Work's shortest interval, once it has connections to take it from. */
+  /** Tracked Work's shortest interval, asked on each read so it follows connections added or removed while the reader runs. */
   followRefreshInterval(intervalMs: () => number): void {
     this.#refreshIntervalMs = intervalMs;
   }
@@ -632,7 +628,7 @@ function githubTime(value: unknown): string | null {
   return typeof value === "string" && GITHUB_TIME.test(value) && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
 }
 
-function record(value: unknown): Fields | undefined {
+export function record(value: unknown): Fields | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Fields : undefined;
 }
 
