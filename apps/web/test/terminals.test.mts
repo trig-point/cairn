@@ -41,17 +41,26 @@ function connected() {
   return { sent, transport, client: transport.client, receive, list, listRequest, lastId };
 }
 
-void test("nothing is asked for until a page shows terminals, and an open needs no list", () => {
+void test("nothing is asked for until a page shows terminals", () => {
   const sent: ClientMessage[] = [];
   const transport = createTerminalTransport((text) => { sent.push(clientMessageSchema.parse(JSON.parse(text))); return true; });
   transport.connect();
   assert.equal(sent.length, 0);
-  void transport.client.open({ id: "one", nodeId: "mac", workingDirectory: "build" });
-  assert.deepEqual(sent.map((message) => message.type), ["terminal.open"]);
   transport.client.subscribe(() => undefined);
   transport.client.subscribe(() => undefined);
-  assert.deepEqual(sent.map((message) => message.type), ["terminal.open", "terminal.list.subscribe"]);
-  transport.disconnect();
+  assert.deepEqual(sent.map((message) => message.type), ["terminal.list.subscribe"]);
+});
+
+void test("an open works on a page without the Terminals group", async () => {
+  const sent: ClientMessage[] = [];
+  const transport = createTerminalTransport((text) => { sent.push(clientMessageSchema.parse(JSON.parse(text))); return true; });
+  transport.connect();
+  const opening = transport.client.open({ id: "one", nodeId: "mac", workingDirectory: "build" });
+  const request = sent[0];
+  assert.equal(request?.type, "terminal.open");
+  transport.receive(parseServerMessage({ type: "terminal.opened", requestId: request.requestId, terminal: ROW }));
+  assert.equal(await opening, null);
+  assert.equal(sent.length, 1);
 });
 
 void test("the list is asked for on each connection and dropped with it", () => {
