@@ -25,12 +25,12 @@ A plain terminal SHALL run the user's own shell in the folder the operator chose
 
 ### Requirement: The operator runs a terminal from the page
 
-The operator SHALL open a terminal from the Spawn form with a machine, a folder and an optional label, on a computer or a phone. It SHALL be listed in the rail apart from the agents, and its page SHALL let the operator type, paste, resize, scroll back and close it. Asking twice for one terminal SHALL open one. A machine whose Cairn is too old SHALL be named with the advice to update it.
+The operator SHALL open a terminal from the Spawn form with a machine, a folder and an optional label, on a computer or a phone. It SHALL be listed in the rail apart from the agents, and its page SHALL let the operator type, paste, resize, scroll back and close it. Each press of Open terminal SHALL be its own attempt. A machine whose Cairn is too old SHALL be named with the advice to update it.
 
 #### Scenario: The answer to an open is lost
 
 - **WHEN** the connection drops after a machine opened the terminal and before the page heard of it
-- **THEN** the terminal shows up in the list, and trying again opens no second one
+- **THEN** the terminal shows up in the list; another press is a new attempt, and a second terminal is seen there and closed there
 
 #### Scenario: Closing
 

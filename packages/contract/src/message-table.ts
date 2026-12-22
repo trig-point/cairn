@@ -2302,6 +2302,8 @@ export const wireMessageTable = {
       },
       versionMismatch: versionMismatchField,
       actionCapabilities: actionCapabilitiesField,
+      // True when the machine's connector opens and lists plain terminals. Absent means no.
+      terminals: { kind: "boolean", optional: true },
       corpusApprovalEpoch: { ...nonEmptyStringField, optional: true },
       // True when the machine's connector writes images attached to a prompt. Absent means no.
       promptAttachments: { kind: "boolean", optional: true },

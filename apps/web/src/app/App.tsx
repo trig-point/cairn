@@ -10,6 +10,7 @@ import { ParentContext, ParentStateStore, type ParentTransport } from "../featur
 import { useLiveFleetSource, type FleetHealthReader, type OperatorAskClient, type PublishApprovalControl, type TrackedWorkReader, type UsageReader } from "../features/transport/index.ts";
 import { OperatorAskProvider } from "./operator-asks.tsx";
 import { StuckStartsProvider } from "../features/fleet/index.ts";
+import { TerminalProvider, type TerminalClient } from "../shared/fleet/terminals.ts";
 import type { StuckStartsClient } from "../shared/fleet/stuck-starts.ts";
 import {
   LeaseProvider,
@@ -164,6 +165,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     trackedWork,
     operatorAsks,
     stuckStarts,
+    terminals,
     saveMachineName,
     fleetHealth,
     publishApproval,
@@ -248,6 +250,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         operatorAsks={operatorAsks}
         railGroups={railGroups}
         stuckStarts={stuckStarts}
+        terminals={terminals}
         saveMachineName={saveMachineName}
         fleetHealth={fleetHealth}
         publishApproval={publishApproval}
@@ -313,6 +316,7 @@ function AppContent({
   operatorAsks,
   railGroups,
   stuckStarts,
+  terminals,
   saveMachineName,
   fleetHealth,
   publishApproval,
@@ -371,6 +375,7 @@ function AppContent({
   operatorAsks?: OperatorAskClient;
   railGroups?: RailGroupsStore;
   stuckStarts?: StuckStartsClient | undefined;
+  terminals?: TerminalClient;
   saveMachineName?: SaveMachineName | undefined;
   fleetHealth?: FleetHealthReader;
   publishApproval?: PublishApprovalControl;
@@ -573,6 +578,7 @@ function AppContent({
                               <ComposerDraftReleaser />
                               <ChatTranscriptPrefetch />
                               <OperatorAskProvider client={operatorAsks}>
+                                <TerminalProvider value={terminals}>
                                 <StuckStartsProvider value={stuckStarts}>
                                   <RailGroupsContext.Provider value={railGroups}>
                                     <MachineNameSaveContext.Provider value={saveMachineName}>
@@ -580,6 +586,7 @@ function AppContent({
                                     </MachineNameSaveContext.Provider>
                                   </RailGroupsContext.Provider>
                                 </StuckStartsProvider>
+                                </TerminalProvider>
                               </OperatorAskProvider>
                             </FleetSourceProvider>
                           </CorpusInboxProvider>

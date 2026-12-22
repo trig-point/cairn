@@ -2219,11 +2219,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     };
   }
 
-  private offerFields(nodeId: string): Pick<ContractAgentFeedStatusMessage, "actionCapabilities" | "corpusApprovalEpoch"> {
+  private offerFields(nodeId: string): Pick<ContractAgentFeedStatusMessage, "actionCapabilities" | "corpusApprovalEpoch" | "terminals"> {
     const actionCapabilities = this.options.actionCapabilitiesFor?.(nodeId);
     const corpusApprovalEpoch = this.options.corpusApprovalEpochFor?.(nodeId);
     return {
       ...(corpusApprovalEpoch === undefined ? {} : { corpusApprovalEpoch }),
+      // The list is read-only, so a fence change never withdraws it as it does terminal.open.
+      ...(actionCapabilities?.includes("terminal.list") === true ? { terminals: true } : {}),
       ...(actionCapabilities === undefined ? {} : {
         actionCapabilities: actionCapabilities.filter(
           (action): action is NonNullable<ContractAgentFeedStatusMessage["actionCapabilities"]>[number] =>

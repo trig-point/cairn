@@ -184,6 +184,9 @@ export class PrNetwork {
           verdict: "none-running", fullyRemoved: true, agentProcess: "gone", agentIdentified: true,
           coverage: "complete", unobservedCount: 0, survivors: [], zombies: [] });
       }, true),
+      replyEntry("terminal.list.subscribe", request => {
+        send({ type: "terminal.list", requestId: request.requestId, terminals: [] });
+      }),
       replyEntry("corpus.inbox", request => {
         send({ type: "corpus.inbox.listing", requestId: request.requestId, entries: this.entries });
       }),

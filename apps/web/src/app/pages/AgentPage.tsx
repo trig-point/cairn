@@ -56,6 +56,7 @@ import {
   dropUnreachable,
   FleetCount,
   FleetRail,
+  TerminalGroup,
   newGroupMenuItem,
   useNewGroupClosesWithPage,
   preSessionNavigator,
@@ -532,6 +533,7 @@ function fleetShellChrome({
         selection={selection}
         renderStuckActions={stuckRailActions(snapshot.feeds)}
         renderRowShell={railRowShell(snapshot.feeds)}
+        terminals={<TerminalGroup feeds={snapshot.feeds} />}
         railNotices={<><OperatorAskIndicator connecting={snapshot.transport.state === "connecting"} pinned /><RestartNotices rows={snapshot.agents} /></>}
         railGroups={railGroups}
         pinnedMachines={pinnedMachineNames(snapshot.feeds)}
