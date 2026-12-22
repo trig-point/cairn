@@ -1326,7 +1326,7 @@ void test("CAI-6545: an ask stores one command as posted, and a command it could
     [{ command: { ...command, text: `${longest}x` } }, "Command must be at most 4,000 characters"],
     // 2001 characters to a reader, 4002 as the connector counts them.
     [{ command: { ...command, text: "😀".repeat(2_001) } }, "Command must be at most 4,000 characters"],
-    [{ command, reviewRound: { repository: "a/b", pr: 1, round: 1 }, reviewAnswers: ["a", "b", "c"] }, "A review round ask cannot hold a command"],
+    [{ command, reviewRound: { repository: "a/b", pr: 1, round: 2 }, reviewAnswers: ["a", "b", "c"] }, "A review round ask cannot hold a command"],
   ];
   const fresh = randomUUID();
   for (const [extra, message] of refused) assert.equal(await send(post(fresh, extra)), message);
@@ -1335,9 +1335,18 @@ void test("CAI-6545: an ask stores one command as posted, and a command it could
   const parses = (extra: object) => operatorAskRequestSchema.safeParse({ type: "operator.ask.request", requestId: "r", operation: post(id, extra) }).success;
   assert.equal(parses({ command }), true);
   for (const field of ["nodeId", "folder", "text"] as const) {
-    for (const bad of ["", "   ", "/a\nb", "/a\u0007b", "/a\u202eb", "/a\u200bb", "/a\u2028b", "/a\u2029b"]) {
+    for (const bad of ["", "   ", "/a\nb", "/a\u0007b", "/a\u202eb", "/a\u200bb", "/a\u2028b", "/a\u2029b",
+      // Each looks like nothing or like a space, so the operator would not see what runs.
+      "/a\u034fb", "\u3164", "/a\u3164b", "/a\u115fb", "/a\u2800b", "/a\u00a0b", "/a\u3000b", "/a\u202fb", "/a\ufe0fb", "/a\u{e0041}b", "/a\ud800b"]) {
       assert.equal(parses({ command: { ...command, [field]: bad } }), false, `${field} ${JSON.stringify(bad)}`);
     }
+    for (const good of ["/srv/m/\u00dcbung", "/srv/m/U\u0308bung", "/\u4ed3\u5e93", "/a \u{1f680} b", "/a \u201cb\u201d"]) {
+      assert.equal(parses({ command: { ...command, [field]: good } }), true, `${field} ${JSON.stringify(good)}`);
+    }
+  }
+  for (const [field, longestField] of [["nodeId", 120], ["folder", 1_024]] as const) {
+    assert.equal(parses({ command: { ...command, [field]: "x".repeat(longestField) } }), true, field);
+    assert.equal(parses({ command: { ...command, [field]: "x".repeat(longestField + 1) } }), false, field);
   }
 });
 

@@ -164,10 +164,14 @@ const postedRepositoryField = { ...nonEmptyStringField, optional: true } as cons
 export const OPERATOR_ASKS_PATH = "/operator-asks";
 const askIdField = { kind: "string", pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" } as const;
 const askTextField = { kind: "string", pattern: "^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$" } as const;
-const askCommandLineField = { kind: "string", pattern: "^(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+$" } as const;
+// The operator has to see what runs, so nothing that shows as nothing or as a plain space is taken.
+const askCommandCharacters = "(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Default_Ignorable_Code_Point}"
+  + "\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000\\u2800]+$";
+const askCommandLineField = (longest?: number) =>
+  ({ kind: "string", pattern: `^${longest === undefined ? "" : `(?=.{1,${longest}}$)`}${askCommandCharacters}` }) as const;
 /** The one command an ask offers the operator to run. */
 const askCommandField = { kind: "object", optional: true, fields: {
-  nodeId: askCommandLineField, folder: askCommandLineField, text: askCommandLineField,
+  nodeId: askCommandLineField(120), folder: askCommandLineField(1024), text: askCommandLineField(),
 } } as const;
 /** The latest click on an ask's command. It holds no command and no output. */
 const askRunFields = {
