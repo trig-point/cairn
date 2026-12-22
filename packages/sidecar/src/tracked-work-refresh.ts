@@ -199,7 +199,7 @@ export class TrackedWorkRefresher {
     this.#held.delete(connectionId);
   }
 
-  /** Not awaited by the pass, so a slow answer delays no item. */
+  /** Not awaited by the pass, so a slow answer does not delay any item. */
   readTeamKeys(connectionId: string): void {
     const driver = this.#driverOf(connectionId);
     if (this.#teamKeys === undefined || driver === undefined || !readsTeamKeys(driver)) return;
