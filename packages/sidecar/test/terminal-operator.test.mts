@@ -9,6 +9,9 @@ import type { RouterHandlerContext } from "../src/router/router.ts";
 import { MachineAuthorityRegistry, type AuthorityDispatcherPort } from "../src/connector-uplink/machine-authority.ts";
 import { TerminalProtection, TerminalRecord } from "../src/terminal-record.ts";
 import { createTerminalOperator } from "../src/terminal-operator.ts";
+import { createTerminalView } from "../src/terminal-view.ts";
+import { PaneFrameRing, type PaneFrame, type PaneFrameListener, type PaneFrameSource, type PaneSourceFailureListener } from "../src/attach/index.ts";
+import type { PaneSourceProvider, PaneSourceTarget } from "../src/attach/pane-sources.ts";
 
 const NODE = "member-a";
 const pane = { workspaceId: "w1", paneId: "p1", terminalId: "t1" };
@@ -87,7 +90,7 @@ function world(context: TestContext) {
   };
   /** The machine keeps its leg but has not acknowledged the fence. */
   const unready = () => authority.credentialGenerationChanged([NODE]);
-  return { record, operator, protection, page, rows, actions, sent, sendChecks, deadlines, answer, clock, holdFolder, unready };
+  return { record, authority, operator, protection, page, rows, actions, sent, sendChecks, deadlines, answer, clock, holdFolder, unready };
 }
 
 const ok = (result: object) => ({ outcome: "ok", cause: "reply", result });
@@ -416,4 +419,172 @@ void test("an open ended by the sidecar's deadline keeps its row while Herdr may
     }
     assert.equal(state.actions().filter((action) => action === "terminal.open").length, 1, later);
   }
+});
+
+/** A pane source that says when its last listener has left. */
+function paneSource() {
+  const listeners = new Set<Readonly<{ frame: PaneFrameListener; failure?: PaneSourceFailureListener | undefined }>>();
+  const released = Promise.withResolvers<void>();
+  let epoch = 0;
+  const frame = (text: string, full: boolean, sequence: number): PaneFrame =>
+    ({ observationEpoch: epoch, sequence, full, geometry: { width: 80, height: 24 }, bytes: Buffer.from(text) });
+  const source: PaneFrameSource = {
+    subscribe: (listener, failure) => {
+      const entry = { frame: listener, failure };
+      listeners.add(entry);
+      return () => {
+        listeners.delete(entry);
+        if (listeners.size === 0) released.resolve();
+      };
+    },
+    readSnapshot: () => {
+      epoch += 1;
+      return Promise.resolve(frame("screen", true, 1));
+    },
+  };
+  return {
+    source,
+    released: released.promise,
+    listening: () => listeners.size,
+    output: (text: string) => { for (const entry of [...listeners]) entry.frame(frame(text, false, 2)); },
+    fail: (reason: string) => { for (const entry of [...listeners]) entry.failure?.({ kind: "observation-failed", reason }); },
+  };
+}
+
+function viewWorld(context: TestContext, pane: ReturnType<typeof paneSource> = paneSource()) {
+  const state = world(context);
+  state.record.insertPending({ id: "one", nodeId: NODE, folder: "/work/repo", label: "repo", openDeadline: 0 });
+  state.record.markOpen("one", { workspaceId: "w1", paneId: "p1", terminalId: "t1" });
+  const targets: PaneSourceTarget[] = [];
+  const paneSources: PaneSourceProvider = { open: (target, bytes) => {
+    targets.push(target);
+    return { kind: "opened", source: pane.source, ring: new PaneFrameRing(bytes) };
+  } };
+  const view = createTerminalView({ record: state.record, authority: state.authority, paneSources, readDeadlineMs: 1_000,
+    stream: { maxQueueBytes: 65_536, stalledSendTimeoutMs: 1_000, maxFrameRingBytes: 65_536, rebaselineTimeoutMs: 1_000 },
+    diagnostics: () => undefined, monotonicNow: () => state.clock.now });
+  const viewer = (access: Partial<RouterHandlerContext> = { operatorAuthenticated: true }) => {
+    const frames: Reply[] = [];
+    const waiting: ((frame: Reply) => void)[] = [];
+    const deliver = (frame: ServerMessage): void => {
+      const parsed = serverMessageSchema.parse(frame) as unknown as Reply;
+      const waiter = waiting.shift();
+      if (waiter === undefined) frames.push(parsed);
+      else waiter(parsed);
+    };
+    const caller = { nodeIdDefault: "host", ownerId: "operator", ...access, send: deliver,
+      sendWithCompletion: (frame: ServerMessage) => { deliver(frame); return Promise.resolve(); } } as unknown as RouterHandlerContext;
+    const next = () => frames.length > 0 ? Promise.resolve(frames.shift()!)
+      : new Promise<Reply>((resolve) => { waiting.push(resolve); });
+    const attach = (extra: object = {}) => view.attach(clientMessageSchema.parse(
+      { type: "pane.attach", requestId: "a", operatorTerminalId: "one", ...extra }) as never, caller);
+    const detach = () => view.detach({ type: "pane.detach", requestId: "d", operatorTerminalId: "one" }, caller);
+    const recent = async () => {
+      const handler = view.dispositions["terminal.recent.read"];
+      if (handler.kind !== "handler") throw new Error("unsupported");
+      await handler.handle({ type: "terminal.recent.read", requestId: "s", id: "one" }, caller, 0);
+      return next();
+    };
+    const streaming = async () => {
+      attach();
+      return [await next(), await next()];
+    };
+    return { caller, frames, next, attach, detach, recent, streaming };
+  };
+  return { ...state, view, pane, targets, viewer };
+}
+
+void test("a terminal attach streams the recorded pane under the terminal ID and takes no lease", async (context) => {
+  const state = viewWorld(context);
+  const page = state.viewer();
+  const [attached, snapshot] = await page.streaming();
+  assert.deepEqual(attached, { type: "pane.attached", requestId: "a", operatorTerminalId: "one", sequence: 0 });
+  assert.deepEqual([snapshot?.type, snapshot?.operatorTerminalId, snapshot?.paneId], ["pane.snapshot", "one", undefined]);
+  state.pane.output("typed");
+  const output = await page.next();
+  assert.deepEqual([output.type, output.operatorTerminalId, output.paneId], ["pane.output", "one", undefined]);
+  assert.deepEqual(state.targets, [{ nodeId: NODE, sessionId: "terminal:one", paneId: "p1", expectedTerminalId: "t1" }]);
+  assert.equal(state.authority.inspect(NODE).holders.size, 0);
+  assert.deepEqual(state.sent, []);
+});
+
+void test("a stream stops when operator access ends, and the frame that arrives after it is not sent", async (context) => {
+  const state = viewWorld(context);
+  const access = { email: "operator", expiresAt: Number.MAX_SAFE_INTEGER };
+  const page = state.viewer({ operatorAccess: access as never });
+  await page.streaming();
+  access.expiresAt = 0;
+  state.pane.output("secret");
+  const sent = await Promise.race([state.pane.released.then(() => "released"), page.next()]);
+  assert.equal(sent, "released");
+});
+
+void test("the source's reason ends a terminal stream, before its first screen and after it", async (context) => {
+  const gone = { type: "error", requestId: "a", code: "not-found", message: "The terminal's pane is gone" };
+  const streaming = viewWorld(context);
+  const page = streaming.viewer();
+  await page.streaming();
+  streaming.pane.fail(gone.message);
+  assert.deepEqual(await page.next(), gone);
+  await streaming.pane.released;
+
+  const pane = paneSource();
+  const opening = viewWorld(context, { ...pane, source: { ...pane.source, readSnapshot: () => {
+    pane.fail(gone.message);
+    return Promise.reject(new Error("unavailable"));
+  } } });
+  const early = opening.viewer();
+  early.attach();
+  assert.deepEqual(await early.next(), gone);
+  await pane.released;
+  assert.deepEqual(early.frames, []);
+});
+
+void test("a detach, a second attach and a disconnect each release a terminal stream", async (context) => {
+  const state = viewWorld(context);
+  const page = state.viewer();
+  await page.streaming();
+  await page.streaming();
+  assert.equal(state.pane.listening(), 2, "one stream: its pane feed and its reason watcher");
+  page.detach();
+  assert.deepEqual(await page.next(), { type: "pane.detached", requestId: "d", operatorTerminalId: "one" });
+  assert.equal(state.pane.listening(), 0);
+  page.detach();
+  assert.equal((await page.next()).code, "not-found");
+  await page.streaming();
+  state.view.disconnect(page.caller);
+  assert.equal(state.pane.listening(), 0);
+});
+
+void test("a terminal stream and scrollback are refused to a non-operator, with a size, or for no open terminal", async (context) => {
+  const state = viewWorld(context);
+  const lane = state.viewer({ laneNodeId: NODE });
+  lane.attach();
+  assert.equal((await lane.next()).code, "unauthorized");
+  lane.detach();
+  assert.equal((await lane.next()).code, "unauthorized");
+  assert.equal((await lane.recent()).code, "unauthorized");
+  const page = state.viewer();
+  page.attach({ geometry: { width: 80, height: 24 } });
+  assert.equal((await page.next()).code, "validation-failed");
+  page.attach({ operatorTerminalId: "other" });
+  assert.equal((await page.next()).code, "not-found");
+  assert.deepEqual([state.targets, state.sent], [[], []]);
+  for (const type of ["pane.attach", "pane.detach", "terminal.recent.read"] as const) assert.equal(LANE_MESSAGE_TYPES.has(type), false, type);
+});
+
+void test("scrollback is read from a terminal's pane the feed does not list, only while access holds", async (context) => {
+  const state = viewWorld(context);
+  const rows = ok({ text: "$ ls", truncated: false, coverage: "complete" });
+  state.answer("pane.read", rows);
+  const access = { email: "operator", expiresAt: Number.MAX_SAFE_INTEGER };
+  const page = state.viewer({ operatorAccess: access as never });
+  assert.deepEqual(await page.recent(), { type: "terminal.recent", requestId: "s", id: "one", text: "$ ls", truncated: false, coverage: "complete" });
+  assert.deepEqual(state.sent, [{ action: "pane.read", payload: { paneId: "p1", source: "recent", lines: 1_000, expectedTerminalId: "t1" } }]);
+  const held = Promise.withResolvers<Reply>();
+  state.answer("pane.read", held.promise);
+  const pending = page.recent();
+  access.expiresAt = 0;
+  held.resolve(rows);
+  assert.equal((await pending).code, "unauthorized");
 });

@@ -286,10 +286,11 @@ export class PaneFrameRing {
   }
 }
 
-export type PaneStreamMessage =
-  | PaneSnapshotMessage
-  | PaneOutputMessage
-  | PaneResyncRequiredMessage;
+/** Stream frames as built here, by pane; a terminal view renames the address on the way out. */
+export type PaneStreamMessage = Extract<
+  PaneSnapshotMessage | PaneOutputMessage | PaneResyncRequiredMessage,
+  { paneId: string }
+>;
 
 export interface PaneAttachClient {
   send(message: PaneStreamMessage): void | Promise<void>;
@@ -407,7 +408,7 @@ class BoundedClientQueue {
   }
 
   public failWithResync(
-    message: PaneResyncRequiredMessage,
+    message: Extract<PaneStreamMessage, { type: "pane.resync-required" }>,
     stalledSendTimeoutMs: number,
     closeReason: string,
   ): void {
@@ -1410,7 +1411,7 @@ export async function attachPane(
       snapshotGeometry = pendingFrame.geometry;
       snapshotEpochReason = pendingEvent.epochReason;
     }
-    const snapshotMessage: PaneSnapshotMessage = {
+    const snapshotMessage: Extract<PaneStreamMessage, { type: "pane.snapshot" }> = {
       type: "pane.snapshot",
       requestId: options.requestId,
       paneId: options.paneId,

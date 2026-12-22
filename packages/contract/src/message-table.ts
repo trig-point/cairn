@@ -1038,6 +1038,25 @@ export const wireMessageTable = {
       terminals: { kind: "array", items: { kind: "object", fields: terminalRowFields } },
     },
   },
+  "terminal.recent.read": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "terminal.recent.read" },
+      requestId: requestIdField,
+      id: terminalIdField,
+    },
+  },
+  "terminal.recent": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "terminal.recent" },
+      requestId: requestIdField,
+      id: terminalIdField,
+      text: { kind: "string" },
+      truncated: { kind: "boolean" },
+      coverage: { kind: "enum", values: PANE_READ_COVERAGES, optional: true },
+    },
+  },
   "fleet.rail-groups.request": {
     direction: "client-to-server",
     fields: {
@@ -1496,18 +1515,18 @@ export const wireMessageTable = {
       requestId: requestIdField,
     },
   },
+  // A plain terminal is named by its recorded ID alone, so no message can name its stream key.
   "pane.attach": {
     direction: "client-to-server",
     fields: {
       type: { kind: "literal", value: "pane.attach" },
       requestId: requestIdField,
-      nodeId: nodeIdField,
-      paneId: requiredIdentifier,
       geometry: { ...paneGeometryField, optional: true },
     },
     variants: [
-      { sessionId: requiredIdentifier },
-      { occurrenceId: occurrenceIdField },
+      { nodeId: nodeIdField, paneId: requiredIdentifier, sessionId: requiredIdentifier },
+      { nodeId: nodeIdField, paneId: requiredIdentifier, occurrenceId: occurrenceIdField },
+      { operatorTerminalId: terminalIdField },
     ],
   },
   "pane.resize": {
@@ -1530,12 +1549,11 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "pane.detach" },
       requestId: requestIdField,
-      nodeId: nodeIdField,
-      paneId: requiredIdentifier,
     },
     variants: [
-      { sessionId: requiredIdentifier },
-      { occurrenceId: occurrenceIdField },
+      { nodeId: nodeIdField, paneId: requiredIdentifier, sessionId: requiredIdentifier },
+      { nodeId: nodeIdField, paneId: requiredIdentifier, occurrenceId: occurrenceIdField },
+      { operatorTerminalId: terminalIdField },
     ],
   },
   // A read of the pane's most recent rows on its own machine. Like attach, it holds no lease
@@ -2533,13 +2551,12 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "pane.attached" },
       requestId: requestIdField,
-      paneId: requiredIdentifier,
-      epoch: epochField,
       sequence: sequenceField,
     },
     variants: [
-      { sessionId: requiredIdentifier },
-      { occurrenceId: occurrenceIdField },
+      { paneId: requiredIdentifier, epoch: epochField, sessionId: requiredIdentifier },
+      { paneId: requiredIdentifier, epoch: epochField, occurrenceId: occurrenceIdField },
+      { operatorTerminalId: terminalIdField },
     ],
   },
   "pane.snapshot": {
@@ -2547,7 +2564,6 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "pane.snapshot" },
       requestId: requestIdField,
-      paneId: requiredIdentifier,
       epoch: epochField,
       sequence: sequenceField,
       truncated: { kind: "boolean" },
@@ -2558,12 +2574,12 @@ export const wireMessageTable = {
       epochReason: paneEpochReasonField,
       data: base64BytesField,
     },
+    variants: [{ paneId: requiredIdentifier }, { operatorTerminalId: terminalIdField }],
   },
   "pane.output": {
     direction: "server-to-client",
     fields: {
       type: { kind: "literal", value: "pane.output" },
-      paneId: requiredIdentifier,
       epoch: epochField,
       sequence: sequenceField,
       full: paneFrameFullField,
@@ -2571,12 +2587,12 @@ export const wireMessageTable = {
       epochReason: paneEpochReasonField,
       data: base64BytesField,
     },
+    variants: [{ paneId: requiredIdentifier }, { operatorTerminalId: terminalIdField }],
   },
   "pane.resync-required": {
     direction: "server-to-client",
     fields: {
       type: { kind: "literal", value: "pane.resync-required" },
-      paneId: requiredIdentifier,
       epoch: epochField,
       sequence: sequenceField,
       epochReason: paneEpochReasonField,
@@ -2585,6 +2601,7 @@ export const wireMessageTable = {
         values: ["slow-consumer", "history-overflow", "stream-closed", "frame-too-large"],
       },
     },
+    variants: [{ paneId: requiredIdentifier }, { operatorTerminalId: terminalIdField }],
   },
   // `geometry` is what the pane holds after the control disconnected, which may differ from the
   // request: a sole herdr shell client restores its own size on disconnect (`outcome: "reverted"`).
@@ -2608,11 +2625,11 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "pane.detached" },
       requestId: requestIdField,
-      paneId: requiredIdentifier,
     },
     variants: [
-      { sessionId: requiredIdentifier },
-      { occurrenceId: occurrenceIdField },
+      { paneId: requiredIdentifier, sessionId: requiredIdentifier },
+      { paneId: requiredIdentifier, occurrenceId: occurrenceIdField },
+      { operatorTerminalId: terminalIdField },
     ],
   },
   // The daemon's recent rows as it returned them. truncated is false only when the connector proved

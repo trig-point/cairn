@@ -672,12 +672,12 @@ async function main(): Promise<void> {
     );
     assert.equal(attached.message.type, "pane.attached");
     assert.equal("sessionId" in attached.message ? attached.message.sessionId : null, identity.sessionId);
-    assert.equal(attached.message.paneId, identity.paneId);
+    assert.equal("paneId" in attached.message ? attached.message.paneId : null, identity.paneId);
 
     const snapshot = await rig.consumer.waitFor(
       (message) => message.type === "pane.snapshot"
         && message.requestId === attachRequestId
-        && message.paneId === identity.paneId,
+        && "paneId" in message && message.paneId === identity.paneId,
       "pane.snapshot with full baseline",
     );
     assert.equal(snapshot.message.type, "pane.snapshot");
@@ -692,7 +692,7 @@ async function main(): Promise<void> {
     await printMarker(SECOND_MARKER);
     const diff = await rig.consumer.waitFor(
       (message) => message.type === "pane.output"
-        && message.paneId === identity.paneId
+        && "paneId" in message && message.paneId === identity.paneId
         && !message.full
         && paneBytes({ raw: "", message, arrivedAtMs: Date.now() }).includes(Buffer.from(SECOND_MARKER)),
       `pane.output carrying ${SECOND_MARKER}`,

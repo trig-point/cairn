@@ -171,6 +171,14 @@ sidecar sends an open or close only under a per-request operator grant, with no 
 names the recorded pane and terminal, and a connector's `not-found` reaches the operator as "Close this
 terminal in Herdr". A list covers every machine and is sent again when the record changes.
 
+A browser watches a terminal with `pane.attach` and stops with `pane.detach`, naming only
+`operatorTerminalId`, with no size. `pane.attached`, `pane.snapshot`, `pane.output`, `pane.resync-required`
+and `pane.detached` then carry that ID in place of the pane. A stream takes no lease and never enters the
+roster. When the machine ends it, the attach's `requestId` gets an error carrying the machine's reason,
+such as "The terminal's pane is gone". `terminal.recent.read` (`id`) answers `terminal.recent` with the
+pane's recent rows. Each needs a live operator, checked before dispatch and on every pushed frame. A
+stream whose access ended is released at its next frame, and nothing is sent after the access ended.
+
 Non-operators get no feed row and no lease frame for an agent in a recorded pane; a lease frame whose
 pane cannot be found is withheld on a machine with a recorded terminal. A row already sent that
 becomes hidden is followed by `agent.gone`, and one visible again is sent. After an operator's sign-in

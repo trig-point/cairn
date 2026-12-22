@@ -9,6 +9,8 @@ import {
 } from "@cairn/contract/fleet";
 import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSocket, type FakeSocket } from "./support/fake-socket.mts";
+import { HerdrDaemonResponseError } from "@cairn/herdr-client";
+import daemonFrames from "./fixtures/agent-forget-daemon-frames.json" with { type: "json" };
 
 const CREDENTIAL: MachineCredential = { nodeId: "node-a", secret: "node-a-secret-value-here" };
 const OBSERVATION_ID = "observation-1";
@@ -337,5 +339,78 @@ void test("a checked terminal outlives an agent listing and goes with its pane o
     assert.equal(await typed(2), 4, "a new feed generation");
   } finally {
     await connector.stop();
+  }
+});
+
+/** What a real Herdr answered for a pane that is gone. */
+function paneNotFound(node: unknown): { code: string; message: string } {
+  for (const value of Object.values(node as object)) {
+    if (typeof value !== "object" || value === null) continue;
+    const reply = value as { code?: unknown; message?: string };
+    if (reply.code === "pane_not_found") return reply as { code: string; message: string };
+    const found = paneNotFound(value);
+    if (found !== undefined) return found;
+  }
+  return undefined as never;
+}
+
+function failureReasons(control: FakeSocket): string[] {
+  return control.sent.filter((text) => text.includes("connector.observation.failed"))
+    .map((text) => (JSON.parse(text) as { reason: string }).reason);
+}
+
+void test("a terminal pane that goes while it streams fails with the reason the check gives", async () => {
+  const dialled: FakeSocket[] = [];
+  const world = fakeObservations();
+  const gone = paneNotFound(daemonFrames);
+  let present = true;
+  const connector = supersedeConnector(dialled, world, { daemonClient: { request: () => present
+    ? Promise.resolve({ pane: { terminal_id: "term-a" } })
+    : Promise.reject(new HerdrDaemonResponseError(gone.code, gone.message)) } });
+  try {
+    connector.start();
+    const control = openControl(dialled, { expectedTerminalId: "term-a" });
+    dialled[1]!.open();
+    await settle();
+    world.latest().emit({ sequence: 1, full: true, bytes: Buffer.from("BASELINE") });
+    await settle();
+    present = false;
+    world.latest().drop("pane exited");
+    await settle();
+    assert.deepEqual(failureReasons(control), ["The terminal's pane is gone"]);
+  } finally {
+    await connector.stop();
+  }
+});
+
+void test("a refresh, a reopen and a close that arrive during the identity check observe at most once", async () => {
+  const rows = [
+    ["refresh", [{ type: "connector.observe.refresh", observationId: OBSERVATION_ID, reason: "resubscribe" }], 1],
+    ["reopen", [{ type: "connector.observe.open", observationId: OBSERVATION_ID, sessionId: "session-a", paneId: "w0P:p1", expectedTerminalId: "term-a" }], 1],
+    ["close", [{ type: "connector.observe.close", observationId: OBSERVATION_ID }], 0],
+  ] as const;
+  for (const [name, frames, observed] of rows) {
+    const dialled: FakeSocket[] = [];
+    const world = fakeObservations();
+    const reads: (() => void)[] = [];
+    const connector = supersedeConnector(dialled, world, { daemonClient: { request: () => new Promise((resolve) => {
+      reads.push(() => resolve({ pane: { terminal_id: "term-a" } }));
+    }) } });
+    try {
+      connector.start();
+      const control = openControl(dialled, { expectedTerminalId: "term-a" });
+      dialled[1]!.open();
+      await settle();
+      for (const frame of frames) control.receive(serializeFrame(frame));
+      for (const socket of dialled.slice(2)) socket.open();
+      await settle();
+      assert.equal(world.observations.length, 0, `${name}: nothing observes before a check answers`);
+      for (const read of reads) read();
+      await settle();
+      assert.equal(world.observations.length, observed, name);
+      assert.deepEqual(failureReasons(control), [], name);
+    } finally {
+      await connector.stop();
+    }
   }
 });

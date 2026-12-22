@@ -611,7 +611,7 @@ function reduceDetachedMessage(
     return noChange(state);
   }
   if (
-    message.paneId !== state.paneId
+    !("paneId" in message) || message.paneId !== state.paneId
     || ("sessionId" in message
       ? message.sessionId !== state.sessionId || state.occurrenceId !== undefined
       : message.occurrenceId !== state.occurrenceId)
@@ -644,7 +644,7 @@ function reduceSnapshotMessage(
   if (message.type !== "pane.snapshot") {
     return noChange(state);
   }
-  if (message.paneId !== state.paneId || !activeRequestMatches(state, message.requestId)) {
+  if (!("paneId" in message) || message.paneId !== state.paneId || !activeRequestMatches(state, message.requestId)) {
     return noChange(state);
   }
   const frame = reducePaneFrame(state.reducerState, message);
@@ -713,7 +713,7 @@ function reduceResyncRequiredMessage(
     return noChange(state);
   }
   if (
-    message.paneId !== state.paneId
+    !("paneId" in message) || message.paneId !== state.paneId
     || !(
       state.connectionState === "connecting"
       || state.connectionState === "attached"

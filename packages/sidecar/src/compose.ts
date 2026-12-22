@@ -29,6 +29,7 @@ import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDes
 import { createAgentRolesDisposition, SenderIdentityStore, storedRoleLookup } from "./sender-identity.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
+import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { homedir } from "node:os";
@@ -1522,7 +1523,14 @@ async function composeStartedSidecar(
     diagnostics, departureDeadlineMs: config.kill.deadlineMilliseconds, timer: options.fenceReadinessTimer }, config.sidecar.laneAutoClose);
   const checkStartPane = composeStartPaneCheck(machineAuthority, launchGeneration, config.input.deliveryTimeoutMilliseconds,
     options.fenceReadinessClock, options.fenceReadinessTimer);
+  const terminalView = createTerminalView({ record: terminalRecord, authority: machineAuthority, paneSources,
+    stream: { maxQueueBytes: config.attach.maxQueueBytes,
+      stalledSendTimeoutMs: config.attach.stalledSendTimeoutMilliseconds,
+      maxFrameRingBytes: config.attach.maxFrameRingBytes,
+      rebaselineTimeoutMs: config.attach.rebaselineTimeoutMilliseconds },
+    readDeadlineMs: config.input.recentReadDeadlineMilliseconds, diagnostics });
   const controller = new FeedLeaseRouterController(consumer, leases, diagnostics, {
+    terminalView,
     leaseResumeWindowMs: config.lease.resumeWindowMilliseconds,
     paneSources,
     paneAttachOptions: {
@@ -1640,6 +1648,7 @@ async function composeStartedSidecar(
       } },
       "fleet.rail-groups.request": railGroups.disposition,
       ...terminalOperator.dispositions,
+      ...terminalView.dispositions,
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
         diagnostics, fleet: () => readFleet(consumer, stampsTickets, machineNameFor),

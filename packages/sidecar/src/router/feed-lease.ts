@@ -90,6 +90,7 @@ import type { DirectoryListingPort } from "../directory/index.ts";
 import {
   type PaneRecentReader,
 } from "../pane-recent/index.ts";
+import type { createTerminalView } from "../terminal-view.ts";
 import type { SessionListReader } from "../session-list/index.ts";
 import {
   type SessionTranscriptReader,
@@ -156,6 +157,7 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   // The config names no corpus: every corpus request answers no-corpus instead of reading a tree (CAI-2060).
   noCorpusConfigured?: boolean;
   paneRecentReader?: Pick<PaneRecentReader, "read">;
+  terminalView?: Pick<ReturnType<typeof createTerminalView>, "attach" | "detach" | "disconnect">;
   sessionListReader?: Pick<SessionListReader, "list">;
   transcriptReader?: TranscriptReaderPort;
   glossary?: GlossaryDefiner;
@@ -258,6 +260,7 @@ export class FeedLeaseRouterController {
   private readonly corpusPublication: CorpusPublicationSource | undefined;
   private readonly noCorpusConfigured: boolean;
   private readonly paneRecentReader: Pick<PaneRecentReader, "read"> | undefined;
+  private readonly terminalView: FeedLeaseRouterControllerOptions["terminalView"];
   private readonly sessionListReader: Pick<SessionListReader, "list"> | undefined;
   private readonly transcriptReader: TranscriptReaderPort | undefined;
   private readonly glossary: GlossaryDefiner | undefined;
@@ -309,6 +312,7 @@ export class FeedLeaseRouterController {
     this.corpusPublication = options.corpusPublication;
     this.noCorpusConfigured = options.noCorpusConfigured === true;
     this.paneRecentReader = options.paneRecentReader;
+    this.terminalView = options.terminalView;
     this.sessionListReader = options.sessionListReader;
     this.transcriptReader = options.transcriptReader;
     this.glossary = options.glossary;
@@ -361,6 +365,7 @@ export class FeedLeaseRouterController {
       "terminal.open": { kind: "unsupported" },
       "terminal.close": { kind: "unsupported" },
       "terminal.list.subscribe": { kind: "unsupported" },
+      "terminal.recent.read": { kind: "unsupported" },
       "agent.roles.request": { kind: "unsupported" },
       "operator.ask.request": { kind: "unsupported" },
       "operator.ruling.request": { kind: "unsupported" },
@@ -384,11 +389,13 @@ export class FeedLeaseRouterController {
       },
       "pane.attach": {
         kind: "handler",
-        handle: (message, context) => this.beginPaneAttach(message, context),
+        handle: (message, context) => "operatorTerminalId" in message
+          ? this.terminalView?.attach(message, context) : this.beginPaneAttach(message, context),
       },
       "pane.detach": {
         kind: "handler",
-        handle: (message, context) => this.detachPane(message, context),
+        handle: (message, context) => "operatorTerminalId" in message
+          ? this.terminalView?.detach(message, context) : this.detachPane(message, context),
       },
       "pane.recent.read": this.paneRecentDisposition(),
       "agent.sessions.list": this.sessionListDisposition(),
@@ -614,6 +621,7 @@ export class FeedLeaseRouterController {
       void this.corpusReaderPort?.releaseTraversalOwner?.(traversalOwner).catch(this.diagnostics);
     }
     this.releasePaneAttachments(context);
+    this.terminalView?.disconnect(context);
     this.removeFeedSubscriptions(context);
     this.killHandler?.connectionClosed(context);
     this.connectionAborts.get(context)?.abort();
@@ -766,7 +774,7 @@ export class FeedLeaseRouterController {
     }
   }
 
-  private beginPaneAttach(message: PaneAttachMessage, context: RouterHandlerContext): void {
+  private beginPaneAttach(message: Extract<PaneAttachMessage, { nodeId: string }>, context: RouterHandlerContext): void {
     if (!this.isLiveConnection(context)) {
       return;
     }
@@ -848,7 +856,7 @@ export class FeedLeaseRouterController {
     this.releasePaneAttachment(predecessor);
   }
 
-  private detachPane(message: PaneDetachMessage, context: RouterHandlerContext): void {
+  private detachPane(message: Extract<PaneDetachMessage, { nodeId: string }>, context: RouterHandlerContext): void {
     if (!this.isLiveConnection(context)) {
       return;
     }
