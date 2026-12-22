@@ -125,7 +125,8 @@ function claudeEventSurprises(event: Json, tools: readonly string[]): string[] {
   });
 }
 
-function unqualifiedReason(surprises: ReadonlySet<string>): string {
+function unqualifiedReason(found: ReadonlySet<string>, startMissing: boolean): string {
+  const surprises = startMissing ? new Set([...found, "missing start event"]) : found;
   const base = "CLI tool configuration is unqualified";
   if (surprises.size === 0) return base;
   const more = surprises.size > 5 ? `, and ${surprises.size - 5} more` : "";
@@ -231,6 +232,9 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
     for (const found of claudeEventSurprises(event, tools)) surprises.add(found);
     unexpectedTools ||= surprises.size > 0;
   }
+  function startMissing(code: number | null): boolean {
+    return cli === "claude" && !claudeInit && code === 0;
+  }
   function readMuse(event: Json): void {
     const kind = event.payload_type;
     const payload = record(event.payload);
@@ -291,9 +295,8 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
       }
     },
     finish(exit): SeatOutcome {
-      if (unexpectedTools || (toolFree && (exit.droppedRow || (cli === "claude" && !claudeInit && exit.code === 0)))) {
-        if (cli === "claude" && !claudeInit && exit.code === 0) surprises.add("missing start event");
-        return { status: "unavailable", reason: unqualifiedReason(surprises) };
+      if (unexpectedTools || (toolFree && (exit.droppedRow || startMissing(exit.code)))) {
+        return { status: "unavailable", reason: unqualifiedReason(surprises, startMissing(exit.code)) };
       }
       if (failed || exit.code !== 0) {
         const blocked = subscriptionFailure(exit.code, exit.diagnostic);
