@@ -231,13 +231,15 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
           return undefined;
           }, replySignal, history.length);
         };
-        let frame = request.data;
-        for (;;) {
-          const answered = await exchange(frame);
-          if (answered !== "refused-with-pane") return answered;
-          // Serializing drops the undefined key, and the next refusal is final.
-          frame = { ...frame, operation: { ...frame.operation, pane: undefined } };
+        let reply = await exchange(request.data);
+        if (reply === "refused-with-pane" && operation.action === "post-answer") {
+          const { pane, ...paneless } = operation;
+          void pane;
+          reply = await exchange({ ...request.data, operation: paneless });
         }
+        // Unreachable: only a paned answer asks for the repost.
+        if (reply === "refused-with-pane") throw new Error("Answer refused");
+        return reply;
       } finally { connection.close("terminate"); }
     });
     console.log(replyLine(request.data.operation.action, reply, deliveryOnly));
