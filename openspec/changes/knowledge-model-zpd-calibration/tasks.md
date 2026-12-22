@@ -22,7 +22,7 @@
 
 ## 3. Reachability
 
-- [ ] 3.1 Agents read the knowledge log through a dedicated host read tool, `knowledge_read`. Members forward the read to the host through the corpus read path the document tools already use. It returns the subject estimate, or a term familiarity, from the task 2.2 reader, loads the three logs under the recorder's `_knowledge/` lock, writes nothing, and never creates a topic or term. Tests: a recorded statement reads back with its level and evidence; an unknown subject reads as unknown, not as a level; a member's read is answered by the host; an unreachable or older host gives a named status.
+- [x] 3.1 Agents read the knowledge log through a dedicated host read tool, `knowledge_read`. Members forward the read to the host through the corpus read path the document tools already use. It returns the subject estimate, or a term familiarity, from the task 2.2 reader, loads the three logs under the recorder's `_knowledge/` lock, writes nothing, and never creates a topic or term. Tests: a recorded statement reads back with its level and evidence; an unknown subject reads as unknown, not as a level; a member's read is answered by the host; an unreachable or older host gives a named status. Landed in PR #155, merged as `c68166c07`; on a test machine a host and a member read back a recorded statement, and an older connector got the upgrade message.
 
 ## 4. Consumption
 
