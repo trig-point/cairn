@@ -1898,9 +1898,9 @@ async function listedOnce(run: Awaited<ReturnType<typeof startWith>>, done: (lis
   return listed(run);
 }
 
-void test("two connections give one team key list, naming a config connection that has no workspace by Linear's address name", async () => {
-  const { fetchRequest } = linearByKey({ lin_api_fixture: teamsOf("from-linear", "CAI", "OPS"), lin_api_b: teamsOf("other", "OPS", "WEB") });
-  const run = await startWith("team-keys-two", rowsVault([settingsRow("second", "lin_api_b")]), { fetchRequest, configKeyPath: tokenPath, configNamesNoWorkspace: true });
+void test("connections give one team key list, shared only across workspaces, naming a config connection that has no workspace by Linear's address name", async () => {
+  const { fetchRequest } = linearByKey({ lin_api_fixture: teamsOf("from-linear", "CAI", "OPS"), lin_api_b: teamsOf("other", "OPS", "WEB"), lin_api_c: teamsOf("other", "WEB") });
+  const run = await startWith("team-keys-two", rowsVault([settingsRow("second", "lin_api_b"), settingsRow("third", "lin_api_c")]), { fetchRequest, configKeyPath: tokenPath, configNamesNoWorkspace: true });
   const list = await listedOnce(run, ({ incomplete }) => incomplete === null);
   await run.started.stop();
   assert.deepEqual(list, { teams: ["from-linear/CAI", "from-linear/OPS shared", "other/OPS shared", "other/WEB"], incomplete: null });
