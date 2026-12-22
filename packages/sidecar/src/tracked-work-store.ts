@@ -102,6 +102,11 @@ export type MirrorStatusRead = Readonly<{ outcome: MirrorOutcome; reason: string
 export type StageResult = Readonly<{ kind: "staged" | "unchanged"; row: MirrorRow }> | Readonly<{ kind: "not-found" }> | Busy;
 export type CheckpointResult = Readonly<{ kind: "written"; row: MirrorRow }> | Readonly<{ kind: "conflict"; row: MirrorRow | undefined }> | Busy;
 
+/** The retained rows that name a repository: a project's keel link, completed members' PR links and PR merge reads. */
+export const REPOSITORY_SOURCES = ["keel", "links", "merge"] as const;
+type RepositorySource = (typeof REPOSITORY_SOURCES)[number];
+type RepositoryRead = Readonly<{ repository: string; at: string }>;
+
 /** The store sits beside the fleet state file. */
 export function trackedWorkStorePath(statePath: string): string {
   return `${statePath}.tracked-work`;
@@ -530,6 +535,19 @@ export class TrackedWorkStore {
     return new Map(this.#lost);
   }
 
+  /**
+   * The repositories one source's last good reads name, each at the time the host recorded that read: the source's own
+   * time is when a ticket changed. Throws on a row it cannot read, so a partial read is never taken as the whole.
+   */
+  public repositoryReads(source: RepositorySource): readonly RepositoryRead[] {
+    const role = source === "keel" ? "project" : source;
+    return this.#database.prepare("SELECT good_read_at, good_snapshot FROM observations WHERE role = ? AND good_snapshot IS NOT NULL").all(role)
+      .flatMap((row) => {
+        const at = timestamp.parse(row.good_read_at);
+        return snapshotRepositories(role, JSON.parse(text(row.good_snapshot))).map((repository) => ({ repository, at }));
+      });
+  }
+
   public readObservation<Scope extends RefreshScope>(subject: ExternalRef, scope: Scope): Observation<Scope["role"]> {
     const row = this.#database.prepare(SELECT_OBSERVATION).get(scope.role, subject.connectionId, subject.externalId, scopeKey(scope));
     return row === undefined ? { outcome: "unread" } : readObservation(row, scope.role) as Observation<Scope["role"]>;
@@ -717,6 +735,13 @@ function stamp(
     };
   }
   return snapshot as StoredSnapshot<EvidenceRole>;
+}
+
+function snapshotRepositories(role: "project" | "links" | "merge", value: unknown): readonly string[] {
+  if (role === "merge") return [storedSnapshotSchemas.merge.parse(value).repositoryRef.externalId];
+  if (role === "links") return storedSnapshotSchemas.links.parse(value).links.map(({ prRef }) => prRef.externalId.split("#")[0]!);
+  const { keelSource } = storedSnapshotSchemas.project.parse(value);
+  return keelSource ? [keelSource.repository] : [];
 }
 
 function refKey(ref: ExternalRef): string {

@@ -19,6 +19,11 @@ decodeSocketText,
 machineSubprotocols
 } from "@cairn/contract/fleet";
 import WebSocket,{ type RawData } from "ws";
+import { REPOSITORY_LIST_PATH, repositoryListResponseSchema } from "@cairn/contract";
+import { SecretValue } from "@cairn/contract/config";
+import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
+import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
+import { VALID_TOKEN } from "./helpers.mts";
 import { runClientHello } from "../src/handshake/hello.ts";
 import { ConfigResolutionError,configSchema,type CairnConfig } from "@cairn/contract/config";
 import { composeSidecar as startSidecar,type ComposedSidecar } from "../src/compose.ts";
@@ -708,6 +713,31 @@ void test("a commit that cannot confirm itself stops admission rather than servi
       const reported = world.diagnostics.map((entry) => String(entry)).join("\n");
       assert.ok(reported.includes("admits no further connector"));
       assert.ok(reported.includes("Recovery:"));
+    } finally {
+      await composed.close();
+    }
+  });
+});
+
+void test("a composed host seeds the repository record from tracked work and serves it", async (context) => {
+  await withFleetWorld(async (world) => {
+    context.mock.property(process, "env", { ...process.env, XDG_STATE_HOME: join(world.statePath, "..", "..", "state-home") });
+    await mkdir(join(world.statePath, ".."), { recursive: true });
+    const opened = TrackedWorkStore.open(trackedWorkStorePath(world.statePath));
+    assert.equal(opened.kind, "opened");
+    const begun = opened.store.beginRefresh({ connectionId: "linear", externalId: "project" }, { role: "project" }, "2026-12-01T00:00:00.000Z");
+    assert.equal(begun.kind, "begun");
+    opened.store.commitRefresh(begun.ticket, { outcome: "read", readAt: "2026-12-01T00:00:00.000Z", sourceChangedAt: null,
+      snapshot: { name: "Board", url: `${GITHUB_WEB_ORIGIN}/board`, keelSource: { repository: "octo/keel", changeId: "board" } } });
+    opened.store.close();
+    const base = world.configWith([world.rowA]);
+    const config = { ...base, sidecar: { ...base.sidecar, authToken: new SecretValue(VALID_TOKEN), linear: { connections: {
+      linear: { tokenPath: join(world.statePath, "..", "linear.key"), reviewStates: {}, pullRequestConnectionId: "github", refreshIntervalSeconds: 900 } } } } };
+    const composed = await composeSidecar(world, config, { onDiagnostic: (message) => world.diagnostics.push(message) });
+    try {
+      const { host, port } = composed.address;
+      const answer = await fetch(`http://${host}:${port}${REPOSITORY_LIST_PATH}`, { headers: { authorization: `Bearer ${VALID_TOKEN}` } });
+      assert.deepEqual(repositoryListResponseSchema.parse(await answer.json()).repositories.map((row) => row.repository), ["octo/keel"]);
     } finally {
       await composed.close();
     }

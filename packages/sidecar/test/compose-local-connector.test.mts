@@ -957,6 +957,8 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
     if (options.remoteLeader) await writeFile(parentCredential, JSON.stringify({ nodeId: parentNode, secret: parentSecret }), { mode: 0o600 });
     const baseConfig = world.configWith(options.remoteLeader
       ? [world.localRow, world.remoteRow, { nodeId: parentNode, credentialPath: parentCredential }] : [world.localRow]);
+    // Written before the sidecar starts, which is when the record is first read.
+    const reported = await reportedRepository(world, options.repository);
     const token = new SecretValue(LOCAL_SECRET);
     const composed = await inPhase("composeSidecar", async () => (composeSidecar(world, {
       ...baseConfig,
@@ -977,7 +979,6 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
     const route = { label: "Own login", revision: "a".repeat(64) };
     let savedLaunch: unknown;
     const recordDispatch: HoldStart = deliver => { savedLaunch = launchAtDispatch(world); deliver(); };
-    const reported = await reportedRepository(world, options.repository);
     const connect = () => options.managed === undefined
       ? localActionConnector(world, rosterPath, undefined, receivedFrames, undefined, undefined, recordDispatch, undefined, {}, reported.sendFrame)
       : localActionConnector(world, rosterPath, undefined, receivedFrames, undefined, undefined, recordDispatch, undefined, {

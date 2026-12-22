@@ -1,6 +1,6 @@
 import { performance } from "node:perf_hooks";
 import type { ErrorMessage } from "@cairn/contract";
-import { externalRefSchema, scopeKey, type ExternalRef, type TrackedItem } from "@cairn/contract/tracked-work";
+import { externalRefSchema, keelSourceSchema, scopeKey, type ExternalRef, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPageRequest,
   decodeTrackedWorkSliceRequest,
@@ -163,7 +163,7 @@ export const LANE_READ_WINDOW_MS = 10_000;
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes }> = {},
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
@@ -373,6 +373,12 @@ export function createTrackedWorkDispositions(
     }
   }
 
+  /** Called once the store took the registration, so a source present here has already passed its schema. */
+  function reportKeelSource(input: unknown): void {
+    const keel = keelSourceSchema.safeParse(input);
+    if (keel.success) options.onKeelSource?.(keel.data.repository);
+  }
+
   function register(requestId: string, registrationJson: string, context: RouterHandlerContext): Reply {
     if (!isLiveOperator(context)) return refuse(requestId, "unauthorized", "Tracked work registration denied");
     const store = access?.store();
@@ -408,9 +414,11 @@ export function createTrackedWorkDispositions(
         return refuseInvalid(requestId, result.message);
       case "busy":
         return refuse(requestId, "operation-capacity-exhausted", "Busy, nothing stored. Try again.");
-      case "registered":
+      case "registered": {
+        reportKeelSource(fields.keelSource);
         if (result.created) access.refreshItem(result.itemId);
         return { type: "tracked-work.registered", requestId, itemId: result.itemId, created: result.created };
+      }
     }
   }
 }
