@@ -118,8 +118,10 @@ function world(context: TestContext) {
     };
     const delays = () => [...timers.values()];
     const away = () => authority.legGone(NODE, leg);
+    const open = async (recordId: string) =>
+      call(terminal.dispositions["terminal.open"], { type: "terminal.open", id: recordId, nodeId: NODE, workingDirectory: "/work/repo" }, operatorCaller);
     const close = async (recordId: string) => call(terminal.dispositions["terminal.close"], { type: "terminal.close", id: recordId }, operatorCaller);
-    return { record, protection, authority, asks, runs, ask, post, run, state, type, close, output, tick, delays, away, connect, stop, operatorCaller };
+    return { record, protection, authority, asks, runs, ask, post, run, state, type, close, output, tick, delays, away, connect, stop, operatorCaller, open };
   }
 
   const signedIn = { value: true };
@@ -128,7 +130,8 @@ function world(context: TestContext) {
   const filesHolding = (text: string) => readdirSync(root).filter((name) => readFileSync(join(root, name)).includes(text));
   const mode = (name: string) => statSync(join(root, name)).mode & 0o777;
   const breakDatabase = () => writeFileSync(join(root, "asks.sqlite"), "not a database ".repeat(100));
-  return { start, sent, actions, count, answer, clock, logs, signedIn, filesHolding, mode, breakDatabase };
+  const repairDatabase = () => rmSync(join(root, "asks.sqlite"));
+  return { start, sent, actions, count, answer, clock, logs, signedIn, filesHolding, mode, breakDatabase, repairDatabase };
 }
 
 /** A clicked run whose terminal opened and whose line was answered by `line`. */
@@ -200,35 +203,27 @@ void test("CAI-6526: only a live operator runs a command, and only an open uncha
   assert.deepEqual(state.actions(), []);
 });
 
-void test("CAI-6526: a second click joins the run, and a new run starts only after it ended", async (context) => {
-  const state = await clicked(context);
-  const { sidecar, posted, runId } = state;
-  assert.equal((await sidecar.run(posted, randomUUID())).result!.run!.id, runId, "another click while it runs");
-  assert.equal((await sidecar.run(posted, runId)).result!.run!.id, runId, "the same click again");
-  state.answer("terminal.run.read", exitedWith(0));
-  state.answer("terminal.close", closedOk);
-  state.answer("terminal.list", gone);
-  await sidecar.tick();
-  assert.equal((await sidecar.run(posted, runId)).result!.run!.state, "exited", "the same click after the end");
-  assert.equal(state.count("terminal.open"), 1);
-  state.answer("terminal.open", ok({ ...pane, paneId: "p2", terminalId: "t2" }));
-  state.answer("terminal.run", sentLine);
-  const next = randomUUID();
-  assert.equal((await sidecar.run(posted, next, sidecar.operatorCaller, runId)).result!.run!.state, "opening");
-  await settle();
-  assert.deepEqual([state.count("terminal.open"), state.count("terminal.run"), (await sidecar.state(posted.id))!.id], [2, 2, next]);
-});
-
 void test("CAI-6526: a line proven unsent ends the run as not started and closes its terminal", async (context) => {
-  const cases: [string, Reply, string][] = [
-    ["a shell without a line", ok({ sent: false, shell: "fish" }), "No command line for fish"],
+  const fish = ok({ sent: false, shell: "fish" });
+  const cases: [name: string, line: Reply, note: string, signOut?: boolean][] = [
+    ["a shell without a line", fish, "No command line for fish"],
     ["busy", refused("busy"), "The shell was busy"],
-    ["not found", refused("not-found"), "Machine unavailable"],
+    ["closed while the shell was starting", refused("not-found"), "Terminal closed"],
     ["an old Cairn", { outcome: "unsupported", cause: "reply", reason: {}, message: "Update Cairn on member-a" }, "Update Cairn on member-a"],
+    ["an old Cairn, signed out", { outcome: "unsupported", cause: "reply", reason: {}, message: "Update Cairn on member-a" }, "Update Cairn on member-a", true],
+    ["a shell without a line, signed out", fish, "No command line for fish", true],
+    ["busy, signed out", refused("busy"), "The shell was busy", true],
+    ["not sent because the sign-in ended", { outcome: "refused", cause: "operator-session-required", reason: "operator-session-required" }, "Page closed or signed out", true],
+    ["not sent for another reason", { outcome: "refused", cause: "not-connected", reason: "not-connected" }, "Machine unavailable"],
   ];
-  for (const [name, line, note] of cases) {
-    const state = await clicked(context, line);
+  for (const [name, line, note, signOut] of cases) {
+    const answered = Promise.withResolvers<Reply>();
+    const state = await clicked(context, answered.promise);
     const { sidecar, posted, runId } = state;
+    state.signedIn.value = signOut !== true;
+    answered.resolve(line);
+    await settle();
+    state.signedIn.value = true;
     assert.deepEqual(await sidecar.state(posted.id, sidecar.operatorCaller), { id: runId, state: "not-started", note }, name);
     assert.equal(state.count("terminal.close"), 1, name);
     assert.equal((await sidecar.state(posted.id))!.note, undefined, "a lane gets the state only");
@@ -503,9 +498,10 @@ void test("CAI-6526: a command runs again only for a click that names the run it
   const state = await clicked(context);
   const { sidecar, posted, runId } = state;
   const joined = randomUUID();
-  assert.equal((await sidecar.run(posted, joined)).result!.run!.id, runId);
+  assert.equal((await sidecar.run(posted, joined)).result!.run!.id, runId, "another click while it runs");
+  assert.equal((await sidecar.run(posted, runId)).result!.run!.id, runId, "the same click again");
   await finishRun(state);
-  for (const [name, click] of [["a second page's late click", randomUUID()], ["a late retry of a joined click", joined]] as const) {
+  for (const [name, click] of [["a second page's late click", randomUUID()], ["a late retry of a joined click", joined], ["the same click after the end", runId]] as const) {
     assert.deepEqual((await sidecar.run(posted, click)).result!.run, { id: runId, state: "exited", exitCode: 0 }, name);
   }
   assert.equal(state.count("terminal.open"), 1);
@@ -514,6 +510,7 @@ void test("CAI-6526: a command runs again only for a click that names the run it
   const next = randomUUID();
   assert.equal((await sidecar.run(posted, next, sidecar.operatorCaller, runId)).result!.run!.state, "opening");
   await settle();
+  assert.deepEqual([state.count("terminal.open"), (await sidecar.state(posted.id))!.id], [2, next]);
   await finishRun(state);
   assert.equal((await sidecar.run(posted, randomUUID(), sidecar.operatorCaller, runId)).result!.run!.id, next, "a click that saw an older run");
   assert.equal(state.count("terminal.run"), 2);
@@ -561,4 +558,26 @@ void test("CAI-6526: a start with an ask database that cannot be opened reports 
   const sidecar = state.start();
   assert.doesNotThrow(() => sidecar.runs.resume());
   assert.match(state.logs.join("\n"), /Ask run failed/u);
+});
+
+void test("CAI-6526: an ask database that cannot be read leaves an ordinary terminal working, and is reported once", async (context) => {
+  const state = world(context);
+  state.breakDatabase();
+  const sidecar = state.start();
+  state.answer("terminal.open", ok(pane));
+  await sidecar.open("plain");
+  const reports = () => state.logs.filter((line) => line.startsWith("Ask run failed")).length;
+  const typed = async () => {
+    state.answer("pane.input", ok({ accepted: true }));
+    return (await sidecar.type("plain")).type;
+  };
+  assert.deepEqual([await typed(), await typed(), reports()], ["terminal.keys.accepted", "terminal.keys.accepted", 1]);
+  state.repairDatabase();
+  assert.deepEqual([await typed(), reports()], ["terminal.keys.accepted", 1]);
+  sidecar.asks.openDatabase()!.exec("DROP TABLE ask_runs");
+  assert.deepEqual([await typed(), await typed(), reports()], ["terminal.keys.accepted", "terminal.keys.accepted", 2], "a new failure is reported");
+  state.answer("terminal.close", closedOk);
+  state.answer("terminal.list", gone);
+  await sidecar.close("plain");
+  assert.deepEqual([state.count("terminal.close"), sidecar.record.rows()], [1, []]);
 });
