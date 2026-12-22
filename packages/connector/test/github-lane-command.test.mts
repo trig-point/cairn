@@ -84,6 +84,8 @@ const printStartEnvironment = "console.log([process.env.CAIRN_AGENT_KIND, "
   + "process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW].map(value => value === undefined ? 'unset' : value === '' ? 'empty' : value).join(' '))";
 // One pane shell runs every start in order, so a later start must clear what an earlier one exported.
 const startsInOnePane = [
+  // First, so it has to clear what the shell inherited.
+  [{ kind: "claude", name: "boss-director" }, "unset 520000"],
   [{ kind: "claude", name: "night-orch", agentRole: "orchestrator" }, "orchestrator 520000"],
   [{ kind: "codex", name: "lane-a", agentRole: "lane" }, "lane unset"],
   [{ kind: "claude", name: "boss", agentRole: "director" }, "director 520000"],
@@ -94,6 +96,7 @@ const expectedLines = () => startsInOnePane.map(([, line]) => line);
 
 void test("a start's role and Claude compaction window reach the agent's environment and replace an earlier start's", () => {
   assert.deepEqual(startsInOnePane.map(([start]) => agentStartEnvironment(start)), [
+    { CAIRN_AGENT_KIND: undefined, CLAUDE_CODE_AUTO_COMPACT_WINDOW: "520000" },
     { CAIRN_AGENT_KIND: "orchestrator", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "520000" },
     { CAIRN_AGENT_KIND: "lane", CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined },
     { CAIRN_AGENT_KIND: "director", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "520000" },
@@ -104,9 +107,9 @@ void test("a start's role and Claude compaction window reach the agent's environ
 
 void test("a start with no role exports the role its name implies, directors included, and a given role wins", () => {
   const starts = [
-    ["cairn-director", undefined, "director", "520000"],
-    ["x-director", null, "director", "520000"],
-    ["orch-director", undefined, "director", "520000"],
+    ["cairn-director", undefined, undefined, "520000"],
+    ["x-director", null, undefined, "520000"],
+    ["orch-director", undefined, undefined, "520000"],
     ["director-tier-orch", undefined, "orchestrator", "520000"],
     ["night-orch-helper", undefined, "orchestrator", "520000"],
     ["director-helper", undefined, "lane", "650000"],
@@ -123,7 +126,7 @@ void test("POSIX start environment text sets and clears the start's values in on
 }, async context => {
   const script = startsInOnePane.flatMap(([start]) => [posixAgentStartEnvironment(agentStartEnvironment(start)),
     `${quoteForPosixShell(process.execPath)} -e ${quoteForPosixShell(printStartEnvironment)}`]).join("\n");
-  const result = await systemGitRunner({ PATH: "/usr/bin:/bin" }, "/bin/sh")(process.cwd(), ["-c", script], context.signal);
+  const result = await systemGitRunner({ PATH: "/usr/bin:/bin", CAIRN_AGENT_KIND: "lane" }, "/bin/sh")(process.cwd(), ["-c", script], context.signal);
   assert.ok(result.ok, result.ok ? undefined : result.detail);
   assert.deepEqual(result.stdout.toString().trim().split("\n"), expectedLines());
 });

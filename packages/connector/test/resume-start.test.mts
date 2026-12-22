@@ -1447,7 +1447,7 @@ const roleRows: ReadonlyArray<readonly [string, RoleRow]> = [
   ["an absent wire role takes the saved one", { saved: { agentRole: "director" }, wire: {}, kind: "director", record: { agentRole: "director" } }],
   ["a saved none role uses the name rule and says none was recorded", { saved: { agentRole: null }, wire: {}, kind: "lane", record: { agentRole: null },
     diagnostic: "No role was recorded for resume-claude at launch. Using the role its name implies." }],
-  ["a director name with a saved none role exports director", { saved: { agentRole: null }, wire: { name: "cairn-director" }, kind: "director",
+  ["a director name with a saved none role leaves the kind unset", { saved: { agentRole: null }, wire: { name: "cairn-director" }, kind: "unset",
     record: { agentRole: null }, diagnostic: "No role was recorded for cairn-director at launch. Using the role its name implies." }],
   ["saved settings without a role are unknown", { saved: {}, wire: {}, kind: "lane", record: {},
     diagnostic: "Saved role unavailable for resume-claude (not saved). Using the role its name implies." }],
@@ -1469,7 +1469,8 @@ for (const [title, row] of roleRows) {
     harness.receive(startPayload("claude", { workingDirectory: harness.directory, resumeSessionId: SESSION, ...ROLE_MODEL, ...row.wire }));
     await harness.replied();
     assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
-    const kind = /export CAIRN_AGENT_KIND='?([\w-]*)'?;/u.exec(harness.daemon.shellInputs.join("\n"))?.[1];
+    const script = harness.daemon.shellInputs.join("\n");
+    const kind = /export CAIRN_AGENT_KIND='?([\w-]*)'?;/u.exec(script)?.[1] ?? (/\bunset CAIRN_AGENT_KIND;/u.test(script) ? "unset" : undefined);
     const [record] = await harness.records();
     assert.deepEqual({ kind, settings: record?.launchSettings, diagnostics: harness.diagnostics.filter(line => /^(?:Saved role|No role was recorded)/u.test(line)) },
       { kind: row.kind, settings: { permissionMode: "default", ...ROLE_MODEL, ...row.record }, diagnostics: row.diagnostic === undefined ? [] : [row.diagnostic] });
