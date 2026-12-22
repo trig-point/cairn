@@ -440,7 +440,7 @@ void test("an agent appearing in a pane no row names finds the moved terminal an
   consumer(state, lane).status(online);
   lane.types();
   state.answerWith({ terminals: [], panes: [movedPane] });
-  lane.view.deliver(NODE, agentIn(state, "p7") as never);
+  lane.view.deliver(NODE, agentIn(state, "p7"));
   await settle();
   assert.deepEqual(lane.types(), ["agent.state o7", "agent.gone o7"]);
   assert.deepEqual([state.record.rows()?.[0]?.paneId, state.asked], ["p7", [NODE]]);
