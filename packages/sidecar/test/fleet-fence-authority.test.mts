@@ -8,6 +8,7 @@ import test from "node:test";
 import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
 import {
   CONNECTOR_PROTOCOL_VERSION,
+  CONNECTOR_PROTOCOL_VERSION_MIN,
   UPLINK_ACTION_NAMES,
   type UplinkActionName,
 } from "@cairn/contract/fleet";
@@ -21,6 +22,7 @@ import {
   type LeaseTransition,
 } from "../src/connector-uplink/machine-authority.ts";
 import {
+  SPAWN_NODE_ID,
   SPAWN_REQUESTER,
   spawnHarness,
   type SpawnHarness,
@@ -711,6 +713,21 @@ function authorityMutationOptions(mutation = true): Readonly<{
 }> {
   return { deadline: Deadline.after(1_000, monotonicNowMs), mutation };
 }
+
+void test("a start reply observer that throws does not change the reply", async () => {
+  const observed: string[] = [];
+  const harness = spawnHarness(SPAWN_NODE_ID, {
+    protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
+    onStartReply: reply => {
+      observed.push(reply.action);
+      throw new Error("observer failed");
+    },
+  });
+  for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
+  harness.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: { kind: "revoked" } });
+  assert.deepEqual((await harness.port.recoverAttempt(SPAWN_NODE_ID, "attempt"))?.outcome, { kind: "revoked" });
+  assert.deepEqual(observed, ["agent.start.attempt"]);
+});
 
 async function createdSpawnAuthority(): Promise<Readonly<{
   harness: SpawnHarness;
