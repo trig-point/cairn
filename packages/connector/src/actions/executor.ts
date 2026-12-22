@@ -3572,7 +3572,9 @@ export class ActionExecutor {
     if (payload.agentRole !== undefined || resume === undefined) return;
     const saved = await this.savedRole(resume);
     if (saved.kind === "role") entry.startRole = saved.agentRole;
-    else this.onDiagnostic(`Saved role unavailable for ${payload.name} (${saved.reason}). Using the role its name implies.`);
+    const missing = saved.kind === "unknown" ? `Saved role unavailable for ${payload.name} (${saved.reason})`
+      : saved.agentRole === null ? `No role was recorded for ${payload.name} at launch` : undefined;
+    if (missing !== undefined) this.onDiagnostic(`${missing}. Using the role its name implies.`);
   }
 
   private async savedRole(resume: ResumeTarget): Promise<Readonly<{ kind: "role"; agentRole: AgentRole | null }> | Readonly<{ kind: "unknown"; reason: string }>> {
