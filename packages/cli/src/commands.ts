@@ -16,7 +16,7 @@ import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contr
 import { createWindowsConfigWriteOperations } from "./windows-private-publication.ts";
 import { isGatewayKeyFingerprint } from "@cairn/contract/fleet";
 import type { ReadStream } from "node:tty";
-import { GeminiNoRetry, geminiKeyNotFound } from "./cliproxy-gemini-pool.ts";
+import { GeminiNoRetry, geminiKeyNotFound } from "./gemini-key-errors.ts";
 import { SigningRefusal } from "./herdr-signing/refusal.ts";
 import { readHiddenPassword } from "./herdr-signing/password.ts";
 

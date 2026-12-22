@@ -2,15 +2,11 @@ import { GEMINI_GATEWAY_MODELS, isGatewayKeyFingerprint } from "@cairn/contract/
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { CLIPROXY_GEMINI_POOL_PATH, cliproxyHttpReadFailure, CliproxyReadError, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { readCliproxyGeminiUsage } from "./cliproxy-usage.ts";
+import { geminiKeyNotFound } from "./gemini-key-errors.ts";
 
 const GEMINI_MODELS = GEMINI_GATEWAY_MODELS.map(name => ({ name }));
 
 export const GEMINI_POOL_CHANGED = "Gemini key pool changed. Retry the operation.";
-
-/** A failure whose line stands alone: repeating the command would not help. */
-export class GeminiNoRetry extends Error {}
-
-export const geminiKeyNotFound = () => new GeminiNoRetry("Gemini key fingerprint was not found. List keys: cairn model-gateway usage gemini");
 
 export type GeminiPoolChange =
   | Readonly<{ action: "add"; key: string }>
