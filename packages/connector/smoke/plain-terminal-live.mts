@@ -15,6 +15,11 @@ import { homedir } from "node:os";
 import { startHarness, waitFor, type Frame } from "./plain-terminal-harness.mts";
 
 const windows = process.platform === "win32";
+// A lane's shell may already set this, which the installed connector's does not and a new pane never inherits.
+if (process.env.GH_CONFIG_DIR !== undefined) {
+  delete process.env.GH_CONFIG_DIR;
+  process.stdout.write("INFO dropped GH_CONFIG_DIR from this process before starting the connector\n");
+}
 const harness = await startHarness();
 const opened: string[] = [];
 let failures = 0;
