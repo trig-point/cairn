@@ -181,7 +181,8 @@ void test("the Windows launcher yields its program, folder and variables over th
 
 const launchdPlist = (words: readonly unknown[]) => ({ ProgramArguments: words, WorkingDirectory: "/srv/cairn-home", EnvironmentVariables: { HOME: "/srv/cairn-home" } });
 const NODE = "/opt/cairn/node/bin/node", ENTRY = "/opt/cairn/release/packages/sidecar/dist/bin.js";
-const logged = (entry: string) => serviceLogCommand(NODE, "/srv/cairn-home/logs/sidecar.log", [NODE, entry]);
+const WRITER_NODE = "/opt/cairn/writer/bin/node";
+const logged = (entry: string) => serviceLogCommand(WRITER_NODE, "/srv/cairn-home/logs/sidecar.log", [NODE, entry]);
 
 void test("a launchd definition is read as the sidecar's program and entry, with or without the log writer", () => {
   for (const [name, words] of [["plain", [NODE, ENTRY]], ["logged", logged(ENTRY)]] as const) {
