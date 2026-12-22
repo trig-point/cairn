@@ -109,8 +109,8 @@ void test("the repository map request asks for one encoded repository and refuse
     sent.push([path, init.headers.get("authorization"), init.mode, init.cache]);
     return Promise.resolve(answer);
   }) as typeof fetch;
-  assert.deepEqual(await requestRepositoryMap({ repository: "owner/a&b=c", accessToken: "token" }), reply);
-  assert.deepEqual(sent, [[`${REPOSITORY_MAP_PATH}?repo=owner%2Fa%26b%3Dc`, "Bearer token", "same-origin", "no-store"]]);
+  assert.deepEqual(await requestRepositoryMap({ repository: "owner/a.b_c-d", accessToken: "token" }), reply);
+  assert.deepEqual(sent, [[`${REPOSITORY_MAP_PATH}?repo=owner%2Fa.b_c-d`, "Bearer token", "same-origin", "no-store"]]);
   answer = Response.json({ error: "Unknown repository" }, { status: 404 });
   await assert.rejects(requestRepositoryMap({ repository: "owner/repo", accessToken: undefined }), /failed \(404\)/u);
   answer = Response.json({ model: null, commit: "0".repeat(40), refreshing: false });

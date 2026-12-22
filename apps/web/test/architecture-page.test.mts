@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type Locator, type Page } from "playwright";
 import type { GroupedArchitectureModel } from "@cairn/contract/architecture";
 import { REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
@@ -825,6 +825,8 @@ const ROWS: RepositoryRow[] = [
 type Host = {
   /** Undefined makes the list request fail. */
   readonly rows: readonly RepositoryRow[] | undefined;
+  /** What the list answers from its second request on, when that differs. */
+  readonly later?: readonly RepositoryRow[];
   /** A repository with no entry is one the host refuses; a list of replies is given out in order, the last one kept. */
   readonly maps: Readonly<Record<string, RepositoryMapResponse | readonly RepositoryMapResponse[]>>;
 };
@@ -837,7 +839,10 @@ async function serveHost(page: Page, host: Host): Promise<string[]> {
     const repository = url.searchParams.get("repo");
     asked.push(repository === null ? url.pathname : `${url.pathname} ${repository}`);
     if (url.pathname === SENTINEL) return route.fulfill({ json: {} });
-    if (url.pathname === REPOSITORY_LIST_PATH) return host.rows === undefined ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: { repositories: host.rows } });
+    if (url.pathname === REPOSITORY_LIST_PATH) {
+      const rows = asked.filter((entry) => entry === REPOSITORY_LIST_PATH).length > 1 ? host.later ?? host.rows : host.rows;
+      return rows === undefined ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: { repositories: rows } });
+    }
     const replies = [host.maps[repository ?? ""] ?? []].flat();
     const reply = replies[Math.min(asked.filter((entry) => entry === asked.at(-1)).length, replies.length) - 1];
     return reply === undefined ? route.fulfill({ status: 404, json: {} }) : route.fulfill({ json: reply });
@@ -854,7 +859,10 @@ async function onHost(host: Host, path: string, check: (page: Page, asked: strin
   const page = await context.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   try {
-    if (clock) await page.clock.install();
+    if (clock) {
+      await page.clock.install({ time: CLOCK_START });
+      await page.clock.pauseAt(CLOCK_START + 1_000);
+    }
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
     const asked = await serveHost(page, host);
     await page.goto(`${sharedWebTestServerUrl()}${path}`, { waitUntil: "load" });
@@ -863,6 +871,13 @@ async function onHost(host: Host, path: string, check: (page: Page, asked: strin
   } finally {
     await context.close();
   }
+}
+
+const CLOCK_START = Date.parse("2026-03-05T12:00:00Z");
+
+/** Moves a stopped clock in small steps until the page shows what is waited for; drawing and query updates need timers. */
+async function stepUntil(page: Page, shown: Locator): Promise<void> {
+  while (!(await shown.first().isVisible())) await page.clock.runFor(10);
 }
 
 const repositoryRow = (page: Page, repository: string) => page.locator(`tr[data-repository="${repository}"]`);
@@ -875,7 +890,8 @@ void test("the address with nothing in it lists every repository in the host's o
     assert.deepEqual(await listedNames(page), ROWS.map((entry) => entry.repository));
     const text = async (repository: string) => await repositoryRow(page, repository).innerText();
     assert.match(await text(OLD), /octo\s+old-tool\s+Last used Mar 4, 3:30 PM ET[\s\S]*Onboarded[\s\S]*Updated Jan 1, 10:04 PM ET[\s\S]*Could not check the map/u);
-    assert.match(await text("octo/new-tool"), /Onboarding\s+Drafting the map #12[\s\S]*Never read/u);
+    assert.match(await text("octo/new-tool"), /Onboarding\s+Drafting the map #12/u);
+    assert.doesNotMatch(await text("octo/new-tool"), /Never read|Updated/u);
     assert.equal(await repositoryRow(page, "octo/new-tool").getByRole("link", { name: "#12" }).getAttribute("href"), PULL_REQUEST);
     assert.match(await text("octo/empty"), /Not onboarded/u);
     assert.match(await text("octo/quiet"), /Not read yet[\s\S]*Could not check the map/u);
@@ -896,10 +912,11 @@ void test("a repository from before opens its stored copy with the time it was r
     await openMap(page, OLD);
     await node(page, "widget").waitFor();
     assert.deepEqual(search(page), { repo: OLD });
-    await page.getByText("Read Jan 1, 10:04 PM ET").waitFor();
+    await page.getByText("Read Jan 1, 10:04 PM ET. Latest check failed", { exact: true }).waitFor();
     const code = panel(page).getByRole("region", { name: "Code" }).getByRole("link");
     assert.equal(await code.getAttribute("href"), `${GITHUB_WEB_ORIGIN}/${OLD}/blob/${COMMIT}/src%20dir/a%23b.ts`);
-    assert.deepEqual(asked, [REPOSITORY_LIST_PATH, mapAsk(OLD)]);
+    await askSentinel(page);
+    assert.deepEqual(asked, [REPOSITORY_LIST_PATH, mapAsk(OLD), REPOSITORY_LIST_PATH, SENTINEL]);
   });
 });
 
@@ -960,19 +977,18 @@ void test("a repository with no map to draw says why in one line and draws nothi
 async function askedOnceMore(trigger: (page: Page) => Promise<unknown>): Promise<void> {
   const reading: RepositoryMapResponse = { model: null, commit: null, refreshing: true };
   await onHost({ rows: ROWS, maps: { "octo/new-tool": [reading, { ...DRAWABLE, refreshing: true }] } }, "/architecture?repo=octo/new-tool", async (page, asked) => {
-    await page.getByText("Reading the map.").waitFor();
-    await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 100);
-    assert.deepEqual(asked, [REPOSITORY_LIST_PATH, mapAsk("octo/new-tool")]);
+    await stepUntil(page, page.getByText("Reading the map."));
+    await askSentinel(page);
+    assert.deepEqual(asked, [REPOSITORY_LIST_PATH, mapAsk("octo/new-tool"), REPOSITORY_LIST_PATH, SENTINEL]);
     const second = page.waitForResponse((response) => response.url().includes(REPOSITORY_MAP_PATH));
     await trigger(page);
     await second;
-    await page.clock.resume();
-    await node(page, "widget").waitFor();
+    await stepUntil(page, node(page, "widget"));
     await page.clock.runFor(REFRESH_RECHECK_MS * 3);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await askSentinel(page);
     assert.equal(asked.filter((entry) => entry === mapAsk("octo/new-tool")).length, 2);
-    assert.equal(asked.filter((entry) => entry === REPOSITORY_LIST_PATH).length, 2);
+    assert.equal(asked.filter((entry) => entry === REPOSITORY_LIST_PATH).length, 3);
   }, true);
 }
 
@@ -983,12 +999,46 @@ void test("a map still being read is asked for once more after window focus, and
   askedOnceMore((page) => page.evaluate(() => window.dispatchEvent(new Event("focus")))));
 
 void test("Cairn is listed and draws its bundled map when the host's list cannot be read", async () => {
-  await onHost({ rows: undefined, maps: {} }, "/architecture", async (page) => {
-    await page.getByText("Repository list unavailable.").waitFor();
+  const reading: RepositoryMapResponse = { ...DRAWABLE, refreshing: true };
+  await onHost({ rows: undefined, maps: { [OLD]: reading } }, `/architecture?repo=${encodeURIComponent(OLD)}`, async (page, asked) => {
+    await stepUntil(page, node(page, "widget"));
+    // A map that is taken down and drawn again would lose this mark.
+    await page.locator("[data-architecture-map]").evaluate((drawn) => drawn.setAttribute("data-first-drawing", ""));
+    const second = page.waitForResponse((response) => response.url().includes(REPOSITORY_MAP_PATH));
+    const reread = page.waitForResponse((response) => response.url().endsWith(REPOSITORY_LIST_PATH));
+    await page.clock.runFor(REFRESH_RECHECK_MS);
+    await Promise.all([second, reread]);
+    await askSentinel(page);
+    await page.clock.runFor(100);
+    assert.equal(await page.locator("[data-first-drawing]").count(), 1);
+    assert.equal(asked.filter((entry) => entry === mapAsk(OLD)).length, 2);
+    await page.getByRole("link", { name: "Repositories" }).click();
+    await stepUntil(page, page.getByText("Repository list unavailable."));
     assert.deepEqual(await listedNames(page), [CAIRN_SOURCE_REPOSITORY]);
     await openMap(page, CAIRN_SOURCE_REPOSITORY);
-    await node(page, "cairn").waitFor();
+    await stepUntil(page, node(page, "cairn"));
     assert.deepEqual(search(page), { repo: CAIRN_SOURCE_REPOSITORY });
+  }, true);
+});
+
+// 2
+const NEVER_READ = listed("octo/fresh", { state: "unread" }, { state: "unread" }, null);
+
+void test("a map reply newer than the list is shown with the time the list then gives it", async () => {
+  const later = [listed("octo/fresh", { state: "onboarded" }, { state: "accepted" }, "2026-01-02T03:04:00Z")];
+  await onHost({ rows: [NEVER_READ], later, maps: { "octo/fresh": DRAWABLE } }, "/architecture?repo=octo/fresh", async (page) => {
+    await page.getByText("Read Jan 1, 10:04 PM ET", { exact: true }).waitFor();
+    assert.equal(await page.locator("[data-architecture-map]").count(), 1);
+  });
+});
+
+void test("a first map that turned out invalid says so though the list was older", async () => {
+  const later = [listed("octo/fresh", { state: "not-onboarded" }, { state: "invalid", reason: "box \"b\" has no name" }, null)];
+  await onHost({ rows: [NEVER_READ], later, maps: { "octo/fresh": NO_COPY } }, "/architecture?repo=octo/fresh", async (page) => {
+    await page.getByText("This map is invalid.", { exact: true }).waitFor();
+    await page.locator("details > summary").click();
+    await page.getByText('box "b" has no name').waitFor();
+    assert.equal(await page.locator(".react-flow__node").count(), 0);
   });
 });
 

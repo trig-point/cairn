@@ -28,7 +28,7 @@ export function ArchitecturePage(): React.JSX.Element {
   const oldLink = search.repo === undefined && (search.level !== undefined || search.box !== undefined);
   const list = useRepositoryList({ ...access, enabled: access.enabled && !oldLink });
   const { refetch } = list;
-  const recheckList = useCallback(() => { void refetch(); }, [refetch]);
+  const readList = useCallback(() => { void refetch(); }, [refetch]);
   const rows = withCairn(list.data);
 
   const key = search.repo === undefined ? undefined : normalizeRepositoryKey(search.repo);
@@ -37,8 +37,8 @@ export function ArchitecturePage(): React.JSX.Element {
   const map = (): React.JSX.Element => {
     if (oldLink || unlisted) return <CairnMap search={search} onNavigate={onNavigate} />;
     // Until the list says whether it has this repository, the host is not asked for its map.
-    if (key === undefined || (row === undefined && !list.isError)) return <p>Loading the map.</p>;
-    return <RepositoryMapView key={key} repository={key} row={row} access={access} onRecheck={recheckList} search={search} onNavigate={onNavigate} />;
+    if (key === undefined || (row === undefined && !list.isFetched)) return <p>Loading the map.</p>;
+    return <RepositoryMapView key={key} repository={key} row={row} access={access} onReply={readList} search={search} onNavigate={onNavigate} />;
   };
   const showsList = search.repo === undefined && !oldLink;
 
@@ -47,10 +47,10 @@ export function ArchitecturePage(): React.JSX.Element {
       backToAgents
       railless
       headerContent={
-        <span className="flex items-center gap-3">
+        <span className="flex min-w-0 max-w-full items-center gap-3">
           <span className="font-semibold">Architecture</span>
           {phone || showsList ? null : <Link to="/architecture" search={{}}>Repositories</Link>}
-          {phone || showsList || row === undefined ? null : <span className="font-mono text-ink-2">{row.repository}</span>}
+          {phone || showsList || row === undefined ? null : <span className="min-w-0 truncate font-mono text-ink-2" title={row.repository}>{row.repository}</span>}
           {!phone && unlisted ? <span role="status">Repository not listed.</span> : null}
         </span>
       }

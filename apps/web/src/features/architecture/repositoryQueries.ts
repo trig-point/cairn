@@ -32,7 +32,7 @@ export function useRepositoryList({ enabled, accessToken }: HostAccess) {
 }
 
 /** Asks for the map once per opening, and once more if the host said it was still reading. */
-export function useRepositoryMap(repository: string, { enabled, accessToken }: HostAccess, onRecheck: () => void) {
+export function useRepositoryMap(repository: string, { enabled, accessToken }: HostAccess, onReply: () => void) {
   const query = useQuery<RepositoryMapResponse>({
     queryKey: ["architecture", "map", repository],
     enabled,
@@ -41,7 +41,12 @@ export function useRepositoryMap(repository: string, { enabled, accessToken }: H
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    queryFn: ({ signal }) => requestRepositoryMap({ repository, accessToken, signal }),
+    // The list carries the read time and status of this reply, so it is read again after each one.
+    queryFn: async ({ signal }) => {
+      const reply = await requestRepositoryMap({ repository, accessToken, signal });
+      onReply();
+      return reply;
+    },
   });
   const rechecked = useRef(false);
   const refreshing = query.data?.refreshing === true;
@@ -52,7 +57,6 @@ export function useRepositoryMap(repository: string, { enabled, accessToken }: H
       if (rechecked.current) return;
       rechecked.current = true;
       void refetch();
-      onRecheck();
     };
     const timer = window.setTimeout(recheck, REFRESH_RECHECK_MS);
     window.addEventListener("focus", recheck);
@@ -60,6 +64,6 @@ export function useRepositoryMap(repository: string, { enabled, accessToken }: H
       window.clearTimeout(timer);
       window.removeEventListener("focus", recheck);
     };
-  }, [refreshing, refetch, onRecheck]);
+  }, [refreshing, refetch]);
   return query;
 }

@@ -1,7 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { BookMarked, Circle, CircleCheck, CircleDashed, Contrast, type LucideIcon } from "lucide-react";
 import { useState } from "react";
-import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
 import { formatEastern } from "../../shared/easternTime.ts";
 import { useRepositoryList, withCairn, type HostAccess, type ListedRepository } from "./repositoryQueries.ts";
@@ -61,9 +60,7 @@ function Row({ row }: { readonly row: ListedRepository }): React.JSX.Element {
       <td className={CELL}>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="grid gap-1">
-            {row.lastReadAt !== null
-              ? <span className="font-mono">Updated {formatEastern(row.lastReadAt)}</span>
-              : row.repository === CAIRN_SOURCE_REPOSITORY ? null : <span className="text-ink-2">Never read</span>}
+            {row.lastReadAt === null ? null : <span className="font-mono">Updated {formatEastern(row.lastReadAt)}</span>}
             {row.map.state === "could-not-check" ? <span className="text-ink-2">Could not check the map</span> : null}
             {row.map.state === "invalid" ? <details><summary>Map invalid</summary>{row.map.reason}</details> : null}
           </div>

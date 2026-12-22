@@ -27,13 +27,13 @@ function missingMapLine(status: RepositoryRow["map"] | undefined, refreshing: bo
 }
 
 /** One repository's stored map, or the line saying why there is none to draw. */
-export function RepositoryMapView({ repository, row, access, onRecheck, search, onNavigate }: MapProps & {
+export function RepositoryMapView({ repository, row, access, onReply, search, onNavigate }: MapProps & {
   readonly repository: string;
   readonly row: ListedRepository | undefined;
   readonly access: HostAccess;
-  readonly onRecheck: () => void;
+  readonly onReply: () => void;
 }): React.JSX.Element {
-  const { data, isError } = useRepositoryMap(repository, access, onRecheck);
+  const { data, isError } = useRepositoryMap(repository, access, onReply);
   if (data === undefined && !isError) return <p>Loading the map.</p>;
   if (data === undefined || data.model === null) {
     // The host holds only a marker for Cairn's map, which ships with the page.
@@ -48,7 +48,11 @@ export function RepositoryMapView({ repository, row, access, onRecheck, search, 
   }
   return (
     <div className="grid gap-2">
-      {row === undefined || row.lastReadAt === null ? null : <p className="m-0 text-ink-2">Read {formatEastern(row.lastReadAt)}</p>}
+      {row === undefined || row.lastReadAt === null ? null : (
+        <p className="m-0 text-ink-2">
+          Read {formatEastern(row.lastReadAt)}{row.map.state === "could-not-check" || row.map.state === "invalid" ? ". Latest check failed" : ""}
+        </p>
+      )}
       <ArchitectureMap model={data.model} search={search} onNavigate={onNavigate} fileHref={fileAtCommit(repository, data.commit)} />
     </div>
   );
