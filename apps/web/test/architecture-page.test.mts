@@ -627,6 +627,8 @@ type DrawnLine = {
   readonly crosses: readonly string[];
   /** How far, in screen pixels, the two ends of the path are from the border of their own cards. */
   readonly offEnds: number;
+  /** The drawn path's length in screen pixels. */
+  readonly length: number;
   readonly insideCanvas: boolean;
 };
 
@@ -655,12 +657,14 @@ const drawnLines = (page: Page): Promise<DrawnLine[]> => page.locator("section[d
       crosses: [...cards].filter(([id, card]) => id !== source && id !== target
         && points.some((point) => point.x > card.left + 1 && point.x < card.right - 1 && point.y > card.top + 1 && point.y < card.bottom - 1)).map(([id]) => id),
       offEnds: Math.max(fromBorder(points[0], source), fromBorder(points.at(-1), target)),
+      length: length * matrix.a,
       insideCanvas: points.every((point) => point.x >= pane.left && point.x <= pane.right && point.y >= pane.top && point.y <= pane.bottom),
     };
   });
 }));
 
 const named = (line: DrawnLine) => `${line.section}: ${line.source} -> ${line.target}`;
+const emptyLines = (lines: readonly DrawnLine[]) => lines.filter((line) => !(line.length > 0)).map(named);
 const crossingLines = (lines: readonly DrawnLine[]) => lines.filter((line) => line.crosses.length > 0).map((line) => `${named(line)} crosses ${line.crosses.join(", ")}`);
 
 /** How many lines each level draws over all its sections, so a level that drew none cannot pass. */
@@ -695,6 +699,7 @@ void test("no line on the programs level or the sidecar's parts level crosses a 
   const read = (levelId: string) => async (page: Page) => {
     const lines = await drawnLines(page);
     assert.equal(lines.length, await expectedLines(levelId), `lines drawn on ${levelId}`);
+    assert.deepEqual(emptyLines(lines), [], `a line on ${levelId} is drawn with no length`);
     crossings.push(...crossingLines(lines));
     await captureSections(page, `lines-${levelId}`);
   };
@@ -724,7 +729,8 @@ void test("a line back across two columns and a forward line that skips one each
 const endsAndStaysInside = (levelId: string) => async (page: Page) => {
   const check = async (when: string) => {
     const lines = await drawnLines(page);
-    assert.ok(lines.length > 0, `no lines on ${levelId}`);
+    assert.equal(lines.length, await expectedLines(levelId), `lines drawn on ${levelId} ${when}`);
+    assert.deepEqual(emptyLines(lines), [], `a line is drawn with no length ${when}`);
     assert.deepEqual(lines.filter((line) => line.offEnds > 2).map(named), [], `a line ends away from its card ${when}`);
     assert.deepEqual(lines.filter((line) => !line.insideCanvas).map(named), [], `a line leaves its canvas ${when}`);
   };
@@ -737,4 +743,48 @@ const endsAndStaysInside = (levelId: string) => async (page: Page) => {
 void test("every line starts and ends on its own cards' borders and stays inside its section canvas at 100 and 150 percent zoom", async () => {
   await onLevel(PROGRAMS_LEVEL, endsAndStaysInside("cairn"));
   await onLevel(SIDECAR_LEVEL, endsAndStaysInside("sidecar"));
+});
+
+/**
+ * Four sections across five waves, whose last tasks also wait on the first section's first task. ELK routes some of those
+ * long lines below the lowest card, and the map is taller than a wide, short window allows at full zoom.
+ */
+const skippingMap = {
+  criticalPath: [],
+  tasks: [0, 1, 2, 3].flatMap((row) => [1, 2, 3, 4, 5].map((wave) => ({
+    task: `r${String(row)}c${String(wave)}`, ticket: null, wave, state: "waiting", section: { id: `s${String(row)}`, label: `S${String(row)}` },
+    dependsOn: [
+      ...(wave > 1 ? [`r${String(row)}c${String(wave - 1)}`] : []),
+      ...(wave > 2 ? [`r${String(row)}c1`] : []),
+      ...(wave === 5 && row > 0 ? ["r0c1"] : []),
+    ],
+  }))),
+};
+
+void test("a Tracked Work map line routed beyond the outermost card stays inside a wide, short canvas", async () => {
+  const context = await browser.newContext({ viewport: { width: 2400, height: 600 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/tracked-work`, { waitUntil: "load" });
+    await page.evaluate(async ([origin, input]) => {
+      const harness = await import(`${origin ?? ""}/test/support/architecture-browser-harness.mts`) as typeof import("./support/architecture-browser-harness.mts");
+      harness.mountMap(document.getElementById("root") ?? document.body, JSON.parse(input ?? "null") as Parameters<typeof harness.mountMap>[1]);
+    }, [sharedWebTestServerUrl(), JSON.stringify(skippingMap)]);
+    await page.locator(".react-flow__edge").first().waitFor({ state: "attached" });
+    await page.waitForFunction(() => !/^translate\(0(px)?,\s*0(px)?\)\s*scale\(1\)$/u.test(document.querySelector<HTMLElement>(".react-flow__viewport")?.style.transform ?? "translate(0px, 0px) scale(1)"));
+    const lines = await drawnLines(page);
+    await capture(page, "tracked-work-map-skipping-lines");
+    assert.equal(lines.length, 31);
+    const beyondCards = await page.locator("section[data-section]").evaluate((section) => {
+      const cards = [...section.querySelectorAll(".react-flow__node")].map((card) => card.getBoundingClientRect());
+      const paths = [...section.querySelectorAll(".react-flow__edge-path")].map((path) => path.getBoundingClientRect());
+      return paths.some((path) => path.top < Math.min(...cards.map((card) => card.top)) || path.bottom > Math.max(...cards.map((card) => card.bottom)));
+    });
+    assert.ok(beyondCards, "a line runs above the highest card or below the lowest");
+    assert.deepEqual(lines.filter((line) => !line.insideCanvas).map(named), []);
+  } finally {
+    await context.close();
+  }
 });

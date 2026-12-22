@@ -205,11 +205,11 @@ const bent = { startPoint: { x: 220, y: 20 }, bendPoints: [{ x: 250, y: 20 }, { 
 
 void test("a layout carries each edge's route, and an edge whose route is missing or unreadable is left out of a ready layout", async () => {
   const { started, layouts } = fakeEngines();
-  const pending = layouts.layout(nodes, [...edges, { id: "b-c", source: "b", target: "c" }], model.columnsPreset);
+  const pending = layouts.layout(nodes, [...edges, { id: "b-c", source: "b", target: "c" }, { id: "c-a", source: "c", target: "a" }], model.columnsPreset);
   const request = started[0]?.requests[0];
   assert.ok(request !== undefined);
   const unreadable = { startPoint: { x: Number.NaN, y: 0 }, endPoint: { x: 300, y: 0 } };
-  const sections = [[{ id: "s1", ...bent }], [{ id: "s2", ...unreadable }], undefined];
+  const sections = [[{ id: "s1", ...bent }], [{ id: "s2", ...unreadable }], undefined, [{ id: "s4", ...bent }, { id: "s5", ...bent }]];
   request.resolve({ ...placed(request), edges: (request.graph.edges ?? []).map((edge, index) => ({ ...edge, ...(sections[index] === undefined ? {} : { sections: sections[index] }) })) });
   const outcome = await pending;
   assert.ok(outcome.status === "ready");

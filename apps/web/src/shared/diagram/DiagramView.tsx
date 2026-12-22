@@ -106,6 +106,22 @@ function toFlow(nodes: readonly DiagramNode[], edges: DiagramProps["edges"], pos
   return { flowNodes, flowEdges };
 }
 
+/**
+ * The padding of a full fit, in screen pixels. The fit frames only the cards, so each side also gets the room the routes
+ * need beyond them at the largest zoom the fit can choose.
+ */
+function fitPaddings(positions: ReadonlyMap<string, Point>, routes: ReadonlyMap<string, readonly Point[]> | undefined, preset: DiagramPreset) {
+  const cards = [...positions.values()];
+  const points = [...(routes?.values() ?? [])].flat();
+  const side = (beyond: number) => `${String(Math.max(Math.floor(preset.fitPadding), Math.ceil(beyond * preset.maxZoom)))}px` as const;
+  return {
+    top: side(Math.min(...cards.map((card) => card.y)) - Math.min(...points.map((point) => point.y))),
+    bottom: side(Math.max(...points.map((point) => point.y)) - Math.max(...cards.map((card) => card.y + preset.nodeHeight))),
+    left: side(Math.min(...cards.map((card) => card.x)) - Math.min(...points.map((point) => point.x))),
+    right: side(Math.max(...points.map((point) => point.x)) - Math.max(...cards.map((card) => card.x + preset.nodeWidth))),
+  };
+}
+
 function DiagramFlow({ nodes, edges, preset, label, onOpen, onAction, focusId, refit, positions, routes }: DiagramProps & { readonly positions: ReadonlyMap<string, Point>; readonly routes: ReadonlyMap<string, readonly Point[]> | undefined }) {
   const canvas = useRef<HTMLDivElement>(null);
   const { flowNodes, flowEdges } = useMemo(() => toFlow(nodes, edges, positions, routes, preset), [nodes, edges, positions, routes, preset]);
@@ -113,7 +129,7 @@ function DiagramFlow({ nodes, edges, preset, label, onOpen, onAction, focusId, r
   // React Flow applies this once the pane has a size; a focused node is framed alone at the preset's reading zoom.
   const fit = useMemo((): FitViewOptions<CardNode> => (focusId !== undefined && positions.has(focusId)
     ? { nodes: [{ id: focusId }], minZoom: preset.focusZoom, maxZoom: preset.focusZoom }
-    : { padding: preset.fitPadding }), [focusId, positions, preset]);
+    : { padding: fitPaddings(positions, routes, preset) }), [focusId, positions, routes, preset]);
   const flow = useRef<ReactFlowInstance<CardNode, Edge> | null>(null);
   const requests = useRef(0);
   const fitAgain = useCallback(() => {
