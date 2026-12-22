@@ -17,7 +17,7 @@ import { CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { planeWaitLine, type PlaneConnection, type PlaneRetryOptions } from "./setup-plane-client.ts";
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
-import { approveManagedLane, LANE_APPROVAL_CHECKER_MISSING, LaneCheckReason, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName } from "./managed-lane-start.ts";
+import { checkLane, LANE_APPROVAL_CHECKER_MISSING, LaneCheckReason, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName } from "./managed-lane-start.ts";
 import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, readLanePlacement, replayedLane, requestLanePlacement, type PlacementRequest } from "./lane-placement.ts";
 import { openLaneStartJournal, type SavedLaneStart } from "./lane-start-journal.ts";
 import { runLaneCanaryCommand } from "./lane-canary.ts";
@@ -30,7 +30,7 @@ import { LANE_STOP_USAGE, runLaneStopCommand } from "./lane-stop.ts";
 
 export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> [--effort <effort>] [--bypass] [--keep-open] [--resume <Claude, Codex or Gemini session ID>] [--managed] [--ticket <KEY>]\n"
   + "  --template <id> loads machine, kind, folder (--cwd), model and effort from lane-templates.json; explicit flags override it.\n"
-  + "  --model and --effort are required unless --template sets them. --resume may omit both.\n"
+  + "  --model and --effort are required unless --template sets them. --resume may omit both; with --ticket, an installed lane checker can ask for them.\n"
   + "  Gemini model IDs with an effort suffix can omit --effort.\n"
   + "  --parent names an orchestrator, director or their lane. Searches this machine, then --machine.\n"
   + "  --parent-machine limits --parent to one machine during --resume.\n"
@@ -537,7 +537,7 @@ async function runGuardedLaneStart(
   void managed;
   void briefPath; void passedTicket;
   if (parentName === undefined && standalone !== true) throw new Error("parent-unconfirmed");
-  setStage("ticket check");
+  setStage("lane check");
   const name = ticketedManagedLaneName(ticket, launch.name);
   const stateRoot = connector.paths.stateRoot;
   setStage("request-invalid");
@@ -575,8 +575,8 @@ async function runGuardedLaneStart(
   };
   try {
     if (journal.saved !== undefined) return await replay(journal.saved);
-    setStage("ticket check");
-    await approveManagedLane(ticket, options.environment, options.signal);
+    setStage("lane check");
+    await checkLane(command, options.environment, options.signal);
     const profile = profileRequired ? readProfile() : undefined;
     if (profile !== undefined && profile.status !== "verified") {
       options.warn(`cairn: ${profile.status === "absent" ? "profile-missing" : "profile-unverified"}`);
@@ -750,10 +750,8 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
             attempt => sendAfterStaleFence(socket, key, options, attempt), options, endLine, value => { stage = value; });
           return exitCode;
         }
-        if (ticket !== undefined) {
-          stage = "ticket check";
-          await approveManagedLane(ticket, options.environment, options.signal);
-        }
+        stage = "lane check";
+        await checkLane(command, options.environment, options.signal);
         stage = "request-invalid";
         const targetNode = nodeId ?? credential.nodeId;
         const request = parseSpawnRelayRequest(JSON.stringify({ ...launch, relay: 1, firstPrompt, nodeId: targetNode,

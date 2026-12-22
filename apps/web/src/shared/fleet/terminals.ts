@@ -1,0 +1,28 @@
+import { createContext, useContext, useSyncExternalStore } from "react";
+import type { TerminalListMessage, TerminalOpenMessage } from "@cairn/contract";
+
+export type Terminal = TerminalListMessage["terminals"][number];
+type TerminalOpenFields = Pick<TerminalOpenMessage, "nodeId" | "workingDirectory" | "label">;
+/** Absent until the sidecar has listed for a signed-in operator, so nobody else gets a group. */
+export type TerminalView = Readonly<{ terminals: readonly Terminal[]; problem?: string }> | undefined;
+
+/** Both requests answer null when done, and otherwise the words to show. */
+export interface TerminalClient {
+  subscribe: (listener: () => void) => () => void;
+  view: () => TerminalView;
+  open: (fields: TerminalOpenFields) => Promise<string | null>;
+  close: (id: string) => Promise<string | null>;
+}
+
+const TerminalContext = createContext<TerminalClient | undefined>(undefined);
+export const TerminalProvider = TerminalContext.Provider;
+export const useTerminalClient = (): TerminalClient | undefined => useContext(TerminalContext);
+
+const noSubscription = () => () => undefined;
+const noView = () => undefined;
+
+export function useTerminalView(): TerminalView {
+  const client = useTerminalClient();
+  const view = client?.view ?? noView;
+  return useSyncExternalStore(client?.subscribe ?? noSubscription, view, view);
+}

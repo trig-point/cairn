@@ -255,7 +255,7 @@ void test("the command dispatches one authenticated request and reports confirme
       const warStart = await callCli(ticketed.map(value => value === "CAI-4200" ? "WAR-205" : value), args.map(value => value === "worker" ? longName : value));
       delete environment.CAIRN_TEST_APPROVAL_ARGV;
       assert.equal(warStart.exit, 0, warStart.stderr);
-      assert.deepEqual(JSON.parse(await readFile(join(root, "approval-argv.json"), "utf8")), ["lane-ticket-check.mts", "--ticket", "WAR-205"]);
+      assert.deepEqual(JSON.parse(await readFile(join(root, "approval-argv.json"), "utf8")), ["lane-ticket-check.mts", "--ticket", "WAR-205", "--name", longName, "--kind", "codex", "--model", pins.model, "--effort", pins.effort]);
       assert.deepEqual(requests.at(-1), { relay: 1, nodeId: facts.nodeId, name: longName, kind: "codex",
         workingDirectory: "C:\\work", firstPrompt: brief, parentName: parent.name, ...pins, ticket: "WAR-205", keepOpen: false });
       plane.handshakeHeaders.length = 0;

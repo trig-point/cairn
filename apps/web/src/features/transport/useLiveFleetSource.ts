@@ -68,6 +68,8 @@ import { RAIL_GROUPS_CAPABILITY } from "@cairn/contract";
 import { createStuckStartsTransport } from "./stuck-starts.ts";
 import type { StuckStartsClient } from "../../shared/fleet/stuck-starts.ts";
 import { createOperatorAskTransport, type OperatorAskClient } from "./operator-asks.ts";
+import { createTerminalTransport } from "./terminals.ts";
+import type { TerminalClient } from "../../shared/fleet/terminals.ts";
 import {
   createSidecarSocketProtocols,
   redactTransportDiagnostic,
@@ -145,6 +147,7 @@ export interface UseLiveFleetSourceResult {
   trackedWork: TrackedWorkReader;
   glossary: GlossarySource;
   operatorAsks: OperatorAskClient;
+  terminals: TerminalClient;
   stuckStarts: StuckStartsClient | undefined;
   saveMachineName: SaveMachineName;
   fleetHealth: FleetHealthReader;
@@ -253,6 +256,7 @@ export interface LiveFleetSocketBridge {
   usage: UsageReader;
   trackedWork: TrackedWorkReader;
   glossary: GlossarySource;
+  terminals: TerminalClient;
   operatorAsks: OperatorAskClient;
   saveMachineName: SaveMachineName;
   stuckStarts: Pick<ReturnType<typeof createStuckStartsTransport>, "request" | "subscribe" | "available">;
@@ -379,6 +383,7 @@ export function createLiveFleetSocketBridge(
   const { railGroups } = refs;
   const operatorAsks = createOperatorAskTransport((payload) => refs.sendRef.current(payload));
   const stuckStarts = createStuckStartsTransport((payload) => refs.sendRef.current(payload));
+  const terminals = createTerminalTransport((payload) => refs.sendRef.current(payload));
   let helloExchange: ReturnType<typeof createClientHelloExchange> | null = null;
   let helloFailure: ClientHelloFailure | null = null;
   const wakeProbe = createFleetWakeProbe(
@@ -471,6 +476,7 @@ export function createLiveFleetSocketBridge(
     railGroups?.disconnect();
     operatorAsks.disconnect();
     stuckStarts.disconnect();
+    terminals.disconnect();
     fleetHealth.disconnect();
     if (!authenticatedSocket) {
       helloFailure = failure;
@@ -520,6 +526,7 @@ export function createLiveFleetSocketBridge(
       railGroups?.disconnect();
       operatorAsks.disconnect();
       stuckStarts.disconnect();
+      terminals.disconnect();
       fleetHealth.disconnect();
     }
     helloExchange?.cancel();
@@ -583,6 +590,7 @@ export function createLiveFleetSocketBridge(
           if (acknowledgement.capabilities.includes(RAIL_GROUPS_CAPABILITY)) railGroups?.connect(payload => refs.sendRef.current(payload));
           operatorAsks.connect();
           stuckStarts.connect();
+          terminals.connect();
           fleetHealth.connect(acknowledgement.nodeId);
         }
         return subscribed;
@@ -673,6 +681,7 @@ export function createLiveFleetSocketBridge(
   };
 
   const receiveRequestReply = (message: ServerMessage): boolean => stuckStarts.receive(message) || operatorAsks.receive(message)
+    || terminals.receive(message)
     || (authenticatedSocket && railGroups?.receive(message) === true)
     || answerStore.receive(message)
     || directoryStore.receive(message)
@@ -796,6 +805,7 @@ export function createLiveFleetSocketBridge(
     railGroups?.disconnect();
     operatorAsks.disconnect();
     stuckStarts.disconnect();
+    terminals.disconnect();
     fleetHealth.disconnect();
     listingTransport.closeEpoch();
     for (const requestId of [...terminalInputRequests.keys()]) {
@@ -1674,6 +1684,7 @@ export function createLiveFleetSocketBridge(
     trackedWork: trackedWork.reader,
     glossary: glossary.source,
     operatorAsks: operatorAsks.client,
+    terminals: terminals.client,
     stuckStarts,
     saveMachineName(nodeId, name, settled) {
       const requestId = createClientRequestId("machine-name");
@@ -1884,6 +1895,7 @@ export function useLiveFleetSource(
     trackedWork: bridge.trackedWork,
     glossary: bridge.glossary,
     operatorAsks: bridge.operatorAsks,
+    terminals: bridge.terminals,
     saveMachineName: bridge.saveMachineName,
     stuckStarts: stuckStartsAvailable ? bridge.stuckStarts.request : undefined,
     fleetHealth: bridge.fleetHealth,

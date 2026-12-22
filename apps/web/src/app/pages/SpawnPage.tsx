@@ -18,6 +18,7 @@ import {
   dropUnreachable,
   FleetCount,
   FleetRail,
+  TerminalGroup,
   newGroupMenuItem,
   useNewGroupClosesWithPage,
   preSessionNavigator,
@@ -30,6 +31,8 @@ import {
 import { pinnedMachineNames } from "../../features/settings/index.ts";
 import { MachineFeedsStrip } from "../../shared/index.ts";
 import { SpawnForm } from "../../features/spawn/components/SpawnForm.js";
+import { TerminalForm } from "../../features/spawn/components/TerminalForm.js";
+import { SpawnChoice } from "../../features/spawn/components/SpawnChoice.js";
 import { Shell } from "../layout/Shell.tsx";
 import { useOptionalAuth } from "../auth.js";
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
@@ -75,6 +78,7 @@ export function SpawnPage(): React.JSX.Element {
     onSuccess: (templates) => queryClient.setQueryData(["spawn", "lane-templates"], templates),
   });
   const spawnTransport = useSpawnTransport();
+  const [choice, setChoice] = useState<"agent" | "terminal">("agent");
   const expandedGroupIds = useFleetUiStore((state) => state.expandedGroupIds);
   const toggleGroup = useFleetUiStore((state) => state.toggleGroup);
   const railGroups = useRailGroups();
@@ -165,7 +169,7 @@ export function SpawnPage(): React.JSX.Element {
       headerContent={(
         <>
           <FleetCount rows={visibleSnapshot.agents} machineFeeds={visibleSnapshot.feeds} />
-          <span className="text-step--1 text-ink-3">spawn agent</span>
+          <span className="text-step--1 text-ink-3">{choice === "agent" ? "spawn agent" : "open terminal"}</span>
         </>
       )}
       menuItems={[newGroupMenuItem(railGroups.snapshot, "rail")]}
@@ -180,36 +184,44 @@ export function SpawnPage(): React.JSX.Element {
           rows={visibleSnapshot.agents}
           renderStuckActions={stuckRailActions(visibleSnapshot.feeds)}
           renderRowShell={railRowShell(visibleSnapshot.feeds)}
+          terminals={<TerminalGroup feeds={visibleSnapshot.feeds} />}
           railNotices={<RestartNotices rows={visibleSnapshot.agents} />}
           railGroups={railGroups}
           pinnedMachines={pinnedMachineNames(visibleSnapshot.feeds)}
         />
       )}
       center={(
-        <SpawnForm
-          snapshot={visibleSnapshot}
-          initialDraft={initialDraft}
-          pendingRecord={pendingRecord}
-          recentLanes={auth === null ? undefined : {
-            lanes: recentLanesQuery.data,
-            isLoading: recentLanesQuery.isPending || recentLanesQuery.isFetching,
-            isError: recentLanesQuery.isError,
-          }}
-          templates={auth === null ? undefined : {
-            templates: templatesQuery.data,
-            isLoading: templatesQuery.isPending,
-            isError: templatesQuery.isError,
-            isSaving: saveTemplate.isPending,
-            saveError: saveTemplate.isError ? "Could not save" : null,
-          }}
-          onSaveTemplate={auth === null ? undefined : (template) => saveTemplate.mutate(template)}
-          onSubmit={(draft, previousRequestId) => {
-            const nextRequestId = spawnTransport.spawnAgent(draft, previousRequestId);
-            if (nextRequestId !== null) setRequestId(nextRequestId);
-          }}
-          onDiscard={(discardedRequestId) => {
-            if (spawnTransport.store.discardPreview(discardedRequestId)) setRequestId(null);
-          }}
+        <SpawnChoice
+          value={choice}
+          onChange={setChoice}
+          terminal={<TerminalForm snapshot={visibleSnapshot} />}
+          agent={(
+            <SpawnForm
+              snapshot={visibleSnapshot}
+              initialDraft={initialDraft}
+              pendingRecord={pendingRecord}
+              recentLanes={auth === null ? undefined : {
+                lanes: recentLanesQuery.data,
+                isLoading: recentLanesQuery.isPending || recentLanesQuery.isFetching,
+                isError: recentLanesQuery.isError,
+              }}
+              templates={auth === null ? undefined : {
+                templates: templatesQuery.data,
+                isLoading: templatesQuery.isPending,
+                isError: templatesQuery.isError,
+                isSaving: saveTemplate.isPending,
+                saveError: saveTemplate.isError ? "Could not save" : null,
+              }}
+              onSaveTemplate={auth === null ? undefined : (template) => saveTemplate.mutate(template)}
+              onSubmit={(draft, previousRequestId) => {
+                const nextRequestId = spawnTransport.spawnAgent(draft, previousRequestId);
+                if (nextRequestId !== null) setRequestId(nextRequestId);
+              }}
+              onDiscard={(discardedRequestId) => {
+                if (spawnTransport.store.discardPreview(discardedRequestId)) setRequestId(null);
+              }}
+            />
+          )}
         />
       )}
       bottomStrip={<MachineFeedsStrip feeds={visibleSnapshot.feeds} />}

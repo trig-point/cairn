@@ -45,7 +45,15 @@ export function ticketedManagedLaneName(ticket: string, name: string): string {
   return lane;
 }
 
-export async function approveManagedLane(ticket: string, environment: NodeJS.ProcessEnv, signal: AbortSignal | undefined): Promise<void> {
+type CheckedStart = Readonly<{
+  name: string; kind?: string | undefined; model?: string | undefined; effort?: string | undefined;
+  ticket?: string | undefined; resumeSessionId?: string | undefined;
+}>;
+
+/** Asks agent-config whether this start may run. A start without a ticket runs unasked where no checker is installed. */
+export async function checkLane(start: CheckedStart, environment: NodeJS.ProcessEnv, signal: AbortSignal | undefined): Promise<void> {
+  const { ticket } = start;
+  if (ticket === undefined && start.resumeSessionId !== undefined) return;
   const home = userInfo().homedir;
   if (!isAbsolute(home)) throw new Error("lane-approval-unavailable");
   const tooling = resolveAgentConfigToolingDirectory(home);
@@ -53,11 +61,12 @@ export async function approveManagedLane(ticket: string, environment: NodeJS.Pro
   const checker = join(tooling, "lane-ticket-check.mts");
   for (const path of [runner, checker]) {
     const file = await stat(path).catch((error: unknown) => {
-      if (path === checker && error instanceof Error && "code" in error && error.code === "ENOENT") {
-        throw new Error(LANE_APPROVAL_CHECKER_MISSING, { cause: error });
-      }
+      const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
+      if (missing && ticket === undefined) return undefined;
+      if (missing && path === checker) throw new Error(LANE_APPROVAL_CHECKER_MISSING, { cause: error });
       throw error;
     });
+    if (file === undefined) return;
     if (!file.isFile()) throw new Error("lane-approval-unavailable");
     await access(path, constants.R_OK);
   }
@@ -65,10 +74,12 @@ export async function approveManagedLane(ticket: string, environment: NodeJS.Pro
   const checkerEnvironment: NodeJS.ProcessEnv = { ...environment, HOME: home };
   delete checkerEnvironment.NODE_OPTIONS;
   delete checkerEnvironment.NODE_PATH;
-  const { stdout } = await execute(process.execPath, [runner, "lane-ticket-check.mts", "--ticket", ticket], {
+  const flags = Object.entries({ ticket, name: start.name, kind: start.kind, model: start.model, effort: start.effort })
+    .flatMap(([flag, value]) => value === undefined ? [] : [`--${flag}`, value]);
+  const { stdout } = await execute(process.execPath, [runner, "lane-ticket-check.mts", ...flags], {
     env: checkerEnvironment, signal, timeout: APPROVAL_TIMEOUT_MS, maxBuffer: 64 * 1024, windowsHide: true,
   }).catch((error: unknown) => { throw approvalFailure(error); });
-  const expected = `${ticket} approved`;
+  const expected = `${ticket ?? "start"} approved`;
   if (stdout !== `${expected}\n` && stdout !== `${expected}\r\n`) throw new Error("lane-approval-unconfirmed");
 }
 

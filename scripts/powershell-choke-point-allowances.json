@@ -1178,6 +1178,16 @@
       "arguments": "launch",
       "reason": "codexMcpRegistrationReader: a parameter reaches codexCommandRunner"
     },
+    "packages/connector/src/actions/terminal-run.ts#terminalRunLine": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "terminalRunLine: hands out a PowerShell value; a parameter reaches a PowerShell string"
+    },
     "packages/connector/src/agent-session-clients.ts#createCodexAppServer": {
       "value": [
         ""
@@ -2456,6 +2466,9 @@
     "packages/cli/src/windows-host-principal.ts#checkWindowsInstallerToken": {
       "reason": "checkWindowsInstallerToken starts PowerShell inside and hands callers data only"
     },
+    "packages/connector/src/actions/terminal-run.ts#terminalRunShellOf": {
+      "reason": "terminalRunShellOf starts PowerShell inside and hands callers data only"
+    },
     "packages/connector/src/model-gateway/balancer-keys.ts#BalancerKeyAdmin": {
       "reason": "BalancerKeyAdmin starts PowerShell inside and hands callers data only"
     },
@@ -2981,12 +2994,16 @@
       "reason": "userEnvironmentValue in windowsUserEnvironment"
     },
     "packages/connector/src/actions/executor.ts": {
-      "count": 16,
-      "reason": "a PowerShell string in isShellProcess; a PowerShell string in module scope (2); a PowerShell string in windowsPaneShell (2); endWindowsProcesses in constructor; endWindowsProcesses in endPaneTree; hasNonShellForeground in readPaneOccupancy; isShellAlone in readPaneOccupancy; isShellAlone in readShellAlone; isShellProcess in hasNonShellForeground; isShellProcess in isShellAlone; readProcessTable in readTable; readWindowsProcessStatuses in endPaneTree; readWindowsProcessStatuses in executeProcessStatus; readWindowsProcessTable in readTable"
+      "count": 18,
+      "reason": "a PowerShell string in isShellProcess; a PowerShell string in module scope (2); a PowerShell string in windowsPaneShell (2); endWindowsProcesses in constructor; endWindowsProcesses in endPaneTree; hasNonShellForeground in readPaneOccupancy; isShellAlone in readPaneOccupancy; isShellAlone in readShellAlone; isShellProcess in hasNonShellForeground; isShellProcess in isShellAlone; readProcessTable in readTable; readWindowsProcessStatuses in endPaneTree; readWindowsProcessStatuses in executeProcessStatus; readWindowsProcessTable in readTable; terminalRunLine in executeTerminalRun (2)"
     },
     "packages/connector/src/actions/launch-flags.ts": {
       "count": 2,
       "reason": "codexCommandRunner in codexMcpRegistrationReader (2)"
+    },
+    "packages/connector/src/actions/terminal-run.ts": {
+      "count": 2,
+      "reason": "a PowerShell string in terminalRunLine; a PowerShell string in terminalRunShellOf"
     },
     "packages/connector/src/agent-session-clients.ts": {
       "count": 1,

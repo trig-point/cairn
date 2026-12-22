@@ -27,6 +27,7 @@ type SiteRole =
   | "connector to daemon write"
   | "pinned Claude launch into the attempt's verified empty shell"
   | "environment probe into the throwaway workspace it created, never an agent's pane"
+  | "approved command into a plain terminal, guarded right before the write by an idle-shell read and the terminal ID check"
   | "operator's permission switch under the session lease, typed only at an empty input box"
   | "operator's permission switch under the session lease, one Escape per question";
 
@@ -121,6 +122,9 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "interrupt of a Codex version read still running at its deadline",
   "packages/connector/src/actions/executor.ts :: sendGitHubLaneSetup :: this.requestDaemon :: pane.send_input":
     "GitHub command setup in the verified launch shell",
+  // Test contract corrected because: CAI-6525 adds the one approved command typed into a plain terminal.
+  "packages/connector/src/actions/executor.ts :: executeTerminalRun :: this.requestDaemon :: pane.send_input":
+    "approved command into a plain terminal, guarded right before the write by an idle-shell read and the terminal ID check",
   "packages/connector/src/actions/executor.ts :: submitMarkedLaunch :: this.writeManagedStart :: pane.send_input":
     "marked launch into the reserved and checked empty shell",
 };

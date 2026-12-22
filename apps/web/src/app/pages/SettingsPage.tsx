@@ -26,6 +26,7 @@ import {
   dropUnreachable,
   FleetCount,
   FleetRail,
+  TerminalGroup,
   newGroupMenuItem,
   useNewGroupClosesWithPage,
   needsYouItems,
@@ -372,6 +373,7 @@ export function SettingsPage(): React.JSX.Element {
           rows={snapshot.agents}
           renderStuckActions={stuckRailActions(snapshot.feeds)}
           renderRowShell={railRowShell(snapshot.feeds)}
+          terminals={<TerminalGroup feeds={snapshot.feeds} />}
           railNotices={<RestartNotices rows={snapshot.agents} />}
           railGroups={railGroups}
           pinnedMachines={pinnedMachineNames(snapshot.feeds)}
