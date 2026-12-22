@@ -193,10 +193,13 @@ missing or the run never ends. The typed line stays in the shell's own history. 
 `break` or `continue` outside a loop can leave no exit code, and a native program's code other than 0
 wins over a later success.
 
-A live operator runs an ask's command with `operator.ask.run` (`askId`, `runId`, `updatedAt`),
+A live operator runs an ask's command with `operator.ask.run` (`askId`, `runId`, `updatedAt`, optional
+`endedRunId`),
 answered with the run. No lane, automation or setup host may send it. One transaction checks that the
-ask is open, unchanged and holds a command, and creates the run; the same `runId`, or another click
-while a run has not ended, answers that run. The sidecar opens a new terminal under an ID it makes,
+ask is open, unchanged and holds a command, and creates the run. A command runs again only when the
+operator saw how the last run ended and clicked after that: `endedRunId` is the run whose end the page
+showed, absent when it showed none. The same `runId`, a click that does not name the latest run, and
+a click while a run has not ended all answer that run and start nothing. The sidecar opens a new terminal under an ID it makes,
 records `sending` with the nonce, then sends `terminal.run` once. The states are `opening`,
 `sending`, `running`, and the final `exited`, `ended` and `not-started`. Only a line proven unsent
 ends `not-started`; `unknown` is watched. After a restart `opening` is `not-started`, and nothing is
