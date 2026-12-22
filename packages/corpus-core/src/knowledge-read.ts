@@ -2,8 +2,8 @@ import {lstat} from "node:fs/promises";
 import {knowledgeReadInputSchema, type KnowledgeReadInput} from "@cairn/contract/fleet";
 import {CorpusWriteLockError, withCorpusWriteLock} from "@cairn/core";
 import {
-	deriveSubjectEstimate, findTopicByCorpusSlug, isTopicId, readTermFamiliarity, resolveSurfaceForm,
-	type IdentityState, type KnowledgeLogs, type ResolutionCandidate, type TopicId,
+	deriveSubjectEstimate, describeTermMatch, findTopicByCorpusSlug, isTopicId, readTermFamiliarity, resolveSurfaceFormAs,
+	type IdentityState, type KnowledgeLogs, type TopicId,
 } from "@cairn/knowledge-model";
 
 import {shortHostname} from "./corpus-write-guard.ts";
@@ -20,8 +20,9 @@ const LOCK_WAIT_MS = 1_000;
 export const knowledgeReadConfig = {
 	title: "Read what the knowledge log says about a subject",
 	description: "Read the recorded level for a topic, or a term in a topic, before explaining it to the operator. " +
-		"Returns level, confidence, retrievability and conflict as separate fields, with the operator's words as evidence; " +
-		"a term also returns its familiarity. A no-data status means the log does not know: it is not a low level. " +
+		"Returns level, confidence and retrievability as separate fields, with the operator's words as evidence; " +
+		"disagreeing readings return status \"conflict\" with each of them. " +
+		"A term also returns its familiarity. A no-data status means the log does not know: it is not a low level. " +
 		"Writes nothing.",
 	// The whole schema, not its shape: the shape alone drops an unknown key instead of refusing it.
 	inputSchema: knowledgeReadInputSchema,
@@ -29,12 +30,9 @@ export const knowledgeReadConfig = {
 
 type TopicMatch =
 	| {readonly topicId: TopicId}
-	| {readonly status: "no-data"; readonly reason: "unknown-topic"}
+	| {readonly status: "no-data"; readonly reason: "unknown-topic"; readonly message?: string}
 	| {readonly status: "ambiguous-topic"; readonly candidateTopicIds: readonly TopicId[]}
 	| {readonly status: "conflicting-topic-identity"; readonly candidateTopicIds: readonly TopicId[]};
-
-const topicOf = (candidate: ResolutionCandidate): TopicId =>
-	candidate.kind === "topic" ? candidate.id : candidate.termInTopic.topicId;
 
 function matchTopic(state: IdentityState, {topic_id, corpus_slug, name}: KnowledgeReadInput["topic"]): TopicMatch {
 	const matched = new Set<TopicId>();
@@ -45,15 +43,17 @@ function matchTopic(state: IdentityState, {topic_id, corpus_slug, name}: Knowled
 	const slugTopic = corpus_slug == null ? undefined : findTopicByCorpusSlug(state, corpus_slug);
 	if (slugTopic !== undefined) matched.add(slugTopic.id);
 	if (name !== undefined) {
-		const resolution = resolveSurfaceForm(state, name);
-		if (resolution.status === "match" && resolution.candidate.kind === "topic") matched.add(resolution.candidate.id);
-		else if (resolution.status !== "unknown") {
-			const candidates = resolution.status === "match" ? [resolution.candidate] : resolution.candidates;
-			return {status: "ambiguous-topic", candidateTopicIds: [...new Set(candidates.map(topicOf))]};
+		const resolution = resolveSurfaceFormAs(state, name, "topic");
+		if (resolution.status === "match") matched.add(resolution.candidate.id);
+		else if (resolution.status === "ambiguous") {
+			return {status: "ambiguous-topic", candidateTopicIds: resolution.candidates.map((candidate) => candidate.id)};
 		}
 	}
 	const [topicId] = matched;
-	if (topicId === undefined) return {status: "no-data", reason: "unknown-topic"};
+	if (topicId === undefined) {
+		const termNote = name === undefined ? null : describeTermMatch(state, name);
+		return {status: "no-data", reason: "unknown-topic", ...(termNote === null ? {} : {message: redactSecrets(termNote).text})};
+	}
 	if (matched.size > 1 || corpus_slug != null && state.topics.get(topicId)?.corpusSlug !== corpus_slug) {
 		return {status: "conflicting-topic-identity", candidateTopicIds: [...matched]};
 	}
@@ -83,12 +83,10 @@ function answer(logs: KnowledgeLogs, input: KnowledgeReadInput, now: Date): obje
 	if (input.written_form === undefined) {
 		return redacted(deriveSubjectEstimate(logs, {kind: "topic", topicId}, "follow", now));
 	}
-	const resolution = resolveSurfaceForm(logs.identityState, input.written_form, topicId);
-	const candidates = resolution.status === "match" ? [resolution.candidate]
-		: resolution.status === "ambiguous" ? resolution.candidates : [];
-	const [termId, second] = candidates.flatMap((candidate) => candidate.kind === "term" ? [candidate.id] : []);
-	if (termId === undefined) return {status: "no-data", reason: "unknown-term", topicId};
-	if (second !== undefined) return {status: "ambiguous-term", topicId};
+	const resolution = resolveSurfaceFormAs(logs.identityState, input.written_form, "term", topicId);
+	if (resolution.status === "unknown") return {status: "no-data", reason: "unknown-term", topicId};
+	if (resolution.status === "ambiguous") return {status: "ambiguous-term", topicId};
+	const termId = resolution.candidate.id;
 	const subject = {kind: "term-in-topic", termId, topicId} as const;
 	return {
 		...redacted(deriveSubjectEstimate(logs, subject, "follow", now)),

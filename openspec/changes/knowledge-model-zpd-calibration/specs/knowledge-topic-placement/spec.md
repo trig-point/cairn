@@ -1,5 +1,14 @@
 ## ADDED Requirements
 
+### Requirement: A term match is reported before a topic is offered
+Placement and the manual command SHALL resolve a subject with the resolver that is told no kind, and
+when a term holds the name they MUST tell the operator before offering to create or pick a topic. The
+glossary mark names a term, so it SHALL use the term lookup scoped to its topic.
+
+#### Scenario: The subject is already a term
+- **WHEN** the subject under discussion matches an active term
+- **THEN** the operator is told the term and its topic before any topic is offered
+
 ### Requirement: An unknown subject is placed by asking, not by guessing
 When a subject under discussion resolves to no known topic, the system SHALL ask the operator to confirm what
 is being discussed, offering the closest existing topics as candidates, and SHALL create the topic
