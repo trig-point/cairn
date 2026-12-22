@@ -2,18 +2,16 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { ServerMessage } from "@cairn/contract";
-import { buildInstallConfig } from "@cairn/contract/install-config";
 import { serviceLogCommand } from "@cairn/host-service";
-import { writeAccessFile } from "../support/install-access.mts";
 import { FIXTURE_EMAIL } from "../support/install-fixture-identity.mts";
-import { SWAP_RECORD, afterRecord, applyFixtureOperator, configDrift, copyArguments, readSwapLane, forbiddenOutput, launchdDefinition, launchdJobGone, lineCollector, streamLines, matchingProcesses, recoverSwap, recoverSwapAtStageEntry, rejoinedReply, restoreProblems, sidecarProcessNeedles, swapConfig, windowsLauncherDefinition, withStageRecovery, writeSwapRecord, type SwapHost, type SwapRecord } from "../support/install-sidecar-swap.mts";
+import { ALLOWED_DRIFT, SWAP_RECORD, afterRecord, configDrift, copyArguments, readSwapLane, forbiddenOutput, launchdDefinition, launchdJobGone, lineCollector, streamLines, matchingProcesses, recoverSwap, recoverSwapAtStageEntry, rejoinedReply, restoreProblems, sidecarProcessNeedles, swapConfig, windowsLauncherDefinition, withStageRecovery, writeSwapRecord, type SwapHost, type SwapRecord } from "../support/install-sidecar-swap.mts";
 
 type Machine = { running: boolean; enabled: boolean; fixture: number[]; markerVisible: boolean; lanes: string[]; rejoinFailures?: number; stopFails?: boolean; startFails?: boolean; processes?: number };
 
@@ -67,39 +65,6 @@ void test("recovery restores the service from every point the swap record is wri
       assert.deepEqual(calls, point.expected, `${point.name}: second run touched the machine`);
     } finally { await rm(root, { recursive: true, force: true }); }
   }
-});
-
-const SETUP_EMAIL = `setup-${FIXTURE_EMAIL}`;
-
-async function installedOperator(operatorEmail: string, cloudflare: object | undefined) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "swap-operator-"))), configPath = join(root, "config", "config.json"), answersFile = join(root, "answers.json");
-  const base = buildInstallConfig({ role: "host", nodeId: "fixture", environment: { HOME: root }, ports: { sidecar: 8420, uplink: 8421 }, browserOrigin: "https://localhost", tunnelName: "fixture" });
-  const config = { ...base, sidecar: { ...base.sidecar, authToken: "fixture-only-token", access: { teamDomain: ["fixture", "cloudflareaccess", "com"].join("."), audienceTag: "abcd".repeat(16), operatorEmail } } };
-  await writeAccessFile(configPath, config, false);
-  await writeFile(answersFile, JSON.stringify({ answers: { cloudflare } }));
-  const text = await readFile(configPath, "utf8"), { host, calls } = fakeHost(machine({ running: true, enabled: true }));
-  return { root, configPath, text, calls, apply: () => applyFixtureOperator(root, host, { config: config as Parameters<typeof applyFixtureOperator>[2]["config"], text, configPath }, join(root, SWAP_RECORD), answersFile) };
-}
-
-void test("the operator email setup wrote from the run's answers is replaced with the test email", async () => {
-  const installed = await installedOperator(SETUP_EMAIL, { allowedEmail: ` ${SETUP_EMAIL} ` });
-  try {
-    await installed.apply();
-    const written = JSON.parse(await readFile(installed.configPath, "utf8")) as { sidecar: { access: { operatorEmail: string } } };
-    assert.equal(written.sidecar.access.operatorEmail, FIXTURE_EMAIL);
-    assert.deepEqual(installed.calls, ["stop", "start", "rejoined 8420"]);
-  } finally { await rm(installed.root, { recursive: true, force: true }); }
-});
-
-void test("an operator email the run's answers do not name is refused and the config file is unchanged", async () => {
-  await Promise.all([{ allowedEmail: SETUP_EMAIL }, {}, undefined].map(async cloudflare => {
-    const installed = await installedOperator(`another-${FIXTURE_EMAIL}`, cloudflare);
-    try {
-      await assert.rejects(installed.apply(), /different operator configured/u, JSON.stringify(cloudflare));
-      assert.equal(await readFile(installed.configPath, "utf8"), installed.text);
-      assert.deepEqual(installed.calls, []);
-    } finally { await rm(installed.root, { recursive: true, force: true }); }
-  }));
 });
 
 void test("a stage entry with no swap record reads no config", async () => {
@@ -194,15 +159,19 @@ void test("the restore proof reports a changed definition, a changed config and 
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-void test("the config copy may differ from the installed config only in the browser port and the pinned roster path", () => {
-  const installed = { daemon: { nodeId: "replica" }, sidecar: { port: 8420, allowedOrigins: ["http://127.0.0.1"], authToken: "secret", fleet: { uplink: { port: 8422 } } } };
+void test("the config copy may differ from the installed config only in the browser port, the operator and the pinned roster path", () => {
+  const installed = { daemon: { nodeId: "replica" }, sidecar: { port: 8420, allowedOrigins: ["http://127.0.0.1"], authToken: "secret", fleet: { uplink: { port: 8422 } }, access: { audienceTag: "fixture-audience", operatorEmail: `setup-${FIXTURE_EMAIL}` } } };
   const copy = swapConfig(installed, 51000, "/srv/cairn-home/.config/cairn/dispatch-roster.json");
   assert.equal(copy.sidecar.port, 51000);
   assert.equal(copy.fleet?.dispatchRosterPath, "/srv/cairn-home/.config/cairn/dispatch-roster.json");
   assert.equal(copy.sidecar.fleet?.uplink?.port, 8422);
-  assert.deepEqual(configDrift(installed, copy, ["sidecar.port", "fleet.dispatchRosterPath"]), []);
+  assert.deepEqual(copy.sidecar.access, { audienceTag: "fixture-audience", operatorEmail: FIXTURE_EMAIL });
+  assert.equal(installed.sidecar.access.operatorEmail, `setup-${FIXTURE_EMAIL}`);
+  assert.deepEqual(configDrift(installed, copy, []), ["sidecar.port", "sidecar.access.operatorEmail", "fleet.dispatchRosterPath"]);
+  assert.deepEqual(configDrift(installed, copy, ALLOWED_DRIFT), []);
+  assert.equal("access" in swapConfig({ ...installed, sidecar: { port: 8420, allowedOrigins: [] } }, 51000, "/srv/roster.json").sidecar, false);
   const moved = { ...copy, sidecar: { ...copy.sidecar, fleet: { uplink: { port: 9000 } } }, tunnel: { name: "other" } };
-  assert.deepEqual(configDrift(installed, moved, ["sidecar.port", "fleet.dispatchRosterPath"]), ["sidecar.fleet.uplink.port", "tunnel.name"]);
+  assert.deepEqual(configDrift(installed, moved, ALLOWED_DRIFT), ["sidecar.fleet.uplink.port", "tunnel.name"]);
 });
 
 void test("the Windows launcher yields its program, folder and variables over the runner's environment without NODE_OPTIONS in any case", () => {

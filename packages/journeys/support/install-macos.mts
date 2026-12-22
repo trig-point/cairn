@@ -19,7 +19,7 @@ import { AccessApi, type AccessRecord, AccessFailure, browserCaseResults, hasIns
 import { browserFailureEvidence, confirmedInstallCommit, journeyLogName, prepareRunAnswers } from "./install-run-files.mts";
 import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { harnessRoot, isEntry } from "./driver-entry.mts";
-import { configureInstalledFixtureOperator, proveSwapRecovery, recoverSwapAtStageEntry, withStageRecovery, withSwappedSidecar, type SwapOptions } from "./install-sidecar-swap.mts";
+import { proveSwapRecovery, recoverSwapAtStageEntry, withStageRecovery, withSwappedSidecar, type SwapOptions } from "./install-sidecar-swap.mts";
 import { PRELOAD_SOURCE, fixtureIdentity, preloadEnvironment, startFixtureProxy, type FixtureProxy } from "./install-fixture-identity.mts";
 import { pathToFileURL } from "node:url";
 import type { approveMember } from "./install-member.mts";
@@ -603,7 +603,6 @@ const INSTALLED_BROWSER_CEILING_MS = 9 * 60_000;
  * reached through a loopback proxy; the real tunnel and service-token Access check stay in the access stage.
  */
 export async function runInstalledBrowserJourney(directory: string, replica: "macos" | "windows", configFile: string, answersFile: string, spawnDirectory: string, workspace: string, swap: SwapOptions, onBrowserRoot?: (pid: number) => void): Promise<void> {
-  await configureInstalledFixtureOperator(swap, answersFile);
   const answers = JSON.parse(await readFile(answersFile, "utf8")) as { answers: { nodeId: string } };
   const nodeId = answers.answers.nodeId;
   if (!nodeId) throw new Error("The setup answers have no node ID");
@@ -803,7 +802,6 @@ async function checkMacHealth(state: State, confirmed: () => Promise<void>): Pro
     const service = await command("/bin/launchctl", ["print", `gui/${state.uid}/${label}`], undefined, undefined, 60_000);
     if (service.code !== 0 || !/^\s*state = running\s*$/mu.test(service.stdout)) throw new Error(`Installed service is not running: ${label}`);
   }
-  await configureInstalledFixtureOperator(swapOptions(), state.inputs.answersFile);
   await probeInstalledAccessHealth(stateDirectory, "macos", state.run, state.inputs.cloudflareTokenFile!, join(required("XDG_CONFIG_HOME"), "cairn/config.json"), confirmed);
 }
 

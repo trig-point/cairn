@@ -21,7 +21,7 @@ import { browserFailureEvidence, confirmedInstallCommit, herdrCapture, keepServi
 import { HANG_CEILING_MS, installStartMarker, launchInstaller, type InstallerLaunch } from "./processes.mts";
 import { harnessRoot, isEntry } from "./driver-entry.mts";
 import { isSafeAccessCode } from "./install-helper-diagnostic.mts";
-import { configureInstalledFixtureOperator, proveSwapRecovery, recoverSwapAtStageEntry, withStageRecovery } from "./install-sidecar-swap.mts";
+import { proveSwapRecovery, recoverSwapAtStageEntry, withStageRecovery } from "./install-sidecar-swap.mts";
 import { approveMember, hostJoinAddress, memberHandoffKey } from "./install-member.mts";
 import { PAIRED_MEMBER_APPROVAL_MS, PAIR_JOBS, PAIR_STEPS, pairReadiness, pairReadinessDeadline, readPairStep, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
 import { AccessFailure, checkInstalledAccessCredentials, hasInstalledAccess, installedOutputDirectory, clearReplicaAccessPolicies, prepareInstalledAccess, privateDirectory, probeInstalledAccess, probeInstalledAccessHealth, protectWindowsProof, readInstalledAccessAnswers, recoverInstalledAccess, safeAccessError } from "./install-access.mts";
@@ -716,7 +716,6 @@ async function windowsHealth(state: State): Promise<void> {
     const launcher = windowsInstalledLauncher(required("LOCALAPPDATA"), new WindowsReceiptFailure("WINDOWS_HEALTH_LAUNCHER"));
     return runInstalledCairn(quote(launcher), "--version", HANG_CEILING_MS);
   }, () => windowsScheduledTasks(command, true), async () => {
-    await configureInstalledFixtureOperator(swapOptions(), state.inputs.answersFile);
     await probeInstalledAccessHealth(ownedRun(state), "windows", state.run, state.inputs.cloudflareTokenFile, join(home, ".config/cairn/config.json"), confirmed);
   }));
 }

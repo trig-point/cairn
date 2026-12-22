@@ -48,7 +48,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 3.14 Let the install watcher and AWS install adapters accept a build from GitHub Releases when its release job succeeded
 - [x] 3.15 Keep every build from the last 24 hours in build cleanup, on top of the newest 20, so an install run does not lose the build it is testing
 - [x] 3.16 Let the macOS install health check read the sidecar service file when its logs go through the log writer
-- [x] 3.17 Let the install health check replace the operator email that setup wrote from the run's answers
+- [x] 3.17 Leave the operator email that setup wrote in place during install runs, and give the test email only to the browser checks' temporary sidecar copy
 
 ## 4. Contributor testing documentation
 
