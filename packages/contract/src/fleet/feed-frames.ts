@@ -1,4 +1,5 @@
 import { isAgentRole } from "../agent-role.ts";
+import { githubOwnerSchema } from "../github-access.ts";
 import { agentStateSchema } from "../generated/validators.ts";
 import { agentKindForPeer } from "../agent-kinds.ts";
 import {
@@ -151,6 +152,7 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
     ...parseCairnAgentIdentity(record),
     ...parsePermissionMode(record),
     ...parseLivePermissionMode(record),
+    ...parseGitHubRepo(record.github_repo),
     ...(record.slash_commands === undefined ? {} : { slash_commands: agentStateSchema.shape.slashCommands.parse(record.slash_commands)! }),
     ...parseClaudeSessionStatus(record),
     ...(isLaneTicketKey(record.lane_ticket) ? { lane_ticket: record.lane_ticket } : {}),
@@ -165,6 +167,13 @@ function parseActiveRun(value: unknown): Pick<RawAgentSnapshot, "active_run"> {
   return typeof label === "string" && label.length > 0 && label.length <= ACTIVE_RUN_LABEL_MAX
     && typeof startedAt === "string" && Number.isFinite(Date.parse(startedAt))
     ? { active_run: { label, started_at: startedAt } } : {};
+}
+
+// A bad repository only costs its links, so it is dropped rather than refusing the whole list.
+function parseGitHubRepo(value: unknown): Pick<RawAgentSnapshot, "github_repo"> {
+  if (typeof value !== "string") return {};
+  const owner = /^([^\s/]+)\/(?!\.{1,2}$)[a-z0-9_.-]+$/iu.exec(value)?.[1];
+  return githubOwnerSchema.safeParse(owner).success ? { github_repo: value } : {};
 }
 
 // A daemon that sends null for "no finished turn" means the same as absent.

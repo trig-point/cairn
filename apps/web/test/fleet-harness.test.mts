@@ -71,6 +71,10 @@ const reportWithSources: HarnessReport = {
     alternatesTruncated: { total: 9 },
   },
   muse: { status: "read", value: { version: "1.2.3" }, alternates: [] },
+  agy: {
+    status: "read", value: { version: "1.6.1" }, source: "pane", path: "/opt/member/bin/agy",
+    alternates: [{ path: "/usr/bin/agy", origin: "service", version: { status: "read", value: { version: "1.5.0" } } }],
+  },
 };
 
 function renderHarness(harness: HarnessStatus): string {
@@ -108,6 +112,13 @@ void test("Fleet distinguishes unchecked copies from none and shows Muse", () =>
   const markup = renderHarness({ ...allCurrent, report: reportWithSources });
   assert.match(markup, /Claude Code.*Other copies: Not checked/u);
   assert.match(markup, />Muse<.*1\.2\.3.*Other copies: None/u);
+});
+
+void test("Fleet shows Gemini's version, source and other copies, and says when none is reported", () => {
+  const gemini = harnessRow(renderHarness({ ...allCurrent, report: reportWithSources }), "Gemini");
+  assert.match(gemini, /1\.6\.1.*>Pane<.*\/opt\/member\/bin\/agy.*Other copies/u);
+  assert.match(gemini, /<li[^>]*><span[^>]*>\/usr\/bin\/agy<\/span><span>1\.5\.0<\/span><span>Service<\/span><\/li>/u);
+  assert.match(harnessRow(renderHarness(allCurrent), "Gemini"), />Not reported</u);
 });
 
 void test("Fleet shows the service reason beside the compared state", () => {

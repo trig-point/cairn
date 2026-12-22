@@ -1666,6 +1666,51 @@ export const agentFeedStatusSchema = zod.object({
           "total": zod.number().int().min(0),
         }).strip().optional(),
       }).strict()]).optional(),
+      "agy": zod.discriminatedUnion("status", [zod.object({
+        "status": zod.literal("read"),
+        "value": zod.object({
+          "version": zod.string().min(1),
+        }).strip(),
+        "source": zod.enum(["pane", "service"]).optional(),
+        "path": zod.string().min(1).optional(),
+        "alternates": zod.array(zod.object({
+          "path": zod.string().min(1),
+          "origin": zod.enum(["pane", "service", "both"]),
+          "version": zod.discriminatedUnion("status", [zod.object({
+            "status": zod.literal("read"),
+            "value": zod.object({
+              "version": zod.string().min(1),
+            }).strip(),
+          }).strict(), zod.object({
+            "status": zod.literal("unknown"),
+            "reason": zod.string().min(1),
+          }).strict()]),
+        }).strip()).optional(),
+        "alternatesTruncated": zod.object({
+          "total": zod.number().int().min(0),
+        }).strip().optional(),
+      }).strict(), zod.object({
+        "status": zod.literal("unknown"),
+        "reason": zod.string().min(1),
+        "source": zod.enum(["pane", "service"]).optional(),
+        "path": zod.string().min(1).optional(),
+        "alternates": zod.array(zod.object({
+          "path": zod.string().min(1),
+          "origin": zod.enum(["pane", "service", "both"]),
+          "version": zod.discriminatedUnion("status", [zod.object({
+            "status": zod.literal("read"),
+            "value": zod.object({
+              "version": zod.string().min(1),
+            }).strip(),
+          }).strict(), zod.object({
+            "status": zod.literal("unknown"),
+            "reason": zod.string().min(1),
+          }).strict()]),
+        }).strip()).optional(),
+        "alternatesTruncated": zod.object({
+          "total": zod.number().int().min(0),
+        }).strip().optional(),
+      }).strict()]).optional(),
       "codexConfig": zod.discriminatedUnion("status", [zod.object({
         "status": zod.literal("read"),
         "value": zod.object({
@@ -1776,6 +1821,7 @@ export const agentStateSchema = zod.object({
   "restoredName": zod.string().min(1).optional(),
   "sessionId": zod.string().min(1).nullable(),
   "cwd": zod.string().min(1).optional(),
+  "githubRepo": zod.string().min(1).optional(),
   "paneId": zod.string().min(1),
   "parentAgentId": zod.string().min(1).nullable(),
   "parentRef": zod.object({

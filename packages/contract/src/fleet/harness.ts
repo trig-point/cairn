@@ -4,11 +4,10 @@
  * each alternate's path, origin and version. A cwd, CLI home, PATH, raw output, query, environment
  * value or credential never does.
  *
- * On macOS and Linux the Claude, Codex and Muse readings come from the default pane in the spawn
- * root (the hourly environment probe), not from the connector service's PATH. That pane stands for
- * the machine; the launch check in each lane's own pane is the per-lane authority. Gemini (agy) is
- * not read from the pane. A reading with no `source` came from the service: older connectors send
- * none, and older sidecars rebuild a reading from `status` and `value` only, so they drop `source`,
+ * The Claude, Codex, Muse and agy readings come from the default pane in the spawn root (the hourly
+ * environment probe), not from the connector service's PATH. That pane stands for the machine; the
+ * launch check in each lane's own pane is the per-lane authority. A reading with no `source` came
+ * from the service: older connectors send none, and older sidecars rebuild a reading from `status` and `value` only, so they drop `source`,
  * `path` and `alternates` without a protocol bump.
  */
 
@@ -37,7 +36,8 @@ export type HarnessRoute =
   | Readonly<{ kind: "endpoint"; host: string; port: number }>
   | Readonly<{ kind: "not-set" }>;
 
-export type HarnessCli = "claude" | "codex" | "muse";
+export const HARNESS_CLIS = ["claude", "codex", "muse", "agy"] as const;
+export type HarnessCli = (typeof HARNESS_CLIS)[number];
 type HarnessCliSource = "pane" | "service";
 type HarnessCopyOrigin = "pane" | "service" | "both";
 /** Copies past this many are counted in `alternatesTruncated`, not listed. */
@@ -58,6 +58,7 @@ export type HarnessReport = Readonly<{
   claudeCode: HarnessCliReading;
   codex: HarnessCliReading;
   muse?: HarnessCliReading;
+  agy?: HarnessCliReading;
   codexConfig: HarnessReading<HarnessRevision>;
   routing: Readonly<{ claude: HarnessReading<HarnessRoute>; codex: HarnessReading<HarnessRoute> }>;
 }>;
@@ -213,6 +214,7 @@ export function parseHarnessReport(value: unknown): HarnessReport {
     claudeCode: parseHarnessCliReading(value.claudeCode, "claude"),
     codex: parseHarnessCliReading(value.codex, "codex"),
     ...(value.muse === undefined ? {} : { muse: parseHarnessCliReading(value.muse, "muse") }),
+    ...(value.agy === undefined ? {} : { agy: parseHarnessCliReading(value.agy, "agy") }),
     codexConfig: readingOf(value.codexConfig, revisionOf),
     routing: { claude: readingOf(value.routing.claude, routeOf), codex: readingOf(value.routing.codex, routeOf) },
   };

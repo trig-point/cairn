@@ -3,13 +3,13 @@ import { closeSync, fstatSync, lstatSync, openSync, readSync, renameSync, rmSync
 import { stat } from "node:fs/promises";
 import { win32 } from "node:path";
 
-import { HARNESS_ALTERNATES_CAP, isHarnessCliPath, isHarnessVersion,
+import { HARNESS_ALTERNATES_CAP, HARNESS_CLIS, isHarnessCliPath, isHarnessVersion,
   type HarnessCli, type HarnessReading, type HarnessVersion } from "@cairn/contract/fleet";
 import { Deadline, type MonotonicClock } from "@cairn/herdr-client";
 import { quote } from "@cairn/host-service";
 
 import type { EnvironmentProbeOptions, WindowsProbePane } from "./environment-probe.ts";
-import { HARNESS_CLIS, type CopyReading, type PaneCliCopies, type PanePrimary } from "./pane-harness.ts";
+import { type CopyReading, type PaneCliCopies, type PanePrimary } from "./pane-harness.ts";
 import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe } from "./pane-cli-probe.ts";
 import type { UplinkTimer } from "./uplink/socket.ts";
 
@@ -114,11 +114,11 @@ function windowsPaneCommand(shell: Shell, directory: string): string | undefined
   if (!probes.every(probe => probe !== undefined)) return undefined;
   const temporary = metadata + ".tmp";
   if (shell === "ps") {
-    const museLookup = "$muse = Get-Command muse -ErrorAction SilentlyContinue";
+    const pathLookups = ["muse", "agy"].map(cli => `$${cli} = Get-Command ${cli} -ErrorAction SilentlyContinue`);
     const args = ["(Get-Location).ProviderPath", "$env:Path", "$env:PATHEXT", "(Get-Process -Id $PID).Path", "[string](Get-ExecutionPolicy)",
-      "[string]$muse.CommandType", "[string]$muse.Path"];
+      "[string]$muse.CommandType", "[string]$muse.Path", "[string]$agy.CommandType", "[string]$agy.Path"];
     const record = "[IO.File]::WriteAllText(" + quote(temporary) + ", ([string[]]@(" + args.join(", ") + ") -join [char]0))";
-    return "& { $ErrorActionPreference = 'Stop'; " + [...probes.map(probe => probe.text), museLookup, record,
+    return "& { $ErrorActionPreference = 'Stop'; " + [...probes.map(probe => probe.text), ...pathLookups, record,
       "[IO.File]::Move(" + quote(temporary) + ", " + quote(metadata) + ")"].join("; ") + " }";
   }
 
@@ -132,10 +132,10 @@ function windowsPaneCommand(shell: Shell, directory: string): string | undefined
   writeFileSync(driver, [
     "@echo off", "setlocal EnableExtensions DisableDelayedExpansion",
     ...commands, "setlocal EnableDelayedExpansion",
-    'set "cairn_muse_macro="',
-    'for /f "tokens=1 delims==" %%M in (\'doskey.exe /macros:cmd.exe\') do if /i "%%M"=="muse" set "cairn_muse_macro=1"',
+    'set "cairn_muse_macro="', 'set "cairn_agy_macro="',
+    ...["muse", "agy"].map(cli => `for /f "tokens=1 delims==" %%M in ('doskey.exe /macros:cmd.exe') do if /i "%%M"=="${cli}" set "cairn_${cli}_macro=1"`),
     "> \"" + temporary + "\" (", "echo(!CD!", "echo(!PATH!", "echo(!PATHEXT!", "echo(!ComSpec!", "echo(!cairn_muse_macro!",
-    "echo(!NoDefaultCurrentDirectoryInExePath!", "echo(END", ")",
+    "echo(!NoDefaultCurrentDirectoryInExePath!", "echo(!cairn_agy_macro!", "echo(END", ")",
     "move /y \"" + temporary + "\" \"" + metadata + "\" >nul", "",
   ].join("\r\n"), { flag: "wx" });
   return '"%ComSpec%" /d /u /v:off /s /c ""' + driver + '""';
@@ -161,8 +161,8 @@ function readBounded(path: string, cap: number, encoding: BufferEncoding): strin
 }
 
 async function allClis<Value>(read: (cli: HarnessCli) => Promise<Value>): Promise<ByCli<Value>> {
-  const [claude, codex, muse] = await Promise.all([read("claude"), read("codex"), read("muse")]);
-  return { claude, codex, muse };
+  const [claude, codex, muse, agy] = await Promise.all([read("claude"), read("codex"), read("muse"), read("agy")]);
+  return { claude, codex, muse, agy };
 }
 
 async function copyIdentity(path: string): Promise<string> {
@@ -173,7 +173,8 @@ function searchPath(path: string, cwd: string): string[] {
   return path.split(";").map(folder => folder.replace(/^"|"$/gu, "")).filter(Boolean).map(folder => win32.resolve(cwd, folder));
 }
 
-async function lookupMuse(shell: Shell, cwd: string, path: string, extensions: string, kind: string, selected: string,
+/** muse and agy have no shell probe of their own, so they are looked up on the pane's PATH. */
+async function lookupOnPath(cli: HarnessCli, shell: Shell, cwd: string, path: string, extensions: string, kind: string, selected: string,
   signal: AbortSignal): Promise<PaneLookup> {
   if (shell === "ps") {
     if (kind === "") return { kind: "absent" };
@@ -184,7 +185,7 @@ async function lookupMuse(shell: Shell, cwd: string, path: string, extensions: s
   for (const directory of directories) {
     for (const extension of (extensions || ".COM;.EXE;.BAT;.CMD").split(";")) {
       if (signal.aborted) return { kind: "absent" };
-      const candidate = win32.join(directory, "muse" + extension);
+      const candidate = win32.join(directory, cli + extension);
       if (/^\.(?:com|exe|bat|cmd|ps1)?$/iu.test(extension)
         && await stat(candidate).then(info => info.isFile(), () => false)) return { kind: "file", path: candidate };
     }
@@ -269,18 +270,20 @@ function readWindowsHarnessResult(directory: string, nonce: string): WindowsHarn
 async function writeWindowsHarnessResult(directory: string, nonce: string, shell: Shell, port: WindowsHarnessPort,
   signal: AbortSignal, work: Deadline, timing: Timing): Promise<void> {
   const encoding = shell === "ps" ? "utf8" : "utf16le";
-  const [cwd, path, pathext, executable, policyOrMacro, kindOrNoCurrentDirectory, musePath] = readBounded(win32.join(directory, METADATA), LOOKUP_MAX_BYTES, encoding)
+  // The seventh field is muse's path in PowerShell, before agy's kind and path, and agy's doskey macro in cmd.
+  const [cwd, path, pathext, executable, policyOrMacro, kindOrNoCurrentDirectory, musePathOrAgyMacro, agyKind, agyPath] = readBounded(win32.join(directory, METADATA), LOOKUP_MAX_BYTES, encoding)
     .split(shell === "ps" ? "\0" : "\r\n");
   if (!cwd || !win32.isAbsolute(cwd) || path === undefined || !executable || !win32.isAbsolute(executable)) {
     throw new Error("Invalid pane harness context");
   }
   const context = { cwd, path, shell: executable, ...(shell === "ps" && policyOrMacro ? { executionPolicy: policyOrMacro } : {}) };
   const paneDirectories = searchPath(path, cwd);
-  const muse = shell === "ps"
-    ? lookupMuse(shell, cwd, path, pathext ?? "", kindOrNoCurrentDirectory ?? "", musePath ?? "", signal)
-    : lookupMuse(shell, cwd, path, pathext ?? "", policyOrMacro ?? "", kindOrNoCurrentDirectory ?? "", signal);
+  const lookup = (cli: HarnessCli, kind: string | undefined, selected: string | undefined) =>
+    lookupOnPath(cli, shell, cwd, path, pathext ?? "", kind ?? "", selected ?? "", signal);
+  const muse = shell === "ps" ? lookup("muse", kindOrNoCurrentDirectory, musePathOrAgyMacro) : lookup("muse", policyOrMacro, kindOrNoCurrentDirectory);
+  const agy = shell === "ps" ? lookup("agy", agyKind, agyPath) : lookup("agy", musePathOrAgyMacro, kindOrNoCurrentDirectory);
   const primaryOf = async (cli: HarnessCli): Promise<PaneCliCopies> => {
-    const frame = cli === "muse" ? await muse : readPaneCliProbe(shell, cli, readBounded(win32.join(directory, cli), LOOKUP_MAX_BYTES, encoding));
+    const frame = cli === "muse" ? await muse : cli === "agy" ? await agy : readPaneCliProbe(shell, cli, readBounded(win32.join(directory, cli), LOOKUP_MAX_BYTES, encoding));
     if (frame === undefined) throw new Error("Invalid pane harness lookup");
     if (frame.kind !== "file") return { primary: { kind: frame.kind } };
     if (!isHarnessCliPath(frame.path, cli)) return { primary: { kind: "non-file" } };

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { harnessVersionIn } from "@cairn/contract/fleet";
+import { HARNESS_CLIS, harnessVersionIn } from "@cairn/contract/fleet";
 import * as scripts from "../dist/windows-powershell.js";
 import { withServiceCommandPolicy } from "../src/command-policy.ts";
 import * as powershell from "../src/windows-powershell.ts";
@@ -25,6 +25,32 @@ void test("the exact Windows script reads with EOF and is refused under a restri
     { status: "read", value: { version: "1.2.3" } });
   assert.deepEqual(await scripts.readWindowsCliVersion(path, { ...options, executionPolicy: "Restricted" }, process.env, harnessVersionIn),
     { status: "unknown", reason: "command-failed" });
+});
+
+void test("the version reader takes every harness CLI name and no other", async context => {
+  const options = { path: "", signal: context.signal, budgetMs: ceiling };
+  const reasons = await Promise.all([...HARNESS_CLIS, "grok"].map(async name => {
+    const reading = await powershell.readWindowsCliVersion(`C:\\missing\\${name}.exe`, options, process.env, harnessVersionIn);
+    return [name, reading.status === "unknown" ? reading.reason : "read"];
+  }));
+  // An accepted name gets as far as the file lookup; a refused one never does.
+  assert.deepEqual(Object.fromEntries(reasons),
+    { ...Object.fromEntries(HARNESS_CLIS.map(cli => [cli, "not-installed"])), grok: "command-failed" });
+});
+
+void test("an agy copy is run for its version, and a name that is no harness CLI is not run", {
+  skip: process.platform !== "win32", timeout: ceiling,
+}, async context => {
+  const cwd = mkdtempSync(join(tmpdir(), "cairn version names "));
+  context.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const options = { cwd, path: process.env.PATH ?? "", signal: context.signal, budgetMs: ceiling };
+  // Node stands in for both programs, so either one would report a version if it ran.
+  const read = (name: string) => {
+    copyFileSync(process.execPath, join(cwd, name));
+    return powershell.readWindowsCliVersion(join(cwd, name), options, process.env, text => harnessVersionIn(text.replace(/^v/u, "")));
+  };
+  assert.deepEqual(await read("agy.exe"), { status: "read", value: { version: process.versions.node } });
+  assert.deepEqual(await read("grok.exe"), { status: "unknown", reason: "command-failed" });
 });
 
 void test("a script runs from the System32 Windows PowerShell even when PATH names no folder that holds it", { skip: process.platform !== "win32" }, async (context) => {
