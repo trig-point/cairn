@@ -36,28 +36,36 @@ void test("the channel relays the worker's messages in order and closes when the
   assert.deepEqual(received, [{ kind: "hello" }, { kind: "step", step: "inbox" }, { kind: "completed", code: 0 }]);
 });
 
-void test("the channel takes one connection: nothing a second connection sends is relayed", options, async () => {
+void test("the channel takes one connection: nothing a second connection sends is relayed", options, async (context) => {
   const path = await channelPath();
   const channel = await openWorkerChannel(path);
   if ("failure" in channel) assert.fail(channel.failure);
   const received: PipeMessage[] = [];
   channel.onMessage((message) => received.push(message));
-  const first = await connectToSupervisor(path);
+  // Both connect before the channel can accept either, so the second takes a spare pipe instance on Windows.
+  // Connecting after the channel has its one connection waits 30 s for a busy pipe instead.
+  const firstConnecting = connectToSupervisor(path);
+  // The second client reads and never ends its side, so only the channel closes it. On Windows a client's own
+  // end completes before the channel has read what it sent.
+  let secondConnected = false;
+  const second = connect(path, () => {
+    secondConnected = true;
+    second.write(`${JSON.stringify({ kind: "escalate", step: "not-the-worker" })}\n`);
+  });
+  const secondClosed = new Promise<void>((settle) => second.on("error", () => undefined).once("close", () => settle()));
+  second.resume();
+  context.after(() => second.destroy());
+  const first = await firstConnecting;
   if ("failure" in first) assert.fail(first.failure);
   first.send({ kind: "hello" });
 
-  // A unix socket refuses the second client once the listener has closed; Windows keeps spare pipe
-  // instances, so a second client can connect first, and the channel destroys it unread.
-  const second = await connectToSupervisor(path);
-  if (!("failure" in second)) {
-    second.send({ kind: "escalate", step: "not-the-worker" });
-    await second.end();
-  }
-  const raw = connect(path);
-  await new Promise<void>((settle) => raw.once("error", () => settle()).once("close", () => settle()));
-
   await first.end();
   await channel.closed;
+  // Checked before the second connection closes, since a channel that kept it may never close it,
+  // and again after, since such a channel may relay the message late.
+  assert.deepEqual(received, [{ kind: "hello" }]);
+  await secondClosed;
+  if (process.platform === "win32") assert.ok(secondConnected, "the second client did not connect");
   assert.deepEqual(received, [{ kind: "hello" }]);
 });
 

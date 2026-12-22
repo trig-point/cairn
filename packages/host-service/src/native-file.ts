@@ -514,9 +514,10 @@ export type NativeFileHelperDependencies = Readonly<{
 const nativeFileHelper = new AsyncLocalStorage<ScriptSession>();
 
 /**
- * Runs `work` with one Windows helper answering every `inspectNativeFile` call that passes no dependencies of its own,
- * so a check costs a request instead of a PowerShell start. Each check still runs when its caller makes it. A helper
- * that dies, hangs or returns malformed output makes that check and every later one unreadable. Elsewhere it just runs `work`.
+ * Runs `work` with one Windows helper answering every `inspectNativeFile` call that injects no runner and names no
+ * platform but the real one, so a check costs a request instead of a PowerShell start. Each check still runs when its
+ * caller makes it. A helper that dies, hangs or returns malformed output makes that check and every later one
+ * unreadable. Elsewhere it just runs `work`.
  */
 export async function withNativeFileHelper<T>(work: () => Promise<T>, dependencies: NativeFileHelperDependencies = {}): Promise<T> {
   if ((dependencies.platform ?? process.platform) !== "win32" || nativeFileHelper.getStore() !== undefined) return work();
@@ -601,7 +602,9 @@ export async function measureNativeFileReads<Result>(work: () => Promise<Result>
 
 export async function inspectNativeFile(path: string, kind: "file" | "directory", dependencies: NativeReadDependencies = {}): Promise<NativeFileReading> {
   const measurements = nativeFileMeasurements.getStore();
-  const helper = dependencies.platform === undefined && dependencies.runTool === undefined ? nativeFileHelper.getStore() : undefined;
+  // Naming the real platform overrides nothing; an injected runner or another platform does.
+  const overridden = dependencies.runTool !== undefined || (dependencies.platform !== undefined && dependencies.platform !== process.platform);
+  const helper = overridden ? undefined : nativeFileHelper.getStore();
   if (helper !== undefined) {
     if (measurements !== undefined) { measurements.requests += 1; measurements.incomplete += 1; }
     const finishTiming = startWindowsScriptTiming(NATIVE_FILE_OPERATION);

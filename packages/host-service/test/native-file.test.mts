@@ -15,7 +15,7 @@ import {
   type NativeFileMeasurements,
 } from "../src/native-file.ts";
 import * as nativeFile from "../src/native-file.ts";
-import { quote, runToolProcess } from "../src/windows-powershell.ts";
+import { quote, runToolProcess, withIsolatedPowerShell } from "../src/windows-powershell.ts";
 import { secureWindowsDirectories } from "../src/windows-private-publication.ts";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
@@ -38,7 +38,7 @@ void test("a Windows replacement failure retains the native step, exit and basen
     await context.test("MoveFileEx preserves failure details for missing and existing targets", async () => {
       for (const targetExisted of [false, true]) {
         if (targetExisted) await writeFile(join(root, "status.json"), "previous");
-        const failure: unknown = await durableReplaceFile(join(root, "source.tmp"), join(root, "status.json")).catch((error: unknown) => error);
+        const failure: unknown = await withIsolatedPowerShell(() => durableReplaceFile(join(root, "source.tmp"), join(root, "status.json"))).catch((error: unknown) => error);
         assert.ok(failure instanceof Error);
         assert.equal(failure.message, "NATIVE_REPLACE_WINDOWS_FAILED");
         assert.deepEqual(failure.cause, { stage: "MoveFileEx", source: "source.tmp", target: "status.json", targetExisted, exitCode: 1,
@@ -50,7 +50,7 @@ void test("a Windows replacement failure retains the native step, exit and basen
     await context.test("readback distinguishes a moved target with the wrong identity", async () => {
       readback = true;
       errors[0] = 0;
-      const failure: unknown = await durableReplaceFile(join(root, "source.tmp"), join(root, "status.json")).catch((error: unknown) => error);
+      const failure: unknown = await withIsolatedPowerShell(() => durableReplaceFile(join(root, "source.tmp"), join(root, "status.json"))).catch((error: unknown) => error);
       assert.ok(failure instanceof Error);
       assert.equal(failure.message, "NATIVE_REPLACE_TARGET_READBACK_FAILED");
       assert.deepEqual(failure.cause, { stage: "readback", source: "source.tmp", target: "status.json", targetExisted: true, exitCode: 0,

@@ -424,7 +424,7 @@ function runLaneHelpOrStarts(args: readonly string[], options: Parameters<typeof
 
 function isLaneHelp(args: readonly string[]): boolean {
   if (args[0] === "direct") return args.length === 1 || args.at(-1) === "--help";
-  return args.length === 1 && args[0] === "--help" || args.length === 2 && (args[0] === "start" || args[0] === "resume" || args[0] === "recent" || args[0] === "reopen" || args[0] === "templates" || args[0] === "set-parent") && args[1] === "--help";
+  return args.length === 1 && args[0] === "--help" || args.length === 2 && (args[0] === "start" || args[0] === "resume" || args[0] === "recent" || args[0] === "reopen" || args[0] === "templates" || args[0] === "set-parent" || args[0] === "stop") && args[1] === "--help";
 }
 
 async function runInstallCli(argumentList: readonly string[]): Promise<number> {

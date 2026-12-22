@@ -26,6 +26,7 @@ import { LANE_REOPEN_USAGE, resolveLaneReopen } from "./lane-reopen.ts";
 import { LaneTemplateError, loadLaneTemplate, runLaneTemplatesCommand } from "./lane-templates.ts";
 import { connectLanePlane, LANE_SET_PARENT_USAGE, runLaneSetParentCommand } from "./lane-set-parent.ts";
 import { LANE_DIRECT_USAGE } from "./lane-direct.ts";
+import { LANE_STOP_USAGE, runLaneStopCommand } from "./lane-stop.ts";
 
 export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> [--effort <effort>] [--bypass] [--keep-open] [--resume <Claude, Codex or Gemini session ID>] [--managed] [--ticket <KEY>]\n"
   + "  --template <id> loads machine, kind, folder (--cwd), model and effort from lane-templates.json; explicit flags override it.\n"
@@ -43,7 +44,8 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + "  cairn lane recent\n"
   + `${LANE_REOPEN_USAGE}\n`
   + "  cairn lane templates\n"
-  + `${LANE_SET_PARENT_USAGE}\n${LANE_DIRECT_USAGE}`;
+  + `${LANE_SET_PARENT_USAGE}\n${LANE_DIRECT_USAGE}\n`
+  + LANE_STOP_USAGE;
 type LaneStartArguments = Omit<Exclude<Extract<SpawnRelayRequest, { nodeId: string }>, { startOnly: true }>, "relay" | "firstPrompt" | "profile" | "nodeId">
   & { nodeId?: string; briefPath: string; ticket?: string; managed?: true; standalone?: true };
 const execute = promisify(execFile);
@@ -672,6 +674,14 @@ async function runLocalResume(args: readonly string[], options: LaneStartOptions
   }
 }
 
+/** set-parent and stop, which act through this machine's lane connection to the plane. */
+function runLanePlaneCommand(args: readonly string[], options: LaneStartOptions): Promise<number> | undefined {
+  const connect = (signal: AbortSignal, report: (line: string) => void) => connectLanePlane(options.environment, signal, report);
+  if (args[0] === "set-parent") return runLaneSetParentCommand(args.slice(1), { ...options, connect });
+  if (args[0] === "stop") return runLaneStopCommand(args.slice(1), { ...options, connect });
+  return undefined;
+}
+
 export async function runLaneStartCommand(commandArgs: readonly string[], options: LaneStartOptions): Promise<number> {
   let loadedConfig: Promise<CairnConfig> | undefined;
   const readConfig = () => loadedConfig ??= loadConfig({ environment: options.environment, onWarning: options.warn });
@@ -693,8 +703,9 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
     }
     case "recent": return await runLaneRecentCommand(args, historyOptions);
     case "templates": return runLaneTemplatesCommand(args, options);
-    case "set-parent": return runLaneSetParentCommand(args.slice(1), { ...options, connect: (signal, report) => connectLanePlane(options.environment, signal, report) });
   }
+  const planeCommand = runLanePlaneCommand(args, options);
+  if (planeCommand !== undefined) return planeCommand;
   const resume = args[0] === "resume";
   const invokedAt = options.invokedAt ?? Math.floor(performance.timeOrigin);
   const started = process.hrtime.bigint();
