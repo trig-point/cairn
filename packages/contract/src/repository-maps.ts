@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { CONNECTION_KINDS, PARENT_KIND_BY_BOX_KIND } from "./architecture/model-check.ts";
-import type { BoxKind, GroupedArchitectureModel } from "./architecture/model.ts";
+import { architectureModelSchema } from "./architecture/model-check.ts";
 import { normalizeRepositoryKey } from "./repository-key.ts";
 
 const repositoryKeySchema = z.string().refine((value) => normalizeRepositoryKey(value) === value);
@@ -29,23 +28,6 @@ const repositoryRowSchema = z.strictObject({
 });
 
 export const repositoryListResponseSchema = z.strictObject({ repositories: z.array(repositoryRowSchema) });
-
-const pointersSchema = z.array(z.strictObject({ path: z.string(), symbol: z.string() }));
-
-const architectureModelSchema: z.ZodType<GroupedArchitectureModel> = z.strictObject({
-  boxes: z.array(z.strictObject({
-    id: z.string(), kind: z.enum(Object.keys(PARENT_KIND_BY_BOX_KIND) as BoxKind[]), name: z.string(),
-    technology: z.string(), description: z.string(), details: z.string(), parent: z.string().nullable(),
-    libraries: z.array(z.string()).exactOptional(), pointers: pointersSchema,
-  })),
-  connections: z.array(z.strictObject({
-    id: z.string(), from: z.string(), to: z.string(), kind: z.enum(CONNECTION_KINDS), label: z.string(), pointers: pointersSchema,
-  })),
-  levels: z.array(z.strictObject({
-    level: z.string().nullable(),
-    groups: z.array(z.strictObject({ name: z.string(), boxes: z.array(z.string()) })),
-  })),
-});
 
 const commitSchema = z.string().regex(/^[0-9a-f]{40}$/);
 

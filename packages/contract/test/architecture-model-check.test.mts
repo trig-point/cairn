@@ -4,6 +4,9 @@ import test from "node:test";
 import type { GroupedArchitectureModel } from "../src/architecture/model.ts";
 import {
   CONNECTION_KINDS,
+  MAX_BOXES,
+  MAX_CONNECTIONS,
+  MAX_POINTERS,
   PARENT_KIND_BY_BOX_KIND,
   architecturePointerPaths,
   checkArchitectureModel,
@@ -472,4 +475,103 @@ void test("the parent-kind table covers every box kind with its one parent kind,
   };
   assert.deepEqual({ ...PARENT_KIND_BY_BOX_KIND }, expectedParentKinds);
   assert.deepEqual([...CONNECTION_KINDS].sort(), ["call", "file", "http", "process", "socket", "websocket"]);
+});
+
+/** The check's answer for text as a host would read it from another repository. */
+function checkJson(model: unknown): string[] {
+  return checkArchitectureModel(JSON.parse(JSON.stringify(model)), readFrom(FILES));
+}
+
+void test("parents that loop or run long through numeric ids are reported without an endless walk", () => {
+  const numbered = (id: number, parent: number) => ({ ...box("x", "program", null), id, parent });
+  for (const boxes of [[numbered(1, 2), numbered(2, 1)], [numbered(1, 1)]]) {
+    const problems = checkJson({ boxes, connections: [], levels: [{ level: 1, groups: [{ name: "All", boxes: [2] }] }] });
+    assert.ok(problems.includes(`box 1: parent ${String(boxes[0]?.parent)} does not exist`), problems.join("\n"));
+  }
+});
+
+void test("a value with no usable toString is described instead of converted", () => {
+  const hostile = { toString: 1, valueOf: 1 };
+  const model = variant((edited) => {
+    Object.assign(boxIn(edited, "github"), { id: hostile, kind: [hostile] });
+    Object.assign(connectionIn(edited, "web-server-to-registry"), { from: hostile, kind: hostile });
+  }, false);
+  model.levels = [{ level: hostile, groups: [{ name: "All", boxes: [hostile as unknown as string] }] }];
+  const problems = checkJson(model);
+  for (const expected of [
+    "box id (an object) is not kebab-case",
+    "box (an object): kind (a list) is not one of person, system, outside-service, program, store, part",
+    'connection "web-server-to-registry": end (an object) does not exist',
+    'group "All" on level (an object): (an object) is not one of the level\'s own boxes',
+  ]) assert.ok(problems.includes(expected), `${expected} missing from ${problems.join("\n")}`);
+  for (const value of [null, 1, "boxes", [], {}, { boxes: [null, [[]]], connections: [hostile], levels: [hostile, null] }]) {
+    assert.notDeepEqual(checkJson(value), [], JSON.stringify(value));
+  }
+});
+
+void test("a very long id is reported, and quoted only in part", () => {
+  const id = "a-".repeat(5_000_000);
+  const problems = checkArchitectureModel(variant((model) => (boxIn(model, "github").id = id)), readFrom(FILES));
+  assert.deepEqual(problems, [`box id "${id.slice(0, 200)}..." is not kebab-case`]);
+});
+
+void test("the check refuses what the strict map shape refuses, naming the box or connection", () => {
+  assert.deepEqual(checkJson({ boxes: [], connections: [] }), ["the model: levels: Invalid input: expected array, received undefined"]);
+  assert.deepEqual(checkJson({ ...BASE, extra: 1 }), ['the model: Unrecognized key: "extra"']);
+  assert.deepEqual(checkJson(variant((model) => (boxIn(model, "github").colour = "red"))), ['box "github": Unrecognized key: "colour"']);
+  assert.deepEqual(checkJson(variant((model) => (connectionIn(model, "web-server-to-registry").pointers = [{ ...serverPointer, line: 3 }]))), [
+    'connection "web-server-to-registry": pointers.0: Unrecognized key: "line"',
+  ]);
+});
+
+void test("a level listed in two entries is reported", () => {
+  const model = variant((edited) => edited.levels?.push({ level: "sidecar", groups: [] }), false);
+  assert.deepEqual(checkJson(model), ['level "sidecar" has more than one entry']);
+});
+
+/** A passing map of unconnected services, with the given counts, in groups small enough to draw. */
+function wideModel(boxCount: number, connectionCount: number, pointerCount: number): LooseModel {
+  const ids = Array.from({ length: boxCount }, (_unused, position) => `service-${position}`);
+  const boxes = ids.map((id) => box(id, "outside-service", null));
+  // Every connection joins the first two boxes, so none adds a stand-in to a group.
+  const connections = Array.from({ length: connectionCount }, (_unused, position) => ({
+    ...connection(`link-${position}`, "service-0", "service-1", "http"),
+  }));
+  const spare = pointerCount - boxCount - connectionCount;
+  if (boxes[0] !== undefined) boxes[0].pointers = Array.from({ length: spare + 1 }, () => serverPointer);
+  const groups = Array.from({ length: Math.ceil(boxCount / 12) }, (_unused, position) => ({
+    name: `Group ${position}`,
+    boxes: ids.slice(position * 12, position * 12 + 12),
+  }));
+  return { boxes, connections, levels: [{ level: null, groups }] };
+}
+
+void test("a map at the limits passes, and one box, connection or pointer more is refused unread", () => {
+  assert.deepEqual(checkJson(wideModel(MAX_BOXES, MAX_CONNECTIONS, MAX_POINTERS)), []);
+  for (const [model, problems] of [
+    [wideModel(MAX_BOXES + 1, 0, MAX_BOXES + 1), ["the model has 201 boxes, over 200", "the model has 201 boxes listed in groups, over 200"]],
+    [wideModel(2, MAX_CONNECTIONS + 1, MAX_CONNECTIONS + 3), ["the model has 401 connections, over 400"]],
+    [wideModel(2, 0, MAX_POINTERS + 1), ["the model has 1001 pointers, over 1000"]],
+  ] as const) {
+    const asked: string[] = [];
+    assert.deepEqual(checkArchitectureModel(model, (path) => void asked.push(path)), problems);
+    assert.deepEqual(architecturePointerPaths(model), []);
+    assert.deepEqual(asked, []);
+  }
+});
+
+void test("the other lists in a map are limited too", () => {
+  const many = <Item,>(count: number, item: Item) => Array.from({ length: count }, () => item);
+  const group = { name: "All", boxes: [] };
+  for (const [change, problem] of [
+    [{ levels: many(MAX_BOXES + 2, null) }, "the model has 202 level entries, over 201"],
+    [{ levels: [{ level: null, groups: many(MAX_BOXES + 1, group) }] }, "the model has 201 groups, over 200"],
+    [{ levels: [{ level: null, groups: [{ name: "All", boxes: many(MAX_BOXES + 1, "cairn") }] }] }, "the model has 201 boxes listed in groups, over 200"],
+    [{ boxes: [{ libraries: many(MAX_BOXES + 1, "zod") }] }, "the model has 201 library names, over 200"],
+  ] as const) assert.deepEqual(checkJson({ boxes: [], connections: [], ...change }), [problem]);
+});
+
+void test("the listed pointer paths include the connections' own", () => {
+  const model = variant((edited) => (connectionIn(edited, "web-server-to-registry").pointers = [{ path: "only/link.ts", symbol: "start(" }]));
+  assert.ok(architecturePointerPaths(model).includes("only/link.ts"));
 });
