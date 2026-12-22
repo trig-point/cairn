@@ -20,7 +20,7 @@ export const MAP_READ_CAPS = {
 export const MAP_STALE_MS = 15 * 60_000;
 /** Doubled for each further failed read, up to the maximum. */
 export const MAP_RETRY_MS = 60_000;
-export const MAP_RETRY_MAX_MS = 60 * 60_000;
+const MAP_RETRY_MAX_MS = 60 * 60_000;
 
 type CouldNotRead = Readonly<{ kind: "could-not-check"; reason: string }>;
 
