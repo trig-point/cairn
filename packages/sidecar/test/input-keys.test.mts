@@ -996,3 +996,48 @@ void test("an empty box before the brief is seen held is no evidence, and a brie
   }
   assert.deepEqual(rows, [["stays empty", "absent", []], ["paints after an empty read", true, [["enter"]]]]);
 });
+
+// Codex 0.174 rules its box above and below and paints no context footer.
+const codexDraftScreen = readPromptFixture("codex-0.174.0-draft-ansi.txt");
+const codexIdleScreen = readPromptFixture("codex-0.174.0-idle-ansi.txt");
+const codexFreshScreen = readPromptFixture("codex-0.174.0-fresh-start-idle-ansi.txt");
+
+void test("a brief held in Codex's ruled box gets one Enter nudge and then reads as held", async () => {
+  // The captured idle screen with the placeholder row replaced by a brief that wraps onto a second row.
+  const wrapped = codexFreshScreen.replace(/^.*Ask Codex to do anything.*$/mu, "\u203a Print the marker\n  exactly.\n  No parent orchestrator");
+  const rows: Array<[string, unknown, readonly (readonly string[])[]]> = [];
+  for (const [label, screen, brief] of [
+    ["captured draft", codexDraftScreen, "a half typed draft"],
+    ["wrapped multi-line brief", wrapped, "Print the marker exactly.\nNo parent orchestrator"],
+  ] as const) {
+    const { response, keys } = await pendingAfterComposerReads([screen], brief);
+    rows.push([label, "promptInComposer" in response ? response.promptInComposer : "absent", keys]);
+  }
+  assert.deepEqual(rows, [["captured draft", true, [["enter"]]], ["wrapped multi-line brief", true, [["enter"]]]]);
+});
+
+void test("the placeholder in Codex's ruled box reads as an empty box", async () => {
+  const rows: Array<[string, unknown]> = [];
+  for (const [label, screen] of [["idle", codexIdleScreen], ["fresh start", codexFreshScreen]] as const) {
+    const { response } = await pendingAfterComposerReads([codexDraftScreen, codexDraftScreen, screen], "a half typed draft");
+    rows.push([label, "promptInComposer" in response ? response.promptInComposer : "absent"]);
+  }
+  assert.deepEqual(rows, [["idle", false], ["fresh start", false]]);
+});
+
+void test("a Codex question widget, a menu or an unruled screen reads as no input box", async () => {
+  const rows: Array<[string, unknown, readonly (readonly string[])[]]> = [];
+  for (const fixture of [
+    "codex-0.162.1-queued-question-open-ansi.txt",
+    "codex-0.162.1-queued-question-long-open-ansi.txt",
+    "codex-0.162.1-windows-queued-question-open-ansi.txt",
+    "codex-0.175.0-permissions-modal-ansi.txt",
+    "codex-0.169.1-idle-ansi.txt",
+  ]) {
+    const screen = readPromptFixture(fixture);
+    const first = await pendingAfterComposerReads([screen], "a half typed draft");
+    const after = await pendingAfterComposerReads([codexDraftScreen, codexDraftScreen, screen], "a half typed draft");
+    rows.push([fixture, "promptInComposer" in after.response ? after.response.promptInComposer : "absent", first.keys]);
+  }
+  assert.deepEqual(rows.map(([, reading, keys]) => [reading, keys]), rows.map(() => ["absent", []]), JSON.stringify(rows));
+});
