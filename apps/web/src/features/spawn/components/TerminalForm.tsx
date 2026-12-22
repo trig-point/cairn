@@ -56,7 +56,7 @@ export function TerminalForm({ snapshot, initialDraft }: TerminalFormProps): Rea
             <option value="">select a machine</option>
             {machines.map((option) => (
               <option key={option.machine} value={option.machine} disabled={option.feed?.feed !== "live"}>
-                {option.feed?.machineName ?? option.machine} ({option.statusText})
+                {option.feed?.machineName ?? option.machine}{option.feed?.feed === "live" ? "" : ` (${option.statusText})`}
               </option>
             ))}
           </select>
@@ -76,7 +76,7 @@ export function TerminalForm({ snapshot, initialDraft }: TerminalFormProps): Rea
           <input className={inputClass} value={draft.label} maxLength={120} disabled={opening}
             onChange={(event) => update({ label: event.currentTarget.value })} />
         </label>
-        <button className="button-primary justify-self-start" type="submit"
+        <button className="button-primary justify-self-start disabled:opacity-50" type="submit"
           disabled={!ready || opening || draft.workingDirectory.trim() === ""}>
           {opening ? "Opening" : "Open terminal"}
         </button>

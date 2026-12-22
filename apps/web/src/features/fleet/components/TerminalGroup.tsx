@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useTerminalClient, useTerminalView, type Terminal } from "../../../shared/fleet/terminals.ts";
 import type { MachineFeed } from "../types.js";
 
-const buttonClass = "button-quiet min-h-11 shrink-0";
+const buttonClass = "button-quiet min-h-11 shrink-0 disabled:opacity-50";
 
 /**
  * Exported for the confirmation test, which loads it through Vite, where Knip cannot see it.
