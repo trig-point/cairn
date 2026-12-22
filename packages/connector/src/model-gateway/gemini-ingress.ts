@@ -1,5 +1,5 @@
 import { createServer, request, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
-import { Transform, type Duplex } from "node:stream";
+import { finished, Transform, type Duplex } from "node:stream";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { GEMINI_CATALOG_PATH } from "./acceptance.ts";
 
@@ -32,10 +32,28 @@ function targetOf({ method, url }: IncomingMessage): string | undefined {
   return alt.length === 1 && alt[0] === "sse" ? path + "?alt=sse" : path;
 }
 
-function refuse(incoming: IncomingMessage, response: ServerResponse, status: number, detail: string): void {
+// Node closes the socket as soon as a reply ends, and unread upload bytes then reset the lane before it reads
+// it. So the close waits for the body. `body.read` counts body bytes only: headers and framing are not upload.
+function closeAfterUpload(incoming: IncomingMessage, body: Readonly<{ read: number }>): void {
+  if (Number(incoming.headers["content-length"] ?? 0) > GEMINI_BODY_LIMIT) return;
+  const { socket } = incoming;
+  const close = socket.destroySoon.bind(socket);
+  // Node calls this once the reply is written; until then nothing here acts on the socket.
+  socket.destroySoon = () => {
+    if (body.read > GEMINI_BODY_LIMIT) return close();
+    finished(incoming, close);
+    incoming.on("data", function stopAtLimit() {
+      if (body.read > GEMINI_BODY_LIMIT) { incoming.off("data", stopAtLimit); close(); }
+    });
+  };
+}
+
+/** A lane still waiting for 100 Continue will send no body, so there is none to wait for. */
+function refuse(incoming: IncomingMessage, response: ServerResponse, status: number, detail: string, awaitsContinue: boolean, body: Readonly<{ read: number }>): void {
   if (response.destroyed || response.writableEnded) return;
   if (response.headersSent) return void response.destroy();
   response.writeHead(status, { "content-type": "text/plain; charset=utf-8", connection: "close" });
+  if (!awaitsContinue) closeAfterUpload(incoming, body);
   response.end(detail);
   incoming.resume();
 }
@@ -50,8 +68,11 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
 
   function forward(incoming: IncomingMessage, response: ServerResponse, expectContinue: boolean): void {
     incoming.on("error", () => undefined);
+    // Paused, so no byte flows until a pipe or resume() takes the upload.
+    const body = { read: 0 };
+    incoming.on("data", (chunk: Buffer) => { body.read += chunk.length; }).pause();
     const path = targetOf(incoming);
-    if (path === undefined) return refuse(incoming, response, 403, "Gemini request refused");
+    if (path === undefined) return refuse(incoming, response, 403, "Gemini request refused", expectContinue, body);
     const connection = incoming.headers.connection?.toLowerCase().split(",").map(token => token.trim()) ?? [];
     const length = incoming.headers["content-length"];
     const encoding = incoming.headers["transfer-encoding"];
@@ -60,17 +81,17 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
       || (length !== undefined && encoding !== undefined)
       || (encoding !== undefined && encoding.toLowerCase() !== "chunked")
       || (incoming.method === "GET" && (encoding !== undefined || Number(length ?? 0) !== 0))) {
-      return refuse(incoming, response, 400, "Invalid Gemini request framing");
+      return refuse(incoming, response, 400, "Invalid Gemini request framing", expectContinue, body);
     }
     if (length !== undefined && Number(length) > GEMINI_BODY_LIMIT) {
-      return refuse(incoming, response, 413, "Gemini request too large");
+      return refuse(incoming, response, 413, "Gemini request too large", expectContinue, body);
     }
-    if (transportDebugEnabled()) return refuse(incoming, response, 503, "Disable NODE_DEBUG for Gemini");
+    if (transportDebugEnabled()) return refuse(incoming, response, 503, "Disable NODE_DEBUG for Gemini", expectContinue, body);
 
     let key: string | undefined;
     try { key = readKey(); } catch { /* A failed read and a missing key have the same outcome here. */ }
     if (key === undefined || !/^[!-~]{1,1024}$/u.test(key)) {
-      return refuse(incoming, response, 503, "Gemini client key unavailable");
+      return refuse(incoming, response, 503, "Gemini client key unavailable", expectContinue, body);
     }
     const headers: OutgoingHttpHeaders = { "x-goog-api-key": key, connection: "close" };
     for (const name of ["content-type", "accept"]) {
@@ -89,21 +110,20 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
     let receivedReply = false;
     let uploadStarted = false;
     let uploadDraining = false;
-    let size = 0;
     let exceeded = false;
     const limited = new Transform({
       transform(chunk: Buffer, _encoding, done) {
         if (exceeded) return done();
-        size += chunk.length;
-        if (size > GEMINI_BODY_LIMIT) {
+        if (body.read > GEMINI_BODY_LIMIT) {
           exceeded = true;
-          refuse(incoming, response, 413, "Gemini request too large");
+          refuse(incoming, response, 413, "Gemini request too large", false, body);
           cancel();
           return done();
         }
         done(null, receivedReply ? undefined : chunk);
       },
     });
+    const awaitsContinue = (): boolean => expectContinue && !uploadStarted;
     const drainUpload = (): void => {
       if (uploadDraining) return;
       uploadDraining = true;
@@ -113,7 +133,7 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
     };
     const badGateway = (): void => {
       drainUpload();
-      refuse(incoming, response, 502, "Gemini upstream unavailable");
+      refuse(incoming, response, 502, "Gemini upstream unavailable", awaitsContinue(), body);
     };
     upstream.on("error", () => {
       if (receivedReply) return;
@@ -147,17 +167,8 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
         cancel();
         response.destroy();
       });
-      if (!uploadStarted || incoming.readableEnded) {
-        reply.pipe(checked).pipe(response);
-        return;
-      }
-      // Ending a closing response can reset the lane socket while upload bytes are unread.
-      response.flushHeaders();
-      reply.pipe(checked).pipe(response, { end: false });
-      checked.once("end", () => {
-        if (incoming.readableEnded) response.end();
-        else incoming.once("end", () => response.end());
-      });
+      if (!awaitsContinue()) closeAfterUpload(incoming, body);
+      reply.pipe(checked).pipe(response);
     });
     const sendBody = (): void => {
       if (receivedReply || uploadDraining || limited.destroyed || upstream.destroyed || upstream.writableEnded
