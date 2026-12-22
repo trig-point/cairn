@@ -86,7 +86,7 @@ function buildOutputProblems(buildOutputPath: string): string[] {
   return problems;
 }
 
-// Only the Chat View package uses this class, so the built styles hold it only if Tailwind scanned the package.
+// Only the Chat View package uses this class, so the built styles include it only if Tailwind scanned the package.
 export function assertPackageStylesBuilt(buildOutputPath = defaultBuildOutput): void {
   const built = listOutputFiles(buildOutputPath).filter((file) => file.endsWith(".css"));
   if (!built.some((file) => readFileSync(file, "utf8").includes(".\\!border-transparent"))) {

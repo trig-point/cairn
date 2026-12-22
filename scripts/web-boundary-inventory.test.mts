@@ -6,7 +6,7 @@ import test from "node:test";
 const repositoryRoot = join(import.meta.dirname, "..");
 const read = (path: string): string => readFileSync(join(repositoryRoot, path), "utf8");
 
-// The style sheet, the root program and knip cannot read the list, and each would skip a package without a word.
+// The style sheet, the root program and knip cannot read the list, and each would silently skip a package.
 void test("every browser package in the source root list is scanned for styles, left out of the root program and known to knip", () => {
   const { browserSourceRoots } = JSON.parse(read("scripts/web-boundary-inventory.json")) as { browserSourceRoots: string[] };
   assert.deepEqual(browserSourceRoots.filter((root) => !existsSync(join(repositoryRoot, root))), []);

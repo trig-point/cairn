@@ -46,7 +46,7 @@ void test("the Chat View package's copy button copies its block and is styled by
       createRoot(container).render(createElement(CodeBlockWithCopy, null, "ls -la\n"));
     }, sharedWebTestServerUrl());
     const button = page.getByRole("button", { name: "Copy" });
-    // The border and padding the package asks for, over the ones the app's quiet button would draw.
+    // The package's border and padding override what the app's quiet button would draw.
     assert.deepEqual(await button.evaluate((element) => {
       const style = getComputedStyle(element);
       return { border: style.borderTopColor, padding: style.paddingTop };
