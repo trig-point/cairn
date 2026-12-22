@@ -141,6 +141,35 @@ void test("the agent.start action frame carries model and effort to the connecto
   );
 });
 
+function agentStartFrame(payload: Record<string, unknown>): string {
+  return JSON.stringify({
+    type: "connector.action.request", requestId: "request-1", nodeId: "node-1", budgetMs: 5_000, fence: 1,
+    daemonGeneration: 1, action: "agent.start", payload: { paneId: "pane-1", name: "lane-1", kind: "claude", args: [], ...payload },
+  });
+}
+
+function parsedStartPayload(payload: Record<string, unknown>) {
+  const frame = parseSidecarFrame(agentStartFrame(payload));
+  if (frame.type !== "connector.action.request" || frame.action !== "agent.start") throw new Error("expected an agent.start action request");
+  return frame.payload;
+}
+
+void test("the agent.start action frame carries the start's role and parent Cairn agent ID, null for none and absent for unknown", () => {
+  const parentAgentId = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
+  const parsed = parsedStartPayload({ agentRole: "director", parentAgentId });
+  assert.equal(parsed.agentRole, "director");
+  assert.equal(parsed.parentAgentId, parentAgentId);
+  const legacy = parsedStartPayload({ laterField: "ignored" });
+  assert.equal("agentRole" in legacy, false);
+  assert.equal("parentAgentId" in legacy, false);
+  assert.equal("laterField" in legacy, false);
+  const none = parsedStartPayload({ agentRole: null, parentAgentId: null });
+  assert.equal(none.agentRole, null);
+  assert.equal(none.parentAgentId, null);
+  assert.throws(() => parsedStartPayload({ agentRole: "captain" }), /agentRole/u);
+  assert.throws(() => parsedStartPayload({ parentAgentId: "term-1" }), /parentAgentId/u);
+});
+
 void test("version 58 peers receive projected agent reports", () => {
   const state = agentStateSchema.parse({ ...stateBase, modelObservation: { value: "sonnet-4.6", source: "live" } });
   assert.deepEqual(projectAgentReportBrowserMessage(state, 58), stateBase);

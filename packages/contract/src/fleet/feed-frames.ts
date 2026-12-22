@@ -101,7 +101,7 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
   return {
     terminal_id: requiredString(record, "terminal_id"),
     ...(record.parent_link === undefined ? {} : { parent_link: parseAgentParentLink(record.parent_link) }),
-    ...(record.parent_links_unavailable === undefined ? {} : { parent_links_unavailable: requiredBoolean(record, "parent_links_unavailable") }),
+    ...optionalFlags(record, "parent_links_unavailable", "dispatch_roster_unavailable"),
     agent_status: parseAgentStatus(record.agent_status),
     pane_id: requiredString(record, "pane_id"),
     workspace_id: requiredString(record, "workspace_id"),
@@ -366,6 +366,10 @@ function requiredDimension(record: Record<string, unknown>, key: string): number
     throw new UplinkWireError(`feed event field ${key} must be a positive integer`);
   }
   return value;
+}
+
+function optionalFlags<TKey extends string>(record: Record<string, unknown>, ...keys: readonly TKey[]): Partial<Record<TKey, boolean>> {
+  return Object.fromEntries(keys.flatMap((key) => record[key] === undefined ? [] : [[key, requiredBoolean(record, key)]])) as Partial<Record<TKey, boolean>>;
 }
 
 function requiredBoolean(record: Record<string, unknown>, key: string): boolean {

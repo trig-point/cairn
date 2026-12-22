@@ -197,6 +197,26 @@ void test("only the current inventory session can replace a known empty list in 
   assert.equal(consumer.laneCountInventory()[0]?.sequence, 3);
 });
 
+void test("a metadata tick sets and clears the dispatch roster flag on the agent's retained record", (context) => {
+  const source = new ScriptedFeedSource("node-roster");
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 200 });
+  context.after(() => consumer.close());
+  source.open();
+  const listed = { event: "agent.list" as const, agents: [rawAgent("roster-lane")] };
+  source.emit(listed);
+  const [agent] = listed.agents;
+  assert.ok(agent);
+  const flag = () => {
+    let value: boolean | undefined;
+    consumer.observeRawRecords(source.nodeId, ({ record }) => { value = record.dispatch_roster_unavailable; })();
+    return value;
+  };
+  source.emit({ ...listed, fresh: false, agents: [{ ...agent, dispatch_roster_unavailable: true }] }, null);
+  assert.equal(flag(), true);
+  source.emit({ ...listed, fresh: false, agents: [agent] }, null);
+  assert.equal(flag(), undefined);
+});
+
 function managedTarget(agent: RawAgentSnapshot) {
   return { paneId: agent.pane_id, terminalId: agent.terminal_id, agentName: agent.name!, agentKind: agent.agent! };
 }

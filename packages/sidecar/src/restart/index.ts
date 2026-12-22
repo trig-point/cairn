@@ -10,6 +10,7 @@ import {
   type ServerMessage,
 } from "@cairn/contract";
 import type { AgentStartActionPayload, AgentStartActionResult, LaunchRoutes, RawAgentSnapshot } from "@cairn/contract/fleet";
+import { parentPlacement, placementField, rolePlacement, rowIdentity, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 
 import {
   claudeFooterShowing, geminiTaskStripShowing, promptPermissionMode, recognizeClaudeDraft, recognizeEmptyPrompt,
@@ -93,6 +94,8 @@ export type RestartHandlerOptions = Readonly<{
   admitRestart?: (nodeId: string, target: Readonly<{ paneId: string; terminalId: string; sessionId: string }>, caller: AuthorityCaller) => RestartAdmission | undefined;
   feed: RestartFeedView;
   onDiagnostic?: (error: unknown) => void;
+  /** The role stored for the restarted agent, under its Cairn ref or its session ref. */
+  storedRoleFor?: (nodeId: string, kind: string, sessionId: string, identity: IdentityRead) => StoredRoleRead;
   port: RestartPort;
   leases: Pick<LeaseRegistry, "authorizeSessionMutation">;
   isConnectedFor: (nodeId: string) => boolean;
@@ -773,6 +776,9 @@ export class AgentRestartHandler {
     const effort = launch?.effort ?? snapshot.observed_launch?.effort;
     const parentName = snapshot.parent_name ?? undefined;
     const parentNode = snapshot.parent_node ?? undefined;
+    const self = rowIdentity(snapshot);
+    const stored = this.#options.storedRoleFor?.(message.nodeId, target.kind, target.sessionId, self);
+    const namedRows = parentName === undefined ? [] : this.#rowsNamed(parentName, parentNode ?? message.nodeId);
     return {
       paneId: record.paneId,
       name: target.name,
@@ -781,6 +787,8 @@ export class AgentRestartHandler {
       workingDirectory: target.workingDirectory,
       ...(parentName === undefined ? {} : { parentName }),
       ...(parentNode === undefined ? {} : { parentNode }),
+      ...placementField("parentAgentId", parentPlacement({ source: "relaunch", row: snapshot, namedRows })),
+      ...placementField("agentRole", rolePlacement({ newConversation: false, self, stored })),
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       // Bypass needs a recorded launch, so an agent Cairn never recorded gets a new ID.
@@ -837,6 +845,20 @@ export class AgentRestartHandler {
       return undefined;
     }
     return this.#snapshotOf(target.message.nodeId, target.message.agentId);
+  }
+
+  #rowsNamed(name: string, node: string): readonly IdentityRead[] | "unreadable" {
+    const named: IdentityRead[] = [];
+    try {
+      this.#options.feed.observeRawRecords(node, ({ record }) => {
+        if (record.name === name) named.push(rowIdentity(record));
+      })();
+    } catch (error: unknown) {
+      // A machine the registry removed has no rows to resolve the name against.
+      this.#options.onDiagnostic?.(error);
+      return "unreadable";
+    }
+    return named;
   }
 
   #snapshotOf(nodeId: string, agentId: string): RawAgentSnapshot | undefined {

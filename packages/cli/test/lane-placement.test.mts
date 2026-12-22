@@ -14,7 +14,8 @@ import { identity, managed, pins, prepareManagedStarts, laneStartFixtureHooks } 
 const fixture = laneStartFixtureHooks(prepareManagedStarts);
 
 for (const kind of ["codex", "muse"] as const) void test(`automatic placement confirms the offered node and route for ${kind}`, () => withSharedPowerShell(async () => {
-  const { briefPath, requests, hooks, facts, plane, state, parent, runCli } = fixture();
+  const { briefPath, requests, hooks, facts, plane, state, parent, runCli, callCli } = fixture();
+  const start = kind === "codex" ? runCli : callCli;
   const automatic = ["start", "worker", "--kind", "codex", "--cwd", "work", "--model", pins.model, "--effort", pins.effort, "--brief", briefPath];
   let offered: string | undefined;
   hooks.onRelay = () => {
@@ -35,11 +36,11 @@ for (const kind of ["codex", "muse"] as const) void test(`automatic placement co
     plane.broadcast({ ...state, ...facts, name: "worker-cai-4200", cairnAgentIdStatus: "bound", cairnAgentId: facts.agentId,
       parentRef: { kind: "name", node: "host", value: parent.name } });
   };
-  assert.match((await runCli(managed, automatic.map(value => value === "codex" ? kind : value))).stdout, /started worker-cai-4200 on member/u);
+  assert.match((await start(managed, automatic.map(value => value === "codex" ? kind : value))).stdout, /started worker-cai-4200 on member/u);
 }));
 
 void test("a new CLI process retries an unconfirmed start with its saved ID", () => withSharedPowerShell(async () => {
-  const { facts, requests, hooks, lastPlacement, placementOffer, runCli, publishProfile, environment, agents, parent, plane } = fixture();
+  const { facts, requests, hooks, lastPlacement, placementOffer, runCli, callCli, publishProfile, environment, agents, parent, plane } = fixture();
   const replayResult = { nodeId: facts.nodeId, agentId: facts.agentId, paneId: facts.paneId, occurrenceId: facts.occurrenceId,
     sessionId: null, name: "worker-cai-4200", parentAgentId: null, cairnAgentId: "original-cairn-id" };
   const before = requests.length;
@@ -56,7 +57,7 @@ void test("a new CLI process retries an unconfirmed start with its saved ID", ()
   const rotated = await runCli(managed);
   agents.shift();
   const handshakes = plane.handshakeHeaders.length;
-  const departed = await runCli(managed);
+  const departed = await callCli(managed);
   agents.unshift(parent);
   environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\n";
   assert.match(rotated.stdout, /w1:p1.*\nCairn agent ID original-cairn-id/u);
@@ -66,28 +67,28 @@ void test("a new CLI process retries an unconfirmed start with its saved ID", ()
 }));
 
 void test("an offer or reusable refusal on replay leaves the start read-only", () => withSharedPowerShell(async () => {
-  const { requests, hooks, lastPlacement, placementOffer, runCli } = fixture();
+  const { requests, hooks, lastPlacement, placementOffer, callCli } = fixture();
   const before = requests.length;
   for (const response of [{ relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(lastPlacement().placement.startId) },
     { relay: 1, outcome: "placement", status: "reusable", message: "Start already pending" }] as const) {
     hooks.onRelay = () => { hooks.reply = response; };
-    assert.match((await runCli(managed)).stderr, /previous start is unconfirmed/u);
+    assert.match((await callCli(managed)).stderr, /previous start is unconfirmed/u);
   }
   assert.deepEqual(requests.slice(before), [requests[before], requests[before]]);
 }));
 
 void test("a saved start replay prints the original release reason", () => withSharedPowerShell(async () => {
-  const { requests, hooks, runCli } = fixture();
+  const { requests, hooks, callCli } = fixture();
   const before = requests.length;
   hooks.onRelay = () => { hooks.reply = { relay: 1, outcome: "placement", status: "replay", message: "Reservation released by operator" }; };
-  const replay = await runCli(managed);
+  const replay = await callCli(managed);
   assert.equal(replay.exit, 1);
   assert.match(replay.stderr, /^cairn: placement: Reservation released by operator$/mu);
   assert.deepEqual(requests.slice(before), [requests[before]]);
 }));
 
 void test("a confirmed capacity refusal or new route allows a fresh preview", placementContext => withSharedPowerShell(async () => {
-  const { args, requests, hooks, lastPlacement, placementOffer, runCli, clock, output, warnings, progress, root, options, facts, state, parent, plane } = fixture();
+  const { args, requests, hooks, lastPlacement, placementOffer, callCli, clock, output, warnings, progress, root, options, facts, state, parent, plane } = fixture();
   const command = args.map(value => value === "worker" ? "capacity-worker" : value);
   const before = requests.length;
   let refusal: SpawnRelayReply | undefined;
@@ -101,7 +102,7 @@ void test("a confirmed capacity refusal or new route allows a fresh preview", pl
   };
   for (const message of ["Machine at lane capacity", "profile-unverified"]) {
     refusal = { relay: 1, outcome: "placement", status: "reusable", message };
-    assert.ok((await runCli(managed, command)).stderr.includes(message), message);
+    assert.ok((await callCli(managed, command)).stderr.includes(message), message);
   }
   await placementContext.test("a guarded start resends the same start while the machine is not connected, for about 15 s", async () => {
     refusal = { relay: 1, outcome: "refused", code: "machine-not-connected" };
@@ -122,22 +123,22 @@ void test("a confirmed capacity refusal or new route allows a fresh preview", pl
     assert.match(warnings.join("\n"), /machine-not-connected/u);
   });
   refusal = { relay: 1, outcome: "refused", code: "mcp-list-unavailable", message: "Codex MCP server list timed out" };
-  const retryable = await runCli(managed, command);
+  const retryable = await callCli(managed, command);
   await placementContext.test("the CLI says an unreadable MCP list is safe to retry", () => {
     assert.deepEqual([retryable.exit, retryable.stderr.includes("Nothing started. Safe to retry.")], [1, true]);
   });
   // Same reply as the relay test "managed relay returns an unreadable MCP list or another Codex version as a refusal" produces with the real recovery reader.
   refusal = { relay: 1, outcome: "refused", code: "codex-version-mismatch", message: "Codex 0.175.0 or newer required, found 0.174.0. (request=spawn-request-3)" };
-  const mismatch = await runCli(managed, command);
+  const mismatch = await callCli(managed, command);
   const mismatchId = lastPlacement().placement.startId;
   refusal = undefined;
-  assert.match((await runCli(managed, command)).stderr, /Launch route changed/u);
+  assert.match((await callCli(managed, command)).stderr, /Launch route changed/u);
   await placementContext.test("the CLI prints the Codex version line and keeps no journal entry", () => {
     assert.deepEqual([mismatch.exit, mismatch.stderr.split("\n").includes(
       "cairn: codex-version-mismatch: Codex 0.175.0 or newer required, found 0.174.0. (request=spawn-request-3)"),
     requests.slice(-2).map(request => "placement" in request && request.placement.startId !== mismatchId)], [1, true, [true, true]]);
   });
-  assert.match((await runCli(managed, command)).stderr, /Launch route changed/u);
+  assert.match((await callCli(managed, command)).stderr, /Launch route changed/u);
   const attempts = requests.slice(before).map(request => "placement" in request && request.placement.startId);
   // The machine-not-connected start sends its one confirmation 11 times under the same start ID.
   assert.deepEqual([attempts.length, new Set(attempts).size], [24, 7]);
