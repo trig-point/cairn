@@ -695,6 +695,7 @@ class ObservationBridge implements PaneFrameSource {
         observationId: this.observationId,
         sessionId: this.target.sessionId,
         paneId: this.target.paneId,
+        ...(this.target.expectedTerminalId === undefined ? {} : { expectedTerminalId: this.target.expectedTerminalId }),
         ...(geometry === undefined ? {} : { geometry }),
       });
     }
@@ -2607,8 +2608,12 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       leg,
       send: (frame) => {
         const sendable = observeFrameForLeg(leg, frame);
-        if (sendable === undefined) this.onDiagnostic(`Update Cairn on ${nodeId}`);
-        else this.sendOn(leg, sendable);
+        if (sendable !== undefined) this.sendOn(leg, sendable);
+        // Only an observe.open is withheld; failing it now spares the viewer the baseline timeout.
+        else if (frame.type === "connector.observe.open") {
+          this.targetsByObservationId.get(singleUseObservationBase(frame.observationId) ?? frame.observationId)
+            ?.bridge.fail("observation-failed", `Update Cairn on ${nodeId}`);
+        }
       },
     });
     this.providerUsage?.controlOpened(leg);

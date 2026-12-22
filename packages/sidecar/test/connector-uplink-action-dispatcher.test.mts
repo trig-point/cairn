@@ -1043,3 +1043,23 @@ void test("a hello's terminals flag offers the terminal actions on that machine"
     "terminals flag offered",
   );
 });
+
+void test("an observe.open with an expected terminal id fails at once on a connector without the flag", async () => {
+  await withBoundedUplinkFixture(
+    (register) => buildActionRig(register),
+    async ({ server, control }) => {
+      const oldConnector = control(["pane.input"]);
+      const target = { nodeId: CREDENTIAL.nodeId, sessionId: "session-a", paneId: "pane-a", expectedTerminalId: "term-a" };
+      let opened = server.open(target, 1_024);
+      while (opened.kind !== "opened") {
+        await new Promise((resolve) => setImmediate(resolve));
+        opened = server.open(target, 1_024);
+      }
+      opened.source.subscribe(() => undefined);
+      await assert.rejects(awaitUplinkOperation(opened.source.readSnapshot(), "withheld observation"),
+        { message: `Update Cairn on ${CREDENTIAL.nodeId}` });
+      assert.deepEqual(oldConnector.received.filter((frame) => frame.type === "connector.observe.open"), []);
+    },
+    "observation withheld",
+  );
+});

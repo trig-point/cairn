@@ -1610,8 +1610,7 @@ export class ActionExecutor {
     return listTerminals(workspaces, listed.panes, panes);
   }
 
-  private async requireExpectedTerminal(entry: PendingAction, paneId: string, expected: string | undefined): Promise<void> {
-    if (expected === undefined) return;
+  private async requireExpectedTerminal(entry: PendingAction, paneId: string, expected: string): Promise<void> {
     let current: string;
     try {
       current = await this.readPaneTerminalId(entry, paneId);
@@ -1641,13 +1640,13 @@ export class ActionExecutor {
     const processTable = this.processTable;
     const { paneId, expectedTerminalId } = payload;
     // The tree read below picks processes to end, so a replaced pane is refused before it.
-    if (processTable?.platform === "windows") await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
+    if (processTable?.platform === "windows" && expectedTerminalId !== undefined) await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
     const { tree, processCapture } = processTable?.platform === "windows"
       ? await this.paneTreeBeforeClose(entry, paneId, processTable, payload.processCapture) ?? {}
       : {};
     const hooks = payload.requireEmpty === true || expectedTerminalId !== undefined ? {
       beforeWrite: async () => {
-        await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
+        if (expectedTerminalId !== undefined) await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
         if (payload.requireEmpty !== true) return;
         const occupancy = await this.readPaneOccupancy(entry, paneId, { readOnly: true });
         if (occupancy.status !== "empty") {
@@ -5096,7 +5095,7 @@ export class ActionExecutor {
       throw new ActionRefusalError("internal", "pane.read received the wrong action");
     }
     const { paneId, source, lines, expectedTerminalId } = request.payload;
-    await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
+    if (expectedTerminalId !== undefined) await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
     if (source === "recent") {
       return await this.readRecentRows(entry, paneId, lines);
     }

@@ -184,8 +184,7 @@ export class PaneResizeDebouncer {
 
   private async terminalRefusals(entry: PendingResize): Promise<ReadonlyMap<ResizeWaiter, string>> {
     const checked = entry.waiters.filter((waiter) => waiter.request.expectedTerminalId !== undefined);
-    const paneId = checked[0]?.request.paneId;
-    if (paneId === undefined) return new Map();
+    const paneId = checked[0]!.request.paneId;
     let current: string | undefined;
     try {
       if (this.readTerminalId === undefined) return new Map(checked.map((waiter) => [waiter, "transport-failed"]));
@@ -206,7 +205,9 @@ export class PaneResizeDebouncer {
     // Read once the window has closed: a size queued for one agent must not reach a new agent
     // that took the pane meanwhile. herdr resizes by pane id alone, so the read-to-write gap remains.
     const occupancy = await this.readOccupancy(entry);
-    const replaced = await this.terminalRefusals(entry);
+    // Awaited only when a waiter names a terminal, so a plain resize yields no extra turn.
+    const replaced = entry.waiters.some((waiter) => waiter.request.expectedTerminalId !== undefined)
+      ? await this.terminalRefusals(entry) : new Map<ResizeWaiter, string>();
     // Admission is read here, after the window and with nothing awaited before the connection
     // opens, so a cancel or a fence raise during the wait turns its caller away unsent.
     const admitted: ResizeWaiter[] = [];
