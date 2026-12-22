@@ -178,6 +178,7 @@ void test("the lane check is asked with the typed name and the resolved pins, an
   await mkdir(tooling, { recursive: true });
   await writeFile(join(tooling, "run.mts"), 'import { writeFileSync } from "node:fs";\n'
     + `writeFileSync(${JSON.stringify(argv)}, JSON.stringify(process.argv.slice(2)));\n`
+    + 'process.stderr.write(process.env.CAIRN_TEST_NOTE ?? "");\n'
     + 'process.stdout.write(process.env.CAIRN_TEST_ANSWER);\n');
   assert.equal(await asked(start), "not asked", "no checker and no ticket");
   await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { message: "Update agent-config to install lane-ticket-check.mts" });
@@ -191,6 +192,18 @@ void test("the lane check is asked with the typed name and the resolved pins, an
     templatesEnvironment);
   assert.deepEqual(await asked(templated), ["--name", "worker", "--kind", "gemini", "--model", "gemini-4-helium-high"], "template pins, no effort");
   assert.equal(await asked({ name: "worker", kind: "codex", resumeSessionId: "session" }), "not asked", "resume without a ticket");
+  const notes: string[] = [];
+  const noted = async (stderr: string) => {
+    notes.length = 0;
+    environment.CAIRN_TEST_NOTE = stderr;
+    await checkLane(start, environment, undefined, line => { notes.push(line); });
+    return notes;
+  };
+  const banner = "Cairn release: /opt/cairn/release\n";
+  assert.deepEqual(await noted(`${banner}not checked: ZZZ-1\u0007\nrun.mts: telemetry unavailable\n`), ["not checked: ZZZ-1"]);
+  assert.deepEqual(await noted(banner), [], "the banner alone is not a note");
+  assert.deepEqual(await noted(`${banner}(node) warning\ntrace\n`), [], "several lines are not a note");
+  delete environment.CAIRN_TEST_NOTE;
   environment.CAIRN_TEST_ANSWER = "CAI-4200 approved\n";
   assert.deepEqual(await asked({ name: "worker", kind: "codex", resumeSessionId: "session", ticket: "CAI-4200" }),
     ["--ticket", "CAI-4200", "--name", "worker", "--kind", "codex"], "resume with a ticket");
@@ -274,6 +287,11 @@ void test("managed approval refuses before feed or relay", () => withSharedPower
   // Without a ticket the refusal prints as written, and neither the plane nor the relay hears of the start.
   assert.deepEqual((await callCli(["--parent", "crew-orch"])).stderr.match(/^cairn: lane check.*$/gmu), [`cairn: lane check: ${noPins}`]);
   assert.deepEqual(JSON.parse(await readFile(approvalArgv, "utf8")), ["lane-ticket-check.mts", "--name", "worker", ...asked]);
+  // A passing check with a note prints it and goes on to the plane checks.
+  environment.CAIRN_TEST_APPROVAL_STDERR = `${banner}not checked: ZZZ-1\n`;
+  environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\n";
+  assert.match((await callCli(managed)).stderr, /^cairn: lane check: not checked: ZZZ-1$/mu);
+  delete environment.CAIRN_TEST_APPROVAL;
   delete environment.CAIRN_TEST_APPROVAL_STDERR;
   assert.deepEqual([plane.handshakeHeaders.length, requests.length], [0, before]);
 }));

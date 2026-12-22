@@ -27,13 +27,18 @@ const APPROVAL_NOISE = /^(?:Cairn (?:release|checkout): .*|(?:run|lane-ticket-ch
 
 export class LaneCheckReason extends Error {}
 
+/** The checker's own line among what the tooling writes to stderr, cleaned; empty unless there is exactly one. */
+function checkerLine(stderr: string): string {
+  const lines = stderr.split(/\r?\n/u).filter(line => line.trim() !== "" && !APPROVAL_NOISE.test(line));
+  return lines.length === 1 ? lines[0]!.replace(/\s+/gu, " ").replace(/\p{C}/gu, "").trim().slice(0, APPROVAL_REASON_LIMIT) : "";
+}
+
 function approvalFailure(error: unknown): Error {
   const failed = new Error("lane-approval-check-failed", { cause: error });
   // A numeric code means the checker exited on its own; a spawn error, timeout or kill has none.
   if (!(error instanceof Error && "code" in error && typeof error.code === "number" && "stderr" in error
     && typeof error.stderr === "string") || ("killed" in error && error.killed === true)) return failed;
-  const lines = error.stderr.split(/\r?\n/u).filter(line => line.trim() !== "" && !APPROVAL_NOISE.test(line));
-  const reason = lines.length === 1 ? lines[0]!.replace(/\s+/gu, " ").replace(/\p{C}/gu, "").trim().slice(0, APPROVAL_REASON_LIMIT) : "";
+  const reason = checkerLine(error.stderr);
   return reason === "" ? failed : new LaneCheckReason(reason, { cause: error });
 }
 
@@ -51,7 +56,9 @@ type CheckedStart = Readonly<{
 }>;
 
 /** Asks agent-config whether this start may run. A start without a ticket runs unasked where no checker is installed. */
-export async function checkLane(start: CheckedStart, environment: NodeJS.ProcessEnv, signal: AbortSignal | undefined): Promise<void> {
+export async function checkLane(
+  start: CheckedStart, environment: NodeJS.ProcessEnv, signal: AbortSignal | undefined, warn?: (line: string) => void,
+): Promise<void> {
   const { ticket } = start;
   if (ticket === undefined && start.resumeSessionId !== undefined) return;
   const home = userInfo().homedir;
@@ -76,11 +83,13 @@ export async function checkLane(start: CheckedStart, environment: NodeJS.Process
   delete checkerEnvironment.NODE_PATH;
   const flags = Object.entries({ ticket, name: start.name, kind: start.kind, model: start.model, effort: start.effort })
     .flatMap(([flag, value]) => value === undefined ? [] : [`--${flag}`, value]);
-  const { stdout } = await execute(process.execPath, [runner, "lane-ticket-check.mts", ...flags], {
+  const { stdout, stderr } = await execute(process.execPath, [runner, "lane-ticket-check.mts", ...flags], {
     env: checkerEnvironment, signal, timeout: APPROVAL_TIMEOUT_MS, maxBuffer: 64 * 1024, windowsHide: true,
   }).catch((error: unknown) => { throw approvalFailure(error); });
   const expected = `${ticket ?? "start"} approved`;
   if (stdout !== `${expected}\n` && stdout !== `${expected}\r\n`) throw new Error("lane-approval-unconfirmed");
+  const note = checkerLine(stderr);
+  if (note !== "") warn?.(note);
 }
 
 export type FleetAgent = AgentStateMessage & { nodeId: string };

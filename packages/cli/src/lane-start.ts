@@ -576,7 +576,7 @@ async function runGuardedLaneStart(
   try {
     if (journal.saved !== undefined) return await replay(journal.saved);
     setStage("lane check");
-    await checkLane(command, options.environment, options.signal);
+    await checkLane(command, options.environment, options.signal, line => options.warn(`cairn: lane check: ${line}`));
     const profile = profileRequired ? readProfile() : undefined;
     if (profile !== undefined && profile.status !== "verified") {
       options.warn(`cairn: ${profile.status === "absent" ? "profile-missing" : "profile-unverified"}`);
@@ -751,7 +751,7 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
           return exitCode;
         }
         stage = "lane check";
-        await checkLane(command, options.environment, options.signal);
+        await checkLane(command, options.environment, options.signal, line => options.warn(`cairn: lane check: ${line}`));
         stage = "request-invalid";
         const targetNode = nodeId ?? credential.nodeId;
         const request = parseSpawnRelayRequest(JSON.stringify({ ...launch, relay: 1, firstPrompt, nodeId: targetNode,
