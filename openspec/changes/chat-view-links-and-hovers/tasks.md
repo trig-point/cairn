@@ -61,9 +61,11 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
 - [x] 4.5 Show the definition and ticket hovers on the Asks and Answers pages
   Landed in #239, merged as `889c89e13`.
   Added on Dec 22, when the operator asked for the Chat View work on both pages. The pages take both sources from the providers the app already mounts; nothing new is asked of the host, and decision 3 in design.md is corrected with it. Tests: a term in an ask shows its definition on hover; a ticket link in an open ask, an answered ask and an answer shows the ticket's facts; opening an ask or an answer sends no lookup.
-- [ ] 4.5b Open a definition on hover only after the mouse moves on its term
+- [x] 4.5b Open a definition on hover only after the mouse moves on its term
+  Landed in #247, merged as `ab3875acb`.
   Found in the review of #239: a term that scrolls or renders under a still mouse opens its box and sends a lookup. Terms and ticket links share one movement check. Tests: a term that scrolls or renders under a still mouse sends no lookup; moving the mouse on it opens the box once; a ticket link behaves as before.
-- [ ] 4.6 Keep the repository an ask or an answer was posted from
+- [x] 4.6 Keep the repository an ask or an answer was posted from
+  Landed in #246, merged as `64a0d5930`. An ask escalated from the director inbox keeps none, because its text is the sender's and the pane is the director's.
   The host saves the repository that the posting agent's current launch verified (1.3c), or none, and sends it along, so a bare pull request number and a commit hash link there as in Chat View. Stated or absent, never guessed; one stored before this has none. Tests: an ask and an answer from an agent with a checked repository link both; without one both stay plain text; an ask stored before the change opens; an agent that moves later does not change the ask's links; an agent relaunched without a verified repository posts none, not the earlier one.
 
 ## Keel
