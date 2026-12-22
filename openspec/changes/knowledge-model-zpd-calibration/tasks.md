@@ -28,7 +28,8 @@
 
 - [x] 4.1 Write the calibrated-explanation contract into the global agent rules, and let it replace the existing plain-terms rule for explanations addressed to the operator; the plain-terms rule keeps names, tickets, briefs and every other reader. The spec settles an unrecorded correction: it holds for the exchange, and the operator is told. The contract text stays in this change; its implementation ticket lives in trig-point/agent-config. Landed in agent-config #632, merged as `2994d1934`
 - [x] 4.2 Add the estimate read step to the four explain skills, gated on the artifact's audience rather than on which skill is running. Landed in agent-config #635, merged as `b39afcde7`
-- [ ] 4.3 Adherence logging, reporting demonstrated consultations and stating that the denominator is unknown
+- [x] 4.3 Adherence logging, reporting demonstrated consultations and stating that the denominator is unknown
+  Landed in #203, merged as `9989e3c4e`.
 - [ ] 4.4 A manual command that opens the surface for the subject under discussion, running placement where it is unknown and the quiz where it is unmeasured
   One skill in trig-point/agent-config, which is also the agent side of 5.1 and 5.2. It reads the subject with the topic list from 5.1b and the corpus topics, reports a term match first, and follows the placement spec: candidates, one confirmation, the question limits, and the reading back at the end. The always-loaded explanation rule from 4.1 gains the one-line offer in the same pull request, so the offer never names a skill that is not installed. Tests: an unknown subject ends as a placed and measured topic; a declined quiz leaves the topic at `NO_DATA`; a measured subject is reported and not quizzed; a second offer for one subject in a session is not made.
 
@@ -42,7 +43,8 @@ The approach gate for this section (Dec 22) split it into the four tasks below a
 - [x] 5.1b List the topics in `knowledge_read`
   Landed in #188, merged as `1b7c88898`.
   `list_topics` on the read, on the host and through both relay legs, with its own capability flag. Tests: an unknown subject returns the topics sorted by name; past the count or byte limit the list says how many were left out; no knowledge log gives an empty list; a term match shows on a matched topic too; ambiguous and conflicting answers carry names; a secret in a name is redacted; an older host or connector is refused as `knowledge-read-upgrade-required` while a plain read through it still works.
-- [ ] 5.1 Record a topic's name on the operator's confirmation, without a level
+- [x] 5.1 Record a topic's name on the operator's confirmation, without a level
+  Landed in #200, merged as `1e98e8cef`.
   The `knowledge_name_topic` tool: add a name to a topic, or create a topic, with its own receipt and capability flag through every reply parser, the audit line and the retained relay results. After 5.1a is released. Tests: a picked topic gains the name and no observation; a new topic is created at `NO_DATA`; a repeated creation returns the first topic; a creation that matches only part of a topic is refused; a statement that brings names the matched topic lacks is refused; each action without the operator's confirmation is refused; an older host or connector is refused as `knowledge-record-upgrade-required`; a member's name arrives on the host.
 - [x] 5.2 Record quiz answers through `knowledge_record`
   Landed in #196, merged as `0ffb7d6b9`.
