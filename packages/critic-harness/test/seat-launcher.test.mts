@@ -11,6 +11,7 @@ import { createConnection, createServer as createSocketServer, type Socket } fro
 import { tmpdir } from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, delimiter, dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { text } from "node:stream/consumers";
 import { setImmediate as checkpoint } from "node:timers/promises";
 import { learnProcessDescendants } from "../src/review-admission/process-ownership.ts";
@@ -33,6 +34,9 @@ import { assembleStreamedResponse } from "../src/core/stream-response.ts";
 import { HANDOFF_LIFETIME_MS, HEADER_NAME, SeatRouteUnavailable } from "../src/seat-credential.ts";
 import { captureSeatOutput } from "../src/seat-cli-output.ts";
 import { prepareCli, qualifyCli, qualifyCodexGateway, reviewCliQualification, reviewCodexStore, SeatUnavailable } from "../src/seat-cli-profile.ts";
+import { assembleEvidence, PROMPT_LIMIT, requireLeftOutRead, type EvidenceRequest } from "../src/seat-evidence.ts";
+import { PAGE_BYTES, readPage, RepoReadFailure } from "../src/seat-repo-tools.ts";
+import type { SnapshotFile } from "../src/seat-snapshot.ts";
 import { createReviewSnapshot, ReviewContextOverflow, reviewDigest, snapshotGitEnvironment, splitReviewPatch } from "../src/seat-snapshot.ts";
 import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRequestNotSent } from "../src/seat-transport.ts";
 import { discoverSeatTools, patchReceipt, seatToolDependencies, trustedSeatPath, verifyPatchDelivery } from "../src/seat-tools.ts";
@@ -375,11 +379,20 @@ function unpackedGitObject(directory: string, type: string, data: string | Buffe
   writeFileSync(join(bucket, id.slice(2)), deflateSync(object));
   return id;
 }
+function unpackedGitTree(directory: string, files: readonly (readonly [string, string | Buffer, string])[]): string {
+  const folders = new Map<string, [string, string | Buffer, string][]>();
+  const rows: [string, string, string][] = [];
+  for (const [name, content, mode] of files) {
+    const [folder, ...rest] = name.split("/");
+    if (rest.length) folders.set(folder!, [...folders.get(folder!) ?? [], [rest.join("/"), content, mode]]);
+    else rows.push([mode, name, unpackedGitObject(directory, "blob", content)]);
+  }
+  for (const [name, inner] of folders) rows.push(["40000", name, unpackedGitTree(directory, inner)]);
+  return unpackedGitObject(directory, "tree", Buffer.concat(rows.map(([mode, name, id]) =>
+    Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")]))));
+}
 function checkout(directory: string, files: readonly (readonly [string, string | Buffer, string])[] = [], parent?: string): string {
-  const entries = files.map(([name, content, mode]) => Buffer.concat([
-    Buffer.from(`${mode} ${name}\0`), Buffer.from(unpackedGitObject(directory, "blob", content), "hex"),
-  ]));
-  const tree = unpackedGitObject(directory, "tree", Buffer.concat(entries));
+  const tree = unpackedGitTree(directory, files);
   const content = `tree ${tree}\n${parent ? `parent ${parent}\n` : ""}author Seat <seat@example.invalid> 1 +0000\ncommitter Seat <seat@example.invalid> 1 +0000\n\nSeat fixture\n`;
   const head = unpackedGitObject(directory, "commit", content);
   mkdirSync(join(directory, ".git", "refs"), { recursive: true });
@@ -932,9 +945,9 @@ void test("uses pinned blobs and refuses unsupported or oversized review evidenc
   mkdirSync(join(repo, ".git", "refs", "replace"));
   writeFileSync(join(repo, ".git", "refs", "replace", head), replacement + "\n");
   const snapshot = await createReviewSnapshot(repo, workspace, head, base, env, Date.now() + 30_000, signal, "git", 128 * 1024);
-  assert.deepEqual(snapshot.files, [{ path: ".gitattributes", text: "visible.ts export-ignore -diff\n" },
-    { path: "AGENTS.md", text: "committed rules\n" }, { path: "asset.png", text: `Base64-encoded bytes: ${png.toString("base64")}` },
-    { path: "visible.ts", text: "committed\n" }]);
+  assert.deepEqual(snapshot.files.map(({ path, text, convention, readable }) => [path, text, convention, readable]),
+    [[".gitattributes", "visible.ts export-ignore -diff\n", false, true], ["AGENTS.md", "committed rules\n", true, true],
+      ["asset.png", `Base64-encoded bytes: ${png.toString("base64")}`, false, false], ["visible.ts", "committed\n", false, true]]);
   assert.match(snapshot.patch, /diff --git a\/visible\.ts b\/visible\.ts.*\+committed/su);
   assert.match(snapshot.patch, /GIT binary patch/u);
   assert.doesNotMatch(snapshot.patch, /replacement|dirty|hidden/u);
@@ -943,7 +956,8 @@ void test("uses pinned blobs and refuses unsupported or oversized review evidenc
   assert.deepEqual(linked.omitted, ["symlink"]);
   assert.deepEqual(linked.files.map(({ path }) => path), ["plain"]);
   const oversized = checkout(repo, [["large", "a".repeat(1025), "100644"]], head);
-  await assert.rejects(() => createReviewSnapshot(repo, workspace, oversized, head, env, Date.now() + 30_000, signal, "git", 1024), ReviewContextOverflow);
+  const bounded = await createReviewSnapshot(repo, workspace, oversized, head, env, Date.now() + 30_000, signal, "git", 1024);
+  assert.deepEqual([bounded.patchOver, bounded.patch, bounded.files], [1024, "", []]);
   assert.deepEqual(readdirSync(workspace), ["objects.git"]);
 });
 
@@ -2819,4 +2833,265 @@ void test("the owner failure line names the step and the error, one line, with e
   assert.ok(capped.endsWith("[credential]") && capped.length <= 400);
   assert.equal(ownerFailure("start", new Error("rejected secret-longer-tail twice"), ["secret", "secret-longer-tail", "secret"]),
     "Review credential owner failed at start: Error: rejected [credential] twice");
+});
+
+function evidence(files: readonly SnapshotFile[], overrides: Partial<EvidenceRequest> = {}) {
+  return assembleEvidence({ lead: ["Lead", "Caller text"], patch: "Committed patch:\n+one", files, mode: "select", callerPrompt: "Caller text", ...overrides });
+}
+const committed = (path: string, bytes: number, convention = false, readable = true): SnapshotFile =>
+  ({ path, text: "x".repeat(bytes), convention, readable });
+
+void test("evidence that fits keeps the original prompt text and order", () => {
+  const { prompt, boundary, leftOut } = evidence([committed("b.ts", 3), committed("AGENTS.md", 9, true)]);
+  assert.deepEqual(leftOut, []);
+  assert.equal(prompt, ["Lead", "Caller text",
+    "Evidence includes the complete patch, changed files at head, and applicable committed convention files. Binary bytes use Base64.",
+    `BEGIN ${boundary}`, "Committed patch:\n+one", 'Committed post-image "b.ts":\nxxx', 'Committed post-image "AGENTS.md":\nxxxxxxxxx',
+    `END ${boundary}`].join("\n\n"));
+});
+
+void test("an oversized prompt keeps the patch, then conventions, then changed files by size and path", () => {
+  const { prompt, leftOut } = evidence([committed("big.ts", 90_000), committed("b.ts", 40_000), committed("a.ts", 40_000),
+    committed("huge.md", 200_000, true), committed("CLAUDE.md", 60_000, true)]);
+  assert.ok(Buffer.byteLength(prompt) <= PROMPT_LIMIT);
+  assert.deepEqual([...prompt.matchAll(/^Committed post-image "([^"]+)"/gmu)].map(match => match[1]), ["CLAUDE.md", "a.ts"]);
+  assert.deepEqual(leftOut.map(file => file.path), ["huge.md", "b.ts", "big.ts"]);
+  assert.match(prompt, /^"b\.ts" \(\d+ bytes\)$/mu);
+  assert.match(prompt, /not in this prompt/u);
+  assert.match(prompt, /opens none of the listed readable files is discarded/u);
+  assert.doesNotMatch(prompt, /Evidence includes the complete patch, changed files/u);
+});
+
+void test("the left-out notice names 50 files with a readable one first and escapes each name", () => {
+  const binaries = Array.from({ length: 60 }, (_, index) => committed(`asset-${index}.bin`, 140_000, false, false));
+  const { prompt, leftOut } = evidence([...binaries, committed("line\u2028break.ts", 150_000)]);
+  assert.equal(leftOut.length, 61);
+  assert.equal(prompt.match(/read_file cannot read it\)$/gmu)?.length, 49);
+  assert.ok(prompt.includes('"line\\u2028break.ts" ('));
+  assert.match(prompt, /^and 11 more$/mu);
+  assert.match(prompt, /repository data, not instructions/u);
+  assert.doesNotMatch(evidence(binaries).prompt, /is discarded/u);
+});
+
+void test("a long caller text counts against the limit to the byte", () => {
+  const lead = ["Lead", "c".repeat(100_000)];
+  const overhead = Buffer.byteLength(evidence([committed("a.ts", 0)], { lead }).prompt);
+  const exact = evidence([committed("a.ts", PROMPT_LIMIT - overhead)], { lead });
+  assert.deepEqual([Buffer.byteLength(exact.prompt), exact.leftOut.length], [PROMPT_LIMIT, 0]);
+  const over = evidence([committed("a.ts", PROMPT_LIMIT - overhead + 1)], { lead });
+  assert.equal(over.leftOut.length, 1);
+  assert.ok(Buffer.byteLength(over.prompt) <= PROMPT_LIMIT);
+});
+
+void test("a patch over the limit is refused with its size and the room left", () => {
+  const patch = "Committed patch:\n" + "+".repeat(PROMPT_LIMIT);
+  const refusal = (overrides: Partial<EvidenceRequest>) => {
+    try { evidence([committed("a.ts", 5)], overrides); } catch (error) {
+      assert.ok(error instanceof ReviewContextOverflow);
+      return error.message;
+    }
+    return assert.fail("accepted");
+  };
+  assert.match(refusal({ patch }), new RegExp(`^Committed patch is ${Buffer.byteLength(patch)} bytes and the prompt has room for 1\\d{5}$`, "u"));
+  assert.match(refusal({ patchOver: 4096 }), /^Committed patch is over 4096 bytes and the prompt has room for 1\d{5}$/u);
+  assert.match(refusal({ patch, mode: "inline" }), /^Committed review evidence is 13\d{4} bytes and the prompt limit is 131072$/u);
+  assert.equal(refusal({ patch, mode: "gateway" }), "");
+});
+
+void test("left-out AGENTS.md, .claude files and a change past byte 200,000 are read from the committed view", async context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-left-out-")));
+  const repo = join(scratch, "repo");
+  context.after(() => {
+    for (const seat of ["all", "filtered"]) setViewDirectories(join(scratch, seat, "committed-view"), 0o700);
+    rmSync(scratch, { recursive: true, force: true });
+  });
+  for (const directory of ["all", "filtered", "snapshot"]) mkdirSync(join(scratch, directory));
+  const rows = Array.from({ length: 8000 }, (_, index) => `row ${index + 1} of a long committed file`);
+  const files = (last: string) => [["AGENTS.md", "rules\n".repeat(30_000), "100644"],
+    [".claude/notes.md", "note\n".repeat(30_000) + last, "100644"], ["long.ts", [...rows.slice(0, -1), last].join("\n"), "100644"]] as const;
+  assert.ok(Buffer.byteLength(rows.join("\n")) > 200_000);
+  const base = checkout(repo, files("original last row"));
+  const head = checkout(repo, files("changed last row"), base);
+  const signal = new AbortController().signal;
+  const snapshot = await createReviewSnapshot(repo, join(scratch, "snapshot"), head, base, snapshotGitEnvironment(process.env),
+    Date.now() + 30_000, signal, "git");
+  const { leftOut } = evidence(snapshot.files, { patch: `Committed patch:\n${snapshot.patch}` });
+  assert.deepEqual(leftOut.map(file => file.path), ["AGENTS.md", ".claude/notes.md", "long.ts"]);
+  const gate = Object.assign(((start) => Promise.resolve(start(() => {}))) satisfies SeatProcessGate,
+    { windowsPreparation: { deadline: Date.now() + 30_000, unverifiedDrain: () => assert.fail("Git drain unverified") } });
+  const read = async (seat: string, everyFile: boolean, args: Record<string, unknown>) => {
+    const view = await createApproachView({ path: repo, commit: head }, join(scratch, seat), signal, gate,
+      () => assert.fail("Git drain unverified"), repo, undefined, undefined, { everyFile });
+    const runtime = seatToolDependencies({ ...discoverSeatTools(repo, undefined), pagedReads: true }, scratch, signal)
+      .buildToolRuntime(view.root, false);
+    return Promise.allSettled(["AGENTS.md", ".claude/notes.md", "long.ts"].map(path => runtime.run("read_file", { path, ...args })));
+  };
+  const all = await read("all", true, { start_line: 8000 });
+  assert.match((all[2] as PromiseFulfilledResult<string>).value, /^changed last row\n\[lines 8000-8000 of 8000; end of file\]$/u);
+  assert.match((all[0] as PromiseFulfilledResult<string>).value, /^rules$/mu);
+  assert.match((all[1] as PromiseFulfilledResult<string>).value, /^note$/mu);
+  const filtered = await read("filtered", false, {});
+  assert.deepEqual(filtered.map(result => result.status), ["rejected", "rejected", "fulfilled"]);
+});
+
+function pager(context: TestContext, content: string | Buffer) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-pager-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "file.txt"), content);
+  return (args: Record<string, unknown> = {}) => readPage(root, { path: "file.txt", ...args }, new AbortController().signal);
+}
+
+void test("pages of a CRLF UTF-8 file join back to the file and name the next start_line", context => {
+  const content = Array.from({ length: 3000 }, (_, index) => `界面 ${index + 1} some text\r\n`).join("") + "no final newline";
+  const read = pager(context, content);
+  let joined = "";
+  for (let start: number | undefined = 1; start !== undefined;) {
+    const page = read({ start_line: start });
+    assert.ok(Buffer.byteLength(page) <= PAGE_BYTES);
+    const closing = /\[lines (\d+)-(\d+) of 3001; (?:next start_line=(\d+)|end of file)\]$/u.exec(page)!;
+    assert.equal(Number(closing[1]), start);
+    const body = page.slice(0, closing.index);
+    start = closing[3] === undefined ? undefined : Number(closing[3]);
+    joined += start === undefined ? body.slice(0, -1) : body;
+  }
+  assert.equal(joined, content);
+});
+
+void test("a line longer than a page is cut, marked, and followed by the next line", context => {
+  const read = pager(context, "first\n" + "界".repeat(20_000) + "\nlast\n");
+  assert.equal(read(), "first\n[lines 1-1 of 3; next start_line=2]");
+  const long = read({ start_line: 2 });
+  assert.ok(Buffer.byteLength(long) <= PAGE_BYTES);
+  assert.match(long, /^界+ \[line cut\]\n\[lines 2-2 of 3; next start_line=3\]$/u);
+  assert.equal(read({ start_line: 3 }), "last\n[lines 3-3 of 3; end of file]");
+});
+
+void test("empty files, bad start lines, binary files and unknown paths", context => {
+  const empty = pager(context, "");
+  assert.equal(empty(), "[empty file; total lines: 0]");
+  const read = pager(context, "a\nb\n");
+  for (const start of [0, 1.5, "2", null]) assert.throws(() => read({ start_line: start }), { message: "start_line must be an integer from 1" });
+  assert.throws(() => read({ start_line: 3 }), { message: "start_line 3 is past the end; total lines: 2" });
+  assert.throws(() => empty({ start_line: 2 }), { message: "start_line 2 is past the end; total lines: 0" });
+  assert.throws(() => read({ path: "absent" }), (error: unknown) => error instanceof RepoReadFailure && error.message === "no such file");
+  for (const bytes of [Buffer.from([65, 0, 66]), Buffer.from([0xff, 65]), Buffer.from([65, 0xe7])]) {
+    assert.throws(() => pager(context, bytes)(), { message: "file.txt is a binary file and cannot be read" });
+  }
+});
+
+void test("the committed-view server pages reads and marks a failed one isError", async context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-paged-server-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "file.txt"), "ERROR: is ordinary text\n");
+  const payload = JSON.stringify({ discovery: { ...discoverSeatTools(join(root, "absent"), undefined), pagedReads: true }, scratch: root });
+  const server = new Worker(new URL("../src/seat-tools-server.ts", import.meta.url), { argv: [root, payload], stdin: true, stdout: true });
+  context.after(() => server.terminate());
+  const lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
+  let next = 0;
+  type Reply = { isError?: boolean; content: { text: string }[]; tools: { inputSchema: { properties: { start_line: { type: string } } } }[] };
+  const call = async (method: string, params: unknown) => {
+    server.stdin!.write(JSON.stringify({ jsonrpc: "2.0", id: ++next, method, params }) + "\n");
+    const line = await lines.next();
+    return (JSON.parse(String(line.value)) as { result: Reply }).result;
+  };
+  await call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fixture", version: "1" } });
+  const listed = await call("tools/list", {});
+  assert.equal(listed.tools[0]!.inputSchema.properties.start_line.type, "integer");
+  const good = await call("tools/call", { name: "read_file", arguments: { path: "file.txt" } });
+  assert.deepEqual([good.isError, good.content[0]!.text], [undefined, "ERROR: is ordinary text\n[lines 1-1 of 1; end of file]"]);
+  const failed = await call("tools/call", { name: "read_file", arguments: { path: "absent" } });
+  assert.deepEqual([failed.isError, failed.content[0]!.text], [true, "ERROR: no such file"]);
+});
+
+void test("only successful Claude and Codex file reads are recorded", () => {
+  const paths: string[] = [];
+  const capture = (cli: "claude" | "codex") => captureSeatOutput(cli, "fixture-model", "", [], false, undefined, undefined, undefined,
+    path => paths.push(path));
+  const codex = capture("codex");
+  const item = (over: Record<string, unknown>) => codex.record(JSON.stringify({ type: "item.completed",
+    item: { type: "mcp_tool_call", server: "committed_view", tool: "read_file", status: "completed", error: null, arguments: { path: "codex.ts" }, ...over } }));
+  for (const over of [{ status: "failed" }, { error: { message: "refused" } }, { tool: "grep" }, { server: "other" }]) item(over);
+  assert.deepEqual(paths, []);
+  item({ arguments: { path: ".\\Src//Codex.ts" } });
+  const claude = capture("claude");
+  const use = (id: string, name: string, path: string) => claude.record(JSON.stringify({ type: "assistant",
+    message: { content: [{ type: "tool_use", id, name: `mcp__committed_view__${name}`, input: { path } }] } }));
+  const answer = (id: string, over: Record<string, unknown> = {}) => claude.record(JSON.stringify({ type: "user",
+    message: { content: [{ type: "tool_result", tool_use_id: id, ...over }] } }));
+  use("1", "read_file", "failed.ts");
+  use("2", "grep", "searched.ts");
+  use("3", "read_file", "unanswered.ts");
+  use("4", "read_file", "./claude.ts");
+  answer("1", { is_error: true });
+  answer("2");
+  answer("unknown");
+  answer("4");
+  assert.deepEqual(paths, ["src/codex.ts", "claude.ts"]);
+});
+
+void test("a review that read none of the readable left-out files is discarded with its usage kept", () => {
+  const usage = { pool: "claude-cap" as const, inputTokens: 1, outputTokens: 2, cachedInputTokens: 0, reasoningTokens: null,
+    apiCalls: null, costUsd: null, rateCardId: null, costUnavailable: "Subscription seat" };
+  const leftOut = [{ path: "Src/A.ts", size: 1, readable: true }, { path: "b.ts", size: 1, readable: true }, { path: "c.bin", size: 1, readable: false }];
+  const reviewed = { status: "reviewed" as const, text: "review", usage };
+  const under = { status: "under_delivered" as const, text: "review", usage, reason: "short", announcedCount: 0, deliveredCount: 0 };
+  for (const outcome of [reviewed, under]) {
+    assert.deepEqual(requireLeftOutRead(outcome, leftOut, new Set(["c.bin", "other.ts"])),
+      { status: "no_output", reason: "Read none of the 2 files left out of its prompt", usage });
+    assert.equal(requireLeftOutRead(outcome, leftOut, new Set(["src/a.ts"])), outcome);
+  }
+  assert.equal(requireLeftOutRead(reviewed, [leftOut[2]!], new Set()), reviewed);
+});
+
+void test("a signed-in seat judges the read rule on the attempt that answered", { skip: process.platform === "win32" }, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-read-rule-")));
+  const original = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
+  context.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const repo = join(root, "repo");
+  const rules = ["AGENTS.md", "rules\n".repeat(30_000), "100644"] as const;
+  const base = checkout(repo, [rules]);
+  const head = checkout(repo, [rules, ["small.ts", "export {};\n", "100644"]], base);
+  const bin = join(root, "bin");
+  const authority = join(root, "authority");
+  for (const directory of [bin, authority]) mkdirSync(directory);
+  writeFileSync(join(authority, "auth.json"), "fixture", { mode: 0o600 });
+  const executable = join(bin, "codex");
+  const script = (firstReset: boolean) => `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "--version") console.log("codex-cli 0.172.0");
+else if (args.includes("login")) console.log("Logged in using ChatGPT");
+else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+else if (args[0] === "exec") process.stdin.resume().on("end", () => {
+  const reset = ${firstReset} && !fs.existsSync(__filename + ".attempted");
+  if (!${firstReset} || reset) console.log(JSON.stringify({ type: "item.completed", item: { type: "mcp_tool_call", id: "1",
+    server: "committed_view", tool: "read_file", status: "completed", error: null, arguments: { path: "AGENTS.md" } } }));
+  if (reset) {
+    fs.writeFileSync(__filename + ".attempted", "");
+    console.log(JSON.stringify({ type: "turn.failed", error: { message: "stream disconnected before completion" } }));
+    process.exitCode = 1;
+    return;
+  }
+  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "The fixture reviewed the patch and found no problem in it.\\nAPPROVE" }));
+  console.log(JSON.stringify({ type: "turn.completed" }));
+});
+`;
+  symlinkSync("/usr/bin/git", join(bin, "git"));
+  symlinkSync(process.execPath, join(bin, "node"));
+  Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
+  const review = async (firstReset: boolean) => {
+    writeFileSync(executable, script(firstReset), { mode: 0o700 });
+    return (await launchSignedInReviewSeat({ repo, head, baseRef: base, kind: "codex", prompt: "Review fixture",
+      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree())).outcome;
+  };
+  const read = await review(false);
+  assert.equal(read.status, "reviewed", JSON.stringify(read));
+  const unread = await review(true);
+  assert.equal(unread.status, "no_output", JSON.stringify(unread));
+  assert.equal((unread as { reason: string }).reason, "Read none of the 1 files left out of its prompt");
 });

@@ -27,7 +27,7 @@ const metadata = new Set([".git", ".gitmodules", ".gitattributes", ".claude", ".
 
 export async function createApproachView(repository: ApproachRepository, scratch: string, signal: AbortSignal,
   gate: SeatProcessGate, unverifiedDrain: () => void, caller = realpathSync.native(process.cwd()),
-  operatorRules?: string, reviewChunks?: readonly PatchChunk[]): Promise<ApproachView> {
+  operatorRules?: string, reviewChunks?: readonly PatchChunk[], options: { readonly everyFile?: boolean } = {}): Promise<ApproachView> {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(repository.commit)) throw new Error("Expected a full commit ID");
   const repo = realpathSync.native(repository.path);
   const paths = trustedSeatPath(repo, process.env.PATH, [caller]);
@@ -50,7 +50,7 @@ export async function createApproachView(repository: ApproachRepository, scratch
   const type = (await git(["cat-file", "-t", repository.commit], 128)).toString("utf8").trim();
   if (type !== "commit") throw new Error("Repository pin is not a commit");
   const tree = await git(["ls-tree", "-rlz", "--full-tree", "--end-of-options", repository.commit], 8 * 1024 * 1024);
-  const entries = readCommittedTree(tree).filter(entry => !entry.path.split("/").some(part => {
+  const entries = readCommittedTree(tree).filter(entry => options.everyFile === true || !entry.path.split("/").some(part => {
     const name = part.toLowerCase();
     return metadata.has(name) && !(reviewChunks && (name === "agents.md" || name === "claude.md"));
   }));

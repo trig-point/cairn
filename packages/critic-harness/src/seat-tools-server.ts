@@ -6,7 +6,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { OPERATOR_RULES_PATH } from "./approach-view.ts";
 import { reviewProcessIdentity } from "./review-admission/admission-host.ts";
 import { inspectReviewProcess } from "./review-admission/calibration-processes.ts";
-import { readRegularFile, safeResolve } from "./seat-repo-tools.ts";
+import { readRegularFile, RepoReadFailure, safeResolve } from "./seat-repo-tools.ts";
 import { reviewDigest } from "./seat-snapshot.ts";
 import {
   discoverSeatTools, isReviewSeatWorkspaceName, REVIEW_SEAT_SLOT, seatToolDependencies, seatToolList,
@@ -54,9 +54,15 @@ const server = new Server({ name: "committed-view", version: "1" }, { capabiliti
 server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: offered.map(({ function: tool }) => ({
   name: tool.name, description: tool.description, inputSchema: tool.parameters, annotations: { readOnlyHint: true },
 })) }));
-server.setRequestHandler(CallToolRequestSchema, async ({ params }) => offeredNames.has(params.name)
-  ? { content: [{ type: "text", text: await runtime.run(params.name, params.arguments ?? {}) }] }
-  : { isError: true, content: [{ type: "text", text: "ERROR: tool not offered" }] });
+server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+  if (!offeredNames.has(params.name)) return { isError: true, content: [{ type: "text", text: "ERROR: tool not offered" }] };
+  try {
+    return { content: [{ type: "text", text: await runtime.run(params.name, params.arguments ?? {}) }] };
+  } catch (error) {
+    if (!(error instanceof RepoReadFailure)) throw error;
+    return { isError: true, content: [{ type: "text", text: `ERROR: ${error.message}` }] };
+  }
+});
 
 let closing = false;
 function shutdown(): void {
