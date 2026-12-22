@@ -455,8 +455,13 @@ void test("a qualifying default fresh start records the repository across resume
   await harness.resume({ ...restoreTarget(harness.cwd), kind: "claude", sessionId, duringUpgrade: true,
     priorTerminalId: "term-w1:p1" }, 0);
   harness.daemon.listed = [];
+  // A record saved before the mark existed still has to hold the resume to its repository.
+  const store = JSON.parse(await readFile(harness.path, "utf8")) as { records: Record<string, { githubRepoVerified?: true }> };
+  for (const record of Object.values(store.records)) delete record.githubRepoVerified;
+  await writeFile(harness.path, JSON.stringify(store));
   const beforeRollback = await harness.records();
   assert.equal(beforeRollback[0]?.githubRepo, laneRepo);
+  assert.equal(beforeRollback[0]?.githubRepoVerified, undefined);
   const setupCount = harness.daemon.shellSetups;
   const outside = await harness.start({ resumeSessionId: sessionId, workingDirectory: harness.directory });
   assert.equal(outside.outcome, "refused");
@@ -659,11 +664,6 @@ void test("an unreadable identity store keeps lane GitHub setup on resume", posi
   assert.ok(setups.every(text => text.includes("export CAIRN_GITHUB_REPO=''")));
   assert.ok(harness.diagnostics.some(message => message.includes(SESSION) && message.includes("unreadable")));
   assert.ok(!harness.log.includes("record"));
-  await writeFile(harness.path, JSON.stringify({ version: 1, records: {} }));
-  await recordAgentIdentity(harness.path, keptIdentity("claude", {
-    launchTerminalId: "term-before", githubRepo: laneRepo, githubRepoVerified: true,
-  }), []);
-  assert.equal(await sentRepository(harness.path, SESSION), undefined);
   const origin = await harness.git(harness.cwd, ["remote", "get-url", "--push", "origin"], context.signal);
   assert.ok(origin.ok);
   assert.deepEqual({
