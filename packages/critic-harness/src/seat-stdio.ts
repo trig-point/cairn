@@ -5,7 +5,6 @@ import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, releaseReviewProcess, reviewProcessCommand } from "./seat-cli-process.ts";
-import { rememberReviewPreparation } from "./seat-process-ownership.ts";
 
 export const MESSAGE_LIMIT = 1_048_576;
 
@@ -139,8 +138,6 @@ export function startToolProcess(options: ToolProcessOptions) {
     try {
       options.record?.(child.pid);
       options.signal.throwIfAborted();
-      try { rememberReviewPreparation(child.pid); }
-      catch { /* The gate already owns the launch if peer inspection is unavailable. */ }
       releaseReviewProcess(child, permit, close);
     } catch (error) { close(error); }
   }

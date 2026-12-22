@@ -14,7 +14,6 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { text } from "node:stream/consumers";
 import { setImmediate as checkpoint } from "node:timers/promises";
-import { learnProcessDescendants } from "../src/review-admission/process-ownership.ts";
 import { inspectReviewProcess, reviewProcessCensus, reviewProcessRows, signalCalibrationProcess, type ReviewProcessRows } from "../src/review-admission/calibration-processes.ts";
 import test, { type TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
@@ -66,23 +65,6 @@ function steppedDrainClock(): SeatDrainClock {
       const pending = setImmediate(callback);
       return () => clearImmediate(pending);
     },
-  };
-}
-
-/**
- * Real process rows limited to init, this test's ancestors and its own descendants. A shared runner's other jobs start
- * daemons that init adopts, and the drain census cannot tell those from an escaped seat descendant (CAI-6358).
- */
-function ownProcessTree(): ReviewProcessRows {
-  return () => {
-    const rows = reviewProcessRows();
-    const byPid = new Map(rows.flatMap(row => row ? [[row.pid, row] as const] : []));
-    const ancestors = new Set<number>([1]);
-    for (let row = byPid.get(process.pid); row && !ancestors.has(row.pid); row = byPid.get(row.parentPid ?? 0)) ancestors.add(row.pid);
-    const self = byPid.get(process.pid);
-    const descendants = new Set(self ? [self.birth] : []);
-    learnProcessDescendants(rows.filter(row => row !== undefined), descendants);
-    return rows.filter(row => !row || ancestors.has(row.pid) || descendants.has(row.birth));
   };
 }
 
@@ -565,7 +547,7 @@ else if (args[0] === "exec") process.stdin.resume().on("end", () => {
   symlinkSync(process.execPath, join(bin, "node"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
   const result = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
-    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
+    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } });
   assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
   const { text, toolCalls } = result.outcome as { text: string; toolCalls: unknown };
   assert.match(text, /^export const beacon = 12;$/mu);
@@ -623,7 +605,7 @@ else if (args[0] === "exec") {
   symlinkSync(process.execPath, join(bin, "node"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
   const result = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
-    operatorRules: "Never duplicate a constant.\n", expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
+    operatorRules: "Never duplicate a constant.\n", expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } });
   assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
   const { text } = result.outcome as { text: string };
   assert.match(text, /^Rules file: Never duplicate a constant\.$/mu);
@@ -664,7 +646,7 @@ else if (args[0] === "exec") require("node:stream/consumers").text(process.stdin
   symlinkSync(process.execPath, join(bin, "node"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
   return (await launchSignedInReviewSeat({ repo, head, baseRef, kind: "codex", prompt: "Review fixture",
-    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree())).outcome;
+    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } })).outcome;
 }
 
 void test("a CLI seat reviews a checkout with links and is told which paths were left out", { skip: process.platform === "win32" }, async context => {
@@ -825,28 +807,34 @@ process.stdin.on("end", async () => {
   assert.equal(drainReads, 8);
   assert.equal(live.outcome.status, "reviewed");
   assert.equal(live.outcome.usage?.outputTokens, 20);
-  await context.test("drains a detached CLI worker or keeps its scratch unverified", async () => {
-    const receipt = join(bin, "detached-ready");
-    const readReceipt = () => JSON.parse(readFileSync(receipt, "utf8")) as { pid: number; cwd: string };
+  const receipt = join(bin, "detached-ready");
+  const strayWorkerSeat = async (member: boolean) => {
+    rmSync(receipt, { force: true });
     const drainClock = steppedDrainClock();
-    const result = await launch({ ...pin, kind: "sonnet", prompt: "detached fixture", drainClock }, phase => {
-      if (phase === "launch" || !existsSync(receipt)) return rows;
-      const worker = inspectReviewProcess(readReceipt().pid);
-      return [...rows, ...(worker ? [{ ...worker, parent: "" }] : []),
-        { ...orphan, pid: 2_000_002, birth: "ambiguous", parent: "", group: 30, session: 30 }];
-    });
-    const ready = readReceipt();
+    let seatPid: number | undefined;
+    const result = await launch({ ...pin, kind: "sonnet", prompt: "detached fixture", drainClock,
+      processGate: start => Promise.resolve(start(pid => { seatPid = pid; })) }, phase => phase === "launch" || !member ? rows
+      : [...rows, { ...orphan, pid: 2_000_002, birth: "member", parent: "", group: 30, session: seatPid! }]);
+    const ready = JSON.parse(readFileSync(receipt, "utf8")) as { pid: number; cwd: string };
     const worker = inspectReviewProcess(ready.pid);
-    try {
-      assert.equal(worker?.live, true);
-      assert.equal(result.unverifiedDrain, true);
-      assert.ok(drainClock.now() >= DRAIN_MS, "the drain deadline passed on the stepped clock");
-      assert.equal(result.outcome.status, "harness_error");
-      assert.equal(existsSync(ready.cwd), true);
-    } finally {
+    context.after(() => {
       if (worker?.live) signalCalibrationProcess(worker);
       rmSync(join(ready.cwd, ".."), { recursive: true, force: true });
-    }
+    });
+    return { result, worker, cwd: ready.cwd, drained: drainClock.now() };
+  };
+  await context.test("keeps the scratch folder when a session member stays live past the drain deadline", async () => {
+    const { result, cwd, drained } = await strayWorkerSeat(true);
+    assert.equal(result.unverifiedDrain, true);
+    assert.ok(drained >= DRAIN_MS, "the drain deadline passed on the stepped clock");
+    assert.equal(result.outcome.status, "harness_error");
+    assert.equal(existsSync(cwd), true);
+  });
+  await context.test("does not notice a worker with its own session and a dead parent", async () => {
+    const { result, worker } = await strayWorkerSeat(false);
+    assert.equal(worker?.live, true);
+    assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
+    assert.equal(result.unverifiedDrain, undefined);
   });
   await context.test("completes a review while a sibling CLI is still active", async subtest => {
     const server = createSocketServer();
@@ -1394,9 +1382,9 @@ void test("signed-in Codex kills the leader at the deadline when the census thro
   await checkSignedInIdle(context, "census-error");
 });
 
-/** The census-error case fails every drain read; the others read their own process tree. */
-function idleSeatProcessRows(launchRows: ReturnType<ReviewProcessRows> | undefined): ReviewProcessRows {
-  if (!launchRows) return ownProcessTree();
+/** The census-error case fails every drain read; the others read the real process table. */
+function idleSeatProcessRows(launchRows: ReturnType<ReviewProcessRows> | undefined): ReviewProcessRows | undefined {
+  if (!launchRows) return undefined;
   return phase => {
     if (phase === "drain") throw new Error("Fixture census unavailable");
     return launchRows;
@@ -1670,7 +1658,7 @@ else if (args[0] === "exec") {
   };
   const { outcome } = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
     signal: controller.signal, processGate,
-    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
+    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } });
   await daemon.settled();
   assert.equal(outcome.status, expectedStatus, JSON.stringify(outcome));
   assert.equal(readFileSync(receipt, "utf8"), "exec\n".repeat(attempts));
@@ -1721,7 +1709,7 @@ else if (args[0] === "exec") {
   Object.assign(process.env, { PATH: launcher === "review seat" ? bin : environment.PATH, CODEX_HOME: authority });
   if (launcher === "review seat") {
     const result = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
-      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
+      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } });
     assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
     assert.equal(result.outcome.text, answer);
   } else {
@@ -1742,7 +1730,7 @@ else if (args[0] === "exec") {
     const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
     const result = await launchApproachSeat({ seat, cwd: repo, round: "R1", prompt: "Review fixture", signal: context.signal,
       launcher: await approachLauncher(seat, repo, [], environment), processGate: gate, preparationGate: gate,
-      unverifiedDrain: () => assert.fail("fixture did not drain"), readProcessRows: ownProcessTree() });
+      unverifiedDrain: () => assert.fail("fixture did not drain") });
     assert.equal(result.exitCode, 0, result.reason);
     assert.equal(result.text, answer);
   }
@@ -3092,7 +3080,7 @@ else if (args[0] === "exec") process.stdin.resume().on("end", () => {
   const review = async (firstReset: boolean) => {
     writeFileSync(executable, script(firstReset), { mode: 0o700 });
     return (await launchSignedInReviewSeat({ repo, head, baseRef: base, kind: "codex", prompt: "Review fixture",
-      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree())).outcome;
+      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } })).outcome;
   };
   const read = await review(false);
   assert.equal(read.status, "reviewed", JSON.stringify(read));
@@ -3207,7 +3195,7 @@ else if (args[0] === "exec") process.stdin.resume().on("end", () => {
   symlinkSync(process.execPath, join(bin, "node"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
   return (await launchSignedInReviewSeat({ repo, head, baseRef: base, kind: "codex", prompt: "Review fixture", ...(operatorRules !== undefined && { operatorRules }),
-    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree())).outcome;
+    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } })).outcome;
 }
 
 void test("a signed-in seat pages the files left out of its prompt, metadata files included", { skip: process.platform === "win32" }, async context => {
