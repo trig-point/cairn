@@ -58,8 +58,11 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
   Two more bodies on the hover from 4.2, with the page's side of the requests from 3.2 and 3.3, in Chat View and on the Asks and Answers pages. Tests: checks and reviews show for an open pull request, in both boxes; a commit shows the first line of its message, its author and date; the offline state leaves both links working.
 - [ ] 4.4 Link an agent's name to its page, with what it is doing on hover
   One more entry in the list and one more hover body, from the live agents the page already holds and passes in, in Chat View and on the Asks and Answers pages. Tests: one live match links and shows its machine and state; two matches or none stay plain text; an agent that has left stays plain text.
-- [ ] 4.5 Show the definition and ticket hovers on the Asks and Answers pages
+- [x] 4.5 Show the definition and ticket hovers on the Asks and Answers pages
+  Landed in #239, merged as `889c89e13`.
   Added on Dec 22, when the operator asked for the Chat View work on both pages. The pages take both sources from the providers the app already mounts; nothing new is asked of the host, and decision 3 in design.md is corrected with it. Tests: a term in an ask shows its definition on hover; a ticket link in an open ask, an answered ask and an answer shows the ticket's facts; opening an ask or an answer sends no lookup.
+- [ ] 4.5b Open a definition on hover only after the mouse moves on its term
+  Found in the review of #239: a term that scrolls or renders under a still mouse opens its box and sends a lookup. Terms and ticket links share one movement check. Tests: a term that scrolls or renders under a still mouse sends no lookup; moving the mouse on it opens the box once; a ticket link behaves as before.
 - [ ] 4.6 Keep the repository an ask or an answer was posted from
   The host saves the repository that the posting agent's current launch verified (1.3c), or none, and sends it along, so a bare pull request number and a commit hash link there as in Chat View. Stated or absent, never guessed; one stored before this has none. Tests: an ask and an answer from an agent with a checked repository link both; without one both stay plain text; an ask stored before the change opens; an agent that moves later does not change the ask's links; an agent relaunched without a verified repository posts none, not the earlier one.
 
@@ -87,6 +90,7 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
     { "task": "4.3", "ticket": "CAI-6498", "noPr": null, "dependsOn": ["3.3", "4.2"], "complexity": "standard", "gate": "none" },
     { "task": "4.4", "ticket": "CAI-6499", "noPr": null, "dependsOn": ["4.3"], "complexity": "standard", "gate": "none" },
     { "task": "4.5", "ticket": "CAI-6531", "noPr": null, "dependsOn": ["4.2"], "complexity": "standard", "gate": "none" },
+    { "task": "4.5b", "ticket": "CAI-6540", "noPr": null, "dependsOn": ["4.5"], "complexity": "standard", "gate": "none" },
     { "task": "4.6", "ticket": "CAI-6532", "noPr": null, "dependsOn": ["4.5"], "complexity": "standard", "gate": "none" }
   ]
 }
