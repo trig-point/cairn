@@ -17,14 +17,16 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
 
 ## 2. The operator's messages
 
-- [ ] 2.1 The sidecar opens, lists and closes plain terminals for the operator, and completes every open it sent
-  Tests: a retried open gives one terminal; a lost reply is recovered; a list stops when operator access ends; an older connector is refused by name.
+- [x] 2.1 The sidecar opens, lists and closes plain terminals for the operator, and completes every open it sent
+  Landed in #206, merged as `c925518a3`.
 - [ ] 2.2 A terminal stays closed to lanes after the operator moves its pane to another workspace in Herdr
-  Tests: a moved pane keeps its row under the new pane ID; a lane is refused at the new pane; a pane that is really gone still loses its row.
-- [ ] 2.3 The operator can watch, resize and scroll back a terminal
-  Tests: a pane that is gone ends the stream with its reason; resizes, a refresh, a reconnect and a close arrive while the identity check runs; a stream stops when operator access ends.
+  Tests: a moved pane keeps its row under the new pane ID; a lane is refused at the new pane; a pane that is really gone still loses its row; after a lost open reply and a failed list, the machine is asked again until the new shell is recorded.
+- [ ] 2.3 The operator can watch and scroll back a terminal
+  Tests: a pane that is gone ends the stream with its reason; a refresh, a reconnect and a close arrive while the identity check runs; a stream stops when operator access ends.
 - [ ] 2.4 The operator can type and paste, and every key reaches the shell as the browser sent it
   Tests: a paste of several lines arrives as one write; the word "up" is text and Ctrl+L works; two quick writes keep their order; a write waits for the fence.
+- [ ] 2.5 The operator can resize a terminal, and the last tab to resize wins
+  Tests: two resizes in a row; a resize arrives while the identity check runs; a resize takes no lease; it clears a size that an agent page stored; a refresh and a reconnect keep the last size.
 
 ## 3. The page
 
@@ -48,7 +50,8 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
     { "task": "2.2", "ticket": "CAI-6519", "noPr": null, "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" },
     { "task": "2.3", "ticket": "CAI-6507", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none" },
     { "task": "2.4", "ticket": "CAI-6508", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.1", "ticket": "CAI-6467", "noPr": null, "dependsOn": ["2.1", "2.2", "2.3", "2.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.5", "ticket": "CAI-6523", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.1", "ticket": "CAI-6467", "noPr": null, "dependsOn": ["2.1", "2.2", "2.3", "2.4", "2.5"], "complexity": "judgment", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6474", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" }
   ]
 }

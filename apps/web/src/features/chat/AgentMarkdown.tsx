@@ -1,15 +1,16 @@
 import { CORPUS_PATH } from "@cairn/contract";
-import { Component, createContext, memo, useContext, type ComponentProps, type ReactNode } from "react";
+import { Component, createContext, memo, useContext, useMemo, type ComponentProps, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 
 import { rehypeImagesAsLinks, type ImagePolicy } from "../../shared/markdownImages.ts";
 import type { GlossarySource } from "../transport/index.ts";
-import { CodeBlockWithCopy } from "./CodeBlockCopy.tsx";
+import { CodeBlockWithCopy } from "@cairn/chat-view/CodeBlockCopy";
 import { GlossaryTerm } from "./GlossaryPopover.tsx";
 import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "./localLinks.ts";
 import { markdownBudgetExceeded } from "./markdownBudget.ts";
+import type { ReferenceFacts } from "./references.ts";
 
 interface TreeNode {
   type: string;
@@ -38,12 +39,16 @@ function readsAsText(sibling: TreeNode): boolean {
   return sibling.type === "element" && sibling.tagName !== "br";
 }
 
-function markInlineLinks(node: TreeNode): void {
+// Inline elements; text next to one of these also counts as next to a link inside it.
+const INLINE_WRAPPERS = new Set(["code", "del", "em", "span", "strong", "sub", "sup"]);
+
+function markInlineLinks(node: TreeNode, besideText = false): void {
   for (const child of node.children ?? []) {
-    if (child.type === "element" && child.tagName === "a" && node.children?.some((sibling) => sibling !== child && readsAsText(sibling)) === true) {
+    const beside = besideText || node.children?.some((sibling) => sibling !== child && readsAsText(sibling)) === true;
+    if (child.type === "element" && child.tagName === "a" && beside) {
       child.properties = { ...child.properties, dataTouchExempt: "inline-link" };
     }
-    markInlineLinks(child);
+    markInlineLinks(child, beside && INLINE_WRAPPERS.has(child.tagName ?? ""));
   }
 }
 
@@ -67,14 +72,16 @@ const REFUSE_EVERY_IMAGE: ImagePolicy = { keepImage: () => false };
 
 const REMARK_PLUGINS: Options["remarkPlugins"] = [remarkGfm];
 // Local links are replaced after images become links, so a local image address is caught too. Sanitize runs last, as in the corpus reader.
-const REHYPE_PLUGINS: Options["rehypePlugins"] = [
-  [rehypeImagesAsLinks, REFUSE_EVERY_IMAGE],
-  // The text rules run here so they can match raw code and link tags before those become plain text.
-  rehypeLocalLinksAsText,
-  rehypeAgentText,
-  [rehypeSanitize, CHAT_SANITIZE_SCHEMA],
-  rehypeInlineLinks,
-];
+function rehypePluginsFor(facts: ReferenceFacts): Options["rehypePlugins"] {
+  return [
+    [rehypeImagesAsLinks, REFUSE_EVERY_IMAGE],
+    // The text rules run here so they can match raw code and link tags before those become plain text.
+    [rehypeLocalLinksAsText, facts],
+    rehypeAgentText,
+    [rehypeSanitize, CHAT_SANITIZE_SCHEMA],
+    rehypeInlineLinks,
+  ];
+}
 
 const COMPONENTS: Components = {
   pre: CodeBlockWithCopy,
@@ -95,7 +102,7 @@ const MARKDOWN_CLASSES = [
   "[&_p]:my-2 [&_ul]:my-2 [&_ol]:my-2 [&_li]:my-0.5",
   "[&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5",
   "[&_h1]:my-2 [&_h2]:my-2 [&_h3]:my-2 [&_h4]:my-2 [&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold [&_h4]:font-semibold",
-  "[&_a]:text-accent [&_a]:underline [&_a]:underline-offset-2 pointer-coarse:[&_a:not([data-touch-exempt])]:inline-block",
+  "[&_a]:text-accent [&_a]:underline [&_a]:underline-offset-2 pointer-coarse:[&_a:not([data-touch-exempt])]:inline-block pointer-coarse:[&_a:not([data-touch-exempt])]:[align-content:center]",
   "[&_code]:bg-bg-sunk [&_code]:px-1 [&_code]:font-mono [&_code]:text-step--1",
   "[&_pre]:m-0 [&_pre]:min-w-0 [&_pre]:flex-1 [&_pre]:overflow-x-auto [&_pre]:px-3 [&_pre]:py-2 [&_pre]:font-mono",
   "[&_pre_code]:bg-transparent [&_pre_code]:p-0",
@@ -106,11 +113,11 @@ const MARKDOWN_CLASSES = [
   "[&_hr]:my-3 [&_hr]:border-border",
 ].join(" ");
 
-function renderAgentMarkdown(text: string): ReactNode {
+function renderAgentMarkdown(text: string, rehypePlugins: Options["rehypePlugins"]): ReactNode {
   return (
     <ReactMarkdown
       components={COMPONENTS}
-      rehypePlugins={REHYPE_PLUGINS}
+      rehypePlugins={rehypePlugins}
       remarkPlugins={REMARK_PLUGINS}
       urlTransform={defaultUrlTransform}
     >
@@ -152,7 +159,7 @@ function MarkdownBody({ text, render }: { text: string; render: (text: string) =
   return render(text);
 }
 
-export interface AgentMarkdownProps {
+export interface AgentMarkdownProps extends ReferenceFacts {
   readonly text: string;
   /** Inline code that reads like a term gets a definition hover only when this is given; Chat View passes it. */
   readonly glossary?: GlossarySource | null | undefined;
@@ -161,7 +168,8 @@ export interface AgentMarkdownProps {
 }
 
 /** An agent's message as markdown, under the shared sanitize schema; a link the browser cannot open is plain text. */
-export const AgentMarkdown = memo(function AgentMarkdown({ text, glossary = null, renderMarkdown = renderAgentMarkdown }: AgentMarkdownProps): React.JSX.Element {
+export const AgentMarkdown = memo(function AgentMarkdown({ text, glossary = null, githubRepo, teamKeys, renderMarkdown }: AgentMarkdownProps): React.JSX.Element {
+  const plugins = useMemo(() => rehypePluginsFor({ githubRepo, teamKeys }), [githubRepo, teamKeys]);
   if (markdownBudgetExceeded(text)) {
     return <PlainText reason="too-large" text={text} />;
   }
@@ -170,7 +178,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, glossary = null
     <MarkdownBoundary key={text} text={text}>
       <div className={MARKDOWN_CLASSES} data-chat-markdown>
         <GlossaryInMessage.Provider value={glossary}>
-          <MarkdownBody render={renderMarkdown} text={text} />
+          <MarkdownBody render={renderMarkdown ?? ((value) => renderAgentMarkdown(value, plugins))} text={text} />
         </GlossaryInMessage.Provider>
       </div>
     </MarkdownBoundary>

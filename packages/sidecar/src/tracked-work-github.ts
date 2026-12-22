@@ -72,11 +72,15 @@ type OwnerState = Readonly<{ gated: GatedRead; access: Resolved }>;
 /** Vault answers for one read: each owner's access and the ready owners are queried once, since each query can launch a Keychain process. */
 type Lookup = Readonly<{ access: (owner: string) => Promise<Resolved>; readyOwners: () => Promise<readonly string[]> }>;
 type Failure = Extract<RefreshResult<"merge">, { outcome: "failed" }>;
+/** One query of a single alias. */
+export type SingleCall = Readonly<{ query: string; variables: Fields }>;
+/** `record` is false when the failure says nothing about what was asked, as for `KeelFileRead`. */
+export type SingleReply = Readonly<{ failure: string; record: boolean }> | Readonly<{ data: Fields; errors: Fields[]; readAt: Date }>;
 
 /**
  * Reads the merge state of pull requests through GitHub's GraphQL API, one alias per PR and one owner per call.
- * Reads queue behind each other, so one call is in flight at a time. Every failure comes back as a `failed`
- * result for each PR it touched, and a PR is only `absent` when GitHub names it missing inside a visible repository.
+ * Reads queue behind each other and each key owner has one call in flight at a time; only `sendCall` goes between a
+ * queued read's calls. Every failure comes back as a `failed` result for each PR it touched, and a PR is only `absent` when GitHub reports it missing inside a visible repository.
  */
 export class GitHubMergeReader {
   readonly #access: GitHubMergeReaderOptions["access"];
@@ -93,6 +97,8 @@ export class GitHubMergeReader {
   readonly #spent = new Map<string, Spend[]>();
   readonly #hourlyPoints = new Map<string, Readonly<{ limit: number; resetsAt: number }>>();
   #tail: Promise<unknown> = Promise.resolve();
+  /** Per owner, settles once every send in line so far has freed the slot. */
+  readonly #slots = new Map<string, Promise<unknown>>();
 
   constructor(options: GitHubMergeReaderOptions) {
     this.#access = options.access;
@@ -124,7 +130,7 @@ export class GitHubMergeReader {
     return settledOnAbort(run, signal, () => ({ reads: new Map(refs.map((ref) => [refKey(ref), { result: failed("aborted", this.#now()), terminal: false, sent: false }])), sends: [] }));
   }
 
-  /** The only place that decides an owner's access, from its Settings vault row and any credential generation GitHub rejected. */
+  /** An owner's access, from its Settings vault row and any credential generation GitHub rejected; a sweep also rechecks the latter before it sends. */
   async accessDecision(owner: string): Promise<AccessDecision> {
     const access = await this.#resolveAccess(owner);
     return access.kind === "ready" ? { kind: "allowed" } : access;
@@ -137,26 +143,49 @@ export class GitHubMergeReader {
     return settledOnAbort(run, signal, () => ({ result: failed("aborted", this.#now()), record: false }));
   }
 
-  /**
-   * The keel read has its own gated read, so a refusal of this repository is a failed result and never latches the
-   * owner's merge reads. A rate limit or a rejected credential still reaches the owner's shared gate.
-   */
   async #readKeelFile(source: KeelSource, signal: AbortSignal): Promise<KeelFileRead> {
     const [owner, name] = source.repository.toLowerCase().split("/") as [string, string];
-    const unsent = (reason: string, record = false): KeelFileRead => ({ result: failed(reason, this.#now()), record });
-    const access = await this.#resolveAccess(owner);
-    if (access.kind !== "ready") return unsent(access.reason, access.kind === "refused");
-    const gated: GatedRead = { refusal: null };
-    const refusal = this.#gateFor(owner).admit(gated, () => signal.aborted ? "aborted" : this.#overBudget(owner, 0, 0));
-    if (refusal !== null) return unsent(refusal);
-    const request = { query: KEEL_QUERY, variables: { owner, name, expression: `${source.ref ?? "HEAD"}:${KEEL_CHANGES_PATH}/${source.changeId}/tasks.md` }, aliases: 1 };
-    const posted = await this.#metered(owner, async () => {
-      const reply = await this.#post(owner, access, gated, request, signal);
-      return { reply, report: "failure" in reply ? null : reply.report };
-    });
-    if ("failure" in posted.reply) return unsent(posted.reply.failure, true);
-    const { data, errors, readAt } = posted.reply;
-    return { result: interpretKeel(source, data.repository, errors, readAt), record: true };
+    const reply = await this.sendCall(owner, { query: KEEL_QUERY, variables: { owner, name, expression: `${source.ref ?? "HEAD"}:${KEEL_CHANGES_PATH}/${source.changeId}/tasks.md` } }, signal);
+    if ("failure" in reply) return { result: failed(reply.failure, this.#now()), record: reply.record };
+    return { result: interpretKeel(source, reply.data.repository, reply.errors, reply.readAt), record: true };
+  }
+
+  /**
+   * One call for one owner that waits only for the owner's send slot, not for queued reads. It has its own gated read,
+   * so a repository refusal fails here and never latches the owner's merge reads. A rate limit or a rejected credential
+   * still reaches the owner's shared gate.
+   */
+  sendCall(owner: string, call: SingleCall, signal: AbortSignal): Promise<SingleReply> {
+    const key = owner.toLowerCase();
+    return this.#inSlot(key, signal, async (): Promise<SingleReply> => {
+      // Resolved inside the slot, so a credential rejected by the send ahead is not sent again.
+      const access = await this.#resolveAccess(key);
+      if (access.kind !== "ready") return { failure: access.reason, record: access.kind === "refused" };
+      const gated: GatedRead = { refusal: null };
+      const refusal = this.#gateFor(key).admit(gated, () => signal.aborted ? "aborted" : this.#overBudget(key, 0, 0));
+      if (refusal !== null) return { failure: refusal, record: false };
+      const posted = await this.#metered(key, async () => {
+        const reply = await this.#post(key, access, gated, { ...call, aliases: 1 }, signal);
+        return { reply, report: "failure" in reply ? null : reply.report };
+      });
+      return "failure" in posted.reply ? { failure: posted.reply.failure, record: posted.reply.failure !== "aborted" } : posted.reply;
+    }, () => ({ failure: "aborted", record: false }));
+  }
+
+  /**
+   * Runs `send` when the owner's slot is free, first come first served, and frees it however `send` ends.
+   * An abort while waiting returns `aborted` immediately, and the senders behind still wait for the one holding the slot.
+   */
+  async #inSlot<Result>(owner: string, signal: AbortSignal, send: () => Promise<Result>, aborted: () => Result): Promise<Result> {
+    const ahead = this.#slots.get(owner) ?? Promise.resolve();
+    const held = Promise.withResolvers<void>();
+    this.#slots.set(owner, ahead.then(() => held.promise));
+    try {
+      await settledOnAbort(ahead, signal, () => undefined);
+      return signal.aborted ? aborted() : await send();
+    } finally {
+      held.resolve();
+    }
   }
 
   async #run<Role extends PrRole>(query: PrQuery<Role>, refs: readonly ExternalRef[], signal: AbortSignal, knownWindowOnly: boolean): Promise<PrReads<Role>> {
@@ -177,17 +206,22 @@ export class GitHubMergeReader {
       }
       owners.set(owner, state);
       const { gated, access } = state;
-      const refusal = this.#gateFor(owner).admit(gated, () => signal.aborted ? "aborted" : knownWindowOnly && !this.#windowKnown(owner) ? "points-window-unknown" : this.#overBudget(owner, sent, sentToOwner.get(owner) ?? 0, query.role === "pr-status"));
-      if (refusal !== null || access.kind !== "ready") {
+      const refusal = await this.#inSlot(owner, signal, async () => {
+        // Since this read looked up its access, a single call may have had the credential rejected.
+        const refused = this.#gateFor(owner).admit(gated, () => signal.aborted ? "aborted" : access.kind === "ready" && this.#deniedGeneration.get(owner) === access.generation ? GITHUB_NO_ACCESS : knownWindowOnly && !this.#windowKnown(owner) ? "points-window-unknown" : this.#overBudget(owner, sent, sentToOwner.get(owner) ?? 0, query.role === "pr-status"));
+        if (refused !== null || access.kind !== "ready") return refused ?? GITHUB_NO_ACCESS;
+        sent++;
+        sentToOwner.set(owner, (sentToOwner.get(owner) ?? 0) + 1);
+        const report = await this.#sendChunk(query, owner, access, gated, chunk, signal, reads);
+        if (report !== null) sends.push(report);
+        return null;
+      }, () => "aborted");
+      if (refusal !== null) {
         // A retry that could not proceed leaves the first read's failure.
-        for (const target of chunk) if (!reads.has(refKey(target.ref))) fail(target.ref, refusal ?? GITHUB_NO_ACCESS);
+        for (const target of chunk) if (!reads.has(refKey(target.ref))) fail(target.ref, refusal);
         await this.#queueRetries(queues, chunk, reads, lookup, signal, refusal);
         continue;
       }
-      sent++;
-      sentToOwner.set(owner, (sentToOwner.get(owner) ?? 0) + 1);
-      const report = await this.#sendChunk(query, owner, access, gated, chunk, signal, reads);
-      if (report !== null) sends.push(report);
       await this.#queueRetries(queues, chunk, reads, lookup, signal, null);
     }
     return { reads, sends };

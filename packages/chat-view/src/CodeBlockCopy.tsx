@@ -2,15 +2,12 @@ import { Check, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ExtraProps } from "react-markdown";
 
+import { codeBlockCopyText } from "./codeBlockCopyText.ts";
+
 type PreProps = React.JSX.IntrinsicElements["pre"] & ExtraProps;
 type CopyState = "idle" | "copied" | "failed";
 
 const COPIED_SHOWN_MS = 1500;
-
-// Trailing line breaks are dropped, so a paste into a terminal does not run the last line.
-function codeBlockCopyText(rendered: string): string {
-  return rendered.replace(/(?:\r?\n)+$/u, "");
-}
 
 /** A fenced code block in agent text, with a Copy button in its top-right corner beside the code. */
 export function CodeBlockWithCopy(props: PreProps): React.JSX.Element {
