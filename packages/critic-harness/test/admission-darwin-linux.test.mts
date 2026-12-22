@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { createServer as createHttpServer } from "node:http";
@@ -474,11 +474,15 @@ void test("paid recovery rejects incomplete receipts and commits reserved no-spa
     database.exec("DELETE FROM launches; DELETE FROM panels");
   }
   const goneBirth = process.platform === "darwin" ? "darwin:18446744073709551615" : `linux:${gone}:18446744073709551615`;
-  const live = [process.pid, reviewProcessIdentity(process.pid)] as const;
+  const live = [process.pid, inspectReviewProcess(process.pid)!.birth] as const;
+  const stderr = context.mock.method(process.stderr, "write", () => true);
   insert.run(boot, gone, ownerBirth, "unresolved");
   launch.run(null, null, "paid-permit");
   launch.run(...live, "paid-permit");
   await assert.rejects(admit("new", () => assert.fail("A live launch released a paid slot")), /Review ownership unknown/u);
+  const reported = stderr.mock.calls.map(call => String(call.arguments[0])).join("");
+  stderr.mock.restore();
+  assert.match(reported, /Paid review retained @paid:old PID \d+: seat process still running/u);
   assert.equal(panel("old")?.phase, "unresolved");
   database.exec("DELETE FROM launches; DELETE FROM panels");
   // Test contract corrected because: a launch with no receipt never received go, so it cannot be running.
@@ -795,7 +799,7 @@ function paidConnector(context: TestContext, fixture: Awaited<ReturnType<typeof 
   `;
   const ready = Promise.withResolvers<void>();
   const owner = startToolProcess({ command: process.execPath, args: ["--input-type=module", "-e", code, directory], cwd: root,
-    env: { TMPDIR: tmpdir() }, signal: context.signal, receive: () => ready.resolve(), disconnected: error => ready.reject(error ?? new Error("Connector exited")) });
+    env: { TMPDIR: root }, signal: context.signal, receive: () => ready.resolve(), disconnected: error => ready.reject(error ?? new Error("Connector exited")) });
   ready.promise.catch(() => {});
   context.after(async () => { owner.close(); await owner.exited; });
   const childPid = () => Number(readFileSync(pidFile, "utf8"));
@@ -891,8 +895,11 @@ void test("a live process left by a dead connector keeps an ordinary panel refus
   assert.ok(fixture.panel("old"));
 });
 
-for (const aborted of [false, true]) {
-  const title = aborted ? "the caller's abort wins over an expired recovery budget" : "an expired recovery budget refuses the panel";
+for (const [title, expired, aborted] of [
+  ["an expired recovery budget refuses the panel", true, false],
+  ["the caller's abort wins over an expired recovery budget", true, true],
+  ["the caller's abort wins over a recovery that succeeds", false, true],
+] as const) {
   void test(title, posix, async context => {
     const { database, directory, panel, evidence } = await paidFixture(context);
     insertDeadRound(database);
@@ -901,14 +908,14 @@ for (const aborted of [false, true]) {
     let skipped = 0;
     context.mock.method(performance, "now", () => realNow() + skipped);
     const admission = await panelAdmission(context, directory, panelHost(() => {
-      skipped = 60_000;
+      if (expired) skipped = 60_000;
       if (aborted) cancellation.abort();
       return evidence;
     }));
     await assert.rejects(admission.reserve("panel", "fixture:fixture", AbortSignal.any([context.signal, cancellation.signal])),
       aborted ? { name: "AbortError" } : /Review ownership unknown/u);
-    assert.ok(skipped);
-    assert.ok(panel("old"));
+    assert.equal(skipped > 0, expired);
+    assert.equal(panel("old") !== undefined, expired);
   });
 }
 
@@ -947,6 +954,8 @@ for (const path of ["scorer transport", "unsupervised transport"] as const) {
     const connector = paidConnector(context, fixture, { path, stop: "before receipt", route, endpoint: endpoint.href });
     await connector.ended();
     assert.equal(fixture.receipt("old")?.pid, null);
+    // The killed connector cannot remove its relay folder, so it must be one this test removes.
+    assert.ok(readdirSync(fixture.root).some(name => name.startsWith("csl-")), "Relay folder left in the shared temp folder");
     // Our own request proves the endpoint was reachable and has seen everything sent before it.
     await (await fetch(new URL("/probe", base))).text();
     assert.deepEqual([connections, requests], [1, ["/probe"]]);

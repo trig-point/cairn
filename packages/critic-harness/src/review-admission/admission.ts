@@ -730,6 +730,7 @@ export class ReviewAdmission {
       signal.throwIfAborted();
       throw new Error(unknownOwnership, { cause });
     }
+    signal.throwIfAborted();
     return attempt();
   }
 
