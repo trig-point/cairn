@@ -141,6 +141,43 @@ is gone while that marked workspace still has panes. When neither the terminal n
 workspace is left, it succeeds with `alreadyGone: true`. Closing drops the typing check of every pane
 it ended. A connector offers it with `terminalClose: true` in its hello, which `terminals` does not imply.
 
+Cairn never opens or relays a plain
+shell for a lane.
+`terminal.run` types one approved command into a plain terminal. It takes `paneId`, `expectedTerminalId`, `folder`, `command` and `nonce` (8 to 64
+letters or digits). `command` is at most 4000 characters, and neither it nor `folder` may hold a
+control character or line separator: typed, one acts as a key press. The connector waits, inside the
+action's deadline, until the shell is alone in the foreground (on Windows it also has no child
+process), and refuses with `busy` if it never is. It checks the pane's terminal right before the
+write. It sends again only when Herdr answers that the terminal is in canonical mode, which typed
+nothing. A refusal means the line was not sent; `unknown` means it may have been. A shell with no
+line answers `{ sent: false, shell }` and nothing is typed. Only zsh and Windows PowerShell have one.
+
+zsh, with `<folder>` and `<command>` single-quoted:
+
+```
+builtin printf '\n%s:start:\n' '<nonce>'; ( builtin cd -- <folder> && eval -- <command> ) && builtin printf '\n%s:done:%s:\n' '<nonce>' 0 || builtin printf '\n%s:done:%s:\n' '<nonce>' "$?"
+```
+
+Windows PowerShell 5.1:
+
+```
+$global:LASTEXITCODE=0; "`n<nonce>"+":start:"; try { Microsoft.PowerShell.Management\Set-Location -LiteralPath <folder> -ErrorAction Stop; . ([scriptblock]::Create(<command> + "`n`n" + '$cairnOk=$?')); $c=if($LASTEXITCODE){$LASTEXITCODE}elseif($cairnOk){0}else{1} } catch { "$_"; $c=1 }; "`n<nonce>"+":done:"+$c+":"
+```
+
+The start marker comes before the folder step, so a folder that cannot be entered is the output, with
+code 1, and the command never ran. Each marker is built from two parts, so the echoed line holds
+neither.
+
+`terminal.run.read` takes `paneId`, `expectedTerminalId` and `nonce`, changes nothing and passes the
+machine fence like the other reads. It reads up to 1000 rows of Herdr's unwrapped text, fewer when
+the reply is too large, and answers `{ ended: false }` or `{ ended: true, exitCode, output }`. A done
+marker counts only as a whole line; `exitCode` is a signed 32-bit integer; `output` is what stands
+between the markers, at most the last 4 KB, cut on a character. Neither command nor output is logged.
+A connector offers both actions with `terminalRun: true` in its hello.
+
+Limits: `exit` ends PowerShell and Ctrl+C stops the line, and neither leaves an exit code. A
+PowerShell profile that leaves a child process running makes every run answer `busy`.
+
 `pane.input`, `pane.keys`, `pane.read`, `pane.resize`, `pane.close` and `connector.observe.open`
 MAY carry `expectedTerminalId`. The connector SHALL NOT use a pane that holds another terminal and
 refuses with `not-found`. Close, resize, read and observe check with Herdr each time; input and keys

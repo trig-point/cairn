@@ -2530,6 +2530,25 @@ void test("an expected terminal id survives parsing on every frame that carries 
   assert.deepEqual(parseSidecarFrame(JSON.stringify(observe)), observe);
 });
 
+void test("terminal.run refuses a control character, a long command and a malformed nonce or result", () => {
+  const run = { paneId: "p", expectedTerminalId: "t", folder: "/w", command: "echo '\u2019' \"x\" $y", nonce: "abc123def456" };
+  const frame = (payload: object) => JSON.stringify({ type: "connector.action.request", requestId: "r", nodeId: "n",
+    budgetMs: 1_000, fence: 1, daemonGeneration: 1, action: "terminal.run", payload });
+  assert.doesNotThrow(() => parseSidecarFrame(frame(run)));
+  assert.doesNotThrow(() => parseSidecarFrame(frame({ ...run, command: "x".repeat(4_000) })));
+  for (const bad of [{ command: "a\nb" }, { command: "a\tb" }, { command: "a\u001bb" }, { command: "a\u0003" }, { command: "a\u2028b" },
+    { folder: "/w\r" }, { command: "x".repeat(4_001) }, { command: "" }, { nonce: "a:b" }, { nonce: "short" }]) {
+    assert.throws(() => parseSidecarFrame(frame({ ...run, ...bad })), JSON.stringify(bad).slice(0, 60));
+  }
+  const reply = (action: string, result: object) => parseConnectorFrame(JSON.stringify({
+    type: "connector.action.reply", requestId: "r", action, outcome: "ok", result }));
+  assert.ok(reply("terminal.run", { sent: false, shell: "bash" }));
+  assert.ok(reply("terminal.run.read", { ended: true, exitCode: -1, output: "o" }));
+  assert.throws(() => reply("terminal.run", { sent: false }));
+  assert.throws(() => reply("terminal.run.read", { ended: true, exitCode: 2 ** 31, output: "" }));
+  assert.throws(() => reply("terminal.run.read", { ended: true, exitCode: 0, output: "x".repeat(4_097) }));
+});
+
 void test("an agent.start result keeps a repository key, parses without one and refuses a malformed one", () => {
   const parse = (result: object) => parseConnectorFrame(JSON.stringify({
     type: "connector.action.reply", requestId: "request-1", action: "agent.start", outcome: "ok",

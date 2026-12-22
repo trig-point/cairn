@@ -2,6 +2,7 @@ import { paneProbeFields } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { inspect } from "node:util";
+import type { ProcessTableRead } from "../src/process-table.ts";
 import {
   HerdrDaemonClientError,
   HerdrDaemonResponseError,
@@ -4954,4 +4955,118 @@ void test("a pane that ends while its terminal is read is read again", async () 
     await flushActionWork();
   }
   assert.equal(client.calls.filter(call => call.method === "pane.get").length, 2);
+});
+
+const runPayload = { paneId: "pane-t", expectedTerminalId: "term-a", folder: "/work", command: "echo SECRET", nonce: "abc123def456" };
+const canonicalRefusal = new HerdrDaemonResponseError("pane_send_failed",
+  "input contains a 4053-byte line but the terminal is in canonical mode with a 1024-byte limit; wait for the shell prompt and retry");
+
+function shellClient(name: string, foregroundPid = 4242, client = new FakeDaemonClient()): FakeDaemonClient {
+  const info = { shell_pid: 4242, foreground_process_group_id: foregroundPid, foreground_processes: [{ pid: foregroundPid, name }] };
+  client.enqueue("pane.process_info", { result: processInfoResult(info) });
+  return client;
+}
+
+/** One try: the wait's look, then the terminal and the shell read again right before the write. */
+function sendTry(client: FakeDaemonClient, script: FakeDaemonScript, terminalId = "term-a"): FakeDaemonClient {
+  shellClient("zsh", 4242, client);
+  client.enqueue("pane.get", { result: { pane: { ...terminalPane, terminal_id: terminalId } } });
+  shellClient("zsh", 4242, client);
+  client.enqueue("pane.send_input", script);
+  return client;
+}
+
+async function runUntilReply(world: ActionWorld): Promise<void> {
+  // Bounded by stepped time, not real time: each round advances past one poll.
+  for (let round = 0; round < 1_000 && replies(world.link).length === 0; round += 1) {
+    await flushActionWork();
+    world.clock.advance(50);
+    world.clock.runDueTimers();
+  }
+  await flushActionWork();
+}
+
+const written = (client: FakeDaemonClient, method: string): number => client.calls.filter(call => call.method === method && call.written).length;
+
+void test("terminal.run repeats a refused send and not an unknown one, and logs no command", async () => {
+  const sends = [
+    ["refused once", [canonicalRefusal, undefined], "ok", 2],
+    ["outcome unknown", [new HerdrDaemonResponseError("pane_send_failed", "could not write echo SECRET")], "unknown", 1],
+  ] as const;
+  for (const [name, errors, outcome, count] of sends) {
+    const client = new FakeDaemonClient();
+    for (const error of errors) sendTry(client, error === undefined ? { result: { type: "ok" } } : { error });
+    const diagnostics: unknown[] = [];
+    const world = actionWorld(client, { platform: "darwin", diagnosticCalls: diagnostics as [string, unknown?][] });
+    world.executor.receive(actionRequest("terminal.run", runPayload, "run"), world.link);
+    await runUntilReply(world);
+    assert.equal(replies(world.link)[0]?.outcome, outcome, name);
+    assert.equal(written(client, "pane.send_input"), count, name);
+    assert.doesNotMatch(inspect(diagnostics, { depth: 8 }), /SECRET/u, name);
+  }
+});
+
+void test("terminal.run refuses a shell with no line by name and types nothing", async () => {
+  for (const [platform, name, shell] of [["win32", "pwsh.exe", "pwsh"], ["win32", "cmd.exe", "cmd"], ["darwin", "-bash", "bash"], ["darwin", "fish", "fish"]] as const) {
+    const client = shellClient(name);
+    const world = actionWorld(client, { platform });
+    world.executor.receive(actionRequest("terminal.run", runPayload, name), world.link);
+    await runUntilReply(world);
+    assert.deepEqual(successfulResult(world.link), { sent: false, shell }, name);
+    assert.equal(written(client, "pane.send_input"), 0, name);
+  }
+});
+
+void test("terminal.run types nothing into another terminal or a shell that stays busy", async () => {
+  const replaced = sendTry(new FakeDaemonClient(), { result: { type: "ok" } }, "term-b");
+  const busy = new FakeDaemonClient();
+  for (let index = 0; index < 500; index += 1) shellClient("sleep", 5150, busy);
+  for (const [client, code] of [[replaced, "not-found"], [busy, "busy"]] as const) {
+    const world = actionWorld(client, { platform: "darwin", maxBudgetMilliseconds: 2_000 });
+    world.executor.receive(actionRequest("terminal.run", runPayload, code, 2_000), world.link);
+    await runUntilReply(world);
+    assert.deepEqual(refusalReason(world.link), { code });
+    assert.equal(written(client, "pane.send_input"), 0, code);
+  }
+});
+
+void test("terminal.run on Windows answers busy while the shell has a child", async () => {
+  const client = new FakeDaemonClient();
+  for (let index = 0; index < 500; index += 1) shellClient("powershell.exe", 4242, client);
+  const row = { kind: "valid", state: undefined } as const;
+  const clock = new FakeClock();
+  // Like the real reader, a table read takes time and fails when it is given less.
+  const read = (timeoutMs: number): Promise<ProcessTableRead> => {
+    clock.advance(Math.min(600, timeoutMs));
+    return Promise.resolve(timeoutMs < 600 ? { kind: "failed", durationMs: timeoutMs } as unknown as ProcessTableRead : { kind: "ok", durationMs: 600, rows: [
+      { ...row, pid: 4242, parentPid: 100, basename: "powershell.exe", startedAtMs: 1 },
+      { ...row, pid: 5150, parentPid: 4242, basename: "ping.exe", startedAtMs: 2 },
+    ] });
+  };
+  const world = actionWorld(client, { platform: "win32", clock, maxBudgetMilliseconds: 2_000,
+    githubLane: { processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 1024, read } } });
+  world.executor.receive(actionRequest("terminal.run", runPayload, "child", 2_000), world.link);
+  await runUntilReply(world);
+  assert.deepEqual(refusalReason(world.link), { code: "busy" });
+  assert.equal(written(client, "pane.send_input"), 0);
+});
+
+void test("terminal.run.read asks for fewer unwrapped rows when the reply is too large", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("pane.get", { result: { pane: terminalPane } });
+  client.enqueue("pane.read", { error: new HerdrDaemonClientError("reply-too-large", "too large") });
+  client.enqueue("pane.read", { result: { read: { text: `abc123def456:start:\nhi\n\nabc123def456:done:0:\n`, truncated: false } } });
+  const world = actionWorld(client, { platform: "darwin" });
+  const { paneId, expectedTerminalId, nonce } = runPayload;
+  world.executor.receive(actionRequest("terminal.run.read", { paneId, expectedTerminalId, nonce }, "read"), world.link);
+  await flushActionWork();
+  assert.deepEqual(successfulResult(world.link), { ended: true, exitCode: 0, output: "hi" });
+  assert.deepEqual(client.calls.filter(call => call.method === "pane.read").map(call => [call.params.source, call.params.lines]),
+    [["recent_unwrapped", 1000], ["recent_unwrapped", 500]]);
+});
+
+void test("the terminalRun hello flag stands for both actions and no capability names them", () => {
+  const { terminals, capabilities } = actionWorld(new FakeDaemonClient()).executor.advertisedHelloActions(true);
+  assert.equal(terminals.terminalRun, true);
+  assert.deepEqual(capabilities.filter(name => name.startsWith("terminal.")), []);
 });

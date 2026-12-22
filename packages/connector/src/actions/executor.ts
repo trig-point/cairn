@@ -5,6 +5,8 @@ import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
 import { GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
 import type { TerminalCloseActionPayload, TerminalCloseActionResult, TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult } from "@cairn/contract/fleet";
+import type { TerminalRunActionPayload, TerminalRunActionResult, TerminalRunReadActionPayload, TerminalRunReadActionResult } from "@cairn/contract/fleet";
+import { readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type TerminalRunShell } from "./terminal-run.ts";
 import { listTerminals, terminalEnvironment, terminalLabel, terminalToClose } from "../terminals.ts";
 import { AGY_PATH_KEY } from "@cairn/host-service";
 import { GeminiGatewayAcpRefusal, hasGeminiChildEnvironment } from "../gemini-launch-env.ts";
@@ -520,7 +522,9 @@ type ActionResult =
   | AgentSessionsListActionResult
   | TerminalOpenActionResult
   | TerminalListActionResult
-  | TerminalCloseActionResult;
+  | TerminalCloseActionResult
+  | TerminalRunActionResult
+  | TerminalRunReadActionResult;
 
 type FailureDisposition =
   | Readonly<{ kind: "expiry" }>
@@ -538,6 +542,10 @@ const RECENT_REREAD_TIME_FACTOR = 1.25;
 const RECENT_READ_REPLY_RESERVE_MS = 250;
 
 const CLOSE_REPLY_RESERVE_MS = 250;
+const TERMINAL_RUN_REPLY_RESERVE_MS = 250;
+const TERMINAL_RUN_READ_ROWS = 1_000;
+// Herdr's one send refusal known to have typed nothing: the shell was not at its prompt yet.
+const TERMINAL_RUN_NOTHING_TYPED = "canonical mode with a 1024-byte limit";
 const GATEWAY_KEY_REPLY_RESERVE_MS = 1_000;
 const CLOSE_STATUS_RESERVE_MS = 250;
 const CLOSE_DAEMON_RESERVE_MS = 1_250;
@@ -698,6 +706,8 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "terminal.open": new Map(),
   "terminal.list": new Map(),
   "terminal.close": new Map(),
+  "terminal.run": new Map([["pane_not_found", "not-found"]]),
+  "terminal.run.read": new Map([["pane_not_found", "not-found"]]),
 };
 const INBOX_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["corpus.inbox", "corpus.promote", "corpus.discard"]);
 const TRANSCRIPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["transcript.read", "transcript.item.read"]);
@@ -711,6 +721,7 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   "corpus.approval.read",
   "review-round.checkpoint",
   "terminal.list",
+  "terminal.run.read",
 ]);
 
 /** Some relayed `internal` messages report that nothing was published, which would contradict the unconfirmed record. */
@@ -926,6 +937,7 @@ export class ActionExecutor {
     }
     return [...this.supportedActions].filter(
       (actionName) => actionName !== "terminal.open" && actionName !== "terminal.list" && actionName !== "terminal.close"
+        && actionName !== "terminal.run" && actionName !== "terminal.run.read"
         && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.start.attempt"
         && actionName !== "bulk-move.hold" && actionName !== "review-round.write" && actionName !== "review-round.checkpoint"
         && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save"
@@ -974,6 +986,7 @@ export class ActionExecutor {
       terminals: {
         ...(this.supportedActions.has("terminal.open") ? { terminals: true as const } : {}),
         ...(this.supportedActions.has("terminal.close") ? { terminalClose: true as const } : {}),
+        ...(this.supportedActions.has("terminal.run") && this.supportedActions.has("terminal.run.read") ? { terminalRun: true as const } : {}),
       },
       reviewRoundCheckpoint: control && this.supportedActions.has("review-round.checkpoint"),
       reviewRoundWrite: control && this.supportedActions.has("review-round.write") && (this.reviewRoundWrite?.available?.() ?? true),
@@ -1243,6 +1256,10 @@ export class ActionExecutor {
         return await this.executeTerminalList(entry, entry.request.payload);
       case "terminal.close":
         return await this.executeTerminalClose(entry, entry.request.payload);
+      case "terminal.run":
+        return await this.executeTerminalRun(entry, entry.request.payload);
+      case "terminal.run.read":
+        return await this.executeTerminalRunRead(entry, entry.request.payload);
       case "pane.input":
         await this.requestDaemon(
           entry,
@@ -1661,6 +1678,78 @@ export class ActionExecutor {
       }));
     }
     return { alreadyGone: false };
+  }
+
+  private async executeTerminalRun(entry: PendingAction, payload: TerminalRunActionPayload): Promise<TerminalRunActionResult> {
+    const { paneId, expectedTerminalId, folder, command, nonce } = payload;
+    const deadline = Deadline.at(entry.deadline.atMs - TERMINAL_RUN_REPLY_RESERVE_MS, this.clock);
+    const busy = () => new ActionRefusalError("busy", "The terminal's shell is not at its prompt");
+    for (;;) {
+      const lookedAt = this.clock();
+      const found = await this.readTerminalRunShell(entry, paneId, deadline);
+      const lookMs = this.clock() - lookedAt;
+      if (found !== "busy") {
+        if (found.shell === undefined) return { sent: false, shell: found.name };
+        const text = terminalRunLine(found.shell, folder, command, nonce);
+        try {
+          await this.requestDaemon(entry, "pane.send_input", { pane_id: paneId, text, keys: ["Enter"] }, "ok", deadline, {
+            beforeWrite: async () => {
+              await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
+              const again = await this.readTerminalRunShell(entry, paneId, deadline);
+              if (again === "busy" || again.shell !== found.shell) throw busy();
+            },
+          });
+          return { sent: true };
+        } catch (error: unknown) {
+          if (!(error instanceof HerdrDaemonResponseError)) throw error;
+          const { code, message } = error.daemonError;
+          // Herdr's text may quote the input, so none of it is kept.
+          if (code !== "pane_send_failed" || !message.includes(TERMINAL_RUN_NOTHING_TYPED)) {
+            throw new HerdrDaemonResponseError(code, "Herdr did not take the line");
+          }
+          entry.sent = false;
+        }
+      }
+      await this.waitForLaunchPoll(deadline);
+      // A look with less time than the last one took fails as unreadable, which would hide "busy".
+      if (deadline.remainingMs() <= lookMs) throw busy();
+    }
+  }
+
+  /** "busy" until the shell is alone in the foreground; on Windows Herdr always lists only the shell. */
+  private async readTerminalRunShell(entry: PendingAction, paneId: string, deadline: Deadline):
+    Promise<"busy" | Readonly<{ name: string; shell: TerminalRunShell | undefined }>> {
+    const { process_info } = await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info", deadline, { readOnly: true });
+    const info = asOptionalRecord(process_info);
+    const foreground = info?.foreground_processes;
+    const only = Array.isArray(foreground) && foreground.length === 1 ? asOptionalRecord(foreground[0]) : undefined;
+    if (only === undefined || only.pid !== info?.shell_pid || typeof only.name !== "string") return "busy";
+    const name = shellNameOf(this.platform, only.name);
+    const shell = terminalRunShellOf(this.platform, name);
+    const windows = this.platform === "win32" && shell !== undefined ? windowsPaneShell(info) : undefined;
+    if (windows !== undefined) {
+      try { await this.requireIdleWindowsGitHubPane(entry, windows, deadline); }
+      catch (error: unknown) {
+        if (error instanceof ActionRefusalError && error.code === "busy") return "busy";
+        throw error;
+      }
+    }
+    return { name, shell };
+  }
+
+  private async executeTerminalRunRead(entry: PendingAction, { paneId, expectedTerminalId, nonce }: TerminalRunReadActionPayload):
+    Promise<TerminalRunReadActionResult> {
+    await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
+    for (let lines = TERMINAL_RUN_READ_ROWS; ; lines = Math.floor(lines / 2)) {
+      try {
+        const result = await this.requestDaemon(entry, "pane.read",
+          { pane_id: paneId, source: "recent_unwrapped", lines, format: "text" }, "pane_read", undefined, { readOnly: true });
+        return readTerminalRun(requireText(requireRecord(result.read, "pane.read read"), "text", "pane.read read"), nonce);
+      } catch (error: unknown) {
+        if (!(error instanceof HerdrDaemonClientError && error.kind === "reply-too-large") || lines <= 1) throw error;
+        this.onDiagnostic(`terminal.run.read: ${String(lines)} rows were too large, asking for fewer`);
+      }
+    }
   }
 
   private forgetClosedPanes(entry: PendingAction, paneIds: readonly string[]): void {
