@@ -21,6 +21,8 @@ interface TicketHarness {
   /** The ticket keys the page has asked for, recorded as each lookup starts. */
   readonly reads: string[];
   advance(milliseconds: number): Promise<void>;
+  /** Renders the same message again without the agent's repository, as a new session does. */
+  dropRepository(): Promise<void>;
 }
 
 declare global {
@@ -55,7 +57,7 @@ interface Host {
   answer(body: unknown, status?: number): Promise<void>;
 }
 
-async function mount(body: (page: Page, host: Host) => Promise<void>, text = MESSAGE): Promise<void> {
+async function mount(body: (page: Page, host: Host) => Promise<void>, text = MESSAGE, githubRepo?: string): Promise<void> {
   const context = await browser.newContext({ viewport: { width: 1000, height: 700 }, hasTouch: true });
   context.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   try {
@@ -69,7 +71,7 @@ async function mount(body: (page: Page, host: Host) => Promise<void>, text = MES
     await context.route(`${LINEAR_WEB_ORIGIN}/**`, (route) => route.fulfill({ status: 200, contentType: "text/plain", body: "ticket" }));
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
     await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-    await page.evaluate(async ({ origin, messageText, start }) => {
+    await page.evaluate(async ({ origin, messageText, start, repository }) => {
       const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as unknown as HarnessModules;
       const markdown = await import(`${origin}/@id/@cairn/chat-view/AgentMarkdown`) as typeof import("@cairn/chat-view/AgentMarkdown");
       const facts = await import(`${origin}/src/features/transport/ticket-facts.ts`) as typeof import("../src/features/transport/ticket-facts.ts");
@@ -97,11 +99,17 @@ async function mount(body: (page: Page, host: Host) => Promise<void>, text = MES
       chat.dataset["testScroller"] = "";
       document.body.replaceChildren(control("before"), chat, control("after"));
       const teamKeys = { teams: [{ key: "CAI", workspace: "example", shared: false }], incomplete: null };
-      const message = createElement(markdown.AgentMarkdown, { text: messageText, teamKeys, ticketFacts: recorded });
       // React's StrictMode element type; the harness exports no StrictMode, and Chat View runs under it in development.
-      await act(() => createRoot(chat).render(createElement(Symbol.for("react.strict_mode"), null, message)));
+      const message = (githubRepo: string | undefined) => createElement(Symbol.for("react.strict_mode"), null,
+        createElement(markdown.AgentMarkdown, { text: messageText, githubRepo, teamKeys, ticketFacts: recorded }));
+      const root = createRoot(chat);
+      await act(() => root.render(message(repository)));
       window.ticketHarness = {
         reads,
+        async dropRepository() {
+          root.render(message(undefined));
+          await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        },
         async advance(milliseconds) {
           now += milliseconds;
           for (let due = timers.find((timer) => timer.live && timer.at <= now); due !== undefined; due = timers.find((timer) => timer.live && timer.at <= now)) {
@@ -111,11 +119,17 @@ async function mount(body: (page: Page, host: Host) => Promise<void>, text = MES
           await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
         },
       };
-    }, { origin: sharedWebTestServerUrl(), messageText: text, start: NOW });
-    await link(page, "CAI-6476").waitFor();
+    }, { origin: sharedWebTestServerUrl(), messageText: text, start: NOW, repository: githubRepo });
+    await page.locator("a[data-ticket-link]").first().waitFor();
     await body(page, {
       async answer(reply, status = 200) {
-        if (held.length === 0) await new Promise<void>((resolve) => { arrived = resolve; });
+        if (held.length === 0) {
+          const ceiling = AbortSignal.timeout(WEB_TEST_HANG_CEILING_MS);
+          await new Promise<void>((resolve, reject) => {
+            arrived = resolve;
+            ceiling.addEventListener("abort", () => reject(new Error("no ticket lookup request reached the host")), { once: true });
+          });
+        }
         await held.shift()?.fulfill({ status, contentType: "application/json", body: JSON.stringify(reply) });
       },
     });
@@ -184,9 +198,11 @@ void test("a link that scrolls under a still mouse sends no lookup", () => mount
     Object.assign((element.firstElementChild as HTMLElement).style, { paddingTop: "150px", paddingBottom: "1000px" });
   });
   await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
-  const entered = link(page, "CAI-6476").evaluate((element) => new Promise<void>((resolve) => element.addEventListener("pointerenter", () => resolve(), { once: true })));
+  await link(page, "CAI-6476").evaluate((element: HTMLElement) => element.addEventListener("pointerenter", () => { element.dataset["testEntered"] = ""; }, { once: true }));
   await scroller.evaluate((element) => { element.scrollTop = 150; });
-  await entered;
+  await page.locator("a[data-test-entered]").waitFor({ timeout: WEB_TEST_HANG_CEILING_MS }).catch((error: unknown) => {
+    throw new Error("the scrolled link never got a pointer enter event", { cause: error });
+  });
   await advance(page, 60_000);
   assert.deepEqual(await reads(page), []);
 }));
@@ -245,7 +261,7 @@ void test("a refused, failed or slow lookup says so in the box's own size and th
     ["quota", "The Linear limit is used up"],
     ["failed", "Linear did not answer"],
   ];
-  const offline = "The host is not answering";
+  const offline = "The lookup failed";
   for (const [reason, expected] of words) {
     await hover(page);
     await shows(page, "loading");
@@ -289,10 +305,24 @@ void test("a newer read that fails keeps the last facts with their age, and a ti
   assert.deepEqual(await size(page), [348, 204]);
   await unhover(page);
   await hover(page);
+  assert.equal(await box(page).getAttribute("data-hover-state"), "fresh", "a new lookup drops the earlier failure");
+  assert.equal((await box(page).innerText()).includes("Refresh failed"), false);
   await host.answer({ outcome: "refused", reason: "not-found" });
   await shows(page, "refused");
   assert.equal((await box(page).innerText()).includes(TITLE), false);
 }));
+
+void test("a message whose links change never shows one ticket's facts on another ticket's link", () => mount(async (page, host) => {
+  await hover(page, "CAI-1");
+  await host.answer(readReply("CAI-1"));
+  await shows(page, "fresh");
+  await unhover(page);
+  await page.evaluate(() => window.ticketHarness.dropRepository());
+  await page.locator('a[href*="/commit/"]').waitFor({ state: "detached" });
+  await hover(page, "CAI-2");
+  assert.equal(await box(page).getAttribute("data-hover-state"), "loading");
+  assert.equal((await box(page).innerText()).includes(TITLE), false);
+}, "Commit f373c26 fixed CAI-1 and CAI-2", "example/repo"));
 
 void test("on a touch screen a tap opens the compact box, sends one lookup and leaves the page, and its bottom row opens the link", () => mount(async (page, host) => {
   const address = page.url();

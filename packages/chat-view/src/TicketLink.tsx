@@ -10,7 +10,7 @@ import type { TicketAnswer, TicketFactsSource } from "./ticketFactsSource.ts";
 const TICKET: HoverKind = { noun: "Ticket", Icon: Ticket, detailedHeight: "h-[max(204px,calc(204px*var(--ui-zoom,1)))]" };
 
 const LOADING = "Looking it up";
-const OFFLINE = "The host is not answering";
+const OFFLINE = "The lookup failed";
 const REFUSALS: Readonly<Record<LinearTicketRefusal, string>> = {
   unavailable: "Ticket lookup is not available",
   "not-ready": "Linear connections are still loading",
@@ -100,8 +100,8 @@ export function TicketLink({ source, ticketKey, href, attributes, children }: Ti
   const lookUp = (): void => {
     if (reading.current) return;
     reading.current = true;
-    // With no facts to show, an earlier refusal gives way to loading while the host is asked again.
-    setLookup((before) => (before.read === undefined ? {} : before));
+    // Facts stay, and an earlier failure or refusal gives way while the host is asked again.
+    setLookup(({ read }) => ({ read }));
     void source.read(ticketKey).then((answer) => {
       reading.current = false;
       setLookup((before) => lookupAfter(answer, before));

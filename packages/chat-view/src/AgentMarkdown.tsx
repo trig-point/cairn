@@ -83,7 +83,8 @@ function Anchor({ children, href, title, node, ...rest }: ComponentProps<"a"> & 
     title,
   };
   if (source === null || reference === undefined || href === undefined) return <a {...attributes}>{children}</a>;
-  return <TicketLink attributes={attributes} href={href} source={source} ticketKey={reference.key}>{children}</TicketLink>;
+  // Keyed on the address, so a link that changes place never takes over another ticket's facts.
+  return <TicketLink attributes={attributes} href={href} key={href} source={source} ticketKey={reference.key}>{children}</TicketLink>;
 }
 
 // Every image becomes a link to its address, so agent text can never make the page fetch a URL on its own.

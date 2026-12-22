@@ -9,7 +9,6 @@
       "@cairn/chat-view/CodeBlockCopy": ["packages/chat-view/src/CodeBlockCopy.tsx"],
       "@cairn/chat-view/GlossaryPopover": ["packages/chat-view/src/GlossaryPopover.tsx"],
       "@cairn/chat-view/glossarySource": ["packages/chat-view/src/glossarySource.ts"],
-      "@cairn/chat-view/hoverPopover": ["packages/chat-view/src/hoverPopover.ts"],
       "@cairn/chat-view/localLinks": ["packages/chat-view/src/localLinks.ts"],
       "@cairn/chat-view/markdownBudget": ["packages/chat-view/src/markdownBudget.ts"],
       "@cairn/chat-view/markdownImages": ["packages/chat-view/src/markdownImages.ts"],

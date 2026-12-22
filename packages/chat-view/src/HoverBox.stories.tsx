@@ -16,7 +16,7 @@ const views: readonly HoverView[] = [
   { state: "loading", notice: "Looking it up" },
   { state: "stale", facts: { ...facts, age: "9 min" } },
   { state: "refused", notice: "Linear does not have this ticket" },
-  { state: "offline", notice: "The host is not answering" },
+  { state: "offline", notice: "The lookup failed" },
 ];
 
 const boxProps = (view: HoverView): HoverBoxProps => ({

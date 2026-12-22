@@ -49,8 +49,6 @@ function focusAfterClose(action: CloseAction, term: HTMLElement, popover: HTMLEl
 
 const isOn = (element: HTMLElement | null, target: EventTarget | null): boolean => target instanceof Node && element?.contains(target) === true;
 
-
-
 type ContentProps = Pick<ComponentProps<typeof PopoverPrimitive.Content>,
   "onCloseAutoFocus" | "onEscapeKeyDown" | "onFocusOutside" | "onKeyDownCapture" | "onOpenAutoFocus" | "onPointerDownOutside" | "onPointerEnter" | "onPointerLeave">;
 
