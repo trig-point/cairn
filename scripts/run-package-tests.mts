@@ -64,6 +64,21 @@ export function vitestCoverage(suite: string, roots = ["src"], directory = proce
     reporter: [reporter], reportsDirectory: join(directory, relative(repositoryRoot, process.cwd()), `vitest-${suite}`) };
 }
 
+/**
+ * A Vitest suite's `include` for this CI shard, split the same way as node:test files; unsharded runs keep the patterns.
+ * Patterns that match no file are passed through, so Vitest still fails a suite that is empty.
+ */
+export function vitestShard(include: string[], environment: NodeJS.ProcessEnv = process.env, directory = process.cwd()): { include: string[]; passWithNoTests?: boolean } {
+  const shard = readTestShard(environment);
+  if (shard === undefined) return { include };
+  const files = globSync(include, { cwd: directory }).map((file) => file.replaceAll("\\", "/"));
+  if (files.length === 0) return { include };
+  const selected = selectShardFiles(files, shard);
+  if (selected.length > 0) return { include: selected };
+  process.stdout.write(`${emptyShardLine(shard)}\n`);
+  return { include: [], passWithNoTests: true };
+}
+
 function nodeCoverageReport(directory: string | undefined, name: string): string | undefined {
   if (!directory) return undefined;
   const report = join(directory, relative(repositoryRoot, process.cwd()), name);

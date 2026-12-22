@@ -13,7 +13,6 @@ import test from "node:test";
 import { BACKUP_GITHUB_SSH_HOST, resolveFleetStatePath, type CairnConfigInput } from "@cairn/contract/config";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
-import { withSharedPowerShell } from "@cairn/host-service";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { flipReleaseLink, readReleaseLink, type RetentionInputs } from "../src/release-link.ts";
 import { LinkedInstall } from "../src/install-release-link.ts";
@@ -50,7 +49,7 @@ type Linked = Awaited<ReturnType<typeof prepareHostFixture>> & {
   record: () => Promise<InstallRecord>; served: { revision?: string };
 };
 
-const linked = (body: (fixture: Linked) => Promise<void>): Promise<void> => withSharedPowerShell(async () => {
+async function linked(body: (fixture: Linked) => Promise<void>): Promise<void> {
   const root = realpathSync.native(await privateTempDirectory(join(tmpdir(), "cairn-release-link-install-")));
   try {
     const localAppData = join(root, "local-app-data");
@@ -81,7 +80,7 @@ const linked = (body: (fixture: Linked) => Promise<void>): Promise<void> => with
     const record = async () => JSON.parse(await readFile(paths.recordPath, "utf8")) as InstallRecord;
     await body({ ...fixture, root, releases, release, paths, from, record, served });
   } finally { await rm(root, { recursive: true, force: true }); }
-});
+}
 
 async function installed(input: HostInstallRequest, context: InstallContext): Promise<void> {
   const outcome = await runHostInstall(input, context);

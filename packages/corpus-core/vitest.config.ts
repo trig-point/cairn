@@ -1,5 +1,5 @@
 import {defineConfig} from "vitest/config";
-import {readTestConcurrency, readTestTimeout, vitestCoverage} from "../../scripts/run-package-tests.mts";
+import {readTestConcurrency, readTestTimeout, vitestCoverage, vitestShard} from "../../scripts/run-package-tests.mts";
 import {vitestFileReport} from "../../scripts/test-file-telemetry.mts";
 
 export const CORPUS_CORE_TEST_HANG_CEILING_MS = readTestTimeout(undefined, "hangCeilingMs");
@@ -12,7 +12,7 @@ export default defineConfig({
 		environment: "node",
 		globals: false,
 		maxWorkers: readTestConcurrency(),
-		include: ["src/**/*.test.ts"],
+		...vitestShard(["src/**/*.test.ts"]),
 		setupFiles: ["./vitest.setup.ts"],
 		hookTimeout: CORPUS_CORE_TEST_HANG_CEILING_MS,
 		testTimeout: readTestTimeout(),

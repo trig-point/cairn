@@ -26,6 +26,7 @@ import { LANE_REOPEN_USAGE, resolveLaneReopen } from "./lane-reopen.ts";
 import { LaneTemplateError, loadLaneTemplate, runLaneTemplatesCommand } from "./lane-templates.ts";
 import { connectLanePlane, LANE_SET_PARENT_USAGE, runLaneSetParentCommand } from "./lane-set-parent.ts";
 import { LANE_DIRECT_USAGE } from "./lane-direct.ts";
+import { LANE_STOP_USAGE, runLaneStopCommand } from "./lane-stop.ts";
 
 export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> [--effort <effort>] [--bypass] [--keep-open] [--resume <Claude, Codex or Gemini session ID>] [--managed] [--ticket <KEY>]\n"
   + "  --template <id> loads machine, kind, folder (--cwd), model and effort from lane-templates.json; explicit flags override it.\n"
@@ -43,7 +44,8 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + "  cairn lane recent\n"
   + `${LANE_REOPEN_USAGE}\n`
   + "  cairn lane templates\n"
-  + `${LANE_SET_PARENT_USAGE}\n${LANE_DIRECT_USAGE}`;
+  + `${LANE_SET_PARENT_USAGE}\n${LANE_DIRECT_USAGE}\n`
+  + LANE_STOP_USAGE;
 type LaneStartArguments = Omit<Exclude<Extract<SpawnRelayRequest, { nodeId: string }>, { startOnly: true }>, "relay" | "firstPrompt" | "profile" | "nodeId">
   & { nodeId?: string; briefPath: string; ticket?: string; managed?: true; standalone?: true };
 const execute = promisify(execFile);
@@ -399,11 +401,11 @@ async function reportManagedStart(result: SpawnRelayReply, read: ((signal: Abort
   const { name, parentName } = lane;
   if (!("agentId" in reply)) {
     endLine();
-    return { exitCode: printReply(reply, name, "", options.print, options.warn, true, true) };
+    return { exitCode: printReply(reply, name, "", options.print, options.warn, true) };
   }
   if (grouping === undefined) {
     endLine();
-    return { exitCode: printReply(reply, name, describeGrouping(undefined, false), options.print, options.warn, true, true) };
+    return { exitCode: printReply(reply, name, describeGrouping(undefined, false), options.print, options.warn, true) };
   }
   const reread = read === undefined ? undefined : await rereadManagedGrouping(read, options.signal);
   const receipt = reread?.kind === "receipt" ? reread.receipt
@@ -422,7 +424,7 @@ async function reportManagedStart(result: SpawnRelayReply, read: ((signal: Abort
   const groupingText = observedParent !== undefined && (observedParent.name !== parentName || observedParent.nodeId !== grouping.namedParentNode)
     ? ` under ${observedParent.name} on ${observedParent.nodeId} (leader of ${parentName})`
     : describeGrouping(observedParent, observedParent === undefined);
-  const exitCode = printReply(reply, name, groupingText, options.print, options.warn, true, true);
+  const exitCode = printReply(reply, name, groupingText, options.print, options.warn, true);
   if (reread?.kind === "failed") options.warn(reasonLine("grouping reread failed", reread.failure));
   if (observedParent === undefined) options.warn("cairn: grouping unconfirmed; do not retry");
   return { exitCode: observedParent === undefined ? 1 : exitCode };
@@ -435,11 +437,11 @@ function warnRefusedStart(reply: Extract<SpawnRelayReply, { outcome: "refused" }
 }
 
 function printReply(reply: SpawnRelayReply, name: string, grouping: string, print: (line: string) => void, warn: (line: string) => void,
-  managed: boolean, guarded: boolean): number {
+  guarded: boolean): number {
   if (reply.outcome === "placement") return printPlacementReply(reply, warn);
   if (reply.outcome === "refused") return warnRefusedStart(reply, warn);
   if ("agentId" in reply) {
-    print(`started ${name} on ${reply.nodeId} in ${reply.paneId}${grouping}${describeBrief(reply, managed)}`);
+    print(`started ${name} on ${reply.nodeId} in ${reply.paneId}${grouping}${describeBrief(reply)}`);
     print(`Cairn agent ID ${reply.agentId}`);
     print(`workspace trust: ${reply.trustSeeded ?? "unreported"}`);
   } else {
@@ -468,9 +470,11 @@ function printPlacementReply(reply: Extract<SpawnRelayReply, { outcome: "placeme
   return 1;
 }
 
-function describeBrief(reply: Extract<SpawnRelayReply, { agentId: string }>, managed: boolean): string {
+function describeBrief(reply: Extract<SpawnRelayReply, { agentId: string }>): string {
   if (reply.outcome === "started") return "";
-  return managed && reply.outcome === "delivery-unconfirmed" ? "; brief delivery unconfirmed" : "; brief not delivered";
+  if (reply.outcome === "started-not-delivered") return "; brief not delivered";
+  if (reply.reasonCode === "brief-in-composer") return `; brief typed, not submitted in pane ${reply.paneId}`;
+  return reply.reasonCode === "start-not-observed" ? "; brief sent, start not seen" : "; brief delivery unconfirmed";
 }
 
 /**
@@ -504,6 +508,8 @@ function failureDetail(error: unknown): string | undefined {
 
 type LaneStartOptions = ProgressContext & Readonly<{
   clock?: AdmissionClock;
+  /** When this invocation began, in epoch milliseconds; a start settled since then is replayed, not repeated. */
+  invokedAt?: number;
   environment: NodeJS.ProcessEnv; print(line: string): void; warn(line: string): void;
 }>;
 
@@ -554,7 +560,7 @@ async function runGuardedLaneStart(
       const reply = replayedLane(result);
       if (reply !== result) {
         endLine();
-        return printReply(reply, name, " (grouping unconfirmed)", options.print, options.warn, true, true);
+        return printReply(reply, name, " (grouping unconfirmed)", options.print, options.warn, true);
       }
       if (result.outcome === "placement" && result.status === "replay") {
         endLine();
@@ -670,6 +676,14 @@ async function runLocalResume(args: readonly string[], options: LaneStartOptions
   }
 }
 
+/** set-parent and stop, which act through this machine's lane connection to the plane. */
+function runLanePlaneCommand(args: readonly string[], options: LaneStartOptions): Promise<number> | undefined {
+  const connect = (signal: AbortSignal, report: (line: string) => void) => connectLanePlane(options.environment, signal, report);
+  if (args[0] === "set-parent") return runLaneSetParentCommand(args.slice(1), { ...options, connect });
+  if (args[0] === "stop") return runLaneStopCommand(args.slice(1), { ...options, connect });
+  return undefined;
+}
+
 export async function runLaneStartCommand(commandArgs: readonly string[], options: LaneStartOptions): Promise<number> {
   let loadedConfig: Promise<CairnConfig> | undefined;
   const readConfig = () => loadedConfig ??= loadConfig({ environment: options.environment, onWarning: options.warn });
@@ -691,10 +705,11 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
     }
     case "recent": return await runLaneRecentCommand(args, historyOptions);
     case "templates": return runLaneTemplatesCommand(args, options);
-    case "set-parent": return runLaneSetParentCommand(args.slice(1), { ...options, connect: (signal, report) => connectLanePlane(options.environment, signal, report) });
   }
+  const planeCommand = runLanePlaneCommand(args, options);
+  if (planeCommand !== undefined) return planeCommand;
   const resume = args[0] === "resume";
-  const invokedAt = Math.floor(performance.timeOrigin);
+  const invokedAt = options.invokedAt ?? Math.floor(performance.timeOrigin);
   const started = process.hrtime.bigint();
   let exitCode = 1;
   let stage = "options";
@@ -754,7 +769,7 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
             : await grouping.confirm(reply, result !== reply).catch(() => undefined);
           endLine();
           const groupingUnconfirmed = grouping !== undefined && "agentId" in reply && observedParent === undefined;
-          exitCode = printReply(reply, request.name, describeGrouping(observedParent, groupingUnconfirmed), options.print, options.warn, false, false);
+          exitCode = printReply(reply, request.name, describeGrouping(observedParent, groupingUnconfirmed), options.print, options.warn, false);
           if (groupingUnconfirmed) {
             options.warn("cairn: grouping unconfirmed; do not retry");
             exitCode = 1;

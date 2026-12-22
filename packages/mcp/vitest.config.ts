@@ -1,5 +1,5 @@
 import {defineConfig} from "vitest/config";
-import {readTestConcurrency, readTestTimeout, vitestCoverage} from "../../scripts/run-package-tests.mts";
+import {readTestConcurrency, readTestTimeout, vitestCoverage, vitestShard} from "../../scripts/run-package-tests.mts";
 import {vitestFileReport} from "../../scripts/test-file-telemetry.mts";
 
 // A Node stdio server: relative imports and node: builtins only. The setup file points HOME at a
@@ -9,7 +9,7 @@ export default defineConfig({
 		environment: "node",
 		globals: false,
 		maxWorkers: readTestConcurrency(),
-		include: ["src/**/*.test.ts", "build/**/*.test.ts"],
+		...vitestShard(["src/**/*.test.ts", "build/**/*.test.ts"]),
 		setupFiles: ["./vitest.setup.ts"],
 		testTimeout: readTestTimeout(),
 		coverage: vitestCoverage("unit", ["src", "build"]),

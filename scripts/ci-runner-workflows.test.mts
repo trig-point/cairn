@@ -106,23 +106,21 @@ void test("Windows results require both test steps to pass when the route select
   assert.equal(results.if, "always()");
   assert.match(results.run!, /\$env:TESTS\b/u);
   assert.match(results.run!, /\$env:TOUCHED_NIGHTLY_OK -ne 'true'/u);
-  const typecheck = jobs.windows!.steps.find(step => step.id === "typecheck");
+  // Linux CI typechecks on the PR and on every push to main, so no Windows shard repeats it.
+  assert.doesNotMatch(JSON.stringify(jobs.windows!.steps), /typecheck/iu);
   const progress = jobs.windows!.steps.find(step => step.id === "progress");
-  assert.ok(typecheck && progress);
-  assert.match(results.run!, /\$env:TYPECHECK_OK -ne 'true'/u);
+  assert.ok(progress);
   const cases = [1, 2].flatMap(shard => ["", "[]", '["packages/cli/test/admit.test.mts"]'].flatMap(nightly_touched =>
     ["success", "failure", "cancelled", "skipped"].map(outcome => ({ shard, nightly_touched, outcome }))));
   for (const { shard, nightly_touched, outcome } of cases) {
     const hasFiles = nightly_touched.startsWith('["') && shard === 1;
-    const context = { matrix: { shard }, needs: { route: { outputs: { nightly_touched } } }, steps: { build: { outcome: "success" }, tests: { outcome: "failure" }, touched_nightly: { outcome }, typecheck: { outcome } } };
+    const context = { matrix: { shard }, needs: { route: { outputs: { nightly_touched } } }, steps: { build: { outcome: "success" }, tests: { outcome: "failure" }, touched_nightly: { outcome } } };
     assert.equal(evaluateCondition(ordinary.if, context), true);
-    assert.equal(evaluateCondition(typecheck.if, context), shard === 1);
     assert.equal(evaluateCondition(nightly.if, context), hasFiles);
     assert.equal(evaluateCondition(nightly.if, context, { cancelled: true }), false);
     assert.equal(evaluateExpression(progress.env?.CAIRN_TOUCHED_NIGHTLY_TESTS, context), shard === 1 && nightly_touched !== "" ? nightly_touched : "[]");
     assert.equal(evaluateExpression(results.env?.TESTS, context), "failure");
     assert.equal(evaluateExpression(results.env?.TOUCHED_NIGHTLY_OK, context), outcome === (hasFiles ? "success" : "skipped"));
-    assert.equal(evaluateExpression(results.env?.TYPECHECK_OK, context), outcome === (shard === 1 ? "success" : "skipped"));
     context.steps.build.outcome = "failure";
     assert.equal(evaluateCondition(nightly.if, context), false);
   }

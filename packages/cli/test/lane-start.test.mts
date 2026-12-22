@@ -76,11 +76,11 @@ void test("a POSIX --cwd that Git Bash rewrote under its install root is mapped 
 void test("the command dispatches one authenticated request and reports confirmed, partial and refused results", context => withSharedPowerShell(async () => {
   const fixture = await startLaneStartFixture();
   const { root, environment, state, parent, facts, clock, hooks, plane, config, configPath, stateRoot, brief, briefPath, args, requests,
-    key, resumes, resumeSessionId, output, warnings, options, runCli } = fixture;
+    key, resumes, resumeSessionId, output, warnings, options, runCli, callCli } = fixture;
   try {
     await context.test("the CLI sends a deploy resume through the authenticated connector socket", async () => {
       const resume = ["resume", "worker", "--kind", "codex", "--pane", "w1:p1", "--terminal", "terminal", "--cwd", root, "--session"];
-      const invalid = await runCli([...resume, "invalid"], []);
+      const invalid = await callCli([...resume, "invalid"], []);
       assert.equal(invalid.exit, 2);
       const result = await runCli([...resume, resumeSessionId], []);
       assert.deepEqual([result.exit, result.stdout.trim(), requests], [0, "Session resumed.", []], result.stderr);
@@ -94,11 +94,16 @@ void test("the command dispatches one authenticated request and reports confirme
     assert.deepEqual([warnings, clock.pendingTimers()], [[], 0]);
     assert.equal(await runLaneStartCommand(args, options), 0);
     assert.equal(output.at(-1), "No parent orchestrator");
-    for (const [outcome, reasonCode] of [["started-not-delivered", "claude-theme-selection"], ["started-not-delivered", "shell-prompt"], ["delivery-unconfirmed", undefined]] as const) {
+    for (const [unconfirmed, brief] of [[{ outcome: "started-not-delivered", reasonCode: "claude-theme-selection" }, "brief not delivered"],
+      [{ outcome: "started-not-delivered", reasonCode: "shell-prompt" }, "brief not delivered"], [{ outcome: "delivery-unconfirmed" }, "brief delivery unconfirmed"],
+      [{ outcome: "delivery-unconfirmed", reasonCode: "brief-in-composer" }, "brief typed, not submitted in pane w1:p1"],
+      [{ outcome: "delivery-unconfirmed", reasonCode: "start-not-observed" }, "brief sent, start not seen"]] as const) {
+      const { outcome } = unconfirmed;
+      const reasonCode = "reasonCode" in unconfirmed ? unconfirmed.reasonCode : undefined;
       output.length = warnings.length = 0;
-      hooks.reply = { ...facts, outcome, ...(reasonCode === undefined ? {} : { reasonCode }) };
+      hooks.reply = { ...facts, ...unconfirmed };
       assert.equal(await runLaneStartCommand(args, options), 1);
-      await context.test(`${outcome} marks standalone start and undelivered brief`, () => { assert.equal(output[0], "started worker on member in w1:p1 standalone; brief not delivered"); });
+      await context.test(`${outcome} ${reasonCode ?? "without a reason"} marks standalone start and its brief`, () => { assert.equal(output[0], `started worker on member in w1:p1 standalone; ${brief}`); });
       assert.equal(output.includes("brief submitted"), false);
       assert.deepEqual(warnings, [...(reasonCode === "claude-theme-selection" ? [`${reasonCode}: answer it in pane w1:p1, then send the brief with this final line:`, "DONE report parent unverified"] : []), `cairn: ${outcome}${reasonCode === undefined ? "" : `: ${reasonCode}`}; do not retry`]);
     }
@@ -113,39 +118,39 @@ void test("the command dispatches one authenticated request and reports confirme
     assert.equal(warnings.at(-1), "cairn: unknown-machine: Machine missing");
     const refusedCli = await runCli([]);
     assert.deepEqual([refusedCli.exit, /unknown-machine/u.test(refusedCli.stderr)], [1, true]);
-    assert.equal(requests.length, 10);
+    assert.equal(requests.length, 12);
     assert.deepEqual([requests[1]?.permissionMode, requests[1]?.parentName], [undefined, undefined]);
     await context.test("Muse starts without a profile and names launch refusals", async () => {
       const muse = args.map(value => value === "codex" ? "muse" : value);
-      assert.match((await runCli(["--bypass"], muse)).stderr, /Muse does not support bypass/u);
-      assert.equal(requests.length, 10);
+      assert.match((await callCli(["--bypass"], muse)).stderr, /Muse does not support bypass/u);
+      assert.equal(requests.length, 12);
       hooks.reply = { relay: 1, outcome: "refused", code: "muse-cli-missing", message: "Muse is not installed" };
-      assert.match((await runCli([], muse)).stderr, /Muse is not installed/u);
+      assert.match((await callCli([], muse)).stderr, /Muse is not installed/u);
       assert.deepEqual(requests.at(-1), { relay: 1, kind: "muse", name: "worker", nodeId: "member", workingDirectory: "C:\\work",
         profile: null, firstPrompt: brief, ...pins, keepOpen: false });
       hooks.reply = { ...facts, nodeId: "host", outcome: "started" };
-      assert.match((await runCli([], muse.filter(value => value !== "--machine" && value !== "member"))).stdout, /started worker on host/u);
+      assert.match((await callCli([], muse.filter(value => value !== "--machine" && value !== "member"))).stdout, /started worker on host/u);
       assert.partialDeepStrictEqual(requests.at(-1), { nodeId: "host" });
     });
     await context.test("agy and gemini normalize to gemini, carry bypass and resume, and use profile null", async () => {
       for (const flagKind of ["agy", "gemini"] as const) {
         const geminiArgs = args.map(value => value === "codex" ? flagKind : value === pins.model ? "gemini-4-neon" : value);
         hooks.reply = { ...facts, outcome: "started" };
-        const started = await runCli(["--bypass"], geminiArgs);
+        const started = await callCli(["--bypass"], geminiArgs);
         assert.equal(started.exit, 0, started.stderr);
         assert.deepEqual(requests.at(-1), {
           relay: 1, kind: "gemini", name: "worker", nodeId: "member", workingDirectory: "C:\\work",
           profile: null, firstPrompt: brief, keepOpen: false, permissionMode: "bypass", model: "gemini-4-neon", effort: "high",
         });
         const resumeId = "0dbb7b98-54b0-45fc-a3d5-eafc3deca51d";
-        const resumed = await runCli(["--resume", resumeId], geminiArgs);
+        const resumed = await callCli(["--resume", resumeId], geminiArgs);
         assert.equal(resumed.exit, 0, resumed.stderr);
         assert.deepEqual(requests.at(-1), {
           relay: 1, kind: "gemini", name: "worker", nodeId: "member", workingDirectory: "C:\\work",
           profile: null, firstPrompt: brief, keepOpen: false, model: "gemini-4-neon", effort: "high", resumeSessionId: resumeId,
         });
       }
-      const agyResume = await runCli([], ["resume", "worker", "--kind", "agy", "--pane", "w1:p1", "--terminal", "t1", "--cwd", root, "--session", "0dbb7b98-54b0-45fc-a3d5-eafc3deca51d"]);
+      const agyResume = await callCli([], ["resume", "worker", "--kind", "agy", "--pane", "w1:p1", "--terminal", "t1", "--cwd", root, "--session", "0dbb7b98-54b0-45fc-a3d5-eafc3deca51d"]);
       assert.equal(agyResume.exit, 0, agyResume.stderr);
       assert.deepEqual(resumes.at(-1), {
         type: "session.resume", kind: "gemini", name: "worker", paneId: "w1:p1", terminalId: "t1",
@@ -227,13 +232,13 @@ void test("the command dispatches one authenticated request and reports confirme
       const ticketed = managed.slice(1);
       const before = requests.length;
       for (const args of [ticketed.slice(2), [...ticketed.slice(0, -1), "CAI-" + "1".repeat(29)]]) {
-        assert.equal((await runCli(args)).exit, 2);
+        assert.equal((await callCli(args)).exit, 2);
       }
       delete environment.CAIRN_TEST_APPROVAL;
-      assert.match((await runCli(ticketed)).stderr, /lane-approval-check-failed/u);
+      assert.match((await callCli(ticketed)).stderr, /lane-approval-check-failed/u);
       assert.equal(requests.length, before);
       environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\n";
-      assert.match((await runCli(ticketed.map(value => value === parent.name ? "missing-orch" : value))).stderr, /parent-not-found/u);
+      assert.match((await callCli(ticketed.map(value => value === parent.name ? "missing-orch" : value))).stderr, /parent-not-found/u);
       assert.equal(requests.length, before);
       hooks.onRelay = () => {
         hooks.reply = { ...facts, outcome: "started" };
@@ -247,7 +252,7 @@ void test("the command dispatches one authenticated request and reports confirme
       const longName = "w".repeat(30);
       environment.CAIRN_TEST_APPROVAL = "WAR-205 approved\n";
       environment.CAIRN_TEST_APPROVAL_ARGV = join(root, "approval-argv.json");
-      const warStart = await runCli(ticketed.map(value => value === "CAI-4200" ? "WAR-205" : value), args.map(value => value === "worker" ? longName : value));
+      const warStart = await callCli(ticketed.map(value => value === "CAI-4200" ? "WAR-205" : value), args.map(value => value === "worker" ? longName : value));
       delete environment.CAIRN_TEST_APPROVAL_ARGV;
       assert.equal(warStart.exit, 0, warStart.stderr);
       assert.deepEqual(JSON.parse(await readFile(join(root, "approval-argv.json"), "utf8")), ["lane-ticket-check.mts", "--ticket", "WAR-205"]);
@@ -335,13 +340,13 @@ void test("managed resume confirms an operator assignment to the recorded leader
 void test("managed resume rejects an on-chain parent that differs from the recorded leader", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "assigned-elsewhere")));
 void test("managed resume refuses an on-chain alternate parent when both receipt reads fail", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "unreadable")));
 void test("managed resume reports a capacity refusal on its explicit node", () => withSharedPowerShell(async () => {
-  const { requests, hooks, lastPlacement, placementOffer, runCli } = managedStarts();
+  const { requests, hooks, lastPlacement, placementOffer, callCli } = managedStarts();
   const before = requests.length;
   const resumeSessionId = "11111111-1111-4111-8111-111111111111";
   const resumeFlags = [...managed, "--resume", resumeSessionId];
   hooks.onRelay = () => { hooks.reply = { relay: 1, outcome: "placement", status: "reusable", message: "Machine at lane capacity" }; };
-  assert.match((await runCli(managed)).stderr, /Machine at lane capacity/u);
-  const refused = await runCli(resumeFlags);
+  assert.match((await callCli(managed)).stderr, /Machine at lane capacity/u);
+  const refused = await callCli(resumeFlags);
   assert.deepEqual([refused.exit, /Machine at lane capacity/u.test(refused.stderr)], [1, true]);
   assert.equal(requests.length, before + 2);
   assert.partialDeepStrictEqual(requests[before + 1], { resumeSessionId, placement: { nodeId: "member", mode: "explicit" } });
@@ -353,10 +358,10 @@ void test("managed resume reports a capacity refusal on its explicit node", () =
       ? { relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(placement.startId), resumeOfferProof }
       : { relay: 1, outcome: "delivery-unconfirmed" };
   };
-  assert.match((await runCli(resumeFlags)).stderr, /repeat the same command and brief/u);
+  assert.match((await callCli(resumeFlags)).stderr, /repeat the same command and brief/u);
   assert.partialDeepStrictEqual(lastPlacement(), { resumeSessionId, resumeOfferProof });
   hooks.onRelay = () => { hooks.reply = { relay: 1, outcome: "placement", status: "replay" }; };
-  assert.match((await runCli(resumeFlags)).stderr, /Start unconfirmed/u);
+  assert.match((await callCli(resumeFlags)).stderr, /Start unconfirmed/u);
   assert.deepEqual(lastPlacement(), requests[before + 2]);
 }));
 
@@ -374,11 +379,11 @@ void test("a ticketed start with neither --parent nor --standalone still refuses
 });
 
 void test("a ticketed standalone start has no parent", () => withSharedPowerShell(async () => {
-  const { requests, hooks, facts, runCli } = managedStarts();
+  const { requests, hooks, facts, callCli } = managedStarts();
   const relayHook = hooks.onRelay;
   hooks.onRelay = () => { hooks.reply = { ...facts, outcome: "started" }; };
   try {
-    const result = await runCli(["--ticket", "CAI-4200", "--standalone"]);
+    const result = await callCli(["--ticket", "CAI-4200", "--standalone"]);
     assert.equal(result.exit, 0, result.stderr);
     assert.deepEqual([requests.at(-1)?.parentName, requests.at(-1)?.ticket], [undefined, "CAI-4200"]);
     assert.equal(result.stdout.trim().split("\n").at(-1), "No parent orchestrator");
@@ -400,7 +405,7 @@ void test("an unticketed standalone start skips the caller-parent read", () => w
 }));
 
 void test("a managed standalone start makes no grouping read and has no parent", () => withSharedPowerShell(async () => {
-  const { requests, hooks, facts, plane, lastPlacement, placementOffer, runCli } = managedStarts();
+  const { requests, hooks, facts, plane, lastPlacement, placementOffer, callCli } = managedStarts();
   const relayHook = hooks.onRelay;
   const before = [requests.length, plane.handshakeHeaders.length];
   hooks.onRelay = () => {
@@ -410,7 +415,7 @@ void test("a managed standalone start makes no grouping read and has no parent",
       : { ...facts, outcome: "started" };
   };
   try {
-    const result = await runCli(["--managed", "--ticket", "CAI-4200", "--standalone"]);
+    const result = await callCli(["--managed", "--ticket", "CAI-4200", "--standalone"]);
     assert.equal(result.exit, 0, result.stderr);
     assert.match(result.stdout, /standalone/u);
     assert.match(result.stdout, /No parent orchestrator/u);
@@ -431,7 +436,7 @@ void test("lane canary prints one JSON receipt without creating a journal or ros
     assert.equal(success.exit, 0, success.stderr);
     assert.partialDeepStrictEqual(JSON.parse(success.stdout), { ...fixture.hooks.reply, requestId: "caller", name: "cairn-lane-canary" });
     fixture.hooks.reply = { ...facts, ok: false, closed: false, stage: "pane.close", code: "close-unconfirmed" };
-    const failed = await fixture.runCli([], args);
+    const failed = await fixture.callCli([], args);
     assert.equal(failed.exit, 1);
     assert.partialDeepStrictEqual(JSON.parse(failed.stdout), fixture.hooks.reply);
     const timeout = new AbortController();
@@ -444,11 +449,11 @@ void test("lane canary prints one JSON receipt without creating a journal or ros
     }), 1);
     assert.partialDeepStrictEqual(JSON.parse(fixture.output[0]!), { code: "canary-timeout", closed: false });
     assert.match(success.stderr, /canary \(0s\)/iu);
-    const malformed = await fixture.runCli(["--timeout-ms", "0"], args);
+    const malformed = await fixture.callCli(["--timeout-ms", "0"], args);
     assert.equal(malformed.exit, 2);
     assert.partialDeepStrictEqual(JSON.parse(malformed.stdout), { stage: "arguments", code: "invalid-canary-arguments" });
     fixture.hooks.canarySupported = false;
-    const unsupported = await fixture.runCli([], args);
+    const unsupported = await fixture.callCli([], args);
     assert.equal(unsupported.exit, 1);
     assert.partialDeepStrictEqual(JSON.parse(unsupported.stdout), { code: "start-only-unsupported", dispatch: "not dispatched" });
     const fields = ["keepOpen", "kind", "name", "nodeId", "relay", "requestId", "startOnly", "workingDirectory"];
