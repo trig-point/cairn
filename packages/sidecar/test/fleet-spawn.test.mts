@@ -17,7 +17,7 @@ import {
   type SpawnDirectoryResolver,
   type SpawnRequester,
 } from "../src/spawn/index.ts";
-import { LaneReservations, ReservationRefused, rowMatchesReadySettlement, type LaneReservation } from "../src/spawn/reservations.ts";
+import { LaneReservations, ReservationRefused, rowMatchesReadySettlement, type LaneReservation, type OnboardingClaim } from "../src/spawn/reservations.ts";
 import { READY_SETTLEMENT_RETRY_MS } from "../src/spawn/remote-port.ts";
 import {
   SPAWN_NODE_ID,
@@ -1028,12 +1028,12 @@ for (const stage of ["readiness", "resume"] as const) {
   });
 }
 
-function managedProfileSpawn(context: TestContext, approved: boolean, saved: Readonly<{ path?: string; keepOpen?: true }> = {}) {
+function managedProfileSpawn(context: TestContext, approved: boolean, saved: Readonly<{ path?: string; keepOpen?: true; onboarding?: OnboardingClaim; startId?: string; pool?: LaneReservations }> = {}) {
   const route = { label: "Own login", revision: "a".repeat(64) };
   const profile = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: route.revision };
   const time = manualSpawnTime();
-  const pool = LaneReservations.open(saved.path ?? ":memory:", undefined, () => assert.fail("No capacity reading is needed"));
-  context.after(() => pool.close());
+  const pool = saved.pool ?? LaneReservations.open(saved.path ?? ":memory:", undefined, () => assert.fail("No capacity reading is needed"));
+  if (saved.pool === undefined) context.after(() => pool.close());
   const harness = spawnHarness(SPAWN_NODE_ID, { ...time, managedRouteFor: () => route,
     protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN, readSpawnProfile: () => Promise.resolve(approved ? profile : "unavailable") });
   harness.capabilities.add("agent.start.attempt");
@@ -1043,15 +1043,16 @@ function managedProfileSpawn(context: TestContext, approved: boolean, saved: Rea
       read: () => ({ leg: harness.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) }, clock: time.clock, timer: time.timer });
   const { type, nodeId, ...message } = spawnMessage();
   void type;
-  const startId = "14a3b319-dded-49aa-b61e-47eca196ffcc";
+  const startId = saved.startId ?? "14a3b319-dded-49aa-b61e-47eca196ffcc";
   const confirmation = { nodeId, startId, kind: message.kind, route };
   const placement = { version: "1", mode: "explicit", nodeId, startId } as const;
   const request = { ...message, type: "agent.spawn.managed", parentAgentId: null, workingDirectory: ".",
     placement: { ...placement, confirmation },
   } as const;
   const requester = { ...SPAWN_REQUESTER, admissionOwner: "browser:operator", profile: { harness: message.kind, identity: profile },
-    ...(saved.keepOpen === undefined ? {} : { keepOpen: saved.keepOpen }) };
-  return { harness, launch: (offer = true) => handler.handleManagedMessage(
+    ...(saved.keepOpen === undefined ? {} : { keepOpen: saved.keepOpen }),
+    ...(saved.onboarding === undefined ? {} : { onboarding: saved.onboarding }) };
+  return { harness, pool, launch: (offer = true) => handler.handleManagedMessage(
     offer ? request : { ...request, placement }, requester, undefined, undefined, true) };
 }
 
@@ -1061,6 +1062,16 @@ void test("a browser profile refusal keeps the reservation outcome when the crea
   assert.deepEqual(harness.dispatcher.actions, ["workspace.create"]);
   assert.partialDeepStrictEqual(harness.diagnostics, [{ kind: "retained-orphan", paneId: "pane-1" }]);
   assert.partialDeepStrictEqual(result, { type: "agent.spawn.placement", status: "consumed", nodeId: SPAWN_NODE_ID });
+});
+
+void test("a second managed onboarding start is refused as reusable and starts nothing", async context => {
+  const onboarding = { repository: "owner/name", newestPullRequest: null };
+  const first = managedProfileSpawn(context, true, { onboarding });
+  await first.launch();
+  const second = managedProfileSpawn(context, true, { onboarding, pool: first.pool, startId: "24a3b319-dded-49aa-b61e-47eca196ffcc" });
+  assert.partialDeepStrictEqual(await second.launch(),
+    { type: "agent.spawn.placement", status: "reusable", nodeId: SPAWN_NODE_ID, message: "Onboarding already started" });
+  assert.deepEqual(second.harness.dispatcher.actions, []);
 });
 
 void test("a spawn requester's keepOpen reaches the saved row through the real handler and create, and is absent when unset", async context => {

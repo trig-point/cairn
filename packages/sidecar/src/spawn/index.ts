@@ -1,6 +1,6 @@
 import { Deadline } from "@cairn/herdr-client";
 import { sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
-import { ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, type LaneReservations, type LaneReservation, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
+import { ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 /**
  * Spawn settlement has two invariants: a pane that may hold a live agent is never closed, and every
  * possibly-live pane and daemon identity fragment appears in the spawned reply or failure message.
@@ -137,6 +137,8 @@ export type SpawnRequester = Readonly<{
   expectedRoute?: { kind: string; route: ManagedRoute };
   /** `owner/name` the lane's folder must hold; the machine refuses another one. */
   expectedRepository?: string;
+  /** Refuses the start while another one that onboards the same repository is not ended. */
+  onboarding?: OnboardingClaim;
   checkPlacement?: () => void;
   recheckWorkspace?: () => Promise<void>;
   reservation?: LaneReservation;

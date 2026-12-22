@@ -4,7 +4,7 @@ import { configureDurability, readLaneAttemptPage, syncDirectory } from "@cairn/
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import { agentSpawnedSchema, isAgentPermissionMode, isResumeSessionId, isValidAgentName, supportedAgentKindFor, type AgentForgetMessage, type AgentSpawnedMessage, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage, type AgentStateMessage } from "@cairn/contract";
+import { agentSpawnedSchema, isAgentPermissionMode, isResumeSessionId, isValidAgentName, normalizeRepositoryKey, supportedAgentKindFor, type AgentForgetMessage, type AgentSpawnedMessage, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage, type AgentStateMessage } from "@cairn/contract";
 import { isGatewayKeyNodeId } from "@cairn/contract/fleet";
 import type { AgentStartActionResult, InventoryPosition, ManagedRoute, ManagedStartForeground, ManagedStartSettlement, StartAttemptActionResult, StartResultReceipt, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { FreeLanes } from "@cairn/contract/tracked-work-page";
@@ -32,7 +32,7 @@ type OccupancyNodes = ReturnType<typeof readFleetOccupancy>["nodes"];
 type Room = Readonly<{ kind: "spare"; lanes: number }> | Readonly<{ kind: "load" }> | Readonly<{ kind: "unavailable"; refusal: string }>;
 
 type Request = Readonly<{ requestId: string; nodeId: string; name: string; kind: string }>;
-type AdmissionCaller = Readonly<{ admissionOwner?: string; admissionPayload?: unknown; ticket?: string; keepOpen?: boolean; isCurrent?: () => boolean }>;
+type AdmissionCaller = Readonly<{ admissionOwner?: string; admissionPayload?: unknown; ticket?: string; keepOpen?: boolean; isCurrent?: () => boolean; onboarding?: OnboardingClaim | undefined }>;
 type StartIdentity = Readonly<{ cairnAgentId?: string; resumeSessionId?: string }>;
 type StartEvidence = StartIdentity & Readonly<{ predecessor?: string; receipt?: StartResultReceipt; acknowledged?: true }>;
 export type SpawnReplyFields = Pick<AgentSpawnedMessage, "name" | "harness" | "model" | "effort" | "role" | "parentAgentId" | "parentRef" | "permissionMode">;
@@ -46,8 +46,11 @@ type Observation = Readonly<{
   foregrounds?: ReadonlyMap<string, ManagedStartForeground & { terminalId: string; workspaceId: string }>;
   readyRows?: ReadonlyMap<string, ManagedStartForeground & { terminalId: string; workspaceId: string; sessionId: string | null }>;
 }>;
+/** The repository a start onboards, and the newest pull request on the map's branch when it was asked for. */
+export type OnboardingClaim = Readonly<{ repository: string; newestPullRequest: number | null }>;
 type Row = {
   request: Request;
+  onboarding?: OnboardingClaim;
   placement?: { startId: string; route: ManagedRoute };
   // Count attempts recorded for tickets or keepOpen if a capacity policy is later enabled.
   ticketOnly?: true;
@@ -85,6 +88,16 @@ export class ReservationRefused extends Error {}
 export class StartIdUsed extends ReservationRefused {}
 export class StartAlreadyPending extends ReservationRefused {
   public constructor() { super("Start already pending"); }
+}
+export class OnboardingAlreadyStarted extends ReservationRefused {
+  public constructor() { super("Onboarding already started"); }
+}
+
+function isOnboardingClaim(value: unknown): value is OnboardingClaim {
+  if (typeof value !== "object" || value === null) return false;
+  const { repository, newestPullRequest } = value as Partial<Record<keyof OnboardingClaim, unknown>>;
+  return typeof repository === "string" && normalizeRepositoryKey(repository) === repository
+    && (newestPullRequest === null || typeof newestPullRequest === "number" && Number.isSafeInteger(newestPullRequest) && newestPullRequest > 0);
 }
 
 type StartFailure = { kind: "no-write" | "exited"; reason: string; dispatch?: string };
@@ -248,7 +261,8 @@ export class LaneReservations {
       if (record.request_id !== row.request.requestId || !["held", "create", "start", "live", "done"].includes(row.phase)
         || typeof row.id !== "string" || typeof row.digest !== "string" || typeof row.principal !== "string"
         || (row.ticketOnly !== undefined && (row.ticketOnly !== true || row.placement !== undefined))
-        || (row.placement !== undefined && (!isResumeSessionId(row.placement?.startId) || row.request.requestId !== row.id))) {
+        || (row.placement !== undefined && (!isResumeSessionId(row.placement?.startId) || row.request.requestId !== row.id))
+        || (row.onboarding !== undefined && !isOnboardingClaim(row.onboarding))) {
         throw new Error("Invalid lane attempt record");
       }
       if (row.reply !== undefined) agentSpawnedSchema.parse(row.reply);
@@ -352,7 +366,7 @@ export class LaneReservations {
   private checkIdentity(existing: Pick<Row, "principal" | "digest">, requester: AdmissionCaller, request: Omit<Request, "nodeId">): void {
     if (requester.admissionOwner === undefined) throw new ReservationRefused("Start identity unavailable");
     if (existing.principal !== hash(requester.admissionOwner)
-      || existing.digest !== hash(JSON.stringify(requester.admissionPayload ?? request))) throw new StartIdUsed("Start ID already used");
+      || existing.digest !== admissionDigest(requester, request)) throw new StartIdUsed("Start ID already used");
   }
 
   private checkUnmanagedStartWithoutPolicy(nodeId: string | undefined): void {
@@ -382,7 +396,7 @@ export class LaneReservations {
     if (requester.admissionOwner === undefined) throw new ReservationRefused("Start identity unavailable");
     if (this.#active.has(key)) throw new ReservationRefused("Start already pending");
     const principal = hash(requester.admissionOwner);
-    const digest = hash(JSON.stringify(requester.admissionPayload ?? request));
+    const digest = admissionDigest(requester, request);
     this.#active.set(key, { principal, digest });
     let failure: StartFailure | undefined;
     let finished = false;
@@ -500,6 +514,8 @@ export class LaneReservations {
           if (this.#rows.get(key)?.phase !== "held") throw new ReservationRefused("Reservation changed");
           return reservation;
         }
+        const { onboarding } = requester;
+        if (onboarding !== undefined) this.requireUnclaimed(onboarding);
         this.checkCapacity(nodeId, 1);
         if (this.#rows.size >= MAX_ATTEMPTS) throw new ReservationRefused("Start history is full");
         const storageId = managed ? reservation.id : requestId;
@@ -509,12 +525,23 @@ export class LaneReservations {
         row = { request: { requestId: storageId, nodeId, name, kind }, principal, digest, id: reservation.id,
           phase: "held", createdAt: new Date().toISOString(),
           ...(!managed && this.policy === undefined ? { ticketOnly: true } : {}),
-          ...(route === undefined ? {} : { placement: { startId: requestId, route } }) };
+          ...(route === undefined ? {} : { placement: { startId: requestId, route } }),
+          ...(onboarding === undefined ? {} : { onboarding }) };
         this.store(row);
         return reservation;
       },
       finish: reservation.finish,
     };
+  }
+
+  // A stamped close time does not free the claim: a lane that changes session in its pane gets one and runs on.
+  private requireUnclaimed(claim: OnboardingClaim): void {
+    // Saving a claim that cannot be read back would stop the store from opening.
+    if (!isOnboardingClaim(claim)) throw new ReservationRefused("Invalid onboarding claim");
+    for (const row of this.#rows.values()) {
+      if (row.phase !== "done" && row.onboarding?.repository === claim.repository
+        && row.onboarding.newestPullRequest === claim.newestPullRequest) throw new OnboardingAlreadyStarted();
+    }
   }
 
   private async replay(key: string, row: Row, read?: ReadStartAttempt, browser?: BrowserReplay) {
@@ -1293,6 +1320,12 @@ function effectiveLimit(policy: ReservationPolicy, nodeId: string): number | und
   if (policy.mode !== "measured") return undefined;
   const measured = policy.measuredLimit(nodeId);
   return usableLimit(measured) ? Math.min(measured, ceiling ?? measured) : undefined;
+}
+
+// Without a claim the digest is the one saved attempts already carry.
+function admissionDigest({ admissionPayload, onboarding }: AdmissionCaller, request: Omit<Request, "nodeId">): string {
+  const payload = admissionPayload ?? request;
+  return hash(JSON.stringify(onboarding === undefined ? payload : [payload, onboarding.repository, onboarding.newestPullRequest]));
 }
 
 function hash(value: string): string {
