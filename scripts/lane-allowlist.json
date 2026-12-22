@@ -615,6 +615,11 @@
     "CAI-1171": { "reason": "operator-request" },
     "CAI-6401": { "reason": "operator-request" },
     "CAI-1164": { "reason": "operator-request" },
+    "CAI-6503": { "reason": "operator-request" },
+    "CAI-6504": { "reason": "operator-request" },
+    "CAI-6505": { "reason": "operator-request" },
+    "CAI-1166": { "reason": "operator-request" },
+    "CAI-1167": { "reason": "operator-request" },
     "CAI-1165": { "reason": "operator-request" },
     "CAI-1172": { "reason": "operator-request" },
     "CAI-1173": { "reason": "operator-request" }

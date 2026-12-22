@@ -53,9 +53,23 @@ A check SHALL validate the model and resolve every code pointer against the file
 - **WHEN** the check runs against the checked-in model on a checkout of main where every pointer resolves
 - **THEN** it exits 0 and prints the number of boxes, connections and pointers checked
 
+### Requirement: The check is safe on a map Cairn did not write
+
+The check SHALL return its problems for any value parsed from JSON: it never throws, loops or runs out of memory, whatever the ids, parents or field types are. It SHALL refuse every map the page's strict map response refuses, including an unknown field and missing levels, and a level entry that appears twice. A map over the stated limits on boxes, connections and pointers SHALL be refused before the level rule runs.
+
+#### Scenario: A map with parents in a loop
+
+- **WHEN** boxes with ids that are not strings name each other as parents
+- **THEN** the check ends and names the bad ids
+
+#### Scenario: A map with an unknown field
+
+- **WHEN** a map carries a field the model does not have
+- **THEN** the check refuses it and names the field
+
 ### Requirement: The check runs on pull requests in memory and nightly against the code
 
-The check's cases SHALL run on pull requests with the web package's tests, using in-memory models and an in-memory file reader: for each rule, one model it accepts and one it rejects. The nightly workflow SHALL run the check against the checked-in model and the code on main, and a failure SHALL fail that nightly step with the check's output.
+The check's cases SHALL run on pull requests with the contract package's tests, using in-memory models and an in-memory file reader: for each rule, one model it accepts and one it rejects. The nightly workflow SHALL run the check against the checked-in model and the code on main, and a failure SHALL fail that nightly step with the check's output.
 
 #### Scenario: A pull request changes the check
 

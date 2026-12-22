@@ -26,17 +26,24 @@
 
 ## 4. Consumption
 
-- [ ] 4.1 Write the calibrated-explanation contract into the global agent rules, and let it replace the existing plain-terms rule for explanations addressed to the operator; the plain-terms rule keeps names, tickets, briefs and every other reader. The spec settles an unrecorded correction: it holds for the exchange, and the operator is told. The contract text stays in this change; its implementation ticket lives in trig-point/agent-config
+- [x] 4.1 Write the calibrated-explanation contract into the global agent rules, and let it replace the existing plain-terms rule for explanations addressed to the operator; the plain-terms rule keeps names, tickets, briefs and every other reader. The spec settles an unrecorded correction: it holds for the exchange, and the operator is told. The contract text stays in this change; its implementation ticket lives in trig-point/agent-config. Landed in agent-config #632, merged as `2994d1934`
 - [ ] 4.2 Add the estimate read step to the four explain skills, gated on the artifact's audience rather than on which skill is running
 - [ ] 4.3 Adherence logging, reporting demonstrated consultations and stating that the denominator is unknown
-- [ ] 4.4 A manual command that opens the surface for the subject under discussion, running placement where it is unknown. It resolves with the resolver that is told no kind, and tells the operator about a term match before offering a topic
+- [ ] 4.4 A manual command that opens the surface for the subject under discussion, running placement where it is unknown and the quiz where it is unmeasured
+  One skill in trig-point/agent-config, which is also the agent side of 5.1 and 5.2. It reads the subject with the topic list from 5.1b and the corpus topics, reports a term match first, and follows the placement spec: candidates, one confirmation, the question limits, and the reading back at the end. The always-loaded explanation rule from 4.1 gains the one-line offer in the same pull request, so the offer never names a skill that is not installed. Tests: an unknown subject ends as a placed and measured topic; a declined quiz leaves the topic at `NO_DATA`; a measured subject is reported and not quizzed; a second offer for one subject in a session is not made.
 
 ## 5. Placement (later)
 
-- [ ] 5.1 Place an unknown subject by asking the operator to confirm it against the nearest existing topics, creating a topic only on his answer
+The approach gate for this section (Dec 22) split it into the four tasks below and 4.4.
 
-  Note: recording a confirmed surface form as another name for an existing topic needs a sixth identity event, which the identity grammar makes a spec change (`knowledge-topic-identity`, "Adding a sixth event is a spec change"). Task 2.0 does not add it.
-- [ ] 5.2 A short bounded quiz on a newly placed topic, with every answer written back as an observation. It fires the placement exit through the recorder's exit trigger (task 2.4b-ii) and the calibration control that task 2.4b builds
+- [ ] 5.1a Let a topic take another name after it is created
+  The sixth identity event, `topic-named`, and the rule that a topic's name belongs to one topic when it is written. The knowledge-model package only: nothing calls it until 5.1. The check runs in `planIdentityEvents`, not in the fold, and also covers the names `topic-created` brings; `identityEventLanded` handles the new event. Release note: after the first name is written, a host cannot go back past this release, and host sessions reconnect before 5.1 is used. Tests: a new name resolves to its topic; a name another topic holds is refused with that topic, on naming and on creation; a name the topic already holds appends nothing and says so; a log that already holds a collision still loads and reads as ambiguous; a topic may take a name a term holds.
+- [ ] 5.1b List the topics in `knowledge_read`
+  `list_topics` on the read, on the host and through both relay legs, with its own capability flag. Tests: an unknown subject returns the topics sorted by name; past the count or byte limit the list says how many were left out; no knowledge log gives an empty list; a term match shows on a matched topic too; ambiguous and conflicting answers carry names; a secret in a name is redacted; an older host or connector is refused as `knowledge-read-upgrade-required` while a plain read through it still works.
+- [ ] 5.1 Record a topic's name on the operator's confirmation, without a level
+  The `knowledge_name_topic` tool: add a name to a topic, or create a topic, with its own receipt and capability flag through every reply parser, the audit line and the retained relay results. After 5.1a is released. Tests: a picked topic gains the name and no observation; a new topic is created at `NO_DATA`; a repeated creation returns the first topic; a creation that matches only part of a topic is refused; a statement that brings names the matched topic lacks is refused; each action without the operator's confirmation is refused; an older host or connector is refused as `knowledge-record-upgrade-required`; a member's name arrives on the host.
+- [ ] 5.2 Record quiz answers through `knowledge_record`
+  The two quiz events with their question, answer and reason, in a `calibration-run` context, with their own capability flag. The host stamps `placementFloor`, which fires the placement exit through the recorder's exit trigger (task 2.4b-ii). After 5.1b because both change the same request parsers and capability checks. Tests: the first confirmed answer exits calibration and reads as measured; "I do not know" records `new`; each event is refused in the other context, on a term and above its level; a missing question, answer or reason is refused by name; a caller that sends `placementFloor` is refused; the audit line says `live`; an older host or connector is refused with the upgrade message.
 
 ## 6. Bootstrap
 
@@ -90,9 +97,11 @@ guessed here.
     {"task": "4.1", "ticket": "CAI-1164", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none"},
     {"task": "4.2", "ticket": "CAI-1165", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none"},
     {"task": "4.3", "ticket": "CAI-1172", "noPr": null, "dependsOn": ["4.2"], "complexity": "standard", "gate": "none"},
-    {"task": "4.4", "ticket": "CAI-1173", "noPr": null, "dependsOn": ["3.1", "1.4", "5.1", "5.2"], "complexity": "standard", "gate": "none"},
-    {"task": "5.1", "ticket": "CAI-1166", "noPr": null, "dependsOn": ["3.1", "1.4"], "complexity": "standard", "gate": "none"},
-    {"task": "5.2", "ticket": "CAI-1167", "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": "none"}
+    {"task": "4.4", "ticket": "CAI-1173", "noPr": null, "dependsOn": ["4.1", "5.1", "5.2"], "complexity": "standard", "gate": "none"},
+    {"task": "5.1a", "ticket": "CAI-6503", "noPr": null, "dependsOn": ["3.1", "1.4"], "complexity": "judgment", "gate": "none"},
+    {"task": "5.1b", "ticket": "CAI-6504", "noPr": null, "dependsOn": ["3.1", "1.4"], "complexity": "standard", "gate": "none"},
+    {"task": "5.1", "ticket": "CAI-1166", "noPr": null, "dependsOn": ["5.1a", "5.1b"], "complexity": "judgment", "gate": "none"},
+    {"task": "5.2", "ticket": "CAI-1167", "noPr": null, "dependsOn": ["5.1b"], "complexity": "standard", "gate": "none"}
   ]
 }
 ```
