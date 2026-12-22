@@ -217,6 +217,7 @@ export {
   type DirectoryResolveActionPayload,
   type DirectoryResolveActionResult,
   type KeysInputActionPayload,
+  TERMINAL_ID_PATTERN,
   type TerminalListActionPayload,
   type TerminalListActionResult,
   type TerminalOpenActionPayload,

@@ -2058,6 +2058,7 @@ export class FleetConnector {
         this.sendFeedFrame(link, { type: "connector.feed", event: event.event === "agent.list" ? { ...event, fresh: false } : event });
       }
     });
+    let checkedGeneration: number | undefined;
     this.feedUnsubscribe = this.options.feedSource.subscribe(
       (event: RawFeedEvent) => {
         if (event.event === "pane.closed" || event.event === "pane.exited") this.checkedTerminals.delete(event.data.pane_id);
@@ -2080,8 +2081,9 @@ export class FleetConnector {
       },
       {
         open: (generation) => {
-          // A feed that reopened may have missed pane ends.
-          this.checkedTerminals.clear();
+          // Every agent listing reports open; only a new feed generation may have missed a pane end.
+          if (generation !== checkedGeneration) this.checkedTerminals.clear();
+          checkedGeneration = generation;
           if (this.controlLink === link) {
             this.options.daemonClient?.setFeedGeneration?.(generation);
           }
@@ -2429,6 +2431,7 @@ export class FleetConnector {
         maxPendingBytes: this.options.session.maxPendingBytes,
         sink,
       }),
+      ...(expectedTerminalId === undefined ? {} : { refusal: () => this.terminalRefusal(paneId, expectedTerminalId) }),
       budget: new ReobserveBudget({
         maxReobserves: this.options.session.reobserveBudget,
         windowMs: this.options.session.reobserveWindowMs,
@@ -2512,7 +2515,6 @@ export class FleetConnector {
       if (leg.state !== "failed") this.book.move(leg, "closed", "the leg never opened");
       return;
     }
-    if (expectedTerminalId !== undefined && !await this.legHoldsTerminal(leg, paneId, expectedTerminalId)) return;
     try {
       const geometryAtOpen = this.dialingGeometry.get(leg);
       this.dialingGeometry.delete(leg);
@@ -2542,18 +2544,14 @@ export class FleetConnector {
     }
   }
 
-  private async legHoldsTerminal(leg: SessionLeg<SessionObserver>, paneId: string, expected: string): Promise<boolean> {
-    let current: string | undefined;
+  private async terminalRefusal(paneId: string, expected: string): Promise<string | undefined> {
     try {
-      current = await this.readTerminalId(paneId);
+      const current = await this.readTerminalId(paneId);
+      if (current === undefined) return "The terminal's pane is gone";
+      return current === expected ? undefined : "Another terminal holds this pane";
     } catch (error: unknown) {
-      this.failLeg(leg, error instanceof Error ? error.message : String(error));
-      return false;
+      return error instanceof Error ? error.message : String(error);
     }
-    // The read yields, so a close or a newer open may have ended this leg meanwhile.
-    if (leg.state !== "open") return false;
-    if (current !== expected) this.failLeg(leg, "Another terminal holds this pane");
-    return current === expected;
   }
 
   private async refreshObservation(

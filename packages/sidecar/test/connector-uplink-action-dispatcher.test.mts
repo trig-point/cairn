@@ -1058,7 +1058,9 @@ void test("an observe.open with an expected terminal id fails at once on a conne
       opened.source.subscribe(() => undefined);
       await assert.rejects(awaitUplinkOperation(opened.source.readSnapshot(), "withheld observation"),
         { message: `Update Cairn on ${CREDENTIAL.nodeId}` });
-      assert.deepEqual(oldConnector.received.filter((frame) => frame.type === "connector.observe.open"), []);
+      assert.deepEqual(oldConnector.received.filter((frame) => frame.type.startsWith("connector.observe.")), []);
+      const other = server.open({ ...target, expectedTerminalId: "term-b" }, 1_024);
+      assert.ok(other.kind === "opened" && other.source !== opened.source, "another expected terminal gets its own stream");
     },
     "observation withheld",
   );

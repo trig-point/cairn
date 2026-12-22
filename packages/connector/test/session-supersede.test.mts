@@ -266,3 +266,76 @@ void test("observe.open for a pane whose terminal_id changed fails without obser
     await connector.stop();
   }
 });
+
+void test("no observe of a leg with an expected terminal_id starts without a fresh check", async () => {
+  const rows: [string, string | undefined, number, string[]][] = [
+    ["matches", "term-a", 1, []],
+    ["replaced", "term-b", 0, ["Another terminal holds this pane"]],
+    ["gone", undefined, 0, ["The terminal's pane is gone"]],
+  ];
+  for (const [name, current, observed, reasons] of rows) {
+    const dialled: FakeSocket[] = [];
+    const world = fakeObservations();
+    const reads: (() => void)[] = [];
+    const connector = supersedeConnector(dialled, world, { daemonClient: { request: () => new Promise((resolve) => {
+      reads.push(() => resolve({ pane: { terminal_id: current } }));
+    }) } });
+    try {
+      connector.start();
+      const control = openControl(dialled, { expectedTerminalId: "term-a" });
+      dialled[1]!.open();
+      await settle();
+      control.receive(serializeFrame({ type: "connector.observe.resize", observationId: OBSERVATION_ID, geometry: { width: 90, height: 20 } }));
+      await settle();
+      assert.equal(world.observations.length, 0, `${name}: the resize waits for its own check`);
+      for (const read of reads) read();
+      await settle();
+      assert.equal(world.observations.length, observed, name);
+      const failures = control.sent.filter((text) => text.includes("connector.observation.failed"));
+      assert.deepEqual(failures.map((text) => (JSON.parse(text) as { reason: string }).reason), reasons, name);
+    } finally {
+      await connector.stop();
+    }
+  }
+});
+
+void test("a checked terminal outlives an agent listing and goes with its pane or feed generation", async () => {
+  const dialled: FakeSocket[] = [];
+  let feed: ((event: never) => void) | undefined;
+  let lifecycle: { open(generation: number): void } | undefined;
+  let reads = 0;
+  const connector = supersedeConnector(dialled, fakeObservations(), {
+    feedSource: { nodeId: CREDENTIAL.nodeId, subscribe: (listener, hooks) => { feed = listener; lifecycle = hooks; return () => undefined; } },
+    daemonClient: { request: async (_node, method, _params, _type, options) => {
+      await options?.beforeWrite?.();
+      if (method === "pane.get") reads += 1;
+      return { pane: { terminal_id: "term-a" } };
+    } },
+  });
+  try {
+    connector.start();
+    const control = dialled[0]!;
+    control.open();
+    control.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 }));
+    control.receive(serializeFrame({ type: "connector.fence", nodeId: CREDENTIAL.nodeId, fence: 0 }));
+    let sent = 0;
+    const typed = async (generation: number): Promise<number> => {
+      connector.daemonGenerationChanged(7);
+      lifecycle!.open(generation);
+      sent += 1;
+      control.receive(serializeFrame({ type: "connector.action.request", requestId: `type-${sent}`, nodeId: CREDENTIAL.nodeId,
+        budgetMs: 1_000, fence: 0, daemonGeneration: 7, action: "pane.input", payload: { paneId: "w0P:p1", text: "a", expectedTerminalId: "term-a" } }));
+      await settle();
+      return reads;
+    };
+    assert.equal(await typed(1), 1);
+    assert.equal(await typed(1), 1, "an agent listing keeps the check");
+    for (const [index, event] of ["pane.closed", "pane.exited"].entries()) {
+      feed!({ event, data: { pane_id: "w0P:p1", workspace_id: "w0P" } } as never);
+      assert.equal(await typed(1), index + 2, event);
+    }
+    assert.equal(await typed(2), 4, "a new feed generation");
+  } finally {
+    await connector.stop();
+  }
+});
