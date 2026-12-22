@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { GITHUB_WEB_ORIGIN } from "../src/config-values.ts";
-import { normalizeRepositoryKey, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, requestRepositoryList, requestRepositoryMap, repositoryListResponseSchema, repositoryMapResponseSchema } from "../src/index.ts";
+import { normalizeRepositoryKey, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, requestRepositoryList, requestRepositoryMap, repositoryListResponseSchema, repositoryMapResponseSchema, REPOSITORY_LAYOUT_PATH, saveRepositoryLayout } from "../src/index.ts";
 
 void test("mixed-case slugs and https and ssh addresses give one repository key", () => {
   const host = new URL(GITHUB_WEB_ORIGIN).host;
@@ -72,14 +72,15 @@ void test("the map response carries a model with its commit, or neither", () => 
   };
   const commit = "0".repeat(40);
   const accepts = (response: object) => repositoryMapResponseSchema.safeParse(response).success;
-  assert.equal(accepts({ model, commit, refreshing: false }), true);
-  assert.equal(accepts({ model: null, commit: null, refreshing: true }), true);
-  assert.equal(accepts({ model, commit: null, refreshing: false }), false);
-  assert.equal(accepts({ model: null, commit, refreshing: false }), false);
+  assert.equal(accepts({ model, commit, refreshing: false, layout: "layered" }), true);
+  assert.equal(accepts({ model: null, commit: null, refreshing: true, layout: "force" }), true);
+  assert.equal(accepts({ model, commit: null, refreshing: false, layout: "layered" }), false);
+  assert.equal(accepts({ model: null, commit, refreshing: false, layout: "layered" }), false);
   for (const wrong of ["0".repeat(39), "0".repeat(41), "A".repeat(40), "g".repeat(40), "main"]) {
-    assert.equal(accepts({ model, commit: wrong, refreshing: false }), false, wrong);
+    assert.equal(accepts({ model, commit: wrong, refreshing: false, layout: "layered" }), false, wrong);
   }
-  assert.equal(accepts({ model: { ...model, extra: 1 }, commit, refreshing: false }), false);
+  for (const layout of [undefined, "radial"]) assert.equal(accepts({ model: null, commit: null, refreshing: false, layout }), false, String(layout));
+  assert.equal(accepts({ model: { ...model, extra: 1 }, commit, refreshing: false, layout: "layered" }), false);
 });
 
 void test("the repository list request presents the token and refuses a failed or malformed answer", async (context) => {
@@ -101,7 +102,7 @@ void test("the repository list request presents the token and refuses a failed o
 
 void test("the repository map request asks for one encoded repository and refuses a failed or malformed answer", async (context) => {
   const sent: unknown[] = [];
-  const reply = { model: null, commit: null, refreshing: true };
+  const reply = { model: null, commit: null, refreshing: true, layout: "force" };
   let answer = Response.json(reply);
   const original = fetch;
   context.after(() => { globalThis.fetch = original; });
@@ -113,6 +114,21 @@ void test("the repository map request asks for one encoded repository and refuse
   assert.deepEqual(sent, [[`${REPOSITORY_MAP_PATH}?repo=owner%2Fa.b_c-d`, "Bearer token", "same-origin", "no-store"]]);
   answer = Response.json({ error: "Unknown repository" }, { status: 404 });
   await assert.rejects(requestRepositoryMap({ repository: "owner/repo", accessToken: undefined }), /failed \(404\)/u);
-  answer = Response.json({ model: null, commit: "0".repeat(40), refreshing: false });
+  answer = Response.json({ model: null, commit: "0".repeat(40), refreshing: false, layout: "layered" });
   await assert.rejects(requestRepositoryMap({ repository: "owner/repo", accessToken: undefined }));
+});
+
+void test("a layout save is a same-origin POST with the token, and a refused one rejects", async (context) => {
+  const sent: unknown[] = [];
+  let answer = Response.json({ saved: true });
+  const original = fetch;
+  context.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = ((path: string, init: RequestInit & { headers: Headers }) => {
+    sent.push([path, init.method, init.headers.get("authorization"), init.headers.get("content-type"), init.mode, init.body]);
+    return Promise.resolve(answer);
+  }) as typeof fetch;
+  await saveRepositoryLayout({ repository: "owner/repo", layout: "force", accessToken: "token" });
+  assert.deepEqual(sent, [[REPOSITORY_LAYOUT_PATH, "POST", "Bearer token", "application/json", "same-origin", JSON.stringify({ repository: "owner/repo", layout: "force" })]]);
+  answer = Response.json({ error: "Unknown repository" }, { status: 404 });
+  await assert.rejects(saveRepositoryLayout({ repository: "owner/repo", layout: "force", accessToken: undefined }), /failed \(404\)/u);
 });

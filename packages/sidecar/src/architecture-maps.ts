@@ -1,17 +1,12 @@
-import { architectureModelSchema, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
-import { architecturePointerPaths, checkArchitectureModel } from "@cairn/contract/architecture";
+import { architectureModelSchema, type RepositoryLayout, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
+import { architecturePointerPaths, checkArchitectureModel, MAP_FILE_LIMITS, REPOSITORY_MAP_FILE } from "@cairn/contract/architecture";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 import type { ArchitectureStore, StoredMap } from "./architecture-store.ts";
 
-export const REPOSITORY_MAP_FILE = ".cairn/architecture.json";
+export { REPOSITORY_MAP_FILE };
 
-/** The most one repository's read may take. Cairn's own map is 61 KB over 89 files of 2.7 MB, the largest 347 KB. */
 export const MAP_READ_CAPS = {
-  /** One stored copy can hold no more than this either. */
-  mapBytes: 256 * 1024,
-  pointerFiles: 200,
-  fileBytes: 512 * 1024,
-  totalBytes: 8 * 1024 * 1024,
+  ...MAP_FILE_LIMITS,
   problems: 5,
   problemLength: 300,
 } as const;
@@ -145,10 +140,11 @@ export class RepositoryMaps {
 
   /** Answers from the stored copy and leaves any refresh running in the background. */
   public async open(repository: string): Promise<OpenedMap> {
-    const listing = await this.#options.store.list();
+    const known = await this.#known(repository);
     const maps = await this.#options.store.maps();
-    if (listing.kind !== "read" || maps === undefined) return { kind: "unreadable" };
-    if (!listing.repositories.some(row => row.repository === repository)) return { kind: "unknown" };
+    const layouts = await this.#options.store.layouts();
+    if (known === undefined || maps === undefined || layouts === undefined) return { kind: "unreadable" };
+    if (!known) return { kind: "unknown" };
     const stored = maps.get(repository);
     const view = this.#load(repository, stored);
     const { source } = this.#options;
@@ -157,7 +153,14 @@ export class RepositoryMaps {
         .catch((error: unknown) => this.#options.diagnostics(`Repository map refresh failed for ${repository}: ${String(error)}`))
         .finally(() => this.#running.delete(repository)));
     }
-    return { kind: "map", response: { ...view.copy, refreshing: this.#running.has(repository) } };
+    return { kind: "map", response: { ...view.copy, refreshing: this.#running.has(repository), layout: layouts.get(repository) ?? "layered" } };
+  }
+
+  public async setLayout(repository: string, layout: RepositoryLayout): Promise<"saved" | "unknown" | "unreadable" | "unwritten"> {
+    const known = await this.#known(repository);
+    if (known === undefined) return "unreadable";
+    if (!known) return "unknown";
+    return await this.#options.store.saveLayout(repository, layout) ? "saved" : "unwritten";
   }
 
   /** Resolves once no refresh is running. */
@@ -170,10 +173,20 @@ export class RepositoryMaps {
     await this.settled();
   }
 
+  /** The bundled repository is known even without a sighting. Undefined when the store cannot be read. */
+  async #known(repository: string): Promise<boolean | undefined> {
+    const listing = await this.#options.store.list();
+    if (listing.kind !== "read") return undefined;
+    return repository === this.#bundled() || listing.repositories.some(row => row.repository === repository);
+  }
+
+  #bundled(): string | undefined {
+    return "bundled" in this.#options ? this.#options.bundled : CAIRN_SOURCE_REPOSITORY;
+  }
+
   /** The one place that decides which repository is served from the bundle instead of read from GitHub. */
   #load(repository: string, stored: StoredMap | undefined): View {
-    const bundled = "bundled" in this.#options ? this.#options.bundled : CAIRN_SOURCE_REPOSITORY;
-    return repository === bundled ? BUNDLED_VIEW : storedView(stored);
+    return repository === this.#bundled() ? BUNDLED_VIEW : storedView(stored);
   }
 
   #now(): Date { return this.#options.now?.() ?? new Date(); }

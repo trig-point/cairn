@@ -83,6 +83,7 @@ export {
   type GatewayKeyStoreActionResult,
   type GatewayKeysReconcileActionResult,
 } from "./fleet/gateway-keys.ts";
+export { GEMINI_GATEWAY_MODELS } from "./fleet/gateway-keys.ts";
 export {
   CONNECTOR_CLOSE_REVOKED_CODE,
 

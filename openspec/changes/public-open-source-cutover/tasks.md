@@ -29,6 +29,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [ ] 2.15 On Windows, launch System32 PowerShell explicitly instead of bare `powershell.exe`
 - [ ] 2.16 On Windows with `HOME` unset, fix the gateway key folder test case
 - [ ] 2.17 On windows-latest, the corpus-core "sees an external edit" case passes whatever the clock tick
+- [ ] 2.18 On a slow `windows-latest` runner, the critic-harness review admission test stays within its PowerShell start allowance
 
 ## 3. Private replica install-ops migration
 
@@ -37,7 +38,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 3.3 Initialize private `trig-point/cairn-install-ops` with README and the three called install workflows
 - [x] 3.4 Update replica install tooling to read builds from public GitHub Releases and run from a private repository
 - [x] 3.5 Add the `installed-product` workflow to private `trig-point/cairn-install-ops`
-- [ ] 3.6 Add the `install-runs` workflow to private `trig-point/cairn-install-ops`
+- [x] 3.6 Add the `install-runs` workflow to private `trig-point/cairn-install-ops`
 - [x] 3.7 Add nightly replica jobs, route checks, and watcher silence check to private `trig-point/cairn-install-ops`
 - [x] 3.8 Update the AWS Windows install stack and checker to use GitHub's immutable OIDC subject
 - [x] 3.9 Point the install watcher, AWS setup scripts, and deploy restart dispatch at `trig-point/cairn-install-ops`
@@ -49,6 +50,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 3.15 Keep every build from the last 24 hours in build cleanup, on top of the newest 20, so an install run does not lose the build it is testing
 - [x] 3.16 Let the macOS install health check read the sidecar service file when its logs go through the log writer
 - [x] 3.17 Leave the operator email that setup wrote in place during install runs, and give the test email only to the browser checks' temporary sidecar copy
+- [ ] 3.18 Rebuild both Windows install guests before their 90-day Windows evaluation ends, about Feb 5, 2027
 
 ## 4. Contributor testing documentation
 
@@ -82,6 +84,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
     { "task": "2.15", "ticket": "CAI-6352", "noPr": null, "dependsOn": ["2.11"], "complexity": "judgment", "gate": "none" },
     { "task": "2.16", "ticket": "CAI-6378", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.17", "ticket": "CAI-6440", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.18", "ticket": "CAI-6551", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-6328", "noPr": "OPS", "dependsOn": ["3.9", "3.10"], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6341", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-6342", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": "none" },
@@ -99,6 +102,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
     { "task": "3.15", "ticket": "CAI-6462", "noPr": null, "dependsOn": ["3.9"], "complexity": "standard", "gate": "none" },
     { "task": "3.16", "ticket": "CAI-6463", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.17", "ticket": "CAI-6472", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.18", "ticket": "CAI-6552", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6376", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
