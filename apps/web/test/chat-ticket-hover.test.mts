@@ -366,7 +366,7 @@ void test("on a touch screen a tap opens the compact box, sends one lookup and l
   await tab.close();
 }));
 
-const GITHUB_MESSAGE = "Opened #157 with commit f373c26.\n\n[agent's own link](https://github.com/example/repo/pull/158) is not looked up.";
+const GITHUB_MESSAGE = `Opened #157 with commit f373c26.\n\n[agent's own link](${GITHUB_WEB_ORIGIN}/example/repo/pull/158) is not looked up.`;
 const PULL_REQUEST_TITLE = "Show definitions only on terms, and make web addresses in code links";
 const pullRequest = (facts: Partial<GitHubPullRequest> = {}): GitHubPullRequest => ({
   title: PULL_REQUEST_TITLE,
@@ -504,7 +504,7 @@ void test("a refused GitHub lookup says why, and only one that leaves nothing to
 }, GITHUB_MESSAGE, "example/repo"));
 
 void test("an offline pull request or commit lookup says so and both links still open", () => mount(async (page, host) => {
-  const own = page.locator('a[href="https://github.com/example/repo/pull/158"]');
+  const own = page.locator(`a[href="${GITHUB_WEB_ORIGIN}/example/repo/pull/158"]`);
   assert.equal(await own.getAttribute("aria-haspopup"), null);
   for (const [target, address] of [[pullRequestLink(page), "example/repo/pull/157"], [commitLink(page), "example/repo/commit/f373c26"]] as const) {
     await rest(page, target);
