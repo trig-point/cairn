@@ -62,6 +62,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "fleet.health.get",
   "operator.ask.request",
   "operator.ask.run",
+  "operator.ask.output",
   "operator.ruling.request",
   "director.inbox.request",
   "fleet.rail-groups.request",

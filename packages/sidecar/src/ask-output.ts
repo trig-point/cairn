@@ -1,0 +1,38 @@
+import { closeSync, mkdirSync, openSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+/** Output can hold secrets, so it has a file of its own that no backup copies. */
+export function openAskOutputs(path: string, asks: DatabaseSync): DatabaseSync {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  closeSync(openSync(path, "a", 0o600));
+  const db = new DatabaseSync(path);
+  try {
+    // Removed output must not linger in the file's free pages.
+    db.exec("PRAGMA secure_delete = ON; CREATE TABLE IF NOT EXISTS outputs (ask_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, output TEXT NOT NULL)");
+    // A stop between the two files can leave the output of an ask that was settled.
+    for (const row of db.prepare("SELECT ask_id AS askId FROM outputs").all()) {
+      if (!askIsOpen(asks, String(row.askId))) removeOutput(db, String(row.askId));
+    }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+export const askIsOpen = (asks: DatabaseSync, askId: string): boolean =>
+  asks.prepare("SELECT 1 FROM asks WHERE id = ? AND json_extract(record, '$.status') = 'open'").get(askId) !== undefined;
+
+export function saveOutput(db: DatabaseSync, askId: string, runId: string, output: string): void {
+  db.prepare("INSERT OR REPLACE INTO outputs VALUES (?, ?, ?)").run(askId, runId, output);
+}
+
+export function readOutput(db: DatabaseSync, askId: string): Readonly<{ runId: string; output: string }> | undefined {
+  const row = db.prepare("SELECT run_id AS runId, output FROM outputs WHERE ask_id = ?").get(askId);
+  return row === undefined ? undefined : { runId: String(row.runId), output: String(row.output) };
+}
+
+export function removeOutput(db: DatabaseSync, askId: string): void {
+  db.prepare("DELETE FROM outputs WHERE ask_id = ?").run(askId);
+}
