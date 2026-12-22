@@ -655,3 +655,15 @@ void test("a sign-in that ends while a page is open tells that page at once", as
   assert.deepEqual([state.delays, expiring.take(), gone.take()],
     [[1_000, 1_000], [{ type: "error", requestId: "r", code: "unauthorized", message: "Operator sign-in required" }], []]);
 });
+
+void test("a sign-in that outlasts the longest timer is armed again, not ended", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  const state = world(context);
+  const page = state.page({ accessRequired: true,
+    operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 1_000 + 2 ** 31 + 5_000 } });
+  await page.send({ type: "terminal.list.subscribe" });
+  page.take();
+  context.mock.timers.tick(2 ** 31 - 1);
+  state.expireTimers();
+  assert.deepEqual([state.delays, page.take()], [[2 ** 31 - 1, 5_001], []]);
+});

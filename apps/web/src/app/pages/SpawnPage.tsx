@@ -169,7 +169,7 @@ export function SpawnPage(): React.JSX.Element {
       headerContent={(
         <>
           <FleetCount rows={visibleSnapshot.agents} machineFeeds={visibleSnapshot.feeds} />
-          <span className="text-step--1 text-ink-3">spawn agent</span>
+          <span className="text-step--1 text-ink-3">{choice === "agent" ? "spawn agent" : "open terminal"}</span>
         </>
       )}
       menuItems={[newGroupMenuItem(railGroups.snapshot, "rail")]}
@@ -191,9 +191,11 @@ export function SpawnPage(): React.JSX.Element {
         />
       )}
       center={(
-        <>
-          <SpawnChoice value={choice} onChange={setChoice} />
-          {choice === "terminal" ? <TerminalForm snapshot={visibleSnapshot} /> : (
+        <SpawnChoice
+          value={choice}
+          onChange={setChoice}
+          terminal={<TerminalForm snapshot={visibleSnapshot} />}
+          agent={(
             <SpawnForm
               snapshot={visibleSnapshot}
               initialDraft={initialDraft}
@@ -220,7 +222,7 @@ export function SpawnPage(): React.JSX.Element {
               }}
             />
           )}
-        </>
+        />
       )}
       bottomStrip={<MachineFeedsStrip feeds={visibleSnapshot.feeds} />}
     />

@@ -43,6 +43,7 @@ export function WorkingDirectoryPicker({
   unavailableReason = null,
   onChange,
   error,
+  fieldId = "spawn-working-directory",
 }: {
   readonly machine: string;
   readonly value: string;
@@ -51,6 +52,8 @@ export function WorkingDirectoryPicker({
   readonly unavailableReason?: string | null;
   readonly onChange: (value: string) => void;
   readonly error: string | null;
+  /** Set where a second picker is mounted on the page, so their labels stay apart. */
+  readonly fieldId?: string;
 }): React.JSX.Element {
   const directoryTransport = useDirectoryTransport();
   const [pickerState, dispatchPicker] = useReducer(directoryPickerReducer, initialDirectoryPickerState);
@@ -135,9 +138,9 @@ export function WorkingDirectoryPicker({
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2">
-      <label htmlFor="spawn-working-directory">working directory</label>
+      <label htmlFor={fieldId}>working directory</label>
       <div className="flex gap-2">
-        <input data-walk="spawn-working-directory" id="spawn-working-directory" className="min-w-0 pointer-coarse:min-w-[44px] flex-1 border border-border-strong bg-bg px-3 py-2 text-ink outline-accent" value={value} onChange={(changeEvent) => onChange(changeEvent.currentTarget.value)} disabled={disabled} placeholder={machine === "" ? "relative to the spawn root" : "/workspace/project"} onBlur={resolveTypedPath} />
+        <input data-walk={fieldId} id={fieldId} className="min-w-0 pointer-coarse:min-w-[44px] flex-1 border border-border-strong bg-bg px-3 py-2 text-ink outline-accent" value={value} onChange={(changeEvent) => onChange(changeEvent.currentTarget.value)} disabled={disabled} placeholder={machine === "" ? "relative to the spawn root" : "/workspace/project"} onBlur={resolveTypedPath} />
         <button className="border border-border-strong px-3 py-2 text-ink" type="button" onClick={openPicker} disabled={disabled || machine.length === 0 || !canBrowse}>browse</button>
       </div>
       {unavailableReason === null ? null : <span className="text-step--1 text-caution" role="alert">{unavailableReason}</span>}

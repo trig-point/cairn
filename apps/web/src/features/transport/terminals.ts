@@ -78,7 +78,9 @@ export function createTerminalTransport(send: (text: string) => boolean) {
       }
       const request = pending.get(message.requestId);
       if (request === undefined) return message.type !== "error";
-      request.settle(message.type === "error" ? message.message : null);
+      // A pending row is not an end: the attempt keeps its ID until the terminal is open.
+      request.settle(message.type === "error" ? message.message
+        : message.type === "terminal.opened" && message.terminal.state === "pending" ? "Terminal is still opening" : null);
       return true;
     },
   };

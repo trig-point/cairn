@@ -148,7 +148,13 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
   const atSignInEnd = (context: RouterHandlerContext, tell: () => void): (() => void) => {
     const expiresAt = context.operatorAccess?.expiresAt;
     if (expiresAt === undefined) return () => undefined;
-    return (options.fenceTimer ?? realInputTimer)(tell, Math.min(Math.max(expiresAt - Date.now(), 0), 2 ** 31 - 1));
+    // A wait longer than the longest timer fires early, while the sign-in is still good.
+    const arm = (): (() => void) => (options.fenceTimer ?? realInputTimer)(() => {
+      if (live(context)) disarm = arm();
+      else tell();
+    }, Math.min(Math.max(expiresAt - Date.now(), 0), 2 ** 31 - 1));
+    let disarm = arm();
+    return () => disarm();
   };
 
   const subscribe = (requestId: string, context: RouterHandlerContext): void => {

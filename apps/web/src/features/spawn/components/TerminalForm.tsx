@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 
 import type { FleetSnapshot, MachineFeed } from "../../../shared/fleet/model.js";
 import { useTerminalClient } from "../../../shared/fleet/terminals.ts";
@@ -30,6 +30,11 @@ export function TerminalForm({ snapshot, initialDraft }: TerminalFormProps): Rea
   const opening = status === "opening";
   const ready = feed?.feed === "live" && feed.terminals === true;
 
+  useEffect(() => attempt?.watch((label) => {
+    setDraft((current) => current.label.trim() === label ? { ...current, label: "" } : current);
+    setStatus("opened");
+  }), [attempt]);
+
   const update = (fields: Partial<TerminalDraft>): void => {
     setDraft((current) => ({ ...current, ...fields }));
     setStatus("idle");
@@ -52,7 +57,7 @@ export function TerminalForm({ snapshot, initialDraft }: TerminalFormProps): Rea
         <label className={labelClass}>
           machine
           <select className={inputClass} value={draft.nodeId} disabled={opening}
-            onChange={(event) => update({ nodeId: event.currentTarget.value })}>
+            onChange={(event) => update({ nodeId: event.currentTarget.value, workingDirectory: "" })}>
             <option value="">select a machine</option>
             {machines.map((option) => (
               <option key={option.machine} value={option.machine} disabled={option.feed?.feed !== "live"}>
@@ -60,7 +65,7 @@ export function TerminalForm({ snapshot, initialDraft }: TerminalFormProps): Rea
               </option>
             ))}
           </select>
-          {needsUpdate(feed) ? <span className="text-caution">Update Cairn on {feed?.machineName ?? feed?.machine}</span> : null}
+          {needsUpdate(feed) ? <span className="text-caution" role="status">Update Cairn on {feed?.machineName ?? feed?.machine}</span> : null}
         </label>
         <WorkingDirectoryPicker
           machine={draft.nodeId}
@@ -70,6 +75,7 @@ export function TerminalForm({ snapshot, initialDraft }: TerminalFormProps): Rea
           unavailableReason={draft.nodeId === "" ? null : missingDirectoryCapability(feed)}
           onChange={(workingDirectory) => update({ workingDirectory })}
           error={null}
+          fieldId="terminal-folder"
         />
         <label className={labelClass}>
           label (optional)

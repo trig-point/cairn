@@ -95,7 +95,8 @@ Each `agent.feed.status` server message may carry an optional `actionCapabilitie
 same closed action set. The sidecar emits it for the machine identified by `nodeId` after accepting
 the connector hello; absence or an empty array means that no remote action is supported. Consumer
 wiring remains in the connector and web action tasks. The status carries `terminals: true` for a
-machine whose terminals can be listed.
+machine whose terminals can be listed. When the operator's sign-in ends, a subscribed terminal list
+gets one `unauthorized` error and no more lists.
 
 Sensitive keys `message`, `path`, `stack`, `absolutePath`, `workingDirectory`, and `cwd` are a
 deliberate exception to the known-frame unknown-field rule: a refusal reply is rejected when any of

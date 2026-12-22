@@ -30,7 +30,13 @@ const ROW = { id: "one", nodeId: "mac", folder: "/work/build", label: "build", o
 
 function connected() {
   const sent: ClientMessage[] = [];
-  const transport = createTerminalTransport((text) => { sent.push(clientMessageSchema.parse(JSON.parse(text))); return true; });
+  // The schema drops unknown keys, so the frame is kept as it was sent and only checked against it.
+  const transport = createTerminalTransport((text) => {
+    const frame = JSON.parse(text) as ClientMessage;
+    clientMessageSchema.parse(frame);
+    sent.push(frame);
+    return true;
+  });
   transport.connect();
   transport.client.subscribe(() => undefined);
   const listRequest = sent[0];
@@ -187,4 +193,31 @@ void test("closing asks first, in the row's place", () => {
   const asking = renderToStaticMarkup(createElement(groupModule.TerminalRow,
     { terminal: ROW, machineName: "m1", confirming: true, problem: undefined, onAsk: () => undefined, onClose: () => undefined, onCancel: () => undefined }));
   assert.match(asking, />Close build\?<.*>Close<.*>Cancel</su);
+});
+
+void test("a refused open and close answer with the sidecar's words", async () => {
+  const { client, receive, lastId } = connected();
+  const opening = client.open({ id: "one", nodeId: "mac", workingDirectory: "nowhere" });
+  receive({ type: "error", requestId: lastId(), code: "validation-failed", message: "Folder is invalid" });
+  const closing = client.close("one");
+  receive({ type: "error", requestId: lastId(), code: "not-found", message: "Close this terminal in Herdr" });
+  assert.deepEqual([await opening, await closing], ["Folder is invalid", "Close this terminal in Herdr"]);
+});
+
+void test("a pending answer keeps the ID, and the list showing it open ends the attempt", async () => {
+  const { sent, client, list, receive, lastId } = connected();
+  let ids = 0;
+  const attempt = createTerminalAttempt(client, () => `id-${String(++ids)}`);
+  const opened: string[] = [];
+  attempt.watch((label) => opened.push(label));
+  const draft = { nodeId: "mac", workingDirectory: "build", label: "logs" };
+  const first = attempt.open(draft);
+  receive({ type: "terminal.opened", requestId: lastId(), terminal: { ...ROW, id: "id-1", state: "pending" } });
+  assert.equal(await first, "Terminal is still opening");
+  list({ ...ROW, id: "id-1", state: "pending" });
+  assert.deepEqual(opened, []);
+  list({ ...ROW, id: "id-1" });
+  assert.deepEqual(opened, ["logs"]);
+  void attempt.open(draft);
+  assert.deepEqual(sent.filter((message) => message.type === "terminal.open").map((message) => message.id), ["id-1", "id-2"]);
 });
