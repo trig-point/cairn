@@ -2505,3 +2505,20 @@ void test("a judge tier is all four fields, or only the model and effort a repla
   assert.equal(reply({ ...recorded, pool: "dollars" }), undefined);
   assert.equal(reply({ ...recorded, route: "direct" }), undefined);
 });
+
+void test("an expected terminal id survives parsing on every frame that carries one", () => {
+  const base = { type: "connector.action.request", requestId: "r", nodeId: "n", budgetMs: 1_000, fence: 1, daemonGeneration: 1 };
+  const payloads = {
+    "pane.input": { paneId: "p", text: "a" },
+    "pane.keys": { paneId: "p", keys: ["enter"] },
+    "pane.read": { paneId: "p", source: "visible", lines: 10 },
+    "pane.close": { paneId: "p" },
+    "pane.resize": { paneId: "p", columns: 100, rows: 30 },
+  };
+  for (const [action, payload] of Object.entries(payloads)) {
+    const frame = { ...base, action, payload: { ...payload, expectedTerminalId: "term-a" } };
+    assert.deepEqual(parseSidecarFrame(JSON.stringify(frame)), frame, action);
+  }
+  const observe = { type: "connector.observe.open", observationId: "o", sessionId: "s", paneId: "p", expectedTerminalId: "term-a" };
+  assert.deepEqual(parseSidecarFrame(JSON.stringify(observe)), observe);
+});
