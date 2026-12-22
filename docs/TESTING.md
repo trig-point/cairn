@@ -195,6 +195,7 @@ On Windows the process guard counts the `powershell.exe` processes each test fil
 | `packages/fleet-settings` | `test/` | Settings templates: merge, parse, and the pinned-value record |
 | `packages/knowledge-model` | `test/` | Topic and term identity, observations and their store |
 | `packages/agent-environment` | `test/` | Reporting missing agent programs, their resolved paths, and pinned Node versions |
+| `packages/chat-view` | `test/` | The Chat View package: what the code block's copy button copies |
 | `packages/journeys` | `test/` | The black-box journeys described above, plus unit tests for the harness and the install drivers |
 | `scripts/` | `scripts/**/*.test.mts` | The CI scripts and workflows themselves: package selection, nightly selection, `ci-result`, runner rules, guardrails, config guards. Run by `pnpm test:scripts` in `checks` |
 

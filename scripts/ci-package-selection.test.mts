@@ -30,7 +30,7 @@ void test("each package belongs to exactly one build-test job", () => {
   const docs = selectionOutputs(["docs/setup.md"], selectPackages(["docs/setup.md"], packages));
   assert.equal(docs.cli_reason, "docs-only");
   assert.equal(docs.sidecar_reason, "docs-only");
-  const owners = { cli: ["cli"], sidecar: ["sidecar"], rest: ["agent-environment", "connector", "contract", "core", "corpus-core", "critic-harness", "fleet-settings", "herdr-client", "host-service", "journeys", "knowledge-model", "mcp", "model-relay", "movement", "notify", "readiness", "review-store", "web"] };
+  const owners = { cli: ["cli"], sidecar: ["sidecar"], rest: ["agent-environment", "chat-view", "connector", "contract", "core", "corpus-core", "critic-harness", "fleet-settings", "herdr-client", "host-service", "journeys", "knowledge-model", "mcp", "model-relay", "movement", "notify", "readiness", "review-store", "web"] };
   const real = readPackages(process.cwd()).map((entry) => entry.name).sort();
   assert.deepEqual(Object.values(owners).flat().map((name) => `@cairn/${name}`).sort(), real);
   for (const [job, names] of Object.entries(owners)) {
@@ -110,4 +110,10 @@ void test("Fast CI skips the nightly scan by name, and a push, an empty diff and
   const skipped = selectionOutputs(paths, selectPackages(paths, packages), "skipped");
   assert.equal(skipped.nightly_touched, "skipped");
   assert.equal(skipped.windows, "false");
+});
+void test("a change in the Chat View package alone starts the web tests", () => {
+  const paths = ["packages/chat-view/src/CodeBlockCopy.tsx"];
+  const selection = selectPackages(paths, readPackages(process.cwd()));
+  assert.ok(selection.packages.includes("@cairn/web"));
+  assert.equal(selectionOutputs(paths, selection).web_tests, "true");
 });

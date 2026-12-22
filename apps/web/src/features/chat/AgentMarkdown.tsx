@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 
 import { rehypeImagesAsLinks, type ImagePolicy } from "../../shared/markdownImages.ts";
 import type { GlossarySource } from "../transport/index.ts";
-import { CodeBlockWithCopy } from "./CodeBlockCopy.tsx";
+import { CodeBlockWithCopy } from "@cairn/chat-view/CodeBlockCopy";
 import { GlossaryTerm } from "./GlossaryPopover.tsx";
 import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "./localLinks.ts";
 import { markdownBudgetExceeded } from "./markdownBudget.ts";

@@ -2,15 +2,16 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 import test from "node:test";
-import { findRawColorLiterals, collectSourceFiles } from "./support/raw-color-scan.mts";
+import { findRawColorLiterals, collectSourceFiles, browserSourceRoots } from "./support/raw-color-scan.mts";
 
 const appRoot = resolve(import.meta.dirname, "..");
-const sourceRoot = resolve(appRoot, "src");
 
 void test("browser source keeps raw colors in the token stylesheet", async () => {
-  const sourceFilePaths = await collectSourceFiles(sourceRoot);
-  if (sourceFilePaths.length === 0) {
-    throw new Error("raw-color guard found no browser source files");
+  const sourceFilePaths: string[] = [];
+  for (const sourceRoot of browserSourceRoots) {
+    const found = await collectSourceFiles(sourceRoot);
+    assert.ok(found.length > 0, `raw-color guard found no browser source files under ${sourceRoot}`);
+    sourceFilePaths.push(...found);
   }
 
   const findings: string[] = [];

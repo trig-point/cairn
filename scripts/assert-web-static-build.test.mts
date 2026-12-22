@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
 
-import { assertWebStaticBuild } from "./assert-web-static-build.mts";
+import { assertPackageStylesBuilt, assertWebStaticBuild } from "./assert-web-static-build.mts";
 
 function withTemporaryBuildOutput(callback: (buildOutputPath: string) => void): void {
   const temporaryRoot = mkdtempSync(join(tmpdir(), "cairn-static-build-"));
@@ -39,5 +39,15 @@ void test("CAI-5410: rejects tracked work sample data in a production chunk", ()
     mkdirSync(join(buildOutputPath, "assets"));
     writeFileSync(join(buildOutputPath, "assets/index-sample.js"), 'const workspace = "cairn-tracked-work-sample";');
     assert.throws(() => assertWebStaticBuild(buildOutputPath), /tracked work sample data found: assets\/index-sample\.js/u);
+  });
+});
+
+void test("requires the Chat View package's classes in the built styles", () => {
+  withTemporaryBuildOutput((buildOutputPath) => {
+    const styles = join(buildOutputPath, "index.css");
+    writeFileSync(styles, ".border-border{border-color:var(--color-border)}");
+    assert.throws(() => assertPackageStylesBuilt(buildOutputPath), /@source line/u);
+    writeFileSync(styles, ".\\!border-transparent{border-color:#0000!important}");
+    assert.doesNotThrow(() => assertPackageStylesBuilt(buildOutputPath));
   });
 });

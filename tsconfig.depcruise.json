@@ -5,6 +5,7 @@
     "paths": {
       "@/*": ["apps/web/src/*"],
       "@cairn/agent-environment": ["packages/agent-environment/src/index.ts"],
+      "@cairn/chat-view/CodeBlockCopy": ["packages/chat-view/src/CodeBlockCopy.tsx"],
       "@cairn/cli": ["packages/cli/src/bin.ts"],
       "@cairn/connector": ["packages/connector/src/index.ts"],
       "@cairn/contract": ["packages/contract/src/index.ts"],
