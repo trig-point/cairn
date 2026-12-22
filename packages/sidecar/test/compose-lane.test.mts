@@ -258,6 +258,12 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
       if (report?.holdReply?.(request) === true) return;
       const result = steppedReviewReply(request) ?? (request.action === "pane.read"
         ? { text: paneText + "\n" + composer, truncated: false } : { accepted: true });
+      // A refusal, so a read that reaches the connector is told apart from one the sidecar turns away.
+      if (request.action === "transcript.read") {
+        control.send(serializeFrame({ type: "connector.action.reply", requestId: request.requestId, action: request.action,
+          outcome: "refused", reason: { code: "reader-unavailable" } }));
+        return;
+      }
       control.send(serializeFrame({ type: "connector.action.reply", requestId: request.requestId, action: request.action,
         ...(report?.unsupportedClose && request.action === "pane.close"
           ? { outcome: "unsupported", reason: { code: "unsupported-action" } } : { outcome: "ok", result }) } as ConnectorActionReplyFrame));
@@ -266,6 +272,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
       type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
       daemonProtocolVersion: 20, capabilities: ["pane.input", "agent.prompt", "pane.keys", "pane.read",
         ...(report?.autoCloseConfig !== undefined ? ["pane.close"] : []),
+        ...(report?.terminalPane ? ["transcript.read"] : []),
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
       ...(report?.boundPrompt === true ? { boundPrompt: true } : {}),
       ...(report?.reviewCheckpoint ? { reviewRoundCheckpoint: 1, reviewRoundReceiptLookup: 1, reviewRoundWrite: true } : {}),
@@ -431,6 +438,51 @@ void test("a composed sidecar keeps a recorded terminal's pane for the operator"
   const kept = database.prepare("SELECT node_id FROM terminals ORDER BY node_id").all().map(row => row.node_id);
   database.close();
   assert.deepEqual(kept, [LANE_NODE_ID, "removed-member"]);
+});
+
+void test("a lane gets no row and no lease frame of an agent in a terminal, and the operator gets all three", async (context) => {
+  const world = await startWorld(context, { usage: true }, { terminalPane: true });
+  const holder = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  const watcher = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  const lane = await openLane(world);
+  // Both are open before the claim, so each would get its broadcast; the watcher and lane then get the replay.
+  const lease = { nodeId: LANE_NODE_ID, sessionId: SESSION_ID };
+  const frames = (messages: readonly ServerMessage[]) => messages.filter(message =>
+    message.type.startsWith("lease.") || ("sessionId" in message && message.sessionId === SESSION_ID)).map(message => message.type);
+  holder.socket.send(JSON.stringify({ type: "lease.claim", requestId: "claim", ...lease }));
+  await waitFor(() => replyTo(holder.messages, "claim", "lease.granted") !== undefined, "the holder's lease");
+  for (const connection of [watcher, lane]) {
+    connection.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+    await waitFor(() => connection.messages.some(message => message.type === "agent.feed.status" && message.nodeId === LANE_NODE_ID), "the first answer");
+  }
+  assert.deepEqual(frames(watcher.messages), ["lease.granted", "lease.granted", "agent.state"]);
+  const granted = replyTo(holder.messages, "claim", "lease.granted");
+  if (granted?.type !== "lease.granted") throw new Error("no lease");
+  holder.socket.send(JSON.stringify({ type: "lease.release", requestId: "release", ...lease, epoch: granted.epoch }));
+  await waitFor(() => frames(watcher.messages).includes("lease.released"), "the broadcast to the operator");
+  // The lane's own refusal is sent after the broadcast would have been.
+  lane.socket.send(JSON.stringify({ type: "lease.claim", requestId: "lane-claim", ...lease }));
+  await waitFor(() => lane.messages.some(message => "requestId" in message && message.requestId === "lane-claim"), "the lane's reply");
+  assert.deepEqual(frames(lane.messages), []);
+});
+
+void test("a lane cannot read the transcript of an agent that departed a terminal, and the operator can", async (context) => {
+  const world = await startWorld(context, { usage: true }, { terminalPane: true });
+  const operator = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  const lane = await openLane(world);
+  operator.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+  await waitFor(() => operator.messages.some(message => message.type === "agent.state" && message.sessionId === SESSION_ID), "the agent");
+  world.control.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents: [] } }));
+  await waitFor(() => operator.messages.some(message => message.type === "agent.gone"), "the departure");
+  const read = async (connection: typeof lane) => {
+    connection.socket.send(JSON.stringify({ type: "transcript.read", requestId: "read", nodeId: LANE_NODE_ID, sessionId: SESSION_ID,
+      vendor: "claude", direction: "before", limit: 10 }));
+    await waitFor(() => replyTo(connection.messages, "read", "error") !== undefined, "the read's reply");
+    const reply = replyTo(connection.messages, "read", "error");
+    return reply?.type === "error" ? reply.code : undefined;
+  };
+  assert.equal(await read(lane), "not-found");
+  assert.equal(await read(operator), "transcript-refused");
 });
 
 function replyTo(messages: readonly ServerMessage[], requestId: string, type: string): ServerMessage | undefined {
