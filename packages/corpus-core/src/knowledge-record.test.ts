@@ -169,6 +169,10 @@ it("creates a confirmed topic with no level and returns it again on a repeat", a
 	for (const log of ["calibration.jsonl", "observations.jsonl"]) {
 		await expect(lstat(join(directory, log))).rejects.toMatchObject({code: "ENOENT"});
 	}
+	const read = await knowledgeReadHandler(() => Promise.resolve(scratch))({topic: {corpus_slug: "raft"}});
+	const answer = JSON.parse(read.content[0].text) as {status: string; reason?: string};
+	expect(answer).toMatchObject({status: "no-data"});
+	expect(answer.reason).not.toBe("unknown-topic");
 });
 
 it("adds a confirmed name to a picked topic, with no observation, and audits it", async () => {

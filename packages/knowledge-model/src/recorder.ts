@@ -181,7 +181,8 @@ function assertNamesHeld(state: IdentityState, held: TopicRecord, topic: Recorde
   const missing = [...named, ...(topic.surfaceForms ?? [])]
     .filter((name) => !topicMatches(held, normalizeSurfaceForm(name)));
   if (missing.length === 0) return;
-  const message = `topic ${held.displayName} (${held.id}) does not hold the name ${missing.join(", ")}`;
+  const nextStep = "confirm the name with the operator and add it with knowledge_name_topic, or leave it out";
+  const message = `topic ${held.displayName} (${held.id}) does not hold the name ${missing.join(", ")}; ${nextStep}`;
   refuse("topic-name-not-held", message, held.id);
 }
 

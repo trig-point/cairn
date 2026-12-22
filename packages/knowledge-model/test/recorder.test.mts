@@ -745,6 +745,19 @@ void test("a creation that matches only part of a topic is refused", async (cont
   }
 });
 
+// Only an older log holds two topics with one name, so it is written directly.
+void test("a creation never converges on a name two topics share", async () => {
+  const logs = await createLogs();
+  const [firstId, secondId] = [mintTopicId(), mintTopicId()];
+  for (const [topicId, corpusSlug] of [[firstId, "raft"], [secondId, null]] as const) {
+    await appendFile(logs.identityPath, `${JSON.stringify({type: "topic-created", topicId, displayName: "Raft", surfaceForms: [], corpusSlug})}\n`);
+  }
+  const before = await logs.read();
+
+  await assert.rejects(() => recordNewTopic(logs.dependencies, {...raft, surfaceForms: []}), rejectsWith("topic-name-held", firstId));
+  assert.deepEqual(await logs.read(), before);
+});
+
 void test("a failed topic creation names no topic unless its line landed", async () => {
   const logs = await createLogs();
   const real = logs.identityStore;
@@ -771,7 +784,11 @@ void test("a statement with names the matched topic lacks is refused", async (co
 
   for (const {name, subject} of subjects) {
     await context.test(name, async () => {
-      await assert.rejects(() => recordKnowledgeStatement(logs.dependencies, statement({subject})), rejectsWith("topic-name-not-held", topicId));
+      await assert.rejects(() => recordKnowledgeStatement(logs.dependencies, statement({subject})), (error: unknown) => {
+        rejectsWith("topic-name-not-held", topicId)(error);
+        assert.match((error as Error).message, /add it with knowledge_name_topic, or leave it out/u);
+        return true;
+      });
       assert.deepEqual(await logs.read(), before);
     });
   }

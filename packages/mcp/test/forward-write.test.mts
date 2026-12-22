@@ -117,6 +117,17 @@ void test("knowledge_name_topic relays the naming and returns the host's identit
 	}
 });
 
+void test("an unconfirmed naming says to re-submit the name", async () => {
+	const {forwardWrite, home} = await forwarderFor({nodeId: "member", canonicalNodeId: "stopping"});
+	try {
+		const outcome = await forwardWrite("knowledge_name_topic", {name: "Raft", operator_confirmed: true, new_topic_confirmed: true});
+		assert.ok(outcome.outcome === "failed" && outcome.code === "delivery-unconfirmed");
+		assert.match(outcome.message, /\. Re-submit the same name with a new operation_id\.$/u);
+	} finally {
+		await rm(home.XDG_CONFIG_HOME, {recursive: true, force: true});
+	}
+});
+
 void test("aidb_write off the canonical machine sends one request to this machine's connector relay", async () => {
 	const {forwardWrite} = await forwarderFor({nodeId: "gpu-box", canonicalNodeId: "mac"});
 	const outcome = await forwardWrite("aidb_write", {

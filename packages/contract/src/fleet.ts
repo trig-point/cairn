@@ -349,7 +349,7 @@ export type { ClaudeResumeProfileStatus } from "./fleet/claude-resume.ts";
 export { SIGN_IN_PAIR_MAX_AGE_MS, type CurrentSignInPair, type SignInPairReply, type SignInPairRequest } from "./fleet/sign-in-pair.ts";
 export { isSingleUseObservationId, singleUseObservationBase, singleUseObservationId } from "./fleet/observation-id.ts";
 export {
-  KNOWLEDGE_READ_UPGRADE_REQUIRED, KNOWLEDGE_RECORD_TEXT_BYTES, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, KNOWLEDGE_RESUBMIT,
+  KNOWLEDGE_READ_UPGRADE_REQUIRED, KNOWLEDGE_RECORD_TEXT_BYTES, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, KNOWLEDGE_RESUBMIT, KNOWLEDGE_NAME_RESUBMIT,
   isQuizEvent, isQuizWrite, knowledgeReadInputSchema, knowledgeRecordInputSchema, type KnowledgeReadInput,
   isTopicNaming, knowledgeNameReceiptSchema, knowledgeNameTopicInputSchema,
   type KnowledgeNameReceipt, type KnowledgeNameTopicInput,

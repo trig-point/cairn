@@ -4,13 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { CORPUS_RELAY_LOCAL_ERROR_CODES, type CorpusWriteActionPayload, type CorpusWriteActionResult } from "@cairn/contract/fleet";
+import {
+  CORPUS_RELAY_LOCAL_ERROR_CODES, knowledgeNameReceiptSchema, knowledgeRecordReceiptSchema, type CorpusWriteActionPayload, type CorpusWriteActionResult,
+} from "@cairn/contract/fleet";
 import { formatWriteRefusal, type WriteErrorCode } from "@cairn/corpus-core/errors";
 import { forwardedToolResult } from "@cairn/corpus-core/write-forwarding";
 import fc from "fast-check";
 import {
   GUARD_REFUSAL_PROSE,
   interpretPublisherReply,
+  KNOWLEDGE_REPLIES,
   isDefinitePublisherReply,
   isUnconfirmedPublisherCode,
   publisherReplyKind,
@@ -56,6 +59,13 @@ void test("a topic naming calls its own tool and requires that tool's audit line
   assert.deepEqual(parse(audit), {outcome: "knowledge-topic-named", receipt});
   assert.equal(isDefinitePublisherReply(parse(audit)), true);
   assert.equal(parse({...audit, tool: "knowledge_record"}).outcome, "unreadable");
+});
+
+void test("each knowledge write reads its own receipt and audit outcome", () => {
+  assert.deepEqual(KNOWLEDGE_REPLIES, {
+    "knowledge-record": {schema: knowledgeRecordReceiptSchema, outcome: "knowledge-recorded"},
+    "knowledge-name": {schema: knowledgeNameReceiptSchema, outcome: "knowledge-topic-named"},
+  });
 });
 
 function capturedCase(name: string): CapturedCase {

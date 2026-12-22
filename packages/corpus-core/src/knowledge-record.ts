@@ -113,7 +113,7 @@ export async function knowledgeStores(directory: string) {
 type KnowledgeStores = Omit<Awaited<ReturnType<typeof knowledgeStores>>, "paths">;
 
 /** Runs one knowledge write on the corpus host: authorized, locked, with its folder synced first. */
-async function writeOnHost<T>(root: string, tool: string, source: string, write: (stores: KnowledgeStores) => Promise<T>): Promise<T> {
+async function writeOnHost<Written>(root: string, tool: string, source: string, write: (stores: KnowledgeStores) => Promise<Written>): Promise<Written> {
 	const authorizedRoot = await assertWriteAuthorized(root);
 	return runInboxPromotion(() => withCorpusWriteLock(new NodeCorpusWriteLock(), `${KNOWLEDGE_DIRECTORY}/`, async () => {
 		const directory = await assertKnowledgeDirectory(authorizedRoot);

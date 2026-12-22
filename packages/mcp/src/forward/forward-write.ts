@@ -6,7 +6,7 @@ import {randomUUID} from "node:crypto";
 
 import type {CorpusWriteToolName, ForwardOutcome, ForwardWrite} from "@cairn/corpus-core";
 import {isCorpusOperationId} from "@cairn/contract";
-import {CORPUS_RELAY_LOCAL_VERSION, KNOWLEDGE_RESUBMIT, knowledgeNameReceiptSchema, knowledgeRecordReceiptSchema, parseCorpusRelayLocalRequest, type CorpusRelayLocalRequest, type CorpusWriteKind} from "@cairn/contract/fleet";
+import {CORPUS_RELAY_LOCAL_VERSION, KNOWLEDGE_NAME_RESUBMIT, KNOWLEDGE_RESUBMIT, knowledgeNameReceiptSchema, knowledgeRecordReceiptSchema, parseCorpusRelayLocalRequest, type CorpusRelayLocalRequest, type CorpusWriteKind} from "@cairn/contract/fleet";
 
 import type {StalenessVerdict} from "../bundle-staleness.ts";
 import {exchangeCorpusRelay, type ExchangeResult} from "./relay-client.ts";
@@ -201,7 +201,8 @@ function localWriteOutcome(staleness: StalenessVerdict, callerOperationId: strin
 }
 
 function unconfirmedMessage(tool: CorpusWriteToolName, message: string): string {
-	return isKnowledgeTool(tool) ? `${message.replace(/\.$/u, "")}. ${KNOWLEDGE_RESUBMIT}`
+	const resubmit = tool === "knowledge_name_topic" ? KNOWLEDGE_NAME_RESUBMIT : KNOWLEDGE_RESUBMIT;
+	return isKnowledgeTool(tool) ? `${message.replace(/\.$/u, "")}. ${resubmit}`
 		: `${message}. Retry with the same operation_id to get its recorded result; a new ID can repeat the change.`;
 }
 

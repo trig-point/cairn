@@ -6,6 +6,7 @@ export const KNOWLEDGE_RECORD_TEXT_BYTES = 16 * 1024;
 export const KNOWLEDGE_RECORD_UPGRADE_REQUIRED = "knowledge-record-upgrade-required";
 export const KNOWLEDGE_READ_UPGRADE_REQUIRED = "knowledge-read-upgrade-required";
 export const KNOWLEDGE_RESUBMIT = "Re-submit the same statement with a new operation_id.";
+export const KNOWLEDGE_NAME_RESUBMIT = "Re-submit the same name with a new operation_id.";
 
 const text = z.string().max(KNOWLEDGE_RECORD_TEXT_BYTES).refine(value => value.trim().length > 0);
 const knowledgeId = z.uuid().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu);

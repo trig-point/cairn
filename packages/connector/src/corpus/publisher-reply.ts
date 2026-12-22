@@ -28,7 +28,7 @@ export function publisherReplyKind(payload: CorpusWriteActionPayload): Publisher
   return payload.kind === "knowledge-record" && isTopicNaming(payload.statement) ? "knowledge-name" : payload.kind;
 }
 
-const KNOWLEDGE_REPLIES = {
+export const KNOWLEDGE_REPLIES = {
   "knowledge-record": {schema: knowledgeRecordReceiptSchema, outcome: "knowledge-recorded"},
   "knowledge-name": {schema: knowledgeNameReceiptSchema, outcome: "knowledge-topic-named"},
 } as const;
@@ -137,7 +137,7 @@ export function publisherToolCall(payload: CorpusWriteActionPayload): Readonly<{
         }),
       };
     case "knowledge-record":
-      return {toolName: PUBLISHER_TOOL_BY_KIND[isTopicNaming(payload.statement) ? "knowledge-name" : payload.kind], toolArguments: definedEntries({
+      return {toolName: PUBLISHER_TOOL_BY_KIND[publisherReplyKind(payload)], toolArguments: definedEntries({
         ...payload.statement, operation_id: payload.operationId,
       })};
   }
