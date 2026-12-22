@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import { MAX_CONTENT_BYTES } from "@cairn/corpus-core/inbox-publisher";
 import {
+  isQuizEvent,
   KNOWLEDGE_RECORD_UPGRADE_REQUIRED,
   type ConnectorCorpusWriteFrame,
   type CorpusRelayErrorCode,
@@ -25,6 +26,7 @@ export type CorpusWriteHandlerOptions = Readonly<{
   canonicalNodeId: string;
   capabilitiesFor: (nodeId: string) => readonly UplinkActionName[] | undefined;
   supportsKnowledgeRecord?: (nodeId: string) => boolean;
+  supportsKnowledgeQuiz?: (nodeId: string) => boolean;
   isConnectedFor: (nodeId: string) => boolean;
   callDeadlineMs: number;
   clock?: MonotonicClock | undefined;
@@ -105,6 +107,7 @@ export class CorpusWriteHandler {
   readonly #canonicalNodeId: string;
   readonly #capabilitiesFor: CorpusWriteHandlerOptions["capabilitiesFor"];
   readonly #supportsKnowledgeRecord: CorpusWriteHandlerOptions["supportsKnowledgeRecord"];
+  readonly #supportsKnowledgeQuiz: CorpusWriteHandlerOptions["supportsKnowledgeQuiz"];
   readonly #isConnectedFor: CorpusWriteHandlerOptions["isConnectedFor"];
   readonly #callDeadlineMs: number;
   readonly #clock: MonotonicClock;
@@ -118,6 +121,7 @@ export class CorpusWriteHandler {
     this.#canonicalNodeId = options.canonicalNodeId;
     this.#capabilitiesFor = options.capabilitiesFor;
     this.#supportsKnowledgeRecord = options.supportsKnowledgeRecord;
+    this.#supportsKnowledgeQuiz = options.supportsKnowledgeQuiz;
     this.#isConnectedFor = options.isConnectedFor;
     this.#callDeadlineMs = options.callDeadlineMs;
     this.#clock = options.clock ?? monotonicNowMs;
@@ -171,7 +175,7 @@ export class CorpusWriteHandler {
       deadline,
       timer: this.#timer,
       runReady: () => {
-        const refusal = this.#dispatchRefusal(nodeId, payload.kind);
+        const refusal = this.#dispatchRefusal(nodeId, payload);
         if (refusal !== undefined) return { kind: "completed", reply: refusal };
         return {
           kind: "dispatched",
@@ -227,9 +231,10 @@ export class CorpusWriteHandler {
     }
   }
 
-  #dispatchRefusal(nodeId: string, kind: CorpusWriteActionPayload["kind"]): CorpusRelayResult | undefined {
+  #dispatchRefusal(nodeId: string, payload: CorpusWriteActionPayload): CorpusRelayResult | undefined {
     if (!this.#isConnectedFor(nodeId)) return canonicalUnreachable(nodeId);
-    if (kind === "knowledge-record" && this.#supportsKnowledgeRecord?.(nodeId) !== true) {
+    if (payload.kind === "knowledge-record" && (this.#supportsKnowledgeRecord?.(nodeId) !== true
+      || isQuizEvent(payload.statement.event) && this.#supportsKnowledgeQuiz?.(nodeId) !== true)) {
       return relayError(KNOWLEDGE_RECORD_UPGRADE_REQUIRED, `Upgrade the connector on corpus host ${nodeId} to record knowledge. Nothing was sent.`);
     }
     if (!(this.#capabilitiesFor(nodeId) ?? []).includes("corpus.write")) {

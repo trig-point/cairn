@@ -117,6 +117,7 @@ function dialLeg(memory: MemoryUplink, credential: MachineCredential, options: R
   knowledgeRecord?: true;
   knowledgeRead?: true;
   knowledgeTopicList?: true;
+  knowledgeQuiz?: true;
   onFrame?: (frame: SidecarToConnectorFrame, leg: RawLeg) => void;
 }> = {}): RawLeg {
   const socket = memory.dialRawLeg(credential.secret);
@@ -174,6 +175,7 @@ function dialLeg(memory: MemoryUplink, credential: MachineCredential, options: R
     ...(options.knowledgeRecord === true ? {knowledgeRecord: true} : {}),
     ...(options.knowledgeRead === true ? {knowledgeRead: true} : {}),
     ...(options.knowledgeTopicList === true ? {knowledgeTopicList: true} : {}),
+    ...(options.knowledgeQuiz === true ? {knowledgeQuiz: true} : {}),
   }));
   return leg;
 }
@@ -213,12 +215,13 @@ class CanonicalConnector {
   }
 
   public dial(memory: MemoryUplink, protocolVersion?: number, advertisesKnowledge: boolean | "record-only" = true,
-    listsTopics = false): RawLeg {
+    listsTopics = false, takesQuiz = false): RawLeg {
     const leg = dialLeg(memory, CANONICAL, {
       capabilities: ["corpus.write"],
       ...(advertisesKnowledge === false ? {} : {knowledgeRecord: true}),
       ...(advertisesKnowledge === true ? {knowledgeRead: true} : {}),
       ...(listsTopics ? {knowledgeTopicList: true} : {}),
+      ...(takesQuiz ? {knowledgeQuiz: true} : {}),
       ...(protocolVersion === undefined ? {} : { protocolVersion }),
       onFrame: (frame, owner) => {
         if (frame.type === "connector.corpus.serve") {
@@ -270,6 +273,7 @@ async function startSidecar(
       canonicalNodeId: options.canonicalNodeId ?? CANONICAL.nodeId,
       capabilitiesFor: (nodeId) => server.actionCapabilitiesFor(nodeId),
       supportsKnowledgeRecord: (nodeId) => server.supportsKnowledgeRecord(nodeId),
+      supportsKnowledgeQuiz: (nodeId) => server.supportsKnowledgeQuiz(nodeId),
       isConnectedFor: (nodeId) => server.hasControlLeg(nodeId),
       callDeadlineMs: 30_000,
     }));
@@ -472,6 +476,32 @@ void test("a member hello without knowledge capability is refused before any rel
       message: `Upgrade the connector on ${MEMBER.nodeId} to record knowledge. Nothing was sent.`});
     assert.deepEqual(calls, []);
   }, "older member knowledge refusal");
+});
+
+void test("a quiz answer crosses only when the member and the canonical leg both offered it", async () => {
+  const payload = {kind: "knowledge-record", statement: {subject: {kind: "topic", topic: {name: "Consensus"}},
+    event: "answered-question", level: "new", evidence: {question: "What is a quorum?", answer: "I do not know.", reason: "No answer."},
+    context: {kind: "calibration-run", reference: "codex:session-id"}}} as const;
+  for (const [hostTakes, memberTakes, upgrade] of [
+    [true, false, `the connector on ${MEMBER.nodeId}`], [false, true, `the connector on corpus host ${CANONICAL.nodeId}`], [true, true, undefined],
+  ] as const) {
+    await withBoundedUplinkFixture((register) => world(register, {}, null), async ({memory, canonical}) => {
+      const canonicalLeg = canonical.dial(memory, undefined, true, false, hostTakes);
+      becomeControl(canonicalLeg);
+      const member = dialLeg(memory, MEMBER, {knowledgeRecord: true, ...(memberTakes ? {knowledgeQuiz: true as const} : {})});
+      becomeControl(member);
+      member.send(relayFrame("quiz", {payload}));
+      const {result} = await reply(member, "quiz");
+      if (upgrade === undefined) {
+        assert.deepEqual(result, {outcome: "knowledge-recorded", receipt: KNOWLEDGE_RECEIPT});
+        assert.ok(member.received.some((frame) => frame.type === "connector.hello.ack" && frame.knowledgeQuiz === true));
+      } else {
+        assert.deepEqual(result, {outcome: "error", code: "knowledge-record-upgrade-required",
+          message: `Upgrade ${upgrade} to record knowledge. Nothing was sent.`});
+        assert.deepEqual(canonicalLeg.received.filter(frame => frame.type === "connector.action.request"), []);
+      }
+    }, "quiz capability");
+  }
 });
 
 void test("a member connector's relayed write lands on the canonical connector, stamped with the member", async () => {
