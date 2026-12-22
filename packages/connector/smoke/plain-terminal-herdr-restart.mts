@@ -6,7 +6,7 @@
  *
  *   node packages/connector/smoke/plain-terminal-herdr-restart.mts --test-machine <this hostname> [--server-pid <pid>]
  *
- * --server-pid (macOS and Linux) stops nothing unless that process alone holds the socket to be stopped.
+ * macOS and Linux only. --server-pid stops nothing unless that process alone holds the socket to be stopped.
  */
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -19,25 +19,23 @@ type Harness = Awaited<ReturnType<Harnesses["startHarness"]>>;
 type Row = Record<string, unknown>;
 
 /** Returns the exit code. A refused run loads no harness, so it touches nothing. */
-export async function restartRun(argv: readonly string[], host: string,
+export async function restartRun(argv: readonly string[], host: string, platform: NodeJS.Platform = process.platform,
   load: () => Promise<Harnesses> = () => import("./plain-terminal-harness.mts")): Promise<number> {
   const flag = argv.indexOf("--test-machine");
-  if (flag === -1 || argv[flag + 1] !== host) {
-    process.stderr.write("Refused: pass --test-machine with this test machine's hostname. This stops Herdr and ends every pane.\n");
+  if (platform === "win32" || flag === -1 || argv[flag + 1] !== host) {
+    process.stderr.write(platform === "win32" ? "Refused: this run is for macOS and Linux only.\n"
+      : "Refused: pass --test-machine with this test machine's hostname. This stops Herdr and ends every pane.\n");
     return 2;
   }
   const { startHarness, waitFor } = await load();
   // The stop must reach the Herdr the harness reads, never one a surrounding pane names in its environment.
   const config = await loadConfig();
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  if (process.platform !== "win32") {
-    delete env.HERDR_SESSION;
-    delete env.HERDR_CLIENT_SOCKET_PATH;
-    env.HERDR_SOCKET_PATH = decodeUnixSocketPath(config.daemon.stateFeedUrl);
-  }
-  const holders = process.platform === "win32" || env.HERDR_SOCKET_PATH === undefined ? "unread"
-    : execFileSync("lsof", ["-t", env.HERDR_SOCKET_PATH], { windowsHide: true, encoding: "utf8" }).trim().split("\n").join(",");
-  process.stdout.write(`INFO stopping the Herdr at ${env.HERDR_SOCKET_PATH ?? "its default socket"}, held by process ${holders}\n`);
+  const socket = decodeUnixSocketPath(config.daemon.stateFeedUrl);
+  const env: NodeJS.ProcessEnv = { ...process.env, HERDR_SOCKET_PATH: socket };
+  delete env.HERDR_SESSION;
+  delete env.HERDR_CLIENT_SOCKET_PATH;
+  const holders = execFileSync("lsof", ["-t", socket], { windowsHide: true, encoding: "utf8" }).trim().split("\n").join(",");
+  process.stdout.write(`INFO stopping the Herdr at ${socket}, held by process ${holders}\n`);
   const expected = argv.indexOf("--server-pid");
   if (expected !== -1 && argv[expected + 1] !== holders) {
     process.stderr.write("Refused: another process holds that socket.\n");
