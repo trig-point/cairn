@@ -151,6 +151,8 @@ The nightly Windows tests run in the `windows-legs` matrix, listed as `windows (
 
 This is the list of test files that the Windows PR job skips because they are slow there. Each entry has a `file`, a `prCheck` (the Linux job that still runs it on a PR), a `ticket` and `platform: "win32"`. All entries are `packages/*/test/*.test.mts` files.
 
+The list only shrinks. `scripts/ci-nightly-selection.test.mts` records the files on it and fails on any difference, so an added or swapped entry is refused. To remove an entry, delete it from `ci/nightly-only.json` and from that recorded list in the same PR.
+
 What the list changes depends on the platform:
 
 - On Linux and macOS, a PR runs these files like any other test, in the job named by `prCheck`.
