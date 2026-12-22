@@ -686,12 +686,15 @@ function inputIngressFrameFrom(parsedValue: ParsedJsonFrame): InputIngressFrame 
     && message.type !== "session.prompt"
     && message.type !== "session.keys"
     && message.type !== "occurrence.keys"
+    && message.type !== "terminal.keys"
   ) {
     return undefined;
   }
   return {
     requestId: message.requestId,
-    inputTargetKey: message.type === "occurrence.keys"
+    inputTargetKey: message.type === "terminal.keys"
+      ? JSON.stringify(["terminal", message.id])
+      : message.type === "occurrence.keys"
       ? JSON.stringify(["occurrence", message.nodeId, message.occurrenceId])
       : JSON.stringify(["session", message.nodeId, message.sessionId]),
   };

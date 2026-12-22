@@ -171,6 +171,18 @@ sidecar sends an open or close only under a per-request operator grant, with no 
 names the recorded pane and terminal, and a connector's `not-found` reaches the operator as "Close this
 terminal in Herdr". A list covers every machine and is sent again when the record changes.
 
+A browser types with `terminal.keys` (`id`, `data`), answered `terminal.keys.accepted`. It needs a live
+operator, is not a lane's to send, and is capped at the size of one `session.keys` frame. `data` is what
+the browser's terminal produced and goes as one `pane.input` text write: no part of it is read as a key
+name. A bracketed paste loses its markers, so a paste of several lines reaches the shell as typed lines
+and a shell runs them one by one. Writes from one connection go out in order. The write takes no lease:
+it waits for the machine fence and goes out under an operator grant that holds only while the record
+names the same pane and terminal, so the last page to type wins and an agent's lease is not affected. A
+write the connector answers `not-found` reaches the operator as "Terminal is gone". An unconfirmed write
+may have been typed, so a page does not send it again. On a stalled link a later key can overtake an
+unconfirmed one, as with agent input. A write has the deadline of agent input, its wait for the fence
+included. A write or close of a terminal that is still opening is answered `not-sent`.
+
 A browser watches a terminal with `pane.attach` and stops with `pane.detach`, naming only
 `operatorTerminalId`, with no size. `pane.attached`, `pane.snapshot`, `pane.output`, `pane.resync-required`
 and `pane.detached` then carry that ID in place of the pane. A stream takes no lease and never enters the

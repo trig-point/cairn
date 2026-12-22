@@ -113,7 +113,7 @@ import {
   RemotePaneObserver,
   type RemotePaneReadDispatcher,
 } from "./input/remote-observer.ts";
-import { createRemoteInputPort } from "./input/remote-port.ts";
+import { createRemoteInputPort, inputCallDeadlineMs } from "./input/remote-port.ts";
 import { SessionKillHandler } from "./kill/index.ts";
 import { RemoteKillPort } from "./kill/remote-port.ts";
 import { RemoteKillObservationPort } from "./kill/observation-port.ts";
@@ -1575,7 +1575,9 @@ async function composeStartedSidecar(
   const terminalOperator = createTerminalOperator({
     record: terminalRecord, protection: paneProtection, authority: machineAuthority,
     resolveFolder: (nodeId, path, requestId) => folders.resolve(nodeId, path, { ownerId: "terminal", requestId }),
-    openDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+    openDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds, fenceTimer: options.fenceReadinessTimer,
+    inputDeadlineMs: (nodeId) => inputCallDeadlineMs(config.input.daemonCallDeadlineMilliseconds,
+      uplink?.actionDispatcher.transitAllowanceFor(nodeId)),
   });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, timer: options.fenceReadinessTimer });
   let acceptingUsage = true;

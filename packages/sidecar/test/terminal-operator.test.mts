@@ -5,10 +5,14 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { clientMessageSchema, serverMessageSchema, type ClientMessage, type ServerMessage } from "@cairn/contract";
 import { LANE_MESSAGE_TYPES } from "@cairn/contract/fleet";
-import type { RouterHandlerContext } from "../src/router/router.ts";
+import { MessageRouter, type RouterHandlerContext } from "../src/router/router.ts";
+import type { WebSocket } from "ws";
+import { EventEmitter } from "node:events";
 import { MachineAuthorityRegistry, type AuthorityDispatcherPort } from "../src/connector-uplink/machine-authority.ts";
 import { TerminalProtection, TerminalRecord } from "../src/terminal-record.ts";
 import { createTerminalOperator } from "../src/terminal-operator.ts";
+import { MAX_IN_FLIGHT_FRAMES_PER_SESSION } from "../src/input/index.ts";
+import type { LeaseTransition } from "../src/connector-uplink/machine-authority.ts";
 import { createTerminalView } from "../src/terminal-view.ts";
 import { PaneFrameRing, type PaneFrame, type PaneFrameListener, type PaneFrameSource, type PaneSourceFailureListener } from "../src/attach/index.ts";
 import type { PaneSourceProvider, PaneSourceTarget } from "../src/attach/pane-sources.ts";
@@ -30,11 +34,15 @@ function world(context: TestContext) {
   /** What the dispatcher asks again as each frame goes onto the wire. */
   const sendChecks: (() => string | undefined)[] = [];
   const deadlines: number[] = [];
+  const leaseAuthorities: unknown[] = [];
+  const timers = new Set<() => void>();
+  const delays: number[] = [];
   const replies = new Map<string, (Reply | Promise<Reply>)[]>();
   const answer = (action: string, ...queued: (Reply | Promise<Reply>)[]) => { replies.set(action, [...replies.get(action) ?? [], ...queued]); };
   const dispatcher: AuthorityDispatcherPort = {
     dispatch: (_node, action, payload, options) => {
       deadlines.push(options.deadline.atMs);
+      leaseAuthorities.push(options.leaseAuthority);
       sendChecks.push(() => options.beforeSend?.(() => undefined));
       sent.push({ action, payload });
       const reply = replies.get(action)?.shift() ?? { outcome: "unknown", cause: "deadline" };
@@ -46,18 +54,22 @@ function world(context: TestContext) {
   const authority = new MachineAuthorityRegistry({ dispatcher, sendOnControlLeg: () => true });
   // One clock for the dispatch deadline, the record and the lists.
   const clock = { now: 100 };
-  const feed = { subscribe: () => () => undefined, getRoster: () => [] } as never;
+  const feed = { subscribe: () => () => undefined, getRoster: () => [], locateSession: () => ({ paneId: "p1" }), locateOccurrence: () => undefined } as never;
   const protection = new TerminalProtection({ record, feed, authority, listDeadlineMs: 1_000, nowMs: () => clock.now,
     holdsLiveOperator: (ownerId) => ownerId === "operator", diagnostics: () => undefined });
-  const connect = () => {
-    const leg = {};
-    authority.controlAdmitted(NODE, leg);
+  const leg = {};
+  const acknowledge = () => {
     authority.fenceAcknowledged(NODE, leg, { type: "connector.fence.ack", fence: authority.inspect(NODE).fence, legId: "leg", daemonGeneration: 1 });
+  };
+  const connect = () => {
+    authority.controlAdmitted(NODE, leg);
+    acknowledge();
   };
   connect();
   /** Lookups a case holds back; any other folder resolves at once. */
   const held: Promise<{ absolutePath: string }>[] = [];
-  const operator = createTerminalOperator({ record, protection, authority, openDeadlineMs: 50, nowMs: () => clock.now, monotonicNow: () => clock.now,
+  const operator = createTerminalOperator({ record, protection, authority, openDeadlineMs: 50, inputDeadlineMs: () => 20,
+    fenceTimer: (expire, delayMs) => { delays.push(delayMs); timers.add(expire); return () => timers.delete(expire); }, nowMs: () => clock.now, monotonicNow: () => clock.now,
     resolveFolder: (_node, path) => held.shift() ?? Promise.resolve(path === "missing" ? { reason: "not_found" } : { absolutePath: `/work/${path}` }) });
   const page = (access: Partial<RouterHandlerContext> = { operatorAuthenticated: true }) => {
     const frames: ServerMessage[] = [];
@@ -90,7 +102,8 @@ function world(context: TestContext) {
   };
   /** The machine keeps its leg but has not acknowledged the fence. */
   const unready = () => authority.credentialGenerationChanged([NODE]);
-  return { record, authority, operator, protection, page, rows, actions, sent, sendChecks, deadlines, answer, clock, holdFolder, unready };
+  const expireTimers = () => { for (const expire of [...timers]) expire(); };
+  return { delays, acknowledge, expireTimers, leaseAuthorities, authority, record, operator, protection, page, rows, actions, sent, sendChecks, deadlines, answer, clock, holdFolder, unready };
 }
 
 const ok = (result: object) => ({ outcome: "ok", cause: "reply", result });
@@ -419,6 +432,215 @@ void test("an open ended by the sidecar's deadline keeps its row while Herdr may
     }
     assert.equal(state.actions().filter((action) => action === "terminal.open").length, 1, later);
   }
+});
+
+/** A page with terminal "one" already open in pane p1. */
+async function typing(context: TestContext, access?: Partial<RouterHandlerContext>) {
+  const state = world(context);
+  state.answer("terminal.open", ok(pane));
+  const operator = state.page(access);
+  await operator.open();
+  state.sent.length = 0;
+  const type = async (data: string) => {
+    await operator.send({ type: "terminal.keys", id: "one", data });
+    return operator.take().at(-1)!;
+  };
+  return { ...state, tab: operator, type };
+}
+
+const accepted = { type: "terminal.keys.accepted", requestId: "r", id: "one" };
+const accept = ok({ accepted: true });
+const written = (text: string) => ({ action: "pane.input", payload: { paneId: "p1", text, expectedTerminalId: "t1" } });
+
+void test("only a live operator types into a terminal, and no lane may name the message", async (context) => {
+  const state = await typing(context);
+  const message = { type: "terminal.keys", id: "one", data: "ls" } as const;
+  for (const access of [{ laneNodeId: NODE, operatorAuthenticated: true }, { inputOrigin: "automation" as const, operatorAuthenticated: true }, {}]) {
+    const caller = state.page(access);
+    await caller.send(message);
+    assert.deepEqual(caller.take(), [refusal("unauthorized", "Operator sign-in required")]);
+  }
+  assert.equal(LANE_MESSAGE_TYPES.has("terminal.keys"), false);
+  assert.deepEqual(state.sent, []);
+});
+
+void test("a multi-line paste arrives as one write without its markers", async (context) => {
+  const state = await typing(context);
+  state.answer("pane.input", accept);
+  assert.deepEqual(await state.type("\u001b[200~echo one\recho two\r\u001b[201~"), accepted);
+  assert.deepEqual(state.sent, [written("echo one\recho two\r")]);
+});
+
+void test("the word up is text, and Ctrl+L and the other shell keys reach the pane byte for byte", async (context) => {
+  const state = await typing(context);
+  const keys = ["up", "ctrl+c", "\u000c", "\u0003", "\u000b", "\u001bOH", "\u001b[H", "\u001b[3~", "\u001b[A", "\r", " "];
+  for (const data of keys) {
+    state.answer("pane.input", accept);
+    assert.deepEqual(await state.type(data), accepted, JSON.stringify(data));
+  }
+  assert.deepEqual(state.sent, keys.map(written));
+});
+
+void test("a write over the input frame limit is refused and sends nothing", async (context) => {
+  const state = await typing(context);
+  assert.deepEqual(await state.type("é".repeat(32 * 1024 + 1)), refusal("validation-failed", "Terminal input exceeds the 64 KiB per-frame cap"));
+  assert.deepEqual(state.sent, []);
+});
+
+/** A browser socket on the real router, so the order is the router's and the handler's together. */
+function connection(state: ReturnType<typeof world>) {
+  const router = new MessageRouter({ dispositions: state.operator.dispositions as never, nodeIdDefault: "host" });
+  const socket = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0, frames: [] as Reply[],
+    send(data: string) { this.frames.push(JSON.parse(data) as Reply); }, close: () => undefined });
+  router.onConnection({ socket: socket as unknown as WebSocket, version: 33, peerCapabilities: [], ownerId: "operator",
+    inputOrigin: "operator", operatorAuthenticated: true });
+  const keys = (requestId: string, data: string) => {
+    socket.emit("message", Buffer.from(JSON.stringify({ type: "terminal.keys", requestId, id: "one", data })), false);
+  };
+  return { socket, keys };
+}
+
+void test("two quick writes keep their order, the second sent only when the first has ended", async (context) => {
+  const state = await typing(context);
+  const first = Promise.withResolvers<Reply>();
+  state.answer("pane.input", first.promise, accept);
+  const { socket, keys } = connection(state);
+  keys("first", "a");
+  keys("second", "b");
+  await settle();
+  assert.deepEqual(state.sent, [written("a")]);
+  first.resolve(accept);
+  await settle();
+  assert.deepEqual(state.sent, [written("a"), written("b")]);
+  assert.deepEqual(socket.frames.map((frame) => frame.requestId), ["first", "second"]);
+});
+
+void test("writes past the in-flight cap for one terminal are refused", async (context) => {
+  const state = await typing(context);
+  state.answer("pane.input", Promise.withResolvers<Reply>().promise);
+  const { socket, keys } = connection(state);
+  for (let index = 0; index <= MAX_IN_FLIGHT_FRAMES_PER_SESSION; index += 1) keys(String(index), "a");
+  await settle();
+  assert.deepEqual(socket.frames.map((frame) => [frame.requestId, frame.code]), [[String(MAX_IN_FLIGHT_FRAMES_PER_SESSION), "input-overloaded"]]);
+});
+
+void test("a write waits for the fence and goes out after its acknowledgement", async (context) => {
+  const state = await typing(context);
+  state.answer("pane.input", accept);
+  state.unready();
+  const typed = state.type("a");
+  await settle();
+  assert.deepEqual(state.sent, []);
+  const fence = state.authority.inspect(NODE).fence;
+  state.acknowledge();
+  assert.deepEqual(await typed, accepted);
+  assert.deepEqual([state.sent.filter(({ action }) => action === "pane.input"), state.authority.inspect(NODE).fence], [[written("a")], fence]);
+});
+
+void test("a fence never acknowledged ends the wait at its timer with nothing sent", async (context) => {
+  const state = await typing(context);
+  state.unready();
+  const typed = state.type("a");
+  await settle();
+  state.expireTimers();
+  assert.deepEqual(await typed, refusal("machine-not-connected", "Machine unavailable"));
+  assert.deepEqual(state.sent, []);
+});
+
+void test("a terminal write holds no lease and leaves an agent's lease and the fence alone", async (context) => {
+  const state = await typing(context);
+  let grant: ((event: LeaseTransition) => void) | undefined;
+  state.authority.observeLeases({ onLeaseEvent: (listener) => { grant = listener; return () => undefined; } });
+  grant!({ kind: "granted", key: { nodeId: NODE, sessionId: "agent" }, ownerId: "lane", epoch: 1 });
+  state.acknowledge();
+  const before = [state.authority.inspect(NODE).fence, state.authority.holderOf(NODE, "agent")];
+  state.answer("pane.input", accept);
+  assert.deepEqual(await state.type("a"), accepted);
+  assert.deepEqual([state.authority.inspect(NODE).fence, state.authority.holderOf(NODE, "agent")], before);
+  assert.deepEqual(state.leaseAuthorities.at(-1), undefined);
+});
+
+void test("a queued write goes out only while the operator is live and the record names that terminal", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  const state = await typing(context, expiring);
+  state.answer("pane.input", Promise.withResolvers<Reply>().promise);
+  void state.type("a");
+  await settle();
+  const check = state.sendChecks.at(-1)!;
+  assert.equal(check(), undefined);
+  state.record.markOpen("one", { ...pane, terminalId: "t2" });
+  assert.equal(check(), "not-authorized", "another terminal is recorded");
+  state.record.markOpen("one", pane);
+  context.mock.timers.tick(1_001);
+  assert.equal(check(), "not-authorized", "access ended");
+});
+
+void test("a write to a terminal that is gone, not confirmed or on an older connector says so", async (context) => {
+  const state = await typing(context);
+  state.answer("pane.input",
+    { outcome: "refused", cause: "reply", reason: { code: "not-found" } },
+    { outcome: "unsupported", cause: "unsupported", reason: "unsupported", message: `Update Cairn on ${NODE}` },
+    lost);
+  state.answer("terminal.list", listed([marker], [{ paneId: "p1", state: "live" }]));
+  assert.deepEqual(await state.type("a"), refusal("not-found", "Terminal is gone"));
+  assert.deepEqual(await state.type("a"), refusal("internal", `Update Cairn on ${NODE}`));
+  assert.deepEqual(await state.type("a"), refusal("delivery-unconfirmed", "Terminal input not confirmed"));
+  await state.tab.send({ type: "terminal.keys", id: "other", data: "a" });
+  assert.deepEqual(state.tab.take(), [refusal("not-found", "Terminal is gone")]);
+});
+
+void test("a write has agent input's deadline, the wait for the fence included", async (context) => {
+  const state = await typing(context);
+  state.answer("pane.input", accept);
+  await state.type("a");
+  assert.equal(state.deadlines.at(-1), state.clock.now + 20);
+  state.unready();
+  const typed = state.type("b");
+  await settle();
+  assert.deepEqual(state.delays, [20]);
+  state.clock.now += 20;
+  state.expireTimers();
+  assert.deepEqual(await typed, refusal("machine-not-connected", "Machine unavailable"));
+});
+
+void test("a write to a terminal that is still opening is refused as not sent without asking the machine", async (context) => {
+  const state = world(context);
+  state.answer("terminal.open", lost);
+  state.answer("terminal.list", listed([]));
+  const operator = state.page();
+  await operator.open();
+  state.sent.length = 0;
+  state.answer("terminal.list", Promise.withResolvers<Reply>().promise);
+  const written = operator.send({ type: "terminal.keys", id: "one", data: "a" });
+  await settle();
+  assert.deepEqual(operator.take(), [refusal("not-sent", "Terminal is still opening")]);
+  assert.deepEqual(state.sent, []);
+  await written;
+});
+
+void test("a close of a terminal that is still opening is answered not sent", async (context) => {
+  const state = world(context);
+  state.answer("terminal.open", lost);
+  state.answer("terminal.list", listed([]), listed([]));
+  const operator = state.page();
+  await operator.open();
+  assert.deepEqual(await operator.close(), refusal("not-sent", "Terminal is still opening"));
+});
+
+void test("a write the connector answers not-found is answered while the list is still running", async (context) => {
+  const state = await typing(context);
+  state.answer("pane.input", { outcome: "refused", cause: "reply", reason: { code: "not-found" } });
+  state.answer("terminal.list", Promise.withResolvers<Reply>().promise);
+  void state.tab.send({ type: "terminal.keys", id: "one", data: "a" });
+  await settle();
+  assert.deepEqual(state.tab.take(), [refusal("not-found", "Terminal is gone")]);
+  assert.equal(state.actions().at(-1), "terminal.list");
+});
+
+void test("a write refused while the record still names its terminal is not sent, not gone", async (context) => {
+  const state = await typing(context);
+  state.authority.usePaneWriteCheck(() => false);
+  assert.deepEqual(await state.type("a"), refusal("not-sent", "Terminal input not sent"));
 });
 
 /** A pane source that says when its last listener has left. */

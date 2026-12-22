@@ -53,7 +53,8 @@ export function createTerminalView(options: TerminalViewOptions) {
     const rows = record.rows();
     if (rows === undefined) return UNREADABLE;
     const row = rows.find((candidate) => candidate.id === id);
-    return row?.state === "open" ? row : { code: "not-found", message: "Terminal is not open" };
+    if (row === undefined) return { code: "not-found", message: "Terminal is gone" };
+    return row.state === "open" ? row : { code: "not-sent", message: "Terminal is still opening" };
   };
 
   const release = (stream: Stream | undefined): void => {
