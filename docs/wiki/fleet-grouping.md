@@ -122,7 +122,7 @@ out again. **Move to group** is greyed out until a group exists. The host stores
 every browser sees the same ones. When the host can't save groups, **New group** is greyed out and
 its tooltip says why.
 
-An agent that starts again under the same name on the same machine keeps its place in the group.
+An orchestrator that starts again under the same name on the same machine keeps its place in the group.
 
 ## What `no orchestrator` means
 

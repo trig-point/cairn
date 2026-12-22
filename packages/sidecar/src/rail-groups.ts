@@ -60,16 +60,18 @@ function followRoster({ groups, memory }: Stored, feed: Feed): Stored {
         topLevel: message.parentRef === undefined && message.parentLinksUnavailable !== true }] as const]
       : []));
   const members = new Set(groups.flatMap(group => group.memberIds));
-  for (const id of members) {
+  // Every member reads the old memory before any name is released, so rail order changes nothing.
+  const seen = [...members].flatMap(id => {
     const agent = listed.get(id);
-    if (agent?.name === undefined) continue;
+    if (agent?.name === undefined) return [];
     const known = memory.get(id);
     // A former name stays on the machine where it was held.
     const former = known?.node !== agent.node ? undefined
       : known.name === agent.name ? known.former : known.name ?? known.former;
-    memory.set(id, { id, node: agent.node, name: agent.name, former, replaced: known?.replaced ?? [] });
-    releaseName(memory, id, agent.node, agent.name);
-  }
+    return [{ id, node: agent.node, name: agent.name, former, replaced: known?.replaced ?? [] }];
+  });
+  for (const next of seen) memory.set(next.id, next);
+  for (const { id, node, name } of seen) releaseName(memory, id, node, name);
   const newcomers = [...listed.values()].filter(agent => agent.topLevel && !members.has(agent.id));
   const successors = new Map<string, string>();
   for (const { id, node, name } of newcomers) {

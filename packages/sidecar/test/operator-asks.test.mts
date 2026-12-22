@@ -1434,7 +1434,7 @@ void test("an ask and an answer have no repository unless a live posting agent h
     .map(record => [record.body, record.githubRepo]), [["See #157", undefined], ["See #157", undefined]], "stored before the field existed");
 });
 
-const [first, second, third, lane] = [1, 2, 3, 4].map(digit => `00000000-0000-4000-8000-00000000000${digit}`) as [string, string, string, string];
+const [first, second, third, lane, fifth] = [1, 2, 3, 4, 5].map(digit => `00000000-0000-4000-8000-00000000000${digit}`) as [string, string, string, string, string];
 const bound = (id: string, name: string, extra: Parameters<typeof agentSnapshot>[1] = {}) =>
   rawAgent(id, { name, cairn_agent_id: id, cairn_agent_id_status: "bound", ...extra });
 
@@ -1574,8 +1574,23 @@ void test("a member removed from its group stays out when it holds a missing mem
 
 void test("a name belongs to the member that held it last", async context => {
   const rail = await railHost(context, [bound(first, "boss"), bound(second, "helper")]);
-  rail.groups({ action: "replace", groups: [rail.group("build", first, second)] });
-  rail.list(bound(second, "boss"));
-  rail.list(bound(third, "boss"));
-  assert.deepEqual(rail.members(), [[first, third]]);
+  rail.listOther(bound(lane, "boss"));
+  rail.groups({ action: "replace", groups: [rail.group("build", first, second, lane)] });
+  rail.list(bound(first, "chief"), bound(second, "helper"));
+  rail.list(bound(first, "chief"), bound(second, "boss"));
+  rail.list(bound(first, "chief"), bound(third, "boss"));
+  assert.deepEqual(rail.members(), [[first, third, lane]], "a former name is given up too");
+  rail.listOther(bound(fifth, "boss"));
+  assert.deepEqual(rail.members(), [[first, third, fifth]], "another machine keeps its own claim");
+});
+
+void test("two renames in one list give the same result in either member order", async context => {
+  for (const order of [[first, second], [second, first]]) {
+    const rail = await railHost(context, [bound(first, "helper"), bound(second, "chief")]);
+    rail.groups({ action: "replace", groups: [rail.group("build", ...order)] });
+    rail.list(bound(first, "helper"), bound(second, "boss"));
+    rail.list(bound(first, "boss"), bound(second, "other"));
+    rail.list(bound(first, "boss"), bound(second, "other"), bound(third, "chief"));
+    assert.deepEqual(rail.members(), [order]);
+  }
 });
