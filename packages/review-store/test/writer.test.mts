@@ -1107,7 +1107,7 @@ void test("names the judge of a completed round that has no findings", (context)
   const rows = queryTool(read(), "no-findings");
   assert.equal(rows.length, 1);
   assert.deepEqual(rows[0]?.findings, []);
-  const { latestRun } = rows[0]!.judgeState;
+  const { latestRun } = rows[0].judgeState;
   assert.deepEqual([latestRun.model, latestRun.effort], ["claude-sonnet-5-6", "high"]);
 });
 
