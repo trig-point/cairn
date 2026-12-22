@@ -36,7 +36,7 @@ const MODELS_SIDE_FILE = /^models\.env(?:\.installed\.json)?(?:\.lock(?:\.break)
 /** Search caches that rebuild from the corpus: the vector database, the embedding model and cockpit handoffs. */
 export function cacheFolder(home: string): string { return join(home, ".cache", "cairn"); }
 
-/** Where the config points two writers outside Cairn's folders. */
+/** Where the config points three writers outside Cairn's folders. */
 export type ConfiguredState = Readonly<{ roster?: string | undefined; notifications?: string | undefined; fleetState?: string | undefined }>;
 
 /** The files Cairn writes at configured paths; a configured folder is never planned, only named once it would be empty. */

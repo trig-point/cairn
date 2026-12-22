@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { resolveArchitectureStorePath } from "@cairn/contract/config";
 import { CONNECTOR_PROTOCOL_VERSION_MIN, type StartAttemptActionResult } from "@cairn/contract/fleet";
@@ -141,10 +141,22 @@ void test("a store file this version cannot read is left unchanged", async conte
 });
 
 void test("a sighting that cannot be written is reported and never thrown", async context => {
-  const { statePath, diagnostics, report } = await scratch(context);
-  await writeFile(statePath, "a file, so nothing can be made under it");
-  const store = new ArchitectureStore(join(statePath, "store.json"), report);
+  const { path, diagnostics, report } = await scratch(context);
+  const folder = join(dirname(path), "store");
+  const file = join(folder, "store.json");
+  const store = new ArchitectureStore(file, report);
   store.record(REPOSITORY, EARLY);
   await store.written();
+  await rm(folder, { recursive: true });
+  await writeFile(folder, "a file, so nothing can be made under it");
+  const unwritten = "trig-point/unwritten";
+  store.record(unwritten, LATE);
+  await store.written();
   assert.equal(diagnostics.length, 1);
+  await rm(folder);
+  await mkdir(folder);
+  const latest = "2026-12-03T00:00:00.000Z";
+  store.record(unwritten, latest);
+  await store.written();
+  assert.deepEqual(await repositories(file), { ...seen(EARLY), [unwritten]: { firstSeenAt: LATE, lastSeenAt: latest } });
 });

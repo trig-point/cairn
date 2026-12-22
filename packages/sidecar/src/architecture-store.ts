@@ -58,6 +58,7 @@ export class ArchitectureStore {
     if (loaded === undefined) return;
     const next = withSighting(this.#document ?? loaded, repository, at);
     if (next === undefined) return;
+    // Held before the write: a failed one then goes out with the next, keeping its first time.
     this.#document = next;
     await writeConfigFileAtomically(this.#path, `${JSON.stringify(next)}\n`, { replaceExisting: true });
   }

@@ -2123,11 +2123,12 @@ void test("a pinned Claude resume reports its recorded repository", {
 }, context => provePinnedClaudeStart(context, "trig-point/cairn"));
 
 void test("an agent.start reports its lane repository only for a recorded decision", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
-  for (const [name, repository] of [["recorded", "trig-point/cairn"], ["resume", "trig-point/cairn"], ["unreadable", undefined]] as const) await context.test(name, async nested => {
+  for (const [name, repository] of [["recorded", "trig-point/cairn"], ["resume", "trig-point/cairn"], ["unreadable", undefined], ["none", undefined]] as const) await context.test(name, async nested => {
     const root = mkdtempSync(join(tmpdir(), "cairn-start-repository-"));
     const store = new StartAttempts(join(root, "state"), NODE_ID);
     nested.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
-    await gitHubFixture(root, nested.signal);
+    // Outside a checkout there is no GitHub decision to report.
+    if (name !== "none") await gitHubFixture(root, nested.signal);
     // Windows reads the relay config one folder above the launcher folder, POSIX inside it.
     const laneBin = join(root, "bin", "lane-bin");
     mkdirSync(laneBin, { recursive: true });
