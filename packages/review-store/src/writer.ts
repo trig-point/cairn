@@ -240,8 +240,9 @@ export function warmColdReviewHistory(options: ReviewHistoryOptions & { readonly
   try {
     const uri = pathToFileURL(options.databasePath);
     uri.searchParams.set("mode", "rw");
-    const opened = new DatabaseSync(uri.href, { timeout: 5_000 });
+    const opened = new DatabaseSync(uri.href, { open: false, timeout: 5_000 });
     database = opened;
+    opened.open();
     opened.prepare("PRAGMA schema_version").get();
     return { close: () => opened.close() };
   } catch (cause) {

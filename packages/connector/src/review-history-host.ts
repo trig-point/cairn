@@ -166,7 +166,7 @@ export function createReviewHistoryHost(
           return { outcome: "denied", reason: "operation-denied" };
         }
         const result = operation.name === "judge.preflight"
-          ? withStore((opened) => store.readJudgePreflight(opened, callerNodeId, operation.arguments))
+          ? store.readJudgePreflight(options(), callerNodeId, operation.arguments, () => store.warmColdReviewHistory(options()))
           : write(writer => writer.writeJudge(callerNodeId, operation));
         return { outcome: "judge-result", result };
       };

@@ -58,7 +58,7 @@ const coldQuery = { name: "review_query", arguments: { repo: "example/repo" } } 
 const coldScorecard = "## Running totals\n\n| Gemini | 1 | 1 | 1 | 0 | 0 | 0 | 50% |\n\n## Scorecard\n\n" +
   "| 2026-07-20 | #3 | example/project | Gemini | 1 | 1 | 0 | 0 | no | Synthetic. |\n\n## Cost\n";
 
-function coldHost(context: TestContext) {
+function coldStore(context: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "review-cold-"));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   const databasePath = join(directory, "history.sqlite");
@@ -67,17 +67,23 @@ function coldHost(context: TestContext) {
   try {
     for (const file of ["./revision-2.sql", "./judge-revision-2.sql"]) database.exec(readFileSync(new URL(file, fixtures), "utf8"));
     database.exec("INSERT INTO store_meta VALUES ('schema_revision', '2'); PRAGMA journal_mode = WAL; SELECT 1 FROM store_meta");
+    database.exec(`INSERT INTO review_round (round_key, correlation_id, repo, target_ref, recorded_at, adjudicator,
+        comparable, comparability_reason, changed_files_json, payload_json)
+      VALUES ('round', 'round', 'other/repo', 'head', '2026-01-01', 'fixture', 1, 'fixture', '[]', '{}')`);
     provisionReviewReceipts({ databasePath, environment: {} });
   } finally { database.close(); }
-  const config = { daemon: { nodeId: "writer" }, reviewHistory: { dataHostNodeId: "writer", databasePath,
+  const nodeId = "writer";
+  const config = { daemon: { nodeId }, reviewHistory: { dataHostNodeId: nodeId, databasePath,
     serveOnDataHost: true, judgeWrites: true } } as CairnConfig;
   const route = createReviewHistoryHost(config, databasePath, join(directory, "config.json"), undefined,
     (path) => Promise.resolve({ outcome: "answered", isError: false, text: "Document read", structuredContent: {
       path, content: coldScorecard, redactions: 0, provenance } }));
-  const serveCold = (operation: ReviewHistoryOperation) => {
+  const serveCold = (operation: ReviewHistoryOperation, afterColdCheck?: () => void) => {
     for (const sidecar of ["-wal", "-shm"]) assert.equal(existsSync(databasePath + sidecar), false);
-    return route.serve!({ type: "connector.review-history.serve", requestId: "cold", dataHostNodeId: "writer",
-      callerNodeId: "caller", judgeWriter: true, operation }, () => true);
+    afterColdCheck?.();
+    const frame = { type: "connector.review-history.serve", requestId: "cold",
+      dataHostNodeId: nodeId, callerNodeId: "caller", judgeWriter: true, operation } as const;
+    return route.serve!(frame, () => true);
   };
   const succeeds = async (operation: ReviewHistoryOperation) => {
     const outcome = await serveCold(operation);
@@ -88,13 +94,13 @@ function coldHost(context: TestContext) {
 }
 
 void test("a cold store serves review_query twice", async context => {
-  const { succeeds } = coldHost(context);
+  const { succeeds } = coldStore(context);
   await succeeds(coldQuery);
   await succeeds(coldQuery);
 });
 
 void test("a cold store serves review_record", async context => {
-  const { succeeds } = coldHost(context);
+  const { succeeds } = coldStore(context);
   await succeeds({ name: "review_record", operationId: "cold-record", arguments: {
     repo: "example/repo", correlationId: "cold-round", targetRef: "head", changedFiles: [], findings: [],
     census: [{ seatId: "codex", inspected: [], outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null } }],
@@ -102,26 +108,45 @@ void test("a cold store serves review_record", async context => {
   assert.match(await succeeds(coldQuery), /cold-round/u);
 });
 
+const coldPreflight = { name: "judge.preflight",
+  arguments: { subscription: 1, check: "readiness", roundKey: "round" } } as const;
+
 void test("a cold store serves a judge preflight", async context => {
-  const { serveCold } = coldHost(context);
-  const outcome = await serveCold({ name: "judge.preflight",
-    arguments: { subscription: 1, check: "readiness", roundKey: "absent" } });
-  assert.equal(outcome.outcome, "judge-result");
+  const { serveCold } = coldStore(context);
+  assert.deepEqual(await serveCold(coldPreflight), { outcome: "judge-result",
+    result: { ok: true, subscription: 1, status: "ready", roundKey: "round", findingCount: 0 } });
+});
+
+void test("a cold preflight behind a busy lock is refused as STORE_BUSY", async context => {
+  const { databasePath, serveCold } = coldStore(context);
+  const realOpen = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "open")?.value as (this: DatabaseSync) => void;
+  context.mock.method(DatabaseSync.prototype, "open", function (this: DatabaseSync) {
+    realOpen.call(this);
+    this.exec("PRAGMA busy_timeout = 0");
+  });
+  let holder: DatabaseSync | undefined;
+  try {
+    // Exclusive mode keeps the WAL index in memory, so the store stays cold while locked.
+    assert.deepEqual(await serveCold(coldPreflight, () => {
+      holder = new DatabaseSync(databasePath);
+      holder.exec("PRAGMA locking_mode = EXCLUSIVE; SELECT 1 FROM store_meta");
+    }), { outcome: "judge-result", result: { ok: false, code: "STORE_BUSY", message: "Review history lock is busy" } });
+  } finally { holder?.close(); }
 });
 
 void test("a cold store serves the Markdown scorecard", async context => {
-  const { serveCold } = coldHost(context);
+  const { serveCold } = coldStore(context);
   // Only a completed store read can report that the ledger is empty.
   assert.match(JSON.stringify(await serveCold({ name: "review_scorecard_markdown", arguments: {} })), /EMPTY_LEDGER/u);
 });
 
 void test("a cold store serves a backfill preview", async context => {
-  const { succeeds } = coldHost(context);
+  const { succeeds } = coldStore(context);
   await succeeds({ name: "review_backfill", arguments: { sourcePaths: ["scorecard-preview.md"], supersede: 1 } });
 });
 
 void test("a missing history database is refused and not created", async context => {
-  const { databasePath, serveCold } = coldHost(context);
+  const { databasePath, serveCold } = coldStore(context);
   rmSync(databasePath);
   assert.deepEqual(await serveCold(coldQuery), { outcome: "unavailable", reason: "data-host-unavailable" });
   assert.equal(existsSync(databasePath), false);
