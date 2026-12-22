@@ -6,6 +6,9 @@ import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 /** How long after a reply that says the host is still reading before the page asks once more. */
 export const REFRESH_RECHECK_MS = 5_000;
 
+/** How long Cairn's map, which ships with the page, waits for the host before it is drawn without it. */
+export const BUNDLED_MAP_WAIT_MS = 5_000;
+
 export type ListedRepository = Omit<RepositoryRow, "lastSeenAt"> & { readonly lastSeenAt: string | null };
 
 export type HostAccess = { readonly enabled: boolean; readonly accessToken: string | undefined };
@@ -43,9 +46,16 @@ export function useRepositoryMap(repository: string, { enabled, accessToken }: H
     refetchOnReconnect: false,
     // The list carries the read time and status of this reply, so it is read again after each one.
     queryFn: async ({ signal }) => {
-      const reply = await requestRepositoryMap({ repository, accessToken, signal });
-      onReply();
-      return reply;
+      // Aborting, so that a late reply cannot move a map already drawn.
+      const unanswered = new AbortController();
+      const timer = repository === CAIRN_SOURCE_REPOSITORY ? window.setTimeout(() => { unanswered.abort(); }, BUNDLED_MAP_WAIT_MS) : undefined;
+      try {
+        const reply = await requestRepositoryMap({ repository, accessToken, signal: AbortSignal.any([signal, unanswered.signal]) });
+        onReply();
+        return reply;
+      } finally {
+        window.clearTimeout(timer);
+      }
     },
   });
   const rechecked = useRef(false);

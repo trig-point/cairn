@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "playwright";
-import { REPOSITORY_LIST_PATH, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
+import { REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH, type RepositoryLayout, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 
 import { sharedWebTestServerUrl } from "./shared-web-test-server.mts";
 
@@ -44,12 +44,13 @@ export async function openPrograms(page: Page, path = PROGRAMS_LEVEL): Promise<v
 /** Each section's fit mark, "<fit number> <width>x<height>". */
 export const fitMarks = (page: Page) => page.locator("section[data-section] .diagram").evaluateAll((panes) => panes.map((pane) => (pane as HTMLElement).dataset.fit ?? ""));
 
+export const layoutSelect = (page: Page) => page.getByRole("combobox", { name: "Repository layout" });
 export const levelCrumbs = (page: Page) => page.getByRole("navigation", { name: "Levels" });
 export const panel = (page: Page) => page.getByRole("complementary", { name: "Details" });
 export const atSearch = (page: Page, expected: Record<string, string>) => page.waitForURL((url) => JSON.stringify(Object.fromEntries(url.searchParams)) === JSON.stringify(expected));
 
 export const OLD = "octo/old-tool";
-export const NO_COPY: RepositoryMapResponse = { model: null, commit: null, refreshing: false };
+export const NO_COPY: RepositoryMapResponse = { model: null, commit: null, refreshing: false, layout: "layered" };
 export const SENTINEL = "/api/architecture/sentinel";
 
 export type Host = {
@@ -59,6 +60,10 @@ export type Host = {
   readonly later?: readonly RepositoryRow[];
   /** A repository with no entry is one the host refuses; a list of replies is given out in order, the last one kept. */
   readonly maps: Readonly<Record<string, RepositoryMapResponse | readonly RepositoryMapResponse[]>>;
+  /** Layouts the host holds; a save adds to them. */
+  readonly layouts?: Record<string, RepositoryLayout>;
+  /** Set while the host fails every save. */
+  refusesSaves?: boolean;
 };
 
 /** Stands in for the host's two routes and returns what the page asked, in order. */
@@ -69,13 +74,19 @@ export async function serveHost(page: Page, host: Host): Promise<string[]> {
     const repository = url.searchParams.get("repo");
     asked.push(repository === null ? url.pathname : `${url.pathname} ${repository}`);
     if (url.pathname === SENTINEL) return route.fulfill({ json: {} });
+    if (url.pathname === REPOSITORY_LAYOUT_PATH) {
+      const saved = route.request().postDataJSON() as { repository: string; layout: RepositoryLayout };
+      if (host.refusesSaves === true || host.layouts === undefined) return route.fulfill({ status: 503, json: {} });
+      host.layouts[saved.repository] = saved.layout;
+      return route.fulfill({ json: { saved: true } });
+    }
     if (url.pathname === REPOSITORY_LIST_PATH) {
       const rows = asked.filter((entry) => entry === REPOSITORY_LIST_PATH).length > 1 ? host.later ?? host.rows : host.rows;
       return rows === undefined ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: { repositories: rows } });
     }
     const replies = [host.maps[repository ?? ""] ?? []].flat();
     const reply = replies[Math.min(asked.filter((entry) => entry === asked.at(-1)).length, replies.length) - 1];
-    return reply === undefined ? route.fulfill({ status: 404, json: {} }) : route.fulfill({ json: reply });
+    return reply === undefined ? route.fulfill({ status: 404, json: {} }) : route.fulfill({ json: { ...reply, layout: host.layouts?.[repository ?? ""] ?? reply.layout } });
   });
   return asked;
 }

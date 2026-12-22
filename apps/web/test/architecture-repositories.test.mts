@@ -7,9 +7,9 @@ import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/conf
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import {
-  askSentinel, atSearch, capture, type Host, levelCrumbs, mount, NO_COPY, node, OLD, panel, search, SENTINEL, serveHost, settled, WINDOW,
+  askSentinel, atSearch, capture, type Host, layoutSelect, levelCrumbs, mount, NO_COPY, node, OLD, panel, search, SENTINEL, serveHost, settled, WINDOW,
 } from "./support/architecture-page.mts";
-import { REFRESH_RECHECK_MS } from "../src/features/architecture/repositoryQueries.ts";
+import { BUNDLED_MAP_WAIT_MS, REFRESH_RECHECK_MS } from "../src/features/architecture/repositoryQueries.ts";
 
 let browser: Browser;
 
@@ -31,7 +31,7 @@ const STORED: NonNullable<RepositoryMapResponse["model"]> = {
   connections: [],
   levels: [{ level: null, groups: [{ name: "All", boxes: ["widget"] }] }, { level: "widget", groups: [{ name: "All", boxes: ["server"] }] }],
 };
-const DRAWABLE: RepositoryMapResponse = { model: STORED, commit: COMMIT, refreshing: false };
+const DRAWABLE: RepositoryMapResponse = { model: STORED, commit: COMMIT, refreshing: false, layout: "layered" };
 
 const listed = (repository: string, onboarding: RepositoryRow["onboarding"], map: RepositoryRow["map"], lastReadAt: string | null): RepositoryRow =>
   ({ repository, onboarding, map, lastReadAt, lastSeenAt: "2026-03-04T20:30:00Z" });
@@ -169,7 +169,7 @@ void test("a repository with no map to draw says why in one line and draws nothi
 });
 
 async function askedOnceMore(trigger: (page: Page) => Promise<unknown>): Promise<void> {
-  const reading: RepositoryMapResponse = { model: null, commit: null, refreshing: true };
+  const reading: RepositoryMapResponse = { ...NO_COPY, refreshing: true };
   await onHost({ rows: ROWS, maps: { "octo/new-tool": [reading, { ...DRAWABLE, refreshing: true }] } }, "/architecture?repo=octo/new-tool", async (page, asked) => {
     await stepUntil(page, page.getByText("Reading the map."));
     await askSentinel(page);
@@ -247,16 +247,64 @@ void test("an unlisted repository shows Cairn's map with one line and keeps the 
     await page.getByText("Repository not listed.").waitFor();
     await settled(page);
     assert.deepEqual(search(page), { repo: "octo/gone", level: "cairn" });
-    assert.deepEqual(asked, [REPOSITORY_LIST_PATH]);
+    await askSentinel(page);
+    assert.deepEqual(asked.filter((entry) => entry !== SENTINEL).sort(), [REPOSITORY_LIST_PATH, mapAsk(CAIRN_SOURCE_REPOSITORY)].sort());
   });
 });
 
-void test("a link with a level and no repository shows Cairn's map and asks the host nothing", async () => {
+void test("a link with a level and no repository shows Cairn's map and asks the host only for Cairn's map", async () => {
   await onHost({ rows: ROWS, maps: {} }, "/architecture?level=sidecar", async (page, asked) => {
     await node(page, "sidecar-web-server").waitFor();
     await levelCrumbs(page).getByRole("button", { name: "Cairn" }).click();
     await atSearch(page, { level: "cairn", box: "sidecar" });
     await askSentinel(page);
-    assert.deepEqual(asked, [SENTINEL]);
+    assert.deepEqual(asked, [mapAsk(CAIRN_SOURCE_REPOSITORY), SENTINEL]);
   });
+});
+
+void test("each repository keeps its own layout, and Cairn's map is not drawn before the host has said which", async () => {
+  const host: Host = { rows: ROWS, maps: { [CAIRN_SOURCE_REPOSITORY]: NO_COPY, [OLD]: DRAWABLE }, layouts: { [CAIRN_SOURCE_REPOSITORY]: "force" } };
+  await onHost(host, "/architecture", async (page) => {
+    await openMap(page, OLD);
+    await node(page, "widget").waitFor();
+    assert.equal(await layoutSelect(page).inputValue(), "layered");
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    await page.route("**/api/architecture/map?*", async (route) => {
+      await held;
+      await route.fallback();
+    });
+    await page.getByRole("link", { name: "Repositories" }).click();
+    const asked = page.waitForRequest((request) => request.url().includes(REPOSITORY_MAP_PATH));
+    await openMap(page, CAIRN_SOURCE_REPOSITORY);
+    await asked;
+    await page.getByText("Loading the map.").waitFor();
+    assert.equal(await page.locator(".react-flow__node").count(), 0);
+    answer();
+    await node(page, "cairn").waitFor();
+    assert.equal(await layoutSelect(page).inputValue(), "force");
+  });
+});
+
+void test("Cairn's map is drawn Layered when the request for its layout gets no answer", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await page.clock.install({ time: CLOCK_START });
+    await page.clock.pauseAt(CLOCK_START + WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    // Never answered.
+    await page.route("**/api/architecture/**", () => {});
+    await page.goto(`${sharedWebTestServerUrl()}/architecture?box=cairn`, { waitUntil: "load" });
+    const asked = page.waitForRequest((request) => request.url().includes(REPOSITORY_MAP_PATH));
+    await mount(page);
+    await stepUntil(page, page.getByText("Loading the map."));
+    await asked;
+    await page.clock.runFor(BUNDLED_MAP_WAIT_MS);
+    await stepUntil(page, node(page, "cairn"));
+    assert.equal(await layoutSelect(page).inputValue(), "layered");
+  } finally {
+    await context.close();
+  }
 });
