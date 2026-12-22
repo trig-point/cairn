@@ -1,0 +1,38 @@
+## ADDED Requirements
+
+### Requirement: Only a signed-in operator uses a plain terminal
+
+Only a signed-in operator SHALL open, list, watch, type into or close a plain terminal through Cairn. Cairn SHALL NOT open or relay one for a lane, and a lane SHALL NOT see an agent that runs inside one. This SHALL hold for as long as the shell runs, and when its pane moves to another workspace. When the operator's sign-in ends, lists and output SHALL stop. The messages and the checks behind this are in the `wire-contract` and `session-lease` requirements of `cross-machine-control-plane`. Another program under the same user can reach any Herdr pane without Cairn, and the user docs SHALL say so.
+
+#### Scenario: A lane asks for a terminal
+
+- **WHEN** a lane sends any terminal request, or names a terminal's pane in another request
+- **THEN** it is refused and nothing reaches the shell
+
+#### Scenario: The sign-in ends while a terminal is open
+
+- **WHEN** the operator's sign-in expires
+- **THEN** the page gets no further list or output, and the shell keeps running
+
+### Requirement: A plain terminal is the machine's normal shell
+
+A plain terminal SHALL run the user's own shell in the folder the operator chose, with that user's environment and logins. It SHALL NOT get the Git relay, the `gh` replacement or any other setup of a lane, and it SHALL open while the relay is down. An agent's work on the same machine SHALL NOT be blocked by it.
+
+#### Scenario: A push that a lane may not make
+
+- **WHEN** the operator pushes a workflow change from a plain terminal
+- **THEN** it uses the operator's own Git login
+
+### Requirement: The operator runs a terminal from the page
+
+The operator SHALL open a terminal from the Spawn form with a machine, a folder and an optional label, on a computer or a phone. It SHALL be listed in the rail apart from the agents, and its page SHALL let the operator type, paste, resize, scroll back and close it. Asking twice for one terminal SHALL open one. A machine whose Cairn is too old SHALL be named with the advice to update it.
+
+#### Scenario: The answer to an open is lost
+
+- **WHEN** the connection drops after a machine opened the terminal and before the page heard of it
+- **THEN** the terminal shows up in the list, and trying again opens no second one
+
+#### Scenario: Closing
+
+- **WHEN** the operator closes a terminal
+- **THEN** its shell and what runs in it end, and no other workspace is touched
