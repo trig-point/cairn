@@ -17,7 +17,7 @@ import { CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { planeWaitLine, type PlaneConnection, type PlaneRetryOptions } from "./setup-plane-client.ts";
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
-import { approveManagedLane, LANE_APPROVAL_CHECKER_MISSING, LaneApprovalRefusal, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName } from "./managed-lane-start.ts";
+import { approveManagedLane, LANE_APPROVAL_CHECKER_MISSING, LaneCheckReason, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName } from "./managed-lane-start.ts";
 import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, readLanePlacement, replayedLane, requestLanePlacement, type PlacementRequest } from "./lane-placement.ts";
 import { openLaneStartJournal, type SavedLaneStart } from "./lane-start-journal.ts";
 import { runLaneCanaryCommand } from "./lane-canary.ts";
@@ -492,7 +492,7 @@ export function undoGitBashPathConversion(path: string, environment: NodeJS.Proc
 
 function failureDetail(error: unknown): string | undefined {
   if (error instanceof LaneBriefError) return error.kind;
-  if (error instanceof LaneApprovalRefusal) return error.message;
+  if (error instanceof LaneCheckReason) return error.message;
   if (error instanceof ConfigResolutionError) return error.failure ?? "config-resolution-failed";
   if (!(error instanceof Error)) return "unexpected-error";
   if (error instanceof SyntaxError) return "invalid-json";
@@ -537,7 +537,7 @@ async function runGuardedLaneStart(
   void managed;
   void briefPath; void passedTicket;
   if (parentName === undefined && standalone !== true) throw new Error("parent-unconfirmed");
-  setStage("ticket-approval-refused");
+  setStage("ticket check");
   const name = ticketedManagedLaneName(ticket, launch.name);
   const stateRoot = connector.paths.stateRoot;
   setStage("request-invalid");
@@ -575,7 +575,7 @@ async function runGuardedLaneStart(
   };
   try {
     if (journal.saved !== undefined) return await replay(journal.saved);
-    setStage("ticket-approval-refused");
+    setStage("ticket check");
     await approveManagedLane(ticket, options.environment, options.signal);
     const profile = profileRequired ? readProfile() : undefined;
     if (profile !== undefined && profile.status !== "verified") {
@@ -751,7 +751,7 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
           return exitCode;
         }
         if (ticket !== undefined) {
-          stage = "ticket-approval-refused";
+          stage = "ticket check";
           await approveManagedLane(ticket, options.environment, options.signal);
         }
         stage = "request-invalid";
