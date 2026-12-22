@@ -648,6 +648,7 @@ function paneSource() {
   const listeners = new Set<Readonly<{ frame: PaneFrameListener; failure?: PaneSourceFailureListener | undefined }>>();
   const released = Promise.withResolvers<void>();
   let epoch = 0;
+  let unreadable = false;
   const frame = (text: string, full: boolean, sequence: number): PaneFrame =>
     ({ observationEpoch: epoch, sequence, full, geometry: { width: 80, height: 24 }, bytes: Buffer.from(text) });
   const source: PaneFrameSource = {
@@ -660,6 +661,7 @@ function paneSource() {
       };
     },
     readSnapshot: () => {
+      if (unreadable) return Promise.reject(new Error("no screen"));
       epoch += 1;
       return Promise.resolve(frame("screen", true, 1));
     },
@@ -668,8 +670,11 @@ function paneSource() {
     source,
     released: released.promise,
     listening: () => listeners.size,
-    output: (text: string) => { for (const entry of [...listeners]) entry.frame(frame(text, false, 2)); },
-    fail: (reason: string) => { for (const entry of [...listeners]) entry.failure?.({ kind: "observation-failed", reason }); },
+    output: (text: string, sequence = 2, full = false) => { for (const entry of [...listeners]) entry.frame(frame(text, full, sequence)); },
+    stopScreens: () => { unreadable = true; },
+    fail: (reason: string, kind: "observation-failed" | "leg-lost" = "observation-failed") => {
+      for (const entry of [...listeners]) entry.failure?.({ kind, reason });
+    },
   };
 }
 
@@ -678,9 +683,11 @@ function viewWorld(context: TestContext, pane: ReturnType<typeof paneSource> = p
   state.record.insertPending({ id: "one", nodeId: NODE, folder: "/work/repo", label: "repo", openDeadline: 0 });
   state.record.markOpen("one", { workspaceId: "w1", paneId: "p1", terminalId: "t1" });
   const targets: PaneSourceTarget[] = [];
-  const paneSources: PaneSourceProvider = { open: (target, bytes) => {
+  // One ring for the target, as the uplink hands out, so two viewers share one feed.
+  const ring = new PaneFrameRing(65_536);
+  const paneSources: PaneSourceProvider = { open: (target) => {
     targets.push(target);
-    return { kind: "opened", source: pane.source, ring: new PaneFrameRing(bytes) };
+    return { kind: "opened", source: pane.source, ring };
   } };
   const view = createTerminalView({ record: state.record, authority: state.authority, paneSources, readDeadlineMs: 1_000,
     stream: { maxQueueBytes: 65_536, stalledSendTimeoutMs: 1_000, maxFrameRingBytes: 65_536, rebaselineTimeoutMs: 1_000 },
@@ -742,7 +749,7 @@ void test("a stream stops when operator access ends, and the frame that arrives 
 });
 
 void test("the source's reason ends a terminal stream, before its first screen and after it", async (context) => {
-  const gone = { type: "error", requestId: "a", code: "not-found", message: "The terminal's pane is gone" };
+  const gone = { type: "error", requestId: "a", code: "feed-unavailable", message: "The terminal's pane is gone" };
   const streaming = viewWorld(context);
   const page = streaming.viewer();
   await page.streaming();
@@ -809,4 +816,38 @@ void test("scrollback is read from a terminal's pane the feed does not list, onl
   access.expiresAt = 0;
   held.resolve(rows);
   assert.equal((await pending).code, "unauthorized");
+});
+
+void test("a resync frame is sent and then releases its terminal stream", async (context) => {
+  const state = viewWorld(context);
+  const page = state.viewer();
+  await page.streaming();
+  state.pane.output("x".repeat(70_000), 2, true);
+  const resync = await page.next();
+  assert.deepEqual([resync.type, resync.reason], ["pane.resync-required", "frame-too-large"]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(state.pane.listening(), 0);
+});
+
+void test("a lost leg's reason is not given for an end that follows the stream's return", async (context) => {
+  const state = viewWorld(context);
+  const page = state.viewer();
+  await page.streaming();
+  state.pane.fail("the leg went", "leg-lost");
+  assert.equal((await page.next()).type, "pane.output");
+  state.pane.stopScreens();
+  state.pane.output("after a gap", 9);
+  const ended = await page.next();
+  assert.deepEqual([ended.type, ended.reason], ["pane.resync-required", "stream-closed"]);
+});
+
+void test("every viewer of a terminal is told why the machine ended the stream", async (context) => {
+  const state = viewWorld(context);
+  const pages = [state.viewer(), state.viewer()];
+  for (const page of pages) await page.streaming();
+  // A viewer with a send in flight hears of the end later anyway; these two are idle.
+  await new Promise((resolve) => setImmediate(resolve));
+  const reason = "no full frame for p1 within 10000 ms";
+  state.pane.fail(reason);
+  for (const page of pages) assert.deepEqual(await page.next(), { type: "error", requestId: "a", code: "feed-unavailable", message: reason });
 });

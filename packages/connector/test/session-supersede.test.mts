@@ -416,3 +416,35 @@ void test("a refresh, a reopen and a close that arrive during the identity check
     }
   }
 });
+
+void test("a check that answers for an observation since renewed leaves the live stream running", async () => {
+  const dialled: FakeSocket[] = [];
+  const world = fakeObservations();
+  const reads: ((terminalId: string) => void)[] = [];
+  const connector = supersedeConnector(dialled, world, { daemonClient: { request: () => new Promise((resolve) => {
+    reads.push((terminalId) => resolve({ pane: { terminal_id: terminalId } }));
+  }) } });
+  try {
+    connector.start();
+    const control = openControl(dialled, { expectedTerminalId: "term-a" });
+    dialled[1]!.open();
+    await settle();
+    reads[0]!("term-a");
+    await settle();
+    world.latest().emit({ sequence: 1, full: true, bytes: Buffer.from("BASELINE") });
+    await settle();
+    world.latest().drop("pane exited");
+    await settle();
+    control.receive(serializeFrame({ type: "connector.observe.refresh", observationId: OBSERVATION_ID, reason: "resubscribe" }));
+    await settle();
+    reads[1]!("term-b");
+    await settle();
+    reads[2]!("term-a");
+    await settle();
+    assert.equal(world.observations.length, 2);
+    assert.equal(connector.openSessionCount, 1);
+    assert.deepEqual(failureReasons(control), []);
+  } finally {
+    await connector.stop();
+  }
+});

@@ -67,12 +67,10 @@ export function createTerminalView(options: TerminalViewOptions) {
     stream.unwatch();
   };
 
-  const endWithSourceFailure = (stream: Stream, { kind, reason }: PaneSourceFailure): void => {
+  /** Says why the stream ended. Whether the terminal is gone is the terminal list's to say. */
+  const endWithSourceFailure = (stream: Stream, { reason }: PaneSourceFailure): void => {
     release(stream);
-    if (live(stream.context)) {
-      refuse(stream.context, stream.requestId,
-        { code: kind === "observation-failed" ? "not-found" : "feed-unavailable", message: reason });
-    }
+    if (live(stream.context)) refuse(stream.context, stream.requestId, { code: "feed-unavailable", message: reason });
   };
 
   const push = async (stream: Stream, message: PaneStreamMessage): Promise<void> => {
@@ -95,7 +93,11 @@ export function createTerminalView(options: TerminalViewOptions) {
     }
     const { paneId, ...frame } = message;
     void paneId;
+    // Output means the stream came back, so an earlier lost leg is no reason for a later end.
+    if (message.type === "pane.output") delete stream.failure;
     await context.sendWithCompletion({ ...frame, operatorTerminalId });
+    // Nothing follows a resync, and the pane is observed for as long as the stream is held.
+    if (message.type === "pane.resync-required") release(stream);
   };
 
   const run = async (stream: Stream, opened: Extract<PaneSourceOpenResult, { kind: "opened" }>, paneId: string): Promise<void> => {
