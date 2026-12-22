@@ -65,6 +65,13 @@ void test("/architecture resolves to the architecture route, and an unknown box 
   assert.deepEqual(architectureLevels.viewOf(architectureModel.cairnArchitecture, search), { level: null, selected: null });
 });
 
+void test("the architecture route keeps the repository from the address", () => {
+  const history = createMemoryHistory({ initialEntries: ["/architecture?repo=owner%2Fname"] });
+  const router = productionRouterModule.createAppRouter(history);
+  const search = router.matchRoutes(router.parseLocation(history.location)).at(-1)!.search;
+  assert.deepEqual(architectureLevels.validateArchitectureSearch(search), { repo: "owner/name" });
+});
+
 void test("a starting occurrence resolves through its pinned pre-session route", () => {
   assert.deepEqual(
     matchRouteIds("/agents/on/machine-a/lane-one?occurrence=occurrence-lane-one"),
