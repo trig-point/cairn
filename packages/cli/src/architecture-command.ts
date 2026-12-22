@@ -66,7 +66,10 @@ function gitRunner(directory: string, environment: NodeJS.ProcessEnv): Git {
       cwd: directory, env: environment, encoding: "buffer",
       maxBuffer: 2 * MAP_FILE_LIMITS.totalBytes, windowsHide: true,
     });
-    running.child.stdin?.end(input);
+    const { child } = running;
+    // A git that exits early breaks the pipe; its exit status is what fails the call.
+    child.stdin?.on("error", error => { child.emit("error", error); });
+    child.stdin?.end(input);
     return (await running).stdout;
   };
 }
@@ -171,6 +174,15 @@ function pointingAt(model: unknown, path: string): string[] {
       .map(item => `${kind} ${JSON.stringify(item.id)}`));
 }
 
+/** Why a committed file is refused before its text is read. */
+async function sizedRefusal(git: Git, path: string, entry: Entry): Promise<string | undefined> {
+  if (entry.mode === SYMLINK_MODE) {
+    const target = await linkTarget(git, path, entry);
+    return target === undefined ? "is a symlink that leaves the repository" : `is a symlink; point at ${target}`;
+  }
+  return entry.bytes > MAP_FILE_LIMITS.fileBytes ? `is ${entry.bytes} bytes, over the limit of ${MAP_FILE_LIMITS.fileBytes}` : undefined;
+}
+
 /** The pointed-at files' text, or one line for each thing the host would refuse to read. */
 async function pointedFiles(git: Git, model: unknown, paths: readonly string[]): Promise<Readonly<{ files: Map<string, string>; problems: string[] }>> {
   const files = new Map<string, string>();
@@ -186,18 +198,14 @@ async function pointedFiles(git: Git, model: unknown, paths: readonly string[]):
     for (const path of dirty) refuse(path, "has uncommitted changes; commit or undo them");
     return { files, problems };
   }
-  const entries = await committed(git, paths);
   const blobs: [string, Entry][] = [];
   let total = 0;
-  for (const [path, entry] of entries) {
+  for (const [path, entry] of await committed(git, paths)) {
     // A path that names a folder or a submodule holds no file.
     if (entry.type !== "blob") continue;
-    if (entry.mode === SYMLINK_MODE) {
-      const target = await linkTarget(git, path, entry);
-      refuse(path, target === undefined ? "is a symlink that leaves the repository" : `is a symlink; point at ${target}`);
-    } else if (entry.bytes > MAP_FILE_LIMITS.fileBytes) {
-      refuse(path, `is ${entry.bytes} bytes, over the limit of ${MAP_FILE_LIMITS.fileBytes}`);
-    } else {
+    const why = await sizedRefusal(git, path, entry);
+    if (why !== undefined) refuse(path, why);
+    else {
       total += entry.bytes;
       blobs.push([path, entry]);
     }

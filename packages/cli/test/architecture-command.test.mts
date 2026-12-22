@@ -29,7 +29,7 @@ async function write(root: string, path: string, content: string): Promise<void>
 async function commit(root: string, files: Readonly<Record<string, string>>): Promise<void> {
   for (const [path, content] of Object.entries(files)) await write(root, path, content);
   gitIn(root, ["add", "--all"]);
-  gitIn(root, ["-c", "user.name=test", "-c", "user.email=test@example.test", "commit", "--quiet", "--allow-empty", "-m", "files"]);
+  gitIn(root, ["-c", "user.name=test", "-c", "user.email=test", "commit", "--quiet", "--allow-empty", "-m", "files"]);
 }
 
 async function folder(context: TestContext): Promise<string> {
