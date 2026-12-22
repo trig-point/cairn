@@ -22,6 +22,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DEFAULT_PANE_READ_LINES } from "@cairn/contract/config";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
+import { CODEX_PROMPT_GLYPH, CODEX_TAIL_ROWS, lastCodexPromptRow, PLAIN_RULE_PATTERN } from "../codex-composer.ts";
 import type {
   AgentQuestionAnswerMessage,
   AgentStateMessage,
@@ -879,9 +880,6 @@ function classifyInteraction(question: string, options: readonly string[]): Inte
 
 // Codex paints no rule above an interaction, so findInteractionBoundary never reaches one. Read
 // these frames from the composer up instead.
-const CODEX_PROMPT_GLYPH = "\u203a";
-// Codex reshapes the rows around the composer between releases, so only the tail is searched.
-const CODEX_TAIL_ROWS = 8;
 const CODEX_ASSISTANT_LINE_PATTERN = /^\u2022\s+(.+)$/u;
 const CODEX_ELAPSED_SOURCE = String.raw`(?:<1s|(?:(?:\d+h )?\d+m )?\d+s)`;
 // The clock follows the host's 12- or 24-hour preference.
@@ -903,14 +901,10 @@ type CodexComposer = Readonly<{ idle: boolean; transcriptEndIndex: number }>;
 function classifyCodexComposer(rawRows: readonly string[]): CodexComposer | undefined {
   const texts = rawRows.map((raw) => stripAnsi(raw).trim());
   const bottom = texts.findLastIndex((text) => text !== "");
-  for (let index = bottom; index >= 0 && index > bottom - CODEX_TAIL_ROWS; index -= 1) {
-    if (texts[index]?.startsWith(CODEX_PROMPT_GLYPH) === true) {
-      const glyph = dimSuggestionGlyph(rawRows[index] ?? "", CODEX_PROMPT_GLYPH);
-      const hasUpperRule = PLAIN_RULE_PATTERN.test(texts[index - 1] ?? "");
-      return { idle: glyph?.bold === true && !glyph.dim, transcriptEndIndex: hasUpperRule ? index - 2 : index - 1 };
-    }
-  }
-  return undefined;
+  const prompt = lastCodexPromptRow(texts, bottom, CODEX_TAIL_ROWS);
+  if (prompt === undefined) return undefined;
+  const glyph = dimSuggestionGlyph(rawRows[prompt.index] ?? "", CODEX_PROMPT_GLYPH);
+  return { idle: glyph?.bold === true && !glyph.dim, transcriptEndIndex: prompt.hasUpperRule ? prompt.index - 2 : prompt.index - 1 };
 }
 
 function codexInteraction(
@@ -1423,7 +1417,6 @@ function submittedAnswerCount(
   return count;
 }
 
-const PLAIN_RULE_PATTERN = /^(─)\1{9,}$/u;
 const CLAUDE_LABELED_RULE_PATTERN = /^(─)\1{9,} ([^─]+) \1+$/u;
 // ASCII plus the one-cell middle dot and effort circle glyphs keep border widths exact.
 const CLAUDE_LABEL_CHARACTER_PATTERN = /^[\x20-\x7E·○-◓]*$/u;
