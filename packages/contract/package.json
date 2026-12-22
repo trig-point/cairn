@@ -80,6 +80,10 @@
       "types": "./dist/tracked-work.d.ts",
       "import": "./dist/tracked-work.js"
     },
+    "./architecture": {
+      "types": "./dist/architecture.d.ts",
+      "import": "./dist/architecture.js"
+    },
     "./keel": {
       "types": "./dist/keel.d.ts",
       "import": "./dist/keel.js"

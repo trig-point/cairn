@@ -1,7 +1,7 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../shared/ui/index.ts";
 import { kindText } from "./architectureDiagram.ts";
 import { connectionsOf, GITHUB_MAIN, type ListedConnection } from "./levels.ts";
-import type { GroupedArchitectureModel } from "./model.ts";
+import type { GroupedArchitectureModel } from "@cairn/contract/architecture";
 
 type Box = GroupedArchitectureModel["boxes"][number];
 
