@@ -88,6 +88,8 @@ export type MessageRouterOptions = Readonly<{
   onConnectionOpen?: (context: RouterHandlerContext) => void;
   onConnectionClose?: (context: RouterHandlerContext) => void;
   clientMessageTypes?: ReadonlySet<string>;
+  /** Asked before every handler; a returned string refuses the message with it. */
+  paneRefusal?: (message: ClientMessage, context: RouterHandlerContext) => string | undefined;
   pendingJoins?: PendingJoinStore;
   acceptingUsage?: () => boolean;
   readUsageSnapshot?: () => UsageSnapshot;
@@ -600,6 +602,11 @@ export class MessageRouter {
       message = laneSenderTagged(message, context.laneNodeId);
     }
     try {
+      const refusal = this.options.paneRefusal?.(message, context);
+      if (refusal !== undefined) {
+        context.send({ type: "error", requestId, code: "unauthorized", message: refusal });
+        return;
+      }
       await disposition.handle(
         message,
         context,

@@ -593,6 +593,12 @@ export class MachineAuthorityRegistry {
    * the dispatcher's send, or a fence raise could slip between them and the write would go out
    * under an authority that no longer holds.
    */
+  private paneWriteAllowed: ((nodeId: string, paneId: string, ownerId: string) => boolean) | undefined;
+
+  public usePaneWriteCheck(check: (nodeId: string, paneId: string, ownerId: string) => boolean): void {
+    this.paneWriteAllowed = check;
+  }
+
   public dispatch<TAction extends UplinkActionName>(
     nodeId: string,
     caller: AuthorityCaller,
@@ -829,6 +835,10 @@ export class MachineAuthorityRegistry {
     }
     if (!mutation) {
       return undefined;
+    }
+    const { paneId } = payload as { paneId?: string };
+    if (paneId !== undefined && this.paneWriteAllowed?.(nodeId, paneId, caller.ownerId) === false) {
+      return { reason: "not-authorized" };
     }
     if (state.acknowledgedFence !== state.fence) {
       return { reason: "stale-fence" };

@@ -1133,6 +1133,10 @@ export class FeedLeaseRouterController {
   }
 
   /** True when a browser connection owns this lease owner id, so the holder is an operator's web view. */
+  public holdsLiveOperator(ownerId: string): boolean {
+    return [...(this.contexts.get(ownerId) ?? [])].some(isLiveOperator);
+  }
+
   public ownsBrowserView(ownerId: string): boolean {
     return [...(this.contexts.get(ownerId) ?? [])].some((context) => context.browserSocket === true);
   }

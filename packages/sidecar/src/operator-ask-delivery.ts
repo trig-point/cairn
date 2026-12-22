@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { fleetParentRefFromWire, resolveFleetParentRef, stableAgentRef, type AgentStateMessage } from "@cairn/contract";
 import { hasEmptyPromptRecognizer } from "./answer/index.ts";
 import type { FeedConsumer } from "./feed/index.ts";
+import { ASK_ANSWER_OWNER_PREFIX } from "./terminal-record.ts";
 import type { SessionInputHandler } from "./input/index.ts";
 import type { LeaseRegistry } from "./lease/index.ts";
 import type { AskDelivery, AskTarget, DeliveryResult, DirectorDesignation } from "./operator-asks.ts";
@@ -135,7 +136,7 @@ export function askAnswerDelivery(
     const destination = { deliveryPane: paneId, deliveryAgent: agentName(target) ?? ask.recipientTarget.name };
     const key = { nodeId, sessionId };
     const requestId = randomUUID();
-    const ownerId = randomUUID();
+    const ownerId = `${ASK_ANSWER_OWNER_PREFIX}${randomUUID()}`;
     let epoch: number | undefined;
     let mayHaveTyped = false;
     const releaseLease = () => {
