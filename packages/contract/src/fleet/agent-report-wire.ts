@@ -4,7 +4,7 @@ import { SUPPORTED_AGENT_KINDS } from "../agent-kinds.ts";
 import { AGENT_REPORT_DIAGNOSTIC_BUCKETS, AGENT_REPORT_MODEL_PATTERN } from "../agent-report-values.ts";
 
 // Staged one version past CONNECTOR_PROTOCOL_VERSION until agent reports ship (checked by test).
-export const AGENT_REPORT_UPLINK_VERSION = 61;
+export const AGENT_REPORT_UPLINK_VERSION = 62;
 export const MAX_AGENT_REPORT_BYTES = 4096;
 
 const agentKind = z.enum(SUPPORTED_AGENT_KINDS);

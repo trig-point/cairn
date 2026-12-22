@@ -1,0 +1,117 @@
+{
+ "full": {
+  "data": {
+   "rateLimit": {
+    "cost": 1,
+    "limit": 5000,
+    "remaining": 4629,
+    "resetAt": "2026-12-22T21:58:42Z"
+   },
+   "repository": {
+    "nameWithOwner": "trig-point/cairn",
+    "object": {
+     "__typename": "Commit",
+     "oid": "f94e08c4f9d7364e3b93073fc2e4fd36658e1734",
+     "message": "CAI-6494 Look up one GitHub pull request on the host when the operator asks (#268)\n\n* CAI-6494: move the lookup route and kept reads to a neutral module\n\n* CAI-6494: look up one GitHub pull request when the operator asks\n\n* CAI-6494: use a neutral address in the lookup fixtures\n\n* CAI-6494: cover a saved Keel source on an absent project\n\n* CAI-6494: tidy lookup comments\n\n* CAI-6494: take test addresses from their owners\n\n* CAI-6494: import the GitHub address from its owner in tests",
+     "authoredDate": "2026-12-22T20:59:33Z",
+     "author": {
+      "name": "mhas"
+     }
+    }
+   }
+  }
+ },
+ "short": {
+  "data": {
+   "rateLimit": {
+    "cost": 1,
+    "limit": 5000,
+    "remaining": 4585,
+    "resetAt": "2026-12-22T21:32:19Z"
+   },
+   "repository": {
+    "nameWithOwner": "trig-point/cairn",
+    "object": {
+     "__typename": "Commit",
+     "oid": "f94e08c4f9d7364e3b93073fc2e4fd36658e1734",
+     "message": "CAI-6494 Look up one GitHub pull request on the host when the operator asks (#268)\n\n* CAI-6494: move the lookup route and kept reads to a neutral module\n\n* CAI-6494: look up one GitHub pull request when the operator asks\n\n* CAI-6494: use a neutral address in the lookup fixtures\n\n* CAI-6494: cover a saved Keel source on an absent project\n\n* CAI-6494: tidy lookup comments\n\n* CAI-6494: take test addresses from their owners\n\n* CAI-6494: import the GitHub address from its owner in tests",
+     "authoredDate": "2026-12-22T20:59:33Z",
+     "author": {
+      "name": "mhas"
+     }
+    }
+   }
+  }
+ },
+ "missing": {
+  "data": {
+   "rateLimit": {
+    "cost": 1,
+    "limit": 5000,
+    "remaining": 4628,
+    "resetAt": "2026-12-22T21:58:42Z"
+   },
+   "repository": {
+    "nameWithOwner": "trig-point/cairn",
+    "object": null
+   }
+  }
+ },
+ "ambiguous": {
+  "data": {
+   "rateLimit": {
+    "cost": 1,
+    "limit": 5000,
+    "remaining": 4627,
+    "resetAt": "2026-12-22T21:58:42Z"
+   },
+   "repository": {
+    "nameWithOwner": "torvalds/linux",
+    "object": null
+   }
+  }
+ },
+ "tree": {
+  "data": {
+   "rateLimit": {
+    "cost": 1,
+    "limit": 5000,
+    "remaining": 4624,
+    "resetAt": "2026-12-22T21:58:42Z"
+   },
+   "repository": {
+    "nameWithOwner": "trig-point/cairn",
+    "object": {
+     "__typename": "Tree",
+     "oid": "f1073b77e631b5cc5dcbeceadb9cd797caba35bb"
+    }
+   }
+  }
+ },
+ "hiddenRepository": {
+  "data": {
+   "rateLimit": {
+    "cost": 1,
+    "limit": 5000,
+    "remaining": 4623,
+    "resetAt": "2026-12-22T21:58:42Z"
+   },
+   "repository": null
+  },
+  "errors": [
+   {
+    "type": "NOT_FOUND",
+    "path": [
+     "repository"
+    ],
+    "locations": [
+     {
+      "line": 3,
+      "column": 3
+     }
+    ],
+    "message": "Could not resolve to a Repository with the name 'trig-point/no-such-repository'."
+   }
+  ]
+ }
+}

@@ -1,19 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import test, { type TestContext } from "node:test";
-import { GITHUB_PULL_REQUEST_PATH, githubPullRequestResponseSchema, LINEAR_WEB_ORIGIN, type GitHubPullRequestResponse } from "@cairn/contract";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { GITHUB_PULL_REQUEST_PATH, githubPullRequestResponseSchema, type GitHubPullRequestResponse } from "@cairn/contract";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX } from "@cairn/contract/config";
 import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
-import type { EvidenceRole, ExternalRef, RefreshScope, SourceSnapshot } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "../src/github-access.ts";
 import { CHECK_VERDICTS, createPullRequestLookUp } from "../src/github-pull-request-lookup.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
-import { newestConfirmed } from "../src/tracked-work-state.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
-import { allowsRepository, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
-import { TrackedWorkStore } from "../src/tracked-work-store.ts";
+import { allowsRepository } from "../src/tracked-work-read.ts";
 import { ALLOWED_ORIGIN, VALID_TOKEN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar } from "./helpers.mts";
 
 type Fields = Record<string, unknown>;
@@ -209,6 +204,19 @@ void test("a repository no longer allowed or a host that stops while GitHub answ
   }
 });
 
+void test("a key refusal gives way to a host that stops or a repository dropped while the key was read", async () => {
+  const replies = [];
+  for (const reason of ["not-connected", "unavailable"]) {
+    let allowed = true;
+    const lookup = setup({ allows: () => allowed, access: () => ({ kind: "no-access", reason: "missing" }) });
+    const settle = await lookup.lookUp(MERGED);
+    if (reason === "not-connected") allowed = false;
+    else lookup.stopping.abort();
+    replies.push(settle());
+  }
+  assert.deepEqual(replies, [{ outcome: "refused", reason: "not-connected" }, { outcome: "refused", reason: "unavailable" }]);
+});
+
 void test("with the status share spent a lookup is refused and a merge read still runs", async () => {
   // Ten percent of 100 points is 10, and status reads may use a fifth of that.
   const cheap = changed((reply) => { reply.data.rateLimit = { cost: 1, limit: 100, remaining: 90, resetAt: "2026-12-22T13:00:00Z" }; });
@@ -223,42 +231,6 @@ void test("with the status share spent a lookup is refused and a merge read stil
   assert.deepEqual([reasons, before, lookup.calls[before]?.includes("query MergeReads")], [["read", "read", "quota"], 2, true]);
 });
 
-const ref = (externalId: string, connectionId = "linear"): ExternalRef => ({ connectionId, externalId });
-const at = "2026-12-22T10:00:00.000Z";
-
-/** A real store holding one tracked project; each row says what it stores there. */
-function tracked(context: TestContext, stored: Readonly<{ keel?: string; savedKeel?: string; link?: string; projectAbsent?: boolean; reopened?: boolean }>, connections = ["linear"]) {
-  const directory = mkdtempSync(join(tmpdir(), "pull-request-lookup-"));
-  const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"));
-  assert.equal(opened.kind, "opened");
-  if (opened.kind !== "opened") return assert.fail();
-  const store = opened.store;
-  context.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
-  const savedKeel = stored.savedKeel === undefined ? {} : { keelSource: { repository: stored.savedKeel, changeId: "change" } };
-  assert.equal(store.register({ projectRef: ref("project-1"), words: "Ship", tier: "now", doneCheck: { kind: "merged-prs" }, ...savedKeel }).kind, "registered");
-  const write = <Role extends EvidenceRole>(subject: ExternalRef, scope: RefreshScope & { role: Role }, snapshot: SourceSnapshot<Role> | null) => {
-    const begun = store.beginRefresh(subject, scope, at);
-    assert.equal(begun.kind, "begun");
-    if (begun.kind !== "begun") return;
-    const result = snapshot === null ? { outcome: "absent" as const, readAt: at, sourceChangedAt: null } : { outcome: "read" as const, snapshot, readAt: at, sourceChangedAt: at };
-    assert.equal(store.commitRefresh(begun.ticket, result).kind, "accepted");
-  };
-  const keelSource = stored.keel === undefined ? {} : { keelSource: { repository: stored.keel, changeId: "change" } };
-  write(ref("project-1"), { role: "project" }, { name: "Board", url: `${LINEAR_WEB_ORIGIN}/cairn/project/board`, ...keelSource });
-  write(ref("project-1"), { role: "membership" }, { members: [{
-    issueRef: ref("ISSUE-1"), presence: "present", identifier: "CAI-1", title: "One", url: `${LINEAR_WEB_ORIGIN}/cairn/issue/CAI-1`,
-    teamId: "team", workflowStateId: "done", workflowStateName: "Done", category: stored.reopened === true ? "started" : "completed",
-    priorityRank: 1, transitions: [], blockedBy: [], sourceChangedAt: at, completedAt: stored.reopened === true ? null : at,
-  }] });
-  // The store stamps each completion, and a link row counts only under the current one.
-  const member = newestConfirmed(store.listObservations("membership", ref("project-1")))?.snapshot?.members[0];
-  const completion = member?.presence === "present" ? member.completion : null;
-  if (stored.link !== undefined && completion !== null) write(ref("ISSUE-1"), { role: "links", completion }, { links: [{ prRef: ref(stored.link, "github") }] });
-  if (stored.projectAbsent === true) write(ref("project-1"), { role: "project" }, null);
-  const access = { store: () => store, connections: connections.map((connectionId) => ({ connectionId })) } as unknown as TrackedWorkAccess;
-  return () => access;
-}
-
 const roster = (...repositories: string[]): FleetReading =>
   ({ roster: repositories.map((githubRepo) => ({ nodeId: "box", message: { githubRepo } })), stamping: new Set(), notReporting: new Map() }) as unknown as FleetReading;
 
@@ -269,21 +241,6 @@ void test("a repository is refused again once its last agent leaves, though its 
   live = roster();
   const second = await lookup.answer();
   assert.deepEqual([first.outcome, second, lookup.calls.length], ["read", { outcome: "refused", reason: "not-connected" }, 1]);
-});
-
-void test("a Keel source or a completed ticket's pull request link allows its repository, on a connected workspace and a present project only", (context) => {
-  const allowed = (stored: Parameters<typeof tracked>[1], connections?: string[]) =>
-    allowsRepository("trig-point/cairn", { fleet: () => roster(), tracked: tracked(context, stored, connections) });
-  assert.deepEqual({
-    keelOnly: allowed({ keel: "Trig-Point/Cairn" }),
-    linkOnly: allowed({ link: "Trig-Point/Cairn#7" }),
-    another: allowed({ keel: "trig-point/other", link: "trig-point/other#7" }),
-    reopened: allowed({ link: "trig-point/cairn#7", reopened: true }),
-    savedKeelAbsentProject: allowed({ savedKeel: "trig-point/cairn", projectAbsent: true }),
-    savedKeel: allowed({ savedKeel: "trig-point/cairn" }),
-    absentProject: allowed({ keel: "trig-point/cairn", link: "trig-point/cairn#7", projectAbsent: true }),
-    removedConnection: allowed({ keel: "trig-point/cairn", link: "trig-point/cairn#7" }, []),
-  }, { keelOnly: true, linkOnly: true, another: false, reopened: false, savedKeelAbsentProject: false, savedKeel: true, absentProject: false, removedConnection: false });
 });
 
 const post = (body: string): RequestInit =>

@@ -38,7 +38,7 @@ type Looked = {
 
 /** A repository's files at one commit. A path with no file is left out; a file that cannot be read in full fails the read. */
 export type RepositoryMapSource = Readonly<{
-  /** One answer for each repository, in order; all of them belong to \`owner\`. */
+  /** One answer for each repository, in order; all of them belong to `owner`. */
   pulls(owner: string, repositories: readonly string[], signal: AbortSignal): Promise<readonly PullRequestLookup[]>;
   head(repository: string, signal: AbortSignal): Promise<Readonly<{ kind: "commit"; commit: string }> | CouldNotRead>;
   files(repository: string, commit: string, paths: readonly string[], signal: AbortSignal): Promise<Readonly<{ kind: "read"; files: ReadonlyMap<string, string> }> | CouldNotRead>;
