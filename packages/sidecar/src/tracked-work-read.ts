@@ -1,5 +1,5 @@
 import { performance } from "node:perf_hooks";
-import type { ErrorMessage } from "@cairn/contract";
+import { normalizeRepositoryKey, type ErrorMessage } from "@cairn/contract";
 import { externalRefSchema, keelSourceSchema, scopeKey, type ExternalRef, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPageRequest,
@@ -18,9 +18,10 @@ import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import { isLiveAutomation, isLiveOperator } from "./access/index.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { TicketAsk } from "./operator-asks.ts";
+import { confirmedMembers } from "./tracked-work-attention.ts";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type SliceDraft } from "./tracked-work-page.ts";
 import { claimsFromRoster, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
-import { newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** What the routes need from the running tracked-work reads. `store()` is undefined once shutdown begins. */
@@ -68,6 +69,34 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
     merges: [...prScopes.values()].map(({ subject, scopes }) => ({ subject, rows: store.listObservations("merge", subject).filter((row) => scopes.has(scopeKey(row.scope))) })),
     keel: store.listObservations("keel", item.projectRef),
   };
+}
+
+export type RepositorySources = Readonly<{ fleet: () => FleetReading; tracked: () => TrackedWorkAccess | undefined }>;
+
+/**
+ * Whether a lookup may read this repository, given as a normalized key: a live agent was started in it, or a project
+ * tracked on a connected workspace names it as its Keel source or in a completed ticket's current pull request link.
+ */
+export function allowsRepository(repository: string, sources: RepositorySources): boolean {
+  const same = (other: string) => normalizeRepositoryKey(other) === repository;
+  if (sources.fleet().roster.some(({ message }) => message.githubRepo !== undefined && same(message.githubRepo))) return true;
+  const access = sources.tracked();
+  const store = access?.store();
+  if (access === undefined || store === undefined) return false;
+  const connected = new Set(access.connections.map(({ connectionId }) => connectionId));
+  return store.listItems().some((item) => {
+    if (!connected.has(item.projectRef.connectionId)) return false;
+    const evidence = loadItemEvidence(store, item);
+    const project = newestConfirmed(evidence.project);
+    if (project?.outcome === "absent") return false;
+    const keel = keelSourceOf(item, project);
+    if (keel !== null && same(keel.repository)) return true;
+    if (confirmedMembers(evidence) === null) return false;
+    return evidence.links.some(({ rows }) => {
+      const links = newestConfirmed(rows);
+      return links?.outcome === "read" && links.snapshot.links.some(({ prRef }) => same(prRef.externalId.split("#")[0]!));
+    });
+  });
 }
 
 type Reply = Parameters<RouterHandlerContext["send"]>[0];

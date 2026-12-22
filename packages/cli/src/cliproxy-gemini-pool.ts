@@ -1,22 +1,19 @@
-import { isGatewayKeyFingerprint } from "@cairn/contract/fleet";
+import { GEMINI_GATEWAY_MODELS, isGatewayKeyFingerprint } from "@cairn/contract/fleet";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
-import { CLIPROXY_GEMINI_POOL_PATH, cliproxyHttpReadFailure, CliproxyReadError, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
+import { CLIPROXY_GEMINI_POOL_PATH, CLIPROXY_HELPER_FAILURE, cliproxyHttpReadFailure, CliproxyReadError, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { readCliproxyGeminiUsage } from "./cliproxy-usage.ts";
+import { geminiKeyNotFound } from "./gemini-key-errors.ts";
 
-const GEMINI_MODELS: readonly Readonly<{ name: string }>[] = [
-  { name: "gemini-4-neon" },
-  { name: "gemini-4-neon-low" },
-  { name: "gemini-4-neon-medium" },
-  { name: "gemini-4-neon-high" },
-  { name: "gemini-4-neon-xhigh" },
-  { name: "gemini-3.1-flash-lite-preview" },
-  { name: "gemini-4-hydrogen" },
-  { name: "gemini-3.8-flash" },
-];
+const GEMINI_MODELS = GEMINI_GATEWAY_MODELS.map(name => ({ name }));
 
-type PoolChange =
+export const GEMINI_POOL_CHANGED = "Gemini key pool changed. Retry the operation.";
+
+/** A change's write got no reply, so it may or may not be stored. */
+export class GeminiWriteUnanswered extends Error {}
+
+export type GeminiPoolChange =
   | Readonly<{ action: "add"; key: string }>
-  | Readonly<{ action: "remove"; fingerprint: string }>
+  | Readonly<{ action: "remove"; fingerprint: string; keepLast?: boolean }>
   | Readonly<{ action: "rotate"; fingerprint: string; key: string }>;
 
 export function createCliproxyGeminiPool(manage: CliproxyManagement) {
@@ -24,26 +21,38 @@ export function createCliproxyGeminiPool(manage: CliproxyManagement) {
     const { keys } = await readPool(manage, signal);
     return [...keys.keys()];
   };
+  const write = async (keys: ReadonlyMap<string, string>, etag: string, signal: AbortSignal | undefined): Promise<void> => {
+    const body = [...keys].map(([id, value]) => poolEntry(id, value));
+    const result = await manage({ method: "PUT", path: CLIPROXY_GEMINI_POOL_PATH, ifMatch: etag, body }, signal);
+    requireUpdateSuccess(result.status);
+    const receipt = parseJson(result.body);
+    if (!isObject(receipt) || receipt.status !== "ok" || result.etag === undefined || result.etag === etag) {
+      throw new Error("CLIProxyAPI did not confirm the Gemini key pool update.");
+    }
+  };
   return {
     list,
+    refreshModels: async (signal?: AbortSignal): Promise<void> => {
+      const { keys, etag, outdated } = await readPool(manage, signal);
+      if (outdated) await write(keys, etag, signal);
+    },
     usage: (signal?: AbortSignal) => readCliproxyGeminiUsage(manage, list, signal),
-    change: async (change: PoolChange, signal?: AbortSignal): Promise<string> => {
+    change: async (change: GeminiPoolChange, signal?: AbortSignal): Promise<string> => {
       const target = change.action === "add" ? undefined : change.fingerprint;
       if (target !== undefined && !isGatewayKeyFingerprint(target)) throw new Error("Invalid Gemini key fingerprint.");
       if (change.action !== "remove" && !validUpstreamKey(change.key)) throw new Error("Invalid Gemini API key.");
       const { keys, etag } = await readPool(manage, signal);
-      if (target !== undefined && !keys.has(target)) throw new Error("Gemini key fingerprint was not found.");
+      if (target !== undefined && !keys.has(target)) throw geminiKeyNotFound();
       const fingerprint = change.action === "remove" ? change.fingerprint : machineSecretHash(change.key);
       if (change.action !== "remove" && keys.has(fingerprint)) throw new Error("Gemini API key is already in the pool.");
+      // The caller saw other keys and was not asked about emptying the pool.
+      if (change.action === "remove" && change.keepLast === true && keys.size === 1) throw new Error(GEMINI_POOL_CHANGED);
       if (target !== undefined) keys.delete(target);
       if (change.action !== "remove") keys.set(fingerprint, change.key);
-      const body = [...keys].map(([id, value]) => poolEntry(id, value));
-      const result = await manage({ method: "PUT", path: CLIPROXY_GEMINI_POOL_PATH, ifMatch: etag, body }, signal);
-      requireUpdateSuccess(result.status);
-      const receipt = parseJson(result.body);
-      if (!isObject(receipt) || receipt.status !== "ok" || result.etag === undefined || result.etag === etag) {
-        throw new Error("CLIProxyAPI did not confirm the Gemini key pool update.");
-      }
+      await write(keys, etag, signal).catch((error: unknown) => {
+        if (!(error instanceof Error) || error.message !== CLIPROXY_HELPER_FAILURE) throw error;
+        throw new GeminiWriteUnanswered(error.message, { cause: error });
+      });
       return fingerprint;
     },
   };
@@ -55,7 +64,11 @@ async function readPool(manage: CliproxyManagement, signal: AbortSignal | undefi
     throw new CliproxyReadError(`CLIProxyAPI refused the Gemini key pool read (HTTP ${result.status}).`, cliproxyHttpReadFailure(result.status));
   }
   if (result.etag === undefined) throw new CliproxyReadError("Gemini key pool response has no ETag.", "missing-etag");
-  return { keys: readEntries(parseJson(result.body)), etag: result.etag };
+  const groups = parseJson(result.body);
+  const keys = readEntries(groups);
+  // Validated entries hold only known models without repeats, so a shorter list is an older one.
+  const outdated = (groups as readonly Readonly<{ models: readonly unknown[] }>[]).some(group => group.models.length < GEMINI_MODELS.length);
+  return { keys, etag: result.etag, outdated };
 }
 
 export function validateCliproxyGeminiEntries(groups: unknown): void {
@@ -96,11 +109,17 @@ function readPoolEntry(group: unknown): string {
   const { models } = group;
   if (!fieldsMatch(group, poolOptions(machineSecretHash(key)), ["keys", "models"])
     || !fieldsMatch(credential, { "api-key": key }, ["auth-index", "auth_index"])
-    || !Array.isArray(models) || models.length !== GEMINI_MODELS.length
-    || !GEMINI_MODELS.every(model => models.some((value: unknown) => isObject(value) && fieldsMatch(value, model)))) {
+    || !listedModels(models)) {
     throw new CliproxyReadError(invalid, "malformed-response");
   }
   return key;
+}
+
+// A pool written before a model was added holds a shorter list, which setup rewrites.
+function listedModels(models: unknown): boolean {
+  if (!Array.isArray(models) || models.length === 0) return false;
+  const unused = new Set<unknown>(GEMINI_GATEWAY_MODELS);
+  return models.every((model: unknown) => isObject(model) && Object.keys(model).length === 1 && unused.delete(model.name));
 }
 
 function fieldsMatch(actual: Record<string, unknown>, expected: Record<string, unknown>, ignored: readonly string[] = []): boolean {
@@ -122,6 +141,6 @@ function parseJson(body: string): unknown {
 
 function requireUpdateSuccess(status: number): void {
   if (status === 200) return;
-  if (status === 409 || status === 412) throw new Error("Gemini key pool changed. Retry the operation.");
+  if (status === 409 || status === 412) throw new Error(GEMINI_POOL_CHANGED);
   throw new Error(`CLIProxyAPI refused the Gemini key pool update (HTTP ${status}).`);
 }

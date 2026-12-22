@@ -6,7 +6,8 @@ import type { GroupedArchitectureModel } from "@cairn/contract/architecture";
 
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
-import { capture, fitMarks, openPrograms, PROGRAMS_LEVEL, WINDOW } from "./support/architecture-page.mts";
+import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
+import { capture, fitMarks, layoutSelect, NO_COPY, openPrograms, PROGRAMS_LEVEL, serveHost, WINDOW } from "./support/architecture-page.mts";
 import { layoutLevel } from "../src/features/architecture/levels.ts";
 
 let browser: Browser;
@@ -29,6 +30,19 @@ async function groupsOf(levelId: string): Promise<{ readonly name: string; reado
   const model = JSON.parse(await readFile(new URL("../src/features/architecture/cairn-architecture.json", import.meta.url), "utf8")) as { levels: { level: string | null; groups: { name: string; boxes: string[] }[] }[] };
   return model.levels.find((entry) => entry.level === levelId)?.groups ?? assert.fail(`no groups for ${levelId}`);
 }
+
+/** The boxes and lines each section draws, and where its boxes sit. */
+const drawing = (page: Page) => page.locator("section[data-section]").evaluateAll((sections) => sections.map((section) => {
+  const cards = [...section.querySelectorAll<HTMLElement>(".react-flow__node")];
+  return {
+    boxes: cards.map((card) => card.getAttribute("data-id") ?? "").sort(),
+    lines: [...section.querySelectorAll(".react-flow__edge")].map((edge) => edge.getAttribute("aria-label") ?? "").sort(),
+    places: cards.map((card) => card.style.transform),
+  };
+}));
+type Drawing = Awaited<ReturnType<typeof drawing>>;
+const content = (sections: Drawing) => sections.map(({ boxes, lines }) => ({ boxes, lines }));
+const places = (sections: Drawing) => sections.map((section) => section.places);
 
 const CANVAS = '[role="region"][aria-label="Architecture map"]';
 
@@ -106,6 +120,7 @@ void test("Cairn's programs level is drawn as its groups in order on one scrolli
   const page = await context.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   try {
+    await serveHost(page, { rows: [], maps: { [CAIRN_SOURCE_REPOSITORY]: NO_COPY }, layouts: {} });
     await openPrograms(page);
     const groups = await groupsOf("cairn");
     const index = page.getByRole("navigation", { name: "Sections" }).getByRole("button");
@@ -115,6 +130,16 @@ void test("Cairn's programs level is drawn as its groups in order on one scrolli
     const widest = await widestStretch(page);
     assert.ok(widest > 0 && widest <= 12, `widest canvas-height stretch shows ${String(widest)} boxes`);
     await capture(page, "programs-sections-top");
+    const layered = await drawing(page);
+    assert.ok(layered.flatMap((section) => section.lines).length > 0);
+    await settleAfter(page, () => layoutSelect(page).selectOption("force").then(() => undefined));
+    const force = await drawing(page);
+    assert.deepEqual(content(force), content(layered), "Force draws the same boxes and lines");
+    assert.notDeepEqual(places(force), places(layered));
+    const forced = await widestStretch(page);
+    assert.ok(forced > 0 && forced <= 12, `in Force the widest canvas-height stretch shows ${String(forced)} boxes`);
+    await settleAfter(page, () => layoutSelect(page).selectOption("layered").then(() => undefined));
+    const marksAgain = await fitMarks(page);
     const gapsWhileFitting = await resizeTo(page, 600);
     const shorter = await widestStretch(page);
     assert.ok(shorter > 0 && shorter <= 12, `after the window shrinks to 600 high the widest canvas-height stretch shows ${String(shorter)} boxes`);
@@ -124,7 +149,7 @@ void test("Cairn's programs level is drawn as its groups in order on one scrolli
     await resizeTo(page, WINDOW.height);
     const againMarks = await fitMarks(page);
     assert.deepEqual(againMarks.map(markSize), firstMarks.map(markSize), "the panes are back at their first size");
-    assert.deepEqual(againMarks.filter((mark, position) => mark === firstMarks[position]), [], "two finished fits at one pane size leave different marks");
+    assert.deepEqual(againMarks.filter((mark, position) => mark === marksAgain[position]), [], "two finished fits at one pane size leave different marks");
     await setZoom(page, 150);
     const zoomed = await widestStretch(page);
     assert.ok(zoomed > 0 && zoomed <= 12, `at 150 percent zoom the widest canvas-height stretch shows ${String(zoomed)} boxes`);

@@ -116,6 +116,7 @@ void test("Gemini admits exactly the native methods and approved model IDs", OPT
   const acceptedModels = [
     "gemini-4-neon", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
     "gemini-3.1-flash-lite-preview", "gemini-4-hydrogen", "gemini-3.8-flash",
+    "gemini-helium",
   ];
   const operations = ["generateContent", "streamGenerateContent", "countTokens"];
   const approved = ["GET " + CATALOG, ...acceptedModels.flatMap(model => [

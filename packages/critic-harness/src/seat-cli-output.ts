@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, unlinkSync } from "node:fs";
 import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import type { CliSeatCapture } from "./seat-cli-process.ts";
 import { committedServerName, committedToolPrefix } from "./seat-cli-profile.ts";
-import type { PatchChunk } from "./seat-snapshot.ts";
+import { readPathKey, type PatchChunk } from "./seat-snapshot.ts";
 import { patchChunkTool } from "./seat-tools.ts";
 import { readRegularFile } from "./seat-repo-tools.ts";
 
@@ -193,6 +193,25 @@ function createToolTally() {
   };
 }
 
+// A call counts only when its own result says it succeeded; Claude reports that in a later event.
+function createReadTracker(onRead: (path: string) => void) {
+  const pending = new Map<unknown, string>();
+  const read = (path: unknown) => { if (typeof path === "string") onRead(readPathKey(path)); };
+  return (event: Json): void => {
+    const item = event.type === "item.completed" ? record(event.item) : undefined;
+    if (item?.type === "mcp_tool_call" && item.server === committedServerName && item.tool === "read_file" &&
+        item.status === "completed" && item.error == null) read(record(item.arguments)?.path);
+    const content = record(event.message)?.content;
+    for (const entry of Array.isArray(content) ? content.map(record) : []) {
+      if (event.type === "assistant" && entry?.name === `${committedToolPrefix}read_file`) {
+        const path = record(entry.input)?.path;
+        if (typeof path === "string") pending.set(entry.id, path);
+      }
+      if (event.type === "user" && entry?.type === "tool_result" && !entry.is_error) read(pending.get(entry.tool_use_id));
+    }
+  };
+}
+
 function isCodexStreamReset(message: string): boolean {
   if (/\bcontent_filter\b|\bIncomplete response returned, reason:/iu.test(message)) return false;
   if (/\b403\b/u.test(message)) {
@@ -205,10 +224,12 @@ function isCodexStreamReset(message: string): boolean {
 /** `toolFree` is true for no tools, or the exact MCP tool names the launch offers. */
 export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   toolFree: boolean | readonly string[] = false, contributorMode = false, gatewayPool?: ReviewPool,
-  onPatchChunk?: (chunk: PatchChunk) => void, onCodexStreamReset?: (marker: { usage: SeatUsage | null }) => void): CliSeatCapture {
+  onPatchChunk?: (chunk: PatchChunk) => void, onCodexStreamReset?: (marker: { usage: SeatUsage | null }) => void,
+  onFileRead?: (path: string) => void): CliSeatCapture {
   const expectedMuseModel = contributorMode ? `${model}-contributor` : model;
   const tools = Array.isArray(toolFree) ? toolFree : [];
   const tally = createToolTally();
+  const trackRead = onFileRead && createReadTracker(onFileRead);
   let terminal: Json | undefined;
   let malformed = false;
   let failed = false;
@@ -274,6 +295,7 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
       if (!event) { malformed = true; return; }
       if (toolFree) validateToolSurface(event);
       tally.record(event);
+      trackRead?.(event);
       observePatchChunk(event, onPatchChunk);
       switch (cli) {
         case "codex":

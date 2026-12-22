@@ -212,10 +212,14 @@ export type FeedView = Readonly<{
 
 export type PaneRefusal = Readonly<{ code: "unauthorized" | "not-found"; message: string }>;
 
+/** What an ask's run says about the terminal opened for it. */
+type RunHolds = Readonly<{ holds: (terminalId: string) => boolean; mayClose: (terminalId: string) => boolean }>;
+
 export class TerminalProtection {
   readonly #options: TerminalProtectionOptions;
+  #runs: RunHolds | undefined;
   /** Machines with a list in flight, and the one that follows it when another was asked for meanwhile. */
-  readonly #listing = new Map<string, { done: Promise<void>; next?: Promise<void> }>();
+  readonly #listing = new Map<string, { done: Promise<boolean>; next?: Promise<boolean> }>();
   /** The repeat waiting for each machine that has a pending row. */
   readonly #repeats = new Map<string, () => void>();
 
@@ -423,8 +427,18 @@ export class TerminalProtection {
     return { deliver, close: stop };
   }
 
+  public useRunHolds(runs: RunHolds): void {
+    this.#runs = runs;
+  }
+
   /** The same rule again as a write is sent, for work queued or delayed past the request check. */
-  public writeAllowed(nodeId: string, paneId: string, ownerId: string): boolean {
+  public writeAllowed(nodeId: string, paneId: string, ownerId: string, action: string): boolean {
+    const row = this.#options.record.rows(nodeId)?.find((candidate) => candidate.paneId === paneId);
+    if (row !== undefined && this.#runs !== undefined) {
+      // Its own run closes it with no operator left; until the run's line is out nobody types into it.
+      if (action === "terminal.close") { if (this.#runs.mayClose(row.id)) return true; }
+      else if (action !== "terminal.run" && this.#runs.holds(row.id)) return false;
+    }
     return this.#options.holdsLiveOperator(ownerId) || this.paneOpenToOthers(nodeId, paneId, "a write");
   }
 
@@ -439,25 +453,26 @@ export class TerminalProtection {
     return false;
   }
 
-  /** Asks the machine what became of its recorded terminals; only a successful answer changes rows. */
-  public reconcile(nodeId: string): Promise<void> {
+  /** Asks the machine what became of its recorded terminals; only a successful answer changes rows, and resolves true. */
+  public reconcile(nodeId: string): Promise<boolean> {
     const running = this.#listing.get(nodeId);
     if (running !== undefined) {
       running.next ??= running.done.then(() => this.reconcile(nodeId));
       return running.next;
     }
-    const listing = { done: Promise.resolve() };
+    const listing = { done: Promise.resolve(false) };
     this.#listing.set(nodeId, listing);
     listing.done = this.#list(nodeId).finally(() => { this.#listing.delete(nodeId); });
     return listing.done;
   }
 
-  async #list(nodeId: string): Promise<void> {
+  async #list(nodeId: string): Promise<boolean> {
     const { record, authority, diagnostics, listDeadlineMs, nowMs = Date.now } = this.#options;
     const asked = record.rows(nodeId) ?? [];
-    if (asked.length === 0) return;
+    if (asked.length === 0) return true;
     const reportFailure = (reason: string) => diagnostics(`Terminal list on ${nodeId} failed: ${reason}`);
     let connected = true;
+    let listed = false;
     try {
       const startedAt = nowMs();
       const panes: TerminalPaneRef[] = asked.flatMap((row) => row.state === "open"
@@ -473,6 +488,7 @@ export class TerminalProtection {
         const { settlement } = await outcome.settled;
         if (settlement.outcome === "ok") {
           record.applyList(asked, startedAt, settlement.result, (paneId, terminalId) => this.#occupied(nodeId, paneId, terminalId));
+          listed = true;
         }
         else if (settlement.outcome === "unsupported") reportFailure(`Update Cairn on ${nodeId}`);
         else reportFailure(settlement.outcome === "unknown" ? settlement.cause : reasonCode(settlement.reason));
@@ -481,6 +497,7 @@ export class TerminalProtection {
       reportFailure(causeOf(error));
     }
     this.#repeatWhilePending(nodeId, connected);
+    return listed;
   }
 }
 

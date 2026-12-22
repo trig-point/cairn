@@ -159,9 +159,25 @@ const rulingOriginField = { kind: "object", fields: {
   machine: nonEmptyStringField, receivedAt: nonEmptyStringField,
 } } satisfies FieldDefinition;
 
+/** The posting agent's checked owner/repo when it posted. Absent when the host had none. */
+const postedRepositoryField = { ...nonEmptyStringField, optional: true } as const;
 export const OPERATOR_ASKS_PATH = "/operator-asks";
 const askIdField = { kind: "string", pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" } as const;
 const askTextField = { kind: "string", pattern: "^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$" } as const;
+// The operator has to see what runs. The set is what is allowed, because a forbidden list always misses one more
+// character. Of the allowed classes, only what draws nothing is taken out again.
+const askCommandCharacters = "(?=.*\\S)(?:(?![\\p{Default_Ignorable_Code_Point}\\u2800\\ufffc])[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S} ])+$";
+const askCommandLineField = (longest?: number) =>
+  ({ kind: "string", pattern: `^${longest === undefined ? "" : `(?=.{1,${longest}}$)`}${askCommandCharacters}` }) as const;
+/** The one command an ask offers the operator to run. */
+const askCommandField = { kind: "object", optional: true, fields: {
+  nodeId: askCommandLineField(120), folder: askCommandLineField(1024), text: askCommandLineField(),
+} } as const;
+/** The latest click on an ask's command. It holds no command and no output. */
+const askRunFields = {
+  id: askIdField, state: { kind: "enum", values: ["opening", "sending", "running", "exited", "ended", "not-started"] },
+  exitCode: { kind: "integer", optional: true }, note: { ...nonEmptyStringField, optional: true },
+} as const;
 const askOptionsField = { kind: "array", maxItems: 12, items: askLabelField } as const;
 /** The Linear key an ask is about, uppercased; the tracked work page joins it to its ticket. */
 const askTicketField = { kind: "string", pattern: `^(?=.{1,64}$)${KEEL_TICKET_KEY.source.slice(1)}`, optional: true } as const;
@@ -1227,7 +1243,7 @@ export const wireMessageTable = {
           pane: { ...askLabelField, optional: true }, ticket: askTicketField,
           reviewRound: { kind: "object", optional: true, fields: {
             ...reviewRoundFields, checkpoint: { ...reviewRoundFields.checkpoint, optional: true },
-          } }, reviewAnswers: reviewAnswersField },
+          } }, reviewAnswers: reviewAnswersField, command: askCommandField },
         update: { id: askIdField, body: askTextField },
         withdraw: { id: askIdField },
         get: { id: askIdField },
@@ -1236,11 +1252,21 @@ export const wireMessageTable = {
         retry: { id: askIdField },
         "get-director": {},
         "set-director": { ref: directorRefField, occurrenceId: nonEmptyStringField, expected: { ...nonEmptyStringField, nullable: true } },
-        "post-answer": { id: askIdField, crew: askLabelField, title: askLabelField, question: answerSummaryFields.question, body: askTextField },
+        "post-answer": { id: askIdField, crew: askLabelField, title: askLabelField, question: answerSummaryFields.question, body: askTextField,
+          pane: { ...askLabelField, optional: true } },
         "get-answer": { id: askIdField },
         "open-answer": { id: askIdField },
         "list-answers": { offset: { kind: "integer", min: 0 } },
       } },
+    },
+  },
+  "operator.ask.run": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "operator.ask.run" },
+      requestId: requestIdField, askId: askIdField, runId: askIdField, updatedAt: nonEmptyStringField,
+      // The run whose end the page showed. Only a click that names the latest run can start another.
+      endedRunId: { ...askIdField, optional: true },
     },
   },
   "operator.ask.result": {
@@ -1260,7 +1286,8 @@ export const wireMessageTable = {
             ...askSummaryFields, body: askTextField, options: askOptionsField, updatedAt: nonEmptyStringField,
             answer: { ...askTextField, nullable: true }, ticket: askTicketField,
             reviewRound: { kind: "object", optional: true, fields: reviewRoundFields },
-            reviewAnswers: reviewAnswersField,
+            reviewAnswers: reviewAnswersField, command: askCommandField, githubRepo: postedRepositoryField,
+            run: { kind: "object", optional: true, fields: askRunFields },
             reviewReceipt: { kind: "enum", optional: true, values: ["pending", "saved", "unavailable", "already-approved"] },
             ...askDeliveryFields,
             directorDelivery: { kind: "object", optional: true, fields: {
@@ -1274,7 +1301,7 @@ export const wireMessageTable = {
         },
         answer: {
           link: { ...nonEmptyStringField, nullable: true },
-          answer: { kind: "object", fields: { ...answerSummaryFields, body: askTextField } },
+          answer: { kind: "object", fields: { ...answerSummaryFields, body: askTextField, githubRepo: postedRepositoryField } },
         },
         director: {
           designation: directorDesignationField,
@@ -1284,6 +1311,7 @@ export const wireMessageTable = {
             ref: directorRefField, name: { ...nonEmptyStringField, nullable: true }, paneId: nonEmptyStringField, occurrenceId: nonEmptyStringField,
           } } },
         },
+        run: { askId: askIdField, run: { kind: "object", fields: askRunFields } },
       } },
     },
   },

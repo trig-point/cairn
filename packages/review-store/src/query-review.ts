@@ -81,9 +81,15 @@ export function judgeClaimAge(recordedAt: string, now: string) {
   return { ageSeconds, stale: ageSeconds > judgeLeaseMilliseconds / 1000 };
 }
 
+export function holdsSkipLabels(model: unknown, effort: unknown): boolean {
+  return model === "operator-skip" && effort === "none";
+}
+
 function judgeState(run: JudgeRun | undefined, now: string, lease?: ReturnType<typeof judgeLeaseAge>) {
   if (run === undefined) return { state: "unjudged", latestRun: null, reason: "no-judge-run-recorded" };
-  const latestRun = { judgeRunId: run.judge_run_id, recordedAt: run.recorded_at, updatedAt: run.updated_at };
+  // A skip's stored labels are placeholders, not a judge that ran.
+  const judge = holdsSkipLabels(run.model, run.effort) ? {} : { model: run.model, effort: run.effort };
+  const latestRun = { judgeRunId: run.judge_run_id, recordedAt: run.recorded_at, updatedAt: run.updated_at, ...judge };
   switch (run.status) {
     case "completed": return { state: "judged", latestRun: { ...latestRun, status: run.status } };
     case "skipped": return { state: "unjudged", latestRun: { ...latestRun, status: run.status } };

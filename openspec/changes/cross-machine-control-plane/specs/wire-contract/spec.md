@@ -186,6 +186,35 @@ Limits: `exit` ends PowerShell and Ctrl+C stops the line, and neither leaves an 
 errexit on in the operator's own zsh, Ctrl+C ends that shell, with any line. A PowerShell command that
 leaves by `return` answers the last native exit code if it is not 0, and 1 otherwise, even after a
 success. A PowerShell profile that leaves a child process running makes every run answer `busy`.
+Errexit that is on in the operator's own shell does not stop the command; `set -e` inside the command
+does. A shell that asks something as it starts (zsh `compinit` on insecure folders, a profile with
+`Read-Host`) can take the first characters, or the whole line, as its answer; the start marker is then
+missing or the run never ends. The typed line stays in the shell's own history. In PowerShell a
+`break` or `continue` outside a loop can leave no exit code, and a native program's code other than 0
+wins over a later success.
+
+A live operator runs an ask's command with `operator.ask.run` (`askId`, `runId`, `updatedAt`, optional
+`endedRunId`),
+answered with the run. No lane, automation or setup host may send it. One transaction checks that the
+ask is open, unchanged and holds a command, and creates the run. A command runs again only when the
+operator saw how the last run ended and clicked after that: `endedRunId` is the run whose end the page
+showed, absent when it showed none. The same `runId`, a click that does not name the latest run, and
+a click while a run has not ended all answer that run and start nothing. The sidecar opens a new terminal under an ID it makes,
+records `sending` with the nonce, then sends `terminal.run` once. The states are `opening`,
+`sending`, `running`, and the final `exited`, `ended` and `not-started`. Only a line proven unsent
+ends `not-started`; `unknown` is watched. After a restart `opening` is `not-started`, and nothing is
+typed again. Until the line is out, every write to that terminal but the run's own and a close is
+refused. The sidecar reads one result at a time, every second, every 5 seconds after the first minute.
+A machine that is away does not end a run; a terminal that is gone does. No time limit ends one: a run
+whose marker never comes stays `sending` or `running` until its terminal is closed. An ask's detail
+carries the latest run's state and exit code, and for the operator a note. A run changes neither the
+ask's `updatedAt` nor its status.
+
+Opening and typing need the operator who clicked. After that the run is the permission, and only for
+`terminal.run.read` on its own terminal and, once the exit code is stored or the run is
+`not-started`, `terminal.close`. It does not end with the page or the sign-in. A terminal that opens
+after its run was given up is closed. A close answered `not-found` is not repeated, and the run says
+"Close this terminal in Herdr".
 
 `pane.input`, `pane.keys`, `pane.read`, `pane.resize`, `pane.close` and `connector.observe.open`
 MAY carry `expectedTerminalId`. The connector SHALL NOT use a pane that holds another terminal and
@@ -213,7 +242,8 @@ needs a live operator, checked before dispatch and on every frame, and none is a
 folder resolves as for `agent.spawn`. A second open of an ID joins the running one or returns its row.
 An open that was never sent leaves no row; one with no usable reply is settled by `terminal.list`, and a
 refusal reply ends it, so the next list without its marker removes the row. The
-sidecar sends an open or close only under a per-request operator grant, with no lease authority. A close
+sidecar sends an open or close only under a per-request operator grant, with no lease authority (the one
+exception is the close an ask's run makes, above). A close
 names the recorded pane and terminal, and a connector's `not-found` reaches the operator as "Close this
 terminal in Herdr". A list covers every machine and is sent again when the record changes.
 

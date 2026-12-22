@@ -613,9 +613,9 @@ export class MachineAuthorityRegistry {
     return { accepted: true, fence: frame.fence, remoteGeneration: frame.daemonGeneration };
   }
 
-  private paneWriteAllowed: ((nodeId: string, paneId: string, ownerId: string) => boolean) | undefined;
+  private paneWriteAllowed: ((nodeId: string, paneId: string, ownerId: string, action: UplinkActionName) => boolean) | undefined;
 
-  public usePaneWriteCheck(check: (nodeId: string, paneId: string, ownerId: string) => boolean): void {
+  public usePaneWriteCheck(check: (nodeId: string, paneId: string, ownerId: string, action: UplinkActionName) => boolean): void {
     this.paneWriteAllowed = check;
   }
 
@@ -870,7 +870,7 @@ export class MachineAuthorityRegistry {
       return undefined;
     }
     const { paneId } = payload as { paneId?: string };
-    if (paneId !== undefined && this.paneWriteAllowed?.(nodeId, paneId, caller.ownerId) === false) {
+    if (paneId !== undefined && this.paneWriteAllowed?.(nodeId, paneId, caller.ownerId, action) === false) {
       return { reason: "not-authorized" };
     }
     if (state.acknowledgedFence !== state.fence) {

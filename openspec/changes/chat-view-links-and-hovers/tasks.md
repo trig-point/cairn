@@ -41,9 +41,11 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
 - [x] 3.1b Send one GitHub call at a time per key
   Landed in #214, merged as `191669bfd`.
   Every read waits in one queue today, so a lookup would wait for a whole Tracked Work sweep. Each key owner gets one send slot, taken before the budget check and freed once the cost is booked. Merge, status and Keel sends take it for each call, and one entry point sends a single call between two of a sweep's calls. Tests: a single call asked for during a sweep goes after the call in progress; with the points window unknown, two calls for one owner go one after the other and both costs count; an aborted waiting call sends nothing and the next one goes; a failed send frees the slot; two owners send at the same time.
-- [ ] 3.2 Look up one pull request
+- [x] 3.2 Look up one pull request
+  Landed in #268, merged as `f94e08c4f`.
   Title, state, checks and review decision, for the repositories the spec allows. Extends the checks reader nothing calls today, which reads neither titles nor reviews, and counts lookups in the share status reads may use. A host with no GitHub reader answers with a named reason. Before any code, the query runs once with a saved key against a private pull request, because the key the guide asks for may not read check runs; checks that cannot be read are shown as unknown. Tests: an open, a merged and a closed pull request; a repository that is not allowed is refused with no call, and one is refused again once its last agent leaves; a repository stored only as a Keel source, and one stored only as a completed ticket's pull request link, are allowed; a repository whose owner has no saved key says so and no other owner's key is tried; with the status share spent, a lookup is refused and a merge read still runs.
-- [ ] 3.3 Look up one commit
+- [x] 3.3 Look up one commit
+  Landed in #276, merged as `9cb3ea1d8`.
   The first line of its message, author and date, for the same repositories and from the same quota. Tests: a full and a short hash find the commit; an ambiguous or missing hash is a named refusal; anything that is not 7 to 40 hex characters, such as a branch name, is refused with no call; a long message returns its first line only.
 
 ## 4. Live hovers
@@ -61,9 +63,11 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
 - [x] 4.5 Show the definition and ticket hovers on the Asks and Answers pages
   Landed in #239, merged as `889c89e13`.
   Added on Dec 22, when the operator asked for the Chat View work on both pages. The pages take both sources from the providers the app already mounts; nothing new is asked of the host, and decision 3 in design.md is corrected with it. Tests: a term in an ask shows its definition on hover; a ticket link in an open ask, an answered ask and an answer shows the ticket's facts; opening an ask or an answer sends no lookup.
-- [ ] 4.5b Open a definition on hover only after the mouse moves on its term
+- [x] 4.5b Open a definition on hover only after the mouse moves on its term
+  Landed in #247, merged as `ab3875acb`.
   Found in the review of #239: a term that scrolls or renders under a still mouse opens its box and sends a lookup. Terms and ticket links share one movement check. Tests: a term that scrolls or renders under a still mouse sends no lookup; moving the mouse on it opens the box once; a ticket link behaves as before.
-- [ ] 4.6 Keep the repository an ask or an answer was posted from
+- [x] 4.6 Keep the repository an ask or an answer was posted from
+  Landed in #246, merged as `64a0d5930`. An ask escalated from the director inbox keeps none, because its text is the sender's and the pane is the director's.
   The host saves the repository that the posting agent's current launch verified (1.3c), or none, and sends it along, so a bare pull request number and a commit hash link there as in Chat View. Stated or absent, never guessed; one stored before this has none. Tests: an ask and an answer from an agent with a checked repository link both; without one both stay plain text; an ask stored before the change opens; an agent that moves later does not change the ask's links; an agent relaunched without a verified repository posts none, not the earlier one.
 
 ## Keel

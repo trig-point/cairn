@@ -2,6 +2,9 @@ import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-re
 import { createRailGroupsDisposition } from "./rail-groups.ts";
 import { GitHubAccessRoutes, readOwnerAccess, readReadyOwners } from "./github-access.ts";
 import { LinearConnectionRoutes } from "./linear-connections-route.ts";
+import { createCommitLookUp } from "./github-commit-lookup.ts";
+import { createPullRequestLookUp } from "./github-pull-request-lookup.ts";
+import { allowsRepository } from "./tracked-work-read.ts";
 import { githubAccessVault, linearConnectionsVault, type CredentialVault } from "./credential-vault.ts";
 import { createFleetHealthReader, fleetLaneCredentials, fleetReviewCredentials } from "./fleet-health.ts";
 import { BulkMoves, managedStartRefusal } from "./bulk-moves.ts";
@@ -29,6 +32,7 @@ import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDes
 import { createAgentRolesDisposition, SenderIdentityStore, storedRoleLookup } from "./sender-identity.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
+import { createAskRuns } from "./ask-run.ts";
 import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
@@ -1593,7 +1597,7 @@ async function composeStartedSidecar(
     listDeadlineMs: config.input.recentReadDeadlineMilliseconds, timer: options.fenceReadinessTimer });
   terminals.current = paneProtection;
   controller.useTerminalProtection(paneProtection);
-  machineAuthority.usePaneWriteCheck((nodeId, paneId, ownerId) => paneProtection.writeAllowed(nodeId, paneId, ownerId));
+  machineAuthority.usePaneWriteCheck((nodeId, paneId, ownerId, action) => paneProtection.writeAllowed(nodeId, paneId, ownerId, action));
   consumer.onPaneEnded(event => { void paneProtection.reconcile(event.nodeId); });
   const folders = createSpawnDirectoryResolver({ directoryResolver: directoryResolverPort });
   const terminalOperator = createTerminalOperator({
@@ -1617,7 +1621,13 @@ async function composeStartedSidecar(
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
       diagnostics, directorCopyCrews),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
-      REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")));
+      REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")),
+    nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId));
+  const askRuns = createAskRuns({ database: asks.openDatabase, record: terminalRecord, protection: paneProtection,
+    authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+    diagnostics, timer: options.fenceReadinessTimer });
+  paneProtection.useRunHolds(askRuns);
+  askRuns.resume();
   const rulings = operatorRulingDisposition(statePath, uplink !== undefined);
   const inbox = directorInboxDisposition({
     path: `${statePath}.director-inbox.sqlite`,
@@ -1636,10 +1646,17 @@ async function composeStartedSidecar(
   const trackedWork = await startTrackedWork({ onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault,
     keelNotices: { reports: reportPrompts, fleet: () => readFleet(consumer, stampsTickets, machineNameFor), director: () => directorNoticeTarget(consumer, readDesignatedDirector()) } });
   seedRepositories(repositories, trackedWork.access?.store());
+  const lookupsStopping = new AbortController();
+  const repositorySources = { fleet: () => readFleet(consumer, stampsTickets, machineNameFor), tracked: () => trackedWork.access };
+  const githubLookups = { reader: github, allows: (repository: string) => allowsRepository(repository, repositorySources),
+    stopping: lookupsStopping.signal, diagnostics };
+  const lookUpPullRequest = createPullRequestLookUp(githubLookups);
+  const lookUpCommit = createCommitLookUp(githubLookups);
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox),
       "operator.ask.request": asks,
+      ...askRuns.dispositions,
       "operator.ruling.request": rulings,
       "fleet.machine.name.set": { kind: "handler", async handle({ nodeId, name, requestId }, context) {
         const localHost = context.setupHostCurrent?.() === true;
@@ -1797,7 +1814,10 @@ async function composeStartedSidecar(
       readTeamKeys: trackedWork.teamKeys,
       readRepositories: async () => await repositoryMaps?.list() ?? { kind: "unavailable" },
       readRepositoryMap: async repository => await repositoryMaps?.open(repository) ?? { kind: "unavailable" },
+      saveRepositoryLayout: async (repository, layout) => await repositoryMaps?.setLayout(repository, layout) ?? "unavailable",
       linearTickets: { lookUp: trackedWork.lookUpTicket, diagnostics },
+      githubPullRequests: { lookUp: lookUpPullRequest, diagnostics },
+      githubCommits: { lookUp: lookUpCommit, diagnostics },
       onConnection: (connection) => router.onConnection(connection),
       resolveIdentity: (presentedResumeToken) => controller.resolveIdentity(presentedResumeToken),
       ...(options.accessKeySet === undefined ? {} : { accessKeySet: options.accessKeySet }),
@@ -1807,6 +1827,7 @@ async function composeStartedSidecar(
   } catch (error: unknown) {
     inbox.close();
     rulings.close();
+    askRuns.close();
     asks.close();
     senderIdentity.close();
     terminalRecord.close();
@@ -1852,6 +1873,7 @@ async function composeStartedSidecar(
         shuttingDown = true;
         // A lookup may outlast shutdown, so its waiters are released before the server closes.
         trackedWork.stopLookups();
+        lookupsStopping.abort();
         laneAutoClose?.close();
         const drained = await drainWithin(drainRouterThenReports(router, reportPrompts), options.drainTimer);
         if (drained === "timed-out") diagnostics(`shutdown drain passed ${String(SIDECAR_DRAIN_MS)} ms with work still running`);
@@ -1865,6 +1887,7 @@ async function composeStartedSidecar(
         acceptingUsage = false;
         inbox.close();
         rulings.close();
+        askRuns.close();
         asks.close();
         senderIdentity.close();
         terminalRecord.close();

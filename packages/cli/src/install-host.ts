@@ -53,10 +53,11 @@ import { inspectOwnedSidecar, ServiceProcessStarting, type TaskProcessReader } f
 import { checkWindowsHerdrPrincipal, checkWindowsInstallerToken } from "./windows-host-principal.ts";
 import type { InstallContext, InstallOutcome } from "./install-types.ts";
 import type { CheckedHostInstall, HerdrResumeIssue } from "./install-shared-types.ts";
+import { checkAddedGatewayResources } from "./host-gateway-add-check.ts";
 import { chooseGatewayKinds, GEMINI_GATEWAY_ROLLOUT_REFUSAL } from "./gateway-kind-selection.ts";
 import { recordAntigravityRegistration } from "./install-antigravity.ts";
 import { NO_AGENT_CLI, recordInstalledAgentKinds } from "./installed-agent-commands.ts";
-import { checkModelGatewayResources, installModelGateway } from "./model-gateway-install.ts";
+import { installModelGateway } from "./model-gateway-install.ts";
 import { hostGatewayRerunCommand, hostTunnelRerunCommand } from "./install-command.ts";
 import { applyThenClearTunnelStrays, TunnelStrayRefusal } from "./tunnel-strays.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
@@ -175,17 +176,6 @@ async function hostTokenProblem(context: InstallContext): Promise<string | undef
   if (context.platform !== "win32") return undefined;
   return installWait(context, "checking windows permissions", context.host?.clock ?? admissionClock,
     () => checkWindowsInstallerToken(context.host?.windowsTokenRunner), result => result === undefined);
-}
-
-/** A host that used its own logins and now runs the balancers checks their Docker resources first, so a conflict leaves it working. */
-async function checkAddedGatewayResources(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths): Promise<string | undefined> {
-  if (request.modelGatewayMachine !== request.nodeId) return undefined;
-  const problems: string[] = [];
-  const record = await readInstallRecord(paths.recordPath, problems);
-  if (problems.length > 0 || record.fleetModelGateway !== "own-logins") return undefined;
-  return installWait(context, "checking gateway Docker resources", context.clock ?? admissionClock, () => checkModelGatewayResources({ adapter: context.docker, stateDirectory: paths.cairnState, record,
-    ...(request.modelGatewayKinds === undefined ? {} : { balancers: request.modelGatewayKinds }),
-    ...(context.modelGatewayRuntime?.plan === undefined ? {} : { planOverride: context.modelGatewayRuntime.plan }) }), result => result === undefined);
 }
 
 function hostEnvironmentProblem(environment: NodeJS.ProcessEnv, servicePrefix: string): string | undefined {

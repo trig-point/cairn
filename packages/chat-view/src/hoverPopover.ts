@@ -64,8 +64,10 @@ export interface HoverPopover<Trigger extends HTMLElement> {
   readonly scheduleOpen: () => void;
   readonly cancelTimers: () => void;
   readonly cancelPendingOpen: () => void;
-  readonly enter: (event: PointerEvent) => void;
-  readonly leave: (event: PointerEvent) => void;
+  /** The trigger's pointer-move handler; true on the movement that starts a mouse's visit. */
+  readonly move: (event: PointerEvent) => boolean;
+  /** The trigger's pointer-leave handler. */
+  readonly out: (event: PointerEvent) => void;
   readonly contentProps: ContentProps;
 }
 
@@ -80,6 +82,7 @@ export function useHoverPopover<Trigger extends HTMLElement>({ clock, onOpen, fo
   const pendingClose = useRef<(() => void) | null>(null);
   const openedByHover = useRef(false);
   const restoringFocus = useRef(false);
+  const pointerOn = useRef(false);
   const refocus = useRef<HTMLElement | null>(null);
   const trigger = useRef<Trigger>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -149,6 +152,17 @@ export function useHoverPopover<Trigger extends HTMLElement>({ clock, onOpen, fo
     cancelPendingOpen();
     if (open && pendingClose.current === null) pendingClose.current = clock.schedule(LEAVE_GRACE_MS, () => close("pointer-leave"));
   };
+  // A trigger that scrolls or renders under a still mouse gets an enter event and no movement, so only movement counts.
+  const move = (event: PointerEvent): boolean => {
+    if (pointerOn.current || event.pointerType !== "mouse") return false;
+    pointerOn.current = true;
+    enter(event);
+    return true;
+  };
+  const out = (event: PointerEvent): void => {
+    pointerOn.current = false;
+    leave(event);
+  };
   // Radix loops Tab inside the popover; stopping it here, before Radix's handler, lets Tab leave.
   const tabOut = (event: KeyboardEvent): void => {
     if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -178,7 +192,7 @@ export function useHoverPopover<Trigger extends HTMLElement>({ clock, onOpen, fo
     onPointerLeave: leave,
   };
 
-  return { open, trigger, content, openedByHover, restoringFocus, show, scheduleOpen, cancelTimers, cancelPendingOpen, enter, leave, contentProps };
+  return { open, trigger, content, openedByHover, restoringFocus, show, scheduleOpen, cancelTimers, cancelPendingOpen, move, out, contentProps };
 }
 
 /** The element the page passed for hover boxes to open in. */

@@ -83,6 +83,7 @@ export {
   type GatewayKeyStoreActionResult,
   type GatewayKeysReconcileActionResult,
 } from "./fleet/gateway-keys.ts";
+export { GEMINI_GATEWAY_MODELS } from "./fleet/gateway-keys.ts";
 export {
   CONNECTOR_CLOSE_REVOKED_CODE,
 
@@ -120,6 +121,8 @@ export {
   managedStartForeground,
   CONNECTOR_PROTOCOL_VERSION_MIN,
   ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION,
+  supportsExpectedRepository,
+  EXPECTED_REPOSITORY_REFUSALS,
   supportsReviewSeatProtocol,
   type HelloBypass,
   RELEASE_BUILD_NOT_REPORTED,
@@ -217,6 +220,7 @@ export {
   type TerminalListActionResult,
   type TerminalCloseActionPayload,
   type TerminalCloseActionResult,
+  TERMINAL_RUN_COMMAND_CHARACTERS,
   TERMINAL_RUN_OUTPUT_BYTES,
   type TerminalRunActionPayload,
   type TerminalRunActionResult,
