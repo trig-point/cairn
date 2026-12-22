@@ -21,6 +21,22 @@ const FEED_TIMEOUT_MS = 10_000;
 
 export const LANE_APPROVAL_CHECKER_MISSING = "Update agent-config to install lane-ticket-check.mts";
 
+const APPROVAL_REASON_LIMIT = 300;
+// Lines the tooling adds to stderr around the checker's own.
+const APPROVAL_NOISE = /^(?:Cairn (?:release|checkout): .*|(?:run|lane-ticket-check)\.mts: telemetry unavailable)$/u;
+
+export class LaneApprovalRefusal extends Error {}
+
+function approvalFailure(error: unknown): Error {
+  const failed = new Error("lane-approval-check-failed", { cause: error });
+  // A numeric code means the checker exited by itself; a spawn error, timeout or kill has none.
+  if (!(error instanceof Error && "code" in error && typeof error.code === "number" && "stderr" in error
+    && typeof error.stderr === "string") || ("killed" in error && error.killed === true)) return failed;
+  const lines = error.stderr.split(/\r?\n/u).filter(line => line.trim() !== "" && !APPROVAL_NOISE.test(line));
+  const reason = lines.length === 1 ? lines[0]!.replace(/\s+/gu, " ").replace(/\p{C}/gu, "").trim().slice(0, APPROVAL_REASON_LIMIT) : "";
+  return reason === "" ? failed : new LaneApprovalRefusal(reason, { cause: error });
+}
+
 export function ticketedManagedLaneName(ticket: string, name: string): string {
   const key = ticket.toLowerCase();
   const carriesTicket = new RegExp(`(?:^|[^a-zA-Z0-9])(?:${key}|${ticket.slice(ticket.indexOf("-") + 1)})(?:$|[^a-zA-Z0-9])`, "u").test(name);
@@ -51,7 +67,7 @@ export async function approveManagedLane(ticket: string, environment: NodeJS.Pro
   delete checkerEnvironment.NODE_PATH;
   const { stdout } = await execute(process.execPath, [runner, "lane-ticket-check.mts", "--ticket", ticket], {
     env: checkerEnvironment, signal, timeout: APPROVAL_TIMEOUT_MS, maxBuffer: 64 * 1024, windowsHide: true,
-  }).catch((error: unknown) => { throw new Error("lane-approval-check-failed", { cause: error }); });
+  }).catch((error: unknown) => { throw approvalFailure(error); });
   const expected = `${ticket} approved`;
   if (stdout !== `${expected}\n` && stdout !== `${expected}\r\n`) throw new Error("lane-approval-unconfirmed");
 }

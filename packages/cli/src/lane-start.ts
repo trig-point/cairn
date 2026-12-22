@@ -17,7 +17,7 @@ import { CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { planeWaitLine, type PlaneConnection, type PlaneRetryOptions } from "./setup-plane-client.ts";
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
-import { approveManagedLane, LANE_APPROVAL_CHECKER_MISSING, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName } from "./managed-lane-start.ts";
+import { approveManagedLane, LANE_APPROVAL_CHECKER_MISSING, LaneApprovalRefusal, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName } from "./managed-lane-start.ts";
 import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, readLanePlacement, replayedLane, requestLanePlacement, type PlacementRequest } from "./lane-placement.ts";
 import { openLaneStartJournal, type SavedLaneStart } from "./lane-start-journal.ts";
 import { runLaneCanaryCommand } from "./lane-canary.ts";
@@ -492,6 +492,7 @@ export function undoGitBashPathConversion(path: string, environment: NodeJS.Proc
 
 function failureDetail(error: unknown): string | undefined {
   if (error instanceof LaneBriefError) return error.kind;
+  if (error instanceof LaneApprovalRefusal) return error.message;
   if (error instanceof ConfigResolutionError) return error.failure ?? "config-resolution-failed";
   if (!(error instanceof Error)) return "unexpected-error";
   if (error instanceof SyntaxError) return "invalid-json";

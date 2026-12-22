@@ -171,6 +171,8 @@ void test("managed approval refuses before feed or relay", () => withSharedPower
   const approvalArgv = join(root, "managed-approval-argv.json");
   await writeFile(join(tooling, "run.mts"), 'import { writeFileSync } from "node:fs";\n'
     + `writeFileSync(${JSON.stringify(approvalArgv)}, JSON.stringify(process.argv.slice(2)));\n`
+    + 'process.stderr.write(process.env.CAIRN_TEST_APPROVAL_STDERR ?? "");\n'
+    + 'if (process.env.CAIRN_TEST_APPROVAL_KILL !== undefined) process.kill(process.pid, "SIGKILL");\n'
     + 'if (process.env.CAIRN_TEST_APPROVAL === undefined) process.exitCode = 1; else process.stdout.write(process.env.CAIRN_TEST_APPROVAL);\n');
   for (const flags of [managed, managed.slice(1)]) {
     const missing = await callCli(flags);
@@ -181,6 +183,30 @@ void test("managed approval refuses before feed or relay", () => withSharedPower
   await writeFile(join(tooling, "lane-ticket-check.mts"), "");
   assert.match((await callCli(managed)).stderr, /lane-approval-check-failed/u);
   assert.deepEqual(JSON.parse(await readFile(approvalArgv, "utf8")), ["lane-ticket-check.mts", "--ticket", "CAI-4200"]);
+  const banner = "Cairn release: /opt/cairn/release\n";
+  const reason = "CAI-4200 is not approved for a lane";
+  const unusable = "lane-approval-check-failed";
+  const readings = [
+    { label: "one-line reason", stderr: `${banner}${reason}\n`, printed: reason },
+    { label: "telemetry lines", stderr: `Cairn checkout: /opt/cairn\r\n${reason}\r\nlane-ticket-check.mts: telemetry unavailable\nrun.mts: telemetry unavailable\n`, printed: reason },
+    { label: "control characters", stderr: `${banner}\u001b[31mCAI-4200\tis\u0007 red\u202e\n`, printed: "[31mCAI-4200 is red" },
+    { label: "long line", stderr: `${banner}${"x".repeat(400)}\n`, printed: "x".repeat(300) },
+    { label: "banner only", stderr: banner, printed: unusable },
+    { label: "several lines", stderr: `${banner}Error: boom\n    at check (file.mts:1:1)\n`, printed: unusable },
+    { label: "control characters only", stderr: `${banner}\u001b\u0007\n`, printed: unusable },
+  ];
+  // Windows reports a self-kill as a plain exit, so only the other platforms can stage a checker that was stopped.
+  if (process.platform !== "win32") readings.push({ label: "stopped before exiting", stderr: `${banner}${reason}\n`, printed: unusable });
+  for (const { label, stderr, printed } of readings) {
+    environment.CAIRN_TEST_APPROVAL_STDERR = stderr;
+    if (label === "stopped before exiting") environment.CAIRN_TEST_APPROVAL_KILL = "1";
+    for (const flags of [managed, managed.slice(1)]) {
+      assert.deepEqual((await callCli(flags)).stderr.match(/^cairn: ticket-approval-refused.*$/gmu),
+        [`cairn: ticket-approval-refused: ${printed}`], label);
+    }
+  }
+  delete environment.CAIRN_TEST_APPROVAL_STDERR;
+  delete environment.CAIRN_TEST_APPROVAL_KILL;
   environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\nextra\n";
   assert.match((await callCli(managed)).stderr, /lane-approval-unconfirmed/u);
   assert.deepEqual([plane.handshakeHeaders.length, requests.length], [0, before]);
