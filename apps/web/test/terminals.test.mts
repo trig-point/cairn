@@ -1,9 +1,24 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { before } from "node:test";
+import { createElement, type ComponentType } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 import { clientMessageSchema, parseServerMessage, type ClientMessage } from "@cairn/contract";
 
 import { createTerminalTransport } from "../src/features/transport/terminals.ts";
+import { createTerminalAttempt } from "../src/features/spawn/terminalAttempt.ts";
+import type { TerminalFormProps } from "../src/features/spawn/components/TerminalForm.tsx";
+import type { FleetSnapshot, MachineFeed } from "../src/shared/fleet/model.ts";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+
+let formModule!: { TerminalForm: ComponentType<TerminalFormProps> };
+
+before(async function loadTerminalComponents() {
+  [formModule] = await loadWebSsrModules([
+    "/src/features/spawn/components/TerminalForm.tsx",
+  ]) as [{ TerminalForm: ComponentType<TerminalFormProps> }];
+}, { timeout: WEB_TEST_HANG_CEILING_MS });
 
 const ROW = { id: "one", nodeId: "mac", folder: "/work/build", label: "build", openedAt: 1, state: "open",
   paneId: "p1", terminalId: "t1" } as const;
@@ -64,4 +79,50 @@ void test("a request whose connection drops reads as not confirmed", async () =>
   const closing = client.close("two");
   transport.disconnect();
   assert.deepEqual([await opening, await closing], ["Terminal open not confirmed", "Terminal close not confirmed"]);
+});
+
+const feed = (fields: Partial<MachineFeed>): MachineFeed => ({ machine: "mac", machineName: "m1", feed: "live", since: null, ...fields });
+
+function renderForm(machineFeed: MachineFeed): string {
+  const snapshot: FleetSnapshot = { agents: [], feeds: [machineFeed], departures: [], transport: { state: "live", since: null, reason: null } };
+  return renderToStaticMarkup(createElement(formModule.TerminalForm, { snapshot, initialDraft: { nodeId: "mac", workingDirectory: "build" } }));
+}
+const submitOff = (markup: string): boolean => /<button[^>]*type="submit"[^>]*disabled=""/u.test(markup);
+
+void test("a machine without terminal support says to update Cairn there", () => {
+  const without = renderForm(feed({ actionCapabilities: ["pane.input"] }));
+  assert.ok(without.includes("Update Cairn on m1"));
+  assert.ok(submitOff(without));
+});
+
+void test("a machine that has not said what it can do shows no update text and no usable button", () => {
+  const unsaid = renderForm(feed({ actionCapabilities: [] }));
+  assert.ok(!unsaid.includes("Update Cairn"));
+  assert.ok(submitOff(unsaid));
+});
+
+void test("an offline machine cannot be chosen", () => {
+  const offline = renderForm(feed({ feed: "dropped", since: "2026-12-22T00:00:00.000Z" }));
+  assert.match(offline, /<option[^>]*value="mac"[^>]*disabled=""/u);
+  assert.ok(submitOff(offline));
+});
+
+void test("a retry after a lost reply uses the same ID, and the next terminal a new one", async () => {
+  const { sent, transport, client, receive, lastId } = connected();
+  let ids = 0;
+  const attempt = createTerminalAttempt(client, () => `id-${String(++ids)}`);
+  const draft = { nodeId: "mac", workingDirectory: "build", label: "" };
+  const lost = attempt.open(draft);
+  transport.disconnect();
+  assert.equal(await lost, "Terminal open not confirmed");
+  transport.connect();
+  const retried = attempt.open(draft);
+  receive({ type: "terminal.opened", requestId: lastId(), terminal: ROW });
+  assert.equal(await retried, null);
+  void attempt.open(draft);
+  void attempt.open({ ...draft, workingDirectory: "other" });
+  const opens = sent.filter((message) => message.type === "terminal.open");
+  assert.deepEqual(opens.map((message) => message.id), ["id-1", "id-1", "id-2", "id-3"]);
+  assert.ok(opens.every((message) => !("label" in message)));
+  transport.disconnect();
 });
