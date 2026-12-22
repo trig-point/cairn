@@ -1503,7 +1503,7 @@ async function composeStartedSidecar(
   });
   const transcripts = composedTranscriptReader({ config, consumer, uplink, machineAuthority, senderIdentity,
     // Before the record's check is composed, a departure's pane is unknown, so it stays the operator's.
-    hidesPane: (nodeId, paneId) => terminals.current?.hidesPane(nodeId, paneId) ?? true });
+    hidesPane: (nodeId, paneId, agentId) => terminals.current?.hidesPane(nodeId, paneId, agentId) ?? true });
   const corpusReading = composedCorpusReading(config, diagnostics);
   const killPort = composedKillPort({ config, consumer, uplink, machineAuthority, timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
   const killHandler = new SessionKillHandler({
@@ -1573,7 +1573,7 @@ async function composeStartedSidecar(
   });
   const paneProtection = new TerminalProtection({ record: terminalRecord, feed: consumer, authority: machineAuthority,
     holdsLiveOperator: ownerId => controller.holdsLiveOperator(ownerId), diagnostics,
-    listDeadlineMs: config.input.recentReadDeadlineMilliseconds });
+    listDeadlineMs: config.input.recentReadDeadlineMilliseconds, timer: options.fenceReadinessTimer });
   terminals.current = paneProtection;
   controller.useTerminalProtection(paneProtection);
   machineAuthority.usePaneWriteCheck((nodeId, paneId, ownerId) => paneProtection.writeAllowed(nodeId, paneId, ownerId));
@@ -1888,7 +1888,7 @@ function composedTranscriptReader(options: Readonly<{
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
   senderIdentity: SenderIdentityStore;
-  hidesPane: (nodeId: string, paneId: string) => boolean;
+  hidesPane: (nodeId: string, paneId: string, agentId: string) => boolean;
 }>): Readonly<{ reader: SessionTranscriptReader; removeSubscription: () => void }> {
   const { config, consumer, uplink } = options;
   const reader = new SessionTranscriptReader({
@@ -1904,7 +1904,7 @@ function composedTranscriptReader(options: Readonly<{
   const removeSubscription = consumer.subscribe((observation) => {
     const message = observation.message;
     if (message.type === "agent.gone" && message.sessionId !== null) {
-      reader.noteDeparture(observation.nodeId, message.paneId, message.sessionId, options.hidesPane(observation.nodeId, message.paneId));
+      reader.noteDeparture(observation.nodeId, message.paneId, message.sessionId, options.hidesPane(observation.nodeId, message.paneId, message.agentId));
     }
   });
   return { reader, removeSubscription };
