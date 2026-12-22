@@ -1797,6 +1797,7 @@ async function composeStartedSidecar(
       readTeamKeys: trackedWork.teamKeys,
       readRepositories: async () => await repositoryMaps?.list() ?? { kind: "unavailable" },
       readRepositoryMap: async repository => await repositoryMaps?.open(repository) ?? { kind: "unavailable" },
+      saveRepositoryLayout: async (repository, layout) => await repositoryMaps?.setLayout(repository, layout) ?? "unavailable",
       linearTickets: { lookUp: trackedWork.lookUpTicket, diagnostics },
       onConnection: (connection) => router.onConnection(connection),
       resolveIdentity: (presentedResumeToken) => controller.resolveIdentity(presentedResumeToken),

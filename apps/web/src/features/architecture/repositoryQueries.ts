@@ -1,10 +1,13 @@
 import { useEffect, useRef } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { requestRepositoryList, requestRepositoryMap, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
+import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { requestRepositoryList, requestRepositoryMap, saveRepositoryLayout, type RepositoryLayout, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
 /** How long after a reply that says the host is still reading before the page asks once more. */
 export const REFRESH_RECHECK_MS = 5_000;
+
+/** How long Cairn's map, which ships with the page, waits for the host before it is drawn without it. */
+export const BUNDLED_MAP_WAIT_MS = 5_000;
 
 export type ListedRepository = Omit<RepositoryRow, "lastSeenAt"> & { readonly lastSeenAt: string | null };
 
@@ -14,6 +17,11 @@ export type HostAccess = { readonly enabled: boolean; readonly accessToken: stri
 const CAIRN_ROW: ListedRepository = {
   repository: CAIRN_SOURCE_REPOSITORY, onboarding: { state: "onboarded" }, map: { state: "accepted" }, lastReadAt: null, lastSeenAt: null,
 };
+
+/** A layout chosen on this page, kept past its view; `saved` once the host has taken it and no save is waiting. */
+type KeptLayout = { readonly layout: RepositoryLayout; readonly saved: boolean; readonly confirmed?: RepositoryLayout | undefined } | null;
+
+const keptLayoutKey = (repository: string) => ["architecture", "layout", repository];
 
 export function withCairn(rows: readonly RepositoryRow[] | undefined): readonly ListedRepository[] {
   if (rows === undefined) return [CAIRN_ROW];
@@ -33,19 +41,32 @@ export function useRepositoryList({ enabled, accessToken }: HostAccess) {
 
 /** Asks for the map once per opening, and once more if the host said it was still reading. */
 export function useRepositoryMap(repository: string, { enabled, accessToken }: HostAccess, onReply: () => void) {
+  const client = useQueryClient();
   const query = useQuery<RepositoryMapResponse>({
     queryKey: ["architecture", "map", repository],
     enabled,
     retry: false,
+    // Cairn's map ships with the page: offline its request must run and fail, not pause, for the map to be drawn.
+    networkMode: repository === CAIRN_SOURCE_REPOSITORY ? "always" : "online",
     gcTime: 0,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     // The list carries the read time and status of this reply, so it is read again after each one.
     queryFn: async ({ signal }) => {
-      const reply = await requestRepositoryMap({ repository, accessToken, signal });
-      onReply();
-      return reply;
+      const kept = client.getQueryData<KeptLayout>(keptLayoutKey(repository));
+      // Aborting, so that a late reply cannot move a map already drawn.
+      const unanswered = new AbortController();
+      const timer = repository === CAIRN_SOURCE_REPOSITORY ? window.setTimeout(() => { unanswered.abort(); }, BUNDLED_MAP_WAIT_MS) : undefined;
+      try {
+        const reply = await requestRepositoryMap({ repository, accessToken, signal: AbortSignal.any([signal, unanswered.signal]) });
+        // Asked for after the save, this reply is newer than the kept layout.
+        if (kept?.saved === true && client.getQueryData(keptLayoutKey(repository)) === kept) client.setQueryData(keptLayoutKey(repository), null);
+        onReply();
+        return reply;
+      } finally {
+        window.clearTimeout(timer);
+      }
     },
   });
   const rechecked = useRef(false);
@@ -66,4 +87,37 @@ export function useRepositoryMap(repository: string, { enabled, accessToken }: H
     };
   }, [refreshing, refetch]);
   return query;
+}
+
+/**
+ * The chosen layout applies at once and wins over a map reply that may predate its save; a failed save reverts to the
+ * last one the host accepted.
+ */
+export function useLayoutSetting(repository: string, accessToken: string | undefined, stored: RepositoryLayout | undefined) {
+  const client = useQueryClient();
+  const queryKey = keptLayoutKey(repository);
+  const { data: kept } = useQuery<KeptLayout>({ queryKey, queryFn: skipToken, gcTime: Infinity });
+  const keep = (next: (previous: KeptLayout | undefined) => KeptLayout) => { client.setQueryData<KeptLayout>(queryKey, next); };
+  const mutationKey = ["repository-layout", repository];
+  // Counts the save whose callback is running.
+  const lastSave = () => client.isMutating({ mutationKey }) === 1;
+  const save = useMutation({
+    mutationKey,
+    // Saves for a repository are sent in the order chosen.
+    scope: { id: mutationKey.join(" ") },
+    mutationFn: (layout: RepositoryLayout) => saveRepositoryLayout({ repository, layout, accessToken }),
+    onSuccess: (_reply, layout) => {
+      const saved = lastSave();
+      keep((previous) => ({ layout: previous?.layout ?? layout, saved, confirmed: layout }));
+    },
+    onError: () => {
+      if (!lastSave()) return;
+      keep((previous) => (previous?.confirmed === undefined ? null : { layout: previous.confirmed, saved: true, confirmed: previous.confirmed }));
+    },
+  });
+  const choose = (layout: RepositoryLayout) => {
+    keep((previous) => ({ layout, saved: false, confirmed: previous?.confirmed }));
+    save.mutate(layout);
+  };
+  return { layout: kept?.layout ?? stored ?? "layered", choose, failed: save.isError };
 }
