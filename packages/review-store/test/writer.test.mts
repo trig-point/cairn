@@ -16,6 +16,7 @@ import { refusedMutations } from "../src/mutation-refusal.ts";
 import type { ClusterDispositionInput, JudgeHistoryOptions, ReviewToolStore } from "../src/index.ts";
 import type { ReviewRoundInput } from "../src/round/index.ts";
 import { queryLiveScorecard } from "../src/scorecard.ts";
+import { loadSql } from "./support.mts";
 
 const captured = JSON.parse(readFileSync(new URL("./fixtures/old-round-writer.json", import.meta.url), "utf8")) as {
   fixtures: { input: ReviewRoundInput; context: { timestamp: string; labels: [string, unknown][] };
@@ -28,9 +29,10 @@ function fixture(context: TestContext, judgeClock?: NonNullable<JudgeHistoryOpti
   const directory = mkdtempSync(join(tmpdir(), "review-writer-"));
   const databasePath = join(directory, "history #%.db");
   const sql = new DatabaseSync(databasePath);
-  sql.exec(readFileSync(new URL("./revision-2.sql", import.meta.url), "utf8"));
-  if (judgeClock) sql.exec(readFileSync(new URL("./judge-revision-2.sql", import.meta.url), "utf8"));
-  sql.exec("INSERT INTO store_meta VALUES ('schema_revision', '2'); PRAGMA journal_mode = WAL");
+  loadSql(sql, readFileSync(new URL("./revision-2.sql", import.meta.url), "utf8"),
+    judgeClock ? readFileSync(new URL("./judge-revision-2.sql", import.meta.url), "utf8") : "",
+    "INSERT INTO store_meta VALUES ('schema_revision', '2')");
+  sql.exec("PRAGMA journal_mode = WAL");
   sql.prepare(`INSERT INTO review_cluster_disposition
     (repo, cluster_key, identity_key_version, family_label, action, recorded_at)
     VALUES ('fixture-owner/rounds', ?, 'exact:v1', 'fixture-family', 'campaign', ?)`).run(labels[0]![0], timestamp);
@@ -1308,7 +1310,7 @@ const recurrenceOracle = JSON.parse(readFileSync(new URL("./fixtures/recurrence-
 
 function assertRecurrenceParity(context: TestContext, name: "review_recurrence_query" | "review_recurrence_report" | "invalid") {
   const { sql, options } = fixture(context);
-  sql.exec(readFileSync(new URL("./fixtures/recurrence.sql", import.meta.url), "utf8"));
+  loadSql(sql, readFileSync(new URL("./fixtures/recurrence.sql", import.meta.url), "utf8"));
   assert.deepEqual(sql.prepare("PRAGMA foreign_key_check").all(), []);
   sql.exec("PRAGMA journal_mode = DELETE");
   sql.close();
@@ -1381,7 +1383,7 @@ const legacyOracle = JSON.parse(readFileSync(new URL("./fixtures/legacy-oracle.j
 void test("matches the pinned backfill list and reactivation replies and replays a reactivation", (context) => {
   for (const entry of legacyOracle.cases) {
     const { sql, options, read, open } = fixture(context);
-    sql.exec(readFileSync(new URL("./fixtures/legacy.sql", import.meta.url), "utf8"));
+    loadSql(sql, readFileSync(new URL("./fixtures/legacy.sql", import.meta.url), "utf8"));
     provisionReviewReceipts(options);
     const writer = open();
     const store: ReviewToolStore = { ...read(), write: (request) =>
@@ -1429,7 +1431,7 @@ void test("backfill preview matches the pinned bytes without changing the databa
   const { sql, options } = fixture(context);
   sql.exec("PRAGMA wal_autocheckpoint = 0");
   const originalMain = readFileSync(options.databasePath);
-  sql.exec(readFileSync(new URL("./fixtures/backfill-preview.sql", import.meta.url), "utf8"));
+  loadSql(sql, readFileSync(new URL("./fixtures/backfill-preview.sql", import.meta.url), "utf8"));
   const files = [options.databasePath, options.databasePath + "-wal"];
   const before = files.map((file) => readFileSync(file));
   assert.deepEqual(before[0], originalMain);

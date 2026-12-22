@@ -12,6 +12,7 @@ import { JudgeRoundTooLargeError, type JudgeTier } from "@cairn/critic-harness/j
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readJudgePreflight } from "../src/index.ts";
 import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCall, type ReviewJudgeRoundOptions, type SubscriptionJudgeAdmission } from "../src/judge-round.ts";
+import { loadSql } from "./support.mts";
 
 // Requirement 22 refuses judge scoring on Windows (judge-scorer.ts resolveJudgeScorer), so the scoring path runs off Windows only.
 const judgeScoringSkip = process.platform === "win32" ? "judge scoring is refused on Windows" : false;
@@ -230,8 +231,9 @@ void test("subscription replay waits for cleanup committed by a refused paid req
     const admissionDb = new DatabaseSync(join(directory, "admission.sqlite"));
     const databasePath = join(root, "history.sqlite");
     const sql = new DatabaseSync(databasePath);
-    for (const name of ["revision-2", "judge-revision-2"].map(stem => stem + ".sql")) sql.exec(readFileSync(new URL(name, import.meta.url), "utf8"));
-    sql.exec("INSERT INTO store_meta VALUES ('schema_revision', '2'); PRAGMA journal_mode = WAL");
+    loadSql(sql, ...["revision-2", "judge-revision-2"].map(stem => readFileSync(new URL(stem + ".sql", import.meta.url), "utf8")),
+      "INSERT INTO store_meta VALUES ('schema_revision', '2')");
+    sql.exec("PRAGMA journal_mode = WAL");
     sql.exec("UPDATE store_meta SET value = value WHERE key = 'schema_revision'");
     const captured = JSON.parse(readFileSync(new URL("./fixtures/old-round-writer.json", import.meta.url), "utf8")) as {
       fixtures: [{ input: Parameters<ReturnType<typeof openReviewRoundWriter>["recordRound"]>[0];
