@@ -430,7 +430,7 @@ export async function buildConnector(
     releaseBuild: readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic),
     ...harnessHomes(connectorConfig.transcript, process.env, homedir()),
     routeSources: () => routeSourcesFrom(launchRouteTable, gatewayPorts),
-    readVersion: (kind, signal) => readAgentVersion(kind, { ...serviceProbeOptions, signal }),
+    readVersion: (kind, signal) => readAgentVersion(kind, { ...serviceProbeOptions, signal, shareLookup: true }),
     serviceEnvironment: environment,
     windowsHarnessPort,
     requestPaneProbe: () => { environmentProbe.refreshSoon(); },
