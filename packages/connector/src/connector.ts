@@ -620,6 +620,8 @@ export class FleetConnector {
       supportsDirectWriteReceipts: (link) => this.directWriteReceiptLink === link,
       knowledgeRecordUpgrade: (link) => this.offeredKnowledgeRecordLink !== link ? "this machine's connector"
         : this.knowledgeRecordLink !== link ? "the sidecar" : undefined,
+      knowledgeReadUpgrade: (link) => this.offeredKnowledgeReadLink !== link ? "this machine's connector"
+        : this.knowledgeReadLink !== link ? "the sidecar" : undefined,
       timer: options.corpusRelay.timer ?? systemReconnectDelayTimer,
       replyTimeoutMs: options.corpusRelay.replyTimeoutMs,
       readinessWaitMs: options.corpusRelay.readinessWaitMs,
@@ -976,6 +978,8 @@ export class FleetConnector {
   private directWriteReceiptLink: OwnedSocket | undefined;
   private offeredKnowledgeRecordLink: OwnedSocket | undefined;
   private knowledgeRecordLink: OwnedSocket | undefined;
+  private offeredKnowledgeReadLink: OwnedSocket | undefined;
+  private knowledgeReadLink: OwnedSocket | undefined;
   private startRefusalCauseLink: OwnedSocket | undefined;
   private museRelayLink: OwnedSocket | undefined;
   private geminiRelayLink: OwnedSocket | undefined;
@@ -1535,6 +1539,7 @@ export class FleetConnector {
 
       const hello = this.helloFrame(true);
       this.offeredKnowledgeRecordLink = hello.type === "connector.hello" && hello.knowledgeRecord === true ? link : undefined;
+      this.offeredKnowledgeReadLink = hello.type === "connector.hello" && hello.knowledgeRead === true ? link : undefined;
       this.offeredGeminiKindLink = hello.type === "connector.hello" && hello.geminiKind === true ? link : undefined;
       this.offeredLaunchProofLink = hello.type === "connector.hello" && hello.startLaunchProof === true ? link : undefined;
       link.send(serializeFrame(hello));
@@ -1838,7 +1843,7 @@ export class FleetConnector {
     const frame = {
       type: "connector.hello",
       ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(),
-        managedPlacement: 1 as const, knowledgeRecord: true as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
+        managedPlacement: 1 as const, knowledgeRecord: true as const, knowledgeRead: true as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
       ...this.advertisedGeminiHello(control),
       protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       forkCommit: this.options.daemon.forkCommit,
@@ -2227,6 +2232,7 @@ export class FleetConnector {
     this.launchProofLink = frame.startLaunchProof === true && this.offeredLaunchProofLink === link ? link : undefined;
     this.directWriteReceiptLink = frame.directWriteReceipts === true ? link : undefined;
     this.knowledgeRecordLink = frame.knowledgeRecord === true ? link : undefined;
+    this.knowledgeReadLink = frame.knowledgeRead === true ? link : undefined;
     this.bindGeminiKind(link, frame.geminiKind);
     this.directorRoleLink = frame.directorRole === true ? link : undefined;
   }

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { TEST_FILE_DURATIONS_DIRECTORY } from "./test-file-progress.mts";
-import { sendTestFileDurations } from "./test-file-telemetry.mts";
+import { sendTestFileDurations, testFileDurationLines } from "./test-file-telemetry.mts";
 
 const repository = resolve(".");
 const environment = (runnerTemp: string): NodeJS.ProcessEnv => ({
@@ -48,4 +48,12 @@ void test("malformed rows are counted and never sent, and a rejected send exits 
   assert.equal((JSON.parse(bodies[0]!) as { resourceLogs: { scopeLogs: { logRecords: unknown[] }[] }[] }).resourceLogs[0]!.scopeLogs[0]!.logRecords.length, 1);
   const missingHeaders = await sendTestFileDurations({ ...environment(runnerTemp), OTLP_HEADERS: "" }, () => assert.fail("must not send without headers"));
   assert.deepEqual(missingHeaders, { line: "Test file durations: 1 files not sent, OTLP_HEADERS is missing or malformed, 3 unreadable entries skipped", exitCode: 1 });
+}));
+
+void test("each recorded file prints one line naming its runner, and unreadable entries are counted", () => withDurations({
+  "node-test-1.jsonl": `${JSON.stringify({ file: join(repository, "scripts/a.test.mts"), durationMs: 5, outcome: "passed" })}\nnot json\n`,
+  "_cairn_mcp-unit-2.vitest.xml": `<testsuites name="${join(repository, "packages/mcp")}">\n<testsuite name="src/a.test.ts" failures="0" errors="0" time="0.25">`,
+}, (runnerTemp) => {
+  assert.deepEqual(testFileDurationLines(runnerTemp), ["TEST_FILE_DURATION vitest packages/mcp/src/a.test.ts ms=250", "TEST_FILE_DURATION node scripts/a.test.mts ms=5", "TEST_FILE_DURATIONS_UNREADABLE 1"]);
+  return Promise.resolve();
 }));

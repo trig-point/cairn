@@ -34,7 +34,7 @@ const search = (page: Page) => Object.fromEntries(new URL(page.url()).searchPara
 async function capture(page: Page, name: string): Promise<void> {
   if (screenshotDirectory === undefined || screenshotDirectory === "") return;
   await mkdir(screenshotDirectory, { recursive: true });
-  await page.screenshot({ path: join(screenshotDirectory, `${name}.png`) });
+  await page.screenshot({ path: join(screenshotDirectory, `${name}.png`), animations: "disabled" });
 }
 
 void test("the page opens Cairn and then the sidecar, selects a part, and restores the view after a reload", async () => {
@@ -51,9 +51,11 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
     await capture(page, "system-level");
 
     await node(page, "cairn").click();
+    await details.getByRole("button", { name: "View Cairn parts" }).click();
     await node(page, "sidecar").waitFor();
     assert.deepEqual(search(page), { level: "cairn" });
     await node(page, "sidecar").click();
+    await details.getByRole("button", { name: "View Sidecar parts" }).click();
     await node(page, "sidecar-web-server").waitFor();
     assert.deepEqual(search(page), { level: "sidecar" });
     assert.equal(await details.getByRole("heading", { level: 2 }).textContent(), "Sidecar");
@@ -62,6 +64,7 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
     await node(page, "sidecar-web-server").click();
     await page.waitForURL((url) => url.searchParams.get("box") === "sidecar-web-server");
     await details.getByRole("heading", { level: 2, name: "Web server" }).waitFor();
+    await details.getByRole("tab", { name: "Connections" }).click();
     const outLinks = await details.getByRole("region", { name: "Out" }).getByRole("link").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
     const onMain = (path: string) => `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/${path}`;
     assert.deepEqual(outLinks, [onMain("packages/sidecar/src/auth.ts"), onMain("packages/sidecar/src/sidecar.ts")]);
@@ -290,11 +293,12 @@ void test("every card on a sectioned level lies inside its section canvas and sh
           description: description?.textContent ?? null,
           cut: description === null ? true : description.scrollHeight > description.clientHeight,
           chipsInside: frame !== undefined && chips !== undefined && chips.bottom <= frame.bottom + 1,
+          titleCut: Array.from(card.querySelectorAll<HTMLElement>(".diagram-card-title, .diagram-card-action")).some((part) => part.scrollWidth > part.clientWidth || (frame !== undefined && part.getBoundingClientRect().right > frame.right)),
         };
       }));
       assert.equal(cards.length, PROGRAMS_BOXES, when);
       assert.deepEqual(cards.filter((card) => card.description !== model.boxes.find((box) => box.id === card.id)?.description), [], when);
-      assert.deepEqual(cards.filter((card) => card.cut || !card.chipsInside).map((card) => card.id), [], `${when}: a description or chip is cut off`);
+      assert.deepEqual(cards.filter((card) => card.cut || card.titleCut || !card.chipsInside).map((card) => card.id), [], `${when}: a title, description or chip is cut off`);
       assert.deepEqual(cards.filter((card) => !card.inside).map((card) => card.id), [], `${when}: a card sits within 16 px of its canvas edge or past it`);
     };
     await checkCards("at 100 percent zoom");
@@ -340,20 +344,68 @@ void test("a section index button scrolls the canvas to its section and marks it
   }
 });
 
-void test("the wheel over a section scrolls the canvas instead of zooming that section", async () => {
+void test("the wheel over a section scrolls the canvas, and its zoom buttons or ctrl with the wheel zoom only that section", async () => {
   const context = await browser.newContext({ viewport: WINDOW });
   const page = await context.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   try {
     await openPrograms(page);
-    const box = await page.getByRole("region", { name: "Architecture map" }).boundingBox();
+    const canvas = page.getByRole("region", { name: "Architecture map" });
+    const sections = page.locator("section[data-section]");
+    const first = sections.first();
+    const transforms = () => sections.locator(".react-flow__viewport").evaluateAll((views) => views.map((view) => (view as HTMLElement).style.transform));
+    const scale = async () => Number(/scale\(([\d.]+)\)/u.exec((await transforms())[0] ?? "")?.[1]);
+    const scrollTop = () => canvas.evaluate((element) => element.scrollTop);
+    const places = () => sections.evaluateAll((all) => all.map((section) => (section as HTMLElement).offsetTop));
+    const changedFrom = (previous: string) => page.waitForFunction((value) => document.querySelector<HTMLElement>("section[data-section] .react-flow__viewport")?.style.transform !== value, previous);
+    /** Runs a change to the first section and returns its scale afterwards. */
+    const zoomed = async (change: () => Promise<void>) => {
+      const [previous = ""] = await transforms();
+      await change();
+      await changedFrom(previous);
+      return scale();
+    };
+    const box = await canvas.boundingBox();
     assert.ok(box !== null);
-    const transform = () => page.locator(".react-flow__viewport").first().evaluate((element) => (element as HTMLElement).style.transform);
-    const before = await transform();
+    const [unwheeled] = await transforms();
     await page.mouse.move(box.x + box.width / 2, box.y + 120);
     await page.mouse.wheel(0, 300);
     await page.waitForFunction(() => (document.querySelector('[role="region"][aria-label="Architecture map"]')?.scrollTop ?? 0) > 0);
-    assert.equal(await transform(), before);
+    assert.equal((await transforms())[0], unwheeled, "a plain wheel turn leaves the zoom alone");
+    await canvas.evaluate((element) => { element.scrollTop = 0; });
+
+    const others = (await transforms()).slice(1);
+    const tops = await places();
+    const card = first.locator(".react-flow__node").first();
+    const fitted = { scale: await scale(), width: (await card.boundingBox())?.width ?? Number.NaN };
+    const buttonIn = await zoomed(() => first.getByRole("button", { name: "Zoom In" }).click());
+    assert.ok(buttonIn > fitted.scale, "Zoom In enlarges its section");
+    assert.ok(((await card.boundingBox())?.width ?? 0) > fitted.width, "a card in a zoomed section is larger on screen");
+    assert.ok(await zoomed(() => first.getByRole("button", { name: "Zoom Out" }).click()) < buttonIn, "Zoom Out shrinks its section");
+
+    await page.evaluate(() => {
+      window.addEventListener("wheel", (event) => { (window as unknown as { lastWheel: WheelEvent }).lastWheel = event; }, { capture: true });
+    });
+    const beforeWheel = { scale: await scale(), scroll: await scrollTop() };
+    await page.mouse.move(box.x + box.width / 2, box.y + 120);
+    await page.keyboard.down("Control");
+    const wheelIn = await zoomed(() => page.mouse.wheel(0, -200));
+    await page.keyboard.up("Control");
+    assert.ok(wheelIn > beforeWheel.scale, "ctrl with the wheel enlarges the section under the pointer");
+    assert.equal(await page.evaluate(() => (window as unknown as { lastWheel: WheelEvent }).lastWheel.defaultPrevented), true, "the browser is not left to zoom the page");
+    assert.equal(await scrollTop(), beforeWheel.scroll);
+    await capture(page, "section-zoomed-in");
+
+    const pane = await first.locator(".diagram").boundingBox();
+    assert.ok(pane !== null);
+    await zoomed(async () => {
+      await page.mouse.move(pane.x + 8, pane.y + 8);
+      await page.mouse.down();
+      await page.mouse.move(pane.x + 208, pane.y + 78, { steps: 8 });
+      await page.mouse.up();
+    });
+    assert.deepEqual((await transforms()).slice(1), others, "no other section zooms or pans");
+    assert.deepEqual(await places(), tops, "no section moves");
   } finally {
     await context.close();
   }
@@ -386,6 +438,178 @@ void test("dragging inside a section pans that diagram and moves no section", as
     await index.getByRole("button", { name: /^3\./u }).click();
     await index.locator('button[aria-current="location"]').filter({ hasText: /^3\./u }).waitFor();
     assert.deepEqual(await tops(), before.tops);
+  } finally {
+    await context.close();
+  }
+});
+
+const levelCrumbs = (page: Page) => page.getByRole("navigation", { name: "Levels" });
+const panel = (page: Page) => page.getByRole("complementary", { name: "Details" });
+const atSearch = (page: Page, expected: Record<string, string>) => page.waitForURL((url) => JSON.stringify(Object.fromEntries(url.searchParams)) === JSON.stringify(expected));
+// The page draws the selected card's mark with a style rule, so the computed border is what shows it.
+const borderOf = (page: Page, id: string) => node(page, id).locator(".diagram-card").evaluate((card) => getComputedStyle(card).borderTopColor);
+
+/** The contrast of a card's selection ring against the canvas, with every opacity on the element that draws it applied. */
+const ringContrast = (page: Page, id: string) => node(page, id).evaluate((card) => {
+  const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  if (context === null) throw new Error("no 2d context");
+  const rgb = (color: string) => {
+    context.clearRect(0, 0, 1, 1);
+    context.fillStyle = color;
+    context.fillRect(0, 0, 1, 1);
+    return Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3));
+  };
+  const luminance = (channels: readonly number[]) => channels
+    .map((channel) => (channel / 255 <= 0.04045 ? channel / 255 / 12.92 : ((channel / 255 + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, channel, index) => sum + channel * ([0.2126, 0.7152, 0.0722][index] ?? 0), 0);
+  const ring = [card, card.querySelector(".diagram-card")].find((element) => element !== null && getComputedStyle(element).boxShadow !== "none");
+  if (ring === undefined || ring === null) return 0;
+  const color = /^(.*?\))/u.exec(getComputedStyle(ring).boxShadow)?.[1] ?? "";
+  let opacity = 1;
+  for (let element: Element | null = ring; element !== null; element = element.parentElement) opacity *= Number(getComputedStyle(element).opacity);
+  const pane = card.closest(".diagram");
+  if (pane === null) throw new Error("no diagram");
+  const behind = rgb(getComputedStyle(pane).getPropertyValue("--xy-background-color").trim());
+  const seen = rgb(color).map((channel, index) => channel * opacity + (behind[index] ?? 0) * (1 - opacity));
+  const [light = 0, dark = 0] = [luminance(seen), luminance(behind)].sort((first, second) => second - first);
+  return (light + 0.05) / (dark + 0.05);
+});
+
+void test("choosing a box with parts selects and marks it without opening it or fitting any diagram again", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openPrograms(page);
+    const marks = await fitMarks(page);
+    const plain = await borderOf(page, "sidecar");
+    await node(page, "sidecar").click();
+    await atSearch(page, { level: "cairn", box: "sidecar" });
+    await panel(page).getByRole("heading", { level: 2, name: "Sidecar" }).waitFor();
+    assert.notEqual(await borderOf(page, "sidecar"), plain);
+    await node(page, "connector").focus();
+    await page.keyboard.press("Enter");
+    await atSearch(page, { level: "cairn", box: "connector" });
+    await panel(page).getByRole("heading", { level: 2, name: "Connector" }).waitFor();
+    await settled(page);
+    assert.equal(await borderOf(page, "sidecar"), plain);
+    assert.deepEqual(await fitMarks(page), marks);
+    await capture(page, "selected-connector");
+    const describedBy = await node(page, "connector").getAttribute("aria-describedby") ?? "";
+    assert.equal(await page.locator(`[id="${describedBy}"]`).first().textContent(), "Enter chooses the card. Escape returns to the diagram.");
+    // The operator only stands in on this level, so its card is muted.
+    await node(page, "operator").click();
+    await atSearch(page, { level: "cairn", box: "operator" });
+    await panel(page).getByRole("heading", { level: 2, name: "Operator" }).waitFor();
+    await page.emulateMedia({ colorScheme: "light" });
+    const light = await ringContrast(page, "operator");
+    assert.ok(light >= 3, `the light ring on a muted card is ${light.toFixed(2)} to 1`);
+    await capture(page, "selected-stand-in-light");
+    await page.emulateMedia({ colorScheme: "dark" });
+    const dark = await ringContrast(page, "operator");
+    assert.ok(dark >= 3, `the dark ring on a muted card is ${dark.toFixed(2)} to 1`);
+    await capture(page, "selected-stand-in-dark");
+  } finally {
+    await context.close();
+  }
+});
+
+/** Presses the sidecar card's parts button, waits for its level, goes back, and returns where the page was each time. */
+async function openSidecarFromCard(press: (page: Page, button: ReturnType<Page["getByRole"]>) => Promise<void>) {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openPrograms(page);
+    await press(page, node(page, "sidecar").getByRole("button", { name: "View Sidecar parts" }));
+    await node(page, "sidecar-web-server").waitFor();
+    await atSearch(page, { level: "sidecar" });
+    const opened = search(page);
+    await page.goBack();
+    await atSearch(page, { level: "cairn", box: "sidecar" });
+    return { opened, back: search(page) };
+  } finally {
+    await context.close();
+  }
+}
+
+const SIDECAR_THERE_AND_BACK = { opened: { level: "sidecar" }, back: { level: "cairn", box: "sidecar" } };
+
+void test("the card's parts button opens the level on click, and Back returns with that box selected", async () => {
+  assert.deepEqual(await openSidecarFromCard((_page, button) => button.click()), SIDECAR_THERE_AND_BACK);
+});
+
+void test("the card's parts button opens the level on Enter, and Back returns with that box selected", async () => {
+  const pressEnter = async (page: Page, button: ReturnType<Page["getByRole"]>) => {
+    await button.focus();
+    await page.keyboard.press("Enter");
+  };
+  assert.deepEqual(await openSidecarFromCard(pressEnter), SIDECAR_THERE_AND_BACK);
+});
+
+void test("switching tabs keeps the summary where it is, and Details is shown first", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openPrograms(page, "/architecture?level=cairn&box=sidecar");
+    const details = panel(page);
+    const summary = async () => ({
+      heading: await details.getByRole("heading", { level: 2 }).boundingBox(),
+      action: await details.getByRole("button", { name: "View Sidecar parts" }).boundingBox(),
+    });
+    const before = await summary();
+    await details.getByRole("tablist", { name: "Box information" }).waitFor();
+    assert.equal(await details.getByRole("tab", { selected: true }).textContent(), "Details");
+    await details.getByRole("region", { name: "Code" }).waitFor();
+    assert.equal(await details.getByRole("region", { name: "Out" }).count(), 0);
+    await capture(page, "sidecar-selected-details");
+    await details.getByRole("tab", { name: "Connections" }).click();
+    await details.getByRole("region", { name: "Out" }).waitFor();
+    await details.getByRole("region", { name: "In" }).waitFor();
+    assert.equal(await details.getByRole("region", { name: "Code" }).count(), 0);
+    assert.deepEqual(await summary(), before);
+    await capture(page, "sidecar-selected-connections");
+  } finally {
+    await context.close();
+  }
+});
+
+void test("the breadcrumb returns to the originating level with the box selected", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openPrograms(page, "/architecture?level=cairn&box=sidecar");
+    await panel(page).getByRole("button", { name: "View Sidecar parts" }).click();
+    await node(page, "sidecar-web-server").waitFor();
+    await capture(page, "sidecar-parts-level");
+    await levelCrumbs(page).getByRole("button", { name: "Cairn" }).click();
+    await atSearch(page, { level: "cairn", box: "sidecar" });
+    await panel(page).getByRole("heading", { level: 2, name: "Sidecar" }).waitFor();
+    assert.deepEqual(search(page), { level: "cairn", box: "sidecar" });
+    await settled(page);
+    await capture(page, "back-on-programs");
+  } finally {
+    await context.close();
+  }
+});
+
+void test("a program opened as a stand-in keeps its own crumbs, and Back returns to the level it was opened from", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/architecture?level=sidecar`, { waitUntil: "load" });
+    await mount(page);
+    await node(page, "connector").getByRole("button", { name: "View Connector parts" }).click();
+    await atSearch(page, { level: "connector" });
+    await levelCrumbs(page).locator('[aria-current="page"]').filter({ hasText: "Connector" }).waitFor();
+    assert.deepEqual(await levelCrumbs(page).getByRole("button").allTextContents(), ["System", "Cairn"]);
+    await page.goBack();
+    await atSearch(page, { level: "sidecar", box: "connector" });
+    await panel(page).getByRole("heading", { level: 2, name: "Connector" }).waitFor();
   } finally {
     await context.close();
   }

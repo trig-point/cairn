@@ -378,6 +378,7 @@ function projectGateway(gateway: GatewayChoice, geminiGateway: boolean): Gateway
 
 type AdmittedLeg = {
   knowledgeRecord: boolean;
+  knowledgeRead: boolean;
   directWriteReceipts?: true;
   reviewRoundReceiptLookup?: true;
   readonly id: string;
@@ -1542,6 +1543,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       role: "unassigned",
       helloAccepted: false,
       knowledgeRecord: false,
+      knowledgeRead: false,
       protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       capabilities: [],
       grouping: undefined,
@@ -1608,6 +1610,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     if (frame.directWriteReceipts === true) leg.directWriteReceipts = true;
     else delete leg.directWriteReceipts;
     leg.knowledgeRecord = frame.knowledgeRecord === true;
+    leg.knowledgeRead = frame.knowledgeRead === true;
     leg.helloAccepted = true;
     leg.judgeHistory = frame.judgeHistory;
     this.loggedVersionMismatches.delete(leg.nodeId);
@@ -1697,6 +1700,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ...(leg.startLaunchProof === true ? { startLaunchProof: true as const } : {}),
       ...(leg.directWriteReceipts === true ? { directWriteReceipts: true as const } : {}),
       ...(leg.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
+      ...(leg.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
       ...(leg.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
       ...(judgeHistory ? { judgeHistory: true as const } : {}),
       protocolVersion: leg.protocolVersion,
@@ -2221,7 +2225,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private corpusServeHost(canonicalNodeId: string): CorpusReadHost | undefined {
     const host = this.connections.get(canonicalNodeId)?.leg;
     if (host === undefined) return undefined;
-    return { leg: host, send: (serve) => this.sendOn(host, serve) };
+    return { leg: host, readsKnowledge: host.knowledgeRead, send: (serve) => this.sendOn(host, serve) };
   }
 
   /**

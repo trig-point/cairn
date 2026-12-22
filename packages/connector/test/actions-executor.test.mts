@@ -1537,7 +1537,7 @@ void test("a web-spawned codex agent on a machine with cairn-aidb gets its corpu
       "mcp_servers.cairn-aidb.disabled_tools=['aidb_backlinks','aidb_conventions','aidb_disposition_lookup',"
         + "'aidb_find_duplicates','aidb_get','aidb_graph','aidb_propose_topic','aidb_recurrence','aidb_search',"
         + "'aidb_suggest_bridges','aidb_suggest_labels','aidb_topics','aidb_update','aidb_write','cockpit_handoff',"
-        + "'create_handoff','index_status','knowledge_record']",
+        + "'create_handoff','index_status','knowledge_read','knowledge_record']",
     ],
   });
 });
