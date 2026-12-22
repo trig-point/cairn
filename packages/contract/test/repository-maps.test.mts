@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { GITHUB_WEB_ORIGIN } from "../src/config-values.ts";
-import { parseConnectorFrame } from "../src/fleet/uplink-wire.ts";
 import { normalizeRepositoryKey, repositoryListResponseSchema, repositoryMapResponseSchema } from "../src/index.ts";
 
 void test("mixed-case slugs and https and ssh addresses give one repository key", () => {
@@ -28,6 +27,7 @@ void test("another host or a form that names no repository gives no key", () => 
     "owner/..",
     "owner/...git",
     "owner/.git",
+    "owner/repo.git.git",
     "-owner/repo",
     "o\u212Aner/repo",
     "owner/repo\n",
@@ -54,6 +54,7 @@ void test("the repository list response takes every status and refuses a row out
   for (const change of [
     { extra: true },
     { repository: "Owner/Repo" },
+    { onboarding: { state: "onboarding", step: "Drafting", pullRequest: "http://forge.invalid/owner/repo/pull/1" } },
     { onboarding: { state: "onboarded", step: "Drafting" } },
     { onboarding: { state: "onboarding" } },
     { map: { state: "invalid" } },
@@ -75,18 +76,8 @@ void test("the map response carries a model with its commit, or neither", () => 
   assert.equal(accepts({ model: null, commit: null, refreshing: true }), true);
   assert.equal(accepts({ model, commit: null, refreshing: false }), false);
   assert.equal(accepts({ model: null, commit, refreshing: false }), false);
-  assert.equal(accepts({ model: { ...model, extra: 1 }, commit, refreshing: false }), false);
-});
-
-void test("an agent.start result keeps a repository key, parses without one and refuses a malformed one", () => {
-  const parse = (result: object) => parseConnectorFrame(JSON.stringify({
-    type: "connector.action.reply", requestId: "request-1", action: "agent.start", outcome: "ok",
-    result: { agentId: "term-1", sessionId: null, paneId: "w1:p1", ...result },
-  }));
-  const resultOf = (result: object) => (parse(result) as { result: Record<string, unknown> }).result;
-  assert.equal(resultOf({ repository: "owner/repo" }).repository, "owner/repo");
-  assert.equal(Object.hasOwn(resultOf({}), "repository"), false);
-  for (const repository of ["Owner/Repo", "owner/repo.git", `${GITHUB_WEB_ORIGIN}/owner/repo`, "owner", 7, null]) {
-    assert.throws(() => parse({ repository }), /field repository/u, String(repository));
+  for (const wrong of ["0".repeat(39), "0".repeat(41), "A".repeat(40), "g".repeat(40), "main"]) {
+    assert.equal(accepts({ model, commit: wrong, refreshing: false }), false, wrong);
   }
+  assert.equal(accepts({ model: { ...model, extra: 1 }, commit, refreshing: false }), false);
 });

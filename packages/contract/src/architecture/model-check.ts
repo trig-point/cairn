@@ -1,4 +1,5 @@
-import { drawLevel, MAX_BOXES_PER_SCREEN } from "./level-rule.ts";
+import { z } from "zod";
+import { drawLevel, MAX_BOXES_PER_SCREEN, type DrawnLevel } from "./level-rule.ts";
 import type { ArchitectureModel, BoxKind, ConnectionKind, GroupedArchitectureModel } from "./model.ts";
 
 /** Returns a file's text by repository path (forward slashes), or undefined when there is no such file. */
@@ -20,7 +21,32 @@ const MAX_LABEL_LENGTH = 60;
 const MAX_DESCRIPTION_LENGTH = 120;
 const MAX_DETAILS_LENGTH = 600;
 
-const KEBAB_CASE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+/** The most a map may hold, several times what Cairn's own map uses, so the check stays quick on any input. */
+export const MAX_BOXES = 200;
+export const MAX_CONNECTIONS = 400;
+export const MAX_POINTERS = 1000;
+
+/** A part in a program in a system. */
+const MAX_PARENT_DEPTH = 3;
+const MAX_QUOTED_LENGTH = 200;
+
+const pointersSchema = z.array(z.strictObject({ path: z.string(), symbol: z.string() }));
+
+/** The shape of a map, shared by the check and the map response so the two cannot drift. */
+export const architectureModelSchema: z.ZodType<GroupedArchitectureModel> = z.strictObject({
+  boxes: z.array(z.strictObject({
+    id: z.string(), kind: z.enum(Object.keys(PARENT_KIND_BY_BOX_KIND) as BoxKind[]), name: z.string(),
+    technology: z.string(), description: z.string(), details: z.string(), parent: z.string().nullable(),
+    libraries: z.array(z.string()).exactOptional(), pointers: pointersSchema,
+  })),
+  connections: z.array(z.strictObject({
+    id: z.string(), from: z.string(), to: z.string(), kind: z.enum(CONNECTION_KINDS), label: z.string(), pointers: pointersSchema,
+  })),
+  levels: z.array(z.strictObject({
+    level: z.string().nullable(),
+    groups: z.array(z.strictObject({ name: z.string(), boxes: z.array(z.string()) })),
+  })),
+});
 
 type Fields = Record<string, unknown>;
 
@@ -32,8 +58,61 @@ function isBoxKind(kind: unknown): kind is BoxKind {
   return typeof kind === "string" && Object.hasOwn(PARENT_KIND_BY_BOX_KIND, kind);
 }
 
+/** Never converts an object to text: parsed JSON can carry a `toString` that is not a function. */
 function quoted(value: unknown): string {
-  return typeof value === "string" ? `"${value}"` : String(value);
+  if (typeof value === "string") return value.length > MAX_QUOTED_LENGTH ? `"${value.slice(0, MAX_QUOTED_LENGTH)}..."` : `"${value}"`;
+  if (Array.isArray(value)) return "(a list)";
+  return isFields(value) ? "(an object)" : String(value);
+}
+
+/** A loop rather than one pattern: a repeated group overflows the stack on a very long id. */
+function isKebabCase(id: string): boolean {
+  return /^[a-z0-9-]+$/.test(id) && !id.startsWith("-") && !id.endsWith("-") && !id.includes("--");
+}
+
+function listOf(value: unknown): unknown[] {
+  return Array.isArray(value) ? (value as unknown[]) : [];
+}
+
+function fieldOf(value: unknown, field: string): unknown {
+  return isFields(value) ? value[field] : undefined;
+}
+
+/** One line per list over its limit. Only lengths are read, before any work that grows faster than the map. */
+function limitProblems(model: unknown): string[] {
+  const boxes = listOf(fieldOf(model, "boxes"));
+  const connections = listOf(fieldOf(model, "connections"));
+  const levels = listOf(fieldOf(model, "levels"));
+  const total = (items: readonly unknown[], field: string) => items.reduce<number>((sum, item) => sum + listOf(fieldOf(item, field)).length, 0);
+  const counts: [string, number, number][] = [
+    ["boxes", boxes.length, MAX_BOXES],
+    ["connections", connections.length, MAX_CONNECTIONS],
+    ["pointers", total(boxes, "pointers") + total(connections, "pointers"), MAX_POINTERS],
+    ["library names", total(boxes, "libraries"), MAX_BOXES],
+    // One level per box with parts, plus the system level.
+    ["level entries", levels.length, MAX_BOXES + 1],
+  ];
+  // Counted only once the levels are few enough to walk.
+  if (levels.length <= MAX_BOXES + 1) {
+    const groups = levels.flatMap((level) => listOf(fieldOf(level, "groups")));
+    counts.push(["groups", groups.length, MAX_BOXES]);
+    if (groups.length <= MAX_BOXES) counts.push(["boxes listed in groups", total(groups, "boxes"), MAX_BOXES]);
+  }
+  return counts.flatMap(([what, count, limit]) => (count > limit ? [`the model has ${count} ${what}, over ${limit}`] : []));
+}
+
+/** What the strict shape refuses, naming the box or connection by id. */
+function shapeProblems(model: unknown): string[] {
+  const parsed = architectureModelSchema.safeParse(model);
+  if (parsed.success) return [];
+  return parsed.error.issues.map((issue) => {
+    const [list, position, ...rest] = issue.path;
+    const item = typeof list === "string" && typeof position === "number" ? listOf(fieldOf(model, list))[position] : undefined;
+    const named = list === "boxes" ? "box" : list === "connections" ? "connection" : undefined;
+    const where = named !== undefined && item !== undefined ? `${named} ${quoted(fieldOf(item, "id"))}` : "the model";
+    const field = (where === "the model" ? issue.path : rest).join(".");
+    return `${where}: ${field === "" ? "" : `${field}: `}${issue.message.slice(0, MAX_QUOTED_LENGTH)}`;
+  });
 }
 
 function normalizeLineEndings(text: string): string {
@@ -62,7 +141,7 @@ function pathProblem(path: string): string | undefined {
  * against them in memory. The check never asks its reader for any other path.
  */
 export function architecturePointerPaths(model: unknown): string[] {
-  if (!isFields(model)) return [];
+  if (!isFields(model) || limitProblems(model).length > 0) return [];
   const items = [model.boxes, model.connections].flatMap((list) => (Array.isArray(list) ? (list as unknown[]) : []));
   const paths = items.flatMap((item) => (isFields(item) && Array.isArray(item.pointers) ? (item.pointers as unknown[]) : []))
     .flatMap((pointer) => (isFields(pointer) && typeof pointer.path === "string" && pointer.path.trim() !== "" ? [pointer.path] : []));
@@ -78,21 +157,24 @@ export function checkArchitectureModel(model: unknown, readFile: ArchitectureFil
   if (!isFields(model) || !Array.isArray(model.boxes) || !Array.isArray(model.connections)) {
     return ["the model is not an object with boxes and connections lists"];
   }
+  const overLimit = limitProblems(model);
+  if (overLimit.length > 0) return overLimit;
   const boxes = (model.boxes as unknown[]).map((box) => (isFields(box) ? box : {}));
   const connections = (model.connections as unknown[]).map((connection) => (isFields(connection) ? connection : {}));
   const index = indexBoxes(boxes);
   const checkPointers = pointerChecker(readFile);
   const levels = (Array.isArray(model.levels) ? (model.levels as unknown[]) : []).map((level) => (isFields(level) ? level : {}));
-  return [
+  const problems = [
     ...checkIds(boxes, connections),
     ...boxes.flatMap((box) => checkBox(box, index)),
     ...connections.flatMap((connection) => checkConnection(connection, index)),
     ...checkGroupMembership(boxes, levels),
-    // The level rule walks parents to the top, which never ends on a loop; checkBox already reports a loop as a wrong parent kind.
-    ...(parentsLoop(index) ? [] : checkGroupSizes({ boxes, connections } as unknown as ArchitectureModel, levels)),
+    ...(parentsTooDeep(boxes) ? [] : checkGroupSizes({ boxes, connections } as unknown as ArchitectureModel, levels)),
     ...boxes.flatMap((box) => checkPointers(`box ${quoted(box.id)}`, box.pointers)),
     ...connections.flatMap((connection) => checkPointers(`connection ${quoted(connection.id)}`, connection.pointers)),
   ];
+  // Last, so a known mistake is reported once, in this check's own words.
+  return problems.length > 0 ? problems : shapeProblems(model);
 }
 
 function indexBoxes(boxes: readonly Fields[]): BoxIndex {
@@ -105,14 +187,18 @@ function indexBoxes(boxes: readonly Fields[]): BoxIndex {
   return { boxById, boxesWithParts };
 }
 
-function parentsLoop(index: BoxIndex): boolean {
-  return [...index.boxById.keys()].some((start) => {
-    const seen = new Set<unknown>();
-    for (let id: unknown = start; typeof id === "string" && index.boxById.has(id); id = index.boxById.get(id)?.parent) {
-      if (seen.has(id)) return true;
-      seen.add(id);
-    }
-    return false;
+/**
+ * Whether any box's parents run deeper than the kinds allow, a loop included. The level rule's cost grows with that
+ * depth and never ends on a loop. Follows ids of any type, as the level rule does; checkBox reports the wrong parent.
+ */
+function parentsTooDeep(boxes: readonly Fields[]): boolean {
+  const byId = new Map<unknown, Fields>();
+  for (const box of boxes) if (!byId.has(box.id)) byId.set(box.id, box);
+  const parentOf = (box: Fields) => (box.parent === null || box.parent === undefined ? undefined : byId.get(box.parent));
+  return boxes.some((start) => {
+    let box = parentOf(start);
+    for (let depth = 1; box !== undefined && depth < MAX_PARENT_DEPTH; depth += 1) box = parentOf(box);
+    return box !== undefined;
   });
 }
 
@@ -121,9 +207,9 @@ function checkIds(boxes: readonly Fields[], connections: readonly Fields[]): str
   const seenIds = new Set<string>();
   const items = [...boxes.map((box) => ["box", box.id] as const), ...connections.map((connection) => ["connection", connection.id] as const)];
   for (const [where, id] of items) {
-    if (typeof id !== "string" || !KEBAB_CASE.test(id)) problems.push(`${where} id ${quoted(id)} is not kebab-case`);
+    if (typeof id !== "string" || !isKebabCase(id)) problems.push(`${where} id ${quoted(id)} is not kebab-case`);
     if (typeof id === "string") {
-      if (seenIds.has(id)) problems.push(`${where} id "${id}" is repeated`);
+      if (seenIds.has(id)) problems.push(`${where} id ${quoted(id)} is repeated`);
       seenIds.add(id);
     }
   }
@@ -169,7 +255,7 @@ function checkConnection(connection: Fields, index: BoxIndex): string[] {
   checkText(problems, where, "label", connection.label, MAX_LABEL_LENGTH);
   for (const end of [connection.from, connection.to]) {
     if (typeof end !== "string" || !index.boxById.has(end)) problems.push(`${where}: end ${quoted(end)} does not exist`);
-    else if (index.boxesWithParts.has(end)) problems.push(`${where}: end "${end}" has parts, so the connection belongs on one of them`);
+    else if (index.boxesWithParts.has(end)) problems.push(`${where}: end ${quoted(end)} has parts, so the connection belongs on one of them`);
   }
   return problems;
 }
@@ -199,6 +285,11 @@ function groupEntries(levels: readonly Fields[]): GroupEntry[] {
 function checkGroupMembership(boxes: readonly Fields[], levels: readonly Fields[]): string[] {
   const problems: string[] = [];
   const groups = groupEntries(levels);
+  const listedLevels = levels.map((entry) => entry.level);
+  // The page reads only a level's first entry.
+  for (const level of new Set(listedLevels.filter((level, position) => listedLevels.indexOf(level) !== position))) {
+    problems.push(`${levelName(level)} has more than one entry`);
+  }
   for (const group of groups) {
     if (group.name.trim() === "") problems.push(`a group on ${levelName(group.level)} has no name`);
     if (group.boxIds.length === 0) problems.push(`${group.where}: lists no boxes`);
@@ -224,12 +315,15 @@ function checkGroupMembership(boxes: readonly Fields[], levels: readonly Fields[
 /** A group draws its own boxes plus one stand-in for each distinct box outside it that a drawn line reaches. */
 function checkGroupSizes(model: ArchitectureModel, levels: readonly Fields[]): string[] {
   const problems: string[] = [];
+  const drawnByLevel = new Map<unknown, DrawnLevel>();
   for (const group of groupEntries(levels)) {
     const levelBox = group.level === null ? null : model.boxes.find((box) => box.id === group.level);
     if (levelBox === undefined) continue;
     const own = new Set(group.boxIds.filter((id): id is string => typeof id === "string" && model.boxes.some((box) => box.id === id && box.parent === group.level)));
     const standIns = new Set<string>();
-    for (const line of drawLevel(model, levelBox).lines) {
+    const drawn = drawnByLevel.get(group.level) ?? drawLevel(model, levelBox);
+    drawnByLevel.set(group.level, drawn);
+    for (const line of drawn.lines) {
       if (own.has(line.source) && !own.has(line.target)) standIns.add(line.target);
       if (own.has(line.target) && !own.has(line.source)) standIns.add(line.source);
     }
