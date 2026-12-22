@@ -14,6 +14,7 @@ const PAGE_SIZE = 100;
 const RUNNER_REQUEST_LIMIT = 8;
 const JOB_REQUEST_LIMIT = 32;
 const POLL_MS = 60_000;
+const SIGHTING_INTERVAL_MS = 60 * POLL_MS;
 const POLL_TIMEOUT_MS = 10_000;
 const FRESHNESS_MS = 2 * POLL_MS;
 const RATE_LIMIT_FALLBACK_MS = 5 * POLL_MS;
@@ -193,19 +194,23 @@ export class GitHubActionsActivity {
   private readonly config: ActionsConfig | undefined;
   private readonly fetchPage: FetchPage;
   private readonly now: () => number;
+  private readonly onRead: (repository: string, at: string) => void;
   private readonly shutdown = new AbortController();
   private sample: Sample | undefined;
   private pending: Promise<void> | undefined;
   private retryAt = 0;
+  private sightingAt = 0;
 
   constructor(
     config: ActionsConfig | undefined,
     fetchPage: FetchPage = fetch,
     now = () => performance.now(),
+    onRead: (repository: string, at: string) => void = () => {},
   ) {
     this.config = config;
     this.fetchPage = fetchPage;
     this.now = now;
+    this.onRead = onRead;
   }
 
   start(): () => void {
@@ -253,13 +258,22 @@ export class GitHubActionsActivity {
   private async poll(config: ActionsConfig): Promise<void> {
     const at = this.now();
     const observedAt = new Date().toISOString();
+    let answered = false;
     const runners = await readRunners(this.pageReader(config, RUNNER_REQUEST_LIMIT), config.runnerToNode)
+      .then((reading) => { answered = true; return reading; })
       .catch((error: unknown) => unknown(failureReason(error)));
-    const jobs = await readJobs(this.pageReader(config, JOB_REQUEST_LIMIT), config.runnerToNode).catch((error: unknown) => {
+    const jobs = await readJobs(this.pageReader(config, JOB_REQUEST_LIMIT), config.runnerToNode).then((reading) => {
+      answered = true;
+      return reading;
+    }).catch((error: unknown) => {
       const unavailable = unknown(failureReason(error));
       return { nodes: unavailable, fleet: unavailable };
     });
-    if (!this.shutdown.signal.aborted) this.sample = { at, observedAt, runners, jobs };
+    if (this.shutdown.signal.aborted) return;
+    this.sample = { at, observedAt, runners, jobs };
+    if (!answered || at < this.sightingAt) return;
+    this.sightingAt = at + SIGHTING_INTERVAL_MS;
+    this.onRead(config.repository, observedAt);
   }
 
   read(nodeIds: readonly string[]) {

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import type { StartReply } from "./connector-uplink/machine-authority.ts";
+import { REPOSITORY_SOURCES, type TrackedWorkStore } from "./tracked-work-store.ts";
 
 type Sighting = Readonly<{ firstSeenAt: string; lastSeenAt: string }>;
 /** Other keys, such as stored maps, are carried through every write as they were read. */
@@ -30,6 +31,16 @@ function withSighting(document: ArchitectureDocument, repository: string, at: st
   return { ...document, repositories: { ...document.repositories, [repository]: { ...held, firstSeenAt, lastSeenAt } } };
 }
 
+export type RepositoryListing =
+  | Readonly<{ kind: "read"; repositories: readonly Readonly<{ repository: string; lastSeenAt: string }>[] }>
+  | Readonly<{ kind: "unreadable" }>;
+
+/** Takes a repository in any accepted form; one that names no repository changes nothing. */
+function sighted(document: ArchitectureDocument, input: string, at: string): ArchitectureDocument | undefined {
+  const repository = normalizeRepositoryKey(input);
+  return repository === undefined ? undefined : withSighting(document, repository, at);
+}
+
 /** The one owner of the architecture store: writes queue here, off the start path, and never reject. */
 export class ArchitectureStore {
   readonly #path: string;
@@ -44,19 +55,46 @@ export class ArchitectureStore {
   }
 
   public record(repository: string, at: string): void {
-    this.#queue = this.#queue.then(() => this.#apply(repository, at)).catch((error: unknown) => {
-      this.#diagnostics(`Architecture store write failed: ${String(error)}`);
+    this.#update(document => sighted(document, repository, at));
+  }
+
+  /** Adds one source's sightings and its marker in a single write; a marked source is not read again. */
+  public seed(source: string, read: () => readonly Readonly<{ repository: string; at: string }>[]): void {
+    this.#update(document => {
+      const seeds = isRecord(document.seeds) ? document.seeds : {};
+      if (seeds[source] !== undefined) return undefined;
+      const next = read().reduce((held, { repository, at }) => sighted(held, repository, at) ?? held, document);
+      return { ...next, seeds: { ...seeds, [source]: true } };
     });
+  }
+
+  public async list(): Promise<RepositoryListing> {
+    await this.#queue;
+    const document = await this.#current();
+    if (document === undefined) return { kind: "unreadable" };
+    return { kind: "read", repositories: Object.entries(document.repositories)
+      .map(([repository, { lastSeenAt }]) => ({ repository, lastSeenAt: new Date(lastSeenAt).toISOString() })) };
   }
 
   /** Resolves once every sighting recorded so far is on disk or given up. */
   public written(): Promise<void> { return this.#queue; }
 
-  async #apply(repository: string, at: string): Promise<void> {
+  #update(change: (document: ArchitectureDocument) => ArchitectureDocument | undefined): void {
+    this.#queue = this.#queue.then(() => this.#apply(change)).catch((error: unknown) => {
+      this.#diagnostics(`Architecture store write failed: ${String(error)}`);
+    });
+  }
+
+  async #current(): Promise<ArchitectureDocument | undefined> {
     this.#loaded ??= this.#load();
     const loaded = await this.#loaded;
-    if (loaded === undefined) return;
-    const next = withSighting(this.#document ?? loaded, repository, at);
+    return loaded === undefined ? undefined : this.#document ?? loaded;
+  }
+
+  async #apply(change: (document: ArchitectureDocument) => ArchitectureDocument | undefined): Promise<void> {
+    const current = await this.#current();
+    if (current === undefined) return;
+    const next = change(current);
     if (next === undefined) return;
     // Held before the write: a failed one then goes out with the next, keeping its first time.
     this.#document = next;
@@ -76,6 +114,12 @@ export class ArchitectureStore {
     this.#diagnostics(`Architecture store left unchanged at ${this.#path}: ${reason}`);
     return undefined;
   }
+}
+
+/** A tracked-work store that did not open seeds nothing and marks nothing, so a later start seeds. */
+export function seedRepositories(record: ArchitectureStore | undefined, tracked: Pick<TrackedWorkStore, "repositoryReads"> | undefined): void {
+  if (tracked === undefined) return;
+  for (const source of REPOSITORY_SOURCES) record?.seed(source, () => tracked.repositoryReads(source));
 }
 
 /** Turns start replies into sightings at the time the start was made. */

@@ -4,6 +4,7 @@ import { keepBrowserSocketAlive } from "./browser-socket-keepalive.ts";
 import { createLaneTemplatesHandler } from "./lane-templates.ts";
 import { createProviderSettingsHandler, type ProviderSettingsPaths } from "./provider-settings.ts";
 import { createLinearTeamKeysHandler } from "./linear-team-keys.ts";
+import { createRepositoryListHandler, type RepositoryRecordRead } from "./architecture-repositories.ts";
 import { createLinearTicketHandler, type TicketRoute } from "./linear-ticket-lookup.ts";
 import { createRecentLanesHandler } from "./recent-lanes.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -129,6 +130,7 @@ export type StartSidecarOptions = Readonly<{
   providerSettingsPaths?: ProviderSettingsPaths | undefined;
   readRecentLanes?: (() => readonly RecentClosedLane[]) | undefined;
   readTeamKeys?: (() => LinearTeamKeysResponse) | undefined;
+  readRepositories?: RepositoryRecordRead | undefined;
   linearTickets?: TicketRoute | undefined;
   authenticateSetupHost?: (secret: string) => (() => boolean) | undefined;
   onConnection?: (connection: SidecarConnection) => void | Promise<void>;
@@ -167,6 +169,8 @@ export async function startSidecar(
     : createRecentLanesHandler(validatedConfig, options.readRecentLanes, accessVerifier);
   const teamKeys = options.readTeamKeys === undefined ? undefined
     : createLinearTeamKeysHandler(validatedConfig, options.readTeamKeys, accessVerifier);
+  const repositories = options.readRepositories === undefined ? undefined
+    : createRepositoryListHandler(validatedConfig, options.readRepositories, accessVerifier);
   const linearTickets = options.linearTickets === undefined ? undefined
     : createLinearTicketHandler(validatedConfig, options.linearTickets, accessVerifier);
   const operatorEmailMissing = validatedConfig.access !== undefined && validatedConfig.access.operatorEmail === undefined;
@@ -223,6 +227,7 @@ export async function startSidecar(
     if (providerSettings?.(request, response) === true) return;
     if (recentLanes?.(request, response) === true) return;
     if (teamKeys?.(request, response) === true) return;
+    if (repositories?.(request, response) === true) return;
     if (linearTickets?.(request, response) === true) return;
     if (options.agentProfile?.handleHttp(request, response, accessVerifier) === true) return;
     if (laneTemplates?.(request, response) === true) return;

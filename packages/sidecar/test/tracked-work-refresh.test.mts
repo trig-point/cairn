@@ -502,7 +502,7 @@ const present = ({ id, completedAt, category }: Linked) => ({ issueRef: { connec
   blockedBy: [] as never[], sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean } = {}) {
+function mergeSetup(options: { intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
   const store = busy?.store ?? openStore();
@@ -541,7 +541,7 @@ function mergeSetup(options: { intervalMs?: number; caps?: Partial<MergeReadCaps
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule();
-  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader });
+  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, onKeelSource: options.onKeelSource });
   const link = (id: string, prs: string[], completedAt = X, category: "completed" | "canceled" = "completed", project = "project-1") => { members.push({ id, completedAt, category, prs, project }); };
   const addProject = (externalId: string) => { itemIds.push(register(store, projectRef("linear-work", externalId))); return itemIds.at(-1)!; };
   const poll = async (minutes: number) => {
@@ -993,6 +993,19 @@ void test("CAI-5426: a keel source is read on each membership interval, a failed
   assert.ok("latest" in failedKeel);
   assert.deepEqual([failedKeel.latest.failure, failedKeel.confirmed?.snapshot, shown()], ["keel-truncated", KEEL_SNAPSHOT, KEEL_SNAPSHOT.tasks.length]);
   assert.equal(page(itemId).sources.github.state, "partial");
+});
+
+void test("a project tracked with no typed source records the repository its read links, once and again when it changes", async () => {
+  const reported: string[] = [];
+  const { poll, linked } = mergeSetup({ linkedKeel: KEEL_SOURCE, onKeelSource: (repository) => reported.push(repository) });
+  await poll(0);
+  await poll(60);
+  linked.current = undefined;
+  await poll(120);
+  assert.deepEqual(reported, [KEEL_SOURCE.repository]);
+  linked.current = { ...KEEL_SOURCE, repository: "octo/moved" };
+  await poll(180);
+  assert.deepEqual(reported, [KEEL_SOURCE.repository, "octo/moved"]);
 });
 
 const FOLLOW_INTERVAL = 8 * MINUTE;

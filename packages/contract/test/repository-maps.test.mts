@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { GITHUB_WEB_ORIGIN } from "../src/config-values.ts";
-import { normalizeRepositoryKey, repositoryListResponseSchema, repositoryMapResponseSchema } from "../src/index.ts";
+import { normalizeRepositoryKey, REPOSITORY_LIST_PATH, requestRepositoryList, repositoryListResponseSchema, repositoryMapResponseSchema } from "../src/index.ts";
 
 void test("mixed-case slugs and https and ssh addresses give one repository key", () => {
   const host = new URL(GITHUB_WEB_ORIGIN).host;
@@ -80,4 +80,21 @@ void test("the map response carries a model with its commit, or neither", () => 
     assert.equal(accepts({ model, commit: wrong, refreshing: false }), false, wrong);
   }
   assert.equal(accepts({ model: { ...model, extra: 1 }, commit, refreshing: false }), false);
+});
+
+void test("the repository list request presents the token and refuses a failed or malformed answer", async (context) => {
+  const sent: unknown[] = [];
+  let answer = Response.json({ repositories: [row] });
+  const original = fetch;
+  context.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = ((path: string, init: { headers: Headers }) => {
+    sent.push([path, init.headers.get("authorization")]);
+    return Promise.resolve(answer);
+  }) as typeof fetch;
+  assert.deepEqual(await requestRepositoryList({ accessToken: "token" }), [row]);
+  assert.deepEqual(sent, [[REPOSITORY_LIST_PATH, "Bearer token"]]);
+  answer = Response.json({ error: "Repository record unreadable" }, { status: 503 });
+  await assert.rejects(requestRepositoryList({ accessToken: undefined }), /failed \(503\)/u);
+  answer = Response.json({ repositories: [{}] });
+  await assert.rejects(requestRepositoryList({ accessToken: undefined }));
 });

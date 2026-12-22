@@ -279,6 +279,7 @@ serves `/healthz`, `/ws`, `/lane-counts`, `/fleet-occupancy` and the web build, 
 - `feed`: turns herdr's pane states into `agent.state`. See [agent-states.md](agent-states.md).
 - `fleet-health.ts`: the Fleet Health page's service readings.
 - `forget`, `kill`, `rename`, `restart`, `spawn`: agent lifecycle.
+- `architecture-repositories.ts`: the repositories the fleet has worked in (`/api/architecture/repositories`).
 - `lane-templates.ts`, `recent-lanes.ts`: saved lane templates (`/api/lanes/templates`) and recently closed lanes (`/api/lanes/recent`).
 - `gateway-keys`, `fleet-model-gateway.ts`, `fleet-defaults.ts`: model gateway keys and fleet
   model defaults.
