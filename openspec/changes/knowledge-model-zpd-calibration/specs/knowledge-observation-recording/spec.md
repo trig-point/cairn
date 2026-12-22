@@ -603,11 +603,11 @@ The host SHALL use one recorder over the identity, calibration and observation s
 id generator and a clock. The corpus publisher exposes it through `knowledge_record` as a live
 write that bypasses Inbox staging. Members forward calls to the host and have no local write fallback.
 
-The tool accepts a subject, `attested` or `level-lowered`, the stated level, the operator's words
+For a statement, the tool accepts a subject, `attested` or `level-lowered`, the stated level, the operator's words
 as `evidence`, and a `conversation-session` context with an independently issued reference of
 the form `<harness>:<session id>` using a closed set of harness identifiers. Topic creation can
 include optional nullable `corpus_slug` and `surface_forms`. The host stamps the `follow` axis,
-`self-report` source and UTC date. The tool accepts only operator-confirmed statements and
+`self-report` source and UTC date. Quiz answers have a requirement of their own below. The tool accepts only operator-confirmed statements and
 describes the confirmation and reference preconditions. The internal placement exit uses the same
 recorder with `placementFloor: true` and a `calibration-run` context. It records the confirmed quiz
 answer with source `live`. The recorder MUST refuse a placement floor outside that context or a
