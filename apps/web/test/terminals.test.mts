@@ -381,6 +381,7 @@ declare global {
       closed: () => number;
       asked: () => boolean;
       drop: () => void;
+      machine: (fields: Partial<MachineFeed>) => void;
       emit: (message: Record<string, unknown>) => void;
       list: (...terminals: unknown[]) => void;
       deny: () => void;
@@ -401,6 +402,7 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
       createPageStory: typeof import("../src/app/pages/storySupport.tsx").createPageStory;
     }>;
     const { createTerminalTransport } = await load("/src/features/transport/terminals.ts") as typeof import("../src/features/transport/terminals.ts");
+    const { FixtureFleetSource } = await load("/src/shared/fleet/fixtureSource.ts") as typeof import("../src/shared/fleet/fixtureSource.ts");
     const { TerminalProvider } = await load("/src/shared/fleet/terminals.ts") as typeof import("../src/shared/fleet/terminals.ts");
     const sent: Wire[] = [];
     let closed = 0;
@@ -435,7 +437,12 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
       return true;
     });
     transport.connect();
+    const fleetWith = (fields: Partial<MachineFeed>): FleetSnapshot => ({ agents: [], departures: [],
+      transport: { state: "live", since: null, reason: null },
+      feeds: [{ machine: "mac", machineName: "m1", feed: "live", since: null, ...fields }] });
+    const source = new FixtureFleetSource("allLive", fleetWith(feedFields));
     window.terminalPage = {
+      machine: (fields) => source.push(fleetWith({ ...feedFields, ...fields })),
       sent,
       closed: () => closed,
       asked: () => listRequestId !== "",
@@ -451,13 +458,11 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
       },
       deny: () => { transport.receive({ type: "error", requestId: listRequestId, code: "unauthorized", message: "Operator sign-in required" }); },
     };
-    const snapshot = { agents: [], departures: [], transport: { state: "live", since: null, reason: null },
-      feeds: [{ machine: "mac", machineName: "m1", feed: "live", since: null, ...feedFields }] };
     const host = document.createElement("div");
     host.style.cssText = "height:600px;width:1000px";
     document.body.append(host);
     createRoot(host).render(createElement(TerminalProvider, { value: transport.client },
-      createPageStory("/terminals/one", "allLive", { snapshot: snapshot as unknown as FleetSnapshot })));
+      createPageStory("/terminals/one", "allLive", { fleetSource: source })));
   }, { origin: sharedWebTestServerUrl(), feedFields: machine });
   // The page asks for the list once it has rendered; an answer before that is ignored.
   await page.waitForFunction(() => window.terminalPage.asked());
@@ -568,19 +573,67 @@ void test("an unconfirmed resize is sent once more and no further", async () => 
   await page.close();
 });
 
-void test("a stream that ends after the attach ends the page with the reason", async () => {
-  for (const [code, message, shown] of [
-    ["feed-unavailable", "The shell exited", "The shell exited"],
-    ["unauthorized", "Operator sign-in required", "Sign in again"],
-  ] as const) {
-    const page = await attachedPage();
-    const attach = await nthSent(page, "pane.attach", 1);
-    await emit(page, { type: "error", requestId: attach.requestId, code, message });
-    await page.getByRole("alert").filter({ hasText: shown }).waitFor();
-    await page.waitForFunction(() => window.terminalPage.closed() > 0);
-    assert.equal((await sentOf(page, "pane.attach")).length, 1);
-    await page.close();
-  }
+/** Ends the newest attach the way the sidecar does when its stream stops. */
+const endStream = async (page: Page, code: string, message: string): Promise<void> => {
+  const attach = (await sentOf(page, "pane.attach")).at(-1) as Wire;
+  await emit(page, { type: "error", requestId: attach.requestId, code, message });
+};
+
+void test("a stream that ends after the attach stops the page and keeps the reason", async () => {
+  const page = await attachedPage();
+  await endStream(page, "feed-unavailable", "The terminal's pane is gone");
+  await page.getByRole("alert").filter({ hasText: "The terminal's pane is gone" }).waitFor();
+  await page.waitForFunction(() => window.terminalPage.closed() > 0);
+  await page.getByRole("button", { name: "Retry" }).waitFor();
+  await page.evaluate(() => window.terminalPage.list());
+  await page.getByRole("button", { name: "Retry" }).waitFor({ state: "detached" });
+  await page.getByRole("alert").filter({ hasText: "The terminal's pane is gone" }).waitFor();
+  assert.equal((await sentOf(page, "pane.attach")).length, 1);
+  await page.close();
+  const signedOut = await attachedPage();
+  await endStream(signedOut, "unauthorized", "Operator sign-in required");
+  await signedOut.getByRole("alert").filter({ hasText: "Sign in again" }).waitFor();
+  assert.equal(await signedOut.getByRole("button", { name: "Retry" }).count(), 0);
+  await signedOut.close();
+});
+
+void test("a machine that goes away keeps the output, and the page attaches again when it is back", async () => {
+  const page = await attachedPage();
+  await endStream(page, "feed-unavailable", "Machine mac has no connector connection");
+  await page.evaluate(() => window.terminalPage.machine({ feed: "dropped", since: "2026-12-22T00:00:00.000Z" }));
+  await page.getByRole("alert").filter({ hasText: "m1 is offline" }).waitFor();
+  await page.getByText("ready").first().waitFor();
+  assert.equal(await page.getByRole("button", { name: "Retry" }).count(), 0);
+  await page.evaluate(() => window.terminalPage.machine({}));
+  await answerAttach(page, 2, "back");
+  assert.equal(await page.getByRole("alert").count(), 0);
+  await page.close();
+});
+
+void test("a page that gets the focus sends its size once, and one without it sends none", async () => {
+  const { page, size } = await sizedPage();
+  await page.evaluate(() => { document.hasFocus = () => false; window.dispatchEvent(new Event("blur")); });
+  await emit(page, { type: "pane.resync-required", operatorTerminalId: "one", epoch: 1, sequence: 2,
+    epochReason: "overflow", reason: "slow-consumer" });
+  await answerAttach(page, 2, "quiet", size.width, size.height);
+  assert.equal((await sentOf(page, "pane.resize")).length, 1);
+  await page.evaluate(() => { document.hasFocus = () => true; window.dispatchEvent(new Event("focus")); });
+  await nthSent(page, "pane.resize", 2);
+  assert.equal((await sentOf(page, "pane.resize")).length, 2);
+  await page.close();
+});
+
+void test("a refused size is sent again at the attach after the one the refusal caused", async () => {
+  const page = await attachedPage();
+  const first = await nthSent(page, "pane.resize", 1);
+  await emit(page, { type: "error", requestId: first.requestId, code: "internal", message: "Terminal resize failed" });
+  await answerAttach(page, 2, "recovered");
+  assert.equal((await sentOf(page, "pane.resize")).length, 1);
+  await emit(page, { type: "pane.resync-required", operatorTerminalId: "one", epoch: 2, sequence: 1,
+    epochReason: "overflow", reason: "slow-consumer" });
+  await answerAttach(page, 3, "later");
+  await nthSent(page, "pane.resize", 2);
+  await page.close();
 });
 
 void test("a terminal that cannot be attached says why, and loading says none of it", async () => {
@@ -598,6 +651,7 @@ void test("a terminal that cannot be attached says why, and loading says none of
     [{ terminals: true, actionCapabilities: ["pane.input"] }, { id: "one", nodeId: "mac", folder: "/w", label: "w", openedAt: 1, state: "pending" }, "Terminal is still opening"],
     [{ feed: "dropped", since: "2026-12-22T00:00:00.000Z" }, ROW, "m1 is offline"],
     [{ actionCapabilities: ["pane.input"] }, ROW, "Update Cairn on m1"],
+    [{ feed: "unreachable", unavailable: "version-mismatch", versionMismatch: { connector: { protocolVersion: 3, build: "a" }, plane: { protocolVersion: 4, build: "b" } } }, ROW, "Update Cairn on m1"],
   ] as const) {
     const page = await mountTerminalPage(machine);
     await page.evaluate((listed) => window.terminalPage.list(listed), row);

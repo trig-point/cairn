@@ -15,25 +15,36 @@ import {
 import { PaneRecentProvider } from "../../features/recent-history/index.ts";
 import { createTerminalWire, TERMINAL_PANE, useTerminalPane } from "../../features/terminal/index.ts";
 import { resolveSidecarWebSocketUrl } from "../../features/transport/index.ts";
+import { machineUnavailablePredicate } from "../../shared/chromeFormat.ts";
 import type { MachineFeed } from "../../shared/fleet/model.js";
-import { useTerminalClient, useTerminalView, type Terminal, type TerminalView } from "../../shared/fleet/terminals.ts";
+import { needsTerminalUpdate, useTerminalClient, useTerminalView, type Terminal, type TerminalView } from "../../shared/fleet/terminals.ts";
 import { useOptionalAuth } from "../auth.js";
 import { Shell } from "../layout/Shell.tsx";
 import { agentNavigator, fleetShellChrome } from "./AgentPage.tsx";
 
 const SIGN_IN_AGAIN = "Sign in again";
 
+function machineBlocker(feed: MachineFeed | undefined, machine: string): string | undefined {
+  if (feed?.unavailable === "version-mismatch") {
+    const sides = feed.versionMismatch;
+    return sides !== undefined && sides.connector.protocolVersion < sides.plane.protocolVersion
+      ? `Update Cairn on ${machine}`
+      : `${machine} ${machineUnavailablePredicate(feed, feed.unavailable)}`;
+  }
+  if (feed?.feed !== "live") return `${machine} is offline`;
+  return needsTerminalUpdate(feed) ? `Update Cairn on ${machine}` : undefined;
+}
+
 /** Why the terminal cannot be attached now, or undefined when it can. */
 function attachBlocker(view: TerminalView, row: Terminal | undefined, feed: MachineFeed | undefined): string | undefined {
   if (view === undefined) return "Loading";
   if (view.denied) return SIGN_IN_AGAIN;
   if (row === undefined) return view.problem ?? "Terminal is gone";
-  const machine = feed?.machineName ?? row.nodeId;
-  if (feed?.feed !== "live") return `${machine} is offline`;
+  const machine = machineBlocker(feed, feed?.machineName ?? row.nodeId);
+  if (machine !== undefined) return machine;
   if (row.state === "pending") return "Terminal is still opening";
-  if (feed.terminals === true) return undefined;
-  // A machine that has listed no action yet has not said whether it takes terminals.
-  return (feed.actionCapabilities?.length ?? 0) > 0 ? `Update Cairn on ${machine}` : "Loading";
+  // Until the machine lists its actions, it has not said that it takes terminals.
+  return feed?.terminals === true ? undefined : "Loading";
 }
 
 function TerminalNotice({ line, onRetry }: Readonly<{
@@ -62,6 +73,35 @@ export function TerminalPage(): React.JSX.Element {
     );
 }
 
+/** A stream that stopped with an error: the page holds its socket until the terminal can be attached again. */
+function useStreamStop(id: string, view: TerminalView, row: Terminal | undefined, blocker: string | undefined) {
+  const [stop, setStop] = useState<Readonly<{ reason: string; signedOut: boolean; away: boolean }> | undefined>(undefined);
+  const wire = useMemo(() => createTerminalWire(id, (code, reason) => {
+    setStop({ reason, signedOut: code === "unauthorized", away: false });
+  }), [id]);
+  // Only the list says that a terminal is gone.
+  const gone = view !== undefined && view.denied !== true && view.problem === undefined && row === undefined;
+  const signedOut = view?.denied === true || stop?.signedOut === true;
+  // A stopped stream attaches again by itself once a machine that went away is back.
+  if (stop !== undefined && !stop.signedOut && !gone) {
+    if (blocker !== undefined && blocker !== "Loading" && !stop.away) setStop({ ...stop, away: true });
+    if (blocker === undefined && stop.away) setStop(undefined);
+  }
+  return { wire, stop, gone, signedOut, restart: () => setStop(undefined) };
+}
+
+function shownLine({ signedOut, gone, reason, current, paneError }: Readonly<{
+  signedOut: boolean;
+  gone: boolean;
+  reason: string | undefined;
+  current: string | undefined;
+  paneError: string | null;
+}>): string | undefined {
+  if (signedOut) return SIGN_IN_AGAIN;
+  // A gone terminal keeps the reason of its end; while it is listed, what the machine is doing comes first.
+  return (gone ? reason : undefined) ?? current ?? reason ?? paneError ?? undefined;
+}
+
 function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
   const navigate = useNavigate();
   const auth = useOptionalAuth();
@@ -82,17 +122,14 @@ function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
     : attachBlocker(view, row, fleet.feeds.find((feed) => feed.machine === row?.nodeId));
   const [started, setStarted] = useState(false);
   if (blocker === undefined && !started) setStarted(true);
-  const [ended, setEnded] = useState<string | undefined>(undefined);
-  const wire = useMemo(() => createTerminalWire(id, (code, message) => {
-    setEnded(code === "unauthorized" ? SIGN_IN_AGAIN : message);
-  }), [id]);
+  const { wire, stop, gone, signedOut, restart } = useStreamStop(id, view, row, blocker);
   const pane = useTerminalPane({
     ...TERMINAL_PANE,
     paneId: id,
     url: resolveSidecarWebSocketUrl(),
     ...(auth?.token === undefined ? {} : { token: auth.token }),
     ...(auth?.accessSession === true ? { credentialless: true } : {}),
-    enabled: started && ended === undefined && view?.denied !== true,
+    enabled: started && stop === undefined && !signedOut,
     wire,
     // Anything the pane would say inside its own box would take rows from the shell.
     noticesApart: true,
@@ -100,7 +137,10 @@ function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
     leaseState: { kind: "yours", epoch: 1 },
   });
   // A list being read again says nothing about a terminal already on screen.
-  const notice = ended ?? (started && blocker === "Loading" ? undefined : blocker) ?? pane.protocolError;
+  const current = started && blocker === "Loading" ? undefined : blocker;
+  const line = shownLine({ signedOut, gone, reason: stop?.reason, current, paneError: pane.protocolError });
+  const paneRetry = pane.notConnected ? pane.retry : undefined;
+  const retry = signedOut || gone || current !== undefined ? undefined : stop === undefined ? paneRetry : restart;
 
   const center = (
     <section className="flex h-full min-h-0 flex-col gap-2 p-2" aria-label="Terminal">
@@ -112,8 +152,8 @@ function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
       {/* Laid over the terminal: a line that took height would resize the shell. */}
       <div className="relative min-h-0 flex-1">
         {started ? pane.paneContent : null}
-        <TerminalNotice line={notice ?? pane.scrollbackLabel}
-          onRetry={pane.notConnected && ended === undefined ? pane.retry : undefined} />
+        <TerminalNotice line={line ?? pane.scrollbackLabel}
+          onRetry={retry} />
       </div>
     </section>
   );

@@ -306,8 +306,9 @@ export function createTerminalAdapter(
   let shrinksToFrames = false;
   // The page's own fit is still measured at the operator's size, so shrinking sends no resize.
   const shrinkToFrame = (columns: number, rows: number): void => {
+    if (!shrinksToFrames) return;
     const box = fitProbe?.box();
-    if (!shrinksToFrames || box === undefined || operatorFontSize === undefined) return;
+    if (box === undefined || operatorFontSize === undefined) return;
     const probe = fitProbe!;
     terminal.options.fontSize = Math.min(operatorFontSize,
       watcherFontSize({ box, pane: { columns, rows }, measureCell: (size) => probe.cellAt(size) }));
