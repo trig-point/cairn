@@ -23,6 +23,8 @@ import type {
   ConnectorFenceAckFrame,
   UplinkActionName,
   UplinkRefusalCode,
+  AgentStartActionResult,
+  StartAttemptActionResult,
 } from "@cairn/contract/fleet";
 import type { LeaseCaller } from "../lease/index.ts";
 import type { RestartEffect } from "../restart/journal.ts";
@@ -220,6 +222,7 @@ export type MachineAuthorityRegistryOptions = Readonly<{
    */
   sendOnControlLeg(nodeId: string, frame: ConnectorFenceFrame): boolean;
   onDiagnostic?: (message: string, error?: unknown) => void;
+  onStartReply?: ((reply: StartReply) => void) | undefined;
 }>;
 
 type ActionAuthorityScope = "spawn" | "lease" | "view" | "read";
@@ -349,7 +352,13 @@ function restartSendCheck(effect: RestartEffect | undefined, action: string, cal
   } };
 }
 
+/** An ok reply to a start, or to a read of one, for a listener that only observes. */
+export type StartReply =
+  | Readonly<{ action: "agent.start"; payload: ActionPayload<"agent.start">; result: AgentStartActionResult }>
+  | Readonly<{ action: "agent.start.attempt"; payload: ActionPayload<"agent.start.attempt">; result: StartAttemptActionResult }>;
+
 export class MachineAuthorityRegistry {
+  private readonly onStartReply: MachineAuthorityRegistryOptions["onStartReply"];
   private dispatcher: AuthorityDispatcherPort | undefined;
   private readonly managedStartRefusal: MachineAuthorityRegistryOptions["managedStartRefusal"];
   private readonly sendOnControlLeg: MachineAuthorityRegistryOptions["sendOnControlLeg"];
@@ -363,6 +372,16 @@ export class MachineAuthorityRegistry {
     this.managedStartRefusal = options.managedStartRefusal;
     this.sendOnControlLeg = options.sendOnControlLeg;
     this.onDiagnostic = options.onDiagnostic ?? ((): undefined => undefined);
+    this.onStartReply = options.onStartReply;
+  }
+
+  private reportStartReply(action: UplinkActionName, payload: unknown, settlement: Readonly<{ outcome: string; result?: unknown }>): void {
+    if (settlement.outcome !== "ok" || (action !== "agent.start" && action !== "agent.start.attempt")) return;
+    try {
+      this.onStartReply?.({ action, payload, result: settlement.result } as StartReply);
+    } catch (error: unknown) {
+      this.onDiagnostic(`${action} reply observer failed`, error);
+    }
   }
 
   /** Installed when the action dispatcher is composed, which happens after this registry exists. */
@@ -699,6 +718,7 @@ export class MachineAuthorityRegistry {
           settlement,
         );
         this.retireClosedPaneEvidence(nodeId, action, payload, settlement, closeEvidence);
+        this.reportStartReply(action, payload, settlement);
         return { settlement, provenance };
       }),
     };

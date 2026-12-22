@@ -3,15 +3,12 @@ import { createClientRequestId } from "./hello.ts";
 
 type Pending = { settle: (result: AskResult | Error) => void };
 let nextConnection = 0;
-const answerActions: ReadonlySet<AskOperation["action"]> = new Set(["post-answer", "get-answer", "open-answer", "list-answers"]);
 
 export function createOperatorAskTransport(send: (text: string) => boolean) {
   const pending = new Map<string, Pending>();
   const listeners = new Set<() => void>();
   const directorListeners = new Set<(snapshot: DirectorSnapshot) => void>();
   let connection = 0;
-  let answersSupported = false;
-  let directorSupported = false;
   function publish(next: number): void {
     connection = next;
     for (const listener of listeners) listener();
@@ -23,17 +20,12 @@ export function createOperatorAskTransport(send: (text: string) => boolean) {
         return () => { listeners.delete(listener); };
       },
       connection: () => connection,
-      directorSupported: () => directorSupported,
       subscribeDirector: (listener: (snapshot: DirectorSnapshot) => void) => {
         directorListeners.add(listener);
         return () => { directorListeners.delete(listener); };
       },
       async request(operation: AskOperation): Promise<AskResult> {
         if (!connection) throw new Error("Operator asks unavailable");
-        if (!answersSupported && answerActions.has(operation.action)) throw new Error("Operator answers unavailable");
-        if (!directorSupported && (operation.action === "get-director" || operation.action === "set-director")) {
-          throw new Error("Director designation unavailable");
-        }
         const requestId = createClientRequestId("operator-ask");
         const request: OperatorAskRequestMessage = { type: "operator.ask.request", requestId, operation };
         return new Promise((resolve, reject) => {
@@ -67,9 +59,7 @@ export function createOperatorAskTransport(send: (text: string) => boolean) {
       request.settle(message.type === "error" ? new Error(message.message) : message.result);
       return true;
     },
-    connect(answers: boolean, director = false) {
-      answersSupported = answers;
-      directorSupported = director;
+    connect() {
       publish(++nextConnection);
     },
     disconnect() {

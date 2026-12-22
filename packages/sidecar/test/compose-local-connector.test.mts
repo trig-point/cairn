@@ -55,7 +55,7 @@ import {
   type SpawnRelayRequest,
   type UplinkActionName,
 } from "@cairn/contract/fleet";
-import { configSchema, DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS, READINESS_SAMPLE_INTERVAL_MS, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { configSchema, DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS, READINESS_SAMPLE_INTERVAL_MS, resolveArchitectureStorePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { AgentProfileStore } from "@cairn/corpus-core/agent-profile";
 import { AGENT_PROFILE_DIRECTORY } from "@cairn/corpus-core/aidb-root";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
@@ -898,6 +898,8 @@ type LocalSpawnOptions = {
   failingStore?: "designation" | "roles";
   remoteLeader?: true;
   cycle?: true;
+  /** The connector's start reply names this repository, over a store file holding `storeText`. */
+  repository?: { storeText?: string };
 };
 
 async function seedParentRoles(statePath: string, options: LocalSpawnOptions, ref: { kind: "session"; node: string; value: string },
@@ -975,8 +977,9 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
     const route = { label: "Own login", revision: "a".repeat(64) };
     let savedLaunch: unknown;
     const recordDispatch: HoldStart = deliver => { savedLaunch = launchAtDispatch(world); deliver(); };
+    const reported = await reportedRepository(world, options.repository);
     const connect = () => options.managed === undefined
-      ? localActionConnector(world, rosterPath, undefined, receivedFrames, undefined, undefined, recordDispatch)
+      ? localActionConnector(world, rosterPath, undefined, receivedFrames, undefined, undefined, recordDispatch, undefined, {}, reported.sendFrame)
       : localActionConnector(world, rosterPath, undefined, receivedFrames, undefined, undefined, recordDispatch, undefined, {
         managedRoutes: () => ({ codex: route }),
         launchRoute: () => ({ accepted: true, flags: [], managedRoute: route }),
@@ -1133,8 +1136,40 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
       await inPhase("composed.close", async () => (composed.close()));
       await inPhase("daemon.close", async () => (daemon.close()));
     }
+    // Closing the sidecar waits for queued sightings.
+    await reported.check();
   });
 }
+
+async function reportedRepository(world: LocalWorld, options: LocalSpawnOptions["repository"]) {
+  if (options === undefined) return { sendFrame: undefined, check: async () => {} };
+  const storePath = resolveArchitectureStorePath(world.statePath);
+  const { storeText } = options;
+  if (storeText !== undefined) {
+    await mkdir(dirname(storePath), { recursive: true });
+    await writeFile(storePath, storeText);
+  }
+  return {
+    sendFrame: (text: string, send: (replacement?: string) => void) => {
+      const frame = JSON.parse(text) as { type: string; action?: string; outcome?: string; result?: object };
+      send(frame.type === "connector.action.reply" && frame.action === "agent.start" && frame.outcome === "ok"
+        ? JSON.stringify({ ...frame, result: { ...frame.result, repository: "trig-point/cairn" } }) : text);
+    },
+    check: async () => {
+      const stored = await readFile(storePath, "utf8");
+      if (storeText !== undefined) assert.equal(stored, storeText);
+      else assert.deepEqual(Object.keys((JSON.parse(stored) as { repositories: object }).repositories), ["trig-point/cairn"]);
+    },
+  };
+}
+
+void test("the composed sidecar records the repository a spawn reports", async () => {
+  await assertLocalSpawn(false, { repository: {} });
+});
+
+void test("a corrupt architecture store is left untouched and the sidecar starts lanes", async () => {
+  await assertLocalSpawn(false, { repository: { storeText: "{" } });
+});
 
 void test("a composed sidecar admits one overlapping start for the last slot", async () => {
   await withLocalWorld(async (world) => {

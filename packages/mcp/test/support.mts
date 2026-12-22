@@ -124,7 +124,6 @@ export async function fakeSidecar(
 	options: {
 		readonly acknowledgeHello?: boolean;
 		/** Stated in hello.ack; omitted when unset, as the write tests' sidecar always did. */
-		readonly helloProtocolVersion?: number;
 		/** Sent instead of hello.ack, with the hello's requestId. */
 		readonly helloAnswer?: Record<string, unknown>;
 		/** Closes this many initial connections with 1013, like a starting sidecar. */
@@ -182,7 +181,7 @@ export async function fakeSidecar(
 				if (options.acknowledgeHello === false) return;
 				const acknowledgement = options.helloAnswer ?? {
 					type: "hello.ack",
-					protocolVersion: options.helloProtocolVersion ?? PROTOCOL_VERSION_MAX,
+					protocolVersion: PROTOCOL_VERSION_MAX,
 				};
 				socket.send(JSON.stringify({...acknowledgement, requestId: frame.requestId}));
 				return;

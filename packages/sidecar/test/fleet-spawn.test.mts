@@ -5,8 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { after, type TestContext } from "node:test";
 import { PROTOCOL_VERSION_MAX, parseServerMessage, type AgentSpawnMessage, type ServerMessage } from "@cairn/contract";
-import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, PROFILE_LAUNCH_AUTHORIZATION_PROTOCOL_VERSION,
-  PROFILE_SPAWN_PROTOCOL_VERSION, START_READY_PROTOCOL_VERSION, START_SETTLEMENT_PROTOCOL_VERSION,
+import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN,
   type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
@@ -231,7 +230,8 @@ void test("verified Claude resumes keep a blocked feed status", async () => {
 void test("cutover keeps a dispatched create and refuses a queued unprofiled create", async () => {
   const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: "a".repeat(64) };
   let published = false;
-  const harness = spawnHarness(SPAWN_NODE_ID, { readSpawnProfile: () => Promise.resolve(published ? identity : null) });
+  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
+    readSpawnProfile: () => Promise.resolve(published ? identity : null) });
   const dispatched = Promise.withResolvers<void>();
   harness.dispatcher.pause("workspace.create");
   harness.dispatcher.onDispatch = () => dispatched.resolve();
@@ -250,7 +250,7 @@ void test("cutover keeps a dispatched create and refuses a queued unprofiled cre
 void test("cutover dispatches a queued unmanaged create with a null profile", async () => {
   const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: "a".repeat(64) };
   let published = false;
-  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => PROFILE_SPAWN_PROTOCOL_VERSION,
+  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
     readSpawnProfile: () => Promise.resolve(published ? identity : null) });
   harness.dispatcher.queue("workspace.create", { outcome: "ok", result: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" } });
   harness.dispatcher.queue("workspace.create", { outcome: "ok", result: { workspaceId: "workspace-2", paneId: "pane-2", terminalId: "terminal-2" } });
@@ -269,7 +269,7 @@ void test("cutover dispatches a queued unmanaged create with a null profile", as
 
 void test("the port skips the published profile only for an unmanaged start with a null profile", async () => {
   const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: "a".repeat(64) };
-  const protocolFor = () => PROFILE_LAUNCH_AUTHORIZATION_PROTOCOL_VERSION;
+  const protocolFor = () => CONNECTOR_PROTOCOL_VERSION_MIN;
   let reads = 0;
   const checked = spawnHarness(SPAWN_NODE_ID, { protocolFor, readSpawnProfile: () => { reads += 1; return Promise.resolve(identity); } });
   const mismatched = { harness: "codex", identity: { ...identity, revision: "b".repeat(64) } };
@@ -1335,7 +1335,7 @@ void test("empty pane recovery distinguishes revoked and consumed starts", async
 });
 
 void test("remote recovery keeps launch proof only for the requested non-revoking read", async () => {
-  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => START_SETTLEMENT_PROTOCOL_VERSION });
+  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN });
   harness.capabilities.add("agent.start.attempt");
   const ordinary = { kind: "bound", pane: { workspaceId: "workspace", paneId: "pane", terminalId: "terminal" },
     start: "consumed", foreground: { kind: "claude", name: null, sequence: 9 } };
@@ -1364,7 +1364,7 @@ const answer = (settlement?: Record<string, unknown>, outcome: Record<string, un
 const ready = (settlement: Record<string, unknown> = {}, outcome: Record<string, unknown> = {}) =>
   answer({ attemptId: "attempt-1", kind: "ready", process: "running", sequence: 7, name: "agent-one", ...settlement }, outcome);
 const turns = async (count: number, done = () => false) => { for (let index = 0; index < count && !done(); index += 1) await new Promise<void>(resolve => setImmediate(resolve)); };
-type ManagedRow = Readonly<{ answers?: unknown[]; protocol?: number; first?: Partial<RawAgentSnapshot>; unreserved?: true; before?: (harness: SpawnHarness) => void;
+type ManagedRow = Readonly<{ answers?: unknown[]; first?: Partial<RawAgentSnapshot>; unreserved?: true; before?: (harness: SpawnHarness) => void;
   atStart?: (harness: SpawnHarness) => void; duringRead?: (harness: SpawnHarness, moveTo: (ms: number) => void) => void; atRetry?: (harness: SpawnHarness) => void }>;
 
 /** A managed Claude start on a stepped clock: the first read is held for `duringRead`, then the retry comes due and "occurrence-ready" arrives. */
@@ -1372,7 +1372,7 @@ async function runManaged(row: ManagedRow) {
   let now = 0;
   const due = new Set<{ at: number; callback: () => void }>();
   const moveTo = (ms: number, fire = true) => { now = ms; for (const entry of [...due]) if (fire && entry.at <= now) { due.delete(entry); entry.callback(); } };
-  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => row.protocol ?? START_READY_PROTOCOL_VERSION, clock: () => now,
+  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN, clock: () => now,
     timer: (callback, delayMs) => { const entry = { at: now + delayMs, callback }; due.add(entry); return () => due.delete(entry); } });
   for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
   const reservation: LaneReservation = { id: "attempt-1", dispatched: () => true, beforeCreate: () => undefined, createNotSent: () => undefined,

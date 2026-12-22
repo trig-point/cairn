@@ -341,6 +341,11 @@ export function resolveFleetStateLockPath(statePath: string): string {
   return `${statePath}.lock`;
 }
 
+/** The host's record of the repositories the fleet works in, beside the state document. */
+export function resolveArchitectureStorePath(statePath: string): string {
+  return `${statePath}.architecture.json`;
+}
+
 export function resolveAgentConfigToolingDirectory(accountHome = userInfo().homedir): string {
   if (!isAbsolute(accountHome)) throw new Error("Agent config requires an absolute account home");
   return join(accountHome, "Developer", "agent-config", "codex", "cairn-tooling");

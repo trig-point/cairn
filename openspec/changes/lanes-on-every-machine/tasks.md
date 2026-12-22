@@ -289,7 +289,9 @@ Lane GitHub access:
 - [x] 4.37 CAI-6310 A managed cairn lane start's named-parent search refuses at a machine whose feed reopened but whose roster has not arrived (depends on: 4.33)
   - Standard. Done (cairn #180 merged, 8a5533281). Split from CAI-6305: the CLI cannot see roster completeness in the plane's current replies, so this needs a reply field that tells an incomplete roster from a completed empty one.
 - [ ] 4.38 CAI-6332 The check that a typed brief was submitted waits long enough for a long brief, and ends as soon as the lane has started (depends on: 4.34)
-  - Standard. Follow-up from the CAI-6306 round 4 panel; same confirm loop as 4.34. Linear: CAI-6306 blocks CAI-6332.
+  - Standard. Follow-up from the CAI-6306 round 4 panel; same confirm loop as 4.34. Linear: CAI-6306 blocks CAI-6332. #185 is paused for a rewrite.
+- [ ] 4.39 CAI-6520 On Windows, a Codex lane whose request is refused by Cairn's local listener gets the refusal, instead of a dropped connection while it is still uploading
+  - Standard. Found while CAI-6511 was measured; it builds on that fix. Linear: CAI-6511 blocks CAI-6520.
 
 ## 5. Wave 5: after the prompt-handling tickets
 
@@ -311,8 +313,8 @@ Blockers outside this keel: CAI-5417 (a lane waiting on a permission prompt aler
   - Done (cairn #17 merged, 2b7d5b859).
 - [x] 6.4 CAI-6218 Cairn Web shows where each member's CLI reading came from and lists the other copies found (CAI-5407 PR 4) (depends on: 6.2)
   - Done (cairn #16 merged, 38ed9b5ab).
-- [ ] 6.5 CAI-6251 Antigravity (agy) is a first-class CLI in the harness report: its version, path, source and other copies reach the Fleet versions panel (depends on: 6.3, 6.4)
-  - Standard. Blocked by 6.3 (CAI-6217) and 6.4 (CAI-6218) in Linear.
+- [x] 6.5 CAI-6251 Antigravity (agy) is a first-class CLI in the harness report: its version, path, source and other copies reach the Fleet versions panel (depends on: 6.3, 6.4)
+  - Standard. Done (cairn #181 merged, b72c3bbcb). Blocked by 6.3 (CAI-6217) and 6.4 (CAI-6218) in Linear.
 
 ## 7. The CAI-6196 audit and the protocol floor cut
 
@@ -321,8 +323,8 @@ Blockers outside this keel: CAI-5417 (a lane waiting on a permission prompt aler
 Blockers outside this keel: CAI-6208 (done) blocks 7.2.
 
 - [ ] 7.1 CAI-6196 Audit and cut bloat in Lanes of every kind tickets and lane/cross-machine communication packages
-- [ ] 7.2 CAI-6212 Source cut (CAI-6208 part 2): remove the remaining below-58 protocol branches in connector, cli, web and mcp
-  - Its PR, #3181, is held, so the row stays open.
+- [x] 7.2 CAI-6212 Source cut (CAI-6208 part 2): remove the remaining below-58 protocol branches in connector, cli, web and mcp
+  - Done (cairn #199 merged, 5bd1927b8).
 - [ ] 7.3 CAI-6252 Source cut: the refusals, fixtures and smoke left behind by the protocol floor 58 cut go, and the input-inference smoke runs at the current protocol (depends on: 7.2)
   - Standard. Blocked by 7.2 (CAI-6212) in Linear.
 
@@ -340,8 +342,8 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
   - Standard. Done (cairn #9 merged, 6e1aa2c2e). lane-start.mts sets the kind today, so 8.5 deletes it only after the connector sets it. The connector does not set CAIRN_PARENT_AGENT_ID: the roster owns the parent, and the two agent-config hooks that read the variable work without it.
 - [x] 8.8 CAI-6302 agent-config: lane-start.mts sets the same compaction window as the connector until it is deleted
   - Done (agent-config #617 merged, 812471c).
-- [ ] 8.9 CAI-6304 A web or CLI resume of a designated director starts it with CAIRN_AGENT_KIND=director (depends on: 8.7)
-  - Standard. Found in the CAI-6301 R1 panel; the spawn resume has no Cairn ID at the sidecar once the agent leaves the roster. Linear: CAI-6301 blocks CAI-6304.
+- [x] 8.9 CAI-6304 A web or CLI resume of a designated director starts it with CAIRN_AGENT_KIND=director (depends on: 8.7)
+  - Canceled: no code. A director's name ends in "-director", and since #191 (88699da03) that is right on every resume path.
 - [x] 8.10 CAI-6318 Starts, restarts and resumes send the agent's role and parent on agent.start as known, none or unknown
   - Standard. Part A of 8.7, split off cairn #3207 at 856 lines; 8.7 keeps the connector pane stamping and waits for it. Linear: CAI-6318 blocks CAI-6301.
 
@@ -497,6 +499,7 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
     { "task": "4.36", "ticket": "CAI-6309", "noPr": null, "dependsOn": ["4.34"], "complexity": "standard", "gate": "none" },
     { "task": "4.37", "ticket": "CAI-6310", "noPr": null, "dependsOn": ["4.33"], "complexity": "standard", "gate": "none" },
     { "task": "4.38", "ticket": "CAI-6332", "noPr": null, "dependsOn": ["4.34"], "complexity": "standard", "gate": "none" },
+    { "task": "4.39", "ticket": "CAI-6520", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-5731", "noPr": null, "dependsOn": ["1.3", "1.4", "2.1", "2.6", "4.9", "4.10", "4.11", "4.12", "4.13", "6.1"], "complexity": "standard", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-5407", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.2", "ticket": "CAI-6216", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },

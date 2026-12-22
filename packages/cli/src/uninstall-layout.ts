@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
-import { resolveHerdrSigningStateDirectory, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
+import { resolveArchitectureStorePath, resolveHerdrSigningStateDirectory, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
 import { installLockDiagnosticPaths, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { memberConfigCopyPattern } from "./member-config-copy.ts";
 import { readOptionalText } from "./optional-text.ts";
@@ -22,19 +22,22 @@ type Paths = ReturnType<typeof resolveHostInstallPaths>;
 const STATE_TREES = ["credentials", "keys", "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "corpus", "narrowed-folders", "ask-receipts"];
 const STATE_FILES = ["setup-lock.db", ...withJournals("setup-lock.db.admission"),
   ...Object.values(installLockDiagnosticPaths("setup-lock.db.admission")), "setup-parts.json", "deploy-keys.json", "setup-known-hosts.json", "corpus-bootstrap.json", "corpus-bootstrap-known-hosts", ...withJournals("corpus-write-lock.db"),
-  "fleet-revocation.json", "fleet-revocation.json.lock", "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json"];
+  "fleet-revocation.json", "fleet-revocation.json.lock", "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",
+  "fleet-revocation.json.architecture.json"];
+// The atomic writer's staging name, left only when a write was cut off.
+const WRITER_STAGE = /^\.\d+\.[0-9a-f-]{36}\.tmp$/u;
 const CONFIG_FILES = ["setup-answers.json", "machine-name.json", "dispatch-roster.json", "dispatch-roster.json.lock", "agent-identities.json", "agent-identities.json.lock",
   "models.env", "models.env.installed.json", "models.env.lock", "models.env.lock.break"];
 const CONFIG_TREES = ["final-check", "macos-screen-recording", "logs"];
 // Whole-name matching keeps a person's models.env.backup outside cleanup.
-const REVOCATION_SIDE_FILE = /^fleet-revocation\.json(?:\.next|(?:\.lock)?\.reclaim|\.lock(?:\.reclaim)?\.(?:claim-[0-9a-f-]{36}|stale-\d+-\d+-[0-9a-f-]{36}))$/u;
+const REVOCATION_SIDE_FILE = /^fleet-revocation\.json(?:\.next|\.architecture\.json\.\d+\.[0-9a-f-]{36}\.tmp|(?:\.lock)?\.reclaim|\.lock(?:\.reclaim)?\.(?:claim-[0-9a-f-]{36}|stale-\d+-\d+-[0-9a-f-]{36}))$/u;
 const MODELS_SIDE_FILE = /^models\.env(?:\.installed\.json)?(?:\.lock(?:\.break)?)?(?:\.\d+)?\.[0-9a-f-]{36}\.(?:installing|tmp|stale)$/u;
 
 /** Search caches that rebuild from the corpus: the vector database, the embedding model and cockpit handoffs. */
 export function cacheFolder(home: string): string { return join(home, ".cache", "cairn"); }
 
-/** Where the config points two writers outside Cairn's folders. */
-export type ConfiguredState = Readonly<{ roster?: string | undefined; notifications?: string | undefined }>;
+/** Where the config points three writers outside Cairn's folders. */
+export type ConfiguredState = Readonly<{ roster?: string | undefined; notifications?: string | undefined; fleetState?: string | undefined }>;
 
 /** The files Cairn writes at configured paths; a configured folder is never planned, only named once it would be empty. */
 async function configuredEntries(configured: ConfiguredState, kept: KeptPath[]): Promise<StateEntry[]> {
@@ -46,6 +49,12 @@ async function configuredEntries(configured: ConfiguredState, kept: KeptPath[]):
   const notifications = configured.notifications;
   if (notifications !== undefined && isAbsolute(notifications)) {
     groups.push(["notifications.stateDirectory", notifications, [...withJournals(join(notifications, "notifications.db")), join(notifications, "notifications.log")]]);
+  }
+  if (configured.fleetState !== undefined && isAbsolute(configured.fleetState)) {
+    const store = resolveArchitectureStorePath(configured.fleetState);
+    const folder = dirname(store);
+    const staged = (await directoryNames(folder)).filter((name) => name.startsWith(basename(store)) && WRITER_STAGE.test(name.slice(basename(store).length)));
+    groups.push(["sidecar.fleet.statePath", folder, [store, ...staged.map((name) => join(folder, name))]]);
   }
   const entries: StateEntry[] = [];
   for (const [setting, folder, files] of groups) {

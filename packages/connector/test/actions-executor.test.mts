@@ -2038,15 +2038,27 @@ void test("an unavailable Claude resume refuses before workspace creation", asyn
   assert.deepEqual(client.calls, []);
 });
 
-void test("pinned Claude resume preserves Windows PATH with the private GitHub launcher and carries the start's role", {
-  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
-}, async context => {
+async function seedClaudeIdentity(identitiesPath: string, githubRepo: string, sessionId: string): Promise<void> {
+  mkdirSync(dirname(identitiesPath), { recursive: true });
+  const outcome = await recordAgentIdentity(identitiesPath, { cairnAgentId: TICKETED_AGENT_ID, herdrSession: "default", agentKind: "claude",
+    githubRepo, tuple: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId } }, []);
+  assert.equal(outcome.kind, "recorded");
+}
+
+async function provePinnedClaudeStart(context: TestContext, savedRepo?: string) {
   const cwd = mkdtempSync(join(tmpdir(), "cairn-claude-windows-path-"));
   context.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const laneBin = "C:\\fixture\\lane-bin\\launcher";
+  const laneBin = savedRepo === undefined ? "C:\\fixture\\lane-bin\\launcher" : join(cwd, "bin", "launcher");
   const nativePath = "C:\\fixture\\native;D:\\fixture\\tools";
   const sessionId = "11111111-1111-4111-8111-111111111111";
   const identity = { hostId: "host", epoch: sessionId, revision: "a".repeat(64) };
+  const identitiesPath = resolveAgentIdentitiesPath(join(cwd, "dispatch-roster.json"));
+  if (savedRepo !== undefined) {
+    await gitHubFixture(cwd, context.signal);
+    mkdirSync(laneBin, { recursive: true });
+    for (const directory of [laneBin, dirname(laneBin)]) await writeGitRelayConfig(directory, 51927);
+    await seedClaudeIdentity(identitiesPath, savedRepo, sessionId);
+  }
   const pane = { pane_id: "pane-a", terminal_id: "term-a" };
   const client = new FakeDaemonClient();
   client.enqueue("workspace.create", { result: { workspace: { workspace_id: "work-a" }, root_pane: pane } });
@@ -2070,7 +2082,7 @@ void test("pinned Claude resume preserves Windows PATH with the private GitHub l
         { kind: "valid", pid: shell.shell_pid, parentPid: 100, basename: "powershell.exe", startedAtMs: 1, state: undefined },
       ] }),
     },
-  }, identities: {
+  }, identities: savedRepo !== undefined ? fileIdentities(identitiesPath) : {
     herdrSession: "default", read: () => Promise.resolve({ kind: "unreadable", reason: "fixture" }),
     record: unavailable, relaunch: unavailable, forget: unavailable, newClaudeSessionId: unavailable,
     openCodexThread: unavailable, openMuseSession: unavailable, archiveCodexThread: unavailable,
@@ -2099,6 +2111,82 @@ void test("pinned Claude resume preserves Windows PATH with the private GitHub l
   assert.equal(replies(world.link)[1]?.outcome, "ok", diagnostics.join("\n"));
   assert.deepEqual(paths, [`${laneBin};${nativePath}`]);
   assert.deepEqual(placements, [["director", "520000"]]);
+  assert.equal(Reflect.get(Object(Reflect.get(Object(replies(world.link)[1]), "result")), "repository"), savedRepo);
+}
+
+void test("pinned Claude resume preserves Windows PATH with the private GitHub launcher and carries the start's role", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, context => provePinnedClaudeStart(context));
+
+void test("a pinned Claude resume reports its recorded repository", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, context => provePinnedClaudeStart(context, "trig-point/cairn"));
+
+void test("an agent.start reports its lane repository only for a recorded decision", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+  for (const [name, repository] of [["recorded", "trig-point/cairn"], ["resume", "trig-point/cairn"], ["unreadable", undefined], ["none", undefined]] as const) await context.test(name, async nested => {
+    const root = mkdtempSync(join(tmpdir(), "cairn-start-repository-"));
+    const store = new StartAttempts(join(root, "state"), NODE_ID);
+    nested.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+    // Outside a checkout there is no GitHub decision to report.
+    if (name !== "none") await gitHubFixture(root, nested.signal);
+    // Windows reads the relay config one folder above the launcher folder, POSIX inside it.
+    const laneBin = join(root, "bin", "lane-bin");
+    mkdirSync(laneBin, { recursive: true });
+    for (const directory of [laneBin, dirname(laneBin)]) await writeGitRelayConfig(directory, 51927);
+    const pane = { paneId: "pane-a", terminalId: "term-a", workspaceId: "work-a" };
+    const listed = { pane_id: pane.paneId, terminal_id: pane.terminalId };
+    const sessionId = "11111111-1111-4111-8111-111111111111";
+    const attempt = { id: "attempt", terminalId: pane.terminalId };
+    store.consumeCreate(attempt.id, DAEMON_GENERATION);
+    store.bind(attempt.id, DAEMON_GENERATION, pane);
+    const client = new FakeDaemonClient();
+    const shell = { shell_pid: 4242, foreground_processes: [{ pid: 4242, name: "powershell.exe" }] };
+    for (let read = 0; read < 3; read += 1) {
+      client.enqueue("pane.get", { result: { pane: listed } });
+      client.enqueue("pane.process_info", { result: processInfoResult(shell) });
+    }
+    client.enqueue("agent.list", { result: { agents: [] } });
+    client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+      const ready = /WriteAllText\('([^']+ready)'/u.exec(String(client.calls.find(call => call.method === "pane.send_input")?.params.text))?.[1];
+      if (ready !== undefined) writeFileSync(ready, "");
+    } });
+    const agent = { ...listed, session_id: sessionId, name: "lane" };
+    client.enqueue("agent.start", { result: { type: "agent_started", agent } });
+    client.enqueue("agent.list", { result: { agents: [{ ...agent, agent_status: "idle", interactive_ready: true }] } });
+    let provisional: ReturnType<StartAttempts["read"]> | undefined;
+    const settleStart = store.settleStart.bind(store);
+    store.settleStart = (id, result) => {
+      provisional ??= store.read(id, false, DAEMON_GENERATION);
+      settleStart(id, result);
+    };
+    const identitiesPath = resolveAgentIdentitiesPath(join(root, "state", "dispatch-roster.json"));
+    if (name === "resume") await seedClaudeIdentity(identitiesPath, "trig-point/cairn", sessionId);
+    const identities = fileIdentities(identitiesPath);
+    const diagnostics: string[] = [];
+    const diagnosticCalls: [string, unknown?][] = [];
+    const world = actionWorld(client, { platform: "win32", diagnostics, diagnosticCalls, startAttempts: store, isAdmittedLink: () => true,
+      fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} },
+      sessionLister: { list: () => assert.fail("Unexpected session list"), find: () => Promise.resolve(true) },
+      identities: name === "unreadable" ? { ...identities, read: () => Promise.resolve({ kind: "unreadable", reason: "fixture" }) } : identities,
+      githubLane: { githubLaneCommands: laneBin, processTable: { platform: "windows", identityPlatform: "windows",
+        maxBufferBytes: 4 * 1024 * 1024, read: () => Promise.resolve({ kind: "ok", durationMs: 0, rows: [
+          { kind: "valid", pid: shell.shell_pid, parentPid: 100, basename: "powershell.exe", startedAtMs: 1, state: undefined },
+        ] }) } },
+    });
+    world.executor.receive(actionRequest("agent.start", { paneId: pane.paneId, name: agent.name, kind: "claude", args: [],
+      workingDirectory: root, attempt, cairnAgentId: TICKETED_AGENT_ID,
+      ...(name === "resume" || name === "unreadable" ? { resumeSessionId: sessionId } : {}),
+    }, name), world.link);
+    await until(() => replies(world.link).length > 0, nested.signal);
+    const reply = replies(world.link)[0];
+    assert.equal(reply?.outcome, "ok", [JSON.stringify(reply), ...diagnostics, String(diagnosticCalls.map(([, error]) => error)), client.calls.map(call => call.method).join()].join("\n"));
+    assert.equal(Reflect.get(Object(successfulResult(world.link)), "repository"), repository);
+    const settled = store.read(attempt.id, false, DAEMON_GENERATION);
+    for (const read of [provisional, settled]) {
+      assert.ok(read?.kind === "bound" && read.receipt !== undefined);
+      assert.equal(read.receipt.result.repository, repository);
+    }
+  });
 });
 
 void test("pinned Claude resume seeds workspace trust only inside the spawn root", async (context) => {

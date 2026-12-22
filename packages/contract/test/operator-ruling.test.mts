@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { OPERATOR_RULING_VERSION_MIN, operatorRulingRequestSchema, parseClientMessage, parseServerMessage } from "../src/index.ts";
+import { operatorRulingRequestSchema, parseClientMessage, parseServerMessage } from "../src/index.ts";
 import { cardDigest, cardMatches, legacyEntryProblem, v2EntryProblem, type CardFields, type OverrideEntry } from "../src/operator-ruling.ts";
-import { PROTOCOL_VERSION_MAX } from "../src/protocol.ts";
 
 const vectors = JSON.parse(readFileSync(new URL("ruling-card-vectors.json", import.meta.url), "utf8")) as
   Array<{ card: CardFields; v2: string; v1?: string; rejectedV1?: string }>;
@@ -41,7 +40,6 @@ void test("ruling validation accepts each entry kind and refuses invalid stored 
 });
 
 void test("ruling wire messages round trip actions, paging, provenance and refusals", () => {
-  assert.ok(OPERATOR_RULING_VERSION_MIN <= PROTOCOL_VERSION_MAX);
   const request = { type: "operator.ruling.request", requestId: "ruling-1" };
   const parsed = operatorRulingRequestSchema.parse({ ...request, operation: { action: "add", entry: standing } });
   assert.equal(parsed.operation.action, "add");

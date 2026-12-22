@@ -91,7 +91,7 @@ async function readRosterNames(dispatchRosterPath: string): Promise<{ names: Rea
   const names = new Map<string, string>();
   if (!existsSync(dispatchRosterPath)) return { names, issue: { label: "dispatch-roster.json missing", failed: false } };
   try {
-    const roster = await readWritableDispatchRoster(dispatchRosterPath, () => undefined);
+    const roster = await readWritableDispatchRoster(dispatchRosterPath);
     for (const [agentName, entry] of Object.entries(roster.agents)) {
       if (entry.cairnAgentId !== undefined && agentName.trim().length > 0) names.set(entry.cairnAgentId, agentName.trim());
     }

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
 import { PROTOCOL_VERSION_MAX, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
-import { webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
 import WebSocket from "ws";
 import { rawFeedEventForPeer } from "@cairn/contract/fleet";
 import { sendActionOnLeg, uplinkLegFromWebSocket } from "../src/connector-uplink/server.ts";
@@ -218,43 +217,4 @@ void test("the approval epoch is visible only to current operator connections", 
   const status = { type: "agent.feed.status", status: "feed-available", nodeId: "canonical", corpusApprovalEpoch: "current" } as const;
   assert.deepEqual(serverMessageForPeer(status, true), status);
   assert.equal("corpusApprovalEpoch" in serverMessageForPeer(status, false), false);
-});
-
-void test("CAI-5430: tracked work page and summary keep keel notes", () => {
-  const detail = webV1WorstCasePage.selection.kind === "project" ? webV1WorstCasePage.selection.detail : assert.fail("the sample selects a project");
-  const subject = { connectionId: "linear", externalId: "issue-1" };
-  const notes = [
-    { code: "linked-pr-missing", subject: { connectionId: "github", externalId: "trig-point/cairn#1" } },
-    { code: "keel-check-unavailable", read: "keel", reason: "failed", failure: "keel-rejected:duplicate-ticket" },
-    { code: "ticket-not-in-keel", subject },
-    { code: "task-without-ticket", task: "1.3" },
-    { code: "keel-ticket-not-member", task: "1.4", ticket: "CAI-9" },
-    { code: "task-state-disagrees", task: "1.2", subject, checked: true },
-    { code: "dependency-disagrees", task: "1.2", subject, blocker: "CAI-1", edgeIn: "linear" },
-  ];
-  const list = { rows: 0, revision: "A".repeat(22) };
-  const replies = {
-    page: JSON.stringify({ ...webV1WorstCasePage, selection: { kind: "project", detail: { ...detail, notes } } }),
-    summary: JSON.stringify({ ...webV1WorstCasePage, selection: { kind: "project", detail: {
-      ...detail, completed: { count: 0, list, latest: null }, pullRequests: { distinct: 0, list }, keelNotes: { notInKeel: 0 }, notes,
-    } } }),
-  };
-  for (const field of ["page", "summary"] as const) {
-    const reply = { type: `tracked-work.${field}.snapshot`, requestId: "read", [field]: replies[field] } as unknown as ServerMessage;
-    const body = (projected: ServerMessage) => ("page" in projected ? projected.page : "summary" in projected ? projected.summary : assert.fail(projected.type));
-    assert.equal(body(serverMessageForPeer(reply)), replies[field], `${field} reaches a current client unchanged`);
-  }
-});
-
-void test("CAI-5779: tracked work page and summary keep free lanes and parts", () => {
-  const detail = webV1WorstCasePage.selection.kind === "project" ? webV1WorstCasePage.selection.detail : assert.fail("the sample selects a project");
-  const keel = detail.keel ?? assert.fail("the sample has a keel");
-  const page = JSON.stringify({ ...webV1WorstCasePage, freeLanes: { kind: "known", count: 2 },
-    selection: { kind: "project", detail: { ...detail, keel: { ...keel, tasks: keel.tasks.map((task, index) => (index < 3 ? { ...task, part: "A" } : task)) } } } });
-  for (const field of ["page", "summary"] as const) {
-    const type = `tracked-work.${field}.snapshot` as const;
-    const reply = { type, requestId: "read", [field]: page } as unknown as ServerMessage;
-    const body = (projected: ServerMessage) => ("page" in projected ? projected.page : "summary" in projected ? projected.summary : assert.fail(projected.type));
-    assert.equal(body(serverMessageForPeer(reply)), page, `${type} reaches a current tab unchanged`);
-  }
 });

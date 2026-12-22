@@ -125,7 +125,7 @@ export interface DashboardPageOptions {
   readonly railGroupsUnavailable?: boolean;
   /** Serves the ask list through the real ask transport, starting from this feed. */
   readonly asks?: StoryAskFeed;
-  /** Operator answers the ask transport serves, newest first; opening one marks it read. Needs `asks`; without it the host predates answers. */
+  /** Operator answers the ask transport serves, newest first; opening one marks it read. Needs `asks`. */
   readonly answers?: readonly OperatorAnswer[];
   /** Asks the ask transport returns by id. Needs `asks`. */
   readonly askDetails?: readonly OperatorAsk[];
@@ -282,7 +282,7 @@ export async function openDashboardPage(
         requestId = (JSON.parse(payload) as { requestId: string }).requestId;
         return true;
       });
-      bridge.connect(true, "test-host");
+      bridge.connect("test-host");
       window.publishStoryHealth = async readings => {
         if (requestId === undefined) throw new Error("Fleet Health did not request a snapshot");
         await harness.act(() => {
@@ -389,7 +389,7 @@ export async function openDashboardPage(
         });
         return true;
       });
-      bridge.connect(answers !== null);
+      bridge.connect();
       window.storyAsks = { set: (next) => { feed = next; }, disconnect: () => { bridge.disconnect(); }, answered: () => answered };
       return bridge.client;
     });

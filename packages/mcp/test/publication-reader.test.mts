@@ -25,7 +25,7 @@ after(async () => {
 
 async function sidecarAnswering(
 	reply: (frame: Record<string, unknown>) => Record<string, unknown> | undefined,
-	options: Parameters<typeof fakeSidecar>[1] = {helloProtocolVersion: 20},
+	options: Parameters<typeof fakeSidecar>[1] = {},
 ) {
 	const sidecar = await fakeSidecar(reply, options);
 	sidecars.push(sidecar);
@@ -84,7 +84,6 @@ void test("a change of canonical node, sidecar target or token drops the stored 
 
 void test("each way the sidecar cannot answer is named, and a no-sample reason passes through", async () => {
 	const cases: Array<readonly [string, Awaited<ReturnType<typeof sidecarAnswering>>]> = [
-		["sidecar-predates-publication", await sidecarAnswering(() => sampleReply(0), {helloProtocolVersion: 19})],
 		["sidecar-refused-hello", await sidecarAnswering(() => undefined, {helloAnswer: {type: "error", code: "version-mismatch", message: "no"}})],
 		["sidecar-reply-invalid", await sidecarAnswering(() => ({type: "corpus.publication.state", evidence: {kind: "sample"}}))],
 		["sidecar-error", await sidecarAnswering(() => ({type: "error", code: "internal", message: "broken"}))],
@@ -94,9 +93,6 @@ void test("each way the sidecar cannot answer is named, and a no-sample reason p
 		const read = createPublicationReader({environment: await memberEnvironment(sidecar.port)});
 		assert.deepEqual(await read("/snapshot"), {state: "unknown", reason}, reason);
 	}
-	const predated = cases[0]?.[1];
-	assert.deepEqual(predated?.connections.flatMap((connection) => connection.frames).map((frame) => frame.type), ["hello"], "nothing is sent past a 19 hello");
-
 	const closed = await sidecarAnswering(() => undefined);
 	const port = closed.port;
 	await closed.close();
@@ -130,13 +126,13 @@ function steppedRetryClock() {
 }
 
 void test("a sidecar still starting is asked again, and one that drops after the ask is not", async () => {
-	const starting = await sidecarAnswering(() => sampleReply(0), {helloProtocolVersion: 20, startingConnections: 2});
+	const starting = await sidecarAnswering(() => sampleReply(0), {startingConnections: 2});
 	const stepped = steppedRetryClock();
 	const answered = await askPublicationWithRetry(targetFor(starting.port), undefined, stepped.clock);
 	assert.equal(answered.ok, true);
 	assert.deepEqual([starting.connections.length, stepped.waits], [3, [250, 500]]);
 
-	const dropping = await sidecarAnswering(() => sampleReply(0), {helloProtocolVersion: 20, closeOnRequest: 1012});
+	const dropping = await sidecarAnswering(() => sampleReply(0), {closeOnRequest: 1012});
 	const unretried = steppedRetryClock();
 	assert.deepEqual(await askPublicationWithRetry(targetFor(dropping.port), undefined, unretried.clock), {ok: false, reason: "sidecar-error"});
 	assert.deepEqual([dropping.connections.length, unretried.waits], [1, []]);

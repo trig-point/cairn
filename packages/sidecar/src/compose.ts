@@ -38,6 +38,7 @@ import {
   DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS,
   resolveFleetStateLockPath,
   resolveFleetStatePath,
+  resolveArchitectureStorePath,
   resolveDispatchRosterPath,
   HERDR_DEFAULT_SESSION_LABEL,
   getProviderUsageSource,
@@ -67,6 +68,7 @@ import {
 } from "@cairn/connector";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
+import { ArchitectureStore, startSightings } from "./architecture-store.ts";
 import { composeFleetModelGateway, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
 import {
   AppliedPaneGeometry,
@@ -877,8 +879,8 @@ async function composeStartedSidecar(
     const reading = uplink?.laneCalibrationFor(nodeId, generation);
     return reading?.kind === "current" ? reading.record.maxVerifiedLanes : undefined;
   });
-  const { reservations, close: closeFleetState } = composeLaneReservations({
-    config, statePath, policy: lanePolicyFor(config), closeLock: closeRevocationStore,
+  const { reservations, onStartReply, close: closeFleetState } = composeLaneReservations({
+    config, statePath, diagnostics, policy: lanePolicyFor(config), closeLock: closeRevocationStore,
     uplinkConfigured: configuredUplink !== undefined, injectedStore, fleetStateReadable,
     inventory: () => composedConsumer.current?.occupancyInventory() ?? [],
   });
@@ -982,6 +984,7 @@ async function composeStartedSidecar(
   // The fence owns per-machine dispatch authority, so the server that carries the legs holds it.
   // Bind the server dispatcher before composing handlers that can issue a remote mutation.
   const machineAuthority = new MachineAuthorityRegistry({
+    onStartReply,
     sendOnControlLeg: (nodeId, frame) => uplink?.sendOnControlLeg(nodeId, frame) ?? false,
     managedStartRefusal: (nodeId, action, paneId, effect) =>
       managedStartRefusal(nodeId, reservations?.bulkMoves, uplink?.sourceHoldFor(nodeId), action, paneId, effect),
@@ -2119,6 +2122,7 @@ function laneReservationPolicy(
 function composeLaneReservations(options: Readonly<{
   config: CairnConfig;
   statePath: string;
+  diagnostics: (message: string) => void;
   policy: ReservationPolicy | undefined;
   closeLock(): Promise<void>;
   uplinkConfigured: boolean;
@@ -2132,9 +2136,15 @@ function composeLaneReservations(options: Readonly<{
     reservations = LaneReservations.open(`${statePath}.lane-attempts.sqlite`, policy, () =>
       readFleetOccupancy(options.inventory(), [], performance.now(), config.feed.heartbeatSilenceMilliseconds, 0));
   } else if (policy !== undefined) throw new Error("Lane admission requires the fleet-state lock");
+  // Only the holder of the fleet-state lock may write the store beside it.
+  const store = reservations === undefined ? undefined : new ArchitectureStore(resolveArchitectureStorePath(statePath), options.diagnostics);
   return {
     reservations,
+    onStartReply: store === undefined ? undefined : startSightings({
+      store, diagnostics: options.diagnostics, startedAt: id => reservations?.startedAt(id),
+    }),
     close: async () => {
+      await store?.written();
       try { reservations?.close(); }
       finally { await closeLock(); }
     },

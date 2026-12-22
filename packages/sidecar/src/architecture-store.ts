@@ -1,0 +1,114 @@
+import { readFile } from "node:fs/promises";
+import { normalizeRepositoryKey } from "@cairn/contract";
+import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import type { StartReply } from "./connector-uplink/machine-authority.ts";
+
+type Sighting = Readonly<{ firstSeenAt: string; lastSeenAt: string }>;
+/** Other keys, such as stored maps, are carried through every write as they were read. */
+type ArchitectureDocument = Readonly<{ version: 1; repositories: Readonly<Record<string, Sighting>>; [key: string]: unknown }>;
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isSighting(value: unknown): value is Sighting {
+  return isRecord(value) && [value.firstSeenAt, value.lastSeenAt].every(at => typeof at === "string" && !Number.isNaN(Date.parse(at)));
+}
+
+function parseDocument(text: string): ArchitectureDocument | undefined {
+  const value: unknown = JSON.parse(text);
+  if (!isRecord(value) || value.version !== 1 || !isRecord(value.repositories)) return undefined;
+  const readable = Object.entries(value.repositories).every(([key, sighting]) => normalizeRepositoryKey(key) === key && isSighting(sighting));
+  return readable ? value as ArchitectureDocument : undefined;
+}
+
+function withSighting(document: ArchitectureDocument, repository: string, at: string): ArchitectureDocument | undefined {
+  const held = document.repositories[repository];
+  const firstSeenAt = held !== undefined && Date.parse(held.firstSeenAt) <= Date.parse(at) ? held.firstSeenAt : at;
+  const lastSeenAt = held !== undefined && Date.parse(held.lastSeenAt) >= Date.parse(at) ? held.lastSeenAt : at;
+  if (held?.firstSeenAt === firstSeenAt && held.lastSeenAt === lastSeenAt) return undefined;
+  return { ...document, repositories: { ...document.repositories, [repository]: { ...held, firstSeenAt, lastSeenAt } } };
+}
+
+/** The one owner of the architecture store: writes queue here, off the start path, and never reject. */
+export class ArchitectureStore {
+  readonly #path: string;
+  readonly #diagnostics: (message: string) => void;
+  #loaded: Promise<ArchitectureDocument | undefined> | undefined;
+  #document: ArchitectureDocument | undefined;
+  #queue: Promise<void> = Promise.resolve();
+
+  public constructor(path: string, diagnostics: (message: string) => void) {
+    this.#path = path;
+    this.#diagnostics = diagnostics;
+  }
+
+  public record(repository: string, at: string): void {
+    this.#queue = this.#queue.then(() => this.#apply(repository, at)).catch((error: unknown) => {
+      this.#diagnostics(`Architecture store write failed: ${String(error)}`);
+    });
+  }
+
+  /** Resolves once every sighting recorded so far is on disk or given up. */
+  public written(): Promise<void> { return this.#queue; }
+
+  async #apply(repository: string, at: string): Promise<void> {
+    this.#loaded ??= this.#load();
+    const loaded = await this.#loaded;
+    if (loaded === undefined) return;
+    const next = withSighting(this.#document ?? loaded, repository, at);
+    if (next === undefined) return;
+    // Held before the write: a failed one then goes out with the next, keeping its first time.
+    this.#document = next;
+    await writeConfigFileAtomically(this.#path, `${JSON.stringify(next)}\n`, { replaceExisting: true });
+  }
+
+  // Undefined keeps the file as it is: overwriting one this version cannot read would lose it.
+  async #load(): Promise<ArchitectureDocument | undefined> {
+    let reason = "unknown format";
+    try {
+      const document = parseDocument(await readFile(this.#path, "utf8"));
+      if (document !== undefined) return document;
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, repositories: {} };
+      reason = String(error);
+    }
+    this.#diagnostics(`Architecture store left unchanged at ${this.#path}: ${reason}`);
+    return undefined;
+  }
+}
+
+/** Turns start replies into sightings at the time the start was made. */
+export function startSightings(options: Readonly<{
+  store: ArchitectureStore;
+  startedAt(attemptId: string): string | undefined;
+  diagnostics: (message: string) => void;
+  now?: () => Date;
+}>): (reply: StartReply) => void {
+  const { store, startedAt, diagnostics, now = () => new Date() } = options;
+  // One attempt answers many reads, and its saved time can change as the lane goes live.
+  const seen = new Set<string>();
+  return reply => {
+    let attemptId: string | undefined;
+    let repository: string | undefined;
+    let at: string | undefined;
+    if (reply.action === "agent.start") {
+      attemptId = reply.payload.attempt?.id;
+      repository = reply.result.repository;
+    } else if (reply.result.kind === "bound" && reply.result.start === "consumed") {
+      attemptId = reply.payload.attemptId;
+      repository = reply.result.receipt?.result.repository;
+    }
+    if (repository === undefined || attemptId !== undefined && seen.has(attemptId)) return;
+    if (attemptId !== undefined) {
+      seen.add(attemptId);
+      at = startedAt(attemptId);
+    }
+    // Only a direct reply is live; a recovered start with no saved time would be dated wrong.
+    if (at === undefined && reply.action === "agent.start.attempt") {
+      diagnostics(`Repository sighting dropped: start ${reply.payload.attemptId} has no saved time`);
+      return;
+    }
+    store.record(repository, at ?? now().toISOString());
+  };
+}
