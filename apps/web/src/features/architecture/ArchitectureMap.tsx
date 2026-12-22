@@ -47,8 +47,8 @@ export function ArchitectureMap({ model, search, onNavigate }: ArchitectureMapPr
   const shown = model.boxes.find((box) => (shownId === undefined ? box.kind === "system" : box.id === shownId));
   return (
     <div className="grid gap-3" data-architecture-map="">
-      {/* A style rule marks the selected card, so selecting one leaves the diagrams' nodes as they are. */}
-      {selected === null ? null : <style>{`[data-architecture-map] .react-flow__node[data-id=${JSON.stringify(selected.id)}] .diagram-card { border-color: var(--color-accent); box-shadow: 0 0 0 2px var(--color-accent); }`}</style>}
+      {/* A style rule marks the selected card without rebuilding nodes; the ring sits outside the card so muting does not fade it. */}
+      {selected === null ? null : <style>{`[data-architecture-map] .react-flow__node[data-id=${JSON.stringify(selected.id)}] .diagram-card { border-color: var(--color-accent); } [data-architecture-map] .react-flow__node[data-id=${JSON.stringify(selected.id)}] { border-radius: 6px; box-shadow: 0 0 0 2px var(--color-accent); }`}</style>}
       <nav aria-label="Levels">
         <ol className="m-0 flex list-none flex-wrap gap-2 p-0">
           <li>{level === null ? <span aria-current="page">System</span> : <button type="button" onClick={() => { onNavigate(crumbSearch(crumbs, -1)); }}>System</button>}</li>

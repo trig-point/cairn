@@ -55,7 +55,7 @@ export function DetailsPanel({ model, box, onViewParts }: {
         {onViewParts === undefined ? null : <button type="button" className="justify-self-start" onClick={() => { onViewParts(box.id); }}>View {box.name} parts</button>}
       </div>
       <Tabs defaultValue="details" className="min-h-40 flex-1">
-        <TabsList variant="line" className="w-full justify-start border-b border-border p-0">
+        <TabsList aria-label="Box information" variant="line" className="w-full justify-start border-b border-border p-0">
           <TabsTrigger value="details" className={TAB_CLASS}>Details</TabsTrigger>
           <TabsTrigger value="connections" className={TAB_CLASS}>Connections</TabsTrigger>
         </TabsList>

@@ -449,6 +449,32 @@ const atSearch = (page: Page, expected: Record<string, string>) => page.waitForU
 // The page draws the selected card's mark with a style rule, so the computed border is what shows it.
 const borderOf = (page: Page, id: string) => node(page, id).locator(".diagram-card").evaluate((card) => getComputedStyle(card).borderTopColor);
 
+/** The contrast of a card's selection ring against the canvas, with every opacity on the element that draws it applied. */
+const ringContrast = (page: Page, id: string) => node(page, id).evaluate((card) => {
+  const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  if (context === null) throw new Error("no 2d context");
+  const rgb = (color: string) => {
+    context.clearRect(0, 0, 1, 1);
+    context.fillStyle = color;
+    context.fillRect(0, 0, 1, 1);
+    return Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3));
+  };
+  const luminance = (channels: readonly number[]) => channels
+    .map((channel) => (channel / 255 <= 0.04045 ? channel / 255 / 12.92 : ((channel / 255 + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, channel, index) => sum + channel * ([0.2126, 0.7152, 0.0722][index] ?? 0), 0);
+  const ring = [card, card.querySelector(".diagram-card")].find((element) => element !== null && getComputedStyle(element).boxShadow !== "none");
+  if (ring === undefined || ring === null) return 0;
+  const color = /^(.*?\))/u.exec(getComputedStyle(ring).boxShadow)?.[1] ?? "";
+  let opacity = 1;
+  for (let element: Element | null = ring; element !== null; element = element.parentElement) opacity *= Number(getComputedStyle(element).opacity);
+  const pane = card.closest(".diagram");
+  if (pane === null) throw new Error("no diagram");
+  const behind = rgb(getComputedStyle(pane).getPropertyValue("--xy-background-color").trim());
+  const seen = rgb(color).map((channel, index) => channel * opacity + (behind[index] ?? 0) * (1 - opacity));
+  const [light = 0, dark = 0] = [luminance(seen), luminance(behind)].sort((first, second) => second - first);
+  return (light + 0.05) / (dark + 0.05);
+});
+
 void test("choosing a box with parts selects and marks it without opening it or fitting any diagram again", async () => {
   const context = await browser.newContext({ viewport: WINDOW });
   const page = await context.newPage();
@@ -469,6 +495,20 @@ void test("choosing a box with parts selects and marks it without opening it or 
     assert.equal(await borderOf(page, "sidecar"), plain);
     assert.deepEqual(await fitMarks(page), marks);
     await capture(page, "selected-connector");
+    const describedBy = await node(page, "connector").getAttribute("aria-describedby") ?? "";
+    assert.equal(await page.locator(`[id="${describedBy}"]`).first().textContent(), "Enter chooses the card. Escape returns to the diagram.");
+    // The operator only stands in on this level, so its card is muted.
+    await node(page, "operator").click();
+    await atSearch(page, { level: "cairn", box: "operator" });
+    await panel(page).getByRole("heading", { level: 2, name: "Operator" }).waitFor();
+    await page.emulateMedia({ colorScheme: "light" });
+    const light = await ringContrast(page, "operator");
+    assert.ok(light >= 3, `the light ring on a muted card is ${light.toFixed(2)} to 1`);
+    await capture(page, "selected-stand-in-light");
+    await page.emulateMedia({ colorScheme: "dark" });
+    const dark = await ringContrast(page, "operator");
+    assert.ok(dark >= 3, `the dark ring on a muted card is ${dark.toFixed(2)} to 1`);
+    await capture(page, "selected-stand-in-dark");
   } finally {
     await context.close();
   }
@@ -519,6 +559,7 @@ void test("switching tabs keeps the summary where it is, and Details is shown fi
       action: await details.getByRole("button", { name: "View Sidecar parts" }).boundingBox(),
     });
     const before = await summary();
+    await details.getByRole("tablist", { name: "Box information" }).waitFor();
     assert.equal(await details.getByRole("tab", { selected: true }).textContent(), "Details");
     await details.getByRole("region", { name: "Code" }).waitFor();
     assert.equal(await details.getByRole("region", { name: "Out" }).count(), 0);

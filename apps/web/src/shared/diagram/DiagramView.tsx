@@ -50,8 +50,8 @@ const DiagramCard = memo(function DiagramCard({ data: { node } }: NodeProps<Card
   );
 });
 const nodeTypes = { card: DiagramCard };
-// React Flow reads this key when keyboard moves are on; nodes here only open.
-const ariaLabels = { "node.a11yDescription.keyboardDisabled": "Enter opens the card. Escape returns to the diagram." };
+// React Flow reads this key when keyboard moves are on. Enter opens a card on one page and selects it on another.
+const ariaLabels = { "node.a11yDescription.keyboardDisabled": "Enter chooses the card. Escape returns to the diagram." };
 
 export type KeyTarget = { closest?: (selector: string) => { getAttribute(name: string): string | null } | null };
 
