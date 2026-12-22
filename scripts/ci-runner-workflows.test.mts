@@ -49,10 +49,10 @@ async function readWorkflow(name: string): Promise<{ source: string; workflow: W
   return { source, workflow };
 }
 
-for (const filename of ["ci.yml", "nightly.yml"]) {
+for (const [filename, id] of [["ci.yml", "windows"], ["nightly.yml", "windows-legs"]] as const) {
   void test(`${filename} runs eligible Windows jobs on windows-latest`, async () => {
     const { workflow: { jobs } } = await readWorkflow(filename);
-    const windows = jobs.windows!;
+    const windows = jobs[id]!;
     assert.equal(windows["runs-on"], "windows-latest");
     const enabledContext = {
       github: { event_name: "pull_request", event: { pull_request: { draft: false } } },
@@ -1212,10 +1212,12 @@ function assertNightlyRunners(workflow: Workflow): void {
     assert.ok(job.needs?.includes("select"), name);
     assert.match(job.if ?? "", /^\$\{\{ (!cancelled\(\)|always\(\)) /u, name);
   }
-  assert.equal(workflow.jobs.windows?.["runs-on"], "windows-latest");
+  assert.equal(workflow.jobs["windows-legs"]?.["runs-on"], "windows-latest");
+  assert.equal(workflow.jobs.windows?.["runs-on"], "ubuntu-latest");
   assert.equal(workflow.jobs.macos?.["runs-on"], "macos-latest");
   assert.deepEqual(workflow.jobs["windows-restart"]?.["runs-on"], ["self-hosted", "Windows", "replica"]);
-  assert.match(workflow.jobs.windows?.if ?? "", /^\$\{\{ !cancelled\(\) /u);
+  assert.match(workflow.jobs["windows-legs"]?.if ?? "", /^\$\{\{ !cancelled\(\) /u);
+  assert.match(workflow.jobs.windows?.if ?? "", /^\$\{\{ always\(\) /u);
 }
 void test("nightly runs Linux, Windows, and macOS suites on GitHub-hosted runners and keeps windows-restart on replica", async () => {
   const { workflow } = await readWorkflow("nightly.yml");
@@ -1249,9 +1251,11 @@ void test("Windows-only nightly bypasses SHA selection", async () => {
     vars: {},
     needs: { select: { result: "skipped", outputs: {} } },
   };
-  assert.equal(evaluateJob(jobs.windows, context), true);
+  for (const job of [jobs["windows-legs"], jobs.windows]) {
+    assert.equal(evaluateJob(job, context), true);
+    assert.equal(evaluateJob(job, { ...context, inputs: { ...context.inputs, "runner-probe": "runner" } }), false);
+  }
   assert.equal(evaluateJob(jobs.select, context), false);
-  assert.equal(evaluateJob(jobs.windows, { ...context, inputs: { ...context.inputs, "runner-probe": "runner" } }), false);
 });
 
 for (const name of ["macos", "checks", "guard-checks", "guard-catches", "journeys", "timing-comment", "triage"]) {
@@ -1281,6 +1285,53 @@ void test("Windows-only nightly result requires a successful Windows job", async
     assert.equal(evaluateJob(aggregate, context), true, status);
     assert.equal(evaluateCondition(failStep.if, context), status !== "success", status);
   }
+});
+
+void test("the windows job fails unless every leg passed and skips only when no leg was selected", async () => {
+  const { workflow: { jobs } } = await readWorkflow("nightly.yml");
+  const aggregate = jobs.windows!;
+  assert.deepEqual(aggregate.needs, ["select", "windows-legs"]);
+  assert.equal(jobs["windows-legs"]!.strategy?.["fail-fast"], false);
+  assert.deepEqual(aggregate.steps.map(step => [step.run, step.env?.LEGS]), [['test "$LEGS" = success', "${{ needs['windows-legs'].result }}"]]);
+  for (const [windowsOnly, run, result, selected] of [[false, "true", "success", true], [false, "true", "cancelled", true], [false, "true", "failure", true],
+    [false, "true", "skipped", true], [true, "", "cancelled", true], [false, "false", "skipped", false]] as const) {
+    const context = { inputs: { "windows-only": windowsOnly, "runner-probe": "" }, needs: { select: { result: "success", outputs: { run } }, "windows-legs": { result } } };
+    assert.equal(evaluateCondition(aggregate.if, context), selected, result);
+    assert.equal(evaluateCondition(aggregate.if, context, { cancelled: true }), selected, result);
+    assert.equal(evaluateExpression(aggregate.steps[0]!.env?.LEGS, context), result);
+  }
+});
+
+type Leg = Readonly<{ leg: string; packages: string; shard?: string }>;
+const WINDOWS_NEVER = ["@cairn/web", "@cairn/journeys"];
+
+function assertWindowsLegs(legs: readonly Leg[], testPackages: readonly string[]): void {
+  const named = (leg: Leg, flag: "--only" | "--exclude") => [...leg.packages.matchAll(new RegExp(`${flag} (\\S+)`, "gu"))].map(match => match[1]!);
+  for (const leg of legs) for (const name of named(leg, "--only")) assert.ok(testPackages.includes(name), `${leg.leg}: ${name} has no test task`);
+  for (const name of testPackages) {
+    const running = legs.filter(leg => named(leg, "--only").length > 0 ? named(leg, "--only").includes(name) : !named(leg, "--exclude").includes(name));
+    if (WINDOWS_NEVER.includes(name)) { assert.deepEqual(running, [], name); continue; }
+    if (running.length === 1 && running[0]!.shard === undefined) continue;
+    const total = running.length;
+    assert.ok(total > 0, `${name} runs in no leg`);
+    assert.deepEqual(running.map(leg => leg.shard).sort(), Array.from({ length: total }, (unused, index) => `${index + 1}/${total}`), name);
+  }
+}
+
+void test("every package with tests runs in exactly one Windows leg or one complete set of shards", async () => {
+  const testPackages: string[] = [];
+  for (const root of ["packages", "apps"]) {
+    for (const entry of await readdir(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const manifest = JSON.parse(await readFile(join(root, entry.name, "package.json"), "utf8")) as { name: string; scripts?: { test?: string } };
+      if (manifest.scripts?.test) testPackages.push(manifest.name);
+    }
+  }
+  const accepted: Leg[] = [{ leg: "a 1/2", shard: "1/2", packages: "--only a" }, { leg: "a 2/2", shard: "2/2", packages: "--only a" }, { leg: "rest", packages: "--exclude a" }];
+  assertWindowsLegs(accepted, ["a", "b"]);
+  assert.throws(() => assertWindowsLegs(accepted.slice(1), ["a", "b"]), assert.AssertionError);
+  const { workflow: { jobs } } = await readWorkflow("nightly.yml");
+  assertWindowsLegs(jobs["windows-legs"]!.strategy!.matrix!.include as readonly Leg[], testPackages);
 });
 
 void test("nightly result depends only on test jobs", async () => {

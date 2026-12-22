@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { SCRIPT_TEST_HANG_CEILING_MILLISECONDS } from "./test-hang-ceiling.mts";
-import { recordEmptyShard, summarizeTestFileProgress, TEST_FILE_PROGRESS_DIRECTORY, TOUCHED_NIGHTLY_PROGRESS_SCOPE, type TestFileProgress } from "./test-file-progress.mts";
+import { expectedPackagesFromSelection, recordEmptyShard, summarizeTestFileProgress, TEST_FILE_PROGRESS_DIRECTORY, TOUCHED_NIGHTLY_PROGRESS_SCOPE, type TestFileProgress } from "./test-file-progress.mts";
 
 const reporter = resolve("scripts/test-file-progress.mts");
 const reporterArguments = [
@@ -183,4 +183,14 @@ void test("an ordinary package report cannot cover missing or unfinished nightly
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+void test("--only limits expected packages to the named ones and refuses an unknown name", context => {
+  const directory = mkdtempSync(join(tmpdir(), "progress-only-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const selection = join(directory, "selection.json");
+  const command = "node --test-reporter=../../scripts/test-file-progress.mts";
+  writeFileSync(selection, JSON.stringify({ tasks: ["@cairn/cli", "@cairn/sidecar"].map(name => ({ task: "test", package: name, command })) }));
+  assert.deepEqual(expectedPackagesFromSelection(selection, new Set(), new Set(["@cairn/cli"])), ["@cairn/cli"]);
+  assert.throws(() => expectedPackagesFromSelection(selection, new Set(), new Set(["@cairn/absent"])), /--only names no test task/u);
 });
