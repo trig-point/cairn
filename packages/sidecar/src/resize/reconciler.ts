@@ -10,7 +10,7 @@
  * desired value it was sent for and never for a newer one.
  */
 import { Deadline, NOT_ADMITTED, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
-import type { ErrorMessage, PaneResizeMessage, ServerMessage } from "@cairn/contract";
+import type { ErrorMessage, PaneResizeMessage as AnyPaneResize, ServerMessage } from "@cairn/contract";
 import type { PaneResizeActionResult } from "@cairn/contract/fleet";
 import type {
   AuthorityCaller,
@@ -27,6 +27,9 @@ import {
   type PaneSizeFeed,
   type PaneSizeTarget,
 } from "./target.ts";
+
+/** An agent pane's resize; a plain terminal's is the terminal view's. */
+type PaneResizeMessage = Extract<AnyPaneResize, { nodeId: string }>;
 
 export type PaneSizeSetter = Readonly<{
   message: PaneResizeMessage;

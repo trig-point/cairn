@@ -157,6 +157,7 @@ export class PrNetwork {
           cursor: "pr-cursor", reachedEnd: true });
       }, true),
       replyEntry("pane.attach", request => {
+        if (!("paneId" in request)) return;
         send({ type: "pane.attached", requestId: request.requestId, paneId: request.paneId, epoch: 1, sequence: 0,
           ...("sessionId" in request ? { sessionId: request.sessionId } : { occurrenceId: request.occurrenceId }) });
         send({ type: "pane.snapshot", requestId: request.requestId, paneId: request.paneId, epoch: 1, sequence: 0,
@@ -164,6 +165,7 @@ export class PrNetwork {
           data: Buffer.from(`PR terminal output ${request.paneId}\r\n`).toString("base64") });
       }, true),
       replyEntry("pane.resize", request => {
+        if (!("paneId" in request)) return;
         send({ type: "pane.resized", requestId: request.requestId, nodeId, paneId: request.paneId,
           geometry: request.geometry, outcome: "applied" });
       }, true),

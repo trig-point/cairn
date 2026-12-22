@@ -290,7 +290,7 @@ const ACTION_AUTHORITY = {
 >;
 
 // A plain terminal has no session to lease, so the operator's grant stands in for one. Only sidecar code passes it.
-const OPERATOR_GRANT_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["pane.input"]);
+const OPERATOR_GRANT_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["pane.input", "pane.resize"]);
 
 export const ACTION_AUTHORITY_TABLE: Readonly<
   Record<

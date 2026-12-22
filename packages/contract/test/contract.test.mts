@@ -68,6 +68,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "terminal.keys",
   "terminal.close",
   "terminal.list.subscribe",
+  "terminal.recent.read",
   "agent.roles.request",
   "tracked-work.page.get",
   "tracked-work.summary.get",
@@ -176,7 +177,9 @@ void test("all non-fleet-wide client commands require a non-empty node identity"
   );
   const missingNodeIdMessageTypes = routedClientMessageEntries
     .filter(
-      ([, messageDefinition]) => !Object.hasOwn(messageDefinition.fields, "nodeId"),
+      // A message may carry it in its agent variants, beside a terminal variant that names no node.
+      ([, messageDefinition]: readonly [string, MessageDefinition]) => !Object.hasOwn(messageDefinition.fields, "nodeId")
+        && !Object.hasOwn(messageDefinition.variants?.[0] ?? {}, "nodeId"),
     )
     .map(([messageType]) => messageType)
     .sort();
@@ -970,4 +973,25 @@ void test("pane.resized accepts its optional settlement fields and refuses illeg
     captureParseError(() => parseServerMessage({ ...full, requested: { width: 100, height: 0 } })).issues[0]?.path,
     ["requested", "height"],
   );
+});
+
+void test("a terminal variant names its terminal and nothing about its pane or lease", () => {
+  const attach = { type: "pane.attach", requestId: "r", operatorTerminalId: "one" };
+  assert.deepEqual(parseClientMessage(attach), attach);
+  for (const mixed of [{ paneId: "p1" }, { nodeId: "node-1" }, { sessionId: "s1" }]) {
+    assert.throws(() => parseClientMessage({ ...attach, ...mixed }), Object.keys(mixed)[0]);
+  }
+  const output = { type: "pane.output", epoch: 1, sequence: 1, full: false, geometry: { width: 1, height: 1 }, epochReason: "resize", data: "" };
+  assert.deepEqual(parseWireMessage({ ...output, operatorTerminalId: "one" }), { ...output, operatorTerminalId: "one" });
+  assert.throws(() => parseWireMessage({ ...output, operatorTerminalId: "one", paneId: "p1" }));
+});
+
+void test("a terminal resize and its reply name the terminal and no pane or lease epoch", () => {
+  const resize = { type: "pane.resize", requestId: "r", operatorTerminalId: "one", geometry: { width: 90, height: 20 } };
+  assert.deepEqual(parseClientMessage(resize), resize);
+  for (const mixed of [{ paneId: "p1" }, { nodeId: "node-1" }, { epoch: 1 }]) {
+    assert.throws(() => parseClientMessage({ ...resize, ...mixed }), Object.keys(mixed)[0]);
+  }
+  const resized = { ...resize, type: "pane.resized" };
+  assert.deepEqual(parseWireMessage(resized), resized);
 });

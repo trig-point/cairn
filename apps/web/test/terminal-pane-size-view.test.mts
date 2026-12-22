@@ -29,7 +29,7 @@ function run(state: PaneMachineState, ...events: readonly PaneMachineEvent[]): S
 }
 
 function resizes(step: Step): Readonly<{ requestId: string; epoch: number; width: number; height: number }>[] {
-  return step.commands.flatMap((command) => command.type === "resize"
+  return step.commands.flatMap((command) => command.type === "resize" && "epoch" in command.message
     ? [{
         requestId: command.message.requestId,
         epoch: command.message.epoch,

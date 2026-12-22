@@ -2569,13 +2569,9 @@ export class FleetConnector {
   }
 
   private async terminalRefusal(paneId: string, expected: string): Promise<string | undefined> {
-    try {
-      const current = await this.readTerminalId(paneId);
-      if (current === undefined) return "The terminal's pane is gone";
-      return current === expected ? undefined : "Another terminal holds this pane";
-    } catch (error: unknown) {
-      return error instanceof Error ? error.message : String(error);
-    }
+    const current = await this.readTerminalId(paneId);
+    if (current === undefined) return "The terminal's pane is gone";
+    return current === expected ? undefined : "Another terminal holds this pane";
   }
 
   private async refreshObservation(

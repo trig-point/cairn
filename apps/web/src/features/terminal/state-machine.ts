@@ -382,6 +382,7 @@ export function holderResizePending(state: PaneMachineState, requestId: string |
 /** Whether a `pane.resized` answers this page's latest send for the pane it shows now. */
 export function resizeReplyMatches(state: PaneMachineState, message: ServerMessage): boolean {
   return message.type === "pane.resized"
+    && "paneId" in message
     && message.nodeId === state.nodeId
     && message.paneId === state.paneId
     && resizeRequestMatches(state, message.requestId);
@@ -611,7 +612,7 @@ function reduceDetachedMessage(
     return noChange(state);
   }
   if (
-    message.paneId !== state.paneId
+    !("paneId" in message) || message.paneId !== state.paneId
     || ("sessionId" in message
       ? message.sessionId !== state.sessionId || state.occurrenceId !== undefined
       : message.occurrenceId !== state.occurrenceId)
@@ -644,7 +645,7 @@ function reduceSnapshotMessage(
   if (message.type !== "pane.snapshot") {
     return noChange(state);
   }
-  if (message.paneId !== state.paneId || !activeRequestMatches(state, message.requestId)) {
+  if (!("paneId" in message) || message.paneId !== state.paneId || !activeRequestMatches(state, message.requestId)) {
     return noChange(state);
   }
   const frame = reducePaneFrame(state.reducerState, message);
@@ -713,7 +714,7 @@ function reduceResyncRequiredMessage(
     return noChange(state);
   }
   if (
-    message.paneId !== state.paneId
+    !("paneId" in message) || message.paneId !== state.paneId
     || !(
       state.connectionState === "connecting"
       || state.connectionState === "attached"

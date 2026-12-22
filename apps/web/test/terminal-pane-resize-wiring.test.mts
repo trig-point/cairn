@@ -76,6 +76,7 @@ void test("a page holding the lease drives exactly one pane.resize at the fitted
     throw new Error("expected a pane.resize message");
   }
   assert.deepEqual(message.geometry, { width: 180, height: 48 });
+  assert.ok("paneId" in message);
   assert.equal(message.epoch, 9);
   assert.equal(message.paneId, paneConfig.paneId);
 });
@@ -146,7 +147,7 @@ void test("a second pane at the same fitted size is resized too", () => {
     message: { ...snapshotEvent(secondAttach!).message, paneId: "w1D:p2" },
   });
   const secondResizes = resizes(sent).filter((message) =>
-    message.type === "pane.resize" && message.paneId === "w1D:p2");
+    message.type === "pane.resize" && "paneId" in message && message.paneId === "w1D:p2");
   assert.equal(secondResizes.length, 1, "the second pane is resized at the same viewport size");
 });
 

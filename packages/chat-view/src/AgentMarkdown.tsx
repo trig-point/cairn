@@ -10,7 +10,9 @@ import type { GlossarySource } from "./glossarySource.ts";
 import { GlossaryTerm } from "./GlossaryPopover.tsx";
 import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "./localLinks.ts";
 import { markdownBudgetExceeded } from "./markdownBudget.ts";
-import type { ReferenceFacts } from "./references.ts";
+import type { Reference, ReferenceFacts } from "./references.ts";
+import type { TicketFactsSource } from "./ticketFactsSource.ts";
+import { TicketLink } from "./TicketLink.tsx";
 
 interface TreeNode {
   type: string;
@@ -67,6 +69,24 @@ function InlineCode({ className, children, node }: ComponentProps<"code"> & Extr
   return <GlossaryTerm context={mark.context} source={source} term={mark.term}>{children}</GlossaryTerm>;
 }
 
+const TicketFactsInMessage = createContext<TicketFactsSource | null>(null);
+
+// A link gets a hover only for the mark a text rule left, never for what its address looks like.
+function Anchor({ children, href, title, node, ...rest }: ComponentProps<"a"> & ExtraProps): React.JSX.Element {
+  const source = useContext(TicketFactsInMessage);
+  const reference = (node?.data as { reference?: Reference } | undefined)?.reference;
+  const attributes = {
+    "data-touch-exempt": (rest as { "data-touch-exempt"?: string })["data-touch-exempt"],
+    href,
+    rel: "noopener noreferrer",
+    target: href?.startsWith(`${CORPUS_PATH}?`) ? undefined : "_blank",
+    title,
+  };
+  if (source === null || reference === undefined || href === undefined) return <a {...attributes}>{children}</a>;
+  // Keyed on the address, so a link that changes place never takes over another ticket's facts.
+  return <TicketLink attributes={attributes} href={href} key={href} source={source} ticketKey={reference.key}>{children}</TicketLink>;
+}
+
 // Every image becomes a link to its address, so agent text can never make the page fetch a URL on its own.
 const REFUSE_EVERY_IMAGE: ImagePolicy = { keepImage: () => false };
 
@@ -86,9 +106,7 @@ function rehypePluginsFor(facts: ReferenceFacts): Options["rehypePlugins"] {
 const COMPONENTS: Components = {
   pre: CodeBlockWithCopy,
   code: InlineCode,
-  a: ({ children, href, title, ...rest }) => (
-    <a data-touch-exempt={(rest as { "data-touch-exempt"?: string })["data-touch-exempt"]} href={href} rel="noopener noreferrer" target={href?.startsWith(`${CORPUS_PATH}?`) ? undefined : "_blank"} title={title}>{children}</a>
-  ),
+  a: Anchor,
   table: ({ children }) => (
     <div className="my-2 max-w-full overflow-x-auto" data-chat-table-scroll>
       <table>{children}</table>
@@ -163,12 +181,14 @@ export interface AgentMarkdownProps extends ReferenceFacts {
   readonly text: string;
   /** Inline code that reads like a term gets a definition hover only when this is given; Chat View passes it. */
   readonly glossary?: GlossarySource | null | undefined;
+  /** A ticket link gets a hover with its live facts only when this is given; Chat View passes it. */
+  readonly ticketFacts?: TicketFactsSource | null | undefined;
   /** Replaces the markdown renderer; tests use it to make a render fail. */
   readonly renderMarkdown?: ((text: string) => ReactNode) | undefined;
 }
 
 /** An agent's message as markdown, under the shared sanitize schema; a link the browser cannot open is plain text. */
-export const AgentMarkdown = memo(function AgentMarkdown({ text, glossary = null, githubRepo, teamKeys, renderMarkdown }: AgentMarkdownProps): React.JSX.Element {
+export const AgentMarkdown = memo(function AgentMarkdown({ text, glossary = null, ticketFacts = null, githubRepo, teamKeys, renderMarkdown }: AgentMarkdownProps): React.JSX.Element {
   const plugins = useMemo(() => rehypePluginsFor({ githubRepo, teamKeys }), [githubRepo, teamKeys]);
   if (markdownBudgetExceeded(text)) {
     return <PlainText reason="too-large" text={text} />;
@@ -178,7 +198,9 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, glossary = null
     <MarkdownBoundary key={text} text={text}>
       <div className={MARKDOWN_CLASSES} data-chat-markdown>
         <GlossaryInMessage.Provider value={glossary}>
-          <MarkdownBody render={renderMarkdown ?? ((value) => renderAgentMarkdown(value, plugins))} text={text} />
+          <TicketFactsInMessage.Provider value={ticketFacts}>
+            <MarkdownBody render={renderMarkdown ?? ((value) => renderAgentMarkdown(value, plugins))} text={text} />
+          </TicketFactsInMessage.Provider>
         </GlossaryInMessage.Provider>
       </div>
     </MarkdownBoundary>

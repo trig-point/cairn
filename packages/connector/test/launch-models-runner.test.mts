@@ -5,13 +5,16 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 
 import {
   CODEX_CATALOG_DEADLINE_MS,
+  AgentCliPresenceProbe,
   CODEX_CATALOG_KILL_GRACE_MS,
   codexCatalogRunner,
   readAgentSignIn,
+  readAgentVersion,
   type CodexCatalogRunnerOptions,
 } from "../src/launch-models.ts";
 import {
@@ -77,13 +80,17 @@ function isRunning(pid: number): boolean {
   }
 }
 
+function fakeProbeChild(pid: number | undefined) {
+  return Object.assign(new EventEmitter(), {
+    pid, exitCode: null, signalCode: null, stdout: new PassThrough(), stderr: new PassThrough(),
+  });
+}
+
 function windowsProbe(stopWindowsTree: NonNullable<CodexCatalogRunnerOptions["stopWindowsTree"]>) {
   const timer = new ManualTimer();
   const diagnostics: string[] = [];
   const spawned = Promise.withResolvers<void>();
-  const child = Object.assign(new EventEmitter(), {
-    pid: FAKE_CODEX_PID, exitCode: null, signalCode: null, stdout: new PassThrough(), stderr: new PassThrough(),
-  });
+  const child = fakeProbeChild(FAKE_CODEX_PID);
   const result = readAgentSignIn("codex", {
     platform: "win32", timer, now: () => 0, stopWindowsTree,
     onDiagnostic: message => diagnostics.push(message),
@@ -204,5 +211,122 @@ void test("no codex on PATH is reported missing, not failed", async () => {
     assert.equal(result.kind, "missing");
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+/** Windows reads that share one environment, so their lookups share a cache. */
+function sharedWindowsReads() {
+  const environment = { SystemRoot: "C:\\Windows", PATH: "C:\\cairn-shared" };
+  const spawned: ReturnType<typeof fakeProbeChild>[] = [];
+  const timer = new ManualTimer();
+  const options = {
+    platform: "win32" as const, env: environment, timer, now: () => 0,
+    spawnProbe: (command: string) => {
+      const child = fakeProbeChild(undefined);
+      if (command.endsWith("powershell.exe")) spawned.push(child);
+      // where.exe finds nothing, so a presence refresh can end.
+      else { child.stdout.once("end", () => { child.emit("close", 1); }); child.stdout.resume(); child.stdout.end(); }
+      return child;
+    },
+  };
+  const read = (deadlineMs: number, signal?: AbortSignal) =>
+    readAgentVersion("claude", { ...options, shareLookup: true, deadlineMs, ...(signal === undefined ? {} : { signal }) });
+  const answerAbsent = (index: number): void => {
+    const child = spawned[index];
+    assert.ok(child);
+    child.stdout.end(`cairn-task-result:${JSON.stringify({ status: "resolved", path: "C:\\cairn-shared", source: null })}\n`);
+    child.stdout.once("end", () => { child.emit("close", 0); });
+  };
+  const presence = () => new AgentCliPresenceProbe({ ...options, installedAgentKinds: ["claude"], geminiGateway: true });
+  const signIn = () => readAgentSignIn("claude", { ...options, deadlineMs: 100 });
+  return { spawned, timer, read, answerAbsent, presence, signIn };
+}
+
+const ABSENT = { status: "unknown", reason: "not-installed" };
+const TIMED_OUT = { status: "unknown", reason: "timed-out" };
+const FAILED = { status: "unknown", reason: "command-failed" };
+
+void test("two Windows lookups at the same time start one process", async () => {
+  const shared = sharedWindowsReads();
+  const reads = [shared.read(100), shared.read(100)];
+  await setImmediate();
+  assert.equal(shared.spawned.length, 1);
+  shared.answerAbsent(0);
+  assert.deepEqual(await awaitWithDeadline(Promise.all(reads), "both answers"), [ABSENT, ABSENT]);
+});
+
+void test("a failed shared Windows lookup is shared, then asked again and counted", async () => {
+  const shared = sharedWindowsReads();
+  const reads = [shared.read(100), shared.read(100)];
+  await setImmediate();
+  assert.equal(shared.spawned.length, 1);
+  shared.spawned[0]?.emit("error", new Error("spawn fixture failed"));
+  assert.deepEqual(await awaitWithDeadline(Promise.all(reads), "shared failure"), [FAILED, FAILED]);
+  const again = shared.read(100);
+  await setImmediate();
+  assert.equal(shared.spawned.length, 2);
+  shared.answerAbsent(1);
+  await awaitWithDeadline(again, "asked again");
+});
+
+void test("joiners of a lookup that hit its starter's own limit end with it, and a new question starts one", async () => {
+  const shared = sharedWindowsReads();
+  const starter = shared.read(10);
+  const joiners = [shared.read(100), shared.read(100)];
+  await setImmediate();
+  shared.timer.runDelay(10);
+  await setImmediate();
+  assert.equal(shared.spawned.length, 1);
+  assert.deepEqual(await awaitWithDeadline(Promise.all([starter, ...joiners]), "shared timeout"), [TIMED_OUT, TIMED_OUT, TIMED_OUT]);
+  const again = shared.read(100);
+  await setImmediate();
+  assert.equal(shared.spawned.length, 2);
+  shared.answerAbsent(1);
+  assert.deepEqual(await awaitWithDeadline(again, "asked anew"), ABSENT);
+});
+
+void test("a version read joining a lookup stops waiting when it is aborted and starts no process", async () => {
+  const shared = sharedWindowsReads();
+  const starter = shared.read(100);
+  const stopping = new AbortController();
+  const joiner = shared.read(100, stopping.signal);
+  await setImmediate();
+  stopping.abort();
+  assert.deepEqual(await awaitWithDeadline(joiner, "aborted joiner"), TIMED_OUT);
+  assert.equal(shared.spawned.length, 1);
+  shared.answerAbsent(0);
+  assert.deepEqual(await awaitWithDeadline(starter, "starter answer"), ABSENT);
+});
+
+void test("a shutdown while a shared lookup runs starts no further process and both callers end", async () => {
+  const shared = sharedWindowsReads();
+  const harness = new AbortController();
+  const starter = shared.read(100, harness.signal);
+  const refreshed = shared.presence().refresh();
+  await setImmediate();
+  harness.abort();
+  await setImmediate();
+  assert.equal(shared.spawned.length, 1);
+  assert.deepEqual(await awaitWithDeadline(starter, "stopped starter"), TIMED_OUT);
+  await awaitWithDeadline(refreshed, "joined presence refresh");
+});
+
+void test("a read before a launch starts its own process with its own limit while a shared lookup runs", async (context) => {
+  const reads = [
+    { name: "presence probe", start: (shared: ReturnType<typeof sharedWindowsReads>) => shared.presence().probe("claude"), expected: "missing" },
+    { name: "sign-in read", start: (shared: ReturnType<typeof sharedWindowsReads>) => shared.signIn(), expected: { reading: "unknown", cause: "spawn-error" } },
+  ];
+  for (const { name, start, expected } of reads) {
+    await context.test(name, async () => {
+      const shared = sharedWindowsReads();
+      const running = shared.read(10);
+      const launch = start(shared);
+      await setImmediate();
+      assert.equal(shared.spawned.length, 2);
+      shared.timer.runDelay(10);
+      assert.deepEqual(await awaitWithDeadline(running, "shared deadline"), TIMED_OUT);
+      shared.answerAbsent(1);
+      assert.deepEqual(await awaitWithDeadline<unknown>(launch, `${name} answer`), expected);
+    });
   }
 });

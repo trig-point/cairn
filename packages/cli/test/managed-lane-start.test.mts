@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import os from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { configSchema } from "@cairn/contract/config";
 import { LANE_UPLINK_PATH, machineSubprotocols } from "@cairn/contract/fleet";
 import { withSharedPowerShell } from "@cairn/host-service";
-import { LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName } from "../src/managed-lane-start.ts";
+import { approveManagedLane, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName } from "../src/managed-lane-start.ts";
 import { runLaneStartCommand } from "../src/lane-start.ts";
 // scripts/ci-nightly-selection.mts picks this file for a source change only through direct ../src imports.
 import "../src/lane-placement.ts";
@@ -166,21 +168,57 @@ void test("managed approval refuses before feed or relay", () => withSharedPower
   }
   assert.equal(await runLaneStartCommand([...args, ...managed.slice(0, -1), `CAI-${"1".repeat(29)}`], options), 2);
   assert.match(warnings.at(-1) ?? "", /^cairn: invalid lane start command\n/u);
-  assert.match((await callCli(managed)).stderr, /ticket-approval-refused/u);
+  assert.match((await callCli(managed)).stderr, /^cairn: ticket check: /mu);
   await mkdir(tooling, { recursive: true });
   const approvalArgv = join(root, "managed-approval-argv.json");
   await writeFile(join(tooling, "run.mts"), 'import { writeFileSync } from "node:fs";\n'
     + `writeFileSync(${JSON.stringify(approvalArgv)}, JSON.stringify(process.argv.slice(2)));\n`
+    + 'process.stderr.write(process.env.CAIRN_TEST_APPROVAL_STDERR ?? "");\n'
+    + 'if (process.env.CAIRN_TEST_APPROVAL_KILL !== undefined) process.kill(process.pid, "SIGKILL");\n'
     + 'if (process.env.CAIRN_TEST_APPROVAL === undefined) process.exitCode = 1; else process.stdout.write(process.env.CAIRN_TEST_APPROVAL);\n');
   for (const flags of [managed, managed.slice(1)]) {
     const missing = await callCli(flags);
     assert.notEqual(missing.exit, 0);
-    assert.deepEqual(missing.stderr.match(/^cairn: ticket-approval-refused: .*$/gmu),
-      ["cairn: ticket-approval-refused: Update agent-config to install lane-ticket-check.mts"]);
+    assert.deepEqual(missing.stderr.match(/^cairn: ticket check: .*$/gmu),
+      ["cairn: ticket check: Update agent-config to install lane-ticket-check.mts"]);
   }
   await writeFile(join(tooling, "lane-ticket-check.mts"), "");
-  assert.match((await callCli(managed)).stderr, /lane-approval-check-failed/u);
+  const installing = "Cairn install in progress or incomplete at /opt/cairn/release. Retry after it finishes.";
+  environment.CAIRN_TEST_APPROVAL_STDERR = `${installing}\n`;
+  assert.deepEqual((await callCli(managed)).stderr.match(/^cairn: ticket check.*$/gmu), [`cairn: ticket check: ${installing}`]);
   assert.deepEqual(JSON.parse(await readFile(approvalArgv, "utf8")), ["lane-ticket-check.mts", "--ticket", "CAI-4200"]);
+  const banner = "Cairn release: /opt/cairn/release\n";
+  const reason = "CAI-4200 is not approved for a lane";
+  const unusable = "lane-approval-check-failed";
+  const readings = [
+    { label: "wrapper failure without a banner", stderr: `${installing}\n`, printed: installing },
+    { label: "tool stopped", stderr: `${banner}tool stopped by SIGKILL\n`, printed: "tool stopped by SIGKILL" },
+    { label: "one-line reason", stderr: `${banner}${reason}\n`, printed: reason },
+    { label: "telemetry lines", stderr: `Cairn checkout: /opt/cairn\r\n${reason}\r\nlane-ticket-check.mts: telemetry unavailable\nrun.mts: telemetry unavailable\n`, printed: reason },
+    { label: "control characters", stderr: `${banner}\u001b[31mCAI-4200\tis\u0007 red\u202e\n`, printed: "[31mCAI-4200 is red" },
+    { label: "long line", stderr: `${banner}${"x".repeat(400)}\n`, printed: "x".repeat(300) },
+    { label: "banner only", stderr: banner, printed: unusable },
+    { label: "several lines", stderr: `${banner}Error: boom\n    at check (file.mts:1:1)\n`, printed: unusable },
+    { label: "control characters only", stderr: `${banner}\u001b\u0007\n`, printed: unusable },
+  ];
+  // Windows reports a self-kill as a plain exit, so only the other platforms can stage a checker that was stopped.
+  if (process.platform !== "win32") readings.push({ label: "stopped before exiting", stderr: `${banner}${reason}\n`, printed: unusable });
+  // Called below the CLI: each CLI start costs PowerShell processes on Windows.
+  const account = os.userInfo();
+  const userInfo = mock.method(os, "userInfo", () => ({ ...account, homedir: root }));
+  syncBuiltinESMExports();
+  try {
+    for (const { label, stderr, printed } of readings) {
+      environment.CAIRN_TEST_APPROVAL_STDERR = stderr;
+      if (label === "stopped before exiting") environment.CAIRN_TEST_APPROVAL_KILL = "1";
+      await assert.rejects(approveManagedLane("CAI-4200", environment, undefined), { message: printed }, label);
+    }
+  } finally {
+    userInfo.mock.restore();
+    syncBuiltinESMExports();
+  }
+  delete environment.CAIRN_TEST_APPROVAL_STDERR;
+  delete environment.CAIRN_TEST_APPROVAL_KILL;
   environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\nextra\n";
   assert.match((await callCli(managed)).stderr, /lane-approval-unconfirmed/u);
   assert.deepEqual([plane.handshakeHeaders.length, requests.length], [0, before]);

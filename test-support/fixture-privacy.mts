@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { chmod, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
@@ -27,6 +28,11 @@ export function profileScratchParent(): string {
     } catch (error) { process.emitWarning(`test scratch entry left in place: ${join(parent, name)}: ${String(error)}`); }
   }
   return parent;
+}
+
+/** The folder's 8.3 short spelling on Windows; the long one where the volume or the name has none. */
+export function windowsShortPath(folder: string): string {
+  return execFileSync(process.env.ComSpec!, ["/d", "/c", "for", "%I", "in", "(.)", "do", "@echo", "%~sI"], { cwd: folder, encoding: "utf8", windowsHide: true }).trim();
 }
 
 export async function makePrivateFixtureDirectory(prefix: string, parent = tmpdir()): Promise<string> {
