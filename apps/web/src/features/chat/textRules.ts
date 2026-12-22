@@ -18,13 +18,21 @@ export interface TextPart {
   readonly node: TreeNode;
 }
 
+/** The text beside a run that is not part of it, such as an inline element it follows. */
+export interface Surroundings {
+  readonly before: string;
+  readonly after: string;
+}
+
+const ALONE: Surroundings = { before: "", after: "" };
+
 /**
  * One kind of thing agent text becomes. A `span` rule takes a whole inline code span; a `parts` rule takes
  * pieces of a run of text, returned in order without overlaps. Page facts reach a rule by building it from them.
  */
 export type TextRule =
   | { readonly kind: "span"; readonly wrap: (code: TreeNode, block: TreeNode | undefined) => TreeNode | undefined }
-  | { readonly kind: "parts"; readonly in: "text" | "code" | "both"; readonly find: (run: string, inCode: boolean) => readonly TextPart[] };
+  | { readonly kind: "parts"; readonly in: "text" | "code" | "both"; readonly find: (run: string, inCode: boolean, around: Surroundings) => readonly TextPart[] };
 
 const CONTEXT_BLOCKS = new Set(["p", "li", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6"]);
 const RAW_LINK_OR_CODE_TAG = /^<(\/?)(a|code|pre)(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>$/iu;
@@ -85,16 +93,17 @@ export const DEFINITION: TextRule = {
 };
 
 /** `run` split by the first rule that matches it, with later rules applied to what is left; null when none does. */
-function splitRun(run: string, inCode: boolean, rules: readonly TextRule[]): TreeNode[] | null {
+function splitRun(run: string, inCode: boolean, rules: readonly TextRule[], around: Surroundings): TreeNode[] | null {
   for (const [index, rule] of rules.entries()) {
     if (rule.kind !== "parts" || rule.in === (inCode ? "text" : "code")) continue;
-    const parts = rule.find(run, inCode);
+    const parts = rule.find(run, inCode, around);
     if (parts.length === 0) continue;
     const later = rules.slice(index + 1);
     const rest = (from: number, to: number): TreeNode[] => {
       if (from >= to) return [];
       const value = run.slice(from, to);
-      return splitRun(value, inCode, later) ?? [{ type: "text", value }];
+      const beside = { before: around.before + run.slice(0, from), after: run.slice(to) + around.after };
+      return splitRun(value, inCode, later, beside) ?? [{ type: "text", value }];
     };
     const pieces: TreeNode[] = [];
     let from = 0;
@@ -107,15 +116,15 @@ function splitRun(run: string, inCode: boolean, rules: readonly TextRule[]): Tre
   return null;
 }
 
-function applyToCodeSpan(code: TreeNode, block: TreeNode | undefined, asWritten: boolean, rules: readonly TextRule[]): TreeNode {
+function applyToCodeSpan(code: TreeNode, block: TreeNode | undefined, asWritten: boolean, rules: readonly TextRule[], around: Surroundings): TreeNode {
   for (const rule of rules) {
     if (rule.kind === "span") {
       const wrapped = rule.wrap(code, block);
       if (wrapped !== undefined) return wrapped;
-    } else if (!asWritten && (code.children ?? []).some((child) => child.type === "text" && splitRun(child.value ?? "", true, [rule]) !== null)) {
+    } else if (!asWritten && (code.children ?? []).some((child) => child.type === "text" && splitRun(child.value ?? "", true, [rule], around) !== null)) {
       // Later parts rules get what this one leaves; splitRun passes over span rules, so none of those applies.
       const later = rules.slice(rules.indexOf(rule));
-      return { ...code, children: (code.children ?? []).flatMap((child) => (child.type === "text" ? splitRun(child.value ?? "", true, later) : null) ?? [child]) };
+      return { ...code, children: (code.children ?? []).flatMap((child) => (child.type === "text" ? splitRun(child.value ?? "", true, later, around) : null) ?? [child]) };
     }
   }
   return code;
@@ -146,18 +155,23 @@ function closedRawTags(children: TreeNode[]): Map<number, number> {
  * Applies the rules to agent text in place; the first rule that matches wins. A link and a fenced block are left
  * alone. Between raw tags and in a demoted link's label the text is not split, though a whole code span still counts.
  */
-export function applyTextRules(node: TreeNode, rules: readonly TextRule[], asWritten = false, block?: TreeNode): void {
+export function applyTextRules(node: TreeNode, rules: readonly TextRule[], asWritten = false, block?: TreeNode, outer: Surroundings = ALONE): void {
   if (node.children === undefined) return;
-  const pairs = closedRawTags(node.children);
+  const siblings = node.children;
+  const pairs = closedRawTags(siblings);
   let rawUntil = -1;
-  node.children = node.children.flatMap((child, index) => {
+  node.children = siblings.flatMap((child, index) => {
+    const previous = siblings[index - 1];
+    const next = siblings[index + 1];
+    const around = { before: previous === undefined ? outer.before : textOf(previous), after: next === undefined ? outer.after : textOf(next) };
     const betweenTags = index <= rawUntil;
     if (!betweenTags) rawUntil = pairs.get(index) ?? -1;
     const held = asWritten || betweenTags;
-    if (child.type === "text") return (held ? null : splitRun(child.value ?? "", false, rules)) ?? [child];
+    if (child.type === "text") return (held ? null : splitRun(child.value ?? "", false, rules, around)) ?? [child];
     if (child.type !== "element" || child.tagName === "pre" || child.tagName === "a") return [child];
-    if (child.tagName === "code") return [applyToCodeSpan(child, block, held, rules)];
-    applyTextRules(child, rules, held || child.properties?.["dataChatLocalLink"] !== undefined, CONTEXT_BLOCKS.has(child.tagName ?? "") ? child : block);
+    if (child.tagName === "code") return [applyToCodeSpan(child, block, held, rules, around)];
+    const isBlock = CONTEXT_BLOCKS.has(child.tagName ?? "");
+    applyTextRules(child, rules, held || child.properties?.["dataChatLocalLink"] !== undefined, isBlock ? child : block, isBlock ? ALONE : around);
     return [child];
   });
 }

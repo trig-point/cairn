@@ -186,6 +186,14 @@ void test("keeps native pane dimensions on the selected agent row", () => {
   assert.equal(mappedAgent.nativeColumns, 107);
 });
 
+void test("carries the verified repository to the agent row and adds no key without one", () => {
+  const verified = mapAgentStateMessage({ ...agentState("machine-a", "verified"), githubRepo: "trig-point/cairn" }, "live");
+  const unverified = mapAgentStateMessage(agentState("machine-a", "unverified"), "live");
+
+  assert.equal(verified.githubRepo, "trig-point/cairn");
+  assert.equal("githubRepo" in unverified, false);
+});
+
 void test("drops every agent on an unreachable machine without remembering its count", () => {
   let snapshot = emptySnapshot();
   snapshot = reduceFleetMessage(

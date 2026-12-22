@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, type FormEvent } from "react";
 import {
   LINEAR_CONNECTION_NAME_MAX, LINEAR_CONNECTIONS_PATH, LINEAR_KEY_MAX, LINEAR_WORKSPACE_MAX, linearConnectionsResponseSchema,
@@ -46,6 +46,7 @@ export function LinearAccessSection({ accessToken }: { readonly accessToken?: st
 function LinearAccessEditor({ accessToken }: { readonly accessToken?: string | undefined }): React.JSX.Element {
   const headers = accessToken === undefined ? undefined : { authorization: `Bearer ${accessToken}` };
   const queryKey = linearAccessKeys.connections();
+  const queryClient = useQueryClient();
   const access = useQuery({
     queryKey,
     queryFn: async ({ signal }) => readConnections(await fetch(LINEAR_CONNECTIONS_PATH, {
@@ -75,9 +76,12 @@ function LinearAccessEditor({ accessToken }: { readonly accessToken?: string | u
   function save(change: LinearConnectionChange, onFailure?: (error: unknown) => void): Promise<void> {
     return saveChange(change.operation === "remove", async () => {
       try {
-        return await readConnections(await fetch(LINEAR_CONNECTIONS_PATH, {
+        const saved = await readConnections(await fetch(LINEAR_CONNECTIONS_PATH, {
           method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(change), cache: "no-store", mode: "same-origin", redirect: "error",
         }));
+        // The kept team list may name a workspace that just changed.
+        void queryClient.resetQueries({ queryKey: linearAccessKeys.teamKeys() });
+        return saved;
       } catch (error) {
         onFailure?.(error);
         throw error;

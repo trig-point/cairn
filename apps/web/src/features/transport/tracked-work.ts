@@ -14,6 +14,7 @@ import {
   type TrackedWorkSliceGetMessage,
   type TrackedWorkSummaryGetMessage,
 } from "@cairn/contract";
+import { LINEAR_WEB_ORIGIN } from "@cairn/contract";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import {
   decodeTrackedWorkPageTolerant,
@@ -126,7 +127,7 @@ function linearTargetFrom(text: string): Readonly<{ kind: "project" | "initiativ
   const url = URL.canParse(trimmed) ? new URL(trimmed) : null;
   const path = url === null
     ? [undefined, undefined, undefined, trimmed]
-    : url.protocol === "https:" && url.hostname === "linear.app" ? /^\/([^/]+)\/(project|initiative)\/([^/]+)/u.exec(url.pathname) : null;
+    : url.protocol === "https:" && url.hostname === new URL(LINEAR_WEB_ORIGIN).hostname ? /^\/([^/]+)\/(project|initiative)\/([^/]+)/u.exec(url.pathname) : null;
   const slug = path?.[3]?.toLowerCase();
   if (slug === undefined || UUID.test(slug)) return null;
   const id = /^(?:[a-z0-9]+-)*([0-9a-f]{12})$/u.exec(slug)?.[1];

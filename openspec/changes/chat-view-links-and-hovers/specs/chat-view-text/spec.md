@@ -16,7 +16,7 @@ Chat View SHALL decide what each piece of an agent's message becomes from one or
 
 ### Requirement: Ticket keys, pull requests and commits are links
 
-A ticket key SHALL link to that ticket in Linear when its team belongs to exactly one connected workspace. A pull request number and a commit hash SHALL link to GitHub. A commit hash is 7 to 40 lowercase hex characters, and one shorter than 40 SHALL contain both a digit and a letter. A reference that names its repository, such as `owner/repo#157`, SHALL use that one; a bare number or hash SHALL use the repository the agent was started in. When the workspace or repository is not known, the text SHALL stay plain. The page SHALL NOT guess a repository from a folder name.
+A ticket key SHALL link to that ticket in Linear when its team belongs to exactly one connected workspace. A pull request number and a commit hash SHALL link to GitHub. A commit hash is 7 to 40 lowercase hex characters, and one shorter than 40 SHALL contain both a digit and a letter. A reference that names its repository, such as `owner/repo#157`, SHALL use that one; a bare number or hash SHALL use the repository the agent was started in. When the workspace or repository is not known, the text SHALL stay plain. The page SHALL NOT guess a repository from a folder name. In an earlier session shown above the divider, a bare number or hash SHALL stay plain. Any other bare `#<number>` outside code blocks and links, such as `finding #3`, SHALL be read as that repository's pull request or issue.
 
 #### Scenario: A word made of hex letters
 
