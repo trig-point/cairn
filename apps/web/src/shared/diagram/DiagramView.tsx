@@ -113,7 +113,7 @@ function toFlow(nodes: readonly DiagramNode[], edges: DiagramProps["edges"], pos
 function fitPaddings(positions: ReadonlyMap<string, Point>, routes: ReadonlyMap<string, readonly Point[]> | undefined, preset: DiagramPreset) {
   const cards = [...positions.values()];
   const points = [...(routes?.values() ?? [])].flat();
-  const side = (beyond: number) => `${String(Math.max(Math.floor(preset.fitPadding), Math.ceil(beyond * preset.maxZoom)))}px` as const;
+  const side = (beyond: number) => `${String(Math.max(Math.floor(preset.fitPadding), Math.ceil(beyond * preset.maxZoom)))}px` as `${number}px`;
   return {
     top: side(Math.min(...cards.map((card) => card.y)) - Math.min(...points.map((point) => point.y))),
     bottom: side(Math.max(...points.map((point) => point.y)) - Math.max(...cards.map((card) => card.y + preset.nodeHeight))),
