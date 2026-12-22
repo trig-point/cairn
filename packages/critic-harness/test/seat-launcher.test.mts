@@ -24,7 +24,8 @@ import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, OPERATOR_RULES
 import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
-import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runGatewayReview, runReviewPreparation, type SeatDrainClock, type SeatProcessGate } from "../src/seat-cli-process.ts";
+import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runGatewayReview, runReviewPreparation, runSeatCli, type SeatDrainClock, type SeatProcessGate } from "../src/seat-cli-process.ts";
+import { startToolProcess } from "../src/seat-stdio.ts";
 import { createCredentialDirectory, credentialOwnerRoot, ownerFailure, ownerRoutes, prepareOwnerCredential, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
 import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
 import { linuxCredentialFilesystem, readFleetCredential, UnsupportedFleetCredentialFilesystem, withFleetCredentialDirectory } from "../src/fleet-credential-source.ts";
@@ -3211,4 +3212,116 @@ void test("a signed-in seat given operator rules is refused when a committed fil
   const outcome = await servedSeat(context, [[OPERATOR_RULES_PATH, "committed, not the operator's\n", "100644"]],
     [{ path: OPERATOR_RULES_PATH }], "the operator's rules\n");
   assert.deepEqual(outcome, { status: "unavailable", reason: "Operator rules unavailable" });
+});
+
+/** A corpus server that answers the handshake, then never answers and outlives its stdin. */
+const HELD_CORPUS_SERVER = `
+  import { writeFileSync } from "node:fs";
+  import { createInterface } from "node:readline";
+  setInterval(() => {}, 2 ** 30);
+  createInterface({ input: process.stdin }).on("line", line => {
+    const { id, method, params } = JSON.parse(line);
+    if (method === "tools/call") writeFileSync(new URL("corpus.pid", import.meta.url), String(process.pid));
+    if (method !== "initialize") return;
+    const result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "held", version: "1" } };
+    console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+  });
+`;
+
+const HELD_CODE_SEARCH = `#!/bin/sh
+cd "$(dirname "$0")"
+/bin/sleep 1000 &
+echo $! > search-child.pid
+echo $$ > search.pid
+wait
+`;
+
+const rpc = (message: object) => JSON.stringify({ jsonrpc: "2.0", ...message });
+
+/** A seat that starts the real file server, leaves both helpers busy, ends the server by a signal and then exits or waits. */
+const HELPER_SEAT = `
+mkfifo requests replies
+"$1" "$2" "$PWD" "$3" < requests > replies 2>/dev/null &
+server=$!
+echo $server > server.pid
+exec 3> requests 4< replies
+printf '%s\\n' "$4" >&3
+read -r reply <&4
+printf '%s\\n' "$5" "$6" "$7" >&3
+until [ -s corpus.pid ] && [ -s search.pid ] && [ -s search-child.pid ]; do /bin/sleep 0.01; done
+kill -INT $server
+wait $server
+echo ready
+[ "$8" = exit ] || exec /bin/sleep 1000
+`;
+
+const HELPER_REQUESTS = [
+  rpc({ id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "seat", version: "1" } } }),
+  rpc({ method: "notifications/initialized" }),
+  rpc({ id: 2, method: "tools/call", params: { name: "cairn_search", arguments: { query: "fixture" } } }),
+  rpc({ id: 3, method: "tools/call", params: { name: "semantic_search", arguments: { query: "fixture" } } }),
+];
+
+for (const [finish, title] of [
+  ["exit", "a finished seat finds and stops the helpers its signalled file server left, and keeps the review"],
+  ["wait", "an aborted seat finds and stops the helpers of its signalled file server"],
+] as const) void test(title, { skip: process.platform !== "darwin" && process.platform !== "linux" }, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-seat-helpers-")));
+  const names = ["corpus", "search", "search-child"];
+  const pid = (name: string) => Number(readFileSync(join(root, `${name}.pid`), "utf8"));
+  context.after(() => {
+    for (const name of ["server", ...names]) {
+      const row = existsSync(join(root, `${name}.pid`)) ? inspectReviewProcess(pid(name)) : undefined;
+      if (row?.live) signalCalibrationProcess(row);
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  writeFileSync(join(root, "corpus.mjs"), HELD_CORPUS_SERVER);
+  writeFileSync(join(root, "search.sh"), HELD_CODE_SEARCH, { mode: 0o700 });
+  writeFileSync(join(root, "index"), "snapshot");
+  const env = { PATH: process.env.PATH, HOME: root };
+  const discovery = { env, corpus: { server: join(root, "corpus.mjs"), env }, semanticConfigured: true,
+    semantic: { command: join(root, "search.sh"), config: join(root, "index"), index: join(root, "index") }, unavailableTools: [] };
+  const server = new URL("../src/seat-tools-server.ts", import.meta.url).pathname;
+  const args = ["-c", HELPER_SEAT, "seat", process.execPath, server, JSON.stringify({ discovery, scratch: root }),
+    ...HELPER_REQUESTS, finish];
+  await startUnrelatedDaemon(root, context);
+  const unrelated = Number(readFileSync(join(root, "daemon-pid"), "utf8"));
+  const abort = new AbortController();
+  let seatPid: number | undefined;
+  const sessions = new Map<number, number | undefined>();
+  const result = await runSeatCli({ command: "/bin/sh", args, cwd: root, env: process.env,
+    readProcessRows: () => {
+      const rows = reviewProcessRows();
+      for (const row of rows) if (row?.live && !sessions.has(row.pid)) sessions.set(row.pid, row.session);
+      return rows;
+    } }, AbortSignal.any([context.signal, abort.signal]), {
+    record: () => { if (finish === "wait") abort.abort(); },
+    finish: () => ({ status: "no_output", reason: "review kept", usage: null }),
+  }, undefined, undefined, undefined, false, launched => { seatPid = launched; });
+  assert.deepEqual([result.outcome, result.canRemoveScratch],
+    [{ status: "no_output", reason: finish === "exit" ? "review kept" : "CLI seat stopped", usage: null }, true]);
+  assert.deepEqual(names.map(name => sessions.get(pid(name))), names.map(() => seatPid));
+  assert.deepEqual(names.filter(name => inspectReviewProcess(pid(name))?.live), []);
+  assert.equal(inspectReviewProcess(unrelated)?.live, true);
+});
+
+void test("closing one seat helper leaves a sibling in the shared group running", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, async context => {
+  const start = () => {
+    const ready = Promise.withResolvers<number>();
+    const tool = startToolProcess({ command: process.execPath, args: ["-e", "console.log(process.pid); setInterval(() => {}, 2 ** 30)"],
+      cwd: tmpdir(), env: {}, signal: context.signal, inSeatSession: true,
+      receive: chunk => ready.resolve(Number(chunk.toString())), disconnected: () => {} });
+    context.after(() => tool.close());
+    return { tool, ready: ready.promise };
+  };
+  const first = start(), second = start();
+  const sibling = await second.ready;
+  await first.ready;
+  assert.equal(inspectReviewProcess(sibling)?.group, inspectReviewProcess(process.pid)?.group);
+  first.tool.close();
+  await first.tool.exited;
+  assert.equal(inspectReviewProcess(sibling)?.live, true);
 });

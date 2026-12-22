@@ -476,7 +476,7 @@ export function runSeatCli(options: CliSeatCommand, signal: AbortSignal, capture
       try {
         const inspect = ownership.inspect;
         const census = stoppedAt === undefined ? inspect() : retryIncompleteCensus(inspect, stoppedAt + DRAIN_MS, clock.now);
-        if (signal.aborted && stoppedAt !== undefined) {
+        if (stoppedAt !== undefined) {
           const deadline = stoppedAt + DRAIN_MS;
           signalOwnedProcesses(census, () => deadline - clock.now());
         }
@@ -500,8 +500,7 @@ export function runSeatCli(options: CliSeatCommand, signal: AbortSignal, capture
       try {
         const census = ownership.inspect();
         if (stoppedAt !== undefined) signalOwnedProcesses(census, remaining);
-        return census.complete && census.live.length === 0 && preparationGroupGone(child.pid) &&
-          remaining() > 0;
+        return census.complete && census.live.length === 0 && remaining() > 0;
       } catch { return false; }
     }
 
