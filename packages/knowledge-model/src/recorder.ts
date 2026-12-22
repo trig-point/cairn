@@ -513,7 +513,8 @@ async function topicNameFailure(
     landed = identityEventLanded(await identityStore.load(), event);
   } catch (readbackError: unknown) {
     const code = isCorrupt(readbackError) ? "knowledge-log-corrupt" : "delivery-unconfirmed";
-    return new KnowledgeRecorderError(code, "the name write could not be confirmed", topicId, cause);
+    const causes = new AggregateError([cause, readbackError], "the name append and its readback both failed");
+    return new KnowledgeRecorderError(code, "the name write could not be confirmed", topicId, causes);
   }
   return landed
     ? new KnowledgeRecorderError("delivery-unconfirmed", "the name write landed but was not confirmed durable", topicId, cause)
