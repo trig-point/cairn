@@ -1,4 +1,5 @@
 import { PROTOCOL_VERSION_MIN } from "@cairn/contract";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ReactNode } from "react";
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from "playwright";
 
@@ -84,6 +85,8 @@ declare global {
     storyFleet?: { push: (snapshot: FleetSnapshot) => Promise<void> };
     publishStoryHealth?: (readings: FleetHealthSnapshotMessage["readings"]) => Promise<void>;
     storyAsks?: StoryAsks;
+    /** Present when the page was opened with `hovers`. */
+    storyHovers?: StoryHovers;
     /** The real-size host behind tracked work, when the page was opened with `realSize`. */
     realSizeHost?: import("./tracked-work-real-size.mts").RealSizeHost;
     /** While true, the tracked work host keeps a removal's reply until `releaseRemoval` runs. */
@@ -102,6 +105,18 @@ export interface StoryAsks {
   readonly disconnect: () => void;
   /** List requests answered so far. */
   readonly answered: () => number;
+  /** Replaces the stored ask with the same id, for the next read of it. */
+  readonly replace: (ask: OperatorAsk) => void;
+}
+
+/** The page's definition and ticket sources, on a clock the test steps. */
+export interface StoryHovers {
+  /** Definition requests the page has sent. */
+  readonly definitions: Array<{ requestId: string; term: string }>;
+  /** Ticket keys the page has asked for, recorded as each lookup starts. */
+  readonly tickets: string[];
+  readonly define: (requestId: string, definition: string) => Promise<void>;
+  readonly advance: (milliseconds: number) => Promise<void>;
 }
 
 export interface DashboardPageOptions {
@@ -129,6 +144,10 @@ export interface DashboardPageOptions {
   readonly answers?: readonly OperatorAnswer[];
   /** Asks the ask transport returns by id. Needs `asks`. */
   readonly askDetails?: readonly OperatorAsk[];
+  /** Asks the list request returns. Needs `asks`. */
+  readonly listedAsks?: readonly OperatorAsk[];
+  /** Mounts the definition and ticket sources the app mounts around every page. */
+  readonly hovers?: boolean;
   /** Leases held before the page opens; needs `wire`. The operator's own owner id is `story-operator`. */
   readonly heldLeases?: readonly StoryHeldLease[];
 }
@@ -138,6 +157,13 @@ export interface StoryHeldLease {
   readonly sessionId: string;
   readonly ownerId: string;
 }
+
+// The URLs the dev server gives the pages' own imports, so the test's providers share their contexts.
+const packageModule = (name: string): string => `/@fs${pathToFileURL(fileURLToPath(import.meta.resolve(name))).pathname}`;
+const HOVER_MODULES = {
+  glossary: packageModule("@cairn/chat-view/GlossaryPopover"),
+  ticket: packageModule("@cairn/chat-view/TicketLink"),
+};
 
 /**
  * Opens the app's page story in a fresh context, wrapped in a transcript connection that answers
@@ -155,7 +181,7 @@ export async function openDashboardPage(
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${origin}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ harnessOrigin, route, snapshot, restart, wire, protocolFloor, heldLeases, health, trackedWorkHost, trackedWorkDetail, realSize, asks, answers, askDetails, railGroupsUnavailable, transcript }) => {
+  await page.evaluate(async ({ harnessOrigin, route, snapshot, restart, wire, protocolFloor, heldLeases, health, trackedWorkHost, trackedWorkDetail, realSize, asks, answers, askDetails, listedAsks, railGroupsUnavailable, transcript, hoverModules }) => {
     const harness = await import(`${harnessOrigin}/session-replacement-browser-harness.js`) as unknown as PageHarness;
     const fleet = await import(`${harnessOrigin}/src/features/fleet/dashboard/dashboardStoryFleet.ts`) as
       typeof import("../../src/features/fleet/dashboard/dashboardStoryFleet.ts");
@@ -362,13 +388,14 @@ export async function openDashboardPage(
     const operatorAsks = asks === null ? undefined : await import(`${harnessOrigin}/src/features/transport/operator-asks.ts`).then(module => {
       let feed: StoryAskFeed = asks;
       let stored = answers ?? [];
+      let details = askDetails;
       let answered = 0;
       const unreadAnswers = () => stored.filter(answer => answer.readAt === null).length;
       const answerResult = (operation: AskOperation): AskResult | undefined => {
         if (operation.action === "list-answers") {
           return { kind: "answers", answers: [...stored], unreadCount: unreadAnswers(), nextOffset: null };
         }
-        const asked = operation.action === "get" ? askDetails.find(ask => ask.id === operation.id) : undefined;
+        const asked = operation.action === "get" ? details.find(ask => ask.id === operation.id) : undefined;
         if (asked !== undefined) return { kind: "detail", link: null, ask: asked };
         if (operation.action !== "open-answer") return undefined;
         stored = stored.map(answer => answer.id === operation.id ? { ...answer, readAt: answer.readAt ?? "2026-11-24T21:00:00.000Z" } : answer);
@@ -384,13 +411,14 @@ export async function openDashboardPage(
           void harness.act(() => {
             bridge.receive(answerReply !== undefined ? { type: "operator.ask.result", requestId, result: answerReply }
               : served === "unreadable" ? { type: "error", requestId, code: "internal", message: "Ask store unreadable" }
-                : { type: "operator.ask.result", requestId, result: { kind: "list", asks: [], openCount: served, nextOffset: null, unreadAnswers: unreadAnswers() } });
+                : { type: "operator.ask.result", requestId, result: { kind: "list", asks: [...listedAsks], openCount: served, nextOffset: null, unreadAnswers: unreadAnswers() } });
           });
         });
         return true;
       });
       bridge.connect();
-      window.storyAsks = { set: (next) => { feed = next; }, disconnect: () => { bridge.disconnect(); }, answered: () => answered };
+      window.storyAsks = { set: (next) => { feed = next; }, disconnect: () => { bridge.disconnect(); }, answered: () => answered,
+        replace: (ask) => { details = details.map(kept => kept.id === ask.id ? ask : kept); } };
       return bridge.client;
     });
     const rail = await import(`${harnessOrigin}/src/features/fleet/state/railGroupsStore.ts`) as
@@ -417,8 +445,52 @@ export async function openDashboardPage(
         return `fixture-transcript-${String(++reads)}`;
       },
     };
+    const hoverProviders = hoverModules === null ? undefined : await (async () => {
+      const popover = await import(`${harnessOrigin}${hoverModules.glossary}`) as typeof import("@cairn/chat-view/GlossaryPopover");
+      const ticketLink = await import(`${harnessOrigin}${hoverModules.ticket}`) as typeof import("@cairn/chat-view/TicketLink");
+      const glossary = await import(`${harnessOrigin}/src/features/transport/glossary.ts`) as typeof import("../../src/features/transport/glossary.ts");
+      const facts = await import(`${harnessOrigin}/src/features/transport/ticket-facts.ts`) as typeof import("../../src/features/transport/ticket-facts.ts");
+      let now = Date.now();
+      const timers: Array<{ at: number; run: () => void; live: boolean }> = [];
+      const clock = {
+        now: () => now,
+        schedule: (delay: number, run: () => void) => {
+          const timer = { at: now + delay, run, live: true };
+          timers.push(timer);
+          return () => { timer.live = false; };
+        },
+      };
+      const definitions: StoryHovers["definitions"] = [];
+      const client = glossary.createGlossaryClient((text) => {
+        definitions.push(JSON.parse(text) as StoryHovers["definitions"][number]);
+        return true;
+      }, clock);
+      client.connect();
+      const source = facts.createTicketFactsSource(undefined, clock);
+      const tickets: string[] = [];
+      window.storyHovers = {
+        definitions,
+        tickets,
+        async define(requestId, definition) {
+          const frame = { type: "glossary.definition", requestId, definition, learnMoreUrl: "https://example.com/term", learnMoreLabel: "Learn more" };
+          await harness.act(() => { client.receive(frame, JSON.stringify(frame)); });
+        },
+        async advance(milliseconds) {
+          await harness.act(() => {
+            now += milliseconds;
+            for (let due = timers.find(timer => timer.live && timer.at <= now); due !== undefined; due = timers.find(timer => timer.live && timer.at <= now)) {
+              due.live = false;
+              due.run();
+            }
+          });
+        },
+      };
+      const recorded = { ...source, read: (key: string) => { tickets.push(key); return source.read(key); } };
+      return (children: ReactNode) => harness.createElement(popover.GlossaryProvider, { source: client.source },
+        harness.createElement(ticketLink.TicketFactsProvider, { source: recorded }, children));
+    })();
     await harness.act(async () => {
-      harness.createRoot(container).render(harness.createElement(
+      const story = harness.createElement(
         chat.ChatTranscriptProvider,
         { value: chatTransport },
         harness.createElement(RailGroupsContext.Provider, { value: railGroups }, harness.createPageStory(route, "allLive", {
@@ -432,10 +504,11 @@ export async function openDashboardPage(
           ...(leaseTransport === undefined ? {} : { leaseTransport }),
           ...(keyboardTransport === undefined ? {} : { sendTransport: keyboardTransport }),
         })),
-      ));
+      );
+      harness.createRoot(container).render(hoverProviders === undefined ? story : hoverProviders(story));
       await Promise.resolve();
     });
-  }, { harnessOrigin: origin, route: options.route ?? "/", snapshot: options.snapshot ?? null, restart: options.restart ?? null, wire: options.wire ?? false, protocolFloor: PROTOCOL_VERSION_MIN, heldLeases: options.heldLeases ?? [], health: options.health === true, trackedWorkHost: options.trackedWork === true, trackedWorkDetail: options.trackedWorkDetail ?? null, realSize: options.realSize ?? null, asks: options.asks ?? null, answers: options.answers ?? null, askDetails: options.askDetails ?? [], railGroupsUnavailable: options.railGroupsUnavailable === true, transcript: options.transcript ?? null });
+  }, { harnessOrigin: origin, route: options.route ?? "/", snapshot: options.snapshot ?? null, restart: options.restart ?? null, wire: options.wire ?? false, protocolFloor: PROTOCOL_VERSION_MIN, heldLeases: options.heldLeases ?? [], health: options.health === true, trackedWorkHost: options.trackedWork === true, trackedWorkDetail: options.trackedWorkDetail ?? null, realSize: options.realSize ?? null, asks: options.asks ?? null, answers: options.answers ?? null, askDetails: options.askDetails ?? [], listedAsks: options.listedAsks ?? [], railGroupsUnavailable: options.railGroupsUnavailable === true, transcript: options.transcript ?? null, hoverModules: options.hovers === true ? HOVER_MODULES : null });
   await page.locator("[data-layout-range]").first().waitFor();
   return page;
 }

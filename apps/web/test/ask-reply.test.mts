@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import test, { before } from "node:test";
+import test, { after, before } from "node:test";
 import { Children, isValidElement, type FormEvent, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, type DirectorSnapshot, type OperatorAsk } from "@cairn/contract";
+import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, type DirectorSnapshot, type OperatorAnswer, type OperatorAsk } from "@cairn/contract";
+import { chromium, type Browser, type Page } from "playwright";
 import type { AskReply, DirectorRow } from "../src/app/pages/OperatorAsksPage.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+import { closeDashboardPage, openDashboardPage, type DashboardPageOptions } from "./support/fleet-dashboard-page.mts";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 let renderReply: typeof AskReply;
 let renderDirector: typeof DirectorRow;
@@ -158,3 +161,119 @@ void test("a new designation closes the picker for the superseded revision", () 
   assert.doesNotMatch(updated, /Choose director/);
   assert.match(render(refreshed, "new-revision"), /Choose director/);
 });
+
+/**
+ * The cases below open the real Asks and Answers pages with the app's definition and ticket sources, both on a
+ * stepped clock. Ticket replies are intercepted at the network and definition requests are recorded.
+ */
+let browser: Browser;
+before(async () => {
+  browser = await chromium.launch({ headless: true });
+}, { timeout: WEB_TEST_HANG_CEILING_MS });
+after(async () => {
+  await browser.close();
+});
+
+const TEXT = "The rename failed with `EBUSY`, tracked in CAI-6476.";
+const TITLE = "Show the hovers on every page";
+const DEFINITION = "The file is still open.";
+const WHEN = "2026-12-22T12:00:00.000Z";
+const storedAsk: OperatorAsk = {
+  id: "ask_HOVER", machine: "mac", pane: "pane", crew: "web", title: "Rename failed", body: TEXT, options: ["Retry"],
+  createdAt: WHEN, updatedAt: WHEN, status: "open",
+};
+const answeredAsk: OperatorAsk = { ...storedAsk, status: "answered", answer: "Retry", delivery: "sending" };
+const storedAnswer: OperatorAnswer = {
+  id: "answer_HOVER", machine: "mac", pane: "pane", crew: "web", title: "Why the rename failed", question: "Why?", body: TEXT,
+  createdAt: WHEN, updatedAt: WHEN, readAt: null,
+};
+
+async function withPage(options: DashboardPageOptions, body: (page: Page) => Promise<void>): Promise<void> {
+  const page = await openDashboardPage(browser, { width: 1280, height: 800 }, {
+    asks: 0, hovers: true, ...options,
+    prepare: async (context) => {
+      await context.route(`**${LINEAR_TEAM_KEYS_PATH}`, (route) => route.fulfill({
+        json: { teams: [{ key: "CAI", workspace: "example", shared: false }], incomplete: null },
+      }));
+      await context.route(`**${LINEAR_TICKET_PATH}`, (route) => route.fulfill({
+        json: {
+          outcome: "read", readAt: WHEN,
+          ticket: { key: "CAI-6476", title: TITLE, status: { name: "In Review", category: "started" }, project: "Chat View", updatedAt: WHEN },
+        },
+      }));
+    },
+  });
+  try {
+    await body(page);
+  } finally {
+    await closeDashboardPage(page);
+  }
+}
+
+const advance = (page: Page, milliseconds: number) => page.evaluate((step) => window.storyHovers!.advance(step), milliseconds);
+const lookups = (page: Page) => page.evaluate(() => [window.storyHovers!.definitions.map(({ term }) => term), [...window.storyHovers!.tickets]]);
+const ticketLink = (page: Page) => page.locator('a[data-ticket-link="CAI-6476"]');
+const ticketBox = (page: Page) => page.locator("[data-ticket-popover][data-state=open]");
+
+async function assertNoLookupOnShow(page: Page): Promise<void> {
+  await ticketLink(page).waitFor();
+  await advance(page, 60_000);
+  assert.deepEqual(await lookups(page), [[], []]);
+}
+
+async function assertHovers(page: Page): Promise<void> {
+  await page.locator('[data-glossary-term="EBUSY"]').hover();
+  await advance(page, 1_000);
+  const requestId = await page.evaluate(() => window.storyHovers!.definitions[0]?.requestId);
+  assert.ok(requestId !== undefined, "no definition request was sent");
+  await page.evaluate(({ id, definition }) => window.storyHovers!.define(id, definition), { id: requestId, definition: DEFINITION });
+  await page.locator("[data-glossary-popover][data-state=open] [data-glossary-definition]", { hasText: DEFINITION }).waitFor();
+  await page.mouse.move(1_270, 790);
+  await advance(page, 1_000);
+  await page.locator("[data-glossary-popover]").waitFor({ state: "detached" });
+  await ticketLink(page).hover();
+  await advance(page, 250);
+  await ticketBox(page).filter({ hasText: TITLE }).filter({ hasText: "In Review" }).waitFor();
+  assert.deepEqual(await lookups(page), [["EBUSY"], ["CAI-6476"]]);
+}
+
+async function leaveTicket(page: Page): Promise<void> {
+  await page.mouse.move(1_270, 790);
+  await advance(page, 150);
+  await page.locator("[data-ticket-popover]").waitFor({ state: "detached" });
+}
+
+void test("an open ask looks nothing up until a hover, which leaves the reply field and options alone", () =>
+  withPage({ route: "/operator-asks/ask_HOVER", askDetails: [storedAsk] }, async (page) => {
+    await assertNoLookupOnShow(page);
+    const reply = page.getByRole("textbox", { name: "Reply" });
+    await reply.fill("Half a reply");
+    await assertHovers(page);
+    await leaveTicket(page);
+    assert.deepEqual(await reply.evaluate((field: HTMLTextAreaElement) => [field === document.activeElement, field.value]), [true, "Half a reply"]);
+    assert.equal(await page.getByRole("button", { name: "Retry", exact: true }).getAttribute("aria-pressed"), "false");
+  }));
+
+void test("an answered ask opened from the list has both hovers", () =>
+  withPage({ route: "/operator-asks", asks: 1, askDetails: [{ ...answeredAsk, delivery: "delivered" }], listedAsks: [answeredAsk] }, async (page) => {
+    await page.getByText(answeredAsk.title).click();
+    await assertNoLookupOnShow(page);
+    await assertHovers(page);
+  }));
+
+void test("an answer looks nothing up until a hover and has both hovers", () =>
+  withPage({ route: "/operator-answers/answer_HOVER", answers: [storedAnswer] }, async (page) => {
+    await assertNoLookupOnShow(page);
+    await assertHovers(page);
+  }));
+
+void test("an open hover stays through the delivery poll and sends no second lookup", () =>
+  withPage({ route: "/operator-asks/ask_HOVER", askDetails: [answeredAsk] }, async (page) => {
+    await ticketLink(page).hover();
+    await advance(page, 250);
+    await ticketBox(page).filter({ hasText: TITLE }).waitFor();
+    await page.evaluate((ask) => window.storyAsks!.replace(ask), { ...answeredAsk, deliveryReason: "Still waiting" });
+    await page.getByText("Still waiting").waitFor();
+    assert.equal(await ticketBox(page).filter({ hasText: TITLE }).count(), 1);
+    assert.deepEqual(await lookups(page), [[], ["CAI-6476"]]);
+  }));
