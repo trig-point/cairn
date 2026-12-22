@@ -92,11 +92,14 @@ void test("aborting a signalled call outside a scope leaves the next call workin
 
 void test("a folder a default call ran from can be deleted, whether the call succeeded or failed", windowsOnly, async () => {
   const start = process.cwd();
-  for (const before of ["", "throw 'refused'\n"]) {
+  for (const [before, refused] of [["", false], ["throw 'refused'\n", true]] as const) {
     const folder = mkdtempSync(join(tmpdir(), "cairn-held-folder-"));
     process.chdir(folder);
-    try { await runScript(undefined, "from-folder", before + WHO); }
+    let outcome;
+    try { outcome = await runScript(undefined, "from-folder", before + WHO); }
     finally { process.chdir(start); }
+    if (refused) assert.match("failure" in outcome ? outcome.failure.message : "answered", /refused/u);
+    else assert.ok("answer" in outcome && !("failure" in outcome), JSON.stringify(outcome));
     rmSync(folder, { recursive: true });
     assert.equal(existsSync(folder), false);
   }
@@ -105,7 +108,7 @@ void test("a folder a default call ran from can be deleted, whether the call suc
 void test("the default helper gets the environment and folder of the moment of the call", windowsOnly, async () => {
   const start = process.cwd();
   const folder = mkdtempSync(join(tmpdir(), "cairn-call-folder-"));
-  const first = who("Start-Sleep -Milliseconds 200\n");
+  const first = who();
   process.env.CAIRN_DEFAULT_PROBE = "at-call";
   process.chdir(folder);
   const queued = who();

@@ -514,9 +514,10 @@ export type NativeFileHelperDependencies = Readonly<{
 const nativeFileHelper = new AsyncLocalStorage<ScriptSession>();
 
 /**
- * Runs `work` with one Windows helper answering every `inspectNativeFile` call that passes no dependencies of its own,
- * so a check costs a request instead of a PowerShell start. Each check still runs when its caller makes it. A helper
- * that dies, hangs or returns malformed output makes that check and every later one unreadable. Elsewhere it just runs `work`.
+ * Runs `work` with one Windows helper answering every `inspectNativeFile` call that injects no runner and names no
+ * platform but the real one, so a check costs a request instead of a PowerShell start. Each check still runs when its
+ * caller makes it. A helper that dies, hangs or returns malformed output makes that check and every later one
+ * unreadable. Elsewhere it just runs `work`.
  */
 export async function withNativeFileHelper<T>(work: () => Promise<T>, dependencies: NativeFileHelperDependencies = {}): Promise<T> {
   if ((dependencies.platform ?? process.platform) !== "win32" || nativeFileHelper.getStore() !== undefined) return work();

@@ -610,6 +610,7 @@ $keep = @('PSMODULEPATH', 'PSEXECUTIONPOLICYPREFERENCE')
 $realIn = [Console]::In; $realOut = [Console]::Out; $realError = [Console]::Error
 while ($null -ne ($line = $realIn.ReadLine())) {
   $requestId = -1
+  $answer = $null
   try {
     $request = ConvertFrom-Json -InputObject $line
     $requestId = [int]$request.id
@@ -649,11 +650,16 @@ while ($null -ne ($line = $realIn.ReadLine())) {
       [Console]::SetIn($realIn); [Console]::SetOut($realOut); [Console]::SetError($realError)
       $shell.Dispose(); $runspace.Dispose()
     }
-    Emit @{ exitCode = $exitCode; stdout = $output.ToString(); stderr = $errors.ToString() }
+    $answer = @{ exitCode = $exitCode; stdout = $output.ToString(); stderr = $errors.ToString() }
   } catch {
     [Console]::SetIn($realIn); [Console]::SetOut($realOut); [Console]::SetError($realError)
-    Emit @{ status = 'failed'; step = 'script-host'; message = $_.Exception.Message }
-  } finally { [Environment]::CurrentDirectory = [Environment]::SystemDirectory }
+    $answer = @{ status = 'failed'; step = 'script-host'; message = $_.Exception.Message }
+  }
+  # Leave the caller's folder before answering: the caller may delete it as soon as it has the answer.
+  try { [Environment]::CurrentDirectory = [Environment]::SystemDirectory }
+  catch { $realError.WriteLine('could not leave the request folder: ' + $_.Exception.Message) }
+  try { Emit $answer }
+  catch { Emit @{ status = 'failed'; step = 'script-host'; message = $_.Exception.Message } }
 }
 `;
 
