@@ -1395,9 +1395,25 @@ void test("a freed onboarding claim admits the next start, also after a host res
   const path = join(folder, "lane-attempts.sqlite");
   let pool = openOnboardingPool(path);
   context.after(async () => { pool.close(); await rm(folder, { recursive: true, force: true }); });
+  // Stopped before launch: done, and still saved with its claim.
+  const stopped = onboardingStart(pool, 3, onboarding);
+  const stoppedHold = stopped.reserve();
+  stoppedHold.beforeCreate();
+  stoppedHold.closed();
+  stoppedHold.finish();
+  const saved = () => {
+    const store = new DatabaseSync(path, { readOnly: true });
+    try {
+      return store.prepare("SELECT state FROM lane_attempts WHERE request_id = ?").get(stoppedHold.id)?.["state"];
+    } finally { store.close(); }
+  };
+  const done = saved();
+  assert.match(String(done), /"onboarding"/u);
   const { hold } = sendOnboarding(pool, 1);
   observe(pool, 1, true);
-  assert.equal(pool.releaseOnboardingClaim(onboarding.repository), 1);
+  const freed = pool.releaseOnboardingClaim(onboarding.repository);
+  assert.equal(saved(), done);
+  assert.equal(freed, 1);
   assert.equal(pool.releaseOnboardingClaim(onboarding.repository), 0);
   // The attempt itself runs on: its lane is still credited.
   assert.equal(pool.credits(nodeId).has(hold.id), true);

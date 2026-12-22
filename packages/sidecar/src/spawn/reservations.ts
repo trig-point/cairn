@@ -534,7 +534,9 @@ export class LaneReservations {
     };
   }
 
-  // A claim lasts until its attempt is done. A new session in the pane or a stamped close time does not end either.
+  // A claim ends when its attempt is done or the operator frees it; a newer pull request number is another claim.
+  // A lane the host has seen is done once its pane is gone. An unseen start waits for release or proof it is over.
+  // A new session in the pane or a stamped close time does not end a claim.
   private requireUnclaimed(claim: OnboardingClaim): void {
     // Saving a claim that cannot be read back would stop the store from opening.
     if (!isOnboardingClaim(claim)) throw new ReservationRefused("Invalid onboarding claim");
