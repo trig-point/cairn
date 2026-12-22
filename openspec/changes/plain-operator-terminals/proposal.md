@@ -17,11 +17,11 @@ Out of scope: terminals for lanes or other people, terminals on machines that ar
 
 ### New Capabilities
 
-None. The requirements belong to existing capabilities.
+- `plain-operator-terminals`: who may use a plain terminal, what kind of shell it is, and what the operator can do with it on the page.
 
 ### Modified Capabilities
 
-- `wire-contract` and `session-lease` in `openspec/changes/cross-machine-control-plane` hold the requirements for terminals: "A plain terminal is a Herdr pane" and what others see of its pane. Each pull request updates the part it changes there. This change holds the plan and the tasks.
+None here. The messages and checks are requirements of `wire-contract` and `session-lease` in `openspec/changes/cross-machine-control-plane`, and each pull request updates the part it changes there.
 
 ## Impact
 
