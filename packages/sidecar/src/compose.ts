@@ -1592,7 +1592,8 @@ async function composeStartedSidecar(
   const linearVault = linearConnectionsVault(vaultDirectory);
   const linearQuota = new LinearQuota(() => new Date());
   const stampsTickets = stampCheck({ hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) });
-  const trackedWork = await startTrackedWork({ config, statePath, diagnostics, ownerAccess: ownerAccessFor(githubVault), readyOwners: readyOwnersFor(githubVault), quota: linearQuota, linearVault,
+  const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
+  const trackedWork = await startTrackedWork({ onKeelSource: recordKeelSource, config, statePath, diagnostics, ownerAccess: ownerAccessFor(githubVault), readyOwners: readyOwnersFor(githubVault), quota: linearQuota, linearVault,
     keelNotices: { reports: reportPrompts, fleet: () => readFleet(consumer, stampsTickets, machineNameFor), director: () => directorNoticeTarget(consumer, readDesignatedDirector()) } });
   seedRepositories(repositories, trackedWork.access?.store());
   const router = new MessageRouter({
@@ -1638,7 +1639,7 @@ async function composeStartedSidecar(
         freeLanes: () => reservations?.freeLanes(admissionGate.availability() !== "available" ? undefined : {
           admitted: machineRegistry.snapshot.admitted.map((member) => member.nodeId), connected: new Set(uplink?.controlNodeIds() ?? []),
         }) ?? { kind: "unknown" },
-        onKeelSource: repository => repositories?.record(repository, new Date().toISOString()),
+        onKeelSource: recordKeelSource,
       }),
     },
     acceptingUsage: () => acceptingUsage,
@@ -1710,7 +1711,7 @@ async function composeStartedSidecar(
     ];
   };
   const actionsActivity = new GitHubActionsActivity(config.sidecar.githubActions, undefined, undefined,
-    (repository, at) => repositories?.record(repository, at, "github-actions"));
+    (repository, at) => repositories?.record(repository, at));
   const readOccupancy = (maxLoadAgeMs = loadFreshness): FleetOccupancyReport => {
     const occupancy = readFleetOccupancy(
       consumer.occupancyInventory(),

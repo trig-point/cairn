@@ -36,12 +36,9 @@ export type RepositoryListing =
   | Readonly<{ kind: "unreadable" }>;
 
 /** Takes a repository in any accepted form; one that names no repository changes nothing. */
-function sighted(document: ArchitectureDocument, input: string, at: string, source?: string): ArchitectureDocument | undefined {
+function sighted(document: ArchitectureDocument, input: string, at: string): ArchitectureDocument | undefined {
   const repository = normalizeRepositoryKey(input);
-  if (repository === undefined) return undefined;
-  const next = withSighting(document, repository, at);
-  if (next === undefined || source === undefined) return next;
-  return { ...next, repositories: { ...next.repositories, [repository]: { ...next.repositories[repository]!, source } as Sighting } };
+  return repository === undefined ? undefined : withSighting(document, repository, at);
 }
 
 /** The one owner of the architecture store: writes queue here, off the start path, and never reject. */
@@ -57,8 +54,8 @@ export class ArchitectureStore {
     this.#diagnostics = diagnostics;
   }
 
-  public record(repository: string, at: string, source?: string): void {
-    this.#update(document => sighted(document, repository, at, source));
+  public record(repository: string, at: string): void {
+    this.#update(document => sighted(document, repository, at));
   }
 
   /** Adds one source's sightings and its marker in a single write; a marked source is not read again. */

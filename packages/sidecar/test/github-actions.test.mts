@@ -153,3 +153,14 @@ void test("a successful Actions read records a sighting of the configured reposi
   await failed.activity.refresh();
   assert.deepEqual(failed.sightings, []);
 });
+
+void test("Actions records a sighting at most once an hour", async () => {
+  const { activity, sightings, advance } = fixture();
+  await activity.refresh();
+  advance(3_599_999);
+  await activity.refresh();
+  assert.equal(sightings.length, 1);
+  advance(1);
+  await activity.refresh();
+  assert.equal(sightings.length, 2);
+});

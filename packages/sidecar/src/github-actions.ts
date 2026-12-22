@@ -14,6 +14,7 @@ const PAGE_SIZE = 100;
 const RUNNER_REQUEST_LIMIT = 8;
 const JOB_REQUEST_LIMIT = 32;
 const POLL_MS = 60_000;
+const SIGHTING_INTERVAL_MS = 60 * POLL_MS;
 const POLL_TIMEOUT_MS = 10_000;
 const FRESHNESS_MS = 2 * POLL_MS;
 const RATE_LIMIT_FALLBACK_MS = 5 * POLL_MS;
@@ -198,6 +199,7 @@ export class GitHubActionsActivity {
   private sample: Sample | undefined;
   private pending: Promise<void> | undefined;
   private retryAt = 0;
+  private sightingAt = 0;
 
   constructor(
     config: ActionsConfig | undefined,
@@ -269,7 +271,9 @@ export class GitHubActionsActivity {
     });
     if (this.shutdown.signal.aborted) return;
     this.sample = { at, observedAt, runners, jobs };
-    if (answered) this.onRead(config.repository, observedAt);
+    if (!answered || at < this.sightingAt) return;
+    this.sightingAt = at + SIGHTING_INTERVAL_MS;
+    this.onRead(config.repository, observedAt);
   }
 
   read(nodeIds: readonly string[]) {

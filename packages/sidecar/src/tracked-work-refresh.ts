@@ -1,7 +1,8 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { CairnConfig } from "@cairn/contract/config";
 import { describeLockRefusal, tryTakeRunLock } from "@cairn/host-service";
-import { isFinalMergeSnapshot, type CompletionObservation, type EvidenceRole, type ExternalRef, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
+import { isDeepStrictEqual } from "node:util";
+import { isFinalMergeSnapshot, type CompletionObservation, type EvidenceRole, type ExternalRef, type KeelSource, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "./github-access.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
 import { LinearTeamKeys, readsTeamKeys } from "./linear-team-keys.ts";
@@ -44,6 +45,8 @@ export type TrackedWorkRefresherOptions = Readonly<{
   notices?: KeelNotices | undefined;
   /** Filled at each connection's pass. */
   teamKeys?: LinearTeamKeys | undefined;
+  /** Called when a project read first brings a Keel link, or brings a different one. */
+  onKeelSource?: ((repository: string) => void) | undefined;
 }>;
 
 /** One PR and the scope each current completed member's link gives it; `completedAt` is the latest of those completions. */
@@ -117,6 +120,7 @@ export class TrackedWorkRefresher {
   readonly #mergeFailures = new Map<string, number>();
   readonly #notices: KeelNotices | undefined;
   readonly #teamKeys: LinearTeamKeys | undefined;
+  readonly #onKeelSource: (repository: string) => void;
 
   constructor(options: TrackedWorkRefresherOptions) {
     this.#store = options.store;
@@ -131,6 +135,7 @@ export class TrackedWorkRefresher {
     this.#discover = options.discover ?? (() => {});
     this.#notices = options.notices;
     this.#teamKeys = options.teamKeys;
+    this.#onKeelSource = options.onKeelSource ?? (() => {});
   }
 
   start(): Promise<void> {
@@ -542,7 +547,9 @@ export class TrackedWorkRefresher {
       read = failedWith(error.reason);
     }
     if (signal.aborted) return undefined;
-    this.#commit(project.ticket, this.#keepKeelLink(ref, read.project), read.canonicalProjectId === undefined ? {} : { canonicalProjectId: read.canonicalProjectId });
+    const link = this.#keepKeelLink(ref, read.project);
+    const committed = this.#commit(project.ticket, link.project, read.canonicalProjectId === undefined ? {} : { canonicalProjectId: read.canonicalProjectId });
+    if (committed === "accepted" && link.changed !== undefined) this.#onKeelSource(link.changed.repository);
     const stored = this.#commit(membership.ticket, read.membership);
     const outcome = stored !== "accepted" ? stored : read.membership.outcome === "failed" ? read.membership.failure : read.membership.outcome;
     return { driver, stored: stored === "accepted" && read.membership.outcome === "read", outcome, cost: read.cost };
@@ -558,12 +565,17 @@ export class TrackedWorkRefresher {
     return failure !== undefined && "latest" in row && row.latest.failure === failure;
   }
 
-  /** A read that leaves the project's links out keeps the last confirmed Keel link; a read that finds none clears it. */
-  #keepKeelLink(ref: ExternalRef, project: RefreshResult<"project">): RefreshResult<"project"> {
-    if (project.outcome !== "read" || project.snapshot.keelSource !== undefined) return project;
+  /**
+   * A read that leaves the project's links out keeps the last confirmed Keel link; a read that finds none clears it.
+   * `changed` is a link the last confirmed read did not hold.
+   */
+  #keepKeelLink(ref: ExternalRef, project: RefreshResult<"project">): Readonly<{ project: RefreshResult<"project">; changed?: KeelSource }> {
+    if (project.outcome !== "read") return { project };
     const earlier = this.#store.readObservation(ref, { role: "project" });
     const kept = "confirmed" in earlier && earlier.confirmed?.outcome === "read" ? earlier.confirmed.snapshot.keelSource : undefined;
-    return kept === undefined ? project : { ...project, snapshot: { ...project.snapshot, keelSource: kept } };
+    const read = project.snapshot.keelSource;
+    if (read === undefined) return { project: kept === undefined ? project : { ...project, snapshot: { ...project.snapshot, keelSource: kept } } };
+    return read === null || isDeepStrictEqual(read, kept) ? { project } : { project, changed: read };
   }
 
   /**
@@ -841,6 +853,7 @@ export async function startTrackedWork(options: Readonly<{
   fetchRequest?: typeof fetch;
   /** The fleet, director and pane transport for outside-keel notices; without them none is sent. */
   keelNotices?: Pick<KeelNoticeOptions, "reports" | "fleet" | "director"> | undefined;
+  onKeelSource?: ((repository: string) => void) | undefined;
 }>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse }>> {
   const { quota, ownerAccess, linearVault: vault, diagnostics } = options;
   const configured = options.config.sidecar.linear?.connections;
@@ -913,7 +926,7 @@ export async function startTrackedWork(options: Readonly<{
   const notices = keelNoticesFor(store, options.keelNotices, diagnostics);
   const teamKeys = new LinearTeamKeys(diagnostics);
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, teamKeys });
+    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, teamKeys, onKeelSource: options.onKeelSource });
   void refresher?.start();
   discover();
   const linear: LinearConnectionsControl = {
