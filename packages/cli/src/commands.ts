@@ -53,7 +53,7 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
     context.print(command.problem);
     return 2;
   }
-  const { variant, keyChange } = command;
+  const { variant, keyChange, report } = command;
   const retryLine = `Retry: cairn model-gateway ${argumentsList.join(" ")}`;
   const progress = bindInstallProgress();
   const paths = resolveHostInstallPaths(context.environment, "");
@@ -103,7 +103,7 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
     context.print(retryLine);
     return 1;
   } catch (error) {
-    return await reportLoginFailure(keyChange === undefined ? variant : "gemini-key", error, context.print, retryLine, context.propagatePublicationFailure === true);
+    return await reportLoginFailure(report, error, context.print, retryLine, context.propagatePublicationFailure === true);
   } finally {
     attempt.lock.release();
   }
@@ -115,7 +115,8 @@ function parseGatewayCommand(args: readonly string[]) {
   if (variant === undefined) return { problem: usage(args[0]) };
   // Checked before anything echoes the arguments, in case a key was typed here.
   if (keyChange !== undefined && !isGatewayKeyFingerprint(keyChange.fingerprint)) return { problem: "Invalid Gemini key fingerprint." };
-  return { variant, keyChange };
+  const report: "default" | "gemini" | "gemini-key" = keyChange === undefined ? variant : "gemini-key";
+  return { variant, keyChange, report };
 }
 
 async function reportLoginFailure(variant: "default" | "gemini" | "gemini-key", error: unknown, print: (line: string) => void, retryLine: string, propagate: boolean): Promise<1> {
