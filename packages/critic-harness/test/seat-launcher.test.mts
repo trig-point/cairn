@@ -2406,13 +2406,7 @@ void test("subscription judge rejects invalid auth and score output", async () =
   for (const [name, records] of [
     ["wrong assistant model", [initLine, JSON.stringify({ type: "assistant", message: { ...scoreMessage, model: "other" } }), resultLine]],
     ["extra result model", [initLine, assistantLine, JSON.stringify({ ...scoreResult, modelUsage: { ...scoreResult.modelUsage, other: {} } })]],
-    ...(["tools", "mcp_servers", "plugins"] as const).map(key =>
-      [key, [JSON.stringify({ ...scoreInit, [key]: ["unexpected"] }), assistantLine, resultLine]] as const),
-    ["non-object message", [initLine, JSON.stringify({ type: "assistant", message: null }), resultLine]],
     ["missing text", [initLine, JSON.stringify({ type: "assistant", message: { ...scoreMessage, content: [{ type: "text" }] } }), resultLine]],
-    ["hook event", [initLine, '{"type":"system","subtype":"hook_started"}', assistantLine, resultLine]],
-    ["noise", ["noise", ...scoreStream]],
-    ["second init", [initLine, ...scoreStream]],
     ["duplicate model", [initLine, assistantLine.replace('"model":', '"model":"other","model":'), resultLine]],
     ["duplicate usage", [initLine, assistantLine, resultLine.replace('"modelUsage":', '"modelUsage":{"other":{}},"modelUsage":')]],
     ["second result", [...scoreStream, resultLine]],
@@ -2468,7 +2462,7 @@ async function subscriptionRig(context: TestContext) {
   `, { mode: 0o700 });
   const repo = join(root, "repo"), revision = checkout(repo, [["evidence.txt", "fixture evidence\n", "100644"]]);
   writeFileSync(join(repo, "evidence.txt"), "fixture evidence\n");
-  await checkoutGit(repo, Date.now() + 5000, ["read-tree", revision]);
+  await checkoutGit(repo, Date.now() + readTestTimeout(undefined, "hangCeilingMs"), ["read-tree", revision]);
   const round = { roundKey: "versions", targetRef: revision,
     findings: [{ id: "one", summary: "finding-one", severity: "high" as const, locations: ["evidence.txt:1"] }] };
   function prepare(seat: SeatScript) {

@@ -47,13 +47,12 @@ interface SubscriptionWork {
 }
 
 const unavailable = () => new Error("Subscription judge seat could not be qualified");
-const invalidOutput = () => new InvalidScorerOutputError("Subscription judge output was invalid");
 const refused = (label: string) => `Subscription judge output was invalid: ${label}`;
 const usageLimit = "Claude usage limit reached";
 const childFailed = "Subscription judge child failed";
 const probeFailed = "Subscription judge probe failed";
 
-/** A refusal carries one of this file's labels, so a recorded reason never repeats the child's text. */
+/** A refusal is one of this file's labels; the one child text in any is an event's type and subtype, limited by eventName. */
 class ScoreRefusal extends Error {
   readonly label: string;
   constructor(label: string, options?: ErrorOptions) {
@@ -67,19 +66,15 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-function object(value: unknown): Record<string, unknown> {
-  if (!isObject(value)) throw invalidOutput();
-  return value;
-}
-
 function empty(value: unknown): boolean {
   return Array.isArray(value) && value.length === 0;
 }
 
 function parseUniqueObject(line: string): Record<string, unknown> {
-  let value: Record<string, unknown>;
-  try { value = object(JSON.parse(line)); }
+  let value: unknown;
+  try { value = JSON.parse(line); }
   catch (error) { throw new ScoreRefusal("a line was not a JSON object", { cause: error }); }
+  if (!isObject(value)) throw new ScoreRefusal("a line was not a JSON object");
   const containers: (Set<string> | undefined)[] = [];
   // JSON.parse already validated syntax. Decode key tokens to catch escaped aliases.
   for (const [token] of line.matchAll(/"(?:[^"\\]|\\[\s\S])*"\s*:?|[{}[\]]/gu)) {

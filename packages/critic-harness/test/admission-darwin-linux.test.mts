@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { setImmediate as checkpoint } from "node:timers/promises";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
-import { superviseJudgeSeat } from "../src/judge-seat-supervisor.ts";
+import { ReviewCapacityUnavailable, superviseJudgeSeat } from "../src/judge-seat-supervisor.ts";
 import { provisionReviewAdmission, ReviewAdmission } from "../src/review-admission/admission.ts";
 import { reviewBootIdentity, reviewProcessIdentity } from "../src/review-admission/admission-host.ts";
 import { inspectReviewProcess, observeCalibrationProcesses, reviewProcessCensus, signalCalibrationProcess } from "../src/review-admission/calibration-processes.ts";
@@ -196,7 +196,9 @@ void test("paid admission fences late permits and keeps ownership until group dr
   await assert.rejects(admit("shrunk", { async work(permit) {
     database.exec("DELETE FROM calibration");
     await permit.launch(fixture, { record: () => assert.fail("child received go after capacity shrank"), finish: complete });
-  } }), /Review capacity unavailable/u);
+  } }), (error: unknown) => error instanceof ReviewCapacityUnavailable && error.message === "Review capacity unavailable");
+  assert.deepEqual(phases(), ["running"]);
+  await assert.rejects(admit("full", { work: () => assert.fail("a full machine entered work") }), ReviewCapacityUnavailable);
   assert.deepEqual(phases(), ["running"]);
   assert.equal(database.prepare("SELECT 1 FROM calibration").get(), undefined);
   database.exec("DELETE FROM panels WHERE id='other'");

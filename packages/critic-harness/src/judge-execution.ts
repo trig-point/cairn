@@ -14,7 +14,7 @@ import {
 
 export { resolveJudgeTier } from "./judge-config.ts";
 export { JudgeBudgetExhaustedError } from "./judge-scorer.ts";
-export { JudgeSeatFailure } from "./judge-seat-supervisor.ts";
+export { JudgeSeatFailure, ReviewCapacityUnavailable } from "./judge-seat-supervisor.ts";
 export {
   JudgeRoundBudget, JudgeRoundTooLargeError, skipJudgeShares, subscriptionJudgeShares,
   type JudgeClock, type JudgeRoundShares, type PlannedSeatWindow,

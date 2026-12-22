@@ -10,7 +10,7 @@ import {
 } from "@cairn/contract/judge-history";
 import { judgeRoundInput } from "@cairn/contract/review-history-tools";
 import {
-  executeRecordedJudgeRound, JudgeBudgetExhaustedError, JudgeRoundTooLargeError, JudgeSeatFailure, resolveJudgeTier, zeroJudgeCost, type SubscriptionRound, type JudgeExecutionOptions, type JudgeTier,
+  executeRecordedJudgeRound, JudgeBudgetExhaustedError, JudgeRoundTooLargeError, JudgeSeatFailure, resolveJudgeTier, ReviewCapacityUnavailable, zeroJudgeCost, type SubscriptionRound, type JudgeExecutionOptions, type JudgeTier,
 } from "@cairn/critic-harness/judge-execution";
 
 export type JudgeHistoryCall = (operation: ReviewHistoryOperation, signal?: AbortSignal) => Promise<ReviewHistoryResult>;
@@ -532,7 +532,7 @@ function seatFailureCode(error: unknown): JudgeSeatFailure["code"] {
 
 /** Nothing was claimed or written, so the refusal is the whole outcome. A plain error can quote a path. */
 function refusedBeforeClaim(error: unknown): SubscriptionJudgeResult {
-  if (error instanceof JudgeRoundTooLargeError || error instanceof JudgeBudgetExhaustedError) throw error;
+  if (error instanceof JudgeRoundTooLargeError || error instanceof JudgeBudgetExhaustedError || error instanceof ReviewCapacityUnavailable) throw error;
   const code = seatFailureCode(error);
   if (code === "budget_exhausted") throw new JudgeBudgetExhaustedError(error instanceof Error ? error.message : code);
   const message = error instanceof JudgeSeatFailure ? error.message : "Subscription judge seat unavailable";

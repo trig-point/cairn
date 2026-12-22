@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { ReviewHistoryOperation } from "@cairn/contract/fleet";
 import { judgeClaimReply, type JudgeOwner, type JudgeWriteRequest } from "@cairn/contract/judge-history";
 import { test } from "node:test";
-import { JudgeBudgetExhaustedError, JudgeSeatFailure } from "@cairn/critic-harness/judge-execution";
+import { JudgeBudgetExhaustedError, JudgeSeatFailure, ReviewCapacityUnavailable } from "@cairn/critic-harness/judge-execution";
 import type { TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
 import { dispatchBackfillPreview, dispatchReviewHistoryTool, dispatchScorecardVerify, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readJudgePreflight, writeReviewMutation } from "../src/index.ts";
@@ -1562,7 +1562,7 @@ const versionRefusal = "Subscription judge needs Claude Code 2.1.330 or later, f
 
 void test("a subscription seat refused before its claim answers with a failed run and writes nothing", async context => {
   const world = memberJudge(context);
-  const unreadable = Object.assign(new Error("ENOENT: no such file or directory, lstat '/home/someone/models.env'"), { code: "ENOENT" });
+  const unreadable = Object.assign(new Error("ENOENT: no such file or directory, lstat '/srv/judge/models.env'"), { code: "ENOENT" });
   for (const [error, message] of [
     [new JudgeSeatFailure("transport_failed", versionRefusal), versionRefusal],
     [unreadable, "Subscription judge seat unavailable"],
@@ -1574,6 +1574,7 @@ void test("a subscription seat refused before its claim answers with a failed ru
   for (const error of [new JudgeSeatFailure("budget_exhausted", "budget_exhausted"), new DOMException("late", "TimeoutError")]) {
     await assert.rejects(world.judge(refusingSeat(error)), JudgeBudgetExhaustedError, error.name);
   }
+  await assert.rejects(world.judge(refusingSeat(new ReviewCapacityUnavailable())), ReviewCapacityUnavailable);
   assert.deepEqual(world.writes, []);
 });
 

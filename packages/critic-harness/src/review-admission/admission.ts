@@ -15,6 +15,7 @@ import { IncompleteReviewProcessCensus, inspectCalibrationLaunch, observeCalibra
   type CalibrationLaunch, type ProcessBaseline, type ReviewProcessRows } from "./calibration-processes.ts";
 import { checkPaidReviewTime, withPaidReviewPermit, type PaidReviewPermit, type PaidReviewWindow } from "./paid-admission.ts";
 import { readRecoveryPlan, recoveredHost, type RecoveryProbe } from "./calibration-recovery.ts";
+import { ReviewCapacityUnavailable } from "../judge-seat-supervisor.ts";
 
 const databaseName = "admission.sqlite";
 const lockName = "launch.lock";
@@ -380,7 +381,7 @@ export class ReviewAdmission {
       if (unknown) throw new Error(unknownOwnership);
       this.database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES (?,?,?,?,?,'queued')")
         .run(id, owner.boot, owner.pid, owner.birth, profile);
-      if (!this.eligible(this.panel(id))) throw new AdmissionRefusal("Review capacity unavailable");
+      if (!this.eligible(this.panel(id))) throw new ReviewCapacityUnavailable();
       this.setPhase(id, "reserved");
       checkPaidReviewTime(window, signal);
     }, false, this.observe(remaining));
@@ -413,7 +414,7 @@ export class ReviewAdmission {
 
   private checkPaidCapacity(panel: Panel): void {
     if (panel.phase === "reserved" && !this.eligible(panel)) {
-      throw new AdmissionRefusal("Review capacity unavailable");
+      throw new ReviewCapacityUnavailable();
     }
   }
 
