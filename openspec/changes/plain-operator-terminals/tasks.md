@@ -1,0 +1,55 @@
+# Tasks
+
+Each checkbox maps to one implementation PR. The protection comes first, so nothing can open a terminal before lanes are kept out of it. After 2.1, tasks 2.2, 2.3 and 2.4 can run at the same time. The epic CAI-6459 is never worked on directly.
+
+## 1. The connector and the protection
+
+- [x] 1.1 The connector opens and lists plain terminals in Herdr, and checks a pane's identity before it writes
+  Landed in #148, merged as `87002f8ec`.
+- [x] 1.2 Scripts prove the terminal actions against a real Herdr, a Herdr restart included
+  Landed in #162, merged as `299787577`.
+- [x] 1.3 Only the operator can reach a pane that belongs to a plain terminal
+  Landed in #167, merged as `b9f1bcfab`.
+- [x] 1.4 Lanes never see an agent that runs inside a plain terminal
+  Landed in #179, merged as `e9899ea26`.
+- [x] 1.5 The connector closes a terminal by ending its whole Herdr workspace, after the identity check
+  Landed in #186, merged as `fef751f53`.
+
+## 2. The operator's messages
+
+- [ ] 2.1 The sidecar opens, lists and closes plain terminals for the operator, and completes every open it sent
+  Tests: a retried open gives one terminal; a lost reply is recovered; a list stops when operator access ends; an older connector is refused by name.
+- [ ] 2.2 A terminal stays closed to lanes after the operator moves its pane to another workspace in Herdr
+  Tests: a moved pane keeps its row under the new pane ID; a lane is refused at the new pane; a pane that is really gone still loses its row.
+- [ ] 2.3 The operator can watch, resize and scroll back a terminal
+  Tests: a pane that is gone ends the stream with its reason; resizes, a refresh, a reconnect and a close arrive while the identity check runs; a stream stops when operator access ends.
+- [ ] 2.4 The operator can type and paste, and every key reaches the shell as the browser sent it
+  Tests: a paste of several lines arrives as one write; the word "up" is text and Ctrl+L works; two quick writes keep their order; a write waits for the fence.
+
+## 3. The page
+
+- [ ] 3.1 Cairn Web opens a terminal from the Spawn form and lists it in the rail
+  Tests: the form sends machine, folder and label only; a machine without support says to update Cairn there; a closed terminal leaves the rail; the page builds no agent route.
+- [ ] 3.2 An Operator Ask runs an approved command in a terminal that closes itself
+  Its approach is reviewed before it is built. The command, the machine and the folder are fixed when the ask is posted, and it runs only after the operator's click.
+
+## Keel
+
+```json keel
+{
+  "version": 1,
+  "tasks": [
+    { "task": "1.1", "ticket": "CAI-6464", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.2", "ticket": "CAI-6469", "noPr": null, "dependsOn": ["1.1"], "complexity": "standard", "gate": "none" },
+    { "task": "1.3", "ticket": "CAI-6465", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "1.4", "ticket": "CAI-6485", "noPr": null, "dependsOn": ["1.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "1.5", "ticket": "CAI-6506", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.1", "ticket": "CAI-6466", "noPr": null, "dependsOn": ["1.3", "1.4", "1.5"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.2", "ticket": "CAI-6519", "noPr": null, "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" },
+    { "task": "2.3", "ticket": "CAI-6507", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.4", "ticket": "CAI-6508", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.1", "ticket": "CAI-6467", "noPr": null, "dependsOn": ["2.1", "2.2", "2.3", "2.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.2", "ticket": "CAI-6474", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" }
+  ]
+}
+```
