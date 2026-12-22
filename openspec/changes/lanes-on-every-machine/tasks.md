@@ -335,7 +335,7 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
 - [x] 8.2 CAI-6233 cairn lane start --ticket approves through agent-config's ticket check entry point (depends on: 8.1)
   - Done (cairn #3211 merged, 0f9987f49).
 - [ ] 8.3 CAI-6234 cairn lane start --pane starts a briefed lane in an existing Herdr pane
-- [ ] 8.4 CAI-6235 agent-config: every skill, director dispatch and plane-agent-check start lanes with cairn lane start (depends on: 8.2, 8.3)
+- [ ] 8.4 CAI-6235 agent-config: every skill, director dispatch and plane-agent-check start lanes with cairn lane start (depends on: 8.2, 8.3, 8.13)
 - [ ] 8.5 CAI-6236 agent-config: delete lane-start.mts and its tests (depends on: 8.4, 8.7)
 - [ ] 8.6 CAI-6237 Source cut: Cairn drops what it kept only for agent-config's lane-start.mts (depends on: 8.5)
 - [x] 8.7 CAI-6301 The connector sets CAIRN_AGENT_KIND and CLAUDE_CODE_AUTO_COMPACT_WINDOW at agent.start (depends on: 8.10)
@@ -346,6 +346,9 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
   - Canceled: no code. A director's name ends in "-director", and since #191 (88699da03) that is right on every resume path.
 - [x] 8.10 CAI-6318 Starts, restarts and resumes send the agent's role and parent on agent.start as known, none or unknown
   - Standard. Part A of 8.7, split off cairn #3207 at 856 lines; 8.7 keeps the connector pane stamping and waits for it. Linear: CAI-6318 blocks CAI-6301.
+- [ ] 8.11 CAI-6528 agent-config: lane-ticket-check.mts refuses a lane whose kind, model or effort is not the ladder's for its ticket
+- [ ] 8.12 CAI-6530 agent-config: lane-ticket-check.mts answers a start without a ticket
+- [ ] 8.13 CAI-5556 cairn lane start asks the installed checker about every new start and passes its name and pins (depends on: 8.11, 8.12)
 
 ## 9. Gemini lane state and the Fleet restart menu
 
@@ -512,13 +515,16 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
     { "task": "8.1", "ticket": "CAI-6232", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "8.2", "ticket": "CAI-6233", "noPr": null, "dependsOn": ["8.1"], "complexity": "standard", "gate": "none" },
     { "task": "8.3", "ticket": "CAI-6234", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "8.4", "ticket": "CAI-6235", "noPr": null, "dependsOn": ["8.2", "8.3"], "complexity": "standard", "gate": "none" },
+    { "task": "8.4", "ticket": "CAI-6235", "noPr": null, "dependsOn": ["8.2", "8.3", "8.13"], "complexity": "standard", "gate": "none" },
     { "task": "8.5", "ticket": "CAI-6236", "noPr": null, "dependsOn": ["8.4", "8.7"], "complexity": "standard", "gate": "none" },
     { "task": "8.6", "ticket": "CAI-6237", "noPr": null, "dependsOn": ["8.5"], "complexity": "standard", "gate": "none" },
     { "task": "8.7", "ticket": "CAI-6301", "noPr": null, "dependsOn": ["8.10"], "complexity": "standard", "gate": "none" },
     { "task": "8.8", "ticket": "CAI-6302", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
     { "task": "8.9", "ticket": "CAI-6304", "noPr": null, "dependsOn": ["8.7"], "complexity": "standard", "gate": "none" },
     { "task": "8.10", "ticket": "CAI-6318", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "8.11", "ticket": "CAI-6528", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "8.12", "ticket": "CAI-6530", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "8.13", "ticket": "CAI-5556", "noPr": null, "dependsOn": ["8.11", "8.12"], "complexity": "judgment", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6004", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6214", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-6215", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },

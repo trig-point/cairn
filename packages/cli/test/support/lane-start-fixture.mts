@@ -57,6 +57,11 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
   };
   const environment: NodeJS.ProcessEnv = { ...process.env, HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
   delete environment.HERDR_PANE_ID;
+  // Every start asks the installed lane checker, so no case may see the developer's own agent-config.
+  const machineUserInfo = os.userInfo;
+  os.userInfo = (() => ({ ...machineUserInfo(), homedir: root })) as typeof os.userInfo;
+  syncBuiltinESMExports();
+  cleanups.push(() => { os.userInfo = machineUserInfo; syncBuiltinESMExports(); return Promise.resolve(); });
   const state = { type: "agent.state", state: "waiting", sessionId: "session", questionId: null, parentAgentId: null } as const;
   const parent = { ...state, nodeId: "host", name: "crew-orch", paneId: "p-orch", agentId: "parent", occurrenceId: "parent-occurrence" };
   const alternate = { ...parent, name: "another-orch", agentId: "other-parent", occurrenceId: "other-parent-occurrence" };
@@ -176,7 +181,8 @@ export async function writeApprovalChecker(fixture: LaneStartFixture) {
   await writeFile(join(fixture.tooling, "lane-ticket-check.mts"), "");
   await writeFile(join(fixture.tooling, "run.mts"), 'import { writeFileSync } from "node:fs";\n'
     + 'if (process.env.CAIRN_TEST_APPROVAL_ARGV !== undefined) writeFileSync(process.env.CAIRN_TEST_APPROVAL_ARGV, JSON.stringify(process.argv.slice(2)));\n'
-    + 'if (process.env.CAIRN_TEST_APPROVAL === undefined) process.exitCode = 1; else process.stdout.write(process.env.CAIRN_TEST_APPROVAL);\n');
+    + 'const answer = process.argv.includes("--ticket") ? process.env.CAIRN_TEST_APPROVAL : "start approved\\n";\n'
+    + 'if (answer === undefined) process.exitCode = 1; else process.stdout.write(answer);\n');
   fixture.environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\n";
 }
 
