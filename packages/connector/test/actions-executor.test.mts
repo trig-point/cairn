@@ -786,7 +786,10 @@ async function windowsFallbackHookTrust(context: TestContext, winner: string) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-hook-shim-")));
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, winner);
-  await copyFile(process.execPath, path);
+  // A script winner resolves to a codex.exe, so the two names differ as they do for an npm shim.
+  const program = winner.endsWith(".ps1") ? join(root, "codex.exe") : path;
+  await copyFile(process.execPath, program);
+  if (program !== path) symlinkSync(program, path, "file");
   const decision = [...pluginSwitchOff, CODEX_HOOK_TRUST_BYPASS_FLAG];
   const diagnostics: string[] = [];
   const world = actionWorld(new FakeDaemonClient(), { platform: "win32", diagnostics, identities: {

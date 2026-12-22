@@ -215,7 +215,10 @@ function hookTrustFixture(
       assert.ok(diagnostics.includes("Codex hook trust: " + expected[hookTrust]), diagnostics.join("\n"));
       assert.equal(appServer.children.length, hookTrust === "plugin" ? 2 : hookTrust === "home" || hookTrust === "project" ? 1 : 0);
       // Only the plugin switch-off carries a double quote, and a native codex.exe keeps it.
-      if ("windowsShell" in scenario) assert.equal(args.some(arg => String(arg).includes("\"")), hookTrust === "plugin");
+      const switchOff = hookTrust === "plugin" ? ["-c", `hooks.state={${JSON.stringify(hooks.at(-1)?.key)}={enabled=false}}`] : [];
+      if ("windowsShell" in scenario) {
+        assert.deepEqual(args.flatMap((arg, index) => String(arg).includes("\"") ? args.slice(index - 1, index + 1) : []), switchOff);
+      }
       if (appServer.children[0] !== undefined) {
         assert.deepEqual(appServer.children[0].requests.at(-1)?.params, { cwds: [asPanePath(cwd)] });
       }
