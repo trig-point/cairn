@@ -224,7 +224,7 @@ function outcomes(tree: TreeNode): string[] {
   const visit = (node: TreeNode): void => {
     const glossary = node.data?.["glossary"] as { term: string } | undefined;
     if (node.tagName === "a") found.push(`link ${String(node.properties?.["href"])}`);
-    if (node.properties?.["dataChatPath"] !== undefined) found.push(`path ${String(node.properties["dataChatPath"])}`);
+    if (node.properties?.["dataChatPath"] !== undefined) found.push(`path ${node.properties["dataChatPath"] as string}`);
     if (glossary !== undefined) found.push(`term ${glossary.term}`);
     node.children?.forEach(visit);
   };
