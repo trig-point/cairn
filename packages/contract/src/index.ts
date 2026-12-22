@@ -179,6 +179,10 @@ export { isLinearKey, LINEAR_CONNECTIONS_PATH, LINEAR_CONNECTION_NAME_MAX, LINEA
 export { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, githubAccessResponseSchema, type GitHubAccessChange, type GitHubAccessRow } from "./github-access.ts";
 export { PROVIDER_SETTINGS_PATH, providerModeChangeSchema, providerModesConfigSchema, requestProviderModes, type ProviderModeChange, type ProviderModes } from "./provider-settings.ts";
 export { RECENT_LANES_LIMIT, RECENT_LANES_PATH, recentClosedLanesResponseSchema, requestRecentClosedLanes, type RecentClosedLane } from "./recent-lanes.ts";
+export {
+  LINEAR_TICKET_PATH, linearTicketResponseSchema, requestLinearTicket,
+  type LinearTicket, type LinearTicketRefusal, type LinearTicketResponse,
+} from "./linear-ticket.ts";
 export { LINEAR_TEAM_KEYS_PATH, linearTeamKeysResponseSchema, requestLinearTeamKeys, type LinearTeamKey, type LinearTeamKeysResponse } from "./linear-team-keys.ts";
 export { normalizeRepositoryKey } from "./repository-key.ts";
 export { repositoryListResponseSchema, repositoryMapResponseSchema, type RepositoryMapResponse, type RepositoryRow } from "./repository-maps.ts";

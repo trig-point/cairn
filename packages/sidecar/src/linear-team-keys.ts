@@ -50,6 +50,11 @@ export class LinearTeamKeys {
     return running?.done ?? Promise.resolve();
   }
 
+  /** Whether the connection's own last read holds the team key. */
+  holds(connectionId: string, teamKey: string): boolean {
+    return this.#last.get(connectionId)?.teamKeys.includes(teamKey) === true;
+  }
+
   /** The keys of the named connections, and whether any of them has never been read. */
   list(connectionIds: readonly string[]): Readonly<{ teams: LinearTeamKey[]; unread: boolean }> {
     const workspaces = new Map<string, Set<string>>();

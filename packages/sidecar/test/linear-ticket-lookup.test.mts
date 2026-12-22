@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { LINEAR_TICKET_PATH, linearTicketResponseSchema, type LinearTicket } from "@cairn/contract";
+import { exportJWK, generateKeyPair, createLocalJWKSet, SignJWT } from "jose";
+import { KeptReads, chooseTicketConnection, createTicketLookUp, type LookUpTicket, type TicketRead } from "../src/linear-ticket-lookup.ts";
+import { LinearTeamKeys } from "../src/linear-team-keys.ts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, UNTRUSTED_ORIGIN, VALID_TOKEN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar } from "./helpers.mts";
+
+const ticket: LinearTicket = { key: "CAI-1", title: "One", status: { name: "Todo", category: "unstarted" }, project: null, updatedAt: "2026-12-05T12:00:00.000Z" };
+const SCOPE = { connectionId: "work", workspace: "cairn" };
+const running = () => new AbortController().signal;
+const found: TicketRead = { kind: "read", ticket };
+
+async function startRoute(options: Readonly<{ access?: boolean; accessKeySet?: ReturnType<typeof createLocalJWKSet> }> = {}) {
+  const asked: string[] = [];
+  const lookUp: LookUpTicket = (key) => {
+    asked.push(key);
+    return Promise.resolve(() => ({ outcome: "read", ticket, readAt: "2026-12-05T12:00:01.000Z" }));
+  };
+  const handle = await startHandshakeTestSidecar(sidecarConfig(options.access === true ? { access: true } : { authToken: VALID_TOKEN }), {
+    linearTickets: { lookUp, diagnostics: () => {} },
+    ...options.accessKeySet === undefined ? {} : { accessKeySet: options.accessKeySet },
+  });
+  const url = `http://${handle.address.host}:${handle.address.port}${LINEAR_TICKET_PATH}`;
+  return { asked, url, handle };
+}
+
+const post = (headers: Record<string, string>, body = JSON.stringify({ key: "cai-1" })): RequestInit =>
+  ({ method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}`, origin: ALLOWED_ORIGIN, "content-type": "application/json", ...headers }, body });
+
+void test("an operator's POST from an allowed origin is answered for the normalized key, uncached and unsniffed", async (context) => {
+  const { asked, url, handle } = await startRoute();
+  context.after(() => closeTestSidecar(handle));
+  const reply = await fetch(`${url}?fresh`, post({}));
+  assert.deepEqual([reply.status, reply.headers.get("cache-control"), reply.headers.get("x-content-type-options")], [200, "no-store", "nosniff"]);
+  assert.equal(linearTicketResponseSchema.parse(await reply.json()).outcome, "read");
+  assert.deepEqual(asked, ["CAI-1"]);
+});
+
+void test("a GET, a foreign or missing Origin, a lane's token and a body that names no ticket key are refused with no lookup", async (context) => {
+  const { asked, url, handle } = await startRoute();
+  context.after(() => closeTestSidecar(handle));
+  const noOrigin = post({});
+  delete (noOrigin.headers as Record<string, string>).origin;
+  const rows: readonly (readonly [string, RequestInit, number])[] = [
+    ["GET", { headers: { authorization: `Bearer ${VALID_TOKEN}`, origin: ALLOWED_ORIGIN } }, 405],
+    ["foreign origin", post({ origin: UNTRUSTED_ORIGIN }), 403],
+    ["missing origin", noOrigin, 403],
+    ["a lane's token", post({ authorization: "Bearer lane-credential" }), 403],
+    ["not a ticket key", post({}, JSON.stringify({ key: "not-a-ticket" })), 400],
+    ["an extra field", post({}, JSON.stringify({ key: "CAI-1", connection: "work" })), 400],
+    ["not JSON", post({}, "CAI-1"), 400],
+  ];
+  const statuses = [];
+  for (const [name, init] of rows) statuses.push([name, (await fetch(url, init)).status]);
+  assert.deepEqual(statuses, rows.map(([name, , status]) => [name, status]));
+  assert.deepEqual(asked, []);
+});
+
+void test("an automation's Access assertion is refused with no lookup", async (context) => {
+  const keys = await generateKeyPair("RS256");
+  const accessKeySet = createLocalJWKSet({ keys: [{ ...await exportJWK(keys.publicKey), kid: "team", alg: "RS256" }] });
+  const assertion = await new SignJWT({ type: "app", common_name: "automation", sub: "" }).setProtectedHeader({ alg: "RS256", kid: "team", typ: "JWT" })
+    .setIssuer(`https://${ACCESS_TEAM_DOMAIN}`).setAudience(ACCESS_AUDIENCE_TAG).setIssuedAt().setExpirationTime("1h").sign(keys.privateKey);
+  const { asked, url, handle } = await startRoute({ access: true, accessKeySet });
+  context.after(() => closeTestSidecar(handle));
+  const reply = await fetch(url, { method: "POST", headers: { "cf-access-jwt-assertion": assertion, origin: ALLOWED_ORIGIN, "content-type": "application/json" }, body: JSON.stringify({ key: "CAI-1" }) });
+  assert.deepEqual([reply.status, asked], [403, []]);
+});
+
+void test("the team list alone decides which connection reads, or why none does", async () => {
+  const keys = new LinearTeamKeys(() => {});
+  const reader = { readTicket: () => Promise.resolve(found) };
+  const teams = (workspace: string, ...teamKeys: string[]) => ({ readTeamKeys: () => Promise.resolve({ kind: "read" as const, workspace, teamKeys }) });
+  await keys.read("first", teams("cairn", "CAI", "BOTH"), running());
+  await keys.read("same-workspace", teams("cairn", "CAI", "ONLY"), running());
+  await keys.read("other", teams("elsewhere", "BOTH"), running());
+  const connections = ["first", "same-workspace", "other"].map((id) => [id, reader] as const);
+  const chosen = (teamKey: string, settled = true, list: readonly (readonly [string, object])[] = connections) => {
+    const choice = chooseTicketConnection(list, settled, keys, teamKey);
+    return "refusal" in choice ? choice.refusal : choice.scope.connectionId;
+  };
+  assert.deepEqual(
+    [chosen("CAI"), chosen("ONLY"), chosen("BOTH"), chosen("NONE"), chosen("CAI", false), chosen("CAI", true, [...connections, ["unread", reader]])],
+    ["first", "same-workspace", "shared-team", "not-connected", "not-ready", "not-ready"],
+  );
+});
+
+void test("identical requests share one read, and the answer is kept until its time is up", async () => {
+  let now = 1_000;
+  const reads = new KeptReads<string>(60_000, () => now);
+  let count = 0;
+  const answer = Promise.withResolvers<void>();
+  const read = async () => {
+    count += 1;
+    await answer.promise;
+    return { value: `read ${count}`, keep: true };
+  };
+  const ask = () => reads.read(SCOPE, "CAI-1", read, running());
+  const both = Promise.all([ask(), ask()]);
+  now = 5_000;
+  answer.resolve();
+  assert.deepEqual((await both).map((kept) => [kept?.value, kept?.readAt]), [["read 1", 5_000], ["read 1", 5_000]]);
+  now = 64_999;
+  assert.equal((await ask())?.value, "read 1");
+  now = 65_000;
+  assert.equal((await ask())?.value, "read 2");
+});
+
+void test("a failed read is not kept, and a ticket in another workspace never takes a kept answer", async () => {
+  const reads = new KeptReads<TicketRead>(60_000);
+  const lookUpWith = (workspace: string, replies: TicketRead[]) => createTicketLookUp({
+    reads, shutdown: running(), diagnostics: () => {},
+    choose: () => ({ scope: { connectionId: "work", workspace }, reader: { readTicket: () => Promise.resolve(replies.shift()!) } }),
+  });
+  const lookUp = lookUpWith("cairn", [{ kind: "failed", reason: "http-500" }, found]);
+  const first = (await lookUp("CAI-1"))();
+  const second = (await lookUp("CAI-1"))();
+  const moved = (await lookUpWith("elsewhere", [{ kind: "not-found" }])("CAI-1"))();
+  assert.deepEqual([first, second.outcome, moved], [{ outcome: "refused", reason: "failed" }, "read", { outcome: "refused", reason: "not-found" }]);
+});
+
+void test("a forgotten connection releases both waiting callers with no facts before its read ends, and keeps nothing", async () => {
+  const reads = new KeptReads<TicketRead>(60_000);
+  const answer = Promise.withResolvers<TicketRead>();
+  let calls = 0;
+  const lookUp = createTicketLookUp({
+    reads, shutdown: running(), diagnostics: () => {},
+    choose: () => ({ scope: SCOPE, reader: { readTicket: () => { calls += 1; return calls === 1 ? answer.promise : Promise.resolve(found); } } }),
+  });
+  const waiting = Promise.all([lookUp("CAI-1"), lookUp("CAI-1")]);
+  let ended = false;
+  const forgotten = reads.forget(SCOPE.connectionId).then(() => { ended = true; });
+  const replies = (await waiting).map((settle) => settle());
+  const beforeItEnded = ended;
+  answer.resolve(found);
+  await forgotten;
+  await lookUp("CAI-1");
+  const refusal = { outcome: "refused", reason: "failed" };
+  assert.deepEqual([replies, beforeItEnded, ended, calls], [[refusal, refusal], false, true, 2]);
+});
+
+void test("an answer decided before its connection was forgotten shows no facts after", async () => {
+  const reads = new KeptReads<TicketRead>(60_000);
+  const lookUp = createTicketLookUp({ reads, shutdown: running(), diagnostics: () => {}, choose: () => ({ scope: SCOPE, reader: { readTicket: () => Promise.resolve(found) } }) });
+  const settle = await lookUp("CAI-1");
+  await reads.forget(SCOPE.connectionId);
+  assert.deepEqual(settle(), { outcome: "refused", reason: "failed" });
+});
+
+void test("a stopping host releases waiting callers, aborts their read and starts no other", async () => {
+  const stopping = new AbortController();
+  let calls = 0;
+  let aborted = false;
+  const lookUp = createTicketLookUp({
+    reads: new KeptReads<TicketRead>(60_000), shutdown: stopping.signal, diagnostics: () => {},
+    choose: () => ({ scope: SCOPE, reader: { readTicket: (_key, signal) => {
+      calls += 1;
+      signal.addEventListener("abort", () => { aborted = true; });
+      return new Promise<TicketRead>(() => {});
+    } } }),
+  });
+  const waiting = lookUp("CAI-1");
+  stopping.abort();
+  const released = (await waiting)();
+  const later = (await lookUp("CAI-2"))();
+  const unavailable = { outcome: "refused", reason: "unavailable" };
+  assert.deepEqual([released, later, aborted, calls], [unavailable, unavailable, true, 1]);
+});
