@@ -614,7 +614,7 @@ function commandRefusal(command: OperatorAsk["command"], knowsMachine: KnowsMach
   // The named machine may run either OS, whatever the host runs.
   if (!posix.isAbsolute(folder) && !/^(?:[A-Za-z]:[\\/]|\\\\)/u.test(folder)) return "Command folder must be an absolute path";
   // UTF-16 units, as the connector counts them.
-  return text.length > TERMINAL_RUN_COMMAND_CHARACTERS ? "Command must be at most 4,000 characters" : undefined;
+  return text.length > TERMINAL_RUN_COMMAND_CHARACTERS ? `Command must be at most ${TERMINAL_RUN_COMMAND_CHARACTERS.toLocaleString("en-US")} characters` : undefined;
 }
 
 function askPostHash({ crew, title, body, options, pane, ticket, reviewRound, reviewAnswers, command }: Extract<AskOperation, { action: "post" }>): string {
