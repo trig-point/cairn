@@ -46,8 +46,8 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 3.12 Give the private nightly replica's Windows restart check a build input and name the build in the run title
 - [ ] 3.13 Turn on the private install-ops schedules for install runs, the nightly replica jobs and the silence check after cutover
 - [x] 3.14 Let the install watcher and AWS install adapters accept a build from GitHub Releases when its release job succeeded
-- [ ] 3.15 Keep every build from the last 24 hours in build cleanup, on top of the newest 20, so an install run does not lose the build it is testing
-- [ ] 3.16 Let the macOS install health check read the sidecar service file when its logs go through the log writer
+- [x] 3.15 Keep every build from the last 24 hours in build cleanup, on top of the newest 20, so an install run does not lose the build it is testing
+- [x] 3.16 Let the macOS install health check read the sidecar service file when its logs go through the log writer
 
 ## 4. Contributor testing documentation
 
