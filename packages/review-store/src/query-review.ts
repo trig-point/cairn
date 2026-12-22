@@ -8,6 +8,7 @@ import { readDisposition, isDispositionAction, isDispositionSeverity } from "./w
 import type { JudgeClock } from "./history-path.ts";
 import { hostJudgeClock, judgeLeaseAge, judgeLeaseMilliseconds } from "./judge-owner.ts";
 import { isPrNumber } from "./round/format.ts";
+import { holdsSkipLabels } from "./write-judge.ts";
 
 export function selectRepo(database: DatabaseSync, repo: string): readonly string[] {
   const result = resolveRepoSpellings(repo, [...storedRepoCounts(database).keys()]);
@@ -83,7 +84,9 @@ export function judgeClaimAge(recordedAt: string, now: string) {
 
 function judgeState(run: JudgeRun | undefined, now: string, lease?: ReturnType<typeof judgeLeaseAge>) {
   if (run === undefined) return { state: "unjudged", latestRun: null, reason: "no-judge-run-recorded" };
-  const latestRun = { judgeRunId: run.judge_run_id, recordedAt: run.recorded_at, updatedAt: run.updated_at };
+  // A skip's stored labels are placeholders, not a judge that ran.
+  const judge = holdsSkipLabels(run.model, run.effort) ? {} : { model: run.model, effort: run.effort };
+  const latestRun = { judgeRunId: run.judge_run_id, recordedAt: run.recorded_at, updatedAt: run.updated_at, ...judge };
   switch (run.status) {
     case "completed": return { state: "judged", latestRun: { ...latestRun, status: run.status } };
     case "skipped": return { state: "unjudged", latestRun: { ...latestRun, status: run.status } };

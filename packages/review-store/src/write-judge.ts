@@ -124,11 +124,15 @@ export function judgeGrantMatchesRound(database: DatabaseSync, round: JudgeRecor
   return operationDigest(readSnapshot(database, round.roundKey) ?? null) === operationDigest(round);
 }
 
+export function holdsSkipLabels(model: unknown, effort: unknown): boolean {
+  return model === "operator-skip" && effort === "none";
+}
+
 /** An untagged claim is a skip or a paid round; the run row it wrote holds the model and effort the claim carried. */
 function untaggedClaimDetails(database: DatabaseSync, judgeRunId: string) {
   const row = database.prepare("SELECT model, effort FROM main.review_judge_run WHERE judge_run_id = ?").get(judgeRunId);
   if (typeof row?.model !== "string" || typeof row.effort !== "string") return undefined;
-  return row.model === "operator-skip" && row.effort === "none"
+  return holdsSkipLabels(row.model, row.effort)
     ? { skip: true as const, model: "operator-skip" as const, effort: "none" as const }
     : { skip: false as const, model: row.model, effort: row.effort };
 }

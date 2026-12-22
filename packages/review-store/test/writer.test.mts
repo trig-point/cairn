@@ -1049,22 +1049,78 @@ void test("keeps a one-hour judge claim active and refuses a malformed claim tim
   const reader = read();
   const recordedAt = new Date(Date.parse(timestamp) - 3_600_000).toISOString();
   sql.prepare(`INSERT INTO review_judge_run VALUES
-    ('judge-id', ?, 'model', 'effort', 0, 'unknown', NULL, 'claimed', NULL, '', ?, ?)`)
+    ('judge-id', ?, 'claimed-model', 'claimed-effort', 0, 'unknown', NULL, 'claimed', NULL, '', ?, ?)`)
     .run(expected.roundKey, recordedAt, timestamp);
   const filters = { roundKey: expected.roundKey, seat: "CodeRabbit" };
   const rows = reader.queryRounds(filters, timestamp);
   assert.ok(Array.isArray(rows));
   assert.deepEqual(rows[0]?.judgeState, { state: "judging", latestRun: {
-    judgeRunId: "judge-id", recordedAt, updatedAt: timestamp, status: "claimed", ageSeconds: 3600, stale: false,
+    judgeRunId: "judge-id", recordedAt, updatedAt: timestamp, model: "claimed-model", effort: "claimed-effort",
+    status: "claimed", ageSeconds: 3600, stale: false,
   } });
   sql.prepare(`INSERT INTO review_judge_run VALUES
-    ('later-failed', ?, 'model', 'effort', 0, 'known', NULL, 'failed', 'evidence_failed', 'Fixture failure', ?, ?)`)
+    ('later-failed', ?, 'failed-model', 'failed-effort', 0, 'known', NULL, 'failed', 'evidence_failed', 'Fixture failure', ?, ?)`)
     .run(expected.roundKey, timestamp, timestamp);
   const expired = reader.queryRounds(filters, new Date(Date.parse(timestamp) + 1).toISOString());
   assert.ok(Array.isArray(expired));
-  assert.equal(expired[0]?.judgeState.latestRun?.judgeRunId, "later-failed");
+  assert.deepEqual(expired[0]?.judgeState, { state: "unjudged", latestRun: {
+    judgeRunId: "later-failed", recordedAt: timestamp, updatedAt: timestamp, model: "failed-model", effort: "failed-effort",
+    status: "failed", failureCode: "evidence_failed",
+  } });
   sql.exec("UPDATE review_judge_run SET recorded_at = 'not-a-date'");
   assert.throws(() => reader.queryRounds(filters, timestamp), /judge run recordedAt must be a valid timestamp/u);
+});
+
+function queryTool(reader: ReturnType<ReturnType<typeof fixture>["read"]>, roundId: string) {
+  const store = { ...reader, write: () => assert.fail("Review query attempted a write") };
+  const reply = dispatchReviewHistoryTool({ name: "review_query", arguments: { roundId } }, store, timestamp);
+  assert.equal(reply.outcome, "tool-result");
+  return JSON.parse(reply.result.content[0]!.text as string) as {
+    judgeState: { latestRun: { model?: unknown; effort?: unknown } };
+    findings: { routingProvenance: { judgeVersion: string } }[];
+  }[];
+}
+
+void test("names the model and effort of a completed run beside its findings", (context) => {
+  const { writer, read } = judgeFixture(context);
+  const grant = writer.writeJudge("member", claim(judgeOwner));
+  assert.ok(grant.ok && grant.status === "claimed");
+  assert.equal(writer.writeJudge("member", completeJudge(judgeOwner, grant.round.findings.map(({ id }) => id))).ok, true);
+  const rows = queryTool(read(), input.correlationId);
+  const findings = rows.flatMap((row) => row.findings);
+  assert.ok(findings.length > 0);
+  for (const { judgeState: { latestRun } } of rows) {
+    assert.deepEqual([latestRun.model, latestRun.effort], ["claude-sonnet-5-6", "high"]);
+  }
+  for (const { routingProvenance } of findings) assert.equal(routingProvenance.judgeVersion, sonnetVersion);
+});
+
+void test("names the judge of a completed round that has no findings", (context) => {
+  const { writer, read, sql } = judgeFixture(context);
+  const recorded = writer.recordRound(prRound("no-findings"), timestamp);
+  assert.ok(recorded.ok);
+  const owner = { ...judgeOwner, roundKey: recorded.roundKey };
+  assert.equal(writer.writeJudge("member", claim(owner)).ok, true);
+  assert.equal(writer.writeJudge("member", completeJudge(owner, [])).ok, true);
+  assert.equal(sql.prepare("SELECT count(*) AS count FROM review_finding_judgment WHERE round_key = ?")
+    .get(owner.roundKey)?.count, 0);
+  const rows = queryTool(read(), "no-findings");
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0]?.findings, []);
+  const { latestRun } = rows[0]!.judgeState;
+  assert.deepEqual([latestRun.model, latestRun.effort], ["claude-sonnet-5-6", "high"]);
+});
+
+void test("leaves the model and effort off a settled or claimed skip run", (context) => {
+  for (const [status, settled] of [["skipped", true], ["claimed", false]] as const) {
+    const { writer, read } = judgeFixture(context);
+    assert.equal(writer.writeJudge("member", claim(judgeOwner, true)).ok, true);
+    if (settled) assert.equal(writer.writeJudge("member", skipJudge(judgeOwner)).ok, true);
+    const [row] = queryTool(read(), input.correlationId);
+    const latestRun = row!.judgeState.latestRun as Record<string, unknown>;
+    assert.deepEqual([latestRun.judgeRunId, latestRun.status], [judgeOwner.judgeRunId, status]);
+    assert.deepEqual([Object.hasOwn(latestRun, "model"), Object.hasOwn(latestRun, "effort")], [false, false], status);
+  }
 });
 
 void test("serves round and disposition tools with receipt replay on a private store", (context) => {
