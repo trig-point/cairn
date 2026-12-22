@@ -227,6 +227,32 @@ function openWritableHistory(options: WriterOptions, initialize?: (database: Dat
   }
 }
 
+/** A clean last close removes the WAL sidecars. Only the store's own host may recreate them; other openers keep refusing. */
+export function warmColdReviewHistory(options: ReviewHistoryOptions & { readonly databasePath: string }): { close(): void } | undefined {
+  try {
+    inspectReviewHistory(options);
+    return undefined;
+  } catch (cause) {
+    // Path and file checks run before the sidecar check, so only a sound file gets past here.
+    if (!(cause instanceof ReviewHistoryError) || cause.code !== "cold-wal") throw cause;
+  }
+  let database: DatabaseSync | undefined;
+  try {
+    const uri = pathToFileURL(options.databasePath);
+    uri.searchParams.set("mode", "rw");
+    const opened = new DatabaseSync(uri.href, { open: false, timeout: 5_000 });
+    database = opened;
+    opened.open();
+    opened.prepare("PRAGMA schema_version").get();
+    return { close: () => opened.close() };
+  } catch (cause) {
+    if (database !== undefined) closeAfterFailure(database);
+    const error = translateHistoryBusy(cause);
+    if (error instanceof ReviewHistoryError) throw error;
+    throw new ReviewHistoryError("unreadable", "Review history cannot be opened for writing", { cause });
+  }
+}
+
 /** Prepare receipts on the existing history file during writer transfer. */
 export function provisionReviewReceipts(options: WriterOptions): void {
   openWritableHistory(options, provisionReceiptTable).database.close();
