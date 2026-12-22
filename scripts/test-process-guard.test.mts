@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, execSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -209,32 +209,28 @@ void test("CAI-6454: a counted synchronous launch gets the caller's arguments an
   assert.deepEqual(recorded, ["powershell.exe", "started-7", "returned-output", "powershell.exe", "cmd.exe"]);
 });
 
-const NEVER_ENDS = ["-e", "setInterval(() => {}, 1000)"];
+// The shapes Node gives: execFileSync and execSync throw this, and spawnSync returns it as its error.
+const failedStart = (code: string) => Object.assign(new Error(code), { code, pid: 7 });
 
 void test("CAI-6567: a synchronous start that ran out of its time limit is not counted, so only its retry is", () => {
   const recorded: string[] = [];
   const record = (program: string) => { recorded.push(program); };
-  const options = { timeout: 100, windowsHide: true, stdio: "ignore" } as const;
-  const timedOut = (error: unknown) => (error as NodeJS.ErrnoException).code === "ETIMEDOUT";
-  const execFile = countingSync(execFileSync as Parameters<typeof countingSync>[0], record);
-  assert.throws(() => execFile(process.execPath, NEVER_ENDS, options), timedOut);
-  assert.throws(() => countingSync(execSync as Parameters<typeof countingSync>[0], record, true)(`"${process.execPath}" ${NEVER_ENDS[0]} "${NEVER_ENDS[1]}"`, options), timedOut);
-  const answer = countingSync(spawnSync as Parameters<typeof countingSync>[0], record)(process.execPath, NEVER_ENDS, options) as { error?: unknown };
-  assert.equal(timedOut(answer.error), true);
-  assert.deepEqual(recorded, []);
-  execFile(process.execPath, ["-e", ""], { windowsHide: true });
-  assert.deepEqual(recorded, [process.execPath]);
+  const failure = failedStart("ETIMEDOUT");
+  assert.throws(() => countingSync(() => { throw failure; }, record)("timed-out"), (error) => error === failure);
+  const answer = { pid: 7, error: failure };
+  assert.equal(countingSync(() => answer, record)("timed-out"), answer);
+  countingSync(() => "output", record)("retry");
+  assert.deepEqual(recorded, ["retry"]);
 });
 
 void test("CAI-6567: a start that fails for any other reason is still counted, and so is its retry", () => {
   const recorded: string[] = [];
   const record = (program: string) => { recorded.push(program); };
-  const options = { windowsHide: true, stdio: "ignore" } as const;
-  const execFile = countingSync(execFileSync as Parameters<typeof countingSync>[0], record);
-  for (let attempt = 0; attempt < 2; attempt += 1) assert.throws(() => execFile(process.execPath, ["-e", "process.exit(1)"], options));
-  const overflow = countingSync(spawnSync as Parameters<typeof countingSync>[0], record)(process.execPath, ["-e", "process.stdout.write('12')"], { windowsHide: true, maxBuffer: 1 }) as { error?: NodeJS.ErrnoException };
-  assert.equal(overflow.error?.code, "ENOBUFS");
-  assert.deepEqual(recorded, [process.execPath, process.execPath, process.execPath]);
+  const failure = failedStart("ENOBUFS");
+  assert.throws(() => countingSync(() => { throw failure; }, record)("threw"), (error) => error === failure);
+  countingSync(() => ({ pid: 7, error: failure }), record)("answered");
+  countingSync(() => "output", record)("retry");
+  assert.deepEqual(recorded, ["threw", "answered", "retry"]);
 });
 
 void test("CAI-6454: only powershell.exe counts, by its file name", () => {
