@@ -3,9 +3,9 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { installRepository, installRoutesFile, installWorkflowDirectory } from "../ci/install-repository.mts";
 
-void test("the install repository and workflow directory default to this repository and honour their variables", () => {
+void test("the install repository defaults to the private install repository, the workflow directory to this checkout's, and both honour their variables", () => {
   for (const unset of [{}, { CAIRN_INSTALL_REPOSITORY: "", CAIRN_INSTALL_WORKFLOW_DIR: "" }]) {
-    assert.deepEqual([installRepository(unset), installWorkflowDirectory(unset)], ["trig-point/cairn", ".github/workflows"]);
+    assert.deepEqual([installRepository(unset), installWorkflowDirectory(unset)], ["trig-point/cairn-install-ops", ".github/workflows"]);
   }
   const set = { CAIRN_INSTALL_REPOSITORY: "example-org/install-ops", CAIRN_INSTALL_WORKFLOW_DIR: "../ops/workflows" };
   assert.deepEqual([installRepository(set), installWorkflowDirectory(set)], ["example-org/install-ops", "../ops/workflows"]);

@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { REPOSITORY, archiveName, checksumLine, publicKeys } from "./archive-names.mts";
+import { systemPowerShell } from "../packages/host-service/src/windows-powershell.ts";
 import { launcherDigests, launcherHashes, launcherSource, withLauncherLock } from "../packages/cli/src/launcher-source.ts";
 import { installRecordPath, refuseReleaseReplacement } from "../packages/cli/src/release-link.ts";
 import { TOOL_ENVIRONMENT_BROADCAST_SOURCE } from "../packages/cli/src/setup-tool-registry.ts";
@@ -144,6 +145,12 @@ function pathExists(path: string): boolean {
 function digest(path: string): string { return createHash("sha256").update(readFileSync(path)).digest("hex"); }
 function quoteShell(value: string): string { return `'${value.replaceAll("'", "'\\''")}'`; }
 function quotePowerShell(value: string): string { return `'${value.replaceAll("'", "''")}'`; }
+
+// The bare name would run whichever powershell.exe comes first on PATH; without a system directory the step is unverified.
+function powerShell(): string {
+  try { return systemPowerShell(); }
+  catch (error) { throw new Error("Cannot verify powershell.exe.", { cause: error }); }
+}
 
 async function command(runtime: CheckoutRuntime, executable: string, argumentsList: string[], cwd?: string, timeout = 30_000): Promise<string> {
   const result = await runtime.run(executable, argumentsList, false, timeout, cwd);
@@ -534,7 +541,7 @@ async function windowsPath(runtime: CheckoutRuntime, bin: string): Promise<void>
   await recordBootstrapWrite(runtime, { kind: "path-segment", segment: bin }, "shared");
   const entry = quotePowerShell(bin);
   await checkoutStage(runtime, "PATH registry update", "Updating user PATH.", async () => {
-    await command(runtime, "powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; $entry=${entry};
+    await command(runtime, powerShell(), ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; $entry=${entry};
 $key=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment');
 try {
   $raw=[string]$key.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames);
@@ -548,10 +555,10 @@ try {
 } finally { $key.Dispose() }`], undefined, 120_000);
   });
   await checkoutStage(runtime, "PATH environment broadcast", "Notifying Windows of PATH changes.", async () => {
-    await command(runtime, "powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; ${TOOL_ENVIRONMENT_BROADCAST_SOURCE}`]);
+    await command(runtime, powerShell(), ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; ${TOOL_ENVIRONMENT_BROADCAST_SOURCE}`]);
   });
   await checkoutStage(runtime, "PATH command proof", "Checking installed commands.", async () => {
-    const proof = await command(runtime, "powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; $env:Path=[Environment]::ExpandEnvironmentVariables([Environment]::GetEnvironmentVariable('Path','Machine')+';'+[Environment]::GetEnvironmentVariable('Path','User')); (Get-Command cairn.cmd -CommandType Application -ErrorAction Stop).Source; (Get-Command cairn-connector.cmd -CommandType Application -ErrorAction Stop).Source"]);
+    const proof = await command(runtime, powerShell(), ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; $env:Path=[Environment]::ExpandEnvironmentVariables([Environment]::GetEnvironmentVariable('Path','Machine')+';'+[Environment]::GetEnvironmentVariable('Path','User')); (Get-Command cairn.cmd -CommandType Application -ErrorAction Stop).Source; (Get-Command cairn-connector.cmd -CommandType Application -ErrorAction Stop).Source"]);
     if (proof.replaceAll("\r\n", "\n").toLowerCase() !== ["cairn.cmd", "cairn-connector.cmd"].map((name) => join(bin, name)).join("\n").toLowerCase()) throw new Error("The user PATH resolves another cairn command.");
   });
 }

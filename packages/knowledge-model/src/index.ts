@@ -64,7 +64,6 @@ export {
   type SourceEventReliability,
   type SourceId,
   type SourceKind,
-  type SubjectLevel,
   type SubjectLevelObservation,
   type SubjectLevelObservationClaim,
   type TermFamiliarity,
@@ -75,7 +74,13 @@ export {
 } from "./observation.ts";
 
 export {
+  SUBJECT_LEVEL_SCALE,
+  type SubjectLevel,
+} from "./subject-level.ts";
+
+export {
   foldObservationEvents,
+  isCalibrationExitWitness,
   JsonLinesObservationStore,
   MAX_OBSERVATION_EVENT_BYTES,
   ObservationDerivedFieldError,
@@ -112,3 +117,32 @@ export {
   type TopicCalibratedEvent,
   type TopicCalibration,
 } from "./calibration-store.ts";
+
+export {
+  KnowledgeRecorderError,
+  recordKnowledgeStatement,
+  type CalibrationOutcome,
+  type KnowledgeRecorderDependencies,
+  type KnowledgeRecorderErrorCode,
+  type KnowledgeStatement,
+  type QuizAnswerStatement,
+  type RecordedStatement,
+  type RecordedSubject,
+  type RecordedTopic,
+  type SelfReportStatement,
+} from "./recorder.ts";
+
+export {
+  CONFIDENCE_FLOOR,
+  CONFLICT_PENALTY,
+  deriveSubjectEstimate,
+  ESTIMATE_FOLD_VERSION,
+  isLowRetrievability,
+  readTermFamiliarity,
+  RELIABILITY_CONFIDENCE,
+  RETRIEVABILITY_HALF_LIFE_DAYS,
+  type KnowledgeLogs,
+  type ReadingGroup,
+  type SubjectEstimate,
+  type TermFamiliarityEstimate,
+} from "./estimate.ts";

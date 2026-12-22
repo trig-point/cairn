@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { wantsTypedCorpusRead } from "@cairn/contract";
 import {
   CORPUS_RELAY_LOCAL_VERSION,
+  KNOWLEDGE_RECORD_UPGRADE_REQUIRED,
   serializeFrame,
   type ConnectorCorpusWriteReplyFrame,
   type ConnectorCorpusReadReplyFrame,
@@ -23,6 +24,7 @@ export type CorpusRelayLink = Readonly<{ sendChecked(text: string): boolean }>;
 
 export type CorpusRelayRequesterOptions = Readonly<{
   supportsDirectWriteReceipts?: (link: CorpusRelayLink) => boolean;
+  knowledgeRecordUpgrade?: (link: CorpusRelayLink) => string | undefined;
   /** The control link once the host has admitted it and it has carried a feed frame; otherwise undefined. */
   readyLink: () => CorpusRelayLink | undefined;
   /** The host's protocol version when its last answer was a version refusal. */
@@ -95,12 +97,13 @@ function localError(
   return { relay: CORPUS_RELAY_LOCAL_VERSION, operationId, sent, result: { outcome: "error", code, message } };
 }
 
-function deliveryUnconfirmed(operationId: string): CorpusRelayLocalReply {
+function deliveryUnconfirmed(operationId: string, kind?: CorpusRelayLocalRequest["payload"]["kind"]): CorpusRelayLocalReply {
   return localError(
     operationId,
     true,
     "delivery-unconfirmed",
-    "The write reached the host but no answer came back; it may have been written. Retry with the same operation ID to learn what happened.",
+    kind === "knowledge-record" ? "The corpus host did not confirm the knowledge record."
+      : "The write reached the host but no answer came back; it may have been written. Retry with the same operation ID to learn what happened.",
   );
 }
 
@@ -127,6 +130,8 @@ export class CorpusRelayRequester {
         if (link === undefined) {
           return this.#notReady(operationId);
         }
+        const upgrade = this.#upgradeRefusal(request, link);
+        if (upgrade !== undefined) return upgrade;
         const outcome = await this.#sendOnce(link, request);
         if (outcome.kind === "unsent") {
           // The link took nothing, so it is closing; wait for it to go rather than retry it at once.
@@ -137,7 +142,7 @@ export class CorpusRelayRequester {
           continue;
         }
         if (outcome.kind !== "answered") {
-          return deliveryUnconfirmed(operationId);
+          return deliveryUnconfirmed(operationId, request.payload.kind);
         }
         const { result } = outcome.frame;
         const retryDelayMs = this.#retryDelaysMs[retries];
@@ -157,6 +162,14 @@ export class CorpusRelayRequester {
     } finally {
       budget.cancel();
     }
+  }
+
+  #upgradeRefusal(request: CorpusRelayLocalRequest, link: CorpusRelayLink): CorpusRelayLocalReply | undefined {
+    if (request.payload.kind !== "knowledge-record") return undefined;
+    const check = this.#options.knowledgeRecordUpgrade;
+    const component = check === undefined ? "the connector" : check(link);
+    return component === undefined ? undefined : localError(request.operationId, false, KNOWLEDGE_RECORD_UPGRADE_REQUIRED,
+      `Upgrade ${component} to record knowledge. Nothing was sent.`);
   }
 
   /** Called whenever the control link, its admission or its first feed frame changes. */

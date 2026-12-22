@@ -24,6 +24,7 @@ export type { JudgeTier } from "./judge-config.ts";
 export interface JudgeExecutionOptions extends Pick<EvidenceRequest, "signal" | "gate" | "unverifiedDrain"> {
   readonly checkout?: typeof withEvidenceCheckout;
   readonly openTransport?: JudgeScorerOptions["openTransport"];
+  readonly route?: JudgeScorerOptions["route"];
 }
 
 export const zeroJudgeCost: JudgeRoundCost = { costUsd: 0, ratedCostUsd: 0, costUnavailable: null };
@@ -117,7 +118,7 @@ export async function executeRecordedJudgeRound(
   try {
     const findings: JudgeFinding[] = round.findings.map(finding =>
       ({ ...finding, reviewRevision: revision, claimPolarity: "other" }));
-    scorer = openJudgeScorer(tier, { environment, signal, gate, unverifiedDrain,
+    scorer = openJudgeScorer(tier, { environment, signal, gate, unverifiedDrain, route: options.route,
       ...(options.openTransport ? { openTransport: options.openTransport } : {}) });
     const decision = await judgeFindings(findings, prepared, scorer.scorer, tier.identity, now);
     signal.throwIfAborted();

@@ -218,6 +218,13 @@ function dependencyProofs(boundaryInventory: BoundaryInventory): DependencyProof
       materializeInPackageSource: "packages/mcp/src",
     },
     {
+      fixturePath: join(mcpFixtureRoot, "knowledge-store-import.ts"),
+      ruleName: "no-mcp-knowledge-store-imports",
+      expectedRuleHits: 1,
+      materializeInPackageSource: "packages/mcp/src",
+      proveRuleRemoval: true,
+    },
+    {
       fixturePath: join(fixtureRoot, "node-builtins.ts"),
       ruleName: "no-browser-node-builtins",
       expectedRuleHits: boundaryInventory.nodeBuiltins.length,

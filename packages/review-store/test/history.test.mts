@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { dispatchReviewHistoryTool, dispatchScorecardMarkdown, dispatchScorecardVerify, openReviewHistory, readScorecardSnapshot, resolveReviewStorePath } from "../src/index.ts";
 import type { CanonicalDocumentRead, LiveScorecard, ReconciledScorecard, ScorecardFilters } from "../src/index.ts";
 import type { ReviewHistory } from "../src/types.ts";
+import { loadSql } from "./support.mts";
 import { historySchema } from "../src/schema.ts";
 
 function fixture(context: TestContext) {
@@ -21,8 +22,8 @@ function fixture(context: TestContext) {
     if (writer.isOpen) writer.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  writer.exec(readFileSync(new URL("./revision-2.sql", import.meta.url), "utf8"));
-  writer.exec("INSERT INTO store_meta VALUES ('schema_revision', '2')");
+  loadSql(writer, readFileSync(new URL("./revision-2.sql", import.meta.url), "utf8"),
+    "INSERT INTO store_meta VALUES ('schema_revision', '2')");
   const open = (databasePath = history) => {
     const reader = openReviewHistory({ databasePath, environment: {} });
     readers.push(reader);
@@ -39,7 +40,7 @@ function addRound(writer: DatabaseSync, key: string) {
 
 void test("matches the pinned live scorecard metrics and round projection", (context) => {
   const { writer, open } = fixture(context);
-  writer.exec(readFileSync(new URL("./fixtures/scorecard.sql", import.meta.url), "utf8"));
+  loadSql(writer, readFileSync(new URL("./fixtures/scorecard.sql", import.meta.url), "utf8"));
   const reader = open();
   const { cases } = JSON.parse(readFileSync(new URL("./fixtures/scorecard-oracle.json", import.meta.url), "utf8")) as {
     cases: { filters: ScorecardFilters; expected: LiveScorecard }[];
@@ -56,9 +57,8 @@ void test("matches the pinned live scorecard metrics and round projection", (con
 
 void test("folds retired and renamed legacy seats into the scorecard as the pinned oracle does", (context) => {
   const { writer, open } = fixture(context);
-  for (const sql of ["./fixtures/scorecard.sql", "./fixtures/scorecard-legacy.sql"]) {
-    writer.exec(readFileSync(new URL(sql, import.meta.url), "utf8"));
-  }
+  loadSql(writer, ...["./fixtures/scorecard.sql", "./fixtures/scorecard-legacy.sql"]
+    .map((sql) => readFileSync(new URL(sql, import.meta.url), "utf8")));
   const reader = open();
   const { cases } = JSON.parse(readFileSync(new URL("./fixtures/scorecard-legacy-oracle.json", import.meta.url), "utf8")) as {
     cases: { filters: ScorecardFilters; expected: ReconciledScorecard }[];
@@ -88,7 +88,7 @@ void test("folds retired and renamed legacy seats into the scorecard as the pinn
 
 void test("bills both rounds while counting only the active round in the scorecard", (context) => {
   const { writer, open } = fixture(context);
-  writer.exec(readFileSync(new URL("./fixtures/scorecard.sql", import.meta.url), "utf8"));
+  loadSql(writer, readFileSync(new URL("./fixtures/scorecard.sql", import.meta.url), "utf8"));
   const { seats } = open().queryReconciledScorecard({
     repo: "Owner/Repo", seat: "codex", from: "2026-01-01", to: "2026-01-02",
   });
@@ -105,7 +105,7 @@ void test("bills both rounds while counting only the active round in the scoreca
 
 void test("counts an unpriced superseded round for an active seat", (context) => {
   const { writer, open } = fixture(context);
-  writer.exec(readFileSync(new URL("./fixtures/scorecard.sql", import.meta.url), "utf8"));
+  loadSql(writer, readFileSync(new URL("./fixtures/scorecard.sql", import.meta.url), "utf8"));
   writer.exec("UPDATE review_seat SET cost_usd = NULL WHERE round_key = 'old' AND seat_id = 'codex'");
   const { seats } = open().queryReconciledScorecard({
     repo: "Owner/Repo", seat: "codex", from: "2026-01-01", to: "2026-01-02",
@@ -133,7 +133,7 @@ void test("matches the pinned MCP scorecard envelope across empty, populated and
     ["empty", []], ["invalid", []], ["populated", ["scorecard.sql", "scorecard-legacy.sql"]],
     ["clustered", ["scorecard-overlap.sql"]],
   ] as const) {
-    for (const sql of sqlFiles) writer.exec(readFileSync(new URL(`./fixtures/${sql}`, import.meta.url), "utf8"));
+    loadSql(writer, ...sqlFiles.map((sql) => readFileSync(new URL(`./fixtures/${sql}`, import.meta.url), "utf8")));
     for (const entry of cases.filter((item) => item.dataset === dataset)) {
       const reply = dispatchReviewHistoryTool({ name: "review_scorecard", arguments: entry.args }, store);
       assert.equal(reply.outcome, "tool-result");
@@ -145,7 +145,7 @@ void test("matches the pinned MCP scorecard envelope across empty, populated and
 
 void test("matches pinned Markdown plan replies and protects a retired row collision", async (context) => {
   const { writer, history } = fixture(context);
-  writer.exec(readFileSync(new URL("./fixtures/scorecard.sql", import.meta.url), "utf8"));
+  loadSql(writer, readFileSync(new URL("./fixtures/scorecard.sql", import.meta.url), "utf8"));
   const { baselineTable, cases } = JSON.parse(readFileSync(
     new URL("./fixtures/scorecard-markdown-plan-oracle.json", import.meta.url), "utf8")) as {
     baselineTable: string;
@@ -204,7 +204,7 @@ void test("matches pinned Markdown plan replies and protects a retired row colli
 
 void test("reads uncheckpointed scorecard data without changing database or WAL bytes", (context) => {
   const { directory, history, writer, open } = fixture(context);
-  writer.exec(readFileSync(new URL("./fixtures/scorecard.sql", import.meta.url), "utf8"));
+  loadSql(writer, readFileSync(new URL("./fixtures/scorecard.sql", import.meta.url), "utf8"));
   const rollback = join(directory, "rollback.db");
   copyFileSync(history, rollback);
   writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0");

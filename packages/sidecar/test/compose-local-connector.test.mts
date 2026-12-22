@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { MemoryRevocationStore } from "../src/connector-uplink/registry.ts";
 import nodeTest, { beforeEach, type TestContext } from "node:test";
 import {
   AgentProcessReader,
@@ -13,6 +14,7 @@ import {
   resolveAgentIdentitiesPath,
   DispatchRosterReader,
   FleetConnector,
+  realActionTimer,
   clearDispatchRosterParent,
   laneEvidenceBody,
   laneEvidenceDigest,
@@ -53,13 +55,15 @@ import {
   type SpawnRelayRequest,
   type UplinkActionName,
 } from "@cairn/contract/fleet";
-import { configSchema, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { configSchema, DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS, READINESS_SAMPLE_INTERVAL_MS, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { AgentProfileStore } from "@cairn/corpus-core/agent-profile";
 import { AGENT_PROFILE_DIRECTORY } from "@cairn/corpus-core/aidb-root";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { createProfileStoragePrivacy } from "@cairn/host-service";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar as startSidecar, type ComposedSidecar } from "../src/compose.ts";
+import { Launches } from "../src/spawn/launches.ts";
+import { LaunchRecordStore } from "../src/feed/launch-records.ts";
 import { runClientHello } from "../src/handshake/hello.ts";
 import { CompositionFeedServer } from "./composition-daemon-server.mts";
 import { ManualSourceTimer } from "./support/manual-source-timer.mts";
@@ -625,6 +629,26 @@ void test("the member socket reads bounded saved attempt pages from the composed
   });
 });
 
+// The fake daemon answers every readiness read with the same idle shell, so a sample wait can move
+// this clock on by its delay and fire next turn: the stable window still sees 1 s pass (CAI-6397).
+function steppedReadinessTime(): Required<Pick<FleetConnectorOptions, "actionClock" | "actionTimer">> {
+  let skippedMs = 0;
+  return {
+    actionClock: () => performance.now() + skippedMs,
+    actionTimer: (callback, delayMs) => {
+      if (delayMs !== READINESS_SAMPLE_INTERVAL_MS) return realActionTimer(callback, delayMs);
+      const immediate = setImmediate(() => { skippedMs += delayMs; callback(); });
+      return () => clearImmediate(immediate);
+    },
+  };
+}
+
+// The resume case closes its sidecar with a start held on purpose; it checks the restart, not the drain length.
+const drainOnNextTurn = (callback: () => void): () => void => {
+  const immediate = setImmediate(callback);
+  return () => clearImmediate(immediate);
+};
+
 function localActionConnector(
   world: LocalWorld,
   rosterPath: string,
@@ -636,22 +660,23 @@ function localActionConnector(
   profile?: { verify: NonNullable<FleetConnectorOptions["verifySpawnProfile"]>; holdGrant: (deliver: () => void) => void },
   routing: Pick<FleetConnectorOptions, "managedRoutes" | "launchRoute" | "workspaceEnvironment" | "agentIdentities" | "startAttemptStateRoot"> = {},
   sendFrame?: (text: string, send: (replacement?: string) => void) => void,
+  target = { nodeId: LOCAL_NODE_ID, secret: LOCAL_SECRET },
 ): FleetConnector {
   const daemonClient = new HerdrDaemonClient({
-    nodeId: LOCAL_NODE_ID,
+    nodeId: target.nodeId,
     stateFeedUrl: world.daemonSocketUrl,
     callDeadlineMs: 5_000,
     maxReplyFrameBytes: 65_536,
   });
   const connectorHolder: { connector?: FleetConnector } = {};
-  const localDirectoryListing = new DirectoryListing(LOCAL_NODE_ID, world.root);
+  const localDirectoryListing = new DirectoryListing(target.nodeId, world.root);
   const directoryListing = {
     list: (message: Parameters<DirectoryListing["list"]>[0]) => localDirectoryListing.list(message),
     resolve: (message: Parameters<DirectoryListing["resolve"]>[0]) => localDirectoryListing.resolve(message),
     hasConfiguredRoot: (): boolean => true,
   };
   const feedSource = new HerdrSocketFeedSource({
-    nodeId: LOCAL_NODE_ID,
+    nodeId: target.nodeId,
     stateFeedUrl: world.daemonSocketUrl,
     heartbeatIntervalMs: 10_000,
     agentListTimeoutMs: 5_000,
@@ -663,11 +688,12 @@ function localActionConnector(
   });
   const connector = new FleetConnector({
     ...routing,
+    ...steppedReadinessTime(),
     harness: { current: () => ({ ...calibrationHarness, codex: { status: "read", value: { version: "3.0.0" } } }), refresh() {}, stop() {} },
     ...(holdStart === undefined && profile === undefined ? {} : { startAttemptStateRoot: world.root }),
     agentCliPresence: () => ({ claude: "present", codex: "present" }),
     uplinkUrl: uplinkUrlFor(world.lastUplinkPort),
-    credential: { nodeId: LOCAL_NODE_ID, secret: LOCAL_SECRET },
+    credential: target,
     daemon: {
       clientSocketPath: world.daemonSocketPath,
       protocolVersion: 20,
@@ -690,7 +716,7 @@ function localActionConnector(
     directoryListing,
     ...(sessionLister === undefined ? {} : { sessionLister }),
     ...(profile === undefined ? {} : { verifySpawnProfile: profile.verify }),
-    dispatchRoster: new DispatchRosterReader({ path: rosterPath, nodeId: LOCAL_NODE_ID }),
+    dispatchRoster: new DispatchRosterReader({ path: rosterPath, nodeId: target.nodeId }),
     rosterMutation: rosterMutation ?? {
       setParent: async (entry) => setDispatchRosterParent({ rosterPath }, entry),
       clearParent: async (entry) => clearDispatchRosterParent({ rosterPath }, entry),
@@ -702,6 +728,14 @@ function localActionConnector(
   });
   connectorHolder.connector = connector;
   return connector;
+}
+
+function launchAtDispatch(world: LocalWorld, nodeId = LOCAL_NODE_ID): unknown {
+  const reader = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`, { readOnly: true });
+  try {
+    return reader.prepare("SELECT node_id, pane_id, phase FROM launches WHERE node_id = ? ORDER BY rowid DESC LIMIT 1").get(nodeId);
+  } catch (error) { return String(error); }
+  finally { reader.close(); }
 }
 
 void test("composed local feed recovers after the old reconnect budget is exceeded", async () => {
@@ -936,9 +970,11 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
     })));
     const receivedFrames: string[] = [];
     const route = { label: "Own login", revision: "a".repeat(64) };
+    let savedLaunch: unknown;
+    const recordDispatch: HoldStart = deliver => { savedLaunch = launchAtDispatch(world); deliver(); };
     const connect = () => options.managed === undefined
-      ? localActionConnector(world, rosterPath, undefined, receivedFrames)
-      : localActionConnector(world, rosterPath, undefined, receivedFrames, undefined, undefined, deliver => deliver(), undefined, {
+      ? localActionConnector(world, rosterPath, undefined, receivedFrames, undefined, undefined, recordDispatch)
+      : localActionConnector(world, rosterPath, undefined, receivedFrames, undefined, undefined, recordDispatch, undefined, {
         managedRoutes: () => ({ codex: route }),
         launchRoute: () => ({ accepted: true, flags: [], managedRoute: route }),
       });
@@ -1047,6 +1083,7 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
         }
         assert.equal(spawnMessage?.type, "agent.spawned", JSON.stringify(spawnMessage));
         assert.ok(spawnMessage?.type === "agent.spawned");
+        assert.partialDeepStrictEqual(savedLaunch, { node_id: LOCAL_NODE_ID, pane_id: spawnMessage.paneId, phase: "pending" });
         assert.notEqual(spawnMessage.cairnAgentId, undefined);
         assert.equal(spawnMessage.cairnAgentIdStatus, "unrecorded");
         if (options.managed === undefined) assert.deepEqual(browser.messages
@@ -1071,7 +1108,9 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
           browser.messages.find(
             (message) => message.type === "agent.state" && message.agentId === parentAgentId,
           )?.role,
-          parentName === leaderName ? "orchestrator" : "lane",
+          options.roleSeed === "designated" || options.roleSeed === "recorded"
+            ? "director"
+            : parentName === leaderName ? "orchestrator" : "lane",
         );
         assert.equal(world.diagnostics.filter(message => String(message).includes("Sender identity store failed to read spawn parent roles")).length,
           options.roleSeed === "unreadable" ? 1 : 0);
@@ -1137,6 +1176,11 @@ void test("a composed sidecar admits one overlapping start for the last slot", a
       await waitForCondition(() => sidecar.readFleetOccupancy().nodes[LOCAL_NODE_ID]?.slotOccupancy === 0, "known empty inventory");
       send(first, "lane-first");
       const { deliver, heartbeat } = await withTestDeadline(start.promise, "first start in flight");
+      const launchReader = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`, { readOnly: true });
+      try {
+        assert.partialDeepStrictEqual(launchReader.prepare("SELECT * FROM launches WHERE node_id = ?").get(LOCAL_NODE_ID),
+          { node_id: LOCAL_NODE_ID, pane_id: "spawned-local-pane", phase: "pending" });
+      } finally { launchReader.close(); }
       await refuse("lane-first", "Start already pending");
       const { evidence, observation } = calibrationFixture(LOCAL_NODE_ID, Date.now());
       const body = laneEvidenceBody(evidence);
@@ -1196,6 +1240,233 @@ void test("a composed sidecar admits one overlapping start for the last slot", a
       await Promise.all([first.close(), second.close(), connector.stop()]);
       await sidecar.close();
       await daemon.close();
+    }
+  });
+});
+
+void test("a failed launch reconciliation still removes a revoked connector", async () => {
+  await withLocalWorld(async world => {
+    const sidecar = await composeWith(world, [world.remoteRow]);
+    try {
+      await openRawControlLeg(sidecar, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "revoked");
+      const database = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
+      try {
+        const launches = new Launches(database);
+        const launch = launches.transaction(() => launches.insert("revoked-start",
+          { nodeId: REMOTE_NODE_ID, generation: 1, management: false }, { agentName: "revoked-start", harness: "codex" }));
+        database.exec(`CREATE TRIGGER reject_launch_end BEFORE UPDATE ON launches WHEN NEW.phase = 'ended'
+          BEGIN SELECT RAISE(ABORT, 'could not end launch'); END`);
+        const withoutRemote = world.configWith([]);
+        const failed = await sidecar.reloadFleet(withoutRemote);
+        assert.equal(sidecar.connectorUplink?.hasControlLeg(REMOTE_NODE_ID), false);
+        assert.equal((await feedNodeIds(sidecar.address.port, "after-revoke")).has(REMOTE_NODE_ID), false);
+        assert.partialDeepStrictEqual(failed, { kind: "applied-with-failed-effects",
+          removed: [REMOTE_NODE_ID], failures: ["launch reconciliation: could not end launch"] });
+        assert.equal(launches.read(launch.id)?.phase, "pending");
+        database.exec("DROP TRIGGER reject_launch_end");
+        assert.equal((await sidecar.reloadFleet(withoutRemote)).kind, "applied");
+        assert.equal(launches.read(launch.id)?.phase, "ended");
+      } finally { database.close(); }
+    } finally { await sidecar.close(); }
+  });
+});
+
+void test("management starts reserve one slot and keep it after an uncertain delivery", async () => {
+  for (const scenario of ["director", "orchestrator", "unavailable", "management-store-failed", "member-no-store", "member-store-failed", "readiness-refused"] as const) await withLocalWorld(async (world) => {
+    const role = scenario.startsWith("member") ? "member" : scenario === "orchestrator" ? "orchestrator" : "director";
+    const daemon = new CompositionFeedServer(world.daemonSocketPath);
+    await daemon.ready();
+    const roster = join(world.root, "dispatch-roster.json");
+    await writeFile(roster, JSON.stringify({ version: 2, agents: {} }));
+    await mkdir(dirname(world.statePath), { recursive: true });
+    await writeFile(world.statePath, JSON.stringify({ version: 2, generation: 0, admitted: [], revokedHashes: [] }));
+    const base = world.configWith([]);
+    const token = new SecretValue(LOCAL_SECRET);
+    const protocols = [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
+    const config = { ...base, paths: { ...base.paths, spawnRoot: world.root }, sidecar: { ...base.sidecar, authToken: token,
+      fleet: { ...base.sidecar.fleet!, crews: [{ id: "ops", repositories: ["example/repo"] }],
+        machines: [{ ...world.remoteRow, role, ...(role === "member" ? {} : { crew: "ops" }) }] } } };
+    let sidecar: ComposedSidecar | undefined;
+    let connector: FleetConnector | undefined;
+    let browser: BrowserSocket | undefined;
+    let competingBrowser: BrowserSocket | undefined;
+    let memberStartSettled = false;
+    const pending = Promise.withResolvers<void>();
+    const boot = async () => {
+      sidecar = await composeSidecar(world, config, { allowManagementRoles: true,
+        ...(["unavailable", "member-no-store"].includes(scenario) ? { revocationStore: new MemoryRevocationStore() } : {}) });
+      connector = localActionConnector(world, roster, undefined, undefined, undefined, undefined, deliver => {
+        if (role === "member") deliver(); else pending.resolve();
+      },
+      undefined, {}, (text, send) => {
+        const frame = parseConnectorFrame(text);
+        if (role === "member" && frame.type === "connector.action.reply" && frame.action === "agent.start") memberStartSettled = true;
+        if (scenario === "readiness-refused" && frame.type === "connector.action.reply" && frame.action === "pane.readiness")
+          send(serializeFrame({ ...frame, outcome: "refused", reason: { code: "not-found" } }));
+        else if (scenario === "readiness-refused" && frame.type === "connector.action.reply" && frame.action === "pane.occupancy")
+          send(serializeFrame({ ...frame, outcome: "ok", result: { status: "occupied" } }));
+        else send();
+      }, { nodeId: REMOTE_NODE_ID, secret: REMOTE_SECRET });
+      connector.start();
+      browser = await openBrowser(sidecar.address.port, "management", protocols);
+      competingBrowser = await openBrowser(sidecar.address.port, "competing-management", protocols);
+      await waitForCondition(() => sidecar?.connectorUplink?.actionCapabilitiesFor(REMOTE_NODE_ID).includes("agent.start") === true,
+        "management connector is ready");
+    };
+    const stop = async () => {
+      try {
+        try {
+          if (competingBrowser?.socket.readyState === WebSocket.OPEN) await competingBrowser.close();
+        } finally {
+          if (browser?.socket.readyState === WebSocket.OPEN) await browser.close();
+        }
+      } finally {
+        try { await connector?.stop(); } finally { await sidecar?.close(); }
+      }
+    };
+    const send = (client: BrowserSocket, name: string) => client.socket.send(JSON.stringify({ type: "agent.spawn", requestId: name,
+      nodeId: REMOTE_NODE_ID, name, kind: "codex", workingDirectory: ".", parentAgentId: null }));
+    const checkRefused = async (name: string) => {
+      send(competingBrowser!, name);
+      await waitForCondition(() => competingBrowser?.messages.some(frame => settlesSpawn(frame, name)) === true
+        || daemon.requestsFor("workspace.create").length > 1, name);
+      assert.equal(daemon.requestsFor("workspace.create").length, 1, `${role} admitted a second launch`);
+      assert.partialDeepStrictEqual(competingBrowser?.messages.find(frame => settlesSpawn(frame, name)),
+        { type: "error", message: "Machine already has a launch (not dispatched)" });
+    };
+    try {
+      await boot();
+      if (scenario.endsWith("store-failed")) {
+        const database = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
+        try { database.exec("DROP TABLE launches"); } finally { database.close(); }
+      }
+      send(browser!, "management-first");
+      if (scenario === "readiness-refused") {
+        await waitForCondition(() => browser?.messages.some(frame => settlesSpawn(frame, "management-first")) === true, "readiness refusal");
+        assert.equal(daemon.requestsFor("agent.start").length + daemon.requestsFor("pane.close").length, 0);
+        const reader = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`, { readOnly: true });
+        try { assert.partialDeepStrictEqual(reader.prepare("SELECT phase, held FROM launches").get(), { phase: "ended", held: 0 }); }
+        finally { reader.close(); }
+        return;
+      }
+      if (role === "member") {
+        // The daemon can see the request while the connector still owns its start journal.
+        await waitForCondition(() => memberStartSettled
+          || browser?.messages.some(frame => settlesSpawn(frame, "management-first")) === true, "member start settlement");
+        assert.equal(daemon.requestsFor("agent.start").length, 1, scenario);
+        assert.equal(memberStartSettled, true, scenario);
+        return;
+      }
+      if (scenario === "unavailable" || scenario === "management-store-failed") {
+        await waitForCondition(() => browser?.messages.some(frame => settlesSpawn(frame, "management-first")) === true
+          || daemon.requestsFor("workspace.create").length > 0, "storage refusal");
+        assert.equal(daemon.requestsFor("workspace.create").length, 0);
+        assert.partialDeepStrictEqual(browser?.messages.find(frame => settlesSpawn(frame, "management-first")),
+          { type: "error", message: "Launch storage unavailable (not dispatched)" });
+        return;
+      }
+      await withTestDeadline(pending.promise, "first management launch dispatched");
+      await checkRefused("management-overlap");
+      await stop();
+      await boot();
+      await checkRefused("management-after-restart");
+      if (role === "director") assert.equal((await sidecar!.reloadFleet(base)).kind, "applied");
+      else {
+        await stop();
+        await writeFile(world.remoteRow.credentialPath, JSON.stringify({ nodeId: REMOTE_NODE_ID, secret: LOCAL_SECOND_SECRET }));
+        sidecar = await composeSidecar(world, config, { allowManagementRoles: true });
+      }
+      const reader = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`, { readOnly: true });
+      try {
+        const read = () => reader.prepare("SELECT id, phase, held FROM launches WHERE node_id = ?").get(REMOTE_NODE_ID);
+        const old = read();
+        assert.partialDeepStrictEqual(old,
+          { phase: "ended", held: 1 });
+        if (role === "orchestrator") {
+          browser = await openBrowser(sidecar!.address.port, "after-rotation", protocols);
+          const release = async (confirmed: boolean, confirmationToken?: string) => {
+            browser!.socket.send(JSON.stringify({ type: "agent.spawn.release", requestId: String(confirmed),
+              nodeId: REMOTE_NODE_ID, startAttemptId: old?.id, confirmed, confirmationToken }));
+            await waitForCondition(() => browser!.messages.some(frame => frame.requestId === String(confirmed)), "old launch release");
+            return browser!.messages.find(frame => frame.requestId === String(confirmed));
+          };
+          const preview = await release(false);
+          assert.ok(preview?.type === "agent.spawn.release.result" && preview.confirmationToken);
+          assert.equal(read()?.held, 1);
+          assert.partialDeepStrictEqual(await release(true, preview.confirmationToken), { outcome: "operator-release" });
+          assert.equal(read()?.held, 0);
+        }
+      } finally { reader.close(); }
+    } finally {
+      try { await stop(); } finally { await daemon.close(); }
+    }
+  });
+});
+
+void test("load-timer recovery clears the slot after an operator releases a launch with an unknown pane", async context => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  await withLocalWorld(async world => {
+    const daemon = new CompositionFeedServer(world.daemonSocketPath);
+    let sidecar: ComposedSidecar | undefined;
+    let connector: FleetConnector | undefined;
+    let browser: BrowserSocket | undefined;
+    let database: DatabaseSync | undefined;
+    let paneMissing = false;
+    try {
+      await daemon.ready();
+      const roster = join(world.root, "dispatch-roster.json");
+      await writeFile(roster, JSON.stringify({ version: 2, agents: {} }));
+      await mkdir(dirname(world.statePath), { recursive: true });
+      await writeFile(world.statePath, JSON.stringify({ version: 2, generation: 0, admitted: [], revokedHashes: [] }));
+      const base = world.configWith([]);
+      const token = new SecretValue(LOCAL_SECRET);
+      const config = { ...base, sidecar: { ...base.sidecar, authToken: token,
+        fleet: { ...base.sidecar.fleet!, crews: [{ id: "ops", repositories: ["example/repo"] }],
+          machines: [{ ...world.remoteRow, role: "director" as const, crew: "ops" }] } } };
+      const composed = await composeSidecar(world, config, { allowManagementRoles: true });
+      sidecar = composed;
+      connector = localActionConnector(world, roster, undefined, [], undefined, undefined, undefined, undefined, {}, (text, send) => {
+        const frame = parseConnectorFrame(text);
+        if (frame.type === "connector.action.reply" && frame.action === "pane.occupancy" && !paneMissing) {
+          send(serializeFrame({ ...frame, outcome: "ok", result: { status: "unknown", detail: "Pane state unavailable" } }));
+        } else send();
+      }, { nodeId: REMOTE_NODE_ID, secret: REMOTE_SECRET });
+      connector.start();
+      await waitForCondition(() => composed.readFleetOccupancy().nodes[REMOTE_NODE_ID]?.slotOccupancy === 0, "known empty inventory");
+      const operator = await openBrowser(composed.address.port, "operator-release",
+        [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)]);
+      browser = operator;
+      database = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
+      const launches = new Launches(database);
+      const launch = launches.transaction(() => launches.insert(crypto.randomUUID(),
+        { nodeId: REMOTE_NODE_ID, generation: 1, management: true }, { agentName: "uncertain-start", harness: "codex" }));
+      assert.equal(launches.bind(launch, "spawned-local-pane", "spawned-local-terminal"), true);
+      assert.equal(launches.arm(launch, "spawned-local-pane"), true);
+      launches.finish(launch);
+      const release = async (requestId: string, confirmationToken?: string) => {
+        operator.socket.send(JSON.stringify({ type: "agent.spawn.release", requestId, nodeId: REMOTE_NODE_ID,
+          startAttemptId: launch.id, confirmed: confirmationToken !== undefined, confirmationToken }));
+        const reply = () => operator.messages.find(frame => frame.requestId === requestId);
+        await waitForCondition(() => reply() !== undefined, requestId);
+        return reply();
+      };
+      const preview = await release("preview-unknown-pane");
+      assert.ok(preview?.type === "agent.spawn.release.result" && preview.confirmationToken, JSON.stringify(preview));
+      assert.equal(preview.message, "Could not verify the pane");
+      assert.partialDeepStrictEqual(await release("confirm-unknown-pane", preview.confirmationToken),
+        { outcome: "operator-release", message: "Launch slot is still held" });
+      assert.partialDeepStrictEqual(launches.read(launch.id), { phase: "ended", held: 1 });
+      paneMissing = true;
+      context.mock.timers.tick(DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS);
+      await waitForCondition(() => launches.read(launch.id)?.held === 0, "load-timer recovery to clear the held slot");
+      assert.partialDeepStrictEqual(launches.read(launch.id), { phase: "ended", held: 0 });
+    } finally {
+      database?.close();
+      try { await browser?.close(); } finally {
+        try { await connector?.stop(); } finally {
+          try { await sidecar?.close(); } finally { await daemon.close(); }
+        }
+      }
     }
   });
 });
@@ -1496,6 +1767,7 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
     const sourceNode = "relay-source";
     const sourceSecret = "relay-source-test-secret";
     const leaderNode = mode === "remote" ? REMOTE_NODE_ID : LOCAL_NODE_ID;
+    let savedLaunch: unknown;
     const selectedName = mode === "remote" || mode === "unmanaged" ? "parent-lane" : parentName;
     const tuple = { source: "herdr:codex", agent: "codex", kind: "id", value: sessionId } as const;
     const rosterPath = join(world.root, "dispatch-roster.json");
@@ -1524,10 +1796,7 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
             pane_id: "selected-pane", role: "lane", agent_session: { ...tuple, value: "named-lane-session" } }]),
         ],
         paneText: CODEX_EMPTY_PROMPT_SCREEN,
-        promptPaneText: CODEX_EMPTY_PROMPT_SCREEN.replace(
-          "13.13 cell 2 case 2. Reply with only this word: CASE2-MACCODEX-2250",
-          `Relay proof brief DONE report parent ${JSON.stringify({ name: parentName, machine: leaderNode })}`,
-        ),
+        startWorkingOnPrompt: true,
         startAgent: agent => ({ ...agent, agent_session: tuple, agent_status: "idle", interactive_ready: true }),
       });
       register(() => daemon.close());
@@ -1547,7 +1816,7 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
       const connector = localActionConnector(world, rosterPath, undefined, [], undefined, {
         find: () => Promise.resolve(true),
         list: () => Promise.resolve({ entries: [], olderCount: 0, complete: true, unreadable: 0 }),
-      }, deliver => deliver(), undefined, { agentIdentities, managedRoutes: () => ({ codex: route }),
+      }, deliver => { savedLaunch = launchAtDispatch(world); deliver(); }, undefined, { agentIdentities, managedRoutes: () => ({ codex: route }),
         launchRoute: () => ({ accepted: true, flags: [], managedRoute: route }) });
       register(async () => { await connector.stop(); await agentIdentities.hintWriter.idle(); });
       const browser = await openBrowser(sidecar.address.port, "relay-proof", [SIDECAR_AUTH_SUBPROTOCOL], register);
@@ -1589,6 +1858,15 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
           assert.partialDeepStrictEqual(replay, { result: { cairnAgentId: started.agentId, occurrenceId: started.occurrenceId } });
         }
         assert.equal(daemon.requestsFor("workspace.create").length, 1);
+        assert.partialDeepStrictEqual(savedLaunch, { node_id: LOCAL_NODE_ID, pane_id: "spawned-local-pane", phase: "pending" });
+        const reader = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
+        try {
+          const launches = new Launches(reader);
+          const generation = Number(reader.prepare("SELECT generation FROM launches WHERE name = ?").get(launch.name)?.generation);
+          const rebuilt = new LaunchRecordStore((nodeId, ...agent) => launches.lookup(nodeId, generation, ...agent));
+          assert.partialDeepStrictEqual(rebuilt.lookup(LOCAL_NODE_ID, "spawned-local-pane", launch.name, "spawned-local-terminal", keptId),
+            { agentName: launch.name, harness: launch.kind });
+        } finally { reader.close(); }
         assert.partialDeepStrictEqual(JSON.parse(await readFile(rosterPath, "utf8")), {
           agents: { [launch.name]: { parentName, parentNode: leaderNode } },
         });
@@ -1634,6 +1912,7 @@ void test("managed resume recovery waits for a matching provider session across 
     const sampling = Promise.withResolvers<void>();
     const agentShown = Promise.withResolvers<Record<string, unknown>>();
     const replyHeld = Promise.withResolvers<() => void>();
+    let savedLaunch: unknown;
     const daemon = new CompositionFeedServer(world.daemonSocketPath, {
       startAgent: agent => {
         const launched = { ...agent, agent_session: loss === "uplink-reply" ? tuple : null, interactive_ready: true };
@@ -1648,7 +1927,7 @@ void test("managed resume recovery waits for a matching provider session across 
     const config = { ...base, fleet: { ...base.fleet, dispatchRosterPath: rosterPath }, daemon: { ...base.daemon, session: "compose" },
       paths: { ...base.paths, spawnRoot: world.root }, sidecar: { ...base.sidecar, authToken: token,
       fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 1 } } } };
-    let sidecar = await composeSidecar(world, config, { laneLoadAllowsStart: () => true });
+    let sidecar = await composeSidecar(world, config, { laneLoadAllowsStart: () => true, drainTimer: drainOnNextTurn });
     const restartConfig = { ...config, sidecar: { ...config.sidecar, fleet: { ...config.sidecar.fleet,
       uplink: { ...config.sidecar.fleet.uplink!, port: world.lastUplinkPort } } } };
     const protocols = [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
@@ -1665,7 +1944,7 @@ void test("managed resume recovery waits for a matching provider session across 
       const connector = localActionConnector(world, rosterPath, undefined, frames, undefined, {
         find: () => Promise.resolve(true),
         list: () => Promise.resolve({ entries: [], olderCount: 0, complete: true, unreadable: 0 }),
-      }, deliver => deliver(), undefined, { agentIdentities,
+      }, deliver => { savedLaunch = launchAtDispatch(world); deliver(); }, undefined, { agentIdentities,
         managedRoutes: () => ({ codex: route }), launchRoute: () => ({ accepted: true, flags: [],
           managedRoute: loss === "refusal" ? { ...route, revision: "b".repeat(64) } : route }),
       }, (text, send) => {
@@ -1714,6 +1993,7 @@ void test("managed resume recovery waits for a matching provider session across 
       await enroll(0);
       send("original", true);
       const releaseReply = await withTestDeadline(replyHeld.promise, "original reply held");
+      assert.partialDeepStrictEqual(savedLaunch, { node_id: LOCAL_NODE_ID, pane_id: "spawned-local-pane", phase: "pending" });
       const agent = loss === "refusal" ? undefined : await withTestDeadline(agentShown.promise, "sessionless resume reached daemon");
       if (loss === "replacement" || loss === "connector-reset") await withTestDeadline(sampling.promise, "foreground read pending");
       if (loss === "replacement" && agent !== undefined) {
@@ -1736,7 +2016,7 @@ void test("managed resume recovery waits for a matching provider session across 
         sample.resolve(undefined);
         connector = connect();
       }
-      sidecar = await composeSidecar(world, restartConfig, { laneLoadAllowsStart: () => true, onDiagnostic: message => world.diagnostics.push(message) });
+      sidecar = await composeSidecar(world, restartConfig, { laneLoadAllowsStart: () => true, drainTimer: drainOnNextTurn, onDiagnostic: message => world.diagnostics.push(message) });
       if (loss === "daemon-reply") releaseReply();
       if (loss === "connector-reset") connector.start();
       browser = await openBrowser(sidecar.address.port, "resume-retry", protocols);
@@ -1767,11 +2047,17 @@ void test("managed resume recovery waits for a matching provider session across 
           assert.partialDeepStrictEqual(recovered, { status: "replay", result: { sessionId, cairnAgentId: keptId } });
           await browser.close();
           await sidecar.close();
-          sidecar = await composeSidecar(world, restartConfig, { laneLoadAllowsStart: () => true });
+          sidecar = await composeSidecar(world, restartConfig, { laneLoadAllowsStart: () => true, drainTimer: drainOnNextTurn });
           browser = await openBrowser(sidecar.address.port, "resume-after-credit-reset", protocols);
           await enroll(1);
           assert.equal(reading()?.launchCredits.length, 1);
           assert.deepEqual(await reply("recorded"), { ...recovered, requestId: "recorded" });
+          browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "reopened-launch" }));
+          publish({ ...agent, agent_session: tuple, cwd: world.root });
+          const resumed = () => browser.messages.find(frame => frame.type === "agent.state"
+            && frame.cairnAgentId === keptId && frame.cwd === world.root);
+          await waitForCondition(() => resumed() !== undefined, "the kept ID after reopening the plane");
+          assert.partialDeepStrictEqual(resumed(), { harness: "codex", launchSource: "requested" });
         } else {
           assert.deepEqual(recovered, { type: "agent.spawn.placement", requestId: "recovered", status: "replay", nodeId: LOCAL_NODE_ID });
         }

@@ -11,11 +11,11 @@ import { parseConnectorFrame, UplinkWireError, type ConnectorHelloFrame } from "
 
 // Written by hand, never derived from the tables: Stryker cannot see inside an as-const literal.
 const expectedBuiltInLaunchModels = {
-  claude: ["claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5", "claude-haiku-4-5"],
+  claude: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
   codex: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-sol"],
   muse: ["muse-wonder-full-1.0", "muse-spark-1.3"], gemini: [],
 };
-const expectedClaudeAliases = ["fable", "opus", "sonnet", "haiku"];
+const expectedClaudeAliases = ["opus", "sonnet", "haiku"];
 
 function helloText(launchModels: unknown): string {
   return JSON.stringify({

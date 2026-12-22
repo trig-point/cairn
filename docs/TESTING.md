@@ -117,7 +117,8 @@ Any one of these paths starts it:
 
 - a file whose name contains `macos`, `darwin` or `launchd`, at any depth under `src/` or `test/` of a package in `packages/`;
 - any `.plist` file under `packages/`;
-- `packages/critic-harness/test/seat-launcher.test.mts`.
+- `packages/critic-harness/test/seat-launcher.test.mts`;
+- `packages/cli/test/corpus-launch-mux.test.mts`.
 
 The macOS job does not filter by package. It typechecks every package and tests every package except `web` and `journeys`.
 

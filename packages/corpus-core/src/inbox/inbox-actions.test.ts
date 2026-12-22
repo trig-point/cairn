@@ -16,6 +16,7 @@ import {
 	stripStagingControlKeys,
 } from "./inbox-actions.ts";
 import {scanForSecrets} from "../secret-scan.ts";
+import {CorpusWriteRefusedError} from "../errors.ts";
 
 const ROOT = "/Users/x/Desktop/AIDB";
 
@@ -97,6 +98,18 @@ function entry(overrides: Partial<InboxEntry> = {}): InboxEntry {
 }
 
 const PROMOTION_OPTIONS = {secretScan: scanForSecrets};
+
+it("refuses promotion into the reserved knowledge folder in any case", async () => {
+	for (const directory of ["_knowledge", "_Knowledge", "_KNOWLEDGE"]) {
+		const target = `${directory}/record.md`;
+		const stagedPath = `${ROOT}/_inbox/${target}`;
+		const storage = fakeStorage({[stagedPath]: "# Pending\n"});
+		const promotion = promoteInboxEntry(storage, entry({path: stagedPath, promotesTo: target}), ROOT, PROMOTION_OPTIONS);
+		await expect(promotion).rejects.toBeInstanceOf(CorpusWriteRefusedError);
+		await expect(promotion).rejects.toMatchObject({reason: "DESTINATION_ESCAPES_AUTHORING_ROOT"});
+		expect([...storage.files]).toEqual([[stagedPath, "# Pending\n"]]);
+	}
+});
 
 /** sha256 hex of a UTF-8 string (matches the MCP + inbox-actions hashing). */
 async function sha256Hex(text: string): Promise<string> {

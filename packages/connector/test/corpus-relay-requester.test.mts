@@ -52,7 +52,7 @@ class FakeLink implements CorpusRelayLink {
   }
 }
 
-function rig(options: Readonly<{ ready?: boolean; refusedVersion?: number }> = {}) {
+function rig(options: Readonly<{ ready?: boolean; refusedVersion?: number; upgrade?: string }> = {}) {
   const timer = new ManualTimer();
   const link = new FakeLink();
   const diagnostics: string[] = [];
@@ -61,6 +61,7 @@ function rig(options: Readonly<{ ready?: boolean; refusedVersion?: number }> = {
   const requester = new CorpusRelayRequester({
     readyLink: () => (state.ready ? link : undefined),
     refusedPlaneVersion: () => state.refusedVersion,
+    knowledgeRecordUpgrade: () => options.upgrade,
     timer,
     replyTimeoutMs: REPLY_TIMEOUT_MS,
     readinessWaitMs: READINESS_WAIT_MS,
@@ -77,6 +78,22 @@ function rig(options: Readonly<{ ready?: boolean; refusedVersion?: number }> = {
   };
   return { timer, link, diagnostics, state, requester, reply };
 }
+
+void test("a missing member or sidecar capability refuses before the connector sends a knowledge write", async () => {
+  for (const upgrade of ["this machine's connector", "the sidecar"]) {
+    const {requester, link} = rig({upgrade});
+    const pending = requester.relay({...REQUEST, payload: {kind: "knowledge-record", statement: {
+      subject: {kind: "topic", topic: {name: "Consensus"}}, event: "attested", level: "follows", evidence: "I can follow it.",
+      context: {kind: "conversation-session", reference: "codex:session-id"},
+    }}});
+    await settle();
+    assert.deepEqual(link.sent, []);
+    const result = await pending;
+    assert.deepEqual(result.result, {outcome: "error", code: "knowledge-record-upgrade-required",
+      message: `Upgrade ${upgrade} to record knowledge. Nothing was sent.`});
+    assert.equal(result.sent, false);
+  }
+});
 
 void test("reads keep correlation and link ownership while writes settle independently", async () => {
   const { requester, link, reply, timer } = rig();

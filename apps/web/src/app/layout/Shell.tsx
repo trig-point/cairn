@@ -183,6 +183,7 @@ interface AppBarMenuProps {
 
 /** The app bar menu: agents, spawn, the page's own items, corpus, settings and sign out. */
 function AppBarMenu({ hasRouter, corpusSearch, menuItems, onSignOut }: AppBarMenuProps): React.JSX.Element {
+  const layoutRange = useLayoutRange();
   const { count, unreadAnswers } = useAskSession();
   const answersLabel = unreadAnswers === undefined ? "Operator answers" : `Operator answers (${String(unreadAnswers)})`;
   const asksLabel = count === undefined ? "Operator asks" : `Operator asks (${count})`;
@@ -248,9 +249,11 @@ function AppBarMenu({ hasRouter, corpusSearch, menuItems, onSignOut }: AppBarMen
           <DropdownMenu.Item asChild className="cairn-app-bar__menu-item">
             {hasRouter ? <Link to="/tracked-work" search={{}}>Tracked work</Link> : <a href="/tracked-work">Tracked work</a>}
           </DropdownMenu.Item>
-          <DropdownMenu.Item asChild className="cairn-app-bar__menu-item">
-            {hasRouter ? <Link to="/architecture" search={{}}>Architecture</Link> : <a href="/architecture">Architecture</a>}
-          </DropdownMenu.Item>
+          {layoutRange !== "phone" ? (
+            <DropdownMenu.Item asChild className="cairn-app-bar__menu-item">
+              {hasRouter ? <Link to="/architecture" search={{}}>Architecture</Link> : <a href="/architecture">Architecture</a>}
+            </DropdownMenu.Item>
+          ) : null}
           <DropdownMenu.Item asChild className="cairn-app-bar__menu-item">
             {hasRouter ? <Link to={OPERATOR_ASKS_PATH}>{asksLabel}</Link> : <a href={OPERATOR_ASKS_PATH}>{asksLabel}</a>}
           </DropdownMenu.Item>

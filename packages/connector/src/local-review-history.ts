@@ -12,7 +12,7 @@ import {
 } from "@cairn/contract/fleet";
 import { authenticateLocalClient, authenticateLocalServer, closeServer, listenOwnerOnly, prepareOwnerOnlySocket } from "./local-socket.ts";
 import { openReviewFrame, reviewHistoryDomain, sealReviewFrame } from "./local-review-frame.ts";
-import { localJudgeBudgetMs, subscriptionJudgeResponseMs } from "./local-review-judge.ts";
+import { localJudgeBudgetMs, paidJudgeResponseMs, subscriptionJudgeResponseMs } from "./local-review-judge.ts";
 import { loadSpawnRelayKey } from "./spawn-relay.ts";
 
 const authBudgetMs = 10_000;
@@ -121,7 +121,8 @@ function prepareExchange(input: ReviewHistoryOperation | LocalReviewJudgeRequest
     const request = parseLocalReviewJudgeRequest(text);
     if (request === undefined) return undefined;
     const { invocationId, credentialRef } = request;
-    return { body, replyLimit: MAX_LOCAL_JUDGE_REPLY_BYTES, attemptBudget: request.subscription === 1 ? subscriptionJudgeResponseMs : localJudgeBudgetMs,
+    return { body, replyLimit: MAX_LOCAL_JUDGE_REPLY_BYTES, attemptBudget: request.subscription === 1 ? subscriptionJudgeResponseMs
+      : credentialRef !== undefined ? paidJudgeResponseMs : localJudgeBudgetMs,
       unconfirmed: () => ({ kind: "delivery-unconfirmed", invocationId }),
       decode: (bytes) => {
         if (credentialRef !== undefined && bytes.length === 1 && bytes[0] === replyInvalid) {
@@ -230,9 +231,7 @@ export async function startLocalReviewHistoryListener(paths: LocalPaths, expecte
     const operation = parseLocalReviewHistoryOperation(text);
     const judgeRequest = operation === undefined ? parseLocalReviewJudgeRequest(text) : undefined;
     let reply: Buffer;
-    if (judgeRequest !== undefined && !judgeRequest.arguments.skip && judgeRequest.subscription !== 1) {
-      reply = Buffer.from([replyUnconfirmed]);
-    } else if (judgeRequest !== undefined && judge !== undefined) {
+    if (judgeRequest !== undefined && judge !== undefined) {
       const waiter = new AbortController();
       const disconnected = () => waiter.abort();
       socket.once("close", disconnected).on("data", () => socket.destroy());

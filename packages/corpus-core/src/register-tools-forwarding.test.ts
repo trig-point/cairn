@@ -1,6 +1,6 @@
 /*
- * The four write tools consult the host's forwarder before the local publisher, and format a
- * forwarded reply as the local write would. Every other tool never consults it (CAI-1903).
+ * The four document writes consult the host's forwarder before the local publisher and use
+ * the same reply format on either machine.
  */
 import {mkdtempSync, readdirSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -9,7 +9,7 @@ import {join} from "node:path";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
-import {afterEach, beforeEach, describe, expect, it} from "vitest";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 
 import {registerCorpusTools} from "./register-tools.ts";
 import type {CorpusWriteToolName, ForwardOutcome, ForwardWrite} from "./write-forwarding.ts";
@@ -60,6 +60,7 @@ afterEach(async () => {
 	client = undefined;
 	delete process.env.AIDB_ROOT;
 	delete process.env.CAIRN_DISABLE_DENSE;
+	vi.unstubAllEnvs();
 });
 
 async function connect(outcome: ForwardOutcome | ForwardWrite): Promise<Client> {
@@ -299,12 +300,13 @@ describe("write tools and the host's forwarder", () => {
 		]);
 	});
 
-	it("no tool other than the four writes consults the forwarder", async () => {
-		const connected = await connect({outcome: "failed", code: "internal", message: "reads must not forward"});
+	it("knowledge_record consults the write forwarder and reads do not", async () => {
+		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "absent-publisher.json"));
+		const connected = await connect({outcome: "failed", code: "internal", message: "unexpected write forwarding"});
 		const {tools} = await connected.listTools();
-		const writes = new Set(WRITE_CALLS.map((call) => call.name as string));
-		const reads = tools.filter((tool) => !writes.has(tool.name));
-		expect(reads).toHaveLength(13);
+		const writes = new Set<string>([...WRITE_CALLS.map((call) => call.name), "knowledge_record"]);
+		const readsAndLocalPickup = tools.filter((tool) => !writes.has(tool.name));
+		expect(readsAndLocalPickup).toHaveLength(13);
 		const readArguments = new Map<string, Record<string, unknown>>(Object.entries({
 			aidb_search: {query: "anything"},
 			aidb_get: {path: "_global/x.md"},
@@ -314,10 +316,17 @@ describe("write tools and the host's forwarder", () => {
 			aidb_disposition_lookup: {dedupe_key: "anything"},
 			cockpit_handoff: {summary: "s", cwd: aidbRoot},
 		}));
-		for (const tool of reads) {
+		for (const tool of readsAndLocalPickup) {
 			await connected.callTool({name: tool.name, arguments: readArguments.get(tool.name) ?? {}});
 		}
-		expect(calls).toEqual([]);
+		const recorded = await connected.callTool({name: "knowledge_record", arguments: {
+			subject: {kind: "topic", topic: {corpus_slug: "raft"}},
+			event: "attested", level: "follows", evidence: "I can follow Raft.",
+			context: {kind: "conversation-session", reference: "codex:confirmed-session"},
+		}});
+		expect(recorded.structuredContent).toMatchObject({code: "internal", message: "unexpected write forwarding"});
+		expect(calls.map(call => call.tool)).toEqual(["knowledge_record"]);
 		expect(readCalls).not.toContain("cockpit_handoff");
+		expect(readCalls).not.toContain("knowledge_record");
 	});
 });

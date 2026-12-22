@@ -11,13 +11,13 @@ void test("the stack template agrees with the driver and the runner document", (
   assert.deepEqual(stackProblems(template, runner), []);
   const rejected: [string, string, string][] = [
     ["another image", "AllowedValues: [ami-03447ea9a0de98592]", "AllowedValues: [ami-0123456789abcdef0]"],
-    ["another purpose on terminate", "StringEquals: { aws:ResourceTag/repo: trig-point/cairn, aws:ResourceTag/purpose: cairn-windows-install }",
-      "StringEquals: { aws:ResourceTag/repo: trig-point/cairn, aws:ResourceTag/purpose: other }"],
+    ["another purpose on terminate", "StringEquals: { aws:ResourceTag/repo: trig-point/cairn-install-ops, aws:ResourceTag/purpose: cairn-windows-install }",
+      "StringEquals: { aws:ResourceTag/repo: trig-point/cairn-install-ops, aws:ResourceTag/purpose: other }"],
     ["an account number", "Description: Per-run", "Description: 123456789012 Per-run"],
     ["a short-form tag", "VpcId: { Ref: VpcId }", "VpcId: !Ref VpcId"],
     ["an unknown reference", "Roles: [{ Ref: GuestRole }]", "Roles: [{ Ref: GuestRol }]"],
     ["a guest without the parameter lock", "Sid: OnlyRunnerParameters", "Sid: Removed"],
-    ["the old subject", "{ 'Fn::Sub': 'repo:trig-point@${GitHubOwnerId}/cairn@${GitHubRepositoryId}:ref:refs/heads/main' }", "repo:trig-point/cairn:ref:refs/heads/main"],
+    ["the old subject", "{ 'Fn::Sub': 'repo:trig-point@${GitHubOwnerId}/cairn-install-ops@${GitHubRepositoryId}:ref:refs/heads/main' }", "repo:trig-point/cairn-install-ops:ref:refs/heads/main"],
     ["a looser owner ID pattern", "  GitHubOwnerId:\n    Type: String\n    AllowedPattern: '^[1-9][0-9]*$'", "  GitHubOwnerId:\n    Type: String\n    AllowedPattern: '[0-9]+'"],
     ["a default repository ID", "  GitHubRepositoryId:\n    Type: String\n", "  GitHubRepositoryId:\n    Type: String\n    Default: '31'\n"],
   ];
@@ -38,7 +38,7 @@ void test("the template's security statements match their reviewed text", () => 
     Condition: { StringNotEquals: { "ec2:CreateAction": "RunInstances" } } };
   const reviewed: [string, unknown, unknown][] = [
     ["launch tagged instances", sid("ControllerRole", "LaunchTaggedInstance"), { Sid: "LaunchTaggedInstance", Effect: "Allow", Action: "ec2:RunInstances",
-      Resource: ec2("instance/*"), Condition: { StringEquals: { "aws:RequestTag/repo": "trig-point/cairn", "aws:RequestTag/purpose": "cairn-windows-install",
+      Resource: ec2("instance/*"), Condition: { StringEquals: { "aws:RequestTag/repo": "trig-point/cairn-install-ops", "aws:RequestTag/purpose": "cairn-windows-install",
         "ec2:InstanceType": "t3a.medium", "ec2:MetadataHttpTokens": "required" }, Null: { "aws:RequestTag/run": "false", "aws:RequestTag/attempt": "false" },
       "ForAllValues:StringEquals": { "aws:TagKeys": ["repo", "purpose", "run", "attempt"] }, ...fromTemplate } }],
     ["launch from the template", sid("ControllerRole", "LaunchFromTemplate"), { Sid: "LaunchFromTemplate", Effect: "Allow", Action: "ec2:RunInstances",
@@ -47,7 +47,7 @@ void test("the template's security statements match their reviewed text", () => 
     ["launch encrypted volumes", sid("ControllerRole", "LaunchEncryptedVolume"), { Sid: "LaunchEncryptedVolume", Effect: "Allow", Action: "ec2:RunInstances",
       Resource: ec2("volume/*"), Condition: { Bool: { "ec2:Encrypted": "true" }, ...fromTemplate } }],
     ["command owned machines", sid("ControllerRole", "RunnerDocumentOnOwned"), { Sid: "RunnerDocumentOnOwned", Effect: "Allow", Action: "ssm:SendCommand",
-      Resource: ec2("instance/*"), Condition: { StringEquals: { "ssm:resourceTag/repo": "trig-point/cairn", "ssm:resourceTag/purpose": "cairn-windows-install" },
+      Resource: ec2("instance/*"), Condition: { StringEquals: { "ssm:resourceTag/repo": "trig-point/cairn-install-ops", "ssm:resourceTag/purpose": "cairn-windows-install" },
         Null: { "ssm:resourceTag/run": "false", "ssm:resourceTag/attempt": "false" } } }],
     ["outbound rules", dig("Resources", "GuestSecurityGroup", "Properties", "SecurityGroupEgress"),
       ([["tcp", 443], ["tcp", 7844], ["udp", 7844]] as const).map(([IpProtocol, port]) => ({ IpProtocol, FromPort: port, ToPort: port, CidrIp: "0.0.0.0/0" }))],
@@ -55,11 +55,11 @@ void test("the template's security statements match their reviewed text", () => 
       { HttpEndpoint: "enabled", HttpTokens: "required", HttpPutResponseHopLimit: 1 }],
     ["controller trust", dig("Resources", "ControllerRole", "Properties", "AssumeRolePolicyDocument", "Statement"), [{ Effect: "Allow", Action: "sts:AssumeRoleWithWebIdentity",
       Principal: { Federated: { "Fn::If": ["CreateOidc", { Ref: "GitHubOidcProvider" }, arn("iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com")] } },
-      Condition: { StringEquals: { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com", "token.actions.githubusercontent.com:sub": { "Fn::Sub": `repo:trig-point@\${GitHubOwnerId}/cairn@\${GitHubRepositoryId}:ref:refs/heads/main` } } } }]],
+      Condition: { StringEquals: { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com", "token.actions.githubusercontent.com:sub": { "Fn::Sub": `repo:trig-point@\${GitHubOwnerId}/cairn-install-ops@\${GitHubRepositoryId}:ref:refs/heads/main` } } } }]],
     ["pass the guest role", sid("ControllerRole", "PassGuestRole"), { Sid: "PassGuestRole", Effect: "Allow", Action: "iam:PassRole", Resource: { "Fn::GetAtt": ["GuestRole", "Arn"] },
       Condition: { StringEquals: { "iam:PassedToService": "ec2.amazonaws.com" } } }],
     ["terminate owned machines", sid("ControllerRole", "TerminateOwned"), { Sid: "TerminateOwned", Effect: "Allow", Action: "ec2:TerminateInstances",
-      Resource: arn("ec2:${AWS::Region}:${AWS::AccountId}:instance/*"), Condition: { StringEquals: { "aws:ResourceTag/repo": "trig-point/cairn",
+      Resource: arn("ec2:${AWS::Region}:${AWS::AccountId}:instance/*"), Condition: { StringEquals: { "aws:ResourceTag/repo": "trig-point/cairn-install-ops",
         "aws:ResourceTag/purpose": "cairn-windows-install" }, Null: { "aws:ResourceTag/run": "false", "aws:ResourceTag/attempt": "false" } } }],
     ["controller tag lock", sid("ControllerRole", "TagLock"), tagLock],
     ["guest tag lock", sid("GuestRole", "TagLock"), tagLock],
@@ -71,7 +71,7 @@ void test("the template's security statements match their reviewed text", () => 
 });
 
 // Made-up IDs: the owner is 7 and the repository 31.
-const immutableTrust = "repo:trig-point@7/cairn@31:ref:refs/heads/main", oldTrust = "repo:trig-point/cairn:ref:refs/heads/main";
+const immutableTrust = "repo:trig-point@7/cairn-install-ops@31:ref:refs/heads/main", oldTrust = "repo:trig-point/cairn-install-ops:ref:refs/heads/main";
 const controllerRole = "arn:aws:iam::123456789012:role/cairn-windows-install-controller";
 // The fake keys each reply on its first two arguments; the repository read starts `api --hostname`.
 const repositoryRead = "api --hostname";
@@ -108,7 +108,7 @@ void test("the trust row names which subject form the deployed controller role t
     ["a Deny beside it", trustReplies(immutableTrust, [trusted(immutableTrust), trusted(otherSubject, { Effect: "Deny" })]), "missing", differs],
     ["sub list with another subject", trustReplies(immutableTrust, [trusted([otherSubject, immutableTrust])]), "missing", differs],
     ["old subject only", trustReplies(oldTrust), "missing", "trusts only the old repo:OWNER/REPO subject"],
-    ["neither subject", trustReplies("repo:trig-point/cairn:ref:refs/heads/other"), "missing", differs],
+    ["neither subject", trustReplies("repo:trig-point/cairn-install-ops:ref:refs/heads/other"), "missing", differs],
     ["unreadable controller role ARN", trustReplies(immutableTrust), "unverified", "controller role ARN unreadable", "cairn-windows-install-controller"],
     ["failed role read", { ...trustReplies(immutableTrust), "iam get-role":
       failed("An error occurred (NoSuchEntity) when calling the GetRole operation: x") }, "unverified", "NoSuchEntity"],
@@ -129,7 +129,34 @@ void test("the trust row names which subject form the deployed controller role t
     assert.deepEqual(rows.find(([item]) => item === "controller trust")?.slice(1), [status, detail], name);
     if (role !== controllerRole) continue;
     assert.ok(asked.some(args => args.join(" ").startsWith("iam get-role --role-name cairn-windows-install-controller")), name);
-    assert.ok(asked.some(args => args.join(" ") === `api --hostname ${new URL(BACKUP_GITHUB_HTTPS_ORIGIN).hostname} repos/trig-point/cairn`), name);
+    assert.ok(asked.some(args => args.join(" ") === `api --hostname ${new URL(BACKUP_GITHUB_HTTPS_ORIGIN).hostname} repos/trig-point/cairn-install-ops`), name);
+  }
+});
+
+void test("the template check and the controller trust row refuse the public repository's subject", async () => {
+  const installSubject = "repo:trig-point@${GitHubOwnerId}/cairn-install-ops@${GitHubRepositoryId}";
+  assert.ok(template.includes(installSubject));
+  const publicTemplate = template.replace(installSubject, "repo:trig-point@${GitHubOwnerId}/cairn@${GitHubRepositoryId}");
+  const replies = new Map(Object.entries({ "cloudformation describe-stacks": { Stacks: [{ StackStatus: "CREATE_COMPLETE",
+    Outputs: [{ OutputKey: "ControllerRoleArn", OutputValue: controllerRole }] }] }, ...trustReplies("repo:trig-point@7/cairn@31:ref:refs/heads/main") }));
+  const rows = await checkPrerequisites((_program, args) => {
+    const reply = replies.get(args.slice(0, 2).join(" "));
+    return Promise.resolve(reply === undefined ? "" : JSON.stringify(reply));
+  }, undefined, () => undefined);
+  assert.deepEqual({ template: stackProblems(publicTemplate, runner), trust: rows.find(([item]) => item === "controller trust")?.slice(1) },
+    { template: ["main-only trust differs from the driver"], trust: ["missing", "trust policy differs from the reviewed template"] });
+});
+
+void test("an UPDATE_ROLLBACK_COMPLETE stack reads its outputs like UPDATE_COMPLETE", async () => {
+  for (const status of ["UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE"]) {
+    const replies = new Map(Object.entries({ "cloudformation describe-stacks": { Stacks: [{ StackStatus: status,
+      Outputs: [{ OutputKey: "ControllerRoleArn", OutputValue: controllerRole }] }] }, ...trustReplies(immutableTrust) }));
+    const rows = await checkPrerequisites((_program, args) => {
+      const reply = replies.get(args.slice(0, 2).join(" "));
+      return Promise.resolve(reply === undefined ? "" : JSON.stringify(reply));
+    }, undefined, () => undefined);
+    const row = (item: string) => rows.find(([name]) => name === item)?.slice(1, 2);
+    assert.deepEqual([row("stack"), row("controller trust")], [["present"], ["present"]], status);
   }
 });
 
@@ -176,7 +203,7 @@ void test("the driver expects the configured install repository in the stack's t
     const url = new URL("../ci/aws-windows-install-prereqs.mts", import.meta.url);
     url.search = "?repository=configured";
     const configured = await import(url.href) as typeof import("../ci/aws-windows-install-prereqs.mts");
-    const renamed = template.replaceAll("trig-point/cairn", "example-org/install-ops").replace("trig-point@", "example-org@").replace("/cairn@", "/install-ops@");
+    const renamed = template.replaceAll("trig-point/cairn-install-ops", "example-org/install-ops").replace("trig-point@", "example-org@").replace("/cairn-install-ops@", "/install-ops@");
     assert.deepEqual(configured.stackProblems(renamed, runner), []);
     assert.deepEqual(configured.stackProblems(template, runner), ["main-only trust differs from the driver", "terminate tags differs from the driver"]);
   } finally {

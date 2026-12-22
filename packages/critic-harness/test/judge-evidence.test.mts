@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { acquireFileLineEvidence, collectEvidence, type EvidenceFinding } from "../src/judge-evidence.ts";
@@ -12,8 +14,10 @@ import { provisionReviewAdmission, ReviewAdmission } from "../src/review-admissi
 import { inspectReviewProcess, reviewProcessCensus } from "../src/review-admission/calibration-processes.ts";
 import { reviewLauncherFingerprint } from "../src/review-launcher.ts";
 import { checkoutGit } from "../src/seat-checkout.ts";
-import { DRAIN_MS, runReviewPreparation, type SeatLaunchRecord } from "../src/seat-cli-process.ts";
+import { bindPaidLaunch, DRAIN_MS, runReviewPreparation, type SeatLaunchRecord, type SeatProcessGate } from "../src/seat-cli-process.ts";
 import { verifyEvidenceIndex, type EvidenceGit } from "../src/judge-evidence-checkout.ts";
+import { createCredentialDirectory, writeOwnerCredential } from "../src/credential-owner-files.ts";
+import { bindSeatLaunch, openSeatTransport, SeatRequestNotSent } from "../src/seat-transport.ts";
 
 const revision = "a".repeat(40);
 const blobId = "b".repeat(40);
@@ -129,7 +133,7 @@ void test("rejects hidden staged sparse and gitlink entries before status", () =
   assert.throws(() => verifyEvidenceIndex(Buffer.from(`H 100644 ${blobId} 0\tfile`)), /incomplete/u);
 });
 
-void test("paid judge evidence commits native births and only ordinary preparation writes the released file",
+void test("paid judge evidence, a paid preparation and a paid transport launch commit native births, and both kinds of preparation run",
   { skip: process.platform !== "darwin" && process.platform !== "linux", timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "paid-evidence-")));
     const directory = join(root, "admission");
@@ -186,10 +190,25 @@ void test("paid judge evidence commits native births and only ordinary preparati
     const output = join(root, "released");
     const preparation = { command: process.execPath, args: ["-e", 'require("node:fs").writeFileSync(process.argv[1], "released")', output],
       cwd: root, limit: 1_024 };
-    await run("fallback", permit => permit.supervise(async (gate, _retain, signal) => {
-      await assert.rejects(runReviewPreparation(preparation, signal, gate), /Review ownership unknown/u);
-      assert.equal(receipts.get()?.pid, null);
-      assert.equal(existsSync(output), false, "Paid PID-only preparation wrote the released file");
+    const committedBirth = () => {
+      const launch = receipts.all().at(-1);
+      assert.ok(typeof launch?.pid === "number" && launch.pid > 0 && typeof launch.birth === "string" && launch.birth.length > 0,
+        `expected a committed PID and native birth, got ${JSON.stringify(launch)}`);
+    };
+    await run("preparation", permit => permit.supervise(async (gate, _retain, signal) => {
+      await runReviewPreparation(preparation, signal, gate);
+      committedBirth();
+      assert.equal(readFileSync(output, "utf8"), "released", "Paid preparation did not write the released file");
+    }));
+    rmSync(output);
+    const offline = new URL("http://127.0.0.1:0/v1");
+    const endpoint = new URL("/v1/chat/completions", offline);
+    const route = { kind: "gateway" as const, baseUrl: offline.href,
+      credentialHeaderFile: writeOwnerCredential(createCredentialDirectory(root), "gateway", endpoint, "fixture-only") };
+    await run("transport", permit => permit.supervise(async (gate, unverifiedDrain, signal) => {
+      await assert.rejects(openSeatTransport(route, endpoint, signal, gate, unverifiedDrain, true)(endpoint.href, { method: "POST", body: "{}" }),
+        SeatRequestNotSent);
+      committedBirth();
     }));
     const ordinary: SeatLaunchRecord = (pid, birth) => {
       assert.ok(pid && pid > 0);
@@ -198,3 +217,57 @@ void test("paid judge evidence commits native births and only ordinary preparati
     await runReviewPreparation(preparation, context.signal, start => Promise.resolve(start(ordinary)));
     assert.equal(readFileSync(output, "utf8"), "released", "Ordinary preparation did not write the released file");
   });
+
+const posixOnly = { skip: process.platform !== "darwin" && process.platform !== "linux" };
+
+void test("a paid preparation whose signal is already aborted records that no process started", posixOnly, async () => {
+  const launches: [number | undefined, string | null | undefined][] = [];
+  const record = Object.assign((pid: number | undefined, birth?: string | null) => { launches.push([pid, birth]); }, { paid: true as const });
+  await assert.rejects(runReviewPreparation({ command: process.execPath, args: ["-e", ""], cwd: tmpdir(), limit: 16 },
+    AbortSignal.abort(), start => Promise.resolve(start(record))));
+  assert.deepEqual(launches, [[0, null]]);
+});
+
+void test("a paid seat transport launch leads its own session and commits its native birth before it reaches a stub endpoint", posixOnly, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "paid-transport-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const requests: string[] = [];
+  const server = createServer((request, response) => {
+    requests.push(request.url ?? "");
+    request.resume();
+    request.on("end", () => { response.writeHead(200, { "content-type": "application/json" }); response.end('{"ok":true}'); });
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  context.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`);
+  const endpoint = new URL("/v1/chat/completions", base);
+  const route = { kind: "gateway" as const, baseUrl: base.href,
+    credentialHeaderFile: writeOwnerCredential(createCredentialDirectory(root), "gateway", endpoint, "fixture-only") };
+  const launches: { pid: number | undefined; birth: string | null | undefined; leader: boolean; inspected: string | undefined }[] = [];
+  const record = Object.assign((pid: number | undefined, birth?: string | null) => {
+    const row = pid ? inspectReviewProcess(pid) : undefined;
+    launches.push({ pid, birth, leader: row !== undefined && row.session === pid && row.group === pid, inspected: row?.birth });
+  }, { paid: true as const });
+  const gate = (start => Promise.resolve(start(record))) as SeatProcessGate;
+  const response = await openSeatTransport(route, endpoint, context.signal, gate, () => assert.fail("Unverified drain"), true)(
+    endpoint.href, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  assert.equal(response.status, 200);
+  assert.deepEqual(requests, ["/v1/chat/completions"]);
+  assert.equal(launches.length, 1);
+  const [launch] = launches;
+  assert.ok(launch && typeof launch.pid === "number" && launch.pid > 0 && typeof launch.birth === "string" && launch.birth === launch.inspected &&
+    launch.leader, `expected one session-leader launch with its native birth, got ${JSON.stringify(launches)}`);
+});
+
+void test("a paid launch with no PID records that no process started", () => {
+  const launches: [number | undefined, string | null | undefined][] = [];
+  const record = Object.assign((pid: number | undefined, birth?: string | null) => { launches.push([pid, birth]); }, { paid: true as const });
+  const unusedBinding = (() => assert.fail("Bound a launch with no PID")) as unknown as Parameters<typeof bindPaidLaunch>[1];
+  assert.equal(bindPaidLaunch(record, unusedBinding, undefined), undefined);
+  assert.deepEqual(launches, [[0, null]]);
+});
+
+void test("a paid seat launch whose process census cannot bind it reports that nothing was sent", posixOnly, () => {
+  const record = Object.assign(() => assert.fail("Recorded a launch that never started"), { paid: true as const });
+  assert.throws(() => bindSeatLaunch(record, AbortSignal.abort()), SeatRequestNotSent);
+});

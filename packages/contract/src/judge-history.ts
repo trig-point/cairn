@@ -46,7 +46,7 @@ export const judgeTerminalReceipt = legacyReceipt.pipe(z.discriminatedUnion("sta
 ]));
 
 const subscriptionIdentity = z.strictObject({
-  role: z.literal("JUDGE_SONNET"), model: z.literal("claude-sonnet-5-5"), effort: z.literal("high"),
+  role: z.literal("JUDGE_SONNET"), model: z.enum(["claude-sonnet-5-5", "claude-sonnet-5-6"]), effort: z.literal("high"),
   pool: z.literal("claude-cap"), judgeVersion: id, rulesetVersion: z.literal("validity-rules:v2"),
 });
 const subscriptionGrant = z.strictObject({ ...claimed.shape, ...subscription, identity: subscriptionIdentity });
@@ -138,6 +138,39 @@ export type JudgeCompletionDetails = z.infer<typeof completion>;
 const publicCost = { ...cost, costUsd: cost.costUsd.nullable(), costUnavailable: cost.costUnavailable.optional() };
 const publicRunId = z.string();
 const noop = { ok: z.literal(true), status: z.literal("noop"), judgeRunId: publicRunId, message: z.string(), ...publicCost };
+
+/**
+ * The cost a judge result reports. It is known only when a receipt or a settled run recorded it, or when nothing was
+ * claimed so nothing could be spent; anything that may have run after a claim without settling is unknown.
+ */
+export type JudgeReportedCost =
+  | { readonly status: "known"; readonly usd: number; readonly unavailable?: string | null }
+  | { readonly status: "unknown"; readonly unavailable?: string | null };
+
+/** Nothing was claimed, so nothing was spent. */
+export const noJudgeSpend: JudgeReportedCost = Object.freeze({ status: "known", usd: 0 });
+export const unknownJudgeCost: JudgeReportedCost = Object.freeze({ status: "unknown" });
+
+/**
+ * Claim refusals the data host returns only after its operation ledger found no claim under the operation ID. A paid
+ * claim's operation ID comes from the caller and invocation ID, not the round, so the invocation claimed no run anywhere.
+ */
+const claimRefusalsAfterLedger: ReadonlySet<string> = new Set(["registry_missing", "JUDGE_ROUND_NOT_FOUND", judgeGrantTooLarge]);
+
+/**
+ * The cost of a paid failure that no settled run or terminal receipt recorded. An earlier request under the same
+ * operation ID may have spent, so the cost is unknown unless the receipt is the data host's reply to this claim with
+ * a code from claimRefusalsAfterLedger; that proves 0. A refusal code added later is unknown until it is listed.
+ */
+export function paidFailureCost(code: string, receipt: "claim-reply" | undefined): JudgeReportedCost {
+  return receipt === "claim-reply" && claimRefusalsAfterLedger.has(code) ? noJudgeSpend : unknownJudgeCost;
+}
+
+/** The result fields for a reported cost; an unknown cost has no amount. */
+export function judgeCostFields(cost: JudgeReportedCost) {
+  return { costUsd: cost.status === "known" ? cost.usd : null, costStatus: cost.status,
+    ...(cost.unavailable === undefined ? {} : { costUnavailable: cost.unavailable }) };
+}
 
 export const reviewJudgeRoundResult = z.union([
   z.strictObject({ ok: z.literal(true), status: z.literal("completed"), judgeRunId: publicRunId, judgments: count, routings: count,

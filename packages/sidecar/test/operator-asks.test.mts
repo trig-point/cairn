@@ -14,7 +14,7 @@ import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { runClientHello } from "../src/handshake/hello.ts";
 import { configuredPublicBrowserOrigin } from "@cairn/contract/config";
-import { askOwner, openTicketAsks, operatorAskDisposition, type AskDelivery } from "../src/operator-asks.ts";
+import { askOwner, openAsks, openTicketAsks, operatorAskDisposition, type AskDelivery } from "../src/operator-asks.ts";
 import { memberReviewRoundPort, sendReviewReceipt } from "../src/operator-review-round.ts";
 import { createRailGroupsDisposition } from "../src/rail-groups.ts";
 import { askAnswerDelivery } from "../src/operator-ask-delivery.ts";
@@ -1251,4 +1251,34 @@ void test("CAI-5886: a member reads an ask posted on the host, but not another m
   for (const [name, operation] of refusals) outcomes.push([name, await send(operation, "m1")]);
   assert.deepEqual(outcomes, refusals.map(([name, , expected]) => [name, expected]));
   assert.equal((await send({ action: "get", id: hostAsk }, "host") as { status: string }).status, "open", "the host ask stays open");
+});
+
+void test("CAI-6450: a failure part way through schema creation leaves no new table and no lock", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "operator-asks-schema-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "asks.sqlite");
+  const other = new DatabaseSync(path);
+  try {
+    // An index with a later table's name makes that CREATE TABLE fail.
+    other.exec("CREATE TABLE blocker (value TEXT); CREATE INDEX director_designation ON blocker (value)");
+    assert.throws(() => openAsks(path), /already an index named director_designation/u);
+    assert.deepEqual(other.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(({ name }) => name), ["blocker"]);
+    other.exec("BEGIN EXCLUSIVE; COMMIT");
+  } finally {
+    other.close();
+  }
+});
+
+void test("CAI-6450: an existing ask store opens while another connection holds the write lock", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "operator-asks-locked-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "asks.sqlite");
+  openAsks(path).close();
+  const writer = new DatabaseSync(path);
+  try {
+    writer.exec("BEGIN IMMEDIATE");
+    assert.doesNotThrow(() => openAsks(path).close());
+  } finally {
+    writer.close();
+  }
 });

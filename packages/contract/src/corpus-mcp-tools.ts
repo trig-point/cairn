@@ -24,11 +24,13 @@ export const CORPUS_MCP_TOOL_NAMES = [
   "cockpit_handoff",
   "create_handoff",
   "index_status",
+  "knowledge_record",
 ] as const;
 
 /**
- * The corpus tools a member forwards to the host as reads. The four relayed writes and
- * `cockpit_handoff`, which writes a local pickup file, make up the rest of the list above.
+ * The corpus tools a member forwards to the host as reads. The write tools are `aidb_write`,
+ * `aidb_update`, `aidb_propose_topic`, `create_handoff`, and `knowledge_record`.
+ * `cockpit_handoff` writes a local pickup file outside the corpus.
  */
 export const CORPUS_READ_TOOL_NAMES = [
   "aidb_backlinks",

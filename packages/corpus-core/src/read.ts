@@ -24,6 +24,7 @@ import {lstat, readFile, realpath} from "node:fs/promises";
 import nodePath from "node:path";
 import {join, relative, sep} from "node:path";
 import {isAgentProfilePath} from "./inbox/agent-profile-path.ts";
+import {isKnowledgePath, KNOWLEDGE_PATH_REFUSAL} from "./inbox/knowledge-path.ts";
 import {
 	buildBacklinkIndex,
 	buildWikiResolver,
@@ -588,7 +589,9 @@ async function resolveExistingDoc(root: string, relPath: string): Promise<string
 	// Containment: the canonical path must stay inside the canonical root.
 	const rootReal = await realpath(root);
 	const fileReal = await realpath(targetAbs);
-	if (isAgentProfilePath(relative(rootReal, fileReal))) {
+	const resolvedRelativePath = relative(rootReal, fileReal);
+	if (isKnowledgePath(resolvedRelativePath)) throw new ReadError("IS_KNOWLEDGE", KNOWLEDGE_PATH_REFUSAL);
+	if (isAgentProfilePath(resolvedRelativePath)) {
 		throw new ReadError("NOT_FOUND", "no such corpus document");
 	}
 	if (fileReal !== rootReal && !fileReal.startsWith(rootReal + sep)) {
@@ -720,7 +723,7 @@ export async function getGraph(req: GraphRequest): Promise<GraphResult> {
 	if (!topic) throw new ReadError("NOT_FOUND", `no such topic: ${req.topic}`);
 	return {
 		anchor: {kind: "topic", id: topic.slug},
-		docs: topic.docs.map(normDocRef).sort(),
+		docs: topic.docs.map(normDocRef).filter((path) => !isKnowledgePath(path)).sort(),
 		tickets: [...topic.tickets].sort(),
 		topics: [],
 	};

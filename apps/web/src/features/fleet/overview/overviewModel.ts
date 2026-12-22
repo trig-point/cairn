@@ -1,6 +1,7 @@
 import { waitsOnYou } from "../../../shared/fleet/derive.ts";
 import type { AgentRow, MachineFeed } from "../../../shared/fleet/model.ts";
 import { statusWord } from "../../../shared/fleet/statusWord.ts";
+import type { AgentGroup } from "../types.ts";
 import { groupAgents } from "../rollup.ts";
 import { groupHeaderName, NO_ORCHESTRATOR_LABEL } from "../rowReadings.ts";
 
@@ -32,7 +33,9 @@ export interface OverviewCard {
   /** The orchestrator's own row; null on the card for agents with no orchestrator. */
   readonly head: AgentRow | null;
   readonly lanes: readonly AgentRow[];
+  readonly descendantLanes: readonly AgentRow[];
   readonly rollup: LaneStatusCounts;
+  readonly childGroups?: readonly OverviewCard[];
 }
 
 const NO_ORCHESTRATOR_ANCHOR = "no-orchestrator";
@@ -97,29 +100,42 @@ function lanesByStatus(lanes: readonly AgentRow[]): AgentRow[] {
 // whose anchor is taken adds its key; "@" is escaped inside each part, so that can never collide.
 function withUniqueAnchors(cards: readonly OverviewCard[]): OverviewCard[] {
   const taken = new Set<string>();
-  return cards.map((card) => {
+  const assign = (card: OverviewCard): OverviewCard => {
     const anchor = taken.has(card.anchor) ? `${card.anchor}@${anchorPart(card.key)}` : card.anchor;
     taken.add(anchor);
+    if (card.childGroups !== undefined) return { ...card, anchor, childGroups: card.childGroups.map(assign) };
     return anchor === card.anchor ? card : { ...card, anchor };
-  });
+  };
+  return cards.map(assign);
+}
+
+function toOverviewCard(group: AgentGroup): OverviewCard {
+  const lanes = lanesByStatus(visibleRows(group.lanes));
+  if (group.orchestrator === null) {
+    return { kind: "standalone", key: group.id, label: NO_ORCHESTRATOR_LABEL, anchor: NO_ORCHESTRATOR_ANCHOR, head: null, lanes, descendantLanes: lanes, rollup: laneStatusCounts(lanes) };
+  }
+  const childGroups = group.childGroups?.map(toOverviewCard);
+  const descendantLanes = [...lanes, ...(childGroups ?? []).flatMap((child) => child.descendantLanes)];
+  return {
+    kind: "orchestrator",
+    key: group.id,
+    label: groupHeaderName(group.orchestrator),
+    anchor: overviewAnchor(group.orchestrator),
+    head: group.orchestrator,
+    lanes,
+    descendantLanes,
+    rollup: laneStatusCounts(descendantLanes),
+    ...(childGroups === undefined ? {} : { childGroups }),
+  };
 }
 
 /** The overview's cards in the rail's order, with the agents that have no orchestrator last. */
 export function overviewCards(rows: readonly AgentRow[]): OverviewCard[] {
-  return withUniqueAnchors(groupAgents([...rows]).map((group): OverviewCard => {
-    const lanes = lanesByStatus(visibleRows(group.lanes));
-    return group.orchestrator === null
-      ? { kind: "standalone", key: group.id, label: NO_ORCHESTRATOR_LABEL, anchor: NO_ORCHESTRATOR_ANCHOR, head: null, lanes, rollup: laneStatusCounts(lanes) }
-      : {
-          kind: "orchestrator",
-          key: group.id,
-          label: groupHeaderName(group.orchestrator),
-          anchor: overviewAnchor(group.orchestrator),
-          head: group.orchestrator,
-          lanes,
-          rollup: laneStatusCounts(lanes),
-        };
-  }));
+  return withUniqueAnchors(groupAgents([...rows], true).map(toOverviewCard));
+}
+
+export function overviewCardTree(cards: readonly OverviewCard[]): OverviewCard[] {
+  return cards.flatMap((card) => [card, ...overviewCardTree(card.childGroups ?? [])]);
 }
 
 function sameAgent(left: AgentRow, right: AgentRow): boolean {
@@ -131,9 +147,9 @@ function sameAgent(left: AgentRow, right: AgentRow): boolean {
  * for a lane. `asHead` asks only for a card the agent heads that has lanes. Null when none does.
  */
 export function overviewCardAnchor(rows: readonly AgentRow[], agent: AgentRow, { asHead = false } = {}): string | null {
-  const card = overviewCards(rows).find((candidate) => (
+  const card = overviewCardTree(overviewCards(rows)).find((candidate) => (
     candidate.head !== null && sameAgent(candidate.head, agent)
-      ? !asHead || candidate.lanes.length > 0
+      ? !asHead || candidate.descendantLanes.length > 0
       : !asHead && candidate.lanes.some((lane) => sameAgent(lane, agent))
   ));
   return card?.anchor ?? null;

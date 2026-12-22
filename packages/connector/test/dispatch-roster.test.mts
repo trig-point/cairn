@@ -62,6 +62,8 @@ void test("dispatch roster merge fills a missing daemon parent and label", () =>
 void test("role names use a delimited orch token", () => {
   const cases = [
     ["fable-cairn-orch", "orchestrator"],
+    ["lanes-and-reviews-orch", "orchestrator"],
+    ["build-lane", "lane"],
     ["cairn_orch", "orchestrator"],
     ["orch-cairn", "orchestrator"],
     ["FABLE-CAIRN-ORCH", "orchestrator"],

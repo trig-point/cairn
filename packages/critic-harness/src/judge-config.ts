@@ -65,12 +65,17 @@ export function requireSubscriptionJudgeRegistry(registryPath: string): void {
 }
 
 export function resolveJudgeRoute(environment: NodeJS.ProcessEnv, tier: JudgeTier): CredentialProviderRoute {
-  const configuredGateway = tier.gatewayBaseUrl;
   const variables = credentialRouteVariables[tier.route];
   const baseUrl = environment[variables.base];
   const credentialHeaderFile = environment[variables.header];
   if (!baseUrl || !credentialHeaderFile) throw new SeatRouteUnavailable("Judge credential handoff is unavailable");
-  const route: CredentialProviderRoute = { kind: tier.route, baseUrl, credentialHeaderFile };
+  return checkJudgeRoute({ kind: tier.route, baseUrl, credentialHeaderFile }, tier);
+}
+
+/** Holds a route, from the environment or a verified handoff, to the tier: its kind, and a gateway route to the registry URL. */
+export function checkJudgeRoute(route: CredentialProviderRoute, tier: JudgeTier): CredentialProviderRoute {
+  if (route.kind !== tier.route) throw new SeatRouteUnavailable("Judge credential handoff does not match the judge tier");
+  const configuredGateway = tier.gatewayBaseUrl;
   if (tier.route !== "gateway") return route;
   try {
     const endpoint = providerEndpoint(route);
