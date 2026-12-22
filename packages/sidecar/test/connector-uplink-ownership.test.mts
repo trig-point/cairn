@@ -38,6 +38,7 @@ async function dial(
   register: ResourceRegistrar,
   port: number,
   credential: MachineCredential,
+  hello: Readonly<{ terminals?: true }> = {},
 ): Promise<MachineSocket> {
   const socket = await awaitUplinkOperation(
     openUplinkSocket(register, port, machineSubprotocols(credential.secret)),
@@ -57,6 +58,7 @@ async function dial(
     protocolVersion: CONNECTOR_PROTOCOL_VERSION,
     forkCommit: "8504e5cf",
     daemonProtocolVersion: 20,
+    ...hello,
   });
   await waitForUplinkCondition(
     () => received.some((frame) => frame.type === "connector.hello.ack"),
@@ -310,4 +312,34 @@ void test("a snapshot settles only on a full frame newer than the epoch it was r
   } finally {
     await server.close();
   }
+});
+
+void test("a terminal's observation is opened again at its last size", async () => {
+  await withBoundedUplinkFixture(
+    async (register) => {
+      const server = await startUplink(register, {
+        bindHost: "127.0.0.1", port: 0, verifier: new StaticMachineRegistry([NODE_A]), helloTimeoutMs: 2_000,
+      });
+      const machine = await dial(register, server.address().port, NODE_A, { terminals: true });
+      machine.send({ type: "connector.feed.status", status: "feed-available" });
+      const target = { nodeId: "node-a", sessionId: "terminal:one", paneId: "p", expectedTerminalId: "term-a" };
+      await waitForUplinkCondition(() => server.open(target, 65_536).kind === "opened", "the control connection");
+      return { server, machine, target };
+    },
+    async ({ server, machine, target }) => {
+      const opened = server.open(target, 65_536);
+      assert.ok(opened.kind === "opened");
+      const opens = () => machine.received.flatMap((frame) => frame.type === "connector.observe.open" ? [frame] : []);
+      const failures: PaneSourceFailure[] = [];
+      opened.source.subscribe(() => undefined, (failure) => failures.push(failure));
+      void opened.source.readSnapshot().catch(() => undefined);
+      await waitForUplinkCondition(() => opens().length === 1, "the first observe.open");
+      server.resizeObservation(target, { width: 90, height: 20 });
+      machine.send({ type: "connector.observation.failed", observationId: opens()[0]!.observationId, reason: "leg went" });
+      await waitForUplinkCondition(() => failures.length === 1, "the failure");
+      void opened.source.readSnapshot().catch(() => undefined);
+      await waitForUplinkCondition(() => opens().length === 2, "the second observe.open");
+      assert.deepEqual(opens().map((frame) => frame.geometry), [undefined, { width: 90, height: 20 }]);
+    },
+  );
 });

@@ -634,6 +634,8 @@ class ObservationBridge implements PaneFrameSource {
   private readonly connectionWaiters = new Set<() => void>();
   private binding: AdmittedLeg | undefined;
   private opened = false;
+  /** A terminal's last size. It takes no size on attach, so only this can open it again at that size. */
+  private terminalSize: UplinkGeometry | undefined;
   private baselineResolve: ((frame: PaneFrame) => void) | undefined;
   private baselineReject: ((error: Error) => void) | undefined;
 
@@ -699,13 +701,14 @@ class ObservationBridge implements PaneFrameSource {
       if (this.openGeneration > 1) this.onReopen();
       this.highestObservationEpoch = 0;
       this.opened = true;
+      const size = geometry ?? this.terminalSize;
       connection.send({
         type: "connector.observe.open",
         observationId: this.observationId,
         sessionId: this.target.sessionId,
         paneId: this.target.paneId,
         ...(this.target.expectedTerminalId === undefined ? {} : { expectedTerminalId: this.target.expectedTerminalId }),
-        ...(geometry === undefined ? {} : { geometry }),
+        ...(size === undefined ? {} : { geometry: size }),
       });
     }
     return await baseline;
@@ -768,6 +771,7 @@ class ObservationBridge implements PaneFrameSource {
   }
 
   public resize(geometry: UplinkGeometry): void {
+    if (this.target.expectedTerminalId !== undefined) this.terminalSize = geometry;
     if (!this.opened) return;
     this.resolveConnection()?.send({
       type: "connector.observe.resize",

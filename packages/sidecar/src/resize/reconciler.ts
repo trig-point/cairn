@@ -212,6 +212,13 @@ export class PaneSizeReconciler {
     this.#evaluate(occurrence);
   }
 
+  /** A plain terminal's resize owns the pane, so no size an agent page asked for is applied again. */
+  public forgetPane(nodeId: string, paneId: string): void {
+    for (const occurrence of this.#occurrences.values()) {
+      if (occurrence.nodeId === nodeId && occurrence.paneId === paneId) occurrence.desired = undefined;
+    }
+  }
+
   public observeFeed(event: AgentFeedMessage): void {
     const message = event.message;
     if (message.type === "agent.state") {
