@@ -144,7 +144,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   Stored keys written with an older list stay readable and get the current list at the next key change.
 
-- [ ] 4.18 Check Docker and ports before adding a kind to a running gateway, and recover from a lost container-create reply (CAI-6556)
+- [x] 4.18 Check Docker and ports before adding a kind to a running gateway, and recover from a lost container-create reply (CAI-6556, cairn #261 merged, 835852851)
 
   A refused add leaves the configuration and the running services as they were. Claude and Codex containers keep their IDs.
 
@@ -164,9 +164,9 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   Last of this group. The refusal stays until 4.18 to 4.21 are in. Turning Gemini on in the live fleet is a separate operator step.
 
-- [ ] 4.23 The paid review judge can use the gateway's Gemini balancer, chosen by a setting (CAI-6553)
+- [x] 4.23 The paid review judge can use the gateway's Gemini balancer, chosen by a setting (CAI-6553); canceled in Linear, no PR
 
-  The judge alone. Gemini review and approach seats do not use the gateway key.
+  The judge leaves Gemini for the Claude and Codex subscriptions (operator decision, Dec 22, 2026). The work is in `move-pr-review-service`, tasks 10.26 to 10.31.
 
 - [ ] 4.24 agent-config: the prose checker and the auth check reach Gemini through the gateway (CAI-5269)
 
