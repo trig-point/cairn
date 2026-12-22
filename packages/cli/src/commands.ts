@@ -55,8 +55,7 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
     context.print(command.problem);
     return 2;
   }
-  const { variant, keyChange, report } = command;
-  const retryLine = `Retry: cairn model-gateway ${argumentsList.join(" ")}`;
+  const { variant, keyChange, report, retryLine } = command;
   const progress = bindInstallProgress();
   const paths = resolveHostInstallPaths(context.environment, "");
   const attempt = await tryTakeRunLock(paths.lockPath, "cairn model-gateway login");
@@ -118,7 +117,10 @@ function parseGatewayCommand(args: readonly string[]) {
   // Checked before anything echoes the arguments, in case a key was typed here.
   if (keyChange !== undefined && !isGatewayKeyFingerprint(keyChange.fingerprint)) return { problem: "Invalid Gemini key fingerprint." };
   const report: "default" | "gemini" | "gemini-key" = keyChange === undefined ? variant : "gemini-key";
-  return { variant, keyChange, report };
+  // A typed fingerprint may be a secret, so a key command's retry holds a placeholder.
+  const retried = keyChange === undefined ? args.join(" ")
+    : `${keyChange.action} gemini <fingerprint>${keyChange.action === "remove" && keyChange.yes ? " --yes" : ""}`;
+  return { variant, keyChange, report, retryLine: `Retry: cairn model-gateway ${retried}` };
 }
 
 async function reportLoginFailure(variant: "default" | "gemini" | "gemini-key", error: unknown, print: (line: string) => void, retryLine: string, propagate: boolean): Promise<1> {
@@ -170,7 +172,7 @@ async function changeInstalledGeminiKey(command: GeminiKeyCommand, record: Param
     const fingerprint = await withHiddenGeminiKey(context, key => installWait({ progress }, "replacing Gemini API key", admissionClock,
       () => changeGeminiKey(pool, { action: "rotate", fingerprint: command.fingerprint, key })))
       .catch((error: unknown) => {
-        if (error instanceof SigningRefusal && error.code === "keychain-password-required") throw new GeminiNoRetry("Replacing a Gemini key needs a terminal.");
+        if (error instanceof SigningRefusal && error.code === "keychain-password-required") throw new GeminiNoRetry("Replacing a Gemini key needs a terminal.", { cause: error });
         throw error;
       });
     context.print(`Gemini key replaced: ${fingerprint}`);

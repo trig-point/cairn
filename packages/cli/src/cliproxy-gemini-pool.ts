@@ -1,12 +1,15 @@
 import { GEMINI_GATEWAY_MODELS, isGatewayKeyFingerprint } from "@cairn/contract/fleet";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
-import { CLIPROXY_GEMINI_POOL_PATH, cliproxyHttpReadFailure, CliproxyReadError, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
+import { CLIPROXY_GEMINI_POOL_PATH, CLIPROXY_HELPER_FAILURE, cliproxyHttpReadFailure, CliproxyReadError, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { readCliproxyGeminiUsage } from "./cliproxy-usage.ts";
 import { geminiKeyNotFound } from "./gemini-key-errors.ts";
 
 const GEMINI_MODELS = GEMINI_GATEWAY_MODELS.map(name => ({ name }));
 
 export const GEMINI_POOL_CHANGED = "Gemini key pool changed. Retry the operation.";
+
+/** A change's write got no reply, so it may or may not be stored. */
+export class GeminiWriteUnanswered extends Error {}
 
 export type GeminiPoolChange =
   | Readonly<{ action: "add"; key: string }>
@@ -46,7 +49,10 @@ export function createCliproxyGeminiPool(manage: CliproxyManagement) {
       if (change.action === "remove" && change.keepLast === true && keys.size === 1) throw new Error(GEMINI_POOL_CHANGED);
       if (target !== undefined) keys.delete(target);
       if (change.action !== "remove") keys.set(fingerprint, change.key);
-      await write(keys, etag, signal);
+      await write(keys, etag, signal).catch((error: unknown) => {
+        if (!(error instanceof Error) || error.message !== CLIPROXY_HELPER_FAILURE) throw error;
+        throw new GeminiWriteUnanswered(error.message, { cause: error });
+      });
       return fingerprint;
     },
   };

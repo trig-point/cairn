@@ -2746,7 +2746,7 @@ void test("a Gemini key command says to retry when the pool changed and survives
     state.conflicts = 1;
     assert.equal(await run(remove), 1);
     assert.deepEqual(output.filter(line => line.trim() !== "").slice(-2),
-      ["Gemini key pool changed. Retry the operation.", `Retry: cairn model-gateway ${remove.join(" ")}`]);
+      ["Gemini key pool changed. Retry the operation.", "Retry: cairn model-gateway remove gemini <fingerprint>"]);
     assert.deepEqual(storedKeys(state.config), [first, second]);
     state.uncertainWrite = true;
     const writes = state.writes;
@@ -2841,5 +2841,43 @@ void test("a Gemini key stays when another one goes away during its removal", as
     };
     assert.equal(await run(["remove", "gemini", fingerprintOf(first)]), 1);
     assert.deepEqual(storedKeys(state.config), [first]);
+  });
+});
+
+void test("a stopped gateway prints a key command retry without what was typed", async context => {
+  await withTemporaryDirectory(async directory => {
+    const { docker, state, output, run } = await geminiCommands(context, directory);
+    await docker.run(["container", "stop", "cliproxyapi"]);
+    const typed = randomBytes(32).toString("hex");
+    const writes = state.writes;
+    for (const [action, flags] of [["remove", []], ["remove", ["--yes"]], ["replace", []]] as const) {
+      assert.equal(await run([action, "gemini", typed, ...flags]), 1);
+      assert.equal(output.at(-1), ["Retry: cairn model-gateway", action, "gemini <fingerprint>", ...flags].join(" "));
+      assert.equal(output.some(line => line.includes(typed)), false);
+    }
+    assert.equal(state.writes, writes);
+  });
+});
+
+void test("a pool read that fails before a Gemini key write is a plain failure with a retry", async context => {
+  await withTemporaryDirectory(async directory => {
+    const { state, keys: [first, second], output, run, assertHidden } = await geminiCommands(context, directory);
+    const replacement = randomBytes(32).toString("base64url");
+    const writes = state.writes;
+    const cases = [
+      { args: ["remove", "gemini", fingerprintOf(first)], retry: "remove gemini <fingerprint>", listsFirst: true },
+      { args: ["replace", "gemini", fingerprintOf(first)], retry: "replace gemini <fingerprint>", listsFirst: true },
+      { args: ["login", "gemini"], retry: "login gemini", listsFirst: false },
+    ];
+    for (const { args, retry, listsFirst } of cases) {
+      state.readsFailFrom = listsFirst ? Infinity : state.writes;
+      state.onRead = () => { state.readsFailFrom = state.writes; };
+      assert.equal(await run(args, { typed: replacement }), 1);
+      assert.deepEqual(output.filter(line => line.trim() !== "" && line !== "Gemini API key: ").slice(-2),
+        ["CLIProxyAPI management helper failed.", `Retry: cairn model-gateway ${retry}`]);
+      assertHidden([first, second, replacement]);
+    }
+    assert.deepEqual(storedKeys(state.config), [first, second]);
+    assert.equal(state.writes, writes);
   });
 });
