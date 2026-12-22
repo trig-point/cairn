@@ -271,7 +271,7 @@ const TICKET = "link https://linear.app/example/issue/CAI-6483";
 const PULL = "link https://github.com/trig-point/cairn/pull/157";
 const COMMIT = "link https://github.com/trig-point/cairn/commit/f373c26";
 
-/** What the page's facts make of each piece of text, in a paragraph's running text or in a code span. */
+/** The expected link or plain text for each input, in running text and in a code span. */
 function assertRows(rows: readonly Row[], facts: ReferenceFacts = FACTS): void {
   assert.deepEqual(rows.map(([where, value]) => {
     const child = where === "code" ? element("code", [text(value)]) : text(value);
@@ -301,7 +301,9 @@ void test("a reference joined to a longer name or an address stays plain", () =>
     "agent/CAI-6493-lookup", "index.7c91b46b.js", "C:\\repos\\CAI-6483\\src", "123e4567-e89b-12d3-a456-426614174000",
     `${HASH}a`, `${HASH}${HASH.slice(0, 24)}`, "agent-config#629", "foo/trig-point/cairn#157", "example.com/foo#157", "#000", "@CAI-6483",
     "ftp://localhost/a#157", "ssh://host/CAI-6483", "defaced", "1234567", "F373C26", "f373c2", "cai-6483", "CAI-007", "_#157", "#157_",
+    "trig-point/cairn.git#157", "localhost:3000/foo#157", "git@example.com:org/repo#157", "f373c26.patch", "ftp://localhost/a?pr=#157",
   ].flatMap((value) => both(value, "")));
+  assertRows(both("PR:#157", PULL));
   // A path keeps its own rule.
   assertRows([["code", "CAI-6493.md", "path CAI-6493.md"]]);
   // The element a reference follows or precedes counts as part of the text beside it.
@@ -310,6 +312,10 @@ void test("a reference joined to a longer name or an address stays plain", () =>
   assert.deepEqual(beside([text("agent/"), element("strong", [text("CAI-6483")])]), []);
   assert.deepEqual(beside([text("#157"), element("em", [text("th")])]), []);
   assert.deepEqual(beside([element("em", [text("see ")]), text("#157")]), [PULL]);
+  // Text reads on through every inline neighbour up to whitespace, not only the nearest one.
+  const links = (nodes: TreeNode[]): string[] => beside(nodes).filter((found) => found.startsWith("link "));
+  assert.deepEqual(links([element("code", [text("index")]), text("."), element("code", [text("7c91b46b")]), text("."), element("code", [text("js")])]), []);
+  assert.deepEqual(links([text("ssh://"), element("strong", [text("host")]), text("?issue=CAI-6483")]), []);
 });
 
 void test("a reference whose repository or team the page cannot vouch for stays plain", () => {

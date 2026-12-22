@@ -139,7 +139,7 @@ export interface AgentRow {
   sessionId: string | null;
   /** The session's working directory as the feed reports it; absent when unknown or from an older sidecar. */
   cwd?: string;
-  /** The `owner/repo` the current launch verified; absent when none was or from an older sidecar. */
+  /** The `owner/repo` verified for the current launch; absent if unverified or from an older sidecar. */
   githubRepo?: string;
   paneId: string;
   nativeRows?: number;

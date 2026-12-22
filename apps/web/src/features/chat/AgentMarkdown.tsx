@@ -39,7 +39,7 @@ function readsAsText(sibling: TreeNode): boolean {
   return sibling.type === "element" && sibling.tagName !== "br";
 }
 
-// Elements that sit inside a line, so text beside one of them is beside a link it holds.
+// Inline elements; text next to one of these also counts as next to a link inside it.
 const INLINE_WRAPPERS = new Set(["code", "del", "em", "span", "strong", "sub", "sup"]);
 
 function markInlineLinks(node: TreeNode, besideText = false): void {

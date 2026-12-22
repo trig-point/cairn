@@ -15,15 +15,17 @@ const TOUCHES_AFTER = /^(?:[\p{L}\p{N}_\-/\\@#]|\.[\p{L}\p{N}])/u;
 
 /** True when the match stands on its own: nothing joins it to a longer name, and its token is not an address. */
 function standsAlone(text: string, start: number, end: number): boolean {
-  const before = text.slice(0, start);
   const after = text.slice(end);
-  if (TOUCHES_BEFORE.test(before) || TOUCHES_AFTER.test(after)) return false;
-  const token = `${/\S*$/u.exec(before)?.[0] ?? ""}${text.slice(start, end)}${/^\S*/u.exec(after)?.[0] ?? ""}`;
+  // Four code units hold the two characters either test reads, without scanning the whole run.
+  if (TOUCHES_BEFORE.test(text.slice(Math.max(0, start - 4), start)) || TOUCHES_AFTER.test(after)) return false;
+  let from = start;
+  while (from > 0 && !/\s/u.test(text.charAt(from - 1))) from -= 1;
+  const token = `${text.slice(from, end)}${/^\S*/u.exec(after)?.[0] ?? ""}`;
   return !token.includes("://");
 }
 
 /** A rule that links each standalone match `address` can name. */
-function linkRule(pattern: RegExp, address: (match: RegExpExecArray) => string | undefined): TextRule {
+function linkRule(pattern: RegExp, address: (match: RegExpExecArray, before: string) => string | undefined): TextRule {
   return {
     kind: "parts",
     in: "both",
@@ -32,8 +34,9 @@ function linkRule(pattern: RegExp, address: (match: RegExpExecArray) => string |
       const parts: TextPart[] = [];
       for (const match of run.matchAll(pattern)) {
         const end = match.index + match[0].length;
-        if (!standsAlone(text, around.before.length + match.index, around.before.length + end)) continue;
-        const href = address(match);
+        const start = around.before.length + match.index;
+        if (!standsAlone(text, start, around.before.length + end)) continue;
+        const href = address(match, text.slice(0, start));
         if (href === undefined) continue;
         parts.push({ start: match.index, end, node: { type: "element", tagName: "a", properties: { href }, children: [{ type: "text", value: match[0] }] } });
       }
@@ -43,8 +46,9 @@ function linkRule(pattern: RegExp, address: (match: RegExpExecArray) => string |
 }
 
 function pullRequests(githubRepo: string | undefined): TextRule {
-  return linkRule(/(?:([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+))?#([1-9]\d*)/gu, ([, named, number]) => {
-    if (named !== undefined && normalizeRepositoryKey(named) === undefined) return undefined;
+  return linkRule(/(?:(?<![A-Za-z0-9-])([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+))?#([1-9]\d*)/gu, ([, named, number], before) => {
+    // A colon makes the name part of a port or an ssh address, and a `.git` ending is a clone address.
+    if (named !== undefined && (before.endsWith(":") || normalizeRepositoryKey(named) !== named.toLowerCase())) return undefined;
     const repository = named ?? githubRepo;
     return repository === undefined ? undefined : `${GITHUB_WEB_ORIGIN}/${repository}/pull/${String(number)}`;
   });
@@ -54,7 +58,7 @@ function pullRequests(githubRepo: string | undefined): TextRule {
 function ticketKeys(list: LinearTeamKeysResponse | undefined): TextRule {
   const teams = list?.incomplete === null ? list.teams : [];
   const workspaces = new Map(teams.filter((team) => !team.shared).map((team) => [team.key, team.workspace]));
-  return linkRule(/([A-Z][A-Z0-9]*)-[1-9]\d*/gu, ([ticket, key]) => {
+  return linkRule(/(?<![A-Z0-9])([A-Z][A-Z0-9]*)-[1-9]\d*/gu, ([ticket, key]) => {
     const workspace = workspaces.get(key ?? "");
     return workspace === undefined ? undefined : `${LINEAR_WEB_ORIGIN}/${workspace}/issue/${ticket}`;
   });

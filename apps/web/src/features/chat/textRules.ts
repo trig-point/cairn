@@ -151,6 +151,17 @@ function closedRawTags(children: TreeNode[]): Map<number, number> {
   return pairs;
 }
 
+/** The text of the siblings on one side up to the first whitespace; past the last sibling, `outer` too. */
+function textBeside(siblings: readonly TreeNode[], index: number, step: -1 | 1, outer: string): string {
+  let beside = "";
+  for (let at = index + step; at >= 0 && at < siblings.length; at += step) {
+    const piece = textOf(siblings[at] as TreeNode);
+    beside = step < 0 ? piece + beside : beside + piece;
+    if (/\s/u.test(piece)) return beside;
+  }
+  return step < 0 ? outer + beside : beside + outer;
+}
+
 /**
  * Applies the rules to agent text in place; the first rule that matches wins. A link and a fenced block are left
  * alone. Between raw tags and in a demoted link's label the text is not split, though a whole code span still counts.
@@ -161,9 +172,7 @@ export function applyTextRules(node: TreeNode, rules: readonly TextRule[], asWri
   const pairs = closedRawTags(siblings);
   let rawUntil = -1;
   node.children = siblings.flatMap((child, index) => {
-    const previous = siblings[index - 1];
-    const next = siblings[index + 1];
-    const around = { before: previous === undefined ? outer.before : textOf(previous), after: next === undefined ? outer.after : textOf(next) };
+    const around = { before: textBeside(siblings, index, -1, outer.before), after: textBeside(siblings, index, 1, outer.after) };
     const betweenTags = index <= rawUntil;
     if (!betweenTags) rawUntil = pairs.get(index) ?? -1;
     const held = asWritten || betweenTags;

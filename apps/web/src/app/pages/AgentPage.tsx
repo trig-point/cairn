@@ -195,7 +195,7 @@ interface AgentSurfacePropsInput {
   sends: AgentSurfaceProps["sends"];
 }
 
-// A component, so only an open chat reads the team keys.
+// Mounted as a component so only an open chat reads the team keys.
 function LinkedAgentChat(props: Omit<ComponentProps<typeof AgentChat>, "teamKeys">): React.JSX.Element {
   return <AgentChat {...props} teamKeys={useLinearTeamKeys()} />;
 }
