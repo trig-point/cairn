@@ -3,6 +3,7 @@ import { join, posix } from "node:path";
 
 import {
   HARNESS_ALTERNATES_CAP,
+  HARNESS_CLIS,
   isHarnessCliPath,
   type HarnessCli,
   type HarnessCliCopy,
@@ -15,7 +16,6 @@ import { resolveServiceAgentCli } from "@cairn/host-service";
 import { readExecutableVersion } from "./launch-models.ts";
 import { buildPaneCliProbe, paneCliCopyIdentity, readPaneCliProbe } from "./pane-cli-probe.ts";
 
-export const HARNESS_CLIS = ["claude", "codex", "muse", "agy"] as const satisfies readonly HarnessCli[];
 /** Each copy's own `--version` limit, so one hung copy times out alone. */
 const PANE_VERSION_LIMIT_MS = 3_000;
 /** Alternates share one deadline that starts after the primaries are written. */

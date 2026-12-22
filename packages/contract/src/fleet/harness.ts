@@ -36,7 +36,8 @@ export type HarnessRoute =
   | Readonly<{ kind: "endpoint"; host: string; port: number }>
   | Readonly<{ kind: "not-set" }>;
 
-export type HarnessCli = "claude" | "codex" | "muse" | "agy";
+export const HARNESS_CLIS = ["claude", "codex", "muse", "agy"] as const;
+export type HarnessCli = (typeof HARNESS_CLIS)[number];
 type HarnessCliSource = "pane" | "service";
 type HarnessCopyOrigin = "pane" | "service" | "both";
 /** Copies past this many are counted in `alternatesTruncated`, not listed. */

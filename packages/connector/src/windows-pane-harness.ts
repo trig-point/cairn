@@ -3,13 +3,13 @@ import { closeSync, fstatSync, lstatSync, openSync, readSync, renameSync, rmSync
 import { stat } from "node:fs/promises";
 import { win32 } from "node:path";
 
-import { HARNESS_ALTERNATES_CAP, isHarnessCliPath, isHarnessVersion,
+import { HARNESS_ALTERNATES_CAP, HARNESS_CLIS, isHarnessCliPath, isHarnessVersion,
   type HarnessCli, type HarnessReading, type HarnessVersion } from "@cairn/contract/fleet";
 import { Deadline, type MonotonicClock } from "@cairn/herdr-client";
 import { quote } from "@cairn/host-service";
 
 import type { EnvironmentProbeOptions, WindowsProbePane } from "./environment-probe.ts";
-import { HARNESS_CLIS, type CopyReading, type PaneCliCopies, type PanePrimary } from "./pane-harness.ts";
+import { type CopyReading, type PaneCliCopies, type PanePrimary } from "./pane-harness.ts";
 import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe } from "./pane-cli-probe.ts";
 import type { UplinkTimer } from "./uplink/socket.ts";
 

@@ -610,6 +610,29 @@ void test("Windows hourly reading uses a private nonce directory and never reads
   assert.equal(existsSync(target.privateDirectory), false);
 });
 
+void test("Windows hourly cmd record keeps the muse and agy macros in their own fields", windowsOnly, async context => {
+  for (const [museMacro, agyMacro, expected] of [["1", "", ["non-file", "file"]], ["", "1", ["file", "non-file"]]] as const) {
+    const target = windowsWorld(context);
+    const runDirectory = target.privateDirectory;
+    await target.observer.observe({
+      root: dirname(runDirectory), nonce: nonceFor(1), work: Deadline.at(target.observer.workMs, target.time.clock),
+      signal: new AbortController().signal, clock: target.time.clock, timer: target.time.timer,
+      foregroundShell: () => Promise.resolve("cmd.exe"), read: () => Promise.resolve(""), pause: () => Promise.resolve(),
+      send: () => {
+        const pane = dirname(target.paneClaude);
+        for (const [cli, path] of [["claude", target.paneClaude], ["codex", target.paneCodex]] as const) {
+          writeFileSync(join(runDirectory, cli), ["file", path, pane, pane, "", pane, "", "", "END", ""].join("\r\n"), "utf16le");
+        }
+        writeFileSync(join(runDirectory, "pane.txt"),
+          [pane, pane, ".EXE;.CMD", "C:\\fake\\cmd.exe", museMacro, "", agyMacro, "END", ""].join("\r\n"), "utf16le");
+        return Promise.resolve();
+      },
+    });
+    const clis = target.readings[0]?.clis;
+    assert.deepEqual([clis?.muse.primary.kind, clis?.agy.primary.kind], expected);
+  }
+});
+
 void test("Windows hourly probe removes the nonce directory when protection fails", windowsOnly, async context => {
   const target = windowsWorld(context, {
     createPrivateDirectory(path) {

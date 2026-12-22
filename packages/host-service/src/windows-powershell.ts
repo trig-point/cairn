@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, sep, win32 } from "node:path";
-import type { HarnessReading, HarnessVersion } from "@cairn/contract/fleet";
+import { HARNESS_CLIS, isHarnessCliPath, type HarnessReading, type HarnessVersion } from "@cairn/contract/fleet";
 import { serviceCommandPolicy, serviceCommandIdentity, withServiceCommandIdentity, type ToolRun, type ToolRunner } from "./command-policy.ts";
 
 export type Answer = Readonly<Record<string, unknown>>;
@@ -374,7 +374,7 @@ export async function readWindowsCliVersion(path: string, options: WindowsCliVer
   environment: NodeJS.ProcessEnv, parseVersion: (text: string) => string | undefined): Promise<HarnessReading<HarnessVersion>> {
   if (options.signal.aborted) return { status: "unknown", reason: "timed-out" };
   const failed = { status: "unknown", reason: "command-failed" } as const;
-  if (!win32.isAbsolute(path) || !/^(?:claude|codex|muse)\.(?:exe|ps1|bat|cmd)$/iu.test(win32.basename(path)) || /\p{Cc}/u.test(path)) return failed;
+  if (!HARNESS_CLIS.some(cli => isHarnessCliPath(path, cli)) || !/\.(?:exe|ps1|bat|cmd)$/iu.test(path)) return failed;
   const file = await stat(path).then(info => info.isFile() ? "file" : "not-a-file", (error: NodeJS.ErrnoException) =>
     error.code === "ENOENT" ? "not-installed" : "command-failed");
   if (file !== "file") return { status: "unknown", reason: file };

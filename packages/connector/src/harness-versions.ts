@@ -365,5 +365,5 @@ export function routeSourcesFrom(
       ? { kind: "claude-settings", settingsFile: target.settingsFile }
       : { kind: "codex-provider", provider: target.modelProvider };
   };
-  return { claude: sourceFor("claude"), codex: sourceFor("codex"), muse: sourceFor("muse"), gemini: sourceFor("gemini") };
+  return { claude: sourceFor("claude"), codex: sourceFor("codex"), muse: sourceFor("muse"), gemini: { kind: "none" } };
 }
