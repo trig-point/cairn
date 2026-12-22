@@ -6,9 +6,14 @@ export const GITHUB_PULL_REQUEST_PATH = "/api/github/pull-request";
 /** The largest value of GraphQL's 32-bit signed `Int`. */
 const GRAPHQL_INT_MAX = 2 ** 31 - 1;
 
+/** `owner/name` only: an address or a `.git` suffix normalizes to something else. */
+export const githubRepositoryNameSchema = z.string().refine((value) => normalizeRepositoryKey(value) === value.toLowerCase());
+
+/** Why any GitHub lookup answers with no facts. */
+export const githubLookupRefusalSchema = z.enum(["unavailable", "not-connected", "no-access", "not-found", "quota", "failed"]);
+
 export const githubPullRequestRequestSchema = z.strictObject({
-  /** `owner/name` only: an address or a `.git` suffix normalizes to something else. */
-  repository: z.string().refine((value) => normalizeRepositoryKey(value) === value.toLowerCase()),
+  repository: githubRepositoryNameSchema,
   number: z.int().positive().max(GRAPHQL_INT_MAX),
 });
 
@@ -37,14 +42,14 @@ export const githubPullRequestResponseSchema = z.discriminatedUnion("outcome", [
   }),
   z.strictObject({
     outcome: z.literal("refused"),
-    reason: z.enum(["unavailable", "not-connected", "no-access", "not-found", "quota", "failed"]),
+    reason: githubLookupRefusalSchema,
   }),
 ]);
 
 export type GitHubPullRequestRequest = z.infer<typeof githubPullRequestRequestSchema>;
 export type GitHubPullRequest = z.infer<typeof githubPullRequestSchema>;
 export type GitHubPullRequestResponse = z.infer<typeof githubPullRequestResponseSchema>;
-export type GitHubPullRequestRefusal = Extract<GitHubPullRequestResponse, { outcome: "refused" }>["reason"];
+export type GitHubLookupRefusal = z.infer<typeof githubLookupRefusalSchema>;
 
 /** A POST, so following a link or loading an image never spends GitHub quota. */
 export async function requestGitHubPullRequest({ repository, number, accessToken, signal }: GitHubPullRequestRequest & Readonly<{

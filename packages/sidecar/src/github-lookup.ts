@@ -1,5 +1,5 @@
 /** What the lookups of one thing in a repository share: the order of refusals, the owner's key, the kept answers and the quota mapping. */
-import { normalizeRepositoryKey, type GitHubPullRequestRefusal } from "@cairn/contract";
+import { normalizeRepositoryKey, type GitHubLookupRefusal } from "@cairn/contract";
 import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
 import type { GitHubMergeReader } from "./tracked-work-github.ts";
 import { record } from "./tracked-work-github.ts";
@@ -15,7 +15,7 @@ export type Read<Facts> =
 
 type Reader = Pick<GitHubMergeReader, "keyFor" | "sendCall">;
 type Key = Extract<Awaited<ReturnType<Reader["keyFor"]>>, { kind: "ready" }>;
-export type Refused = Readonly<{ outcome: "refused"; reason: GitHubPullRequestRefusal }>;
+export type Refused = Readonly<{ outcome: "refused"; reason: GitHubLookupRefusal }>;
 
 export type LookUpOptions = Readonly<{
   /** Undefined where the host has no GitHub reader. */
@@ -40,7 +40,7 @@ type Lookup<Asked, Facts, Reply> = Readonly<{
   reply: (facts: Facts, readAt: string) => Reply;
 }>;
 
-const refused = (reason: GitHubPullRequestRefusal): Refused => ({ outcome: "refused", reason });
+const refused = (reason: GitHubLookupRefusal): Refused => ({ outcome: "refused", reason });
 
 /** Resolves to a reply decided when called, so the caller can check the operator in the same step. */
 export function createRepositoryLookUp<Asked extends Readonly<{ repository: string }>, Facts, Reply>(
