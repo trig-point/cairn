@@ -217,7 +217,7 @@ function takenOver<Message extends { readonly epoch: number }>(
   return "type" in step ? { refused: step } : { deliver: { ...message, epoch: step.epoch } };
 }
 
-const realInputTimer: InputTimer = (callback, delayMs) => {
+export const realInputTimer: InputTimer = (callback, delayMs) => {
   const handle = setTimeout(callback, delayMs);
   return () => clearTimeout(handle);
 };
@@ -690,7 +690,7 @@ function terminalCharacterKey(character: string): string | undefined {
   }
 }
 
-function terminalPasteText(data: string): string | undefined {
+export function terminalPasteText(data: string): string | undefined {
   if (!data.startsWith(BRACKETED_PASTE_START) || !data.endsWith(BRACKETED_PASTE_END)) return undefined;
   const body = data.slice(BRACKETED_PASTE_START.length, -BRACKETED_PASTE_END.length);
   return body.includes(BRACKETED_PASTE_START) || body.includes(BRACKETED_PASTE_END) ? undefined : body;

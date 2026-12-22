@@ -289,6 +289,9 @@ const ACTION_AUTHORITY = {
   >
 >;
 
+// A plain terminal has no session to lease, so the operator's grant stands in for one. Only sidecar code passes it.
+const OPERATOR_GRANT_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["pane.input"]);
+
 export const ACTION_AUTHORITY_TABLE: Readonly<
   Record<
     UplinkActionName,
@@ -650,6 +653,7 @@ export class MachineAuthorityRegistry {
     }
     const state = this.stateOf(nodeId);
     const rule = ACTION_AUTHORITY[action] ?? { scope: "spawn", evidence: "none" };
+    const scope = options.operatorGrant !== undefined && OPERATOR_GRANT_ACTIONS.has(action) ? "operator" : rule.scope;
     const mutation = isActionMutation(action, payload) || options.mutation;
     const refusal = this.refuseDispatch(
       nodeId,
@@ -657,7 +661,7 @@ export class MachineAuthorityRegistry {
       caller,
       action,
       payload,
-      rule.scope,
+      scope,
       mutation,
       options,
     );
@@ -672,13 +676,11 @@ export class MachineAuthorityRegistry {
       return { kind: "refused", reason: "stale-daemon-generation" };
     }
     const paneId = (payload as { paneId?: string }).paneId;
-    if (action === "workspace.create" || action === "agent.start") {
-      const reason = this.managedStartRefusal?.(nodeId, action, paneId, options.restartEffect);
-      if (reason !== undefined) return { kind: "refused", reason };
-    }
+    const startRefusal = this.refuseManagedStart(nodeId, action, paneId, options.restartEffect);
+    if (startRefusal !== undefined) return { kind: "refused", reason: startRefusal };
     const fence = state.fence;
     options.beforeDispatch?.();
-    const leaseAuthority = mutation ? mutationLeaseAuthority(state, caller, rule.scope, options) : undefined;
+    const leaseAuthority = mutation ? mutationLeaseAuthority(state, caller, scope, options) : undefined;
     const sendCheck = restartSendCheck(options.restartEffect, action, caller,
       payload as { paneId?: string; resumeSessionId?: string }, options.restartOperatorCurrent, this.onDiagnostic);
     const closeEvidence = action === "pane.close"
@@ -694,7 +696,7 @@ export class MachineAuthorityRegistry {
       beforeSend: (budgetRefusal) => {
         if (state.controlLeg !== capturedLeg || state.remoteGeneration !== remoteGeneration
           || (mutation && (state.fence !== fence || this.refuseDispatch(
-            nodeId, state, caller, action, payload, rule.scope, mutation, options) !== undefined))) {
+            nodeId, state, caller, action, payload, scope, mutation, options) !== undefined))) {
           return "not-authorized";
         }
         return sendCheck.beforeSend === undefined ? budgetRefusal() : sendCheck.beforeSend(budgetRefusal);
@@ -724,6 +726,12 @@ export class MachineAuthorityRegistry {
         return { settlement, provenance };
       }),
     };
+  }
+
+  private refuseManagedStart(nodeId: string, action: UplinkActionName, paneId: string | undefined,
+    effect: RestartEffect | undefined): UplinkRefusalCode | undefined {
+    return action === "workspace.create" || action === "agent.start"
+      ? this.managedStartRefusal?.(nodeId, action, paneId, effect) : undefined;
   }
 
   /** The settlement line for an agent.prompt that ended before the dispatcher gave it an action id. */
