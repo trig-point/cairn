@@ -1,4 +1,4 @@
-import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
+import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import type { ErrorMessage, ServerMessage, TerminalOpenedMessage } from "@cairn/contract";
 import { isLiveOperator } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
@@ -13,6 +13,7 @@ export type TerminalOperatorOptions = Readonly<{
     Promise<Readonly<{ absolutePath: string }> | Readonly<{ reason: string }>>;
   openDeadlineMs: number;
   nowMs?: (() => number) | undefined;
+  monotonicNow?: MonotonicClock | undefined;
 }>;
 
 type Failure = Readonly<{ code: ErrorMessage["code"]; message: string }>;
@@ -38,11 +39,11 @@ const wireRow = ({ id, nodeId, folder, label, openedAt, state, paneId, terminalI
 
 /** The browser's plain-terminal requests. Every one, and every pushed list, needs a live operator. */
 export function createTerminalOperator(options: TerminalOperatorOptions) {
-  const { record, protection, authority, openDeadlineMs, nowMs = Date.now } = options;
+  const { record, protection, authority, openDeadlineMs, nowMs = Date.now, monotonicNow = monotonicNowMs } = options;
   const opening = new Map<string, Promise<Terminal | Failure>>();
   const lists = new Map<RouterHandlerContext, () => void>();
   const find = (id: string) => record.rows()?.find((row) => row.id === id);
-  const deadline = () => Deadline.after(openDeadlineMs, monotonicNowMs);
+  const deadline = () => Deadline.after(openDeadlineMs, monotonicNow);
 
   const open = async (request: OpenRequest, context: RouterHandlerContext): Promise<Terminal | Failure> => {
     const { id, nodeId } = request;
@@ -63,7 +64,8 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     }
     if (!live(context)) return SIGN_IN;
     const label = request.label?.trim() ?? folder.absolutePath.split(/[\\/]/u).filter(Boolean).at(-1) ?? folder.absolutePath;
-    record.insertPending({ id, nodeId, folder: folder.absolutePath, label, openDeadline: nowMs() + openDeadlineMs });
+    // Herdr may still be creating the pane when the reply is given up on, so the row outlives that deadline.
+    record.insertPending({ id, nodeId, folder: folder.absolutePath, label, openDeadline: nowMs() + 2 * openDeadlineMs });
     const outcome = authority.dispatch(nodeId, callerOf(nodeId, context), "terminal.open",
       { id, workingDirectory: folder.absolutePath },
       { deadline: deadline(), mutation: true, operatorGrant: () => live(context) });

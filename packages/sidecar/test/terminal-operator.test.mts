@@ -26,10 +26,12 @@ function world(context: TestContext) {
   const sent: Sent[] = [];
   /** What the dispatcher asks again as each frame goes onto the wire. */
   const sendChecks: (() => string | undefined)[] = [];
+  const deadlines: number[] = [];
   const replies = new Map<string, (Reply | Promise<Reply>)[]>();
   const answer = (action: string, ...queued: (Reply | Promise<Reply>)[]) => { replies.set(action, [...replies.get(action) ?? [], ...queued]); };
   const dispatcher: AuthorityDispatcherPort = {
     dispatch: (_node, action, payload, options) => {
+      deadlines.push(options.deadline.atMs);
       sendChecks.push(() => options.beforeSend?.(() => undefined));
       sent.push({ action, payload });
       const reply = replies.get(action)?.shift() ?? { outcome: "unknown", cause: "deadline" };
@@ -39,7 +41,7 @@ function world(context: TestContext) {
     unresolvedMutations: () => [],
   };
   const authority = new MachineAuthorityRegistry({ dispatcher, sendOnControlLeg: () => true });
-  // The list clock; an open made at 0 may still be running until 50.
+  // One clock for the dispatch deadline, the record and the lists.
   const clock = { now: 100 };
   const feed = { subscribe: () => () => undefined, getRoster: () => [] } as never;
   const protection = new TerminalProtection({ record, feed, authority, listDeadlineMs: 1_000, nowMs: () => clock.now,
@@ -52,7 +54,7 @@ function world(context: TestContext) {
   connect();
   /** Lookups a case holds back; any other folder resolves at once. */
   const held: Promise<{ absolutePath: string }>[] = [];
-  const operator = createTerminalOperator({ record, protection, authority, openDeadlineMs: 50, nowMs: () => 0,
+  const operator = createTerminalOperator({ record, protection, authority, openDeadlineMs: 50, nowMs: () => clock.now, monotonicNow: () => clock.now,
     resolveFolder: (_node, path) => held.shift() ?? Promise.resolve(path === "missing" ? { reason: "not_found" } : { absolutePath: `/work/${path}` }) });
   const page = (access: Partial<RouterHandlerContext> = { operatorAuthenticated: true }) => {
     const frames: ServerMessage[] = [];
@@ -85,7 +87,7 @@ function world(context: TestContext) {
   };
   /** The machine keeps its leg but has not acknowledged the fence. */
   const unready = () => authority.credentialGenerationChanged([NODE]);
-  return { record, operator, protection, page, rows, actions, sent, sendChecks, answer, clock, holdFolder, unready };
+  return { record, operator, protection, page, rows, actions, sent, sendChecks, deadlines, answer, clock, holdFolder, unready };
 }
 
 const ok = (result: object) => ({ outcome: "ok", cause: "reply", result });
@@ -154,7 +156,7 @@ void test("an unconfirmed open keeps its row until a list after the open deadlin
   // A retry asks the machine and opens nothing while the first open could still be running.
   assert.equal((await operator.open()).type, "terminal.opened");
   assert.deepEqual(state.actions(), ["terminal.open", "terminal.list", "terminal.list"]);
-  state.clock.now = 100;
+  state.clock.now = 111;
   assert.equal((await operator.open()).type, "terminal.opened");
   assert.deepEqual(state.actions().slice(3), ["terminal.list", "terminal.open"]);
   assert.deepEqual(state.rows(), [["open", "p1"]]);
@@ -388,4 +390,30 @@ void test("open takes a trimmed label up to the ask label's length", async (cont
   assert.equal(state.record.rows()![0]!.label, "Build box");
   const accepted = (label: string) => clientMessageSchema.safeParse({ ...opening, requestId: "r", label }).success;
   assert.deepEqual([accepted("x".repeat(120)), accepted("x".repeat(121)), accepted("   ")], [true, false, false]);
+});
+
+void test("an open ended by the sidecar's deadline keeps its row while Herdr may still be creating it", async (context) => {
+  for (const later of ["listed", "never listed"] as const) {
+    const state = world(context);
+    state.clock.now = 0;
+    const reply = Promise.withResolvers<Reply>();
+    state.answer("terminal.open", reply.promise);
+    state.answer("terminal.list", listed([]), listed(later === "listed" ? [marker] : []));
+    const operator = state.page();
+    const answered = operator.open();
+    await settle();
+    state.clock.now = state.deadlines.at(-1)! + 1;
+    reply.resolve(lost);
+    assert.deepEqual(await answered, refusal("delivery-unconfirmed", "Terminal open not confirmed"));
+    assert.deepEqual(state.rows(), [["pending", null]], later);
+    if (later === "listed") {
+      assert.equal((await operator.open()).type, "terminal.opened");
+      assert.deepEqual(state.rows(), [["open", "p1"]]);
+    } else {
+      state.clock.now = 101;
+      await state.protection.reconcile(NODE);
+      assert.deepEqual(state.rows(), []);
+    }
+    assert.equal(state.actions().filter((action) => action === "terminal.open").length, 1, later);
+  }
 });
