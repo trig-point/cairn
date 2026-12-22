@@ -416,7 +416,8 @@ void test("an open pull request shows its title, state, checks and reviews in bo
   await openState(page, "fresh");
   assert.equal(await openBox(page).getAttribute("data-hover-box"), "compact");
   const compact = await openBox(page).innerText();
-  for (const expected of [PULL_REQUEST_TITLE, "Changes requested", "11 checks passed, 1 running · Open", "example/repo#157", "Fetched 20 sec ago"]) assert.ok(compact.includes(expected), expected);
+  for (const expected of [PULL_REQUEST_TITLE, "Changes requested", "Open · 11 checks passed, 1 running", "Fetched 20 sec ago"]) assert.ok(compact.includes(expected), expected);
+  assert.equal(await page.locator("[data-hover-link]").textContent().then((row) => row?.includes("example/repo#157")), true);
   assert.deepEqual(await openSize(page), [320, 142]);
 }, GITHUB_MESSAGE, "example/repo"));
 
@@ -455,13 +456,13 @@ void test("a commit shows the first line of its message, its author and date, in
   await openState(page, "fresh");
   const detailed = await openBox(page).innerText();
   for (const expected of ["f373c26", "Leave a short hash without a definition", "Author", "Sam Rivera", "Dec 21, 11:14 PM ET", "20 sec ago"]) assert.ok(detailed.includes(expected), expected);
-  assert.deepEqual(await openSize(page), [348, 167]);
+  assert.deepEqual(await openSize(page), [348, 187]);
   await leave(page);
   await rest(page, commitLink(page));
   await host.answer(commitReply({ firstLine: "", author: null }));
   await openBox(page).getByText("No message").waitFor();
   assert.equal((await openBox(page).innerText()).includes("Author"), false);
-  assert.deepEqual(await openSize(page), [348, 167]);
+  assert.deepEqual(await openSize(page), [348, 187]);
   await leave(page);
   await commitLink(page).tap();
   await host.answer(commitReply());
@@ -480,7 +481,14 @@ void test("a refused GitHub lookup says why, and only one that leaves nothing to
     ["no-access", "No access to this repository", true],
     ["not-found", "GitHub does not have this pull request", true],
   ];
-  for (const [reason, expected, drops] of words) {
+  for (const [reason, expected] of words) {
+    await rest(page, pullRequestLink(page));
+    await host.answer({ outcome: "refused", reason });
+    await openState(page, "refused");
+    assert.equal((await openBox(page).getByRole("status").innerText()).trim(), expected);
+    await leave(page);
+  }
+  for (const [reason, , drops] of words) {
     await rest(page, pullRequestLink(page));
     await host.answer(pullRequestReply());
     await openState(page, "fresh");
@@ -489,12 +497,6 @@ void test("a refused GitHub lookup says why, and only one that leaves nothing to
     await host.answer({ outcome: "refused", reason });
     await openState(page, drops ? "refused" : "stale");
     assert.equal((await openBox(page).innerText()).includes(PULL_REQUEST_TITLE), !drops, reason);
-    await leave(page);
-    if (!drops) continue;
-    await rest(page, pullRequestLink(page));
-    await host.answer({ outcome: "refused", reason });
-    await openState(page, "refused");
-    assert.equal((await openBox(page).getByRole("status").innerText()).trim(), expected);
     await leave(page);
   }
   await rest(page, commitLink(page));
@@ -519,3 +521,98 @@ void test("an offline pull request or commit lookup says so and both links still
     await leave(page);
   }
 }, GITHUB_MESSAGE, "example/repo"));
+
+const setZoom = (page: Page, zoom: number) => page.evaluate((value) => document.documentElement.style.setProperty("--ui-zoom", String(value)), zoom);
+
+/** The open box's lines of text that an element's edge cuts through, and clamped text given less than its lines. */
+const cutLines = (page: Page) => openBox(page).evaluate((root: HTMLElement) => {
+  const cut: string[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    for (const line of range.getClientRects()) {
+      for (let up = node.parentElement; up !== null && up !== root.parentElement; up = up.parentElement) {
+        if (getComputedStyle(up).overflow === "visible") continue;
+        const { bottom } = up.getBoundingClientRect();
+        if (line.top < bottom - 1 && line.bottom > bottom + 1.5) cut.push(node.textContent ?? "");
+      }
+    }
+  }
+  for (const clamp of root.querySelectorAll<HTMLElement>("[class*=line-clamp]")) {
+    const lines = Number(/line-clamp-(\d)/u.exec(clamp.className)?.[1]);
+    if (clamp.clientHeight < Math.min(clamp.scrollHeight, lines * parseFloat(getComputedStyle(clamp).lineHeight)) - 1.5) cut.push(clamp.textContent ?? "");
+  }
+  return cut;
+});
+
+const LONG_MESSAGE = "Keep every page of a long ordered list in one place, and say which page is missing when one of them cannot be read";
+
+void test("a long commit message with an author shows two whole lines in both boxes, at every zoom", () => mount(async (page, host) => {
+  for (const zoom of [1, 1.25, 1.5]) {
+    await setZoom(page, zoom);
+    await rest(page, commitLink(page));
+    await host.answer(commitReply({ firstLine: LONG_MESSAGE }));
+    await openState(page, "fresh");
+    assert.deepEqual(await cutLines(page), [], `detailed at ${zoom}`);
+    await leave(page);
+    await commitLink(page).tap();
+    await host.answer(commitReply({ firstLine: LONG_MESSAGE }));
+    await openState(page, "fresh");
+    assert.deepEqual(await cutLines(page), [], `compact at ${zoom}`);
+    await page.mouse.click(990, 690);
+    await page.locator("[role=dialog]").waitFor({ state: "detached" });
+  }
+}, GITHUB_MESSAGE, "example/repo"));
+
+const compactDetails = (page: Page) => openBox(page).locator("[data-hover-details]").textContent();
+
+void test("the compact box gives a pull request's state, then its review, then its checks", () => mount(async (page, host) => {
+  await pullRequestLink(page).tap();
+  await host.answer(pullRequestReply({ state: "draft", checks: { state: "failed", counts: { passed: 4, failed: 2, skipped: 0, running: 0 } } }));
+  await openState(page, "fresh");
+  assert.equal(await compactDetails(page), "Draft · Changes requested · 4 passed");
+}, GITHUB_MESSAGE, "example/repo"));
+
+void test("a pull request without a review decision never says that nobody reviewed it", () => mount(async (page, host) => {
+  for (const state of ["open", "merged", "closed"] as const) {
+    await rest(page, pullRequestLink(page));
+    await host.answer(pullRequestReply({ state, reviewDecision: "none", checks: { state: "none" } }));
+    await openState(page, "fresh");
+    const detailed = await openBox(page).innerText();
+    assert.equal(detailed.includes("No review decision"), true, state);
+    assert.equal(detailed.split("No checks").length, 2, "the words stand once");
+    await leave(page);
+    await pullRequestLink(page).tap();
+    await host.answer(pullRequestReply({ state, reviewDecision: "none", checks: { state: "none" } }));
+    await openState(page, "fresh");
+    assert.doesNotMatch(await openBox(page).innerText(), /review/iu, state);
+    await page.mouse.click(990, 690);
+    await page.locator("[role=dialog]").waitFor({ state: "detached" });
+  }
+}, GITHUB_MESSAGE, "example/repo"));
+
+const LONG_REPOSITORY = "example/a-repository-with-a-very-long-name-indeed";
+
+void test("a long repository is cut before the pull request's number", () => mount(async (page, host) => {
+  const link = page.locator(`a[data-pull-request-link="${LONG_REPOSITORY}#157"]`);
+  await link.tap();
+  await host.answer(pullRequestReply());
+  await openState(page, "fresh");
+  await page.mouse.click(990, 690);
+  await page.locator("[role=dialog]").waitFor({ state: "detached" });
+  await advance(page, 9 * 60_000);
+  await link.tap();
+  await host.answer({ outcome: "refused", reason: "failed" });
+  await openState(page, "stale");
+  const parts = await page.locator("[data-hover-link]").evaluate((row: HTMLElement) => {
+    const whole = (text: string) => [...row.querySelectorAll("span")].find((span) => span.textContent === text);
+    const number = whole("#157");
+    const name = whole(row.querySelector("span")?.textContent ?? "");
+    return number === undefined || name === undefined ? undefined : {
+      numberWhole: number.scrollWidth <= number.clientWidth && number.getBoundingClientRect().right <= row.getBoundingClientRect().right,
+      nameCut: name.scrollWidth > name.clientWidth,
+    };
+  });
+  assert.deepEqual(parts, { numberWhole: true, nameCut: true });
+}, GITHUB_MESSAGE, LONG_REPOSITORY));
