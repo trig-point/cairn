@@ -474,28 +474,38 @@ void test("choosing a box with parts selects and marks it without opening it or 
   }
 });
 
-for (const how of ["click", "Enter"] as const) {
-  void test(`the card's parts button opens the level on ${how}, and Back returns with that box selected`, async () => {
-    const context = await browser.newContext({ viewport: WINDOW });
-    const page = await context.newPage();
-    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
-    try {
-      await openPrograms(page);
-      const button = node(page, "sidecar").getByRole("button", { name: "View Sidecar parts" });
-      if (how === "click") await button.click();
-      else {
-        await button.focus();
-        await page.keyboard.press("Enter");
-      }
-      await node(page, "sidecar-web-server").waitFor();
-      await atSearch(page, { level: "sidecar" });
-      await page.goBack();
-      await atSearch(page, { level: "cairn", box: "sidecar" });
-    } finally {
-      await context.close();
-    }
-  });
+/** Presses the sidecar card's parts button, waits for its level, goes back, and returns where the page was each time. */
+async function openSidecarFromCard(press: (page: Page, button: ReturnType<Page["getByRole"]>) => Promise<void>) {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openPrograms(page);
+    await press(page, node(page, "sidecar").getByRole("button", { name: "View Sidecar parts" }));
+    await node(page, "sidecar-web-server").waitFor();
+    await atSearch(page, { level: "sidecar" });
+    const opened = search(page);
+    await page.goBack();
+    await atSearch(page, { level: "cairn", box: "sidecar" });
+    return { opened, back: search(page) };
+  } finally {
+    await context.close();
+  }
 }
+
+const SIDECAR_THERE_AND_BACK = { opened: { level: "sidecar" }, back: { level: "cairn", box: "sidecar" } };
+
+void test("the card's parts button opens the level on click, and Back returns with that box selected", async () => {
+  assert.deepEqual(await openSidecarFromCard((_page, button) => button.click()), SIDECAR_THERE_AND_BACK);
+});
+
+void test("the card's parts button opens the level on Enter, and Back returns with that box selected", async () => {
+  const pressEnter = async (page: Page, button: ReturnType<Page["getByRole"]>) => {
+    await button.focus();
+    await page.keyboard.press("Enter");
+  };
+  assert.deepEqual(await openSidecarFromCard(pressEnter), SIDECAR_THERE_AND_BACK);
+});
 
 void test("switching tabs keeps the summary where it is, and Details is shown first", async () => {
   const context = await browser.newContext({ viewport: WINDOW });
@@ -536,6 +546,7 @@ void test("the breadcrumb returns to the originating level with the box selected
     await levelCrumbs(page).getByRole("button", { name: "Cairn" }).click();
     await atSearch(page, { level: "cairn", box: "sidecar" });
     await panel(page).getByRole("heading", { level: 2, name: "Sidecar" }).waitFor();
+    assert.deepEqual(search(page), { level: "cairn", box: "sidecar" });
     await settled(page);
     await capture(page, "back-on-programs");
   } finally {
