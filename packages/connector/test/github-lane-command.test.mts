@@ -106,6 +106,7 @@ void test("a start with no role exports the role its name implies, directors inc
   const starts = [
     ["cairn-director", undefined, "director", "520000"],
     ["x-director", null, "director", "520000"],
+    ["orch-director", undefined, "director", "520000"],
     ["director-tier-orch", undefined, "orchestrator", "520000"],
     ["night-orch-helper", undefined, "orchestrator", "520000"],
     ["director-helper", undefined, "lane", "650000"],

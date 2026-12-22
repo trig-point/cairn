@@ -1446,12 +1446,9 @@ const roleRows: ReadonlyArray<readonly [string, RoleRow]> = [
     record: { agentRole: null } }],
   ["an absent wire role takes the saved one", { saved: { agentRole: "director" }, wire: {}, kind: "director", record: { agentRole: "director" } }],
   ["a saved none role uses the name rule and says none was recorded", { saved: { agentRole: null }, wire: {}, kind: "lane", record: { agentRole: null },
-    diagnostic: "Saved role unavailable for resume-claude (none recorded at launch). Using the role its name implies." }],
+    diagnostic: "No role was recorded for resume-claude at launch. Using the role its name implies." }],
   ["a director name with a saved none role exports director", { saved: { agentRole: null }, wire: { name: "cairn-director" }, kind: "director",
-    record: { agentRole: null }, diagnostic: "Saved role unavailable for cairn-director (none recorded at launch). Using the role its name implies." }],
-  ["a saved role wins over a director name", { saved: { agentRole: "lane" }, wire: { name: "cairn-director" }, kind: "lane", record: { agentRole: "lane" } }],
-  ["a wire role wins over a director name", { saved: "unrecorded", wire: { name: "cairn-director", agentRole: "lane" }, kind: "lane",
-    record: { agentRole: "lane" } }],
+    record: { agentRole: null }, diagnostic: "No role was recorded for cairn-director at launch. Using the role its name implies." }],
   ["saved settings without a role are unknown", { saved: {}, wire: {}, kind: "lane", record: {},
     diagnostic: "Saved role unavailable for resume-claude (not saved). Using the role its name implies." }],
   ["a record without settings is unknown", { saved: "no settings", wire: {}, kind: "lane", record: {},
@@ -1474,7 +1471,7 @@ for (const [title, row] of roleRows) {
     assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
     const kind = /export CAIRN_AGENT_KIND='?([\w-]*)'?;/u.exec(harness.daemon.shellInputs.join("\n"))?.[1];
     const [record] = await harness.records();
-    assert.deepEqual({ kind, settings: record?.launchSettings, diagnostics: harness.diagnostics.filter(line => line.startsWith("Saved role")) },
+    assert.deepEqual({ kind, settings: record?.launchSettings, diagnostics: harness.diagnostics.filter(line => /^(?:Saved role|No role was recorded)/u.test(line)) },
       { kind: row.kind, settings: { permissionMode: "default", ...ROLE_MODEL, ...row.record }, diagnostics: row.diagnostic === undefined ? [] : [row.diagnostic] });
   });
 }

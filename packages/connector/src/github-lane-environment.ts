@@ -410,7 +410,7 @@ const LEADER_COMPACT_WINDOW = "520000";
 const LANE_COMPACT_WINDOW = "650000";
 
 // The director test copies kindFromName in agent-config's claude/hooks/lib/agent-kind.mts; other directors stay with CAI-6304.
-// Not part of roleForAgentName: the roster uses that, and a name must not give an agent a director's rights.
+// The roster grants rights by role, so its rule (roleForAgentName) must not know directors.
 function exportedRoleForName(name: string): AgentRole {
   return name.endsWith("-director") ? "director" : roleForAgentName(name);
 }
