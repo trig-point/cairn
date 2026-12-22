@@ -216,7 +216,7 @@ export function OperatorAsksPage(): React.JSX.Element {
   const open = list.data?.asks.filter(ask => ask.status === "open");
   const settled = list.data?.asks.filter(ask => ask.status !== "open");
   return <AskPage title="Operator asks">
-    {connection !== 0 && client?.directorSupported() && <AskDirector key={connection} client={client} connection={connection} />}
+    {connection !== 0 && client !== undefined && <AskDirector key={connection} client={client} connection={connection} />}
     {connection === 0 ? <p role="status">Operator asks unavailable</p> : list.isError ? <p role="alert">{list.error.message}</p>
       : open === undefined || settled === undefined ? <p role="status">Loading asks</p> : <>
         <h2>Open</h2>

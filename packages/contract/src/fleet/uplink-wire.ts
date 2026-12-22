@@ -157,12 +157,6 @@ import type {
 // an older connector's parser rejects the frame, so none is sent below 33 (CAI-3915).
 // Version 34 adds host-unreachable read refusals; older members receive restarting with the host named.
 // Older fleet parsers reject unknown frame types, so profile delivery needs version 35.
-export const PROFILE_SPAWN_PROTOCOL_VERSION = 36;
-export const PROFILE_LAUNCH_AUTHORIZATION_PROTOCOL_VERSION = 37;
-export const CODEX_RESUME_PROTOCOL_VERSION = 38;
-export const START_SETTLEMENT_PROTOCOL_VERSION = 44;
-// Older strict parsers reject a ready settlement, so it is sent only at 47.
-export const START_READY_PROTOCOL_VERSION = 47;
 // Version 55 sends a managed lane's ticket on agent.start and reads it back on the fleet report.
 // Version 56 adds the claude-home-folder start refusal; older legs get launch-precondition-failed.
 // Version 57 adds the codex-version-mismatch start refusal; both ends speak only their own version, so it has no older form.

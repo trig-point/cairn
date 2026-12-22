@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 import {
-  ASK_TICKET_PROTOCOL_VERSION_MIN, REVIEW_ROUND_ASK_PROTOCOL_VERSION_MIN, REVIEW_ROUND_DEADLINE_MS, ASK_ANSWER_DELIVERY_PROTOCOL_VERSION_MIN, OPERATOR_ANSWERS_PROTOCOL_VERSION_MIN, operatorAskRequestSchema, type AskOperation, type AskResult, type ServerMessage,
+  REVIEW_ROUND_DEADLINE_MS, operatorAskRequestSchema, type AskOperation, type AskResult,
 } from "@cairn/contract";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS } from "@cairn/contract/connect-retry";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
@@ -96,22 +96,6 @@ async function readAnswerOperation(args: readonly string[]): Promise<LaneOperati
   const { "body-file": bodyFile, crew, title, question, id } = values;
   if (positionals.length > 0 || !bodyFile || !crew || !title || !question) return undefined;
   return { action: "post-answer", id: id ?? randomUUID(), crew, title, question, body: await readBody(bodyFile) };
-}
-
-/** The lowest protocol the operation needs, and what to call it when the host is older. */
-function hostNeed(operation: AskOperation, answers: boolean): readonly [number, string] {
-  if (operation.action === "post" && operation.ticket !== undefined) return [ASK_TICKET_PROTOCOL_VERSION_MIN, "ask tickets"];
-  if (operation.action === "post" && operation.reviewRound !== undefined) return [REVIEW_ROUND_ASK_PROTOCOL_VERSION_MIN, "review round asks"];
-  return answers ? [OPERATOR_ANSWERS_PROTOCOL_VERSION_MIN, "operator answers"] : [ASK_ANSWER_DELIVERY_PROTOCOL_VERSION_MIN, "ask delivery"];
-}
-
-/** Refuses a host too old for the operation; returns the ID a post can be retried with. */
-function checkHost(operation: AskOperation, history: readonly ServerMessage[], deliveryOnly: boolean): string | undefined {
-  const answers = operation.action === "post-answer" || operation.action === "get-answer";
-  if (!answers && operation.action !== "post" && !deliveryOnly) return undefined;
-  const [needed, missing] = hostNeed(operation, answers);
-  if (!history.some(message => message.type === "hello.ack" && message.protocolVersion >= needed)) throw new Error(`Host does not support ${missing}`);
-  return operation.action === "post" || operation.action === "post-answer" ? operation.id : undefined;
 }
 
 function replyLine(action: AskOperation["action"], reply: Extract<AskResult, { kind: "detail" | "answer" }>, deliveryOnly: boolean): string {
@@ -225,7 +209,8 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
       } });
       try {
         const history = connection.history();
-        retryId = checkHost(request.data.operation, history, deliveryOnly);
+        const { operation } = request.data;
+        if (operation.action === "post" || operation.action === "post-answer") retryId = operation.id;
         connection.send(request.data);
         const replySignal = reviewPost ? AbortSignal.timeout(REVIEW_ROUND_DEADLINE_MS) : signal;
         return await connection.waitFor(message => {

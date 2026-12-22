@@ -340,7 +340,7 @@ async function callerParent(config: CairnConfig, environment: NodeJS.ProcessEnv)
     || candidate.pane_id !== pane) throw new Error("parent-unconfirmed");
   const role = isAgentRole(candidate.role) ? candidate.role : roleForAgentName(candidate.name);
   if (isGroupLeader(role)) return candidate.name;
-  const roster = await readWritableDispatchRoster(resolveDispatchRosterPath(config.fleet.dispatchRosterPath, environment), () => { throw new Error("parent-unconfirmed"); });
+  const roster = await readWritableDispatchRoster(resolveDispatchRosterPath(config.fleet.dispatchRosterPath, environment));
   return parentOrchestrator(candidate.name, candidate.pane_id, config.daemon.nodeId, roster);
 }
 
