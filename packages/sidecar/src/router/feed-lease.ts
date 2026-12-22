@@ -369,6 +369,7 @@ export class FeedLeaseRouterController {
       "terminal.recent.read": { kind: "unsupported" },
       "agent.roles.request": { kind: "unsupported" },
       "operator.ask.request": { kind: "unsupported" },
+      "operator.ask.run": { kind: "unsupported" },
       "operator.ruling.request": { kind: "unsupported" },
       "director.inbox.request": directorInbox,
       "fleet.health.get": { kind: "unsupported" },

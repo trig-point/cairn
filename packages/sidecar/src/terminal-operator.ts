@@ -31,7 +31,7 @@ export const UNREADABLE: Failure = { code: "internal", message: "Terminal record
 /** A connection that has closed is no operator's, however long its sign-in still runs. */
 export const live = (context: RouterHandlerContext): boolean => isLiveOperator(context) && context.socketOpen?.() !== false;
 
-export const callerOf = (nodeId: string, context: RouterHandlerContext) =>
+export const callerOf = (nodeId: string, context: Pick<RouterHandlerContext, "ownerId">) =>
   ({ sessionKey: { nodeId, sessionId: "terminal" }, ownerId: context.ownerId, epoch: 0 });
 
 /** The dispatcher adds the sentence that names an older connector. */
@@ -117,7 +117,9 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     return started;
   };
 
-  const close = async (id: string, context: RouterHandlerContext): Promise<Readonly<{ alreadyGone: boolean }> | Failure> => {
+  const close = async (id: string, ownerId: string,
+    grant: (row: Readonly<{ id: string; paneId: string; terminalId: string }>) => () => boolean,
+  ): Promise<Readonly<{ alreadyGone: boolean }> | Failure> => {
     if (record.rows() === undefined) return UNREADABLE;
     let row = find(id);
     if (row?.state === "pending") {
@@ -128,9 +130,9 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     if (row === undefined) return { alreadyGone: true };
     if (row.state === "pending") return { code: "not-sent", message: "Terminal is still opening" };
     const { nodeId, paneId, terminalId } = row;
-    const outcome = authority.dispatch(nodeId, callerOf(nodeId, context), "terminal.close",
+    const outcome = authority.dispatch(nodeId, callerOf(nodeId, { ownerId }), "terminal.close",
       { id, paneId, expectedTerminalId: terminalId }, {
-        deadline: deadline(), mutation: true, operatorGrant: operatorGrant({ id, paneId, terminalId }, context),
+        deadline: deadline(), mutation: true, operatorGrant: grant({ id, paneId, terminalId }),
       });
     if (outcome.kind === "refused") return { code: "internal", message: "Machine unavailable" };
     const { settlement } = await outcome.settled;
@@ -210,7 +212,7 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     } },
     "terminal.close": { kind: "handler", async handle({ requestId, id }, context) {
       if (!permitted(requestId, context)) return;
-      const result = await close(id, context);
+      const result = await close(id, context.ownerId, row => operatorGrant(row, context));
       if (!permitted(requestId, context)) return;
       reply(context, requestId, result, () => ({ type: "terminal.closed", requestId, id, ...result as { alreadyGone: boolean } }));
     } },
@@ -221,6 +223,9 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
 
   return {
     dispositions,
+    /** For an ask's run, which opens under its clicker and closes under its own row. */
+    open: openOnce,
+    close,
     disconnect: (context: RouterHandlerContext): void => {
       lists.get(context)?.();
       lists.delete(context);

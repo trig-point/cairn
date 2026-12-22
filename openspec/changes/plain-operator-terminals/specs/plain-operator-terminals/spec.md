@@ -2,7 +2,7 @@
 
 ### Requirement: Only a signed-in operator uses a plain terminal
 
-Only a signed-in operator SHALL open, list, watch, type into or close a plain terminal through Cairn. Cairn SHALL NOT open or relay one for a lane, and a lane SHALL NOT see an agent that runs inside one. This SHALL hold for as long as the shell runs, and when its pane moves to another workspace. When the operator's sign-in ends, lists and output SHALL stop. The messages and the checks behind this are in the `wire-contract` and `session-lease` requirements of `cross-machine-control-plane`. Another program under the same user can reach any Herdr pane without Cairn, and the user docs SHALL say so.
+Only a signed-in operator SHALL open, list, watch, type into or close a plain terminal through Cairn. Cairn SHALL NOT open or relay one for a lane, and a lane SHALL NOT see an agent that runs inside one. This SHALL hold for as long as the shell runs, and when its pane moves to another workspace. When the operator's sign-in ends, lists and output SHALL stop. The messages and the checks behind this are in the `wire-contract` and `session-lease` requirements of `cross-machine-control-plane`. The one exception: a terminal opened to run an ask's command, after the operator's click, is read and closed by that run even when the operator's page and sign-in are gone. It types nothing more. Another program under the same user can reach any Herdr pane without Cairn, and the user docs SHALL say so.
 
 #### Scenario: A lane asks for a terminal
 

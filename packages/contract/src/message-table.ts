@@ -173,6 +173,11 @@ const askCommandLineField = (longest?: number) =>
 const askCommandField = { kind: "object", optional: true, fields: {
   nodeId: askCommandLineField(120), folder: askCommandLineField(1024), text: askCommandLineField(),
 } } as const;
+/** The latest click on an ask's command. It holds no command and no output. */
+const askRunFields = {
+  id: askIdField, state: { kind: "enum", values: ["opening", "sending", "running", "exited", "ended", "not-started"] },
+  exitCode: { kind: "integer", optional: true }, note: { ...nonEmptyStringField, optional: true },
+} as const;
 const askOptionsField = { kind: "array", maxItems: 12, items: askLabelField } as const;
 /** The Linear key an ask is about, uppercased; the tracked work page joins it to its ticket. */
 const askTicketField = { kind: "string", pattern: `^(?=.{1,64}$)${KEEL_TICKET_KEY.source.slice(1)}`, optional: true } as const;
@@ -1255,6 +1260,15 @@ export const wireMessageTable = {
       } },
     },
   },
+  "operator.ask.run": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "operator.ask.run" },
+      requestId: requestIdField, askId: askIdField, runId: askIdField, updatedAt: nonEmptyStringField,
+      // The run whose end the page showed. Only a click that names the latest run can start another.
+      endedRunId: { ...askIdField, optional: true },
+    },
+  },
   "operator.ask.result": {
     direction: "server-to-client",
     fields: {
@@ -1273,6 +1287,7 @@ export const wireMessageTable = {
             answer: { ...askTextField, nullable: true }, ticket: askTicketField,
             reviewRound: { kind: "object", optional: true, fields: reviewRoundFields },
             reviewAnswers: reviewAnswersField, command: askCommandField, githubRepo: postedRepositoryField,
+            run: { kind: "object", optional: true, fields: askRunFields },
             reviewReceipt: { kind: "enum", optional: true, values: ["pending", "saved", "unavailable", "already-approved"] },
             ...askDeliveryFields,
             directorDelivery: { kind: "object", optional: true, fields: {
@@ -1296,6 +1311,7 @@ export const wireMessageTable = {
             ref: directorRefField, name: { ...nonEmptyStringField, nullable: true }, paneId: nonEmptyStringField, occurrenceId: nonEmptyStringField,
           } } },
         },
+        run: { askId: askIdField, run: { kind: "object", fields: askRunFields } },
       } },
     },
   },
