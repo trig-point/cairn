@@ -8,7 +8,8 @@ import type { ArchitectureModel } from "./model.ts";
 type SectionsProps = {
   readonly model: ArchitectureModel;
   readonly sections: readonly DrawnSection[];
-  readonly onOpen: (id: string) => void;
+  readonly onSelect: (id: string) => void;
+  readonly onViewParts: (id: string) => void;
 };
 
 const boxCount = (section: DrawnSection) => section.own.length + section.standIns.length;
@@ -48,19 +49,19 @@ type Placement = {
 
 const countText = (section: DrawnSection) => `${boxCount(section)} boxes`;
 
-function SectionCanvas({ model, section, preset, onOpen }: { readonly model: ArchitectureModel; readonly section: DrawnSection; readonly preset: ReturnType<typeof useArchitecturePreset>; readonly onOpen: (id: string) => void }): React.JSX.Element {
+function SectionCanvas({ model, section, preset, onSelect, onViewParts }: Pick<SectionsProps, "model" | "onSelect" | "onViewParts"> & { readonly section: DrawnSection; readonly preset: ReturnType<typeof useArchitecturePreset> }): React.JSX.Element {
   const nodes = useMemo(() => [
     ...section.own.map((box) => toNode(model, box, false)),
     ...section.standIns.map((box) => toNode(model, box, true)),
   ], [model, section]);
-  return <Diagram nodes={nodes} edges={section.lines} preset={preset} refit label={`${section.name} diagram`} onOpen={onOpen} />;
+  return <Diagram nodes={nodes} edges={section.lines} preset={preset} refit label={`${section.name} diagram`} onOpen={onSelect} onAction={onViewParts} />;
 }
 
 /**
  * A level's groups stacked as sections on one scrolling canvas, with an index that jumps to each. Once a
  * section's diagram has laid out, the space above each section is set from where its cards ended up.
  */
-export function ArchitectureSections({ model, sections, onOpen }: SectionsProps): React.JSX.Element {
+export function ArchitectureSections({ model, sections, onSelect, onViewParts }: SectionsProps): React.JSX.Element {
   const scroller = useRef<HTMLDivElement>(null);
   const preset = useArchitecturePreset();
   const lastSpans = useRef<(readonly CardSpan[] | undefined)[]>([]);
@@ -148,7 +149,7 @@ export function ArchitectureSections({ model, sections, onOpen }: SectionsProps)
               {index + 1}. {section.name} <span className="font-normal text-ink-2">{countText(section)}</span>
             </h2>
             <div className="h-[calc(100cqh-2rem)] min-h-60">
-              <SectionCanvas model={model} section={section} preset={preset} onOpen={onOpen} />
+              <SectionCanvas model={model} section={section} preset={preset} onSelect={onSelect} onViewParts={onViewParts} />
             </div>
           </section>
         ))}
