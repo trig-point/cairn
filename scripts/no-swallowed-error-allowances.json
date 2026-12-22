@@ -23,10 +23,6 @@
     "count": 6,
     "reason": "readAgentView: catch without a binding; readToolCalls: catch without a binding; saveAgentView: catch without a binding; saveToolCalls: catch without a binding; readHeaderCollapsed: catch without a binding; saveHeaderCollapsed: catch without a binding."
   },
-  "packages/chat-view/src/CodeBlockCopy.tsx": {
-    "count": 1,
-    "reason": "copy: catch without a binding."
-  },
   "apps/web/src/features/chat/chatTextSize.ts": {
     "count": 3,
     "reason": "browserStorage: catch without a binding; readChatTextSize: catch without a binding; saveChatTextSize: catch without a binding."
@@ -138,6 +134,10 @@
   "packages/agent-environment/src/index.ts": {
     "count": 4,
     "reason": "findExecutableInDirectory: caught error not rethrown, returned or recorded; checkExecutableCandidate: caught error not rethrown, returned or recorded (x2); readRepositoryNodePin: catch without a binding."
+  },
+  "packages/chat-view/src/CodeBlockCopy.tsx": {
+    "count": 1,
+    "reason": "copy: catch without a binding."
   },
   "packages/cli/src/admission-application.ts": {
     "count": 2,

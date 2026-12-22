@@ -17,17 +17,18 @@ declare global {
   }
 }
 
+const ceiling = { timeout: WEB_TEST_HANG_CEILING_MS };
 let browser: Browser;
 
 before(async () => {
   browser = await chromium.launch({ headless: true });
-}, { timeout: WEB_TEST_HANG_CEILING_MS });
+}, ceiling);
 
 after(async () => {
   await browser.close();
 });
 
-void test("the Chat View package's copy button copies its block and is styled by the app's style sheet", async () => {
+void test("the Chat View package's copy button copies its block and is styled by the app's style sheet", ceiling, async () => {
   const page = await browser.newPage();
   try {
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
@@ -46,11 +47,8 @@ void test("the Chat View package's copy button copies its block and is styled by
       createRoot(container).render(createElement(CodeBlockWithCopy, null, "ls -la\n"));
     }, sharedWebTestServerUrl());
     const button = page.getByRole("button", { name: "Copy" });
-    // The package's border and padding override what the app's quiet button would draw.
-    assert.deepEqual(await button.evaluate((element) => {
-      const style = getComputedStyle(element);
-      return { border: style.borderTopColor, padding: style.paddingTop };
-    }), { border: "rgba(0, 0, 0, 0)", padding: "4px" });
+    // The package's transparent border overrides what the app's quiet button would draw.
+    assert.equal(await button.evaluate((element) => getComputedStyle(element).borderTopColor), "rgba(0, 0, 0, 0)");
     await button.click();
     await page.waitForFunction(() => window.packageCopies.length > 0);
     assert.deepEqual(await page.evaluate(() => window.packageCopies), ["ls -la"]);

@@ -218,6 +218,7 @@ export default typescriptEslint.config(
   },
   {
     files: ["packages/chat-view/src/**/*.stories.tsx"],
+    ignores: ["**/__boundary_fixtures__/**"],
     languageOptions: {
       parserOptions: {
         projectService: false,
@@ -228,7 +229,6 @@ export default typescriptEslint.config(
   },
   {
     files: browserSourceFiles,
-    ignores: ["packages/*/src/**/*.stories.tsx"],
     rules: {
       "no-restricted-globals": [
         "error",

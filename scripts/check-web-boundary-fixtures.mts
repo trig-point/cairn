@@ -287,6 +287,8 @@ function chatViewDependencyProofs(boundaryInventory: BoundaryInventory): Depende
     inPackage(join(chatViewFixtureRoot, "alias-import.ts"), "chat-view-imports", 2),
     // Rule removal is left out: without this rule, the shared cross-package rules still allow an import by name.
     { fixturePath: join(chatViewFixtureRoot, "outside-importer.ts"), ruleName: "chat-view-importers", materializeInPackageSource: "packages/mcp/src" },
+    // A package test file is outside the base cruise, so the cross-package run has to hold the rule.
+    { ...inPackage(join(chatViewFixtureRoot, "app-import.ts"), "chat-view-imports", 1), materializeInPackageSource: "packages/chat-view/test", materializedFileName: "app-import.test.mts", configPath: ".dependency-cruiser.cross-package.cjs", proveRuleRemoval: false },
     inPackage(join(fixtureRoot, "server-packages.ts"), "no-web-server-packages", 2),
     inPackage(join(fixtureRoot, "contract-config-import.ts"), "no-web-contract-config-imports", 1),
     inPackage(join(fixtureRoot, "sidecar-import.ts"), "no-web-sidecar-imports", 2),
@@ -380,13 +382,14 @@ function materializeDependencyFixture(
     };
   }
   if (proof.materializeInPackageSource !== undefined) {
+    const packageFileName = proof.materializedFileName ?? basename(proof.fixturePath);
     const packageProofDirectory = mkdtempSync(
       join(repositoryRoot, proof.materializeInPackageSource, ".cairn-package-boundary-proof-"),
     );
     try {
-      copyFileSync(proof.fixturePath, join(packageProofDirectory, basename(proof.fixturePath)));
+      copyFileSync(proof.fixturePath, join(packageProofDirectory, packageFileName));
       return {
-        fixturePath: relative(repositoryRoot, join(packageProofDirectory, basename(proof.fixturePath))),
+        fixturePath: relative(repositoryRoot, join(packageProofDirectory, packageFileName)),
         workingDirectory: repositoryRoot,
         cleanupPath: packageProofDirectory,
       };
@@ -468,6 +471,8 @@ async function main(): Promise<void> {
   }
   const storyProof = { fixturePath: join(fixtureRoot, "tracked-work-samples-import.ts"), ruleName: "green", materializeFeature: true, materializedFileName: "tracked-work-samples.stories.tsx" };
   assert.deepEqual((await dependencyFindings(storyProof, config)).summary.violations.filter(violation => violation.rule.severity === "error"), [], "a story may import tracked work samples");
+  const contractProof = { fixturePath: join(chatViewFixtureRoot, "contract-import.ts"), ruleName: "green", materializeInPackageSource: "packages/chat-view/src" };
+  assert.deepEqual((await dependencyFindings(contractProof, config)).summary.violations.filter(violation => violation.rule.severity === "error"), [], "the package may import the contract root");
   const sqlite = dependencyProofs(inventory).find(proof => proof.contractRootDependencyFixture === "transitive-node-sqlite.ts")!;
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const oldPattern = `^(?:node:)?(?:${builtinModules.map(name => name.replace(/^node:/u, "")).map(escape).join("|")})(/|$)`;
@@ -490,10 +495,12 @@ async function main(): Promise<void> {
     process.stdout.write(`ESLint rejected ${basename(proof.fixturePath)}: ${proof.ruleId}\n`);
   }
   // Linted as a package source file that does not exist, so the package's own config blocks apply.
-  const chatViewLintPath = join(repositoryRoot, "packages/chat-view/src/__boundary_fixtures__/browser-globals.ts");
-  const chatViewMessages = (await eslint.lintText(readFileSync(join(chatViewFixtureRoot, "browser-globals.ts"), "utf8"), { filePath: chatViewLintPath })).flatMap(result => result.messages);
-  assert.deepEqual(chatViewMessages.filter(message => message.severity === 2).map(message => message.ruleId).sort(), ["no-restricted-globals", "no-restricted-imports", "no-restricted-imports"], "package browser lint");
-  process.stdout.write("ESLint rejected chat-view/browser-globals.ts\n");
+  for (const name of ["browser-globals.ts", "browser-globals.stories.tsx"]) {
+    const chatViewLintPath = join(repositoryRoot, "packages/chat-view/src/__boundary_fixtures__", name);
+    const chatViewMessages = (await eslint.lintText(readFileSync(join(chatViewFixtureRoot, "browser-globals.ts"), "utf8"), { filePath: chatViewLintPath })).flatMap(result => result.messages);
+    assert.deepEqual(chatViewMessages.filter(message => message.severity === 2).map(message => message.ruleId ?? message.message).sort(), ["no-restricted-globals", "no-restricted-imports", "no-restricted-imports"], `package browser lint: ${name}`);
+    process.stdout.write(`ESLint rejected chat-view/${name}\n`);
+  }
 
   const greenPath = join(fixtureRoot, "feature-barrel-explicit-export.ts");
   assert.deepEqual((await eslint.lintText(readFileSync(greenPath, "utf8"), { filePath: greenPath })).flatMap(result => result.messages), []);
