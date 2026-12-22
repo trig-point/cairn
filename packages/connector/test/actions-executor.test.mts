@@ -67,6 +67,7 @@ import { isolatedGitCredentials } from "../../../test-support/isolated-git-crede
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { checkCodexHookTrust } from "../src/actions/codex-hook-trust.ts";
 import { CODEX_HOOK_TRUST_BYPASS_FLAG } from "../src/actions/launch-flags.ts";
+import { codexConfigurationPath } from "../src/trust/codex-trust.ts";
 import { fakeThreadServers, standardReply } from "./support/fake-app-server.mts";
 import { readWindowsProcessTable } from "../src/windows-process-end.ts";
 import { seedClaudePolicyTrust } from "../src/claude-profile-policy.ts";
@@ -797,7 +798,7 @@ async function windowsFallbackHookTrust(context: TestContext, winner: string) {
   const entry = { request: actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "codex", args: [], workingDirectory: root }, "hook-shim"),
     abort: new AbortController(), deadline: { remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MS } };
   const args = await world.executor["checkFallbackHookTrust"](entry as unknown as Parameters<ActionExecutor["checkFallbackHookTrust"]>[0], {
-    family: "ps", verify: () => Promise.resolve(), reading: { kind: "file", path, cwd: root, home: root, cliHome: join(homedir(), ".codex"),
+    family: "ps", verify: () => Promise.resolve(), reading: { kind: "file", path, cwd: root, home: root, cliHome: dirname(codexConfigurationPath(homedir())),
       shellPath: root, sqliteHome: "", version: { kind: "not-requested" } },
   } as unknown as Parameters<ActionExecutor["checkFallbackHookTrust"]>[1], ["--search"], "already-trusted");
   return { args, decision, diagnostics };
