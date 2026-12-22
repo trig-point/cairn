@@ -848,3 +848,15 @@ void test("a lane's lease is granted while an open is unanswered", () => {
   listener!({ kind: "granted", key: { nodeId: NODE_ID, sessionId: "agent" }, ownerId: "lane", epoch: 1 });
   assert.equal(authority.inspect(NODE_ID).fence, fence);
 });
+
+void test("pane.input is lease-scoped without an operator grant and needs none but the grant with one", () => {
+  const world = acknowledgedRegistry();
+  const caller = { sessionKey: { nodeId: NODE_ID, sessionId: "terminal" }, ownerId: "owner", epoch: 0 };
+  const send = (operatorGrant?: () => boolean) => world.authority.dispatch(NODE_ID, caller, "pane.input", { paneId: "p1", text: "a" },
+    { ...authorityMutationOptions(), ...(operatorGrant === undefined ? {} : { operatorGrant }) });
+  for (const refused of [send(), send(() => false)]) {
+    assert.equal(refused.kind === "refused" && refused.reason, "not-authorized");
+  }
+  assert.equal(send(() => true).kind, "dispatched");
+  assert.equal(world.dispatches.length, 1);
+});

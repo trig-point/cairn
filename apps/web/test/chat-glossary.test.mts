@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { corpusDocumentHref } from "@cairn/contract";
+import { corpusDocumentHref, type LinearTeamKeysResponse } from "@cairn/contract";
 import test, { after, before, type TestContext } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ReactNode } from "react";
 import { chromium, type Browser, type Page } from "playwright";
 import rehypeSanitize from "rehype-sanitize";
 
-import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "../src/features/chat/localLinks.ts";
-import { applyTextRules, type TextRule, type TreeNode } from "../src/features/chat/textRules.ts";
+import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "@cairn/chat-view/localLinks";
+import type { ReferenceFacts } from "@cairn/chat-view/references";
+import { applyTextRules, type TextRule, type TreeNode } from "@cairn/chat-view/textRules";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
@@ -88,15 +90,19 @@ after(async () => {
   await browser.close();
 });
 
-async function mountMessages(extra = ""): Promise<Page> {
+// The URL the dev server gives the renderer's own import of the popover, so the test shares its context.
+const POPOVER_MODULE = `/@fs${pathToFileURL(fileURLToPath(import.meta.resolve("@cairn/chat-view/GlossaryPopover"))).pathname}`;
+
+async function mountMessages(extra = "", host: "body" | "page-element" = "body"): Promise<Page> {
   const context = await browser.newContext({ viewport: { width: 1000, height: 800 }, hasTouch: true });
   const page = await context.newPage();
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ origin, messageText }) => {
+  await page.evaluate(async ({ origin, messageText, popoverModule, host }) => {
     const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as unknown as HarnessModules;
-    const markdown = await import(`${origin}/src/features/chat/AgentMarkdown.tsx`) as typeof import("../src/features/chat/AgentMarkdown.tsx");
+    const markdown = await import(`${origin}/@id/@cairn/chat-view/AgentMarkdown`) as typeof import("@cairn/chat-view/AgentMarkdown");
     const glossary = await import(`${origin}/src/features/transport/glossary.ts`) as typeof import("../src/features/transport/glossary.ts");
+    const popover = await import(`${origin}${popoverModule}`) as typeof import("@cairn/chat-view/GlossaryPopover");
     await import(`${origin}/src/styles.css`);
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     let now = 0;
@@ -166,10 +172,18 @@ async function mountMessages(extra = ""): Promise<Page> {
     document.body.append(chat, plain, control);
     // React's StrictMode element type; the harness exports no StrictMode, and Chat View runs under it in development.
     const strictMode = Symbol.for("react.strict_mode");
-    await act(() => createRoot(chat).render(createElement(strictMode, null, createElement(markdown.AgentMarkdown, { text: messageText, glossary: client.source }))));
+    const message = createElement(markdown.AgentMarkdown, { text: messageText, glossary: client.source });
+    let chatContent = message;
+    if (host === "page-element") {
+      const element = document.createElement("div");
+      element.dataset["testPopoverHost"] = "";
+      document.body.append(element);
+      chatContent = createElement(popover.GlossaryProvider, { source: client.source, container: element }, message);
+    }
+    await act(() => createRoot(chat).render(createElement(strictMode, null, chatContent)));
     await act(() => createRoot(plain).render(createElement(markdown.AgentMarkdown, { text: "Run `pnpm test` now." })));
     window.glossaryHarness = harness;
-  }, { origin: sharedWebTestServerUrl(), messageText: `${MESSAGE}${extra}` });
+  }, { origin: sharedWebTestServerUrl(), messageText: `${MESSAGE}${extra}`, popoverModule: POPOVER_MODULE, host });
   return page;
 }
 
@@ -218,8 +232,8 @@ const paragraph = (...children: TreeNode[]): TreeNode => ({ type: "root", childr
 const sanitize = (tree: TreeNode): TreeNode => (rehypeSanitize as unknown as (schema: unknown) => (tree: TreeNode) => TreeNode)(CHAT_SANITIZE_SCHEMA)(tree);
 
 /** What the chat's rules and then its sanitizer make of the tree: every link, path and term, in document order. */
-function outcomes(tree: TreeNode): string[] {
-  rehypeLocalLinksAsText()(tree);
+function outcomes(tree: TreeNode, facts?: ReferenceFacts): string[] {
+  rehypeLocalLinksAsText(facts)(tree);
   const found: string[] = [];
   const visit = (node: TreeNode): void => {
     const glossary = node.data?.["glossary"] as { term: string } | undefined;
@@ -259,6 +273,115 @@ void test("each kind of agent text becomes what the ordered list says", () => {
     return [where, value, outcomes(paragraph(child)).join(", ")];
   }), OUTCOMES);
 });
+
+const HASH = "0123456789abcdef0123456789abcdef01234567";
+const TEAMS: LinearTeamKeysResponse = {
+  incomplete: null,
+  teams: [{ key: "CAI", workspace: "example", shared: false }, { key: "OPS2", workspace: "example", shared: false }, { key: "DUP", workspace: "example", shared: true }],
+};
+const FACTS: ReferenceFacts = { githubRepo: "trig-point/cairn", teamKeys: TEAMS };
+const TICKET = "link https://linear.app/example/issue/CAI-6483";
+const PULL = "link https://github.com/trig-point/cairn/pull/157";
+const COMMIT = "link https://github.com/trig-point/cairn/commit/f373c26";
+
+/** The expected link or plain text for each input, in running text and in a code span. */
+function assertRows(rows: readonly Row[], facts: ReferenceFacts = FACTS): void {
+  assert.deepEqual(rows.map(([where, value]) => {
+    const child = where === "code" ? element("code", [text(value)]) : text(value);
+    return [where, value, outcomes(paragraph(child), facts).join(", ")];
+  }), rows);
+}
+
+const both = (value: string, outcome: string): Row[] => [["text", value, outcome], ["code", value, outcome]];
+
+void test("each kind of reference links to its address in running text and code text", () => {
+  assertRows([
+    ...both("CAI-6483", TICKET),
+    ...both("OPS2-7", "link https://linear.app/example/issue/OPS2-7"),
+    ...both("#157", PULL),
+    ...both("trig-point/agent-config#629", "link https://github.com/trig-point/agent-config/pull/629"),
+    ...both("f373c26", COMMIT),
+    ...both(HASH, `link https://github.com/trig-point/cairn/commit/${HASH}`),
+    ["text", "finding #3", "link https://github.com/trig-point/cairn/pull/3"],
+    ["text", "CAI-6483's gate (#157) landed in f373c26.", [TICKET, PULL, COMMIT].join(", ")],
+    ["text", "[CAI-6483] a1b2c3d..f373c26", [TICKET, "link https://github.com/trig-point/cairn/commit/a1b2c3d", COMMIT].join(", ")],
+    ["code", "git show f373c26", COMMIT],
+  ]);
+});
+
+void test("a reference joined to a longer name or an address stays plain", () => {
+  assertRows([
+    "agent/CAI-6493-lookup", "index.7c91b46b.js", "C:\\repos\\CAI-6483\\src", "123e4567-e89b-12d3-a456-426614174000",
+    `${HASH}a`, `${HASH}${HASH.slice(0, 24)}`, "agent-config#629", "foo/trig-point/cairn#157", "example.com/foo#157", "#000", "@CAI-6483",
+    "ftp://localhost/a#157", "ssh://host/CAI-6483", "defaced", "1234567", "F373C26", "f373c2", "cai-6483", "CAI-007", "_#157", "#157_",
+    "trig-point/cairn.git#157", "localhost:3000/foo#157", "git@example.com:org/repo#157", "f373c26.patch", "ftp://localhost/a?pr=#157",
+  ].flatMap((value) => both(value, "")));
+  assertRows(both("PR:#157", PULL));
+  // A path keeps its own rule.
+  assertRows([["code", "CAI-6493.md", "path CAI-6493.md"]]);
+  // The element a reference follows or precedes counts as part of the text beside it.
+  const beside = (before: TreeNode[]): string[] => outcomes(paragraph(...before), FACTS);
+  assert.deepEqual(beside([element("em", [text("agent-")]), text("#157")]), []);
+  assert.deepEqual(beside([text("agent/"), element("strong", [text("CAI-6483")])]), []);
+  assert.deepEqual(beside([text("#157"), element("em", [text("th")])]), []);
+  assert.deepEqual(beside([element("em", [text("see ")]), text("#157")]), [PULL]);
+  // Text reads on through every inline neighbour up to whitespace, not only the nearest one.
+  const links = (nodes: TreeNode[]): string[] => beside(nodes).filter((found) => found.startsWith("link "));
+  assert.deepEqual(links([element("code", [text("index")]), text("."), element("code", [text("7c91b46b")]), text("."), element("code", [text("js")])]), []);
+  assert.deepEqual(links([text("ssh://"), element("strong", [text("host")]), text("?issue=CAI-6483")]), []);
+});
+
+void test("a reference whose repository or team the page cannot vouch for stays plain", () => {
+  assertRows(["CAI-6483", "#157", "f373c26"].flatMap((value) => both(value, "")), {});
+  assertRows([...both("trig-point/agent-config#629", "link https://github.com/trig-point/agent-config/pull/629")], {});
+  assertRows(both("-owner-/repo#1", ""), {});
+  assertRows([...both("NOPE-1", ""), ...both("DUP-1", "")]);
+  for (const incomplete of ["loading", "unread", "unavailable"] as const) {
+    assertRows(both("CAI-6483", ""), { teamKeys: { ...TEAMS, incomplete } });
+  }
+});
+
+void test("only the current session's messages link bare numbers and hashes", () => withPage(async (page) => {
+  const hrefs = await page.evaluate(async ({ origin, teamKeys }) => {
+    const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as unknown as HarnessModules;
+    const chat = await import(`${origin}/src/features/chat/ChatView.tsx`) as typeof import("../src/features/chat/ChatView.tsx");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    // The first and the last segment are the same session, returned to after another.
+    const segments = ["one", "two", "one"].map((sessionId, index) => ({
+      segmentKey: String(index),
+      sessionId,
+      state: {
+        sessionId, status: "ready" as const, gapsAfter: [], unlinkedAfter: [], fillingGaps: false, reachedStart: true,
+        loadingOlder: false, failure: null, connectionNote: null, newestRecordedAt: null,
+        items: [{ kind: "agent" as const, itemId: `item-${String(index)}`, revision: 1, recordedAt: null, text: "See #157 and CAI-6483.", clip: { clipped: false as const }, abandoned: false }],
+      },
+    }));
+    const links = async (sessionChanging: boolean): Promise<string[][]> => {
+      await act(() => root.render(createElement(chat.ChatPanel, {
+        machine: "m", agentName: "a", sessionId: "one", segments, intervalMs: 1000, nowMs: 0, sessionChanging, githubRepo: "trig-point/cairn", teamKeys,
+      })));
+      return Array.from(host.querySelectorAll("[data-chat-markdown]"), (message) => Array.from(message.querySelectorAll("a"), (link) => link.textContent ?? ""));
+    };
+    return { current: await links(false), changing: await links(true) };
+  }, { origin: sharedWebTestServerUrl(), teamKeys: TEAMS });
+  assert.deepEqual(hrefs, {
+    current: [["CAI-6483"], ["CAI-6483"], ["#157", "CAI-6483"]],
+    changing: [["CAI-6483"], ["CAI-6483"], ["CAI-6483"]],
+  });
+}));
+
+void test("a link beside text keeps the line's height, also in code or emphasis, and one alone takes the touch target", () => withPage(async (page) => {
+  const links = await page.locator("[data-test-surface=chat] a[href*='localhost/target-'], [data-test-surface=chat] code a[href$='/pull/9']").evaluateAll((anchors) => anchors.map((anchor) => (
+    [anchor.getAttribute("href")?.split("-").at(-1), anchor.getAttribute("data-touch-exempt"), getComputedStyle(anchor).alignContent])));
+  assert.deepEqual(links, [
+    ["code", "inline-link", "normal"],
+    ["emphasis", "inline-link", "normal"],
+    ["alone", null, "center"],
+    ["point/cairn/pull/9", "inline-link", "normal"],
+  ]);
+}, "\n\nRun [`x`](https://localhost/target-code)\n\nSee *[that](https://localhost/target-emphasis)* now.\n\n*[only](https://localhost/target-alone)*\n\nRun `trig-point/cairn#9` now."));
 
 void test("text that two rules match goes to the first", () => {
   const marking = (tagName: string, pattern = /#\d+/gu): TextRule => ({
@@ -455,6 +578,17 @@ function testFocusRow(context: TestContext, [name, rowSteps, focused, open]: Foc
 
 void test("every way into and out of the popover leaves focus where its contract says", async (context) => {
   for (const row of FOCUS_CONTRACT) await testFocusRow(context, row);
+});
+
+void test("a definition opens in the element the page passes", async () => {
+  const page = await mountMessages("", "page-element");
+  try {
+    await term(page, 0).click();
+    await until(page, true);
+    assert.equal(await page.locator("[data-test-popover-host] [data-glossary-popover]").count(), 1);
+  } finally {
+    await page.context().close();
+  }
 });
 
 void test("a definition reply shows the definition as plain text and its https link in a new tab", () => withPage(async (page) => {

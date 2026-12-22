@@ -171,6 +171,7 @@ export function mapAgentStateMessage(
     ...(message.parentLabel === undefined ? {} : { parentLabel: message.parentLabel }),
     sessionId: message.sessionId,
     ...cwdField(message.cwd),
+    ...githubRepoField(message.githubRepo),
     ...projectSlashCommandsField(message.slashCommands),
     paneId: message.paneId,
     ...(message.nativeRows === undefined ? {} : { nativeRows: message.nativeRows }),
@@ -202,6 +203,10 @@ export function mapAgentStateMessage(
 
 function cwdField(cwd: AgentStateMessage["cwd"]): Pick<AgentRow, "cwd"> {
   return cwd === undefined ? {} : { cwd };
+}
+
+function githubRepoField(githubRepo: AgentStateMessage["githubRepo"]): Pick<AgentRow, "githubRepo"> {
+  return githubRepo === undefined ? {} : { githubRepo };
 }
 
 function replacesField(replaces: AgentStateMessage["replaces"]): Pick<AgentRow, "replaces"> {

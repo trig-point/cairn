@@ -22,6 +22,7 @@ type SiteRole =
   | "automatic first-prompt Enter, sessionless only"
   | "operator input under the session lease"
   | "operator input under the occurrence lease"
+  | "operator input into a plain terminal, under the operator's grant and no lease"
   | "sidecar to connector forwarder"
   | "connector to daemon write"
   | "pinned Claude launch into the attempt's verified empty shell"
@@ -62,6 +63,10 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "operator input under the session lease",
   "packages/sidecar/src/input/index.ts :: #deliverPrompt :: this.#port.submitPrompt :: ":
     "operator input under the session lease",
+  // Test contract corrected because: CAI-6508 adds the operator's typing into a plain terminal, a writer
+  // that calls the machine authority itself.
+  "packages/sidecar/src/terminal-input.ts :: dispatch :: authority.dispatch :: pane.input":
+    "operator input into a plain terminal, under the operator's grant and no lease",
   "packages/sidecar/src/input/remote-port.ts :: sendText :: this.#dispatch :: pane.input":
     "sidecar to connector forwarder",
   "packages/sidecar/src/input/remote-port.ts :: sendKeys :: this.#dispatch :: pane.keys":
@@ -168,7 +173,8 @@ function census(files: readonly string[]): Map<string, number> {
         }
         const action = literals.find((literal) => UPLINK_WRITE_ACTIONS.has(literal));
         const daemonMethod = literals.find((literal) => DAEMON_WRITE_METHODS.has(literal));
-        if ((method === "#dispatch" || method === "#write") && action !== undefined) {
+        const authorityWrite = method === "dispatch" && /(?:^|\.)#?(?:machineA|a)uthority$/u.test(receiver);
+        if ((method === "#dispatch" || method === "#write" || authorityWrite) && action !== undefined) {
           count(siteKey(file, node, action));
         } else if (daemonMethod !== undefined) {
           // A daemon write method named in any other call counts, whatever the receiver is called.

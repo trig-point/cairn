@@ -257,6 +257,16 @@
         "test/**/*.mts"
       ]
     },
+    "packages/chat-view": {
+      "entry": [
+        "src/**/*.stories.tsx",
+        "test/**/*.test.mts"
+      ],
+      "project": [
+        "src/**",
+        "test/**"
+      ]
+    },
     "apps/web": {
       "entry": [
         "index.html",

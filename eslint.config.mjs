@@ -49,6 +49,8 @@ function regexAlternatives(values) {
   return values.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
 }
 
+const browserSourceFiles = webBoundaryInventory.browserSourceRoots.map((root) => `${root}/**/*.{ts,tsx,mts,cts}`);
+
 const browserNodeBuiltinImportPattern =
   `^(?:node:)?(?:${regexAlternatives(webBoundaryInventory.nodeBuiltins)})(?:/.*)?$`;
 
@@ -98,6 +100,7 @@ export default typescriptEslint.config(
   eslint.configs.recommended,
   {
     files: ["apps/web/{test,tests}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}", "apps/web/src/**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+      "packages/chat-view/{src,test}/**/*.{ts,tsx,mts}",
       ...(includeEslintRuleFixtures ? ["scripts/__eslint_rule_fixtures__/test-layout-matrix*.mts"] : [])],
     plugins: { cairn: cairnPlugin },
     rules: { "cairn/no-test-layout-matrix": ["error", testShapeAllowances["no-test-layout-matrix"]] },
@@ -214,7 +217,18 @@ export default typescriptEslint.config(
     },
   },
   {
-    files: ["apps/web/src/**/*.{ts,tsx,mts,cts}"],
+    files: ["packages/chat-view/src/**/*.stories.tsx"],
+    ignores: ["**/__boundary_fixtures__/**"],
+    languageOptions: {
+      parserOptions: {
+        projectService: false,
+        project: ["packages/chat-view/tsconfig.stories.json"],
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+  },
+  {
+    files: browserSourceFiles,
     rules: {
       "no-restricted-globals": [
         "error",
@@ -271,6 +285,7 @@ export default typescriptEslint.config(
   {
     files: [
       "apps/web/test/**/*.test.mts",
+      "packages/chat-view/test/**/*.test.mts",
       ...(includeEslintRuleFixtures
         ? ["scripts/__eslint_rule_fixtures__/**/*.fixture.mts"]
         : []),

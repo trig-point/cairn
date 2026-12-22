@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
-import type { SupportedAgentKind, TranscriptReadMessage } from "@cairn/contract";
+import type { LinearTeamKeysResponse, SupportedAgentKind, TranscriptReadMessage } from "@cairn/contract";
 
 import type { InputUnknownReason } from "../../shared/fleet/model.ts";
 import { formatCount } from "../../shared/viewerFormat.ts";
@@ -16,8 +16,8 @@ import {
   type ChatSessionController,
   type ChatSessionState,
 } from "./controller.ts";
-import { AgentMarkdown } from "./AgentMarkdown.tsx";
-import { useGlossarySource } from "./GlossaryPopover.tsx";
+import { AgentMarkdown } from "@cairn/chat-view/AgentMarkdown";
+import { useGlossarySource } from "@cairn/chat-view/GlossaryPopover";
 import { ChatFooter } from "./ChatFooter.tsx";
 import { chatTextSizeStyle, DEFAULT_CHAT_TEXT_SIZE, useChatTextSize, type ChatTextSize } from "./chatTextSize.ts";
 import type { ChatSentPrompt } from "./echo.ts";
@@ -75,6 +75,10 @@ export interface ChatPanelProps {
   readonly toolRowsOpen?: boolean | undefined;
   /** Leaves out the Conversation header and the frame, as the agent page does in every range. */
   readonly bare?: boolean | undefined;
+  /** The current session's repository; bare numbers and hashes in its messages link there. */
+  readonly githubRepo?: string | undefined;
+  /** The host's Linear team keys; a ticket key links only when this names its team. */
+  readonly teamKeys?: LinearTeamKeysResponse | undefined;
 }
 
 const SCROLL_EDGE_PX = 24;
@@ -342,12 +346,16 @@ const ChatItemRow = memo(function ChatItemRow({
   machine,
   sessionId,
   toolRowsOpen,
+  githubRepo,
+  teamKeys,
 }: {
   item: TranscriptItem;
   agentName: string;
   machine: string;
   sessionId: string;
   toolRowsOpen: boolean;
+  githubRepo: string | undefined;
+  teamKeys: LinearTeamKeysResponse | undefined;
 }): React.JSX.Element {
   const glossary = useGlossarySource();
   if (item.kind === "divider") {
@@ -373,7 +381,7 @@ const ChatItemRow = memo(function ChatItemRow({
           <span className="font-semibold text-ink">{agentName}</span>
           <time className="font-mono text-ink-2">{time}</time>
         </div>
-        <AgentMarkdown glossary={glossary} text={item.text} />
+        <AgentMarkdown githubRepo={githubRepo} glossary={glossary} teamKeys={teamKeys} text={item.text} />
         <ClipNote item={item} />
         {item.abandoned ? <span className="text-step--1 text-ink-2">abandoned</span> : null}
       </div>
@@ -536,6 +544,8 @@ const ChatThread = memo(function ChatThread({
   onLoadMissing,
   onShowToolCalls,
   toolRowsOpen,
+  githubRepo,
+  teamKeys,
 }: {
   segments: readonly ChatSegmentView[];
   agentName: string;
@@ -546,6 +556,9 @@ const ChatThread = memo(function ChatThread({
   onLoadOlder?: (() => void) | undefined;
   onLoadMissing?: ((segmentIndex: number) => void) | undefined;
   onShowToolCalls?: (() => void) | undefined;
+  /** Already limited to the current session, which is the last segment. */
+  githubRepo: string | undefined;
+  teamKeys: LinearTeamKeysResponse | undefined;
 }): React.JSX.Element {
   const logRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);
@@ -589,7 +602,7 @@ const ChatThread = memo(function ChatThread({
     } else if (tailChanged && anchor === null) {
       setJumpVisible(true);
     }
-  }, [contentSize, tailKey, loadingOlder, toolCalls]);
+  }, [contentSize, tailKey, loadingOlder, toolCalls, githubRepo, teamKeys]);
 
   // Any row growing below the log (status line, attachments, a taller composer) shrinks it without a
   // scroll event, so a follower is pinned on the log's own size change rather than on each cause.
@@ -681,10 +694,12 @@ const ChatThread = memo(function ChatThread({
                 return (
                   <ChatItemRow
                     agentName={agentName}
+                    githubRepo={segmentIndex === segments.length - 1 ? githubRepo : undefined}
                     item={row.item}
                     key={row.item.itemId}
                     machine={machine}
                     sessionId={segment.sessionId}
+                    teamKeys={teamKeys}
                     toolRowsOpen={toolRowsOpen}
                   />
                 );
@@ -728,7 +743,9 @@ const ChatThread = memo(function ChatThread({
 type ChatBodyProps = Pick<
   ChatPanelProps,
   | "agentName"
+  | "githubRepo"
   | "machine"
+  | "teamKeys"
   | "onLoadMissing"
   | "onLoadOlder"
   | "onRetry"
@@ -746,6 +763,8 @@ type ChatBodyProps = Pick<
 function ChatBody({
   agentName,
   echoes,
+  githubRepo,
+  teamKeys,
   machine,
   onLoadMissing,
   onLoadOlder,
@@ -821,11 +840,13 @@ function ChatBody({
       <ChatThread
         agentName={agentName}
         echoes={echoes}
+        githubRepo={!sessionChanging && current?.sessionId === sessionId ? githubRepo : undefined}
         machine={machine}
         onLoadMissing={onLoadMissing}
         onLoadOlder={onLoadOlder}
         onShowToolCalls={onShowToolCalls}
         segments={segments}
+        teamKeys={teamKeys}
         toolCalls={toolCalls}
         toolRowsOpen={toolRowsOpen}
       />
@@ -858,6 +879,8 @@ export function ChatPanel({
   textSize = DEFAULT_CHAT_TEXT_SIZE,
   toolRowsOpen = false,
   bare = false,
+  githubRepo,
+  teamKeys,
 }: ChatPanelProps): React.JSX.Element {
   const current = segments.at(-1);
   const header = bare ? (
@@ -895,6 +918,7 @@ export function ChatPanel({
       <ChatBody
         agentName={agentName}
         echoes={echoes}
+        githubRepo={githubRepo}
         machine={machine}
         onLoadMissing={onLoadMissing}
         onLoadOlder={onLoadOlder}
@@ -904,6 +928,7 @@ export function ChatPanel({
         segments={segments}
         sessionChanging={sessionChanging}
         sessionId={sessionId}
+        teamKeys={teamKeys}
         toolCalls={toolCalls}
         toolRowsOpen={toolRowsOpen}
       />
@@ -994,6 +1019,8 @@ export interface AgentChatProps {
   readonly clock?: ChatClock | undefined;
   /** Leaves out the Conversation header and the frame, as the agent page does in every range. */
   readonly bare?: boolean | undefined;
+  readonly githubRepo?: string | undefined;
+  readonly teamKeys?: LinearTeamKeysResponse | undefined;
 }
 
 /**
@@ -1064,6 +1091,8 @@ export function AgentChat({
   sessionChanging = false,
   clock = browserChatClock,
   bare = false,
+  githubRepo,
+  teamKeys,
 }: AgentChatProps): React.JSX.Element {
   const transport = useChatTranscriptTransport();
   const sendTransport = useOptionalSendTransport();
@@ -1173,6 +1202,7 @@ export function AgentChat({
         bare={bare}
         echoes={echoes}
         footer={footer}
+        githubRepo={githubRepo}
         inputUnknownReason={inputUnknownReason}
         intervalMs={interval}
         machine={nodeId}
@@ -1186,6 +1216,7 @@ export function AgentChat({
         segments={segmentStates}
         sessionChanging={sessionChanging}
         sessionId={sessionId}
+        teamKeys={teamKeys}
         textSize={textSize}
         toolCalls={toolCalls}
       />

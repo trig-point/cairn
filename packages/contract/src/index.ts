@@ -160,7 +160,7 @@ export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";
 export { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, RAIL_GROUPS_CAPABILITY, RAIL_GROUP_NAME_MAX_LENGTH, TRACKED_WORK_SLICES_CAPABILITY } from "./message-table.ts";
 export { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS } from "./operator-ask.ts";
 export type { AskOperation, AskResult, DirectorSnapshot, OperatorAnswer, OperatorAsk } from "./operator-ask.ts";
-export { CONNECTOR_UPLINK_PATH, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
+export { CONNECTOR_UPLINK_PATH, GITHUB_WEB_ORIGIN, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
 export {
   AGENT_EFFORT_LEVELS,
   AGENT_EFFORT_LEVELS_BY_KIND,
@@ -183,9 +183,10 @@ export {
   LINEAR_TICKET_PATH, linearTicketResponseSchema, requestLinearTicket,
   type LinearTicket, type LinearTicketRefusal, type LinearTicketResponse,
 } from "./linear-ticket.ts";
-export { LINEAR_TEAM_KEYS_PATH, linearTeamKeysResponseSchema, requestLinearTeamKeys, type LinearTeamKey, type LinearTeamKeysResponse } from "./linear-team-keys.ts";
+export { LINEAR_TEAM_KEYS_PATH, LINEAR_WEB_ORIGIN, linearTeamKeysResponseSchema, requestLinearTeamKeys, type LinearTeamKey, type LinearTeamKeysResponse } from "./linear-team-keys.ts";
 export { normalizeRepositoryKey } from "./repository-key.ts";
-export { REPOSITORY_LIST_PATH, requestRepositoryList, repositoryListResponseSchema, repositoryMapResponseSchema, type RepositoryMapResponse, type RepositoryRow } from "./repository-maps.ts";
+export { architectureModelSchema } from "./architecture/model-check.ts";
+export { REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, requestRepositoryList, repositoryListResponseSchema, repositoryMapResponseSchema, type RepositoryMapResponse, type RepositoryRow } from "./repository-maps.ts";
 export { DIRECTOR_REPORT_RULE, validateDirectorReport, validateDirectorStatus, type DirectorReport, type DirectorStatus } from "./director-report.ts";
 export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES } from "./director-inbox.ts";
 export {

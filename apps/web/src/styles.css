@@ -1,6 +1,9 @@
 @import "tailwindcss";
 @import "./shared/ui/theme.css";
 
+/* Tailwind scans only this app unless told otherwise. A page that hosts the package also supplies the theme tokens and the button-quiet class. */
+@source "../../../packages/chat-view/src";
+
 :root {
   color-scheme: light dark;
 

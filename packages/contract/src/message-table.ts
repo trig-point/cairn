@@ -998,6 +998,24 @@ export const wireMessageTable = {
       label: { ...askLabelField, optional: true },
     },
   },
+  // data is what the browser's terminal produced, forwarded as text and never read as key names.
+  "terminal.keys": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "terminal.keys" },
+      requestId: requestIdField,
+      id: terminalIdField,
+      data: nonEmptyStringField,
+    },
+  },
+  "terminal.keys.accepted": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "terminal.keys.accepted" },
+      requestId: requestIdField,
+      id: terminalIdField,
+    },
+  },
   "terminal.close": {
     direction: "client-to-server",
     fields: {

@@ -4,14 +4,18 @@ import { isLiveOperator } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { TerminalProtection, TerminalRecord, TerminalRow } from "./terminal-record.ts";
+import { createTerminalInput } from "./terminal-input.ts";
+import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 
 export type TerminalOperatorOptions = Readonly<{
   record: TerminalRecord;
   protection: Pick<TerminalProtection, "reconcile">;
-  authority: Pick<MachineAuthorityRegistry, "dispatch" | "controlReadiness">;
+  authority: Pick<MachineAuthorityRegistry, "dispatch" | "controlReadiness" | "waitForCurrentFenceAcknowledgement">;
+  fenceTimer?: FenceReadinessTimer | undefined;
   resolveFolder: (nodeId: string, path: string, requestId: string) =>
     Promise<Readonly<{ absolutePath: string }> | Readonly<{ reason: string }>>;
   openDeadlineMs: number;
+  inputDeadlineMs: (nodeId: string) => number;
   nowMs?: (() => number) | undefined;
   monotonicNow?: MonotonicClock | undefined;
 }>;
@@ -44,6 +48,15 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
   const lists = new Map<RouterHandlerContext, () => void>();
   const find = (id: string) => record.rows()?.find((row) => row.id === id);
   const deadline = () => Deadline.after(openDeadlineMs, monotonicNow);
+  /** A write or close goes out only while the operator is live and the record still names this terminal. */
+  const operatorGrant = ({ id, paneId, terminalId }: Readonly<{ id: string; paneId: string; terminalId: string }>,
+    context: RouterHandlerContext) => () => {
+    const current = find(id);
+    return live(context) && current?.paneId === paneId && current.terminalId === terminalId;
+  };
+  const input = createTerminalInput({ record, protection, authority, find, live, operatorGrant,
+    deadline: (nodeId) => Deadline.after(options.inputDeadlineMs(nodeId), monotonicNow),
+    callerOf, notSentText, unreadable: UNREADABLE, signIn: SIGN_IN, fenceTimer: options.fenceTimer });
 
   const open = async (request: OpenRequest, context: RouterHandlerContext): Promise<Terminal | Failure> => {
     const { id, nodeId } = request;
@@ -109,15 +122,11 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     }
     // A row goes only once its terminal is proven gone.
     if (row === undefined) return { alreadyGone: true };
-    if (row.state === "pending") return { code: "delivery-unconfirmed", message: "Terminal is still opening" };
+    if (row.state === "pending") return { code: "not-sent", message: "Terminal is still opening" };
     const { nodeId, paneId, terminalId } = row;
     const outcome = authority.dispatch(nodeId, callerOf(nodeId, context), "terminal.close",
       { id, paneId, expectedTerminalId: terminalId }, {
-        deadline: deadline(), mutation: true,
-        operatorGrant: () => {
-          const current = find(id);
-          return live(context) && current?.paneId === paneId && current.terminalId === terminalId;
-        },
+        deadline: deadline(), mutation: true, operatorGrant: operatorGrant({ id, paneId, terminalId }, context),
       });
     if (outcome.kind === "refused") return { code: "internal", message: "Machine unavailable" };
     const { settlement } = await outcome.settled;
@@ -161,7 +170,7 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     return false;
   };
 
-  const dispositions: Pick<RouterDispositionTable, "terminal.open" | "terminal.close" | "terminal.list.subscribe"> = {
+  const dispositions: Pick<RouterDispositionTable, "terminal.open" | "terminal.keys" | "terminal.close" | "terminal.list.subscribe"> = {
     "terminal.open": { kind: "handler", async handle(message, context) {
       const { requestId } = message;
       if (!permitted(requestId, context)) return;
@@ -169,6 +178,12 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
       // Access can end while the machine is answering.
       if (!permitted(requestId, context)) return;
       reply(context, requestId, result, () => ({ type: "terminal.opened", requestId, terminal: result as Terminal }));
+    } },
+    "terminal.keys": { kind: "handler", async handle({ requestId, id, data }, context) {
+      if (!permitted(requestId, context)) return;
+      const failure = await input.write(id, data, context);
+      if (!permitted(requestId, context)) return;
+      reply(context, requestId, failure ?? {}, () => ({ type: "terminal.keys.accepted", requestId, id }));
     } },
     "terminal.close": { kind: "handler", async handle({ requestId, id }, context) {
       if (!permitted(requestId, context)) return;

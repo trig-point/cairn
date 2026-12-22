@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 
@@ -7,7 +8,10 @@ export function findRawColorLiterals(sourceText: string): string[] {
   return [...sourceText.matchAll(rawColorPattern)].map(matchResult => matchResult[0]);
 }
 
-const sourceRoot = resolve(import.meta.dirname, "../../src");
+const repositoryRoot = resolve(import.meta.dirname, "../../../..");
+const sourceRoot = resolve(repositoryRoot, "apps/web/src");
+const inventory = JSON.parse(readFileSync(resolve(repositoryRoot, "scripts/web-boundary-inventory.json"), "utf8")) as { browserSourceRoots: string[] };
+export const browserSourceRoots = inventory.browserSourceRoots.map((root) => resolve(repositoryRoot, root));
 const tokenStylesheetPaths = new Set([
   resolve(sourceRoot, "styles.css"),
   resolve(sourceRoot, "features/corpus/ui/corpus-desktop.css"),

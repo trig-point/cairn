@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, type ComponentProps } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 
 import { loginRedirectTarget, useOptionalAuth } from "../auth.ts";
@@ -97,6 +97,7 @@ import { formatTransportNotice } from "../../shared/fleet/transport.js";
 import { isReadyWithoutSession, isRunningWithoutSession } from "../../features/fleet/startingAge.js";
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { useStuckAgentActions } from "./useStuckAgentActions.ts";
+import { useLinearTeamKeys } from "../linear-team-keys.ts";
 import { useKillConfirmation, type KillConfirmationControl } from "./useKillConfirmation.ts";
 import { killSurfaceForConfirmation } from "./killSurface.ts";
 import { KillProcessReport } from "./KillProcessReport.tsx";
@@ -194,6 +195,11 @@ interface AgentSurfacePropsInput {
   sends: AgentSurfaceProps["sends"];
 }
 
+// Mounted as a component so only an open chat reads the team keys.
+function LinkedAgentChat(props: Omit<ComponentProps<typeof AgentChat>, "teamKeys">): React.JSX.Element {
+  return <AgentChat {...props} teamKeys={useLinearTeamKeys()} />;
+}
+
 /** The Chat side of the terminal's switcher: the live chat, or the machine's reason it cannot open. */
 function chatForAgent(
   agent: AgentRow,
@@ -212,12 +218,13 @@ function chatForAgent(
   return {
     tabLabel: "Chat",
     render: ({ active, showTerminal, showToolCalls, toolCalls }) => (
-      <AgentChat
+      <LinkedAgentChat
         active={active}
         bare
         agentName={agent.name}
         paneId={agent.paneId}
         fullOutput={fullOutputAvailability(agent.machine, machineFeed)}
+        githubRepo={agent.githubRepo}
         agentKind={agent.agentKind}
         inputState={chatInputState(agent)}
         inputUnknownReason={agent.inputUnknownReason}

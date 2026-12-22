@@ -91,6 +91,11 @@ class RemoteInputPortError extends Error {
   }
 }
 
+/** How long one input write may take: the call deadline, and the leg's allowance that the dispatcher takes out again. */
+export function inputCallDeadlineMs(callDeadlineMs: number, transitAllowanceMs: number | undefined): number {
+  return callDeadlineMs + (transitAllowanceMs ?? 0);
+}
+
 export class RemoteInputPort implements DaemonInputPort {
   readonly #authority: InputAuthority;
   readonly #capabilitiesFor: InputCapabilitiesFor;
@@ -205,7 +210,7 @@ export class RemoteInputPort implements DaemonInputPort {
   ): Promise<unknown> {
     // The dispatcher takes the leg's allowance out of the budget, so adding it here leaves the
     // connector the whole call deadline to confirm delivery however far the allowance has grown.
-    const deadlineMs = (attachmentCall?.deadlineMs ?? this.#callDeadlineMs) + (this.#transitAllowanceFor(nodeId) ?? 0);
+    const deadlineMs = inputCallDeadlineMs(attachmentCall?.deadlineMs ?? this.#callDeadlineMs, this.#transitAllowanceFor(nodeId));
     const deadline = Deadline.after(deadlineMs, this.#clock);
     const startedAt = this.#clock();
     let outcome: AuthorityOutcome<TAction>;

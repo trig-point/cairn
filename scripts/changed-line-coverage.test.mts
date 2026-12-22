@@ -112,3 +112,10 @@ void test("coverage downloads each shard's newest checked artifact for the curre
   for (const [job, path] of [["cli", "packages/cli"], ["rest", "packages/notify"]] as const) readCoverage(directory, job, path, new Map(), failures);
   assert.deepEqual(failures, ["packages/cli: missing checked LCOV artifact", "packages/notify: ambiguous checked LCOV artifacts"]);
 });
+
+void test("a browser package's component lines count as web lines, its modules are measured and its stories are left out", () => {
+  const lines = [{ start: 1, count: 1 }];
+  const changes = new Map(["View.tsx", "text.ts", "View.stories.tsx"].map((name) => [`packages/chat-view/src/${name}`, lines]));
+  const result = measureChangedCoverage(changes, new Map(), () => "export const value = 1;\n");
+  assert.deepEqual(result, { covered: 0, coverable: 1, webLines: 1, uncovered: [{ path: "packages/chat-view/src/text.ts", ranges: lines, missing: true }] });
+});

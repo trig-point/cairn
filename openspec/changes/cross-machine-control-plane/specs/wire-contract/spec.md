@@ -157,7 +157,7 @@ agent, sender or parent name (a relayed parent name too), and again as a write i
 included. A non-operator attaches by `sessionId` only to the pane the feed lists for it. An
 unreadable record refuses every non-operator request that names a pane, by any of those names. Only a
 successful `terminal.list` changes rows: a row goes when the marker is absent and the pane is `gone`,
-never when it is `replaced`, because a restarted Herdr keeps the pane ID under a new `terminalId`. A row also stays while the feed still holds an agent in its pane. A
+never when it is `replaced`, because a restarted Herdr keeps the pane ID under a new `terminalId`. A row also stays while the feed still holds an agent in its pane or one with its terminal ID. A
 pending row goes only after a list that began once its open could no longer be running. Removing a
 machine keeps its rows: its shells keep running, so the protection SHALL hold when it is added again.
 
@@ -171,13 +171,26 @@ sidecar sends an open or close only under a per-request operator grant, with no 
 names the recorded pane and terminal, and a connector's `not-found` reaches the operator as "Close this
 terminal in Herdr". A list covers every machine and is sent again when the record changes.
 
-A pane moved to another workspace keeps its terminal ID under a new pane ID. `terminal.list` reports
-such a recorded pane with `movedTo` (`paneId`, `workspaceId`) beside its state, and the sidecar moves the
-row there; it follows the terminal ID, never the workspace mark. A connector that sends no `movedTo`
-lets the row go as before. After a Herdr restart a moved terminal has a new terminal ID and no mark, so
-a second move of it cannot be followed. No event reports a move: on a machine with a recorded terminal,
-an agent appearing in a pane no row names asks for one list. A machine with a pending row is asked again
-every list deadline until none is pending.
+A pane belongs to a terminal when a row names it, or when the feed's agent in it has the terminal ID of
+a row on that machine (a feed row's `agentId` is that ID). Every rule above and below that speaks of a
+recorded pane means such a pane. A pane moved to another workspace keeps its terminal ID under a new
+pane ID: `terminal.list` reports the recorded pane with `movedTo` (`paneId`, `workspaceId`) beside its
+state, and the sidecar moves the row there, never by the workspace mark. No event reports a move; the
+feed showing a row's terminal in another pane asks for one list. After a Herdr restart a moved terminal
+has a new terminal ID and no mark, so a second move of it cannot be followed. A machine with a pending
+row is asked again every list deadline until none is pending, except while it is not connected.
+
+A browser types with `terminal.keys` (`id`, `data`), answered `terminal.keys.accepted`. It needs a live
+operator, is not a lane's to send, and is capped at the size of one `session.keys` frame. `data` is what
+the browser's terminal produced and goes as one `pane.input` text write: no part of it is read as a key
+name. A bracketed paste loses its markers, so a paste of several lines reaches the shell as typed lines
+and a shell runs them one by one. Writes from one connection go out in order. The write takes no lease:
+it waits for the machine fence and goes out under an operator grant that holds only while the record
+names the same pane and terminal, so the last page to type wins and an agent's lease is not affected. A
+write the connector answers `not-found` reaches the operator as "Terminal is gone". An unconfirmed write
+may have been typed, so a page does not send it again. On a stalled link a later key can overtake an
+unconfirmed one, as with agent input. A write has the deadline of agent input, its wait for the fence
+included. A write or close of a terminal that is still opening is answered `not-sent`.
 
 Non-operators get no feed row and no lease frame for an agent in a recorded pane; a lease frame whose
 pane cannot be found is withheld on a machine with a recorded terminal. A row already sent that

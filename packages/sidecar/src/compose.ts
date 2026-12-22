@@ -69,6 +69,7 @@ import {
 } from "@cairn/connector";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
+import { RepositoryMaps } from "./architecture-maps.ts";
 import { ArchitectureStore, seedRepositories, startSightings } from "./architecture-store.ts";
 import { composeFleetModelGateway, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
 import {
@@ -112,7 +113,7 @@ import {
   RemotePaneObserver,
   type RemotePaneReadDispatcher,
 } from "./input/remote-observer.ts";
-import { createRemoteInputPort } from "./input/remote-port.ts";
+import { createRemoteInputPort, inputCallDeadlineMs } from "./input/remote-port.ts";
 import { SessionKillHandler } from "./kill/index.ts";
 import { RemoteKillPort } from "./kill/remote-port.ts";
 import { RemoteKillObservationPort } from "./kill/observation-port.ts";
@@ -880,7 +881,7 @@ async function composeStartedSidecar(
     const reading = uplink?.laneCalibrationFor(nodeId, generation);
     return reading?.kind === "current" ? reading.record.maxVerifiedLanes : undefined;
   });
-  const { reservations, repositories, onStartReply, close: closeFleetState } = composeLaneReservations({
+  const { reservations, repositories, repositoryMaps, onStartReply, close: closeFleetState } = composeLaneReservations({
     config, statePath, diagnostics, policy: lanePolicyFor(config), closeLock: closeRevocationStore,
     uplinkConfigured: configuredUplink !== undefined, injectedStore, fleetStateReadable,
     inventory: () => composedConsumer.current?.occupancyInventory() ?? [],
@@ -1488,7 +1489,7 @@ async function composeStartedSidecar(
   });
   const transcripts = composedTranscriptReader({ config, consumer, uplink, machineAuthority, senderIdentity,
     // Before the record's check is composed, a departure's pane is unknown, so it stays the operator's.
-    hidesPane: (nodeId, paneId) => terminals.current?.hidesPane(nodeId, paneId) ?? true });
+    hidesPane: (nodeId, paneId, agentId) => terminals.current?.hidesPane(nodeId, paneId, agentId) ?? true });
   const corpusReading = composedCorpusReading(config, diagnostics);
   const killPort = composedKillPort({ config, consumer, uplink, machineAuthority, timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
   const killHandler = new SessionKillHandler({
@@ -1567,7 +1568,9 @@ async function composeStartedSidecar(
   const terminalOperator = createTerminalOperator({
     record: terminalRecord, protection: paneProtection, authority: machineAuthority,
     resolveFolder: (nodeId, path, requestId) => folders.resolve(nodeId, path, { ownerId: "terminal", requestId }),
-    openDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+    openDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds, fenceTimer: options.fenceReadinessTimer,
+    inputDeadlineMs: (nodeId) => inputCallDeadlineMs(config.input.daemonCallDeadlineMilliseconds,
+      uplink?.actionDispatcher.transitAllowanceFor(nodeId)),
   });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, timer: options.fenceReadinessTimer });
   let acceptingUsage = true;
@@ -1761,7 +1764,8 @@ async function composeStartedSidecar(
         reservations === undefined ? [] : readRecentClosedLanes(reservations.closedLaneCandidates(), consumer)
       ),
       readTeamKeys: trackedWork.teamKeys,
-      readRepositories: async () => await repositories?.list() ?? { kind: "unavailable" },
+      readRepositories: async () => await repositoryMaps?.list() ?? { kind: "unavailable" },
+      readRepositoryMap: async repository => await repositoryMaps?.open(repository) ?? { kind: "unavailable" },
       linearTickets: { lookUp: trackedWork.lookUpTicket, diagnostics },
       onConnection: (connection) => router.onConnection(connection),
       resolveIdentity: (presentedResumeToken) => controller.resolveIdentity(presentedResumeToken),
@@ -1871,7 +1875,7 @@ function composedTranscriptReader(options: Readonly<{
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
   senderIdentity: SenderIdentityStore;
-  hidesPane: (nodeId: string, paneId: string) => boolean;
+  hidesPane: (nodeId: string, paneId: string, agentId: string) => boolean;
 }>): Readonly<{ reader: SessionTranscriptReader; removeSubscription: () => void }> {
   const { config, consumer, uplink } = options;
   const reader = new SessionTranscriptReader({
@@ -1887,7 +1891,7 @@ function composedTranscriptReader(options: Readonly<{
   const removeSubscription = consumer.subscribe((observation) => {
     const message = observation.message;
     if (message.type === "agent.gone" && message.sessionId !== null) {
-      reader.noteDeparture(observation.nodeId, message.paneId, message.sessionId, options.hidesPane(observation.nodeId, message.paneId));
+      reader.noteDeparture(observation.nodeId, message.paneId, message.sessionId, options.hidesPane(observation.nodeId, message.paneId, message.agentId));
     }
   });
   return { reader, removeSubscription };
@@ -2155,13 +2159,16 @@ function composeLaneReservations(options: Readonly<{
   } else if (policy !== undefined) throw new Error("Lane admission requires the fleet-state lock");
   // Only the holder of the fleet-state lock may write the store beside it.
   const store = reservations === undefined ? undefined : new ArchitectureStore(resolveArchitectureStorePath(statePath), options.diagnostics);
+  const maps = store === undefined ? undefined : new RepositoryMaps({ store, diagnostics: options.diagnostics });
   return {
     reservations,
     repositories: store,
+    repositoryMaps: maps,
     onStartReply: store === undefined ? undefined : startSightings({
       store, diagnostics: options.diagnostics, startedAt: id => reservations?.startedAt(id),
     }),
     close: async () => {
+      await maps?.stop();
       await store?.written();
       try { reservations?.close(); }
       finally { await closeLock(); }

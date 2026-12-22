@@ -1,5 +1,6 @@
 import { corpusDocumentHref } from "@cairn/contract";
-import { SANITIZE_SCHEMA } from "../../shared/markdownSanitize.ts";
+import { SANITIZE_SCHEMA } from "./markdownSanitize.ts";
+import { referenceRules, type ReferenceFacts } from "./references.ts";
 import { applyTextRules, DEFINITION, WEB_ADDRESS, type TextPart, type TextRule, type TreeNode } from "./textRules.ts";
 
 // A one-letter scheme such as `C:` parses as a scheme too, so a Windows drive path is never in this set.
@@ -157,7 +158,9 @@ function barePaths(value: string, inCode: boolean): TextPart[] {
 }
 
 // Order decides: the first rule that matches a piece of text keeps it, and links come before definitions.
-const CHAT_TEXT_RULES: readonly TextRule[] = [WEB_ADDRESS, { kind: "parts", in: "both", find: barePaths }, DEFINITION];
+function chatTextRules(facts: ReferenceFacts): readonly TextRule[] {
+  return [WEB_ADDRESS, { kind: "parts", in: "both", find: barePaths }, ...referenceRules(facts), DEFINITION];
+}
 
 function replaceLocalLinks(node: TreeNode): void {
   if (node.children === undefined) {
@@ -184,10 +187,11 @@ function replaceLocalLinks(node: TreeNode): void {
  * Each local path, linked or bare, is marked with the path and heading it names, and the rest of the
  * text rules apply here too.
  */
-export function rehypeLocalLinksAsText(): (tree: TreeNode) => void {
+export function rehypeLocalLinksAsText(facts: ReferenceFacts = {}): (tree: TreeNode) => void {
+  const rules = chatTextRules(facts);
   return (tree) => {
     replaceLocalLinks(tree);
-    applyTextRules(tree, CHAT_TEXT_RULES);
+    applyTextRules(tree, rules);
   };
 }
 

@@ -1,7 +1,7 @@
+import { Popover as PopoverPrimitive } from "radix-ui";
 import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 
-import type { GlossaryAnswer, GlossarySource } from "../transport/index.ts";
-import { Popover, PopoverAnchor, PopoverContent } from "../../shared/ui/popover.tsx";
+import type { GlossaryAnswer, GlossarySource } from "./glossarySource.ts";
 
 const GLOSSARY_HOVER_DELAY_MS = 250;
 /** Time to cross the gap between the term and its popover before moving away closes it. */
@@ -10,10 +10,21 @@ const SEARCH_LABEL = "Search the web";
 
 const GlossaryContext = createContext<GlossarySource | null>(null);
 
-/** Makes the page's glossary lookups available; Chat View reads it and hands it to its messages. */
-export function GlossaryProvider({ source, children }: { source: GlossarySource; children: ReactNode }): React.JSX.Element {
-  return <GlossaryContext.Provider value={source}>{children}</GlossaryContext.Provider>;
+const PopoverContainerContext = createContext<HTMLElement | undefined>(undefined);
+
+/**
+ * Makes the page's glossary lookups available; Chat View reads it and hands it to its messages.
+ * Definitions open in `container`, or in the document body when the page passes none.
+ */
+export function GlossaryProvider({ source, container, children }: { source: GlossarySource; container?: HTMLElement | undefined; children: ReactNode }): React.JSX.Element {
+  return (
+    <GlossaryContext.Provider value={source}>
+      <PopoverContainerContext.Provider value={container}>{children}</PopoverContainerContext.Provider>
+    </GlossaryContext.Provider>
+  );
 }
+
+const POPOVER_CLASSES = "z-50 w-72 origin-(--radix-popover-content-transform-origin) rounded-md border bg-popover p-3 text-popover-foreground shadow-md outline-hidden data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95";
 
 export function useGlossarySource(): GlossarySource | null {
   return useContext(GlossaryContext);
@@ -92,6 +103,7 @@ export function GlossaryTerm({ source, term, context, children }: { source: Glos
   const mounted = useRef(true);
   const trigger = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const container = useContext(PopoverContainerContext);
 
   const cancelTimers = (): void => {
     pendingOpen.current?.();
@@ -183,8 +195,8 @@ export function GlossaryTerm({ source, term, context, children }: { source: Glos
   };
 
   return (
-    <Popover open={open}>
-      <PopoverAnchor asChild>
+    <PopoverPrimitive.Root open={open}>
+      <PopoverPrimitive.Anchor asChild data-slot="popover-anchor">
         <code
           aria-expanded={open}
           aria-haspopup="dialog"
@@ -201,32 +213,37 @@ export function GlossaryTerm({ source, term, context, children }: { source: Glos
         >
           {children}
         </code>
-      </PopoverAnchor>
-      <PopoverContent
-        aria-label={`Definition of ${term}`}
-        className="w-72 p-3"
-        data-glossary-popover
-        // Radix's own dismissals are turned into close actions, so focus is decided in one place.
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          refocus.current?.focus();
-          refocus.current = null;
-        }}
-        onEscapeKeyDown={(event) => { event.preventDefault(); close("escape"); }}
-        onFocusOutside={(event) => { event.preventDefault(); if (!isOn(trigger.current, event.target)) close("focus-outside"); }}
-        onKeyDownCapture={tabOut}
-        onOpenAutoFocus={(event) => {
-          event.preventDefault();
-          if (!openedByHover.current) focusInside();
-        }}
-        onPointerDownOutside={(event) => { event.preventDefault(); if (!isOn(trigger.current, event.target)) close("press-outside"); }}
-        onPointerEnter={enter}
-        onPointerLeave={leave}
-        ref={content}
-        role="dialog"
-      >
-        <GlossaryBody shown={shown} term={term} />
-      </PopoverContent>
-    </Popover>
+      </PopoverPrimitive.Anchor>
+      <PopoverPrimitive.Portal container={container}>
+        <PopoverPrimitive.Content
+          align="center"
+          aria-label={`Definition of ${term}`}
+          className={POPOVER_CLASSES}
+          data-slot="popover-content"
+          data-glossary-popover
+          // Radix's own dismissals are turned into close actions, so focus is decided in one place.
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            refocus.current?.focus();
+            refocus.current = null;
+          }}
+          onEscapeKeyDown={(event) => { event.preventDefault(); close("escape"); }}
+          onFocusOutside={(event) => { event.preventDefault(); if (!isOn(trigger.current, event.target)) close("focus-outside"); }}
+          onKeyDownCapture={tabOut}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            if (!openedByHover.current) focusInside();
+          }}
+          onPointerDownOutside={(event) => { event.preventDefault(); if (!isOn(trigger.current, event.target)) close("press-outside"); }}
+          onPointerEnter={enter}
+          onPointerLeave={leave}
+          ref={content}
+          role="dialog"
+          sideOffset={4}
+        >
+          <GlossaryBody shown={shown} term={term} />
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
   );
 }

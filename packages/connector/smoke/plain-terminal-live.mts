@@ -278,7 +278,11 @@ async function moveChecks(harness: Harness, opened: string[], check: Check): Pro
   const listed = await harness.action("terminal.list", { panes: [{ paneId: pane.paneId, terminalId: pane.terminalId }] });
   const entry = (listed.result?.panes as { movedTo?: { paneId: string; workspaceId: string } }[] | undefined)?.[0];
   const movedTo = entry?.movedTo;
-  if (movedTo !== undefined) opened.push(movedTo.workspaceId);
+  // Found by its terminal ID, so that the new workspace is closed even when the list names no movedTo.
+  const { panes } = await harness.daemonClient.request(harness.nodeId, "pane.list", {}, "pane_list");
+  for (const moved of panes as Frame[]) {
+    if (moved.terminal_id === pane.terminalId) opened.push(moved.workspace_id as string);
+  }
   check("terminal.list names the new pane of a moved terminal", movedTo !== undefined && movedTo.paneId !== pane.paneId,
     `${pane.paneId} -> ${JSON.stringify(entry ?? listed.reason)}`);
   if (movedTo === undefined) return;
@@ -375,8 +379,9 @@ export async function runClose(harness: Harness, print: (text: string) => void):
   };
   try {
     await closeChecks(harness, opened, check);
-    await moveChecks(harness, opened, check);
     await measureKeys(harness, opened, print);
+    // Last, so that a difference on one system does not cost the other measurements.
+    await moveChecks(harness, opened, check);
     completed = true;
   } finally {
     await closeOpened(harness, opened, check);
