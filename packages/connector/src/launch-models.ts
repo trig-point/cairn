@@ -101,6 +101,8 @@ export type CodexCatalogRunnerOptions = Readonly<{
   stopWindowsTree?: StopWindowsTree;
   geminiGateway?: boolean;
   signal?: AbortSignal;
+  /** Set only by the presence refresh and the harness probe, which share Windows lookups with each other. */
+  shareLookup?: boolean;
 }>;
 
 type BoundedRun =
@@ -312,30 +314,28 @@ type SharedLookup = Readonly<{ lookup: AgentCliResolution; failure: BoundedRun |
 /** Lookups in flight, scoped as the resolver scopes its cache: the environment object and its PATH. */
 const runningLookups = new WeakMap<NodeJS.ProcessEnv, Map<string, Promise<SharedLookup>>>();
 
-/** Undefined once this caller's own deadline or abort passes, while the lookup runs on for its starter. */
-async function waitWithin(running: Promise<SharedLookup>, milliseconds: number, context: RunContext): Promise<SharedLookup | undefined> {
-  if (milliseconds <= 0 || context.signal?.aborted === true) return undefined;
-  const limit = Promise.withResolvers<undefined>();
-  const giveUp = (): void => { limit.resolve(undefined); };
-  const timer = context.timer.setTimeout(giveUp, milliseconds);
-  context.signal?.addEventListener("abort", giveUp, { once: true });
+/** Undefined once this caller is aborted. Every sharer has one deadline, so the starter's always passes first. */
+async function waitUnlessAborted(running: Promise<SharedLookup>, signal: AbortSignal | undefined): Promise<SharedLookup | undefined> {
+  if (signal?.aborted === true) return undefined;
+  const aborted = Promise.withResolvers<undefined>();
+  const giveUp = (): void => { aborted.resolve(undefined); };
+  signal?.addEventListener("abort", giveUp, { once: true });
   try {
-    return await Promise.race([running, limit.promise]);
+    return await Promise.race([running, aborted.promise]);
   } finally {
-    context.timer.clearTimeout(timer);
-    context.signal?.removeEventListener("abort", giveUp);
+    signal?.removeEventListener("abort", giveUp);
   }
 }
 
-/** Callers at the same time share one lookup: a joiner takes its result, expiry included, and never starts another. */
-async function shareLookup(environment: NodeJS.ProcessEnv, command: string, context: RunContext, remaining: () => number,
+/** A caller that finds a lookup running takes its result, expiry included, and never starts another. */
+async function shareRunningLookup(environment: NodeJS.ProcessEnv, command: string, signal: AbortSignal | undefined,
   lookUp: () => Promise<SharedLookup>): Promise<SharedLookup | undefined> {
   const paths = Object.keys(environment).filter(name => name.toUpperCase() === "PATH").map(name => environment[name]);
   const key = JSON.stringify([command, paths]);
   const running = runningLookups.get(environment) ?? new Map<string, Promise<SharedLookup>>();
   runningLookups.set(environment, running);
   const other = running.get(key);
-  if (other !== undefined) return await waitWithin(other, remaining(), context);
+  if (other !== undefined) return await waitUnlessAborted(other, signal);
   const own = lookUp().finally(() => { running.delete(key); });
   running.set(key, own);
   return await own;
@@ -370,8 +370,8 @@ function agentCommandRunner(
     }, context.env, "login", windowsCacheEnvironment);
     try {
       const lookUp = async (): Promise<SharedLookup> => ({ lookup: await resolveCli(kind), failure: lookupFailure });
-      const shared = windowsCacheEnvironment === undefined ? await lookUp()
-        : await shareLookup(windowsCacheEnvironment, kind, context, () => Math.ceil(deadline - now()), lookUp);
+      const shared = options.shareLookup !== true || windowsCacheEnvironment === undefined ? await lookUp()
+        : await shareRunningLookup(windowsCacheEnvironment, kind, context.signal, lookUp);
       if (shared === undefined) return { kind: "expired" };
       const { lookup, failure } = shared;
       if (!lookup.found) return failure ?? { kind: "spawn-error", code: lookup.absent ? "ENOENT" : undefined, message: lookup.detail };
@@ -543,7 +543,11 @@ export class AgentCliPresenceProbe {
   public async probe(kind: SupportedAgentKind): Promise<"present" | "missing" | undefined> {
     if (kind === "gemini" && this.#options.geminiGateway === true) return undefined;
     if (kind !== "muse" && kind !== "gemini" && !this.#installed.includes(kind)) return "missing";
-    const reading = await probeAgentCliKindPresence(kind, this.#options);
+    return await this.#probe(kind, this.#options);
+  }
+
+  async #probe(kind: SupportedAgentKind, options: CodexCatalogRunnerOptions): Promise<"present" | "missing" | undefined> {
+    const reading = await probeAgentCliKindPresence(kind, options);
     if (reading !== undefined) this.#readings[kind] = reading;
     return reading;
   }
@@ -551,7 +555,7 @@ export class AgentCliPresenceProbe {
   public async refresh(): Promise<void> {
     const optional = this.#options.geminiGateway === true ? ["muse"] as const : ["muse", "gemini"] as const;
     this.#inFlight ??= Promise.all([...this.#installed, ...optional]
-      .filter((kind) => this.#readings[kind] === undefined).map((kind) => this.probe(kind)))
+      .filter((kind) => this.#readings[kind] === undefined).map((kind) => this.#probe(kind, { ...this.#options, shareLookup: true })))
       .then(() => undefined).finally(() => { this.#inFlight = undefined; });
     await this.#inFlight;
   }
