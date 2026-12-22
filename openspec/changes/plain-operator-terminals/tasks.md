@@ -23,17 +23,19 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
   Tests: a moved pane keeps its row under the new pane ID; a lane is refused at the new pane; a pane that is really gone still loses its row; after a lost open reply and a failed list, the machine is asked again until the new shell is recorded.
 - [ ] 2.3 The operator can watch and scroll back a terminal
   Tests: a pane that is gone ends the stream with its reason; a refresh, a reconnect and a close arrive while the identity check runs; a stream stops when operator access ends.
-- [ ] 2.4 The operator can type and paste, and every key reaches the shell as the browser sent it
-  Tests: a paste of several lines arrives as one write; the word "up" is text and Ctrl+L works; two quick writes keep their order; a write waits for the fence.
+- [x] 2.4 The operator can type and paste, and every key reaches the shell as the browser sent it
+  Landed in #219, merged as `7bddb276a`.
 - [ ] 2.5 The operator can resize a terminal, and the last tab to resize wins
   Tests: two resizes in a row; a resize arrives while the identity check runs; a resize takes no lease; it clears a size that an agent page stored; a refresh and a reconnect keep the last size.
 
 ## 3. The page
 
-- [ ] 3.1 Cairn Web opens a terminal from the Spawn form and lists it in the rail
-  Tests: the form sends machine, folder and label only; a machine without support says to update Cairn there; a closed terminal leaves the rail; the page builds no agent route.
+- [ ] 3.1 The operator watches, types in and scrolls back a terminal on its own page
+  Tests: the page builds no agent route and shows no lease notice; Ctrl+Enter sends no key name; text is not sent again after an unconfirmed or unauthorized answer; a terminal that ends says why.
 - [ ] 3.2 An Operator Ask runs an approved command in a terminal that closes itself
   Its approach is reviewed before it is built. The command, the machine and the folder are fixed when the ask is posted, and it runs only after the operator's click.
+- [ ] 3.3 Cairn Web opens a terminal from the Spawn form, lists it in the rail and closes it
+  Tests: the form sends machine, folder and label only; a machine without support says to update Cairn there; a retry after a lost reply uses the same ID; a closed terminal leaves the rail; a signed-out viewer gets no group; a rail row builds no agent route. Merges after 2.2.
 
 ## Keel
 
@@ -51,8 +53,9 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
     { "task": "2.3", "ticket": "CAI-6507", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none" },
     { "task": "2.4", "ticket": "CAI-6508", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none" },
     { "task": "2.5", "ticket": "CAI-6523", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.1", "ticket": "CAI-6467", "noPr": null, "dependsOn": ["2.1", "2.2", "2.3", "2.4", "2.5"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.2", "ticket": "CAI-6474", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" }
+    { "task": "3.1", "ticket": "CAI-6467", "noPr": null, "dependsOn": ["2.1", "2.2", "2.3", "2.4", "2.5", "3.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.2", "ticket": "CAI-6474", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.3", "ticket": "CAI-6524", "noPr": null, "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
