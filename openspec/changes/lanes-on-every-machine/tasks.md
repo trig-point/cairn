@@ -523,7 +523,7 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
     { "task": "8.9", "ticket": "CAI-6304", "noPr": null, "dependsOn": ["8.7"], "complexity": "standard", "gate": "none" },
     { "task": "8.10", "ticket": "CAI-6318", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "8.11", "ticket": "CAI-6528", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "8.12", "ticket": "CAI-6530", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "8.12", "ticket": "CAI-6530", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "8.13", "ticket": "CAI-5556", "noPr": null, "dependsOn": ["8.11", "8.12"], "complexity": "judgment", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6004", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6214", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
