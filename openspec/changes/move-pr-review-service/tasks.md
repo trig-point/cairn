@@ -127,8 +127,8 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 9.1 The M1 can record review rounds: cairn review-request there returns a result, instead of "not-configured" for a missing reviewHistory section (CAI-5887, Done with no PR: its premise was met by CAI-5893, cairn #2922 merged, aaae79c90, and CAI-5903, cairn #2945 merged, 92433921a)
 - [x] 9.2 After a judge's connector is killed mid-score, the next judge on that machine runs once its seat children have ended, instead of refusing until reboot on an unresolved paid row (CAI-5932, trig-point/cairn-private-archive#3162 merged, 14e3c4deb)
 - [x] 9.3 A judge claim held by another machine expires shortly after its round cap, instead of blocking every other machine's judge on that round for an hour (CAI-5933); canceled in Linear, no PR
-- [ ] 9.4 Move modelRelay.review.providerNodeId and canonical review store off work-only host Mac (mac) onto a personal fleet host (the M5 or the Windows host) (CAI-6053)
-- [ ] 9.5 OPS (no PR): enroll subscriptionJudge on the review members so review_judge_round runs and panel rounds are filtered (CAI-6108)
+- [x] 9.4 Move modelRelay.review.providerNodeId and canonical review store off work-only host Mac (mac) onto a personal fleet host (the M5 or the Windows host) (CAI-6053, Done with no PR: the store moved to the Windows host on Dec 17, and the provider stays on the host Mac by operator ruling, Dec 22)
+- [x] 9.5 OPS (no PR): enroll subscriptionJudge on the review members so review_judge_round runs and panel rounds are filtered (CAI-6108); canceled in Linear, no PR: the paid judge does this job
 - [x] 9.6 The move-pr-review-service keel has a row and a ticket key for every open ticket in PR review service on every fleet machine (CAI-6171, cairn #3136 merged, a742ac524)
 
 ## 10. Open tickets added to the keel on Dec 19
@@ -153,6 +153,9 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
   - Standard. Cairn 1d43a9b2f starts macOS and Linux services through its log writer.
 - [ ] 10.18 agent-config: the review launcher gives native Windows its Claude and Gemini seats, instead of refusing every panel on jetragon with 1 of 5 seats (CAI-6479)
   - Standard. Seen on jetragon on Dec 21, when no other machine could review.
+- [ ] 10.19 Cairn's Claude review seats return their review on Claude Code 2.1.354, instead of being refused as "CLI tool configuration is unqualified" (CAI-6487)
+- [ ] 10.20 The daily bot-round sweep installs on a Mac that is not the review data host, so bot review rounds reach the live store again (CAI-6488)
+- [ ] 10.21 Cairn's review panel reviews a repository that has committed symlinks, instead of failing every CLI seat with "CLI review checkout or inputs could not be prepared" (CAI-6501)
 
 Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 blocks CAI-6191). Blockers outside this keel: CAI-4171 blocks 10.1, and so do CAI-6190 and CAI-6182, both Done (CAI-6182 is in Web V1 fast follows). Task 10.4 (CAI-6211) is a container with no PR of its own; its children 10.5 to 10.7 are each one PR or OPS item, and 10.6 waits on 10.5 and 10.7 on 10.6 as their Linear blocks relations say. Task 10.3 (CAI-6221) blocks CAI-5066 in Linear, so 7.5 now waits on 10.3. Task 10.12 waits on 10.6 (CAI-6227 blocks CAI-6245 in Linear).
 
@@ -261,7 +264,10 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.15", "ticket": "CAI-6325", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.16", "ticket": "CAI-6442", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "10.17", "ticket": "CAI-6478", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "10.18", "ticket": "CAI-6479", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
+    {"task": "10.18", "ticket": "CAI-6479", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.19", "ticket": "CAI-6487", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.20", "ticket": "CAI-6488", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.21", "ticket": "CAI-6501", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
   ]
 }
 ```
