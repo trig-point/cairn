@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { stringify, parse } from "yaml";
 import { runGuardrails } from "./run-guardrails.mts";
-import { NIGHTLY_LEG_LIMIT_MINUTES, NIGHTLY_LEG_SETUP_MINUTES, checkCiLayout, checkGuardrailsLayout, checkNightlyLegLimits, checkTestTimeouts, checkTargetEdits } from "./guardrails/ci-layout.mts";
+import { checkCiLayout, checkGuardrailsLayout, checkNightlyLegLimits, nightlyLegCheckApplies, checkTestTimeouts, checkTargetEdits } from "./guardrails/ci-layout.mts";
 void test("guardrail runner reports rejection and still runs every file", () => {
   const files = ["ci-layout.mts", "pr-tests-lines.mts", "sibling-tests.mts"];
   for (const failing of [...files, undefined]) {
@@ -149,14 +149,21 @@ void test("CI layout holds each nightly Windows leg to its limit", () => {
     return stringify(workflow);
   };
   const testStep = (legs: Nightly["jobs"][string]) => legs.steps.find((step) => step.name === "Test by package")!;
-  const step = NIGHTLY_LEG_LIMIT_MINUTES - NIGHTLY_LEG_SETUP_MINUTES;
+  checkNightlyLegLimits(variant((_, legs) => { legs["timeout-minutes"] = 15; testStep(legs)["timeout-minutes"] = 12; }));
   for (const [change, refusal] of [
     [(workflow) => { delete workflow.jobs["windows-legs"]; }, /must have the windows-legs job/u],
     [(_, legs) => { delete legs["timeout-minutes"]; }, /needs a timeout-minutes of at most/u],
     [(_, legs) => { legs["timeout-minutes"] = "${{ matrix.minutes }}"; }, /needs a timeout-minutes of at most/u],
-    [(_, legs) => { legs["timeout-minutes"] = NIGHTLY_LEG_LIMIT_MINUTES + 1; }, /needs a timeout-minutes of at most/u],
-    [(_, legs) => { testStep(legs)["timeout-minutes"] = step + 1; }, /Test by package timeout must be/u],
+    [(_, legs) => { legs["timeout-minutes"] = 16; }, /needs a timeout-minutes of at most/u],
+    [(_, legs) => { testStep(legs)["timeout-minutes"] = 13; }, /Test by package timeout must be/u],
     [(_, legs) => { delete testStep(legs)["timeout-minutes"]; }, /Test by package timeout must be/u],
     [(_, legs) => { legs.steps.splice(legs.steps.indexOf(testStep(legs)), 1); }, /must have the Test by package step/u],
   ] as [Parameters<typeof variant>[0], RegExp][]) assert.throws(() => checkNightlyLegLimits(variant(change)), refusal);
+});
+void test("CI layout judges the nightly leg limits on a PR only when the PR changes nightly.yml", () => {
+  assert.equal(nightlyLegCheckApplies("pull_request", ["ci/targets.json", "scripts/a.mts"]), false);
+  assert.equal(nightlyLegCheckApplies("pull_request", []), false);
+  assert.equal(nightlyLegCheckApplies("pull_request", [".github/workflows/nightly.yml"]), true);
+  assert.equal(nightlyLegCheckApplies("push", []), true);
+  assert.equal(nightlyLegCheckApplies(undefined, []), true);
 });

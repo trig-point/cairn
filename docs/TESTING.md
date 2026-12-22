@@ -54,7 +54,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 
 `guardrails.yml` runs `scripts/run-guardrails.mts`, which runs every script in `scripts/guardrails/`. It checks out the default branch's copy of those scripts, so a PR cannot edit the rules it is judged by. Three guardrails run today:
 
-- `ci-layout.mts` checks the shape of the workflows: the job list in `ci.yml`, that `ci-result` needs exactly its result jobs, that test steps match `ci/targets.json`, that the Windows shards are exactly 1 to N, and that label events never rerun heavy CI.
+- `ci-layout.mts` checks the shape of the workflows: the job list in `ci.yml`, that `ci-result` needs exactly its result jobs, that test steps match `ci/targets.json`, that the Windows shards are exactly 1 to N, that label events never rerun heavy CI, and that each nightly Windows leg keeps its time limit (checked on a PR only when it changes `nightly.yml`, and on every push to main).
 - `pr-tests-lines.mts` requires a `Tests:` list in the PR body. Each test case the PR adds needs one line with six fields separated by semicolons: the case title; the behaviour; the defect class; the closest existing test (or `none` with a reason); why that test falls short; and the change that turned it red.
 - `sibling-tests.mts` stops a module from growing more test files than it had (`name.test.mts` next to `name-controls.test.mts`). When a PR merges or removes sibling files, each case they held must appear in the kept file or be listed under `Validity outcomes:` in the PR body.
 

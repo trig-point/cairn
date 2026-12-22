@@ -214,5 +214,8 @@ void test("a test script or Vitest config that skips the shard helpers is report
   const root = vitestSuite(context, ["a", "b"]);
   writeFileSync(join(root, "plain.config.mjs"), 'export default { test: { include: ["src/**/*.test.ts"] } };\n');
   assert.equal(await shardSplitProblem(context, root, "plain.config.mjs"), "does not split its files with vitestShard");
+  const helpers = pathToFileURL(resolve("scripts/run-package-tests.mts")).href;
+  writeFileSync(join(root, "sharded.config.mjs"), `import { vitestShard } from "${helpers}";\nexport default { test: vitestShard(["src/**/*.test.ts"]) };\n`);
+  assert.equal(await shardSplitProblem(context, root, "sharded.config.mjs"), undefined);
   assert.equal(process.env.CAIRN_TEST_SHARD?.includes("2/2") ?? false, false);
 });

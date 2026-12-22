@@ -35,8 +35,8 @@ void test("the nightly summary names the slowest leg and the 10 slowest files wi
   const nodeFiles = Array.from({ length: 11 }, (_, index) => durationLine("node", `packages/cli/test/f${String(index)}.test.mts`, (index + 1) * 1000));
   const linux = linuxFileSeconds([{ file: "packages/cli/test/f10.test.mts", job: "build-test-cli", seconds: 4 }, { file: "packages/cli/test/f9.test.mts", job: "windows (1)", seconds: 9 }]);
   const { text, complete } = nightlySummary([
-    { name: "windows (cli)", seconds: 100, log: nodeFiles.join("\n") },
-    { name: "windows (rest)", seconds: 414, log: durationLine("vitest", "packages/mcp/src/a.test.ts", 110_000) },
+    { name: "windows (cli)", conclusion: "success", seconds: 100, log: nodeFiles.join("\n") },
+    { name: "windows (rest)", conclusion: "success", seconds: 414, log: durationLine("vitest", "packages/mcp/src/a.test.ts", 110_000) },
   ], linux);
   assert.equal(complete, true);
   assert.match(text, /Slowest leg: windows \(rest\), 414 s \(target 10 min, limit 15 min\)\./u);
@@ -47,21 +47,39 @@ void test("the nightly summary names the slowest leg and the 10 slowest files wi
   assert.doesNotMatch(text, /f0\.test|f1\.test/u);
 });
 void test("the nightly summary says what it could not read and prints no empty table", () => {
-  const nothing = nightlySummary([{ name: "windows (cli)", seconds: null, log: null }], undefined);
+  const nothing = nightlySummary([{ name: "windows (cli)", conclusion: "success", seconds: null, log: null }], undefined);
   assert.equal(nothing.complete, false);
   assert.match(nothing.text, /Leg times could not be read\.[\s\S]*missing or incomplete for: windows \(cli\)\.[\s\S]*File times could not be read\./u);
   assert.doesNotMatch(nothing.text, /\| File \|/u);
   assert.equal(nightlySummary([], undefined).complete, false);
-  const partial = nightlySummary([{ name: "windows (a)", seconds: 1, log: durationLine("node", "scripts/a.test.mts", 5) }, { name: "windows (b)", seconds: 2, log: "no times" }], undefined);
+  const partial = nightlySummary([{ name: "windows (a)", conclusion: "success", seconds: 1, log: durationLine("node", "scripts/a.test.mts", 5) }, { name: "windows (b)", conclusion: "success", seconds: 2, log: "no times" }], undefined);
   assert.equal(partial.complete, false);
   assert.match(partial.text, /missing or incomplete for: windows \(b\)\./u);
   assert.match(partial.text, /\| not read \|/u);
+});
+void test("a nightly leg that was cut off or lost a file time is named as incomplete", () => {
+  const timed = durationLine("node", "scripts/a.test.mts", 5);
+  for (const leg of [
+    { conclusion: "cancelled", log: timed },
+    { conclusion: "failure", log: timed },
+    { conclusion: "success", log: `${timed}\n2026-12-22T01:00:00Z TEST_FILE_DURATION_UNRECORDED scripts/b.test.mts EACCES` },
+  ]) {
+    const { text, complete } = nightlySummary([{ name: "windows (cli)", seconds: 900, ...leg }], undefined);
+    assert.equal(complete, false, leg.conclusion);
+    assert.match(text, /missing or incomplete for: windows \(cli\)\.[\s\S]*\| scripts\/a\.test\.mts \|/u);
+  }
+});
+void test("a night that skipped the Windows legs says so and is complete", async () => {
+  const skipped = { ...fixture.mainJobs[0]!, id: 1, name: "windows (${{ matrix.leg }})", conclusion: "skipped" };
+  const pages = (() => Promise.resolve([skipped])) as Parameters<typeof collectNightlyLegs>[2];
+  const legs = await collectNightlyLegs("o/r", "7", pages, () => Promise.reject(new Error("a skipped job has no log")));
+  assert.deepEqual(nightlySummary(legs, undefined), { text: "## Nightly Windows legs\n\nThe Windows legs did not run.\n", complete: true });
 });
 void test("nightly legs are read from the run's jobs, and a log that cannot be read stays unread", async () => {
   const job = (id: number, name: string) => ({ ...fixture.mainJobs[0]!, id, name, conclusion: "success", started_at: "2026-12-22T01:00:00Z", completed_at: "2026-12-22T01:01:30Z" });
   const pages = (() => Promise.resolve([job(1, "windows (cli)"), job(2, "windows (rest)"), job(3, "windows")])) as Parameters<typeof collectNightlyLegs>[2];
   const legs = await collectNightlyLegs("o/r", "7", pages, (endpoint) => endpoint.includes("/2/") ? Promise.reject(new Error("gone")) : Promise.resolve("log"));
-  assert.deepEqual(legs, [{ name: "windows (cli)", seconds: 90, log: "log" }, { name: "windows (rest)", seconds: 90, log: null }]);
+  assert.deepEqual(legs, [{ name: "windows (cli)", conclusion: "success", seconds: 90, log: "log" }, { name: "windows (rest)", conclusion: "success", seconds: 90, log: null }]);
 });
 void test("captured package and web markers preserve owning jobs and measured seconds", () => {
   for (const name of ["build-test-cli", "build-test-sidecar", "build-test-rest", "build-test"]) {

@@ -150,25 +150,46 @@ export function committedFiles(report: ReturnType<typeof buildDurations>): { dur
     steps: rows("jobs", report.steps.jobs.map(({ job, medians }) => ({ job, medians: Object.fromEntries(stages.map((stage) => [stage, { seconds: medians[stage]!.seconds }])) }))),
   };
 }
-export type NightlyLeg = { name: string; seconds: number | null; log: string | null };
+export type NightlyLeg = { name: string; conclusion: string | null; seconds: number | null; log: string | null };
 
 export async function collectNightlyLegs(repository: string, runId: string, pages: typeof readPages = readPages, text: typeof ghApiText = ghApiText): Promise<NightlyLeg[]> {
   const jobs = await pages<ActionJob>(`repos/${repository}/actions/runs/${runId}/jobs`, "jobs");
-  return Promise.all(jobs.filter((job) => /^windows \(.+\)$/u.test(job.name) && job.conclusion !== "skipped").map(async (job) => ({
+  // A matrix skipped as a whole is listed under its unexpanded name, which the pattern also matches.
+  return Promise.all(jobs.filter((job) => /^windows \(.+\)$/u.test(job.name)).map(async (job) => ({
     name: job.name,
+    conclusion: job.conclusion,
     seconds: job.started_at && job.completed_at ? (timestamp(job.completed_at) - timestamp(job.started_at)) / 1000 : null,
-    log: await text(`repos/${repository}/actions/jobs/${job.id}/logs`, [], { allowEscapeSequences: true }).catch(() => null),
+    log: job.conclusion === "skipped" ? null : await text(`repos/${repository}/actions/jobs/${job.id}/logs`, [], { allowEscapeSequences: true }).catch(() => null),
   })));
+}
+
+// A cut-off leg or a lost row leaves files out, so the times it did log are not the whole leg.
+function legIncomplete({ conclusion, log }: NightlyLeg, timedFiles: number): boolean {
+  return conclusion !== "success" || timedFiles === 0 || /TEST_FILE_DURATIONS_UNREADABLE \d+|TEST_FILE_DURATION_UNRECORDED /u.test(log ?? "");
+}
+
+type NightlyFile = { leg: string; runner: string; file: string; seconds: number };
+
+function slowestFileRows(files: readonly NightlyFile[], linux: ReadonlyMap<string, number> | undefined): string[] {
+  if (files.length === 0) return ["File times could not be read."];
+  const limit = readTestTimeout() / 1000;
+  const rows = files.toSorted((left, right) => right.seconds - left.seconds).slice(0, 10).map(({ leg, runner, file, seconds }) => {
+    const share = runner === "vitest" ? "limit is per test" : `${String(Math.round((100 * seconds) / limit))}% of ${String(limit)} s`;
+    const measured = linux?.get(file);
+    return `| ${file} | ${leg} | ${seconds.toFixed(1)} | ${share} | ${linux === undefined ? "not read" : measured === undefined ? "none" : measured.toFixed(1)} |`;
+  });
+  return ["| File | Leg | Seconds | Share of file limit | Linux seconds |", "| --- | --- | --- | --- | --- |", ...rows];
 }
 
 /** `linux` is undefined when main's runs could not be read, which the table says instead of "none". */
 export function nightlySummary(legs: readonly NightlyLeg[], linux: ReadonlyMap<string, number> | undefined): { text: string; complete: boolean } {
-  const limit = readTestTimeout() / 1000;
+  if (legs.length > 0 && legs.every((leg) => leg.conclusion === "skipped")) return { text: "## Nightly Windows legs\n\nThe Windows legs did not run.\n", complete: true };
   const unread: string[] = [];
-  const files: { leg: string; runner: string; file: string; seconds: number }[] = [];
-  for (const { name, log } of legs) {
+  const files: NightlyFile[] = [];
+  for (const leg of legs) {
+    const { name, log } = leg;
     const found = [...(log ?? "").matchAll(/(?:^|\s)TEST_FILE_DURATION (node|vitest) (.+) ms=(\d+)\s*$/gmu)];
-    if (found.length === 0 || /TEST_FILE_DURATIONS_UNREADABLE \d+/u.test(log ?? "")) unread.push(name);
+    if (legIncomplete(leg, found.length)) unread.push(name);
     files.push(...found.map(([, runner, file, milliseconds]) => ({ leg: name, runner: runner!, file: file!, seconds: Number(milliseconds) / 1000 })));
   }
   const slowest = legs.filter((leg) => leg.seconds !== null).toSorted((left, right) => right.seconds! - left.seconds!)[0];
@@ -176,15 +197,7 @@ export function nightlySummary(legs: readonly NightlyLeg[], linux: ReadonlyMap<s
     ? `Slowest leg: ${slowest.name}, ${String(Math.round(slowest.seconds!))} s (target ${String(NIGHTLY_LEG_TARGET_MINUTES)} min, limit ${String(NIGHTLY_LEG_LIMIT_MINUTES)} min).`
     : "Leg times could not be read.", ""];
   if (unread.length > 0) lines.push(`File times are missing or incomplete for: ${unread.join(", ")}.`, "");
-  if (files.length === 0) lines.push("File times could not be read.");
-  else {
-    lines.push("| File | Leg | Seconds | Share of file limit | Linux seconds |", "| --- | --- | --- | --- | --- |");
-    for (const { leg, runner, file, seconds } of files.toSorted((left, right) => right.seconds - left.seconds).slice(0, 10)) {
-      const share = runner === "vitest" ? "limit is per test" : `${String(Math.round((100 * seconds) / limit))}% of ${String(limit)} s`;
-      const measured = linux?.get(file);
-      lines.push(`| ${file} | ${leg} | ${seconds.toFixed(1)} | ${share} | ${linux === undefined ? "not read" : measured === undefined ? "none" : measured.toFixed(1)} |`);
-    }
-  }
+  lines.push(...slowestFileRows(files, linux));
   return { text: `${lines.join("\n")}\n`, complete: slowest !== undefined && unread.length === 0 && files.length > 0 };
 }
 

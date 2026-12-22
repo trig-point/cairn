@@ -9,11 +9,12 @@ import { isMainModule } from "../main-module.mts";
 type GuardrailStep = { id?: string; name?: string; uses?: string; with?: Record<string, unknown>; run?: string; "timeout-minutes"?: number };
 type TimingTargets = { prMinutes: Record<string, number>; setupMinutes: Record<string, number> };
 const targetsPath = "ci/targets.json";
+const nightlyPath = ".github/workflows/nightly.yml";
 
 // Guardrails runs main's copy of this file, so one PR cannot raise a limit and use it.
 export const NIGHTLY_LEG_TARGET_MINUTES = 10;
 export const NIGHTLY_LEG_LIMIT_MINUTES = 15;
-export const NIGHTLY_LEG_SETUP_MINUTES = 3;
+const NIGHTLY_LEG_SETUP_MINUTES = 3;
 
 function validCoverageTiming(target: number | undefined, setup: number | undefined): boolean {
   return target !== undefined && setup !== undefined && Number.isSafeInteger(target) && Number.isSafeInteger(setup)
@@ -83,6 +84,11 @@ export function checkNightlyLegLimits(source: string): void {
   for (const step of job.steps.filter(isTestStep)) {
     if (step["timeout-minutes"] !== expected) throw new Error(`windows-legs: ${String(step.name)} timeout must be ${String(expected)} minutes, the leg limit minus setup`);
   }
+}
+
+// Main's copy judges a PR's checkout, which can predate a limit; only a PR that edits nightly.yml answers for it.
+export function nightlyLegCheckApplies(event: string | undefined, changed: readonly string[]): boolean {
+  return event !== "pull_request" || changed.includes(nightlyPath);
 }
 
 type WorkflowJob = { needs?: string | string[]; if?: string; "runs-on"?: string; "timeout-minutes"?: number; concurrency?: { group?: string; "cancel-in-progress"?: boolean }; strategy?: { matrix?: Record<string, unknown> } };
@@ -168,15 +174,17 @@ if (isMainModule(process.argv[1], import.meta.url)) {
   const started = process.hrtime.bigint();
   try {
     const targetsSource = readFileSync(targetsPath, "utf8");
-    if (process.env.GITHUB_EVENT_NAME === "pull_request") {
-      const changed = execFileSync("git", ["diff", "--no-renames", "--name-only", "-z", "HEAD^1", "HEAD", "--", targetsPath], { encoding: "utf8", windowsHide: true });
-      if (changed.split("\0").includes(targetsPath)) {
+    const event = process.env.GITHUB_EVENT_NAME;
+    let changed: string[] = [];
+    if (event === "pull_request") {
+      changed = execFileSync("git", ["diff", "--no-renames", "--name-only", "-z", "HEAD^1", "HEAD", "--", targetsPath, nightlyPath], { encoding: "utf8", windowsHide: true }).split("\0");
+      if (changed.includes(targetsPath)) {
         const previous = execFileSync("git", ["show", `HEAD^1:${targetsPath}`], { encoding: "utf8", windowsHide: true });
         checkTargetEdits(previous, targetsSource);
       }
     }
     checkCiLayout(readFileSync(".github/workflows/ci.yml", "utf8"), readFileSync(".github/workflows/guardrails.yml", "utf8"), targetsSource);
-    checkNightlyLegLimits(readFileSync(".github/workflows/nightly.yml", "utf8"));
+    if (nightlyLegCheckApplies(event, changed)) checkNightlyLegLimits(readFileSync(nightlyPath, "utf8"));
   } catch (error) { process.stderr.write(`${String(error)}\n`); process.exitCode = 1; }
   await emitHelperRun("ci-layout.mts", started, Number(process.exitCode ?? 0), process.env);
 }
