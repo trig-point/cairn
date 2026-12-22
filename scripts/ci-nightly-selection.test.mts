@@ -12,6 +12,7 @@ const sources = new Map<string, string>(Object.entries({
   "packages/cli/test/setup.test.mts": [
     `import { setup } from "../src/setup.ts";`,
     `import type { Answers } from "../src/answers.ts";`,
+    `import "../src/registered.ts";`,
     `import { fixture } from "./support/fixture.mts";`,
     `import { configSchema } from "@cairn/contract/config";`,
     `import { helper } from "../../connector/src/helper.ts";`,
@@ -48,7 +49,7 @@ void test("Windows launches only routed nightly-only files with one Node test wo
 });
 
 void test("a PR diff touching a nightly-only test's directly covered source selects that test", () => {
-  for (const source of ["packages/cli/src/setup.ts", "packages/cli/src/answers.ts"]) {
+  for (const source of ["packages/cli/src/setup.ts", "packages/cli/src/answers.ts", "packages/cli/src/registered.ts"]) {
     assert.deepEqual(touched([source]), ["packages/cli/test/setup.test.mts"], source);
   }
   const windowsEntries = readNightlyEntries().filter(entry => entry.platform === "win32");
@@ -77,8 +78,12 @@ const recordedNightlyFiles = [
   "packages/sidecar/test/self-revoke.test.mts",
 ];
 
+const assertRecorded = (files: readonly string[]) => assert.deepEqual([...files].sort(), [...recordedNightlyFiles].sort());
+
 void test("ci/nightly-only.json lists exactly the recorded files, so no entry is added or swapped", () => {
-  assert.deepEqual(readNightlyEntries().map(({ file }) => file).sort(), [...recordedNightlyFiles].sort());
+  assertRecorded(readNightlyEntries().map(({ file }) => file));
+  assert.doesNotThrow(() => assertRecorded(recordedNightlyFiles.toReversed()));
+  assert.throws(() => assertRecorded([...recordedNightlyFiles, "packages/cli/test/extra.test.mts"]), assert.AssertionError);
 });
 
 void test("an unreadable PR diff touches every nightly-only test", () => {

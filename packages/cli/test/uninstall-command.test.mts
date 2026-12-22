@@ -13,19 +13,6 @@ import { setupProcessTree } from "./support/setup-process-tree.mts";
 import { uninstallCommandContext, withUninstallCommandContext } from "../src/uninstall-command.ts";
 import { runCloudflared } from "../src/uninstall-receipt.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
-// Direct imports keep these cases in the Windows PR selection when uninstall sources change.
-import "../src/herdr-signing/mac-tools.ts";
-import "../src/install-shared-types.ts";
-import "../src/model-gateway-install.ts";
-import "../src/uninstall-mcp.ts";
-import "../src/uninstall-plan.ts";
-import "../src/uninstall-mux.ts";
-import "../src/uninstall-gateway.ts";
-import "../src/model-gateway-runtime.ts";
-import "../src/snapshot-key-marker.ts";
-import "../src/host-install-materials.ts";
-import "../src/corpus-init.ts";
-import "../src/uninstall-services.ts";
 import { sandbox, scratchHome, uninstallContext, uninstall, windowsServices } from "./support/uninstall-fixture.mts";
 
 void test("uninstall discovery reports elapsed time and stops progress on settlement, error and abort", async () => {

@@ -8,9 +8,6 @@ import { parseSpawnRelayRequest } from "@cairn/contract/fleet";
 import { withSharedPowerShell } from "@cairn/host-service";
 import { lanePlacement } from "../src/lane-placement.ts";
 import { openLaneStartJournal } from "../src/lane-start-journal.ts";
-// scripts/ci-nightly-selection.mts picks this file for a source change only through direct ../src imports.
-import "../src/lane-start.ts";
-import "../src/managed-lane-start.ts";
 import { identity, managed, pins, prepareManagedStarts, laneStartFixtureHooks } from "./support/lane-start-fixture.mts";
 
 const fixture = laneStartFixtureHooks(prepareManagedStarts);

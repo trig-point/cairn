@@ -103,8 +103,7 @@ The `checks` job runs ESLint, the dependency baselines, the cross-package import
 Any one of these paths starts it:
 
 - anything under `packages/host-service/`, `packages/sidecar/` or `packages/review-store/`;
-- anything under `packages/cli/src/setup/`;
-- anything under `src/` or `test/` in `packages/connector/`, `packages/herdr-client/` or `packages/knowledge-model/`;
+- anything under `src/` or `test/` in `packages/cli/`, `packages/connector/`, `packages/herdr-client/`, `packages/knowledge-model/`, `packages/mcp/` or `packages/movement/`;
 - a file whose name contains `windows`, at any depth under `src/` or `test/` of a package in `packages/`;
 - `.github/workflows/ci.yml`, `scripts/ci-runner.mts`, `scripts/windows-hide-allowances.json`, `ci/nightly-only.json`, `packages/cli/test/member-legacy-snapshots.test.mts` or `packages/corpus-core/eval/judge-seats.test.ts`;
 - a listed nightly-only test, or a source file it imports (see below).
@@ -151,7 +150,7 @@ The nightly Windows tests run in the `windows-legs` matrix, listed as `windows (
 
 This is the list of test files that the Windows PR job skips because they are slow there. Each entry has a `file`, a `prCheck` (the Linux job that still runs it on a PR), a `ticket` and `platform: "win32"`. All entries are `packages/*/test/*.test.mts` files.
 
-The list only shrinks. `scripts/ci-nightly-selection.test.mts` records the files on it and fails on any difference, so an added or swapped entry is refused. To remove an entry, delete it from `ci/nightly-only.json` and from that recorded list in the same PR.
+The list only shrinks. `scripts/ci-nightly-selection.test.mts` records the files on it and fails on any difference, so an added or swapped entry is refused. To remove an entry, delete it from `ci/nightly-only.json` and from that recorded list in the same PR. A file taken off the list runs in the Windows job like any other. When it fails there, the `windows` check goes red, but `ci-result` does not: it waits only for touched files still on the list. `platform-result` does not fail either while `requiredPlatforms` is empty.
 
 What the list changes depends on the platform:
 
