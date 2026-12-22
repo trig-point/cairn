@@ -3,8 +3,8 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { GITHUB_PULL_REQUEST_PATH, githubPullRequestResponseSchema, type GitHubPullRequestResponse } from "@cairn/contract";
-import { GITHUB_FINE_GRAINED_TOKEN_PREFIX } from "@cairn/contract/config";
+import { GITHUB_PULL_REQUEST_PATH, githubPullRequestResponseSchema, LINEAR_WEB_ORIGIN, type GitHubPullRequestResponse } from "@cairn/contract";
+import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, GITHUB_WEB_ORIGIN } from "@cairn/contract/config";
 import type { EvidenceRole, ExternalRef, RefreshScope, SourceSnapshot } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "../src/github-access.ts";
 import { CHECK_VERDICTS, createPullRequestLookUp } from "../src/github-pull-request-lookup.ts";
@@ -52,7 +52,7 @@ function setup(options: {
     now: () => new Date(READ_AT),
     refreshIntervalMs: 3_600_000,
     fetchRequest: async (_input, init) => {
-      calls.push(String(init?.body));
+      calls.push(typeof init?.body === "string" ? init.body : "");
       owners.push(new Headers(init?.headers).get("authorization") ?? "");
       return options.respond?.(calls.length) ?? Response.json(captured.merged);
     },
@@ -243,9 +243,9 @@ function tracked(context: TestContext, stored: Readonly<{ keel?: string; savedKe
     assert.equal(store.commitRefresh(begun.ticket, result).kind, "accepted");
   };
   const keelSource = stored.keel === undefined ? {} : { keelSource: { repository: stored.keel, changeId: "change" } };
-  write(ref("project-1"), { role: "project" }, { name: "Board", url: "https://example.test/project/board", ...keelSource });
+  write(ref("project-1"), { role: "project" }, { name: "Board", url: `${LINEAR_WEB_ORIGIN}/cairn/project/board`, ...keelSource });
   write(ref("project-1"), { role: "membership" }, { members: [{
-    issueRef: ref("ISSUE-1"), presence: "present", identifier: "CAI-1", title: "One", url: "https://example.test/issue/CAI-1",
+    issueRef: ref("ISSUE-1"), presence: "present", identifier: "CAI-1", title: "One", url: `${LINEAR_WEB_ORIGIN}/cairn/issue/CAI-1`,
     teamId: "team", workflowStateId: "done", workflowStateName: "Done", category: stored.reopened === true ? "started" : "completed",
     priorityRank: 1, transitions: [], blockedBy: [], sourceChangedAt: at, completedAt: stored.reopened === true ? null : at,
   }] });
@@ -298,7 +298,7 @@ void test("the route takes only a repository name and a pull request number", as
   const url = `http://${handle.address.host}:${handle.address.port}${GITHUB_PULL_REQUEST_PATH}`;
   const rows: readonly (readonly [string, unknown, number])[] = [
     ["a name and number", MERGED, 200],
-    ["an address", { ...MERGED, repository: "https://github.com/trig-point/cairn" }, 400],
+    ["an address", { ...MERGED, repository: `${GITHUB_WEB_ORIGIN}/trig-point/cairn` }, 400],
     ["a number past GraphQL's Int", { ...MERGED, number: 2 ** 31 }, 400],
     ["an extra field", { ...MERGED, owner: "x" }, 400],
   ];
