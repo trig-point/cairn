@@ -106,7 +106,7 @@ export function preparePowerShellScript(script: string): PowerShellScriptFile {
 export const WINDOWS_BOOT_IDENTITY = `
 $event = Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-General'; ID=12} -MaxEvents 1
 $timestamp = ([xml]$event.ToXml()).Event.System.TimeCreated.SystemTime
-$bootIdentity = '{0}-{1}' -f $event.RecordId, $timestamp
+$bootIdentity = '{0}/{1}' -f $event.RecordId, $timestamp
 `;
 const windowsBootIdentityScript = `$ErrorActionPreference = 'Stop'\n${WINDOWS_BOOT_IDENTITY}\n[Console]::Out.WriteLine($bootIdentity)`;
 

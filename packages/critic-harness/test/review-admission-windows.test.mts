@@ -194,8 +194,6 @@ void test("Windows grants the last review slot to one process at a time and name
 });
 
 void test("Windows launch lock excludes another process and preserves the lock file", windows, async context => {
-  const { execFileSync } = await import("node:child_process");
-  execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "exit 0"], { windowsHide: true });
   const fixture = scratch(context);
   const { root } = fixture;
   const file = join(root, "launch.lock");
