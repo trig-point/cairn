@@ -103,6 +103,7 @@ const DECLARED_NON_CORPUS_WRITERS: Readonly<Record<string, string>> = {
 	"agent-profile.ts#readProfileFile": "opens validated profile records read-only",
 	"html-file.ts#readHtmlFile": "opens validated HTML documents read-only",
 	"inbox-publisher.ts#loadStagedEntry": "opens the staged file read-only to snapshot bytes and metadata together",
+	"knowledge-read-count.ts#endsMidLine": "opens reads.jsonl read-only to check its last byte",
 	"cockpit-handoff.ts#writeHandoff": "writes under ~/.cache/cairn/cockpit, outside every corpus root",
 	"corpus-write-lock-child.ts#append": "test harness child, spawned only by corpus-write-lock-node.test.ts",
 	"corpus-write-lock-child.ts#readModifyWrite": "test harness child, spawned only by corpus-write-lock-node.test.ts",

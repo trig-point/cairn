@@ -100,9 +100,9 @@ void test("the Architecture URL asks for a larger screen below 640 pixels", asyn
 const PROGRAMS_LEVEL = "/architecture?level=cairn";
 const CONNECTOR_LEVEL = "/architecture?level=connector";
 const WINDOW = { width: 1440, height: 900 };
-// Cairn's programs level draws its five groups as 12, 11, 7, 10 and 9 boxes, stand-ins included.
-const PROGRAMS_SECTION_BOXES = [12, 11, 7, 10, 9];
-const PROGRAMS_BOXES = 49;
+// Cairn's programs level draws its five groups as 12, 11, 8, 11 and 9 boxes, stand-ins included.
+const PROGRAMS_SECTION_BOXES = [12, 11, 8, 11, 9];
+const PROGRAMS_BOXES = 51;
 
 // The page marks the canvas once every section is fitted, measured and spaced.
 async function settled(page: Page): Promise<void> {

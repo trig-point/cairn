@@ -142,6 +142,7 @@
         "src/inbox/index.ts",
         "src/inbox-publisher.ts",
         "src/backup-inputs.ts",
+        "src/knowledge-read-count.ts",
         "src/inbox/corpus-replace.testing.ts",
         "src/corpus-write-lock-child.ts",
         "src/publication.ts",
