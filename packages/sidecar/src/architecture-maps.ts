@@ -315,7 +315,7 @@ export class RepositoryMaps {
 
   /** Once per repository and reason: a failing lookup repeats for as long as the page is open. */
   #report(repository: string, reason: string): void {
-    const safe = reason.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/giu, "<address>").replace(/\b(?:gh[a-z]_|github_pat_)\w+/gu, "<token>");
+    const safe = reason.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/giu, "<address>").replace(/\b(?:gh[a-z]|github_pat)_\w+/gu, "<token>");
     const message = `Repository pull request lookup could not check ${repository}: ${safe}`;
     if (this.#reported.has(message)) return;
     this.#reported.add(message);
