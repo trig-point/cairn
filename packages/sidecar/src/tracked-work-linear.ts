@@ -9,6 +9,7 @@ import { LinearMirror, type Exchange } from "./tracked-work-linear-mirror.ts";
 import { LinearQuota, POINTS_BUDGET, REQUEST_BUDGET_CEILING, type Spend } from "./tracked-work-linear-quota.ts";
 import { REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
 import type { TeamKeysRead } from "./linear-team-keys.ts";
+import type { TicketRead } from "./linear-ticket-lookup.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { isOpen } from "./tracked-work-state.ts";
 
@@ -65,6 +66,8 @@ const RELATIONS_QUERY = `query IssueBlockers($id: String!, $after: String) {
 const VIEWER_QUERY = "query SettingsCheck { viewer { organization { id urlKey } } }";
 const TEAM_KEYS_QUERY = `query WorkspaceTeams($first: Int!, $after: String) {
   organization { urlKey } teams(first: $first, after: $after, includeArchived: true) { nodes { key } ${PAGE_INFO} } }`;
+const TICKET_QUERY = `query TicketByKey($id: String!) {
+  issue(id: $id) { identifier title updatedAt trashed state { name type } project { name } } }`;
 const CLASS_LABELS_QUERY = `query ClassLabels($names: [String!]!, $after: String) {
   issueLabels(first: ${MAX_PAGE_SIZE}, after: $after, includeArchived: true, filter: { name: { in: $names } }) { nodes { id name } ${PAGE_INFO} } }`;
 const COMMENT_PAGE = `nodes { id body createdAt } ${PAGE_INFO}`;
@@ -454,6 +457,27 @@ export class LinearDriver implements TrackerDriver {
       return { kind: "read", workspace: workspace ?? malformed(), teamKeys: teams.map((team) => text(team.key)) };
     } catch (error) {
       return { kind: "failed", reason: signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error" };
+    }
+  }
+
+  /** One ticket by its key, never from the share of the hour kept for follow-up reads. */
+  async readTicket(key: string, signal: AbortSignal): Promise<TicketRead> {
+    let opened: Session | undefined;
+    try {
+      const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, keepReserve: true };
+      opened = session;
+      const issue = single(await this.#post(session, TICKET_QUERY, { id: key }), "issue", "Issue");
+      if (issue === MISSING || issue.trashed === true) return { kind: "not-found" };
+      const state = fields(issue.state);
+      const project = issue.project == null ? null : text(fields(issue.project).name);
+      return { kind: "read", ticket: {
+        key: text(issue.identifier), title: text(issue.title), status: { name: text(state.name), category: categoryOf(state.type) },
+        project, updatedAt: text(issue.updatedAt),
+      } };
+    } catch (error) {
+      const reason = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";
+      // The session latches every quota, points and rate-limit refusal.
+      return { kind: !signal.aborted && opened?.refusal != null ? "quota" : "failed", reason };
     }
   }
 

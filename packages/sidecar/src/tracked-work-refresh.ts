@@ -6,6 +6,7 @@ import { isFinalMergeSnapshot, type CompletionObservation, type EvidenceRole, ty
 import type { OwnerAccess } from "./github-access.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
 import { LinearTeamKeys, readsTeamKeys } from "./linear-team-keys.ts";
+import { KeptReads, TICKET_ANSWER_KEPT_MS, chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
 import { TrackerDriverRegistry, TrackerReadRefusal, type LinkReads, type MembershipBaseline, type MembershipRead, type ReadCost, type TrackerDriver } from "./tracked-work-drivers.ts";
 import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-follow-ups.ts";
 import { GitHubMergeReader, type AccessDecision, type MergeReads } from "./tracked-work-github.ts";
@@ -47,6 +48,7 @@ export type TrackedWorkRefresherOptions = Readonly<{
   teamKeys?: LinearTeamKeys | undefined;
   /** Called when a project read first brings a Keel link, or brings a different one. */
   onKeelSource?: ((repository: string) => void) | undefined;
+  ticketReads?: KeptReads<TicketRead> | undefined;
 }>;
 
 /** One PR and the scope each current completed member's link gives it; `completedAt` is the latest of those completions. */
@@ -121,6 +123,7 @@ export class TrackedWorkRefresher {
   readonly #notices: KeelNotices | undefined;
   readonly #teamKeys: LinearTeamKeys | undefined;
   readonly #onKeelSource: (repository: string) => void;
+  readonly #ticketReads: KeptReads<TicketRead> | undefined;
 
   constructor(options: TrackedWorkRefresherOptions) {
     this.#store = options.store;
@@ -136,6 +139,7 @@ export class TrackedWorkRefresher {
     this.#notices = options.notices;
     this.#teamKeys = options.teamKeys;
     this.#onKeelSource = options.onKeelSource ?? (() => {});
+    this.#ticketReads = options.ticketReads;
   }
 
   start(): Promise<void> {
@@ -172,6 +176,7 @@ export class TrackedWorkRefresher {
       if (next.has(connectionId)) continue;
       this.#disarm(connectionId);
       void this.#teamKeys?.forget(connectionId);
+      void this.#ticketReads?.forget(connectionId);
     }
     const added = [...next].filter(([connectionId]) => !known.has(connectionId));
     for (const [connectionId, driver] of added) {
@@ -192,12 +197,18 @@ export class TrackedWorkRefresher {
   async hold(connectionId: string): Promise<void> {
     this.#held.add(connectionId);
     const teamKeys = this.#teamKeys?.forget(connectionId);
+    const tickets = this.#ticketReads?.forget(connectionId);
     const reads = this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId).flatMap((item) => {
       this.#cancels.get(item.itemId)?.abort();
       const running = this.#inFlight.get(item.itemId);
       return running === undefined ? [] : [running.done];
     });
-    await Promise.allSettled([...reads, teamKeys, this.#queued.get(connectionId)]);
+    await Promise.allSettled([...reads, teamKeys, tickets, this.#queued.get(connectionId)]);
+  }
+
+  /** Aborts when `stop` is called. */
+  get shutdownSignal(): AbortSignal {
+    return this.#shutdown.signal;
   }
 
   release(connectionId: string): void {
@@ -854,11 +865,11 @@ export async function startTrackedWork(options: Readonly<{
   /** The fleet, director and pane transport for outside-keel notices; without them none is sent. */
   keelNotices?: Pick<KeelNoticeOptions, "reports" | "fleet" | "director"> | undefined;
   onKeelSource?: ((repository: string) => void) | undefined;
-}>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse }>> {
+}>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse; lookUpTicket: LookUpTicket; stopLookups: () => void }>> {
   const { quota, ownerAccess, linearVault: vault, diagnostics } = options;
   const configured = options.config.sidecar.linear?.connections;
   // Configured webhooks still report why they stay off.
-  if (configured === undefined && vault === undefined) return { stop: startWebhooks({ ...options, tracked: () => undefined }), access: undefined, linear: undefined, teamKeys: () => ({ teams: [], incomplete: null }) };
+  if (configured === undefined && vault === undefined) return { stop: startWebhooks({ ...options, tracked: () => undefined }), access: undefined, linear: undefined, teamKeys: () => ({ teams: [], incomplete: null }), lookUpTicket: ticketsUnavailable, stopLookups: () => {} };
   const connections = configured ?? {};
   const tuning = options.fetchRequest === undefined ? {} : { fetchRequest: options.fetchRequest };
   const build = (rows: LinearVaultRows | undefined) => reconcileLinearConnections({ config: connections, settings: vault === undefined || rows === undefined ? undefined : { vault, rows }, quota, tuning });
@@ -925,8 +936,10 @@ export async function startTrackedWork(options: Readonly<{
   };
   const notices = keelNoticesFor(store, options.keelNotices, diagnostics);
   const teamKeys = new LinearTeamKeys(diagnostics);
+  const ticketReads = new KeptReads<TicketRead>(TICKET_ANSWER_KEPT_MS);
+  const lookups = new AbortController();
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, teamKeys, onKeelSource: options.onKeelSource });
+    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, teamKeys, ticketReads, onKeelSource: options.onKeelSource });
   void refresher?.start();
   discover();
   const linear: LinearConnectionsControl = {
@@ -969,6 +982,9 @@ export async function startTrackedWork(options: Readonly<{
   }) : undefined) });
   return {
     linear,
+    lookUpTicket: createTicketLookUp({ reads: ticketReads, diagnostics, shutdown: refresher?.shutdownSignal, stopping: lookups.signal,
+      choose: (teamKey) => chooseTicketConnection(snapshot.registry.connections(), settled, teamKeys, teamKey) }),
+    stopLookups: () => lookups.abort(),
     teamKeys: () => {
       if (refresher === undefined) return { teams: [], incomplete: "unavailable" };
       const { teams, unread } = teamKeys.list(snapshot.registry.connections().map(([connectionId]) => connectionId));
