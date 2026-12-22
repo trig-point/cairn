@@ -78,7 +78,8 @@ const BRACKETED_PASTE_START = `${ANSI_ESCAPE_CHARACTER}[200~`;
 const BRACKETED_PASTE_END = `${ANSI_ESCAPE_CHARACTER}[201~`;
 export const MAX_SESSION_KEYS_BYTES = 64 * 1024;
 const OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS = 1_000;
-const OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS = 8_000;
+// Codex on Windows takes about 14 s to draw a 9,000 character brief.
+const OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS = 20_000;
 export const MAX_IN_FLIGHT_FRAMES_PER_SESSION = 64;
 
 export interface SessionLocator {
@@ -526,12 +527,11 @@ function inputHoldsPrompt(inputText: string, promptText: string): boolean {
 
 /**
  * Left needs a read that held the brief, the Enter nudge, then an empty readable box; held needs the
- * nudge and the brief on the last read. An empty box before the brief is seen is keys not yet painted.
+ * nudge and the brief on the last read. Anything else before the brief is seen is a brief still being drawn.
  */
 function composerReading(inputText: string | undefined, promptText: string, nudgeSent: boolean, canWait: boolean): "holds" | "left" | "wait" | "unseen" {
   if (inputText !== undefined && inputHoldsPrompt(inputText, promptText)) return "holds";
-  if (inputText?.trim() !== "") return "unseen";
-  if (nudgeSent) return "left";
+  if (nudgeSent) return inputText?.trim() === "" ? "left" : "unseen";
   return canWait ? "wait" : "unseen";
 }
 
@@ -1359,7 +1359,7 @@ export class SessionInputHandler {
       if (confirmed !== undefined) {
         this.#supersedePredecessors(confirmed);
       }
-      const { deliveryNote, promptInComposer } = await this.#occurrencePromptDeliveryNote(message, occurrence.paneId, admissionValidator);
+      const { deliveryNote, promptInComposer } = await this.#occurrencePromptDeliveryNote(message, occurrence.paneId, admissionValidator, startWatch);
       const acceptedMessage: KeysAcceptedMessage = keysAcceptedSchema.parse({
         type: "keys.accepted",
         requestId: message.requestId,
@@ -1457,6 +1457,7 @@ export class SessionInputHandler {
     message: OccurrenceKeysMessage,
     paneId: string,
     admissionValidator: InputAdmissionValidator,
+    startWatch: PromptStartWatch | undefined,
   ): Promise<{ deliveryNote?: string; promptInComposer?: boolean }> {
     const promptText = promptTextBeforeTrailingEnter(message.data);
     if (promptText === undefined || isSlashPrompt(promptText)) {
@@ -1469,7 +1470,7 @@ export class SessionInputHandler {
           admissionVerdict: confirmationAdmission,
         });
       }
-      await this.#confirmOccurrencePromptSubmission(message, paneId, promptText, admissionValidator);
+      await this.#confirmOccurrencePromptSubmission(message, paneId, promptText, admissionValidator, startWatch);
       return {};
     } catch (failure: unknown) {
       const deliveryNote = `Prompt accepted; submission confirmation was skipped: ${describeFailure(failure)}`;
@@ -1614,14 +1615,12 @@ export class SessionInputHandler {
     paneId: string,
     promptText: string,
     admissionValidator: InputAdmissionValidator,
+    startWatch: PromptStartWatch | undefined,
   ): Promise<void> {
-    const confirmationWindowMs = Math.min(
-      this.#deliveryTimeoutMs,
-      OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS,
-    );
-    const deadline = this.#now() + confirmationWindowMs;
+    let deadline = this.#now() + OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS;
     let nudgeSent = false;
-    while (this.#now() < deadline) {
+    const watchSettled = (): boolean => startWatch?.settled === true;
+    while (this.#now() < deadline && !watchSettled()) {
       const currentOccurrence = this.#occurrenceLocator?.locateOccurrence(
         message.nodeId,
         message.occurrenceId,
@@ -1645,12 +1644,13 @@ export class SessionInputHandler {
       if (
         !canConfirmOccurrencePrompt(occurrenceAfterRead, message, paneId)
         || admissionValidator.admit().kind !== "ok"
+        || watchSettled()
       ) {
         return;
       }
       const reading = composerReading(paneInputText(paneText), promptText, nudgeSent, deadline - this.#now() > OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS);
       if (reading === "wait") {
-        await this.#waitFor(OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS);
+        await this.#waitFor(OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS, startWatch);
         continue;
       }
       if (reading !== "holds") throw unseenPromptFailure(reading);
@@ -1662,6 +1662,8 @@ export class SessionInputHandler {
           admissionValidator,
         );
         nudgeSent = true;
+        // The Enter is a write, so it gets the time a write gets to show its effect.
+        deadline = Math.min(deadline, this.#now() + this.#deliveryTimeoutMs);
       }
       const remainingMs = deadline - this.#now();
       if (remainingMs <= OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS) {
@@ -1670,7 +1672,7 @@ export class SessionInputHandler {
         }
         return;
       }
-      await this.#waitFor(OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS);
+      await this.#waitFor(OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS, startWatch);
     }
   }
 

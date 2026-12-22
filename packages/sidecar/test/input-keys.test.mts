@@ -1084,3 +1084,69 @@ void test("a pasted-content marker holds the brief only when it is alone and cou
     ["text beside it", "absent", []],
   ]);
 });
+
+/** A sessionless prompt on a stepped clock, with a screen chosen by the time of each read. */
+async function confirmOnSteppedClock(screenAt: (nowMs: number) => string, startsAtMs?: number): Promise<{ response: ServerMessage; keys: readonly (readonly string[])[]; endedAtMs: number }> {
+  const registry = createRegistry();
+  const port = new RecordingPort();
+  const locator = new MutableOccurrenceLocator();
+  locator.occurrence = { paneId, agentId: "agent-keys", sessionId: null, agentStatus: "idle" };
+  let nowMs = 0;
+  let working: (value: boolean) => void = () => undefined;
+  const handler = createHandler(registry, port, { readRecent: () => Promise.resolve(screenAt(nowMs)) }, {
+    occurrenceLocator: locator,
+    activity: {
+      watchSession: () => () => undefined,
+      watchAgent: (_nodeId, _agentId, listener) => { listener(false); working = listener; return () => undefined; },
+    },
+    deliveryTimeoutMs: 5_000,
+    now: () => nowMs,
+    // Time moves only for a timer still armed once the pending work has run.
+    timer: (callback, delayMs) => {
+      let cancelled = false;
+      setImmediate(() => {
+        if (cancelled) return;
+        nowMs += delayMs;
+        if (startsAtMs !== undefined && nowMs >= startsAtMs) working(true);
+        callback();
+      });
+      return () => { cancelled = true; };
+    },
+  });
+  const claim = registry.claim(occurrenceLeaseKey("node-keys", "occurrence-keys"), ownerId, "stepped-claim");
+  if (claim.type !== "lease.granted") throw new Error("expected the occurrence lease to be granted");
+  const response = await handler.deliverOccurrenceKeys(
+    occurrenceKeysMessage(claim.epoch, { requestId: "occurrence-stepped", data: "Print the marker exactly.\r" }),
+    ownerId,
+    () => undefined,
+  );
+  return { response, keys: port.keysCalls.map(call => call.keys), endedAtMs: nowMs };
+}
+
+void test("a brief Codex finishes drawing after 14 s still gets its one Enter", async () => {
+  const held = `\n\u203a Print the marker exactly.\n${composerFooter}`;
+  const rows: Array<[string, unknown, readonly (readonly string[])[]]> = [];
+  for (const [label, before] of [["empty box meanwhile", `\n\u203a \n${composerFooter}`], ["part drawn meanwhile", `\n\u203a Print the\n${composerFooter}`]] as const) {
+    const { response, keys } = await confirmOnSteppedClock(nowMs => nowMs < 14_000 ? before : held);
+    rows.push([label, "promptInComposer" in response ? response.promptInComposer : "absent", keys]);
+  }
+  assert.deepEqual(rows, [["empty box meanwhile", true, [["enter"]]], ["part drawn meanwhile", true, [["enter"]]]]);
+});
+
+void test("a start seen while the check is reading ends the check at once", async () => {
+  const held = `\n\u203a Print the marker exactly.\n${composerFooter}`;
+  const rows: Array<[string, string, number, readonly (readonly string[])[]]> = [];
+  for (const [label, screen] of [["brief held after the Enter", held], ["box empty throughout", `\n\u203a \n${composerFooter}`]] as const) {
+    const { response, keys, endedAtMs } = await confirmOnSteppedClock(() => screen, 2_000);
+    rows.push([label, response.type, endedAtMs, keys]);
+  }
+  assert.deepEqual(rows, [["brief held after the Enter", "prompt.accepted", 2_000, [["enter"]]], ["box empty throughout", "prompt.accepted", 2_000, []]]);
+});
+
+void test("a brief held after the Enter is reported held without spending the rest of the window", async () => {
+  const { response, keys, endedAtMs } = await confirmOnSteppedClock(() => `\n\u203a Print the marker exactly.\n${composerFooter}`);
+  assert.partialDeepStrictEqual(response, { type: "prompt.pending", promptInComposer: true });
+  assert.deepEqual(keys, [["enter"]]);
+  // At most one delivery timeout after the Enter, then one more waiting for the start.
+  assert.ok(endedAtMs <= 10_000, `ended at ${String(endedAtMs)} ms`);
+});
