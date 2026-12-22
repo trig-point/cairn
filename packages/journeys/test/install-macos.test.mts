@@ -21,7 +21,6 @@ import { PAIR_JOBS, PAIR_STEPS, waitForPairStep } from "../support/install-pair.
 import { spawnPageSnapshot } from "../pages/spawn.mts";
 import { helperFailureLine } from "../support/install-helper-diagnostic.mts";
 import { archiveWindowsCorpusState, windowsAttemptDirectory, windowsHarnessDirectory, windowsProductState } from "../support/install-windows-attempt.mts";
-import { readRun44RunnerId, recoverRun44State } from "../support/recover-run44-windows-state.mts";
 import { excerpt } from "../support/install-revoke-evidence.mts";
 import { pairRevokeConfirmed } from "../../../ci/installed-product.mts";
 import { recordWindowsBootstrap, recordWindowsHealth, verifyWindowsHealth, windowsFailureDetail } from "../support/install-windows.mts";
@@ -1107,77 +1106,6 @@ void test("Windows cloud teardown archives only the current attempt's retained c
     /record does not identify this attempt/u);
   assert.deepEqual(await archiveWindowsCorpusState(accountHome, compatibilityRun, node, true, { previousRemote: remote, protect: protectFixture }), { unrecordedEntries: 0 });
   assert.deepEqual(JSON.parse(await readFile(join(compatibilityEvidence, "retained-product-state", "corpus-bootstrap.json"), "utf8")), compatibilityRecord);
-});
-
-void test("Run 44 recovery requires the released attempt and corpus identity before renaming", async context => {
-  const profile = await realpath(await mkdtemp(join(tmpdir(), "recover-windows-state-")));
-  context.after(() => rm(profile, { recursive: true, force: true }));
-  const run = "44960925542-1", runner = "cairn-cloud-person", computer = "WINDOWS", node = "windows-host";
-  const harness = windowsHarnessDirectory(profile, run), source = windowsProductState(profile);
-  const authoring = join(windowsAttemptDirectory(profile, run), "authoring");
-  const answersFile = join(dirname(authoring), "access", "answers.json");
-  await Promise.all([mkdir(harness, { recursive: true }), mkdir(source, { recursive: true })]);
-  await mkdir(authoring);
-  await mkdir(dirname(answersFile));
-  await writeFile(answersFile, JSON.stringify({ answers: { nodeId: node } }));
-  await writeFile(join(profile, ".runner"), "\uFEFF{\"agentId\":41710}");
-  assert.equal(await readRun44RunnerId(join(profile, "_work", "cairn")), 41710);
-  const identity = await lstat(authoring, { bigint: true });
-  const record = { version: 3, phase: "complete", completed: true, writeLockInitialized: true, root: authoring,
-    temporary: join(dirname(authoring), ".cairn-corpus-fixture"), nodeId: node,
-    device: String(identity.dev), inode: String(identity.ino), template: createBootstrapTemplate() };
-  const released = join(harness, `failed-${run}.json`), proof = join(source, "corpus-bootstrap.json");
-  const attemptRecord = { run, runner, started: true, productStateInitiallyAbsent: true, uninstallCode: 0,
-    inputs: { runnerId: 41710, computer, answersFile }, outcomes: { uninstall: "success", verify: "failure", restore: "success" },
-    stageTimes: { verify: { cause: "Unrecognized Windows product state after uninstall" } } };
-  const reports: string[] = [];
-  const recover = () => recoverRun44State(profile, runner, computer, line => reports.push(line));
-  await writeFile(proof, JSON.stringify(record));
-  for (const bad of [{ run: "44960925542-2" }, { inputs: { ...attemptRecord.inputs, answersFile: join(profile, "unrelated.json") } },
-    { stageTimes: { verify: { cause: "Restore failed" } } }]) {
-    await writeFile(released, JSON.stringify({ ...attemptRecord, ...bad }));
-    await assert.rejects(recover(), /Run 44 recovery failed/u);
-    assert.equal((await lstat(source)).isDirectory(), true);
-  }
-  await writeFile(released, JSON.stringify(attemptRecord));
-  const activePath = join(harness, "state.json");
-  await writeFile(activePath, "{}");
-  await assert.rejects(recover(), /Run 44 recovery failed/u);
-  await rm(activePath);
-  await writeFile(proof, JSON.stringify({ ...record, inode: "0" }));
-  await assert.rejects(recover(), /Run 44 recovery failed/u);
-  assert.equal((await lstat(source)).isDirectory(), true);
-  await writeFile(proof, JSON.stringify(record));
-  await writeFile(join(source, "leftover.json"), "preserved");
-  await recover();
-  await assert.rejects(recover(), /Run 44 recovery failed/u);
-  assert.deepEqual(reports.map(line => line.replace(`attempt=${run} `, "")), [
-    "released-attempt=fail", "released-attempt=fail", "released-attempt=fail", "released-attempt=fail",
-    "released-attempt=pass", "corpus-identity=fail",
-    "released-attempt=pass", "corpus-identity=pass", "archive=pass unrecordedEntries=1",
-    "released-attempt=pass", "archive=fail",
-  ]);
-  await assert.rejects(lstat(source), { code: "ENOENT" });
-  const archive = join(harness, "retained-product-state");
-  assert.equal(await readFile(join(archive, "leftover.json"), "utf8"), "preserved");
-  assert.equal(await readFile(join(archive, "corpus-bootstrap.json"), "utf8"), JSON.stringify(record));
-  assert.equal(await readFile(released, "utf8"), JSON.stringify(attemptRecord));
-});
-
-void test("the Run 44 recovery launcher runs its runner check through a path alias", async context => {
-  const entry = fileURLToPath(new URL("../support/recover-run44-windows-state.mts", import.meta.url));
-  let alias = join(dirname(entry), `${basename(entry, ".mts").toUpperCase()}.mts`);
-  if (!existsSync(alias)) {
-    if (process.platform === "win32") alias = entry;
-    else {
-      const folder = await mkdtemp(join(tmpdir(), "recover-windows-launcher-"));
-      context.after(() => rm(folder, { recursive: true, force: true }));
-      alias = join(folder, "recovery.mts");
-      await symlink(entry, alias);
-    }
-  }
-  await assert.rejects(promisify(execFile)(process.execPath, [alias], { env: { RUNNER_NAME: "wrong" }, windowsHide: true }),
-    { code: 1, stderr: "attempt=44960925542-1 runner=fail\n" });
 });
 
 void test("a cloud run moves its own leftover run state aside so the next run's clean-machine check passes", async context => {

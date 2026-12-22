@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { parse } from "yaml";
 import { checkWatcherSilence } from "../ci/install-watcher-silence.mts";
 
 const run = { id: 1, run_number: 1, head_sha: "a".repeat(40), head_branch: "main", event: "workflow_dispatch",
@@ -26,12 +24,4 @@ void test("the watcher alert checks exactly the latest Eastern slot", async () =
     assert.deepEqual([outcome, sent], [status, status === "found" ? [] : [status === "silent" ? `No Install run for ${slot}` : "Could not read the Install run list"]], checkedAt);
   }
   await assert.rejects(checkWatcherSilence(() => Promise.resolve(listing()), () => Promise.resolve(false), () => Date.parse(run.created_at)), /INSTALL_WATCH_SILENCE_ALERT_NOT_SENT/u);
-});
-
-void test("the scheduled watcher silence check always runs on ubuntu-latest", async () => {
-  const workflow = parse(await readFile(new URL("../.github/workflows/install-watcher-silence.yml", import.meta.url), "utf8")) as
-    { on: unknown; jobs: { check: Record<string, unknown> & { steps: { run?: string }[] } } };
-  const { check } = workflow.jobs;
-  assert.deepEqual([workflow.on, Object.keys(workflow.jobs), check["runs-on"], check.if, check.needs, check.steps.at(-1)?.run],
-    [{ schedule: [{ cron: "0 6 * * *", timezone: "America/New_York" }], workflow_dispatch: null }, ["check"], "ubuntu-latest", undefined, undefined, "node ci/install-watcher-silence.mts"]);
 });

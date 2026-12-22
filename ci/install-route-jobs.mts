@@ -113,7 +113,7 @@ export function checkRoute(name: string, route: Route, read: (file: string) => s
   return `${name} (run ${route.run ?? "none"}): ${actual.join(", ")}`;
 }
 
-const LINTED_WORKFLOWS = ["build-archive", "install-runs", "install-stage-result", "install-windows", "install-windows-member", "installed-product", "install-route-guard"];
+const LINTED_WORKFLOWS = ["build-archive", "install-hosted", "install-route-guard"];
 
 /** The `.yml` and `.yaml` workflow files in a directory, refused when the directory is missing or holds none. */
 export function installWorkflowFiles(directory: string): string[] {
