@@ -54,6 +54,8 @@ export type DiagramNode = {
   readonly kind?: "card" | "group";
   readonly chips?: readonly { readonly text: string; readonly tone: ChipTone; readonly title?: string }[];
   readonly muted?: boolean;
+  /** A button on the title row, drawn only when the diagram has an onAction. `label` is its accessible name. */
+  readonly action?: { readonly text: string; readonly label: string };
 };
 
 export type DiagramEdge = {
@@ -69,6 +71,8 @@ export type DiagramProps = {
   readonly preset: DiagramPreset;
   readonly label: string;
   readonly onOpen: (id: string) => void;
+  /** Runs when a node's action button is used; the node is not opened as well. */
+  readonly onAction?: (id: string) => void;
   /** Centers this node on first layout instead of fitting the whole diagram. */
   readonly focusId?: string;
   /**
