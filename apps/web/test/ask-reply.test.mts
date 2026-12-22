@@ -322,7 +322,10 @@ void test("a pull request link in an ask shows the same hover", () => {
         pullRequest: { title: TITLE, state: "open", checks: { state: "passed", counts: { passed: 3, failed: 0, skipped: 0, running: 0 } }, reviewDecision: "approved" },
       },
     }));
-    await page.locator('a[data-pull-request-link="Owner/Name#157"]').hover();
+    const link = page.locator(`a[href="${GITHUB_WEB_ORIGIN}/Owner/Name/pull/157"]`);
+    await link.waitFor();
+    assert.equal(await link.getAttribute("data-pull-request-link"), "Owner/Name#157");
+    await link.hover();
     await advance(page, 250);
     const box = page.locator("[data-pull-request-popover][data-state=open]");
     await box.filter({ hasText: TITLE }).filter({ hasText: "Approved" }).filter({ hasText: "3 passed" }).waitFor();
