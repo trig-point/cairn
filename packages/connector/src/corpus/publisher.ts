@@ -1,6 +1,6 @@
 import type { CorpusWriteActionPayload, CorpusWriteActionResult } from "@cairn/contract/fleet";
 import { callPublisherTool, type PublisherCallOptions, type PublisherCommand } from "./mcp-stdio.ts";
-import { interpretPublisherReply, publisherToolCall } from "./publisher-reply.ts";
+import { interpretPublisherReply, publisherReplyKind, publisherToolCall } from "./publisher-reply.ts";
 
 /** The canonical machine's corpus writer. A connector without one never offers corpus.write. */
 export interface CorpusPublisherPort {
@@ -59,12 +59,13 @@ export class McpStdioCorpusPublisher implements CorpusPublisherPort {
       {
         // A refusal needs no audit line; a success is decided once its own audit line has arrived.
         isConclusive: (soFar) => {
-          const result = interpretPublisherReply(payload.kind, soFar);
-          return soFar.isError || result.outcome === "written" || result.outcome === "knowledge-recorded";
+          const result = interpretPublisherReply(publisherReplyKind(payload), soFar);
+          return soFar.isError || result.outcome === "written" || result.outcome === "knowledge-recorded"
+            || result.outcome === "knowledge-topic-named";
         },
         ...(this.#scheduleKill === undefined ? {} : { scheduleKill: this.#scheduleKill }),
       },
     );
-    return interpretPublisherReply(payload.kind, call);
+    return interpretPublisherReply(publisherReplyKind(payload), call);
   }
 }

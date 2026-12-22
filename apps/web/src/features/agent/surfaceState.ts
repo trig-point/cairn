@@ -60,7 +60,7 @@ export interface SendDisabledReasonProps {
   // A path the client cannot deliver on, which outranks a lease or a feed
   // because those clear on their own and this one waits on a build.
   unavailableReason?: string | undefined;
-  /** False below protocol 31, where input cannot take control, so the tab takes over first. Omitted means true. */
+  /** False while the page is not connected, when input cannot take control. Omitted means true. */
   takeoverAvailable?: boolean | undefined;
 }
 

@@ -622,6 +622,8 @@ export class FleetConnector {
         : this.knowledgeRecordLink !== link ? "the sidecar" : undefined,
       knowledgeReadUpgrade: (link) => this.offeredKnowledgeReadLink !== link ? "this machine's connector"
         : this.knowledgeReadLink !== link ? "the sidecar" : undefined,
+      knowledgeNameTopicUpgrade: (link) => this.offeredKnowledgeNameTopicLink !== link ? "this machine's connector"
+        : this.knowledgeNameTopicLink !== link ? "the sidecar" : undefined,
       knowledgeQuizUpgrade: (link) => this.offeredKnowledgeQuizLink !== link ? "this machine's connector"
         : this.knowledgeQuizLink !== link ? "the sidecar" : undefined,
       knowledgeTopicListUpgrade: (link) => this.offeredKnowledgeTopicListLink !== link ? "this machine's connector"
@@ -986,6 +988,8 @@ export class FleetConnector {
   private knowledgeReadLink: OwnedSocket | undefined;
   private offeredKnowledgeTopicListLink: OwnedSocket | undefined;
   private knowledgeTopicListLink: OwnedSocket | undefined;
+  private offeredKnowledgeNameTopicLink: OwnedSocket | undefined;
+  private knowledgeNameTopicLink: OwnedSocket | undefined;
   private offeredKnowledgeQuizLink: OwnedSocket | undefined;
   private knowledgeQuizLink: OwnedSocket | undefined;
   private startRefusalCauseLink: OwnedSocket | undefined;
@@ -1549,6 +1553,7 @@ export class FleetConnector {
       this.offeredKnowledgeRecordLink = hello.type === "connector.hello" && hello.knowledgeRecord === true ? link : undefined;
       this.offeredKnowledgeReadLink = hello.type === "connector.hello" && hello.knowledgeRead === true ? link : undefined;
       this.offeredKnowledgeTopicListLink = hello.type === "connector.hello" && hello.knowledgeTopicList === true ? link : undefined;
+      this.offeredKnowledgeNameTopicLink = hello.type === "connector.hello" && hello.knowledgeNameTopic === true ? link : undefined;
       this.offeredKnowledgeQuizLink = hello.type === "connector.hello" && hello.knowledgeQuiz === true ? link : undefined;
       this.offeredGeminiKindLink = hello.type === "connector.hello" && hello.geminiKind === true ? link : undefined;
       this.offeredLaunchProofLink = hello.type === "connector.hello" && hello.startLaunchProof === true ? link : undefined;
@@ -1853,7 +1858,7 @@ export class FleetConnector {
     const frame = {
       type: "connector.hello",
       ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(),
-        managedPlacement: 1 as const, knowledgeRecord: true as const, knowledgeRead: true as const, knowledgeTopicList: true as const, knowledgeQuiz: true as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
+        managedPlacement: 1 as const, knowledgeRecord: true as const, knowledgeRead: true as const, knowledgeTopicList: true as const, knowledgeQuiz: true as const, knowledgeNameTopic: true as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
       ...this.advertisedGeminiHello(control),
       protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       forkCommit: this.options.daemon.forkCommit,
@@ -2243,6 +2248,7 @@ export class FleetConnector {
     this.knowledgeRecordLink = frame.knowledgeRecord === true ? link : undefined;
     this.knowledgeReadLink = frame.knowledgeRead === true ? link : undefined;
     this.knowledgeTopicListLink = frame.knowledgeTopicList === true ? link : undefined;
+    this.knowledgeNameTopicLink = frame.knowledgeNameTopic === true ? link : undefined;
     this.knowledgeQuizLink = frame.knowledgeQuiz === true ? link : undefined;
     this.bindGeminiKind(link, frame.geminiKind);
     this.directorRoleLink = frame.directorRole === true ? link : undefined;

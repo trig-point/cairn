@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { chmod, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { connect } from "node:net";
+import { connect, createServer } from "node:net";
 import { once } from "node:events";
 import { hkdfSync, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -61,7 +61,7 @@ async function fixture(context: TestContext) {
   return { stateRoot, credentialPath, closeBeforeRemove };
 }
 
-void privateFixtureTest("local review history preserves fleet read and record replies", options, async context => {
+void privateFixtureTest("local review history preserves fleet read and record replies, and turns away a fifth client as busy", options, async context => {
   const paths = await fixture(context);
   const seen: ReviewHistoryOperation[] = [];
   const recorded = { outcome: "tool-result", result: {
@@ -81,6 +81,23 @@ void privateFixtureTest("local review history preserves fleet read and record re
   } finally { await listener.close(); }
   const stopped: LocalReviewHistoryResult = { kind: "local-unavailable", reason: "stopped" };
   assert.deepEqual(await requestLocalReviewHistory(paths, query), stopped);
+
+  // A fresh listener, so no earlier request can still be holding one of its four places.
+  const full = await startLocalReviewHistoryListener(paths, credential, () => assert.fail("unexpected dispatch"));
+  const held: Array<ReturnType<typeof connect>> = [];
+  context.after(async () => {
+    for (const raw of held) raw.destroy();
+    await full.close();
+  });
+  const path = localReviewSocketPath(paths.stateRoot);
+  const domain = localReviewAuthDomain(path, credential.nodeId);
+  for (let count = 0; count < 4; count++) {
+    const raw = connect(path);
+    held.push(raw);
+    raw.write(`${domain} client ${randomBytes(32).toString("hex")}\n`);
+    assert.match(await readLocalLine(raw, 1024), / server /u);
+  }
+  assert.deepEqual(await requestLocalReviewHistory(paths, query), { kind: "local-unavailable", reason: "busy" });
 });
 
 void privateFixtureTest("the local exchange refuses non-finite numbers in requests and replies", options, async context => {
@@ -151,6 +168,19 @@ void privateFixtureTest("a wrong local credential never dispatches a history ope
   } finally { await listener.close(); }
   await assert.rejects(startLocalReviewHistoryListener(paths, credential, () => Promise.resolve({ outcome: "delivery-unconfirmed" })),
     /credential mismatch/u);
+});
+
+void test("a line read on an already closed socket rejects", options, async context => {
+  const server = createServer(client => client.destroy());
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address !== null && typeof address === "object");
+  const raw = connect(address.port, "127.0.0.1");
+  context.after(() => { raw.destroy(); server.close(); });
+  await once(raw, "close");
+  // A signal that never aborts, so only the reader's own look at the socket can settle it.
+  await assert.rejects(readLocalLine(raw, 1024, new AbortController().signal), /local-socket-ended/u);
 });
 
 void privateFixtureTest("a lost local write reply remains unconfirmed and leaves the fleet slot occupied", options, async context => {

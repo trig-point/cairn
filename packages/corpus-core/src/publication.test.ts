@@ -112,7 +112,6 @@ describe("derivePublication", () => {
 			"sidecar-not-configured",
 			"sidecar-unreachable",
 			"sidecar-refused-hello",
-			"sidecar-predates-publication",
 			"sidecar-timeout",
 			"sidecar-reply-invalid",
 			"sidecar-error",

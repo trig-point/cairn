@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A publisher that answers like the real one and then stays alive, as a warm-up thread can keep it.
 // FAKE_PUBLISHER_MODE: "written" (audit line, then reply), "reply-then-audit" (audit line on a later tick),
-// "split-audit" (audit line in two stderr writes around the reply), "refusal", "silent" (never answers), or
+// "split-audit" (audit line in two stderr writes around the reply), "named" (a topic naming receipt), "refusal", "silent" (never answers), or
 // "budget" (refuses with the budget it was given and its own process start time).
 // For the AIDB research_rule_claim tool: FAKE_RULE_RECORD (JSONL of every request), FAKE_RULE_RESULT (the reply
 // text) and FAKE_RULE_MODE ("crash", "silent", "error", or any other value, such as "reply", to answer).
@@ -38,6 +38,13 @@ for await (const line of input) {
     if (text === undefined) throw new Error("FAKE_RULE_RESULT is required");
     process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: request.id,
       result: { content: [{ type: "text", text }], isError: process.env.FAKE_RULE_MODE === "error" } })}\n`);
+    continue;
+  }
+  if (mode === "named") {
+    const receipt = { topicId: "11111111-1111-4111-8111-111111111111", alreadyRecorded: false };
+    process.stderr.write(`[cairn-mcp audit] ${JSON.stringify({ tool: "knowledge_name_topic", outcome: "knowledge-topic-named", receipt })}\n`);
+    process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: request.id,
+      result: { isError: false, content: [{ type: "text", text: JSON.stringify(receipt) }], structuredContent: receipt } })}\n`);
     continue;
   }
   const reply = mode === "refusal"

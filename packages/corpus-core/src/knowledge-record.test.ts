@@ -12,7 +12,7 @@ import {shortHostname} from "./corpus-write-guard.ts";
 import {NodeCorpusWriteLock} from "./corpus-write-lock-node.ts";
 import {CorpusReadRefusedError} from "./errors.ts";
 import {knowledgeReadHandler} from "./knowledge-read.ts";
-import {registerKnowledgeRecord} from "./knowledge-record.ts";
+import {registerKnowledgeNameTopic, registerKnowledgeRecord} from "./knowledge-record.ts";
 
 const attestation = {
 	subject: {kind: "topic", topic: {name: "Raft", corpus_slug: "raft", new_topic_confirmed: true}},
@@ -27,6 +27,9 @@ let call: (input: unknown) => Promise<CallToolResult>;
 let accepts: (input: unknown) => boolean;
 let schema: z.ZodType;
 let resolveHostRoot: () => Promise<string>;
+let nameTopic: (input: unknown) => Promise<CallToolResult>;
+let acceptsNaming: (input: unknown) => boolean;
+let nameUnparsed: (input: unknown) => Promise<CallToolResult>;
 
 beforeEach(async () => {
 	scratch = await realpath(await mkdtemp(join(tmpdir(), "cairn-knowledge-record-")));
@@ -40,6 +43,12 @@ beforeEach(async () => {
 	vi.stubEnv("CAIRN_CORPUS_WRITE_LOCK_DB", join(scratch, "coordinator", "write-lock.sqlite"));
 	const server = {
 		registerTool(name: string, {inputSchema}: {inputSchema: z.ZodType}, callback: (validated: unknown) => Promise<CallToolResult>) {
+			if (name === "knowledge_name_topic") {
+				nameTopic = (input) => callback(inputSchema.parse(input));
+				acceptsNaming = (input) => inputSchema.safeParse(input).success;
+				nameUnparsed = callback;
+				return;
+			}
 			expect(name).toBe("knowledge_record");
 			schema = inputSchema;
 			call = (input) => callback(inputSchema.parse(input));
@@ -48,6 +57,7 @@ beforeEach(async () => {
 	} as unknown as McpServer;
 	resolveHostRoot = () => Promise.resolve(scratch);
 	registerKnowledgeRecord(server, () => resolveHostRoot());
+	registerKnowledgeNameTopic(server, () => resolveHostRoot());
 });
 
 afterEach(async () => {
@@ -145,6 +155,62 @@ it("names an unavailable write lock without creating the knowledge directory", a
 	const result = await call(attestation);
 	expect(result.structuredContent?.code).toBe("knowledge-recorder-unavailable");
 	expect(result.structuredContent?.message).toContain("Nothing was written");
+	await expect(lstat(directory)).rejects.toMatchObject({code: "ENOENT"});
+});
+
+const newTopic = {name: "Raft", corpus_slug: "raft", new_topic_confirmed: true, operator_confirmed: true};
+const identityLog = () => new JsonLinesIdentityStore(join(directory, "identity.jsonl")).load();
+
+it("creates a confirmed topic with no level and returns it again on a repeat", async () => {
+	const first = await nameTopic(newTopic);
+	const repeat = await nameTopic(newTopic);
+	expect(repeat.structuredContent).toEqual({topicId: first.structuredContent?.topicId, alreadyRecorded: true});
+	expect([...(await identityLog()).topics.values()]).toMatchObject([{id: first.structuredContent?.topicId, corpusSlug: "raft"}]);
+	for (const log of ["calibration.jsonl", "observations.jsonl"]) {
+		await expect(lstat(join(directory, log))).rejects.toMatchObject({code: "ENOENT"});
+	}
+	const read = await knowledgeReadHandler(() => Promise.resolve(scratch))({topic: {corpus_slug: "raft"}});
+	const answer = JSON.parse(read.content[0].text) as {status: string; reason?: string};
+	expect(answer).toMatchObject({status: "no-data"});
+	expect(answer.reason).not.toBe("unknown-topic");
+});
+
+it("adds a confirmed name to a picked topic, with no observation, and audits it", async () => {
+	const {structuredContent} = await nameTopic(newTopic);
+	const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+	try {
+		const result = await nameTopic({name: "Raft consensus", topic_id: structuredContent?.topicId, operator_confirmed: true});
+		expect(result.structuredContent).toEqual({topicId: structuredContent?.topicId, alreadyRecorded: false});
+		expect(write.mock.calls.map(([line]) => String(line)).join(""))
+			.toMatch(/"tool":"knowledge_name_topic".*"outcome":"knowledge-topic-named"/u);
+	} finally {
+		write.mockRestore();
+	}
+	expect([...(await identityLog()).topics.values()]).toMatchObject([{surfaceForms: ["Raft consensus"]}]);
+	await expect(lstat(join(directory, "observations.jsonl"))).rejects.toMatchObject({code: "ENOENT"});
+});
+
+it("refuses an added name whose topic id is no topic id, creating nothing", async () => {
+	const result = await nameUnparsed({name: "Raft", topic_id: "not-a-topic-id", operator_confirmed: true});
+	expect(result.structuredContent).toMatchObject({code: "unknown-topic"});
+	await expect(lstat(join(directory, "identity.jsonl"))).rejects.toMatchObject({code: "ENOENT"});
+});
+
+it("refuses either naming action without the operator's confirmation", () => {
+	const added = {name: "Raft", topic_id: "11111111-1111-4111-8111-111111111111", operator_confirmed: true};
+	for (const input of [newTopic, added]) {
+		expect(acceptsNaming(input)).toBe(true);
+		expect(acceptsNaming({...input, operator_confirmed: undefined})).toBe(false);
+		expect(acceptsNaming({...input, operator_confirmed: false})).toBe(false);
+	}
+	expect(acceptsNaming({...newTopic, new_topic_confirmed: undefined})).toBe(false);
+	expect(acceptsNaming({...added, new_topic_confirmed: true})).toBe(false);
+	expect(acceptsNaming({...added, surface_forms: ["Paxos"]})).toBe(false);
+});
+
+it("refuses secret text in another name before creating the knowledge directory", async () => {
+	const result = await nameTopic({...newTopic, surface_forms: ["password=" + "R".repeat(20)]});
+	expect(result.structuredContent).toMatchObject({code: "knowledge-text-refused"});
 	await expect(lstat(directory)).rejects.toMatchObject({code: "ENOENT"});
 });
 

@@ -127,6 +127,7 @@ export {
 export {
   KnowledgeRecorderError,
   recordKnowledgeStatement,
+  recordNewTopic,
   recordTopicName,
   type CalibrationOutcome,
   type KnowledgeRecorderDependencies,

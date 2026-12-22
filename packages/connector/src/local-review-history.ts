@@ -10,7 +10,7 @@ import {
   reviewHistoryOperationId, type LocalReviewJudgeReply, type LocalReviewJudgeRequest, type MachineCredential,
   type ReviewHistoryOperation, type ReviewHistoryResult,
 } from "@cairn/contract/fleet";
-import { authenticateLocalClient, authenticateLocalServer, closeServer, listenOwnerOnly, prepareOwnerOnlySocket } from "./local-socket.ts";
+import { authenticateLocalClient, authenticateLocalServer, closeServer, listenOwnerOnly, LocalListenerDropped, prepareOwnerOnlySocket } from "./local-socket.ts";
 import { openReviewFrame, reviewHistoryDomain, sealReviewFrame } from "./local-review-frame.ts";
 import { localJudgeBudgetMs, paidJudgeResponseMs, subscriptionJudgeResponseMs } from "./local-review-judge.ts";
 import { loadSpawnRelayKey } from "./spawn-relay.ts";
@@ -89,6 +89,11 @@ async function waitForLocalIO<Result>(signal: AbortSignal | undefined, work: () 
       return work();
     }),
   ]).finally(() => wait.abort());
+}
+
+function unreachedReason(error: unknown, dialing: boolean): LocalReviewUnavailable["reason"] {
+  if (error instanceof LocalListenerDropped) return "busy";
+  return dialing && missingSocket(error) ? "stopped" : "auth";
 }
 
 function finiteJsonNumber(_key: string, value: unknown): unknown {
@@ -188,7 +193,7 @@ export async function requestLocalReviewHistory(paths: LocalPaths, input: Review
     return decode(bytes) ?? decodeFailure(bytes) ?? unconfirmed();
   } catch (error) {
     if (state === "sent" || input.name === "review_judge_round" && input.subscription === 1) return unconfirmed();
-    return { kind: "local-unavailable", reason: state === "dial" && missingSocket(error) ? "stopped" : "auth" };
+    return { kind: "local-unavailable", reason: unreachedReason(error, state === "dial") };
   } finally { key?.fill(0); socket?.destroy(); }
 }
 

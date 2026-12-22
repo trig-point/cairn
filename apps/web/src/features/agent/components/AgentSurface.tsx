@@ -456,7 +456,7 @@ interface AgentSurfaceBaseProps {
   onSendEffortKey?: SendEffortKey | undefined;
   /** Whether the prompt composer offers images; the answer route never does. */
   attachmentsAvailable?: boolean;
-  /** False below protocol 31, where input cannot take control. Omitted means true. */
+  /** False until the page has connected, when input cannot take control. Omitted means true. */
   takeoverAvailable?: boolean;
   onKillCancel?: () => void;
   onKillConfirm?: () => void;

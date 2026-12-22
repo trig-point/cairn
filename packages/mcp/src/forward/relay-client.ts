@@ -6,7 +6,7 @@
 import {connect, type Socket} from "node:net";
 
 import {retryConnect, type RetryClock} from "@cairn/contract/connect-retry";
-import {isQuizEvent, KNOWLEDGE_READ_UPGRADE_REQUIRED, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, MAX_CORPUS_READ_REPLY_BYTES, parseCorpusReadLocalReply, parseCorpusRelayLocalReply, type CorpusReadLocalRequest, type CorpusRelayLocalReply, type CorpusRelayLocalRequest} from "@cairn/contract/fleet";
+import {isQuizWrite, isTopicNaming, KNOWLEDGE_READ_UPGRADE_REQUIRED, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, MAX_CORPUS_READ_REPLY_BYTES, parseCorpusReadLocalReply, parseCorpusRelayLocalReply, type CorpusReadLocalRequest, type CorpusRelayLocalReply, type CorpusRelayLocalRequest} from "@cairn/contract/fleet";
 
 import type {RelayTarget} from "./route.ts";
 
@@ -28,17 +28,19 @@ const RELAY_DOWN_CODES = new Set(["ENOENT", "ECONNREFUSED"]);
 function replyRecord(reply: CorpusRelayLocalReply): Record<string, unknown> {
 	if (reply.result.outcome === "written") return {type: "corpus.written", ...reply.result.written};
 	if (reply.result.outcome === "knowledge-recorded") return {type: "corpus.knowledge-recorded", receipt: reply.result.receipt};
+	if (reply.result.outcome === "knowledge-topic-named") return {type: "corpus.knowledge-topic-named", receipt: reply.result.receipt};
 	if (reply.result.outcome === "knowledge-refused") return {type: "error", ...reply.result.refusal};
 	const {code, message, corpusWriteRefusal} = reply.result;
 	return {type: "error", code, message, ...(corpusWriteRefusal === undefined ? {} : {corpusWriteRefusal})};
 }
 
-/** An older connector rejects the knowledge record kind, or a quiz answer's statement, before sending. */
+/** An older connector rejects the knowledge record kind, or a newer statement shape, before sending. */
 function rejectedAsUnknown({payload}: CorpusRelayLocalRequest, {sent, operationId, result}: CorpusRelayLocalReply): boolean {
 	if (payload.kind !== "knowledge-record" || sent || operationId !== undefined
 		|| result.outcome !== "error" || result.code !== "validation-failed") return false;
 	return result.message === "Uplink corpus relay payload field kind is not one of write, update, handoff-create, topic-proposal. Nothing was sent."
-		|| isQuizEvent(payload.statement.event) && result.message === "Invalid knowledge statement. Nothing was sent.";
+		|| (isTopicNaming(payload.statement) || isQuizWrite(payload.statement))
+			&& result.message === "Invalid knowledge statement. Nothing was sent.";
 }
 
 export async function exchangeCorpusRelay(
