@@ -53,6 +53,7 @@ void test("the layout route saves only an operator's same-origin POST of one rep
   assert.equal(await send(setting, { origin }), 403);
   assert.equal(await send(setting, headers), 403);
   assert.equal(await send(setting, { ...headers, origin: "null" }), 403);
+  assert.equal(await send(setting, { ...headers, origin: origin.replace("//", "//foreign.") }), 403);
   assert.equal(await send(undefined, { ...headers, origin }, "GET"), 405);
   for (const body of [{ ...setting, layout: "radial" }, { ...setting, repository: "Owner/Name" }, { ...setting, other: 1 }, { layout: "force" }]) {
     assert.equal(await send(body), 400, JSON.stringify(body));

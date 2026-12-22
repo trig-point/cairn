@@ -1,35 +1,16 @@
-import { useRef, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
-import { saveRepositoryLayout, type RepositoryLayout, type RepositoryRow } from "@cairn/contract";
+import type { RepositoryRow } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
 import { formatEastern } from "../../shared/easternTime.ts";
 import { ArchitectureMap } from "./ArchitectureMap.tsx";
 import { cairnArchitecture } from "./cairnArchitecture.ts";
 import { fileAtCommit, fileOnMain, type ArchitectureSearch } from "./levels.ts";
-import { useRepositoryMap, type HostAccess, type ListedRepository } from "./repositoryQueries.ts";
+import { useLayoutSetting, useRepositoryMap, type HostAccess, type ListedRepository } from "./repositoryQueries.ts";
 
 type MapProps = {
   readonly search: ArchitectureSearch;
   readonly onNavigate: (search: ArchitectureSearch) => void;
 };
-
-/** The chosen layout applies at once; a failed save reverts to the last one the host accepted. */
-function useLayoutSetting(repository: string, accessToken: string | undefined, stored: RepositoryLayout | undefined) {
-  const [chosen, setChosen] = useState<RepositoryLayout>();
-  const confirmed = useRef<RepositoryLayout>(undefined);
-  const save = useMutation({
-    // Saves of one repository are sent in the order chosen.
-    scope: { id: `repository-layout ${repository}` },
-    mutationFn: (layout: RepositoryLayout) => saveRepositoryLayout({ repository, layout, accessToken }),
-    onSuccess: (_reply, layout) => { confirmed.current = layout; },
-  });
-  const choose = (layout: RepositoryLayout) => {
-    setChosen(layout);
-    save.mutate(layout, { onError: () => { setChosen(confirmed.current); } });
-  };
-  return { layout: chosen ?? stored ?? "layered", choose, failed: save.isError };
-}
 
 function LayoutSelect({ layout, choose, failed }: ReturnType<typeof useLayoutSetting>): React.JSX.Element {
   return (

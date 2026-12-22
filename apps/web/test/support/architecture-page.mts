@@ -66,7 +66,7 @@ export type Host = {
   refusesSaves?: boolean;
 };
 
-/** Stands in for the host's two routes and returns what the page asked, in order. */
+/** Stands in for the host's three routes and returns what the page asked, in order. */
 export async function serveHost(page: Page, host: Host): Promise<string[]> {
   const asked: string[] = [];
   await page.route("**/api/architecture/**", (route) => {

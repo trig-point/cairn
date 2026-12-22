@@ -300,4 +300,11 @@ void test("a repository's layout is answered with its map, Cairn's with no sight
   assert.equal(await maps.setLayout("owner/other", "force"), "unknown");
   assert.equal((await store.layouts())?.has("owner/other"), false);
   await maps.settled();
+  const directory = await mkdtemp(join(tmpdir(), "cairn-unwritten-layout-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const folder = join(directory, "store");
+  const unwritable = new RepositoryMaps({ store: new ArchitectureStore(join(folder, "store.json"), () => {}), diagnostics: () => {} });
+  assert.equal((await unwritable.open(CAIRN)).kind, "map");
+  await writeFile(folder, "a file, so nothing can be made under it");
+  assert.equal(await unwritable.setLayout(CAIRN, "force"), "unwritten");
 });

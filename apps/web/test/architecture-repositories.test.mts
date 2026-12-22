@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { after, before } from "node:test";
 import { chromium, type Browser, type Locator, type Page } from "playwright";
-import { REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
+import { REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
@@ -198,10 +198,8 @@ void test("Cairn is listed and draws its bundled map when the host's list cannot
     await stepUntil(page, node(page, "widget"));
     // A map that is taken down and drawn again would lose this mark.
     await page.locator("[data-architecture-map]").evaluate((drawn) => drawn.setAttribute("data-first-drawing", ""));
-    const second = page.waitForResponse((response) => response.url().includes(REPOSITORY_MAP_PATH));
-    const reread = page.waitForResponse((response) => response.url().endsWith(REPOSITORY_LIST_PATH));
-    await page.clock.runFor(REFRESH_RECHECK_MS);
-    await Promise.all([second, reread]);
+    // The recheck may already have run, so this waits for what was asked. The third list read follows the second map reply.
+    while (asked.filter((entry) => entry === REPOSITORY_LIST_PATH).length < 3) await page.clock.runFor(10);
     await askSentinel(page);
     await page.clock.runFor(100);
     assert.equal(await page.locator("[data-first-drawing]").count(), 1);
@@ -265,8 +263,9 @@ void test("a link with a level and no repository shows Cairn's map and asks the 
 void test("each repository keeps its own layout, and Cairn's map is not drawn before the host has said which", async () => {
   const host: Host = { rows: ROWS, maps: { [CAIRN_SOURCE_REPOSITORY]: NO_COPY, [OLD]: DRAWABLE }, layouts: { [CAIRN_SOURCE_REPOSITORY]: "force" } };
   await onHost(host, "/architecture", async (page) => {
+    await stepUntil(page, repositoryRow(page, OLD));
     await openMap(page, OLD);
-    await node(page, "widget").waitFor();
+    await stepUntil(page, node(page, "widget"));
     assert.equal(await layoutSelect(page).inputValue(), "layered");
     let answer = () => {};
     const held = new Promise<void>((resolve) => { answer = resolve; });
@@ -275,15 +274,18 @@ void test("each repository keeps its own layout, and Cairn's map is not drawn be
       await route.fallback();
     });
     await page.getByRole("link", { name: "Repositories" }).click();
+    await stepUntil(page, repositoryRow(page, OLD));
     const asked = page.waitForRequest((request) => request.url().includes(REPOSITORY_MAP_PATH));
     await openMap(page, CAIRN_SOURCE_REPOSITORY);
     await asked;
-    await page.getByText("Loading the map.").waitFor();
+    await stepUntil(page, page.getByText("Loading the map."));
     assert.equal(await page.locator(".react-flow__node").count(), 0);
+    const answered = page.waitForResponse((response) => response.url().includes(REPOSITORY_MAP_PATH));
     answer();
-    await node(page, "cairn").waitFor();
+    await answered;
+    await stepUntil(page, node(page, "cairn"));
     assert.equal(await layoutSelect(page).inputValue(), "force");
-  });
+  }, true);
 });
 
 void test("Cairn's map is drawn Layered when the request for its layout gets no answer", async () => {
@@ -307,4 +309,50 @@ void test("Cairn's map is drawn Layered when the request for its layout gets no 
   } finally {
     await context.close();
   }
+});
+
+void test("a map opened again while or after its layout is saved shows the new layout, and a later one from the host", async () => {
+  const host: Host = { rows: ROWS, maps: { [OLD]: DRAWABLE }, layouts: {} };
+  await onHost(host, `/architecture?repo=${encodeURIComponent(OLD)}`, async (page) => {
+    await node(page, "widget").waitFor();
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    await page.route(`**${REPOSITORY_LAYOUT_PATH}`, async (route) => {
+      await held;
+      await route.fallback();
+    });
+    const reopen = async () => {
+      await page.getByRole("link", { name: "Repositories" }).click();
+      const map = page.waitForResponse((response) => response.url().includes(REPOSITORY_MAP_PATH));
+      await openMap(page, OLD);
+      await map;
+      await node(page, "widget").waitFor();
+      return layoutSelect(page).inputValue();
+    };
+    await layoutSelect(page).selectOption("force");
+    assert.equal(await reopen(), "force", "while the save is pending the host still answers the old layout");
+    const saved = page.waitForResponse((response) => response.url().endsWith(REPOSITORY_LAYOUT_PATH));
+    answer();
+    await saved;
+    assert.equal(await reopen(), "force");
+    // Changed from somewhere else: a reply asked for after the save is the one to believe.
+    host.layouts![OLD] = "layered";
+    await page.getByRole("link", { name: "Repositories" }).click();
+    await openMap(page, OLD);
+    await page.waitForFunction(() => document.querySelector<HTMLSelectElement>('select[aria-label="Repository layout"]')?.value === "layered");
+  });
+});
+
+void test("with the browser offline Cairn's map is still drawn, Layered", async () => {
+  await onHost({ rows: ROWS, maps: { [CAIRN_SOURCE_REPOSITORY]: NO_COPY } }, "/architecture?repo=" + encodeURIComponent(CAIRN_SOURCE_REPOSITORY), async (page) => {
+    // Loaded once online, so the diagram's code is in the page.
+    await node(page, "cairn").waitFor();
+    await page.getByRole("link", { name: "Repositories" }).click();
+    await repositoryRow(page, OLD).waitFor();
+    await page.route("**/api/architecture/**", (route) => route.abort("internetdisconnected"));
+    await page.context().setOffline(true);
+    await openMap(page, CAIRN_SOURCE_REPOSITORY);
+    await node(page, "cairn").waitFor();
+    assert.equal(await layoutSelect(page).inputValue(), "layered");
+  });
 });

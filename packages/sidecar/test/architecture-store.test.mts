@@ -170,10 +170,13 @@ void test("a layout setting is kept per repository, and one that cannot be writt
   const file = join(folder, "store.json");
   const store = new ArchitectureStore(file, report);
   store.record(REPOSITORY, EARLY);
+  const map = { checkedAt: EARLY };
+  store.saveMap(REPOSITORY, map);
   assert.deepEqual([await store.saveLayout(REPOSITORY, "force"), await store.saveLayout("octo/other", "layered")], [true, true]);
   const reopened = new ArchitectureStore(file, report);
   assert.deepEqual([...(await reopened.layouts()) ?? []], [[REPOSITORY, "force"], ["octo/other", "layered"]]);
   assert.deepEqual(await repositories(file), seen(EARLY));
+  assert.deepEqual([...(await reopened.maps()) ?? []], [[REPOSITORY, map]]);
   await rm(folder, { recursive: true });
   await writeFile(folder, "a file, so nothing can be made under it");
   assert.equal(await reopened.saveLayout(REPOSITORY, "layered"), false);
