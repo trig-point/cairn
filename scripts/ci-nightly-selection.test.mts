@@ -12,6 +12,7 @@ const sources = new Map<string, string>(Object.entries({
   "packages/cli/test/setup.test.mts": [
     `import { setup } from "../src/setup.ts";`,
     `import type { Answers } from "../src/answers.ts";`,
+    `import "../src/registered.ts";`,
     `import { fixture } from "./support/fixture.mts";`,
     `import { configSchema } from "@cairn/contract/config";`,
     `import { helper } from "../../connector/src/helper.ts";`,
@@ -30,7 +31,7 @@ void test("a PR diff touching a nightly-only test file runs it on its listed pla
 });
 
 void test("Windows launches only routed nightly-only files with one Node test worker per package", () => {
-  const cli = ["packages/cli/test/admit.test.mts", "packages/cli/test/admission-application.test.mts"];
+  const cli = ["packages/cli/test/admit.test.mts", "packages/cli/test/backup-run.test.mts"];
   const sidecar = "packages/sidecar/test/self-revoke.test.mts";
   const entries = readNightlyEntries();
   const launches = nightlyPackageLaunches(selectTouchedNightlyEntries(entries, [...cli, sidecar], "win32"));
@@ -48,11 +49,11 @@ void test("Windows launches only routed nightly-only files with one Node test wo
 });
 
 void test("a PR diff touching a nightly-only test's directly covered source selects that test", () => {
-  for (const source of ["packages/cli/src/setup.ts", "packages/cli/src/answers.ts"]) {
+  for (const source of ["packages/cli/src/setup.ts", "packages/cli/src/answers.ts", "packages/cli/src/registered.ts"]) {
     assert.deepEqual(touched([source]), ["packages/cli/test/setup.test.mts"], source);
   }
   const windowsEntries = readNightlyEntries().filter(entry => entry.platform === "win32");
-  for (const module of ["uninstall-off-machine", "uninstall-files", "uninstall-herdr-signing"]) {
+  for (const module of ["admit", "install-host", "uninstall-services"]) {
     const source = `packages/cli/src/${module}.ts`;
     const testFile = `packages/cli/test/${module}.test.mts`;
     const selected = touchedNightlyFiles([source], windowsEntries, file => readFileSync(join(repositoryRoot, file), "utf8"), scan);
@@ -66,6 +67,23 @@ void test("a diff touching neither a nightly-only test nor its directly covered 
     assert.deepEqual(touched(paths), [], JSON.stringify(paths));
   }
   assert.deepEqual(selectTestFiles(files, entries, "pr", "win32", touched(["packages/cli/src/unrelated.ts"])), ["packages/cli/test/kept.test.mts"]);
+});
+
+// The list may only shrink: to remove an entry, delete it from ci/nightly-only.json and from here.
+const recordedNightlyFiles = [
+  ...["admit", "backup-run", "host-admission-completion", "install-bypass", "install-host", "lane-start", "managed-lane-start", "member-revoke",
+    "setup-cloudflare-tunnel", "setup-parts", "setup-questions", "uninstall-services"].map(name => `packages/cli/test/${name}.test.mts`),
+  "packages/connector/test/corpus-publication-collector.test.mts",
+  "packages/connector/test/gateway-key-retention.test.mts",
+  "packages/sidecar/test/self-revoke.test.mts",
+];
+
+const assertRecorded = (files: readonly string[]) => assert.deepEqual([...files].sort(), [...recordedNightlyFiles].sort());
+
+void test("ci/nightly-only.json lists exactly the recorded files, so no entry is added or swapped", () => {
+  assertRecorded(readNightlyEntries().map(({ file }) => file));
+  assert.doesNotThrow(() => assertRecorded(recordedNightlyFiles.toReversed()));
+  assert.throws(() => assertRecorded([...recordedNightlyFiles, "packages/cli/test/extra.test.mts"]), assert.AssertionError);
 });
 
 void test("an unreadable PR diff touches every nightly-only test", () => {

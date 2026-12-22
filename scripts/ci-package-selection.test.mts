@@ -59,6 +59,9 @@ for (const path of [
   "packages/connector/test/uplink-socket.test.mts",
   "packages/herdr-client/src/index.ts",
   "packages/herdr-client/test/daemon-socket-client.test.mts",
+  "packages/cli/src/release-link.ts",
+  "packages/mcp/src/read-root.ts",
+  "packages/movement/test/movement.test.mts",
 ]) {
   void test(`${path} alone selects Windows CI`, () => {
     const paths = [path];
@@ -74,18 +77,13 @@ void test("a knowledge model source or test change alone selects Windows CI", ()
   assert.deepEqual(selected, ["true", "true"]);
 });
 
-void test("a diff that touches only a CLI file with a Windows branch skips Windows CI", () => {
-  const paths = ["packages/cli/src/release-link.ts"];
-  assert.equal(selectionOutputs(paths, selectPackages(paths, packages)).windows, "false");
-});
-
 void test("an unrelated web diff skips Windows CI", () => {
   const paths = ["apps/web/src/features/fleet/dashboard/FleetDashboard.tsx"];
   assert.equal(selectionOutputs(paths, selectPackages(paths, packages)).windows, "false");
 });
 
 void test("a touched nightly-only test turns the Windows job on and names the file for it", () => {
-  const paths = ["packages/cli/src/install-host.ts"];
+  const paths = ["packages/notify/src/index.ts"];
   const touched = selectionOutputs(paths, selectPackages(paths, packages), ["packages/connector/test/client.test.mts"]);
   assert.equal(touched.windows, "true");
   assert.equal(touched.nightly_touched, `["packages/connector/test/client.test.mts"]`);
@@ -108,7 +106,7 @@ void test("Fast CI skips the nightly scan by name, and a push, an empty diff and
   assert.equal(await selectNightlyTouched("pull_request", null, entries, read, { CAIRN_NIGHTLY_SCAN: "skip" }, noScanner), "skipped");
   assert.deepEqual(selectPackages(null, packages).mode, "full");
   assert.deepEqual(await selectNightlyTouched("pull_request", ["packages/cli/src/setup.ts"], entries, read, {}, setupScanner),["packages/cli/test/setup.test.mts"]);
-  const paths = ["packages/cli/src/install-host.ts"];
+  const paths = ["packages/notify/src/index.ts"];
   const skipped = selectionOutputs(paths, selectPackages(paths, packages), "skipped");
   assert.equal(skipped.nightly_touched, "skipped");
   assert.equal(skipped.windows, "false");
