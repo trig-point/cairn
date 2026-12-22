@@ -51,6 +51,7 @@ const baseMessage: AgentStateMessage = {
   background: true,
   activeRun: { label: "web tests", startedAt: "2026-12-17T12:10:04.512Z" },
   replaces: { occurrenceId: "occurrence-replaced", sessionId: "session-replaced" },
+  githubRepo: "owner/name",
   state: "starting",
 };
 
@@ -68,6 +69,7 @@ const comparisons: Record<AgentStateField, FieldComparison> = {
   agentName: { compared: true, changed: "agent-renamed" },
   restoredName: { compared: true, changed: "agent-restored-other" },
   cwd: { compared: true, changed: "/srv/lane-moved" },
+  githubRepo: { compared: true, changed: "owner/other" },
   sessionId: { compared: true, changed: "session-new" },
   paneId: { compared: true, changed: "pane-other" },
   parentAgentId: { compared: true, changed: "parent-id" },

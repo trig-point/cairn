@@ -147,7 +147,7 @@ export class HarnessProbe {
   private readonly readText: (path: string, byteLimit: number) => string;
   private readonly platform: NodeJS.Platform;
   private cairn: HarnessReading<HarnessRelease> | undefined;
-  private versions: Pick<HarnessReport, "claudeCode" | "codex" | "muse"> | undefined;
+  private versions: Pick<HarnessReport, "claudeCode" | "codex" | "muse" | "agy"> | undefined;
   private files: Pick<HarnessReport, "claudeConfig" | "codexConfig" | "routing"> | undefined;
   private filesInFlight: Promise<void> | undefined;
   private versionsInFlight: Promise<void> | undefined;
@@ -239,7 +239,7 @@ export class HarnessProbe {
     if (pane !== undefined) pane.versionsFresh = false;
     const readCopy = this.options.readCopyVersion ?? readCopyVersion;
     const read = async (cli: HarnessCli): Promise<HarnessCliReading> => {
-      if (pane === undefined) return await this.options.readVersion(cli, signal);
+      if (pane === undefined) return await this.options.readVersion(cli === "agy" ? "gemini" : cli, signal);
       const copies = pane.reading.clis[cli];
       const primaryPath = copies.primary.kind === "file" && !fresh ? copies.primary.path : undefined;
       let rerun: HarnessReading<HarnessVersion> | undefined;
@@ -257,8 +257,8 @@ export class HarnessProbe {
       const environment = this.options.serviceEnvironment;
       return mergeCliReading(cli, copies, rerun, environment === undefined ? [] : await readServiceCopies(cli, environment, signal, readCopy));
     };
-    const [claudeCode, codex, muse] = await Promise.all([read("claude"), read("codex"), read("muse")]);
-    if (!signal.aborted) this.versions = { claudeCode, codex, muse };
+    const [claudeCode, codex, muse, agy] = await Promise.all([read("claude"), read("codex"), read("muse"), read("agy")]);
+    if (!signal.aborted) this.versions = { claudeCode, codex, muse, agy };
   }
 
   private async readFiles(): Promise<void> {

@@ -283,6 +283,7 @@ export { isModelSettingKey, validateModelValues, parseFleetDefaults } from "./fl
 export {
   classifyHarness,
   HARNESS_ALTERNATES_CAP,
+  HARNESS_CLIS,
   harnessVersionIn,
   isHarnessCliPath,
   isHarnessVersion,

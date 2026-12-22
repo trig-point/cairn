@@ -281,13 +281,13 @@ Lane GitHub access:
 - [x] 4.33 CAI-6305 The sidecar's named-parent search treats a machine whose feed reopened but whose roster has not arrived as not ready (depends on: 4.27)
   - Done (cairn #3219 merged, 5c6c420e5). Found in the CAI-6143 R1 panel (cairn #3210). The CLI half moved to 4.37. Linear: CAI-6143 blocks CAI-6305.
 - [x] 4.34 CAI-6306 cairn lane start says whether a typed brief sat in the composer or was submitted without a seen start
-  - Standard. Fix from the CAI-6146 spike. Draft PR cairn #3215.
+  - Standard. Done (cairn #24 merged, 77e92d745). Fix from the CAI-6146 spike.
 - [x] 4.35 CAI-6308 Flake: sidecar "a disconnected DONE report stays unconfirmed and leaves the lane open" fails on the macOS CI runner
   - Done (cairn #3221 merged, 9725edc83). The test waited on nothing between the report and the turn end; it now waits for the connector to receive the report.
-- [ ] 4.36 CAI-6309 The input layer reads a Codex composer without a "Context N% used" footer (depends on: 4.34)
-  - Standard. Found in the CAI-6306 R1 panel; same file as 4.34, so it waits for it.
-- [ ] 4.37 CAI-6310 A managed cairn lane start's named-parent search refuses at a machine whose feed reopened but whose roster has not arrived (depends on: 4.33)
-  - Standard. Split from CAI-6305: the CLI cannot see roster completeness in the plane's current replies, so this needs a reply field that tells an incomplete roster from a completed empty one.
+- [x] 4.36 CAI-6309 The input layer reads a Codex composer without a "Context N% used" footer (depends on: 4.34)
+  - Standard. Done (cairn #174 merged, ab4de6618). Found in the CAI-6306 R1 panel; same file as 4.34, so it waits for it.
+- [x] 4.37 CAI-6310 A managed cairn lane start's named-parent search refuses at a machine whose feed reopened but whose roster has not arrived (depends on: 4.33)
+  - Standard. Done (cairn #180 merged, 8a5533281). Split from CAI-6305: the CLI cannot see roster completeness in the plane's current replies, so this needs a reply field that tells an incomplete roster from a completed empty one.
 - [ ] 4.38 CAI-6332 The check that a typed brief was submitted waits long enough for a long brief, and ends as soon as the lane has started (depends on: 4.34)
   - Standard. Follow-up from the CAI-6306 round 4 panel; same confirm loop as 4.34. Linear: CAI-6306 blocks CAI-6332.
 
@@ -337,7 +337,7 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
 - [ ] 8.5 CAI-6236 agent-config: delete lane-start.mts and its tests (depends on: 8.4, 8.7)
 - [ ] 8.6 CAI-6237 Source cut: Cairn drops what it kept only for agent-config's lane-start.mts (depends on: 8.5)
 - [x] 8.7 CAI-6301 The connector sets CAIRN_AGENT_KIND and CLAUDE_CODE_AUTO_COMPACT_WINDOW at agent.start (depends on: 8.10)
-  - Standard. Done (cairn #9 merged, 6e1aa2c2e). lane-start.mts sets the kind today, so 8.5 deletes it only after the connector sets it. CAIRN_PARENT_AGENT_ID was dropped: nothing reads it, and the roster owns the parent.
+  - Standard. Done (cairn #9 merged, 6e1aa2c2e). lane-start.mts sets the kind today, so 8.5 deletes it only after the connector sets it. The connector does not set CAIRN_PARENT_AGENT_ID: the roster owns the parent, and the two agent-config hooks that read the variable work without it.
 - [x] 8.8 CAI-6302 agent-config: lane-start.mts sets the same compaction window as the connector until it is deleted
   - Done (agent-config #617 merged, 812471c).
 - [ ] 8.9 CAI-6304 A web or CLI resume of a designated director starts it with CAIRN_AGENT_KIND=director (depends on: 8.7)
