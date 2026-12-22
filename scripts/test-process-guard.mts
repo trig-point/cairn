@@ -266,8 +266,9 @@ function reportStarts(path: string): void {
   const filtered = process.execArgv.some((argument) => TEST_FILTERS.some((filter) => argument.startsWith(filter)));
   const { failure, notice } = judgeStarts(file, () => readFileSync(path, "utf8"), () => readFileSync(join(root, STARTS_ALLOWANCES), "utf8"), filtered);
   if (notice !== undefined) process.stderr.write(`Cairn test guard: ${notice}\n`);
-  // Temporary survey: print every file's count and fail nothing.
-  process.stderr.write(`PowerShell starts: ${file} ${readFileSync(path, "utf8").split("\n").filter(Boolean).length}${failure?.includes("could not") ? " UNREADABLE" : ""}\n`);
+  if (failure === undefined) return;
+  process.stderr.write(`Cairn test guard: ${failure}\n`);
+  process.exitCode = 1;
 }
 // One listener, so every log is read before the folder holding them is removed.
 process.on("exit", () => {
