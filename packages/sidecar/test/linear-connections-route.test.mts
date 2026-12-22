@@ -11,6 +11,7 @@ import type { RouterHandlerContext } from "../src/router/router.ts";
 import { takeVaultWriteLock, type CredentialVault } from "../src/credential-vault.ts";
 import type { OwnerAccess } from "../src/github-access.ts";
 import { LinearConnectionRoutes } from "../src/linear-connections-route.ts";
+import { GitHubMergeReader } from "../src/tracked-work-github.ts";
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
 import { createTrackedWorkDispositions } from "../src/tracked-work-read.ts";
 import { startTrackedWork } from "../src/tracked-work-refresh.ts";
@@ -79,7 +80,8 @@ void test("Settings adds, replaces and removes a Linear connection over a real l
   };
   const sidecar = { ...sidecarConfig({ authToken: VALID_TOKEN }), allowedOrigins: [ALLOWED_ORIGIN] };
   const quota = new LinearQuota(() => new Date());
-  const started = await startTrackedWork({ config: { sidecar } as unknown as CairnConfig, statePath, diagnostics, quota, linearVault: vault, ownerAccess,
+  const started = await startTrackedWork({ config: { sidecar } as unknown as CairnConfig, statePath, diagnostics, quota, linearVault: vault,
+    github: new GitHubMergeReader({ access: ownerAccess, refreshIntervalMs: 3_600_000, fetchRequest }),
     schedule: () => () => {}, fetchRequest });
   const routes = new LinearConnectionRoutes({ config: sidecar, vault, control: started.linear, quota, fetchRequest });
   const handle = await startHandshakeTestSidecar(sidecar, { linearConnections: routes });

@@ -1,0 +1,159 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { MAP_CALL_CAPS, githubMapSource } from "../src/architecture-map-source.ts";
+import { MAP_READ_CAPS, MAP_STALE_MS, REPOSITORY_MAP_FILE, RepositoryMaps } from "../src/architecture-maps.ts";
+import { ArchitectureStore } from "../src/architecture-store.ts";
+import { GitHubMergeReader } from "../src/tracked-work-github.ts";
+
+const REPOSITORY = "owner/repo";
+const START = Date.parse("2026-12-01T00:00:00.000Z");
+const FIRST = "a".repeat(40);
+const SECOND = "b".repeat(40);
+const CODE = "src/app.ts";
+
+type Call = Readonly<{ query: string; variables: Record<string, string>; authorization: string | null }>;
+type Entry = Record<string, unknown> | null;
+
+function model(paths: readonly string[] = [CODE]) {
+  return {
+    boxes: [{ id: "app", kind: "system", name: "App", technology: "TypeScript", description: "Runs.", details: "Does the work.",
+      parent: null, pointers: paths.map(path => ({ path, symbol: "run" })) }],
+    connections: [],
+    levels: [{ level: null, groups: [{ name: "All", boxes: ["app"] }] }],
+  };
+}
+
+const blob = (text: string, change: Record<string, unknown> = {}): Entry =>
+  ({ __typename: "Blob", byteSize: Buffer.byteLength(text), isBinary: false, isTruncated: false, text, ...change });
+const goodFiles = (): Record<string, Entry> => ({ [REPOSITORY_MAP_FILE]: blob(JSON.stringify(model())), [CODE]: blob("function run() {}") });
+
+async function setup(context: TestContext, repository = REPOSITORY) {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-map-source-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const store = new ArchitectureStore(join(directory, "architecture.json"), message => assert.fail(message));
+  store.record(repository, new Date(START).toISOString());
+  await store.written();
+  const remote = {
+    commit: FIRST,
+    files: goodFiles(),
+    calls: [] as Call[],
+    reply: undefined as (() => Response) | undefined,
+    head: { nameWithOwner: REPOSITORY } as Record<string, unknown> | null,
+  };
+  const asked: string[] = [];
+  const github = new GitHubMergeReader({
+    access: owner => {
+      asked.push(owner);
+      return Promise.resolve(owner === "owner" ? { kind: "ready", token: "token-owner", generation: "1" } : { kind: "no-access", reason: "missing" });
+    },
+    readyOwners: () => Promise.resolve(["owner"]),
+    refreshIntervalMs: 3_600_000,
+    now: () => new Date(START),
+    fetchRequest: (_input, init) => {
+      const body = JSON.parse(init!.body as string) as Omit<Call, "authorization">;
+      remote.calls.push({ ...body, authorization: new Headers(init!.headers).get("authorization") });
+      if (remote.reply !== undefined) return Promise.resolve(remote.reply());
+      const entries = Object.entries(body.variables).filter(([name]) => name.startsWith("file")).map(([name, expression]) => {
+        const at = expression.indexOf(":");
+        assert.equal(expression.slice(0, at), remote.commit);
+        return [name, remote.files[expression.slice(at + 1)] ?? null] as const;
+      });
+      const found = remote.head === null ? null
+        : { ...remote.head, defaultBranchRef: { target: { oid: remote.commit } }, ...Object.fromEntries(entries) };
+      return Promise.resolve(Response.json({ data: { rateLimit: { cost: 1, limit: 5000, remaining: 4000, resetAt: "2026-12-01T01:00:00Z" }, repository: found } }));
+    },
+  });
+  const source = githubMapSource(github);
+  let now = START;
+  const maps = new RepositoryMaps({ store, source, now: () => new Date(now), diagnostics: message => assert.fail(message) });
+  const refreshed = async (wait = MAP_STALE_MS) => {
+    now += wait;
+    await maps.open(repository);
+    await maps.settled();
+    const opened = await maps.open(repository);
+    assert.ok(opened.kind === "map");
+    const listed = await maps.list();
+    assert.ok(listed.kind === "read");
+    const stored = (await store.maps())?.get(repository);
+    return { map: listed.repositories[0]!.map.state, commit: opened.response.commit, reason: stored?.failure?.reason };
+  };
+  return { source, remote, asked, refreshed };
+}
+
+/** The paths a call asked text for. */
+const textPaths = (calls: readonly Call[]) => calls.filter(call => /\btext\b/u.test(call.query))
+  .map(call => Object.entries(call.variables).filter(([name]) => name.startsWith("file")).map(([, value]) => value.slice(41)));
+
+void test("a map and its files are read at the default branch's one commit with variables only, and an unchanged commit reads no files", async context => {
+  const { remote, refreshed } = await setup(context);
+  assert.deepEqual(await refreshed(0), { map: "accepted", commit: FIRST, reason: undefined });
+  assert.deepEqual(textPaths(remote.calls), [[REPOSITORY_MAP_FILE], [CODE]]);
+  for (const call of remote.calls) {
+    assert.equal(call.authorization, "Bearer token-owner");
+    assert.ok(![REPOSITORY_MAP_FILE, CODE, FIRST, REPOSITORY].some(value => call.query.includes(value)), call.query);
+  }
+  remote.calls.length = 0;
+  assert.equal((await refreshed()).commit, FIRST);
+  assert.equal(remote.calls.length, 1);
+  assert.ok(!remote.calls[0]!.query.includes("object("));
+});
+
+void test("each GitHub read that cannot finish is could-not-check with its reason and keeps the accepted copy", async context => {
+  const big = (bytes: number) => ({ ...goodFiles(), [CODE]: blob("function run() {}", { byteSize: bytes }) });
+  const rows: readonly (readonly [string, (remote: Awaited<ReturnType<typeof setup>>["remote"]) => void, RegExp])[] = [
+    ["truncated", remote => { remote.files = { ...goodFiles(), [CODE]: blob("run", { isTruncated: true }) }; }, /truncated/u],
+    ["binary", remote => { remote.files = { ...goodFiles(), [CODE]: blob("run", { isBinary: true }) }; }, /binary/u],
+    ["over the byte limit", remote => { remote.files = big(MAP_READ_CAPS.fileBytes + 1); }, /byte limit/u],
+    ["rate limit", remote => { remote.reply = () => new Response("{}", { status: 429, headers: { "retry-after": "120" } }); }, /rate-limited/u],
+    ["refused repository", remote => { remote.head = null; }, /repository-unreadable/u],
+    ["another repository", remote => { remote.head = { nameWithOwner: "owner/renamed" }; }, /repository-mismatch/u],
+    ["a partial reply", remote => { remote.reply = () => Response.json({ data: { repository: { nameWithOwner: REPOSITORY } }, errors: [{ message: "timeout" }] }); }, /read-error: timeout/u],
+  ];
+  for (const [name, change, reason] of rows) {
+    await context.test(name, async subtest => {
+      const { remote, refreshed } = await setup(subtest);
+      await refreshed(0);
+      remote.commit = SECOND;
+      change(remote);
+      remote.calls.length = 0;
+      const after = await refreshed();
+      assert.deepEqual([after.map, after.commit], ["could-not-check", FIRST]);
+      assert.match(after.reason ?? "", reason);
+      if (name === "binary" || name === "over the byte limit") assert.deepEqual(textPaths(remote.calls), [[REPOSITORY_MAP_FILE]]);
+    });
+  }
+});
+
+void test("a completed read that finds no map file is no-map, and a missing or directory pointer makes the map invalid", async context => {
+  const none = await setup(context);
+  none.remote.files = {};
+  assert.equal((await none.refreshed(0)).map, "no-map");
+  for (const entry of [null, { __typename: "Tree" }]) {
+    const gone = await setup(context);
+    gone.remote.files = { ...goodFiles(), [CODE]: entry };
+    assert.equal((await gone.refreshed(0)).map, "invalid");
+  }
+});
+
+void test("text calls are split by bytes and by file count, and every file comes back", async context => {
+  const { source, remote } = await setup(context);
+  const large = ["one", "two", "three", "four", "five"];
+  const small = Array.from({ length: MAP_CALL_CAPS.files + 1 }, (_, index) => `small${index}`);
+  remote.files = Object.fromEntries([
+    ...large.map(path => [path, blob(path, { byteSize: MAP_READ_CAPS.fileBytes })] as const),
+    ...small.map(path => [path, blob(path, { byteSize: 1 })] as const),
+  ]);
+  const read = await source.files(REPOSITORY, FIRST, [...large, ...small], new AbortController().signal);
+  assert.ok(read.kind === "read");
+  assert.deepEqual([...read.files.keys()], [...large, ...small]);
+  assert.deepEqual(textPaths(remote.calls).map(paths => paths.length), [4, MAP_CALL_CAPS.files, 2]);
+});
+
+void test("an owner with no key is could-not-check and no other owner's key is tried", async context => {
+  const { remote, asked, refreshed } = await setup(context, "stranger/repo");
+  const after = await refreshed(0);
+  assert.deepEqual([after.map, remote.calls, asked], ["could-not-check", [], ["stranger"]]);
+});

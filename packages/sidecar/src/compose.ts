@@ -69,7 +69,8 @@ import {
 } from "@cairn/connector";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
-import { RepositoryMaps } from "./architecture-maps.ts";
+import { githubMapSource } from "./architecture-map-source.ts";
+import { RepositoryMaps, type RepositoryMapSource } from "./architecture-maps.ts";
 import { ArchitectureStore, seedRepositories, startSightings } from "./architecture-store.ts";
 import { composeFleetModelGateway, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
 import {
@@ -97,6 +98,8 @@ import { countLiveLanes, laneLoadAllowsStart, readFleetOccupancy, type FleetOccu
 import { GitHubActionsActivity } from "./github-actions.ts";
 import { createTrackedWorkDispositions } from "./tracked-work-read.ts";
 import { readFleet, stampCheck } from "./tracked-work-owners.ts";
+import { GitHubMergeReader } from "./tracked-work-github.ts";
+import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { startTrackedWork } from "./tracked-work-refresh.ts";
 import { LinearQuota } from "./tracked-work-linear-quota.ts";
 import { QuestionAnswerHandler, QuestionIdentityTracker } from "./answer/index.ts";
@@ -766,6 +769,13 @@ function movedMachines(stated: Map<string, HarnessStatusField>, statuses: Readon
 
 const ownerAccessFor = (vault: CredentialVault | undefined) => (vault === undefined ? undefined : (owner: string) => readOwnerAccess(vault, owner));
 const readyOwnersFor = (vault: CredentialVault | undefined) => (vault === undefined ? undefined : () => readReadyOwners(vault));
+/** One reader, so merge, status, keel and map reads share each key's send slot, cooldown and budget. */
+function githubReaderFor(vault: CredentialVault | undefined): GitHubMergeReader | undefined {
+  const access = ownerAccessFor(vault);
+  const readyOwners = readyOwnersFor(vault);
+  return access === undefined || readyOwners === undefined ? undefined
+    : new GitHubMergeReader({ access, readyOwners, refreshIntervalMs: SETTINGS_REFRESH_INTERVAL_SECONDS * 1000 });
+}
 
 function createGitHubAccessRoutes(config: CairnConfig, vault: CredentialVault | undefined, uplink: ConnectorUplinkServer | undefined,
   admittedGeneration: (nodeId: string) => number | undefined): GitHubAccessRoutes | undefined {
@@ -881,7 +891,11 @@ async function composeStartedSidecar(
     const reading = uplink?.laneCalibrationFor(nodeId, generation);
     return reading?.kind === "current" ? reading.record.maxVerifiedLanes : undefined;
   });
+  const cairnStateDirectory = dirname(resolveFleetStatePath(undefined, options.stateEnvironment ?? process.env));
+  const githubVault = githubAccessVault(cairnStateDirectory);
+  const github = githubReaderFor(githubVault);
   const { reservations, repositories, repositoryMaps, onStartReply, close: closeFleetState } = composeLaneReservations({
+    mapSource: github === undefined ? undefined : githubMapSource(github),
     config, statePath, diagnostics, policy: lanePolicyFor(config), closeLock: closeRevocationStore,
     uplinkConfigured: configuredUplink !== undefined, injectedStore, fleetStateReadable,
     inventory: () => composedConsumer.current?.occupancyInventory() ?? [],
@@ -912,7 +926,6 @@ async function composeStartedSidecar(
     registry: machineRegistry,
     onDiagnostic: (message) => diagnostics(message),
   });
-  const cairnStateDirectory = dirname(resolveFleetStatePath(undefined, options.stateEnvironment ?? process.env));
   const caDirectoryPrivate = await secureFleetGatewayCaDirectory(cairnStateDirectory, config.modelRelay?.gatewayNodeId, (message) => diagnostics(message));
   const fleetModelGateway = composeFleetModelGateway({
     cairnState: cairnStateDirectory, localNodeId: config.daemon.nodeId, gatewayNodeId: config.modelRelay?.gatewayNodeId,
@@ -1598,12 +1611,11 @@ async function composeStartedSidecar(
   const railGroups = createRailGroupsDisposition(asks.openDatabase);
   const agentRoles = createAgentRolesDisposition(senderIdentity);
   const vaultDirectory = cairnStateDirectory;
-  const githubVault = githubAccessVault(vaultDirectory);
   const linearVault = linearConnectionsVault(vaultDirectory);
   const linearQuota = new LinearQuota(() => new Date());
   const stampsTickets = stampCheck({ hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) });
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
-  const trackedWork = await startTrackedWork({ onKeelSource: recordKeelSource, config, statePath, diagnostics, ownerAccess: ownerAccessFor(githubVault), readyOwners: readyOwnersFor(githubVault), quota: linearQuota, linearVault,
+  const trackedWork = await startTrackedWork({ onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault,
     keelNotices: { reports: reportPrompts, fleet: () => readFleet(consumer, stampsTickets, machineNameFor), director: () => directorNoticeTarget(consumer, readDesignatedDirector()) } });
   seedRepositories(repositories, trackedWork.access?.store());
   const router = new MessageRouter({
@@ -2149,6 +2161,7 @@ function composeLaneReservations(options: Readonly<{
   uplinkConfigured: boolean;
   injectedStore: RevocationStore | undefined;
   fleetStateReadable: boolean;
+  mapSource: RepositoryMapSource | undefined;
   inventory(): Parameters<typeof readFleetOccupancy>[0];
 }>) {
   const { config, policy, statePath, closeLock } = options;
@@ -2159,7 +2172,7 @@ function composeLaneReservations(options: Readonly<{
   } else if (policy !== undefined) throw new Error("Lane admission requires the fleet-state lock");
   // Only the holder of the fleet-state lock may write the store beside it.
   const store = reservations === undefined ? undefined : new ArchitectureStore(resolveArchitectureStorePath(statePath), options.diagnostics);
-  const maps = store === undefined ? undefined : new RepositoryMaps({ store, diagnostics: options.diagnostics });
+  const maps = store === undefined ? undefined : new RepositoryMaps({ store, source: options.mapSource, diagnostics: options.diagnostics });
   return {
     reservations,
     repositories: store,

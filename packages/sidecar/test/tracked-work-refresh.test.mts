@@ -1495,11 +1495,12 @@ async function startWith(name: string, vault: CredentialVault, options: Readonly
   const messages: string[] = [];
   const waiters: { prefix: string; settle: () => void }[] = [];
   const logged = (prefix: string) => (messages.some((message) => message.startsWith(prefix)) ? Promise.resolve() : new Promise<void>((settle) => { waiters.push({ prefix, settle }); }));
-  const { configWork = true, configKeyPath = join(directory, "absent.key"), configNamesNoWorkspace = false, ...startOptions } = options;
+  const { configWork = true, configKeyPath = join(directory, "absent.key"), configNamesNoWorkspace = false, ownerAccess, ...startOptions } = options;
+  const github = ownerAccess === undefined ? undefined : new GitHubMergeReader({ access: ownerAccess, refreshIntervalMs: 3_600_000 });
   const connection = { tokenPath: configKeyPath, reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900, ...configNamesNoWorkspace ? {} : { workspace: "config-ws" } };
   // Startup reads only sidecar.linear and sidecar.webhooks.
   const config = { sidecar: { linear: { connections: configWork ? { "config-work": connection } : {} } } } as unknown as CairnConfig;
-  const started = await startTrackedWork({ config, statePath, quota: new LinearQuota(() => NOW), linearVault: vault, ...startOptions, diagnostics: (message) => {
+  const started = await startTrackedWork({ config, statePath, quota: new LinearQuota(() => NOW), linearVault: vault, ...startOptions, github, diagnostics: (message) => {
     const text = String(message);
     messages.push(text);
     printed.push(printedAs(message));
