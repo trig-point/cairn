@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { createServer, request as httpRequest } from "node:http";
 import test from "node:test";
 import { LINEAR_TICKET_PATH, linearTicketResponseSchema, type LinearTicket } from "@cairn/contract";
 import { exportJWK, generateKeyPair, createLocalJWKSet, SignJWT } from "jose";
-import { KeptReads, chooseTicketConnection, createTicketLookUp, type LookUpTicket, type TicketRead } from "../src/linear-ticket-lookup.ts";
+import type { AccessAssertionVerifier } from "../src/access/index.ts";
+import { KeptReads, chooseTicketConnection, createLinearTicketHandler, createTicketLookUp, type LookUpTicket, type TicketRead } from "../src/linear-ticket-lookup.ts";
 import { LinearTeamKeys } from "../src/linear-team-keys.ts";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, UNTRUSTED_ORIGIN, VALID_TOKEN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar } from "./helpers.mts";
 
@@ -66,6 +68,40 @@ void test("an automation's Access assertion is refused with no lookup", async (c
   context.after(() => closeTestSidecar(handle));
   const reply = await fetch(url, { method: "POST", headers: { "cf-access-jwt-assertion": assertion, origin: ALLOWED_ORIGIN, "content-type": "application/json" }, body: JSON.stringify({ key: "CAI-1" }) });
   assert.deepEqual([reply.status, asked], [403, []]);
+});
+
+void test("an operator who signs out while the body arrives or while the read runs gets 403, with no read sent or no facts", async (context) => {
+  const rows = [["while the body arrives", []], ["while the read runs", ["CAI-1"]]] as const;
+  for (const [when, expected] of rows) {
+    let signedOut = false;
+    const checked = Promise.withResolvers<void>();
+    const operatorAccess = { get expiresAt() { checked.resolve(); return signedOut ? 0 : Number.MAX_SAFE_INTEGER; } };
+    // Stands in for Cloudflare Access, so the session can end at a chosen point of one request.
+    const verifier = { verify: () => Promise.resolve({ kind: "identity", operatorAccess }) } as unknown as AccessAssertionVerifier;
+    const asked: string[] = [];
+    const handle = createLinearTicketHandler(sidecarConfig({ access: true }), { diagnostics: () => {}, lookUp: (key) => {
+      asked.push(key);
+      signedOut = true;
+      return Promise.resolve(() => ({ outcome: "read", ticket, readAt: "2026-12-05T12:00:01.000Z" }));
+    } }, verifier);
+    const server = createServer((request, response) => void handle(request, response));
+    await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
+    context.after(() => server.close());
+    const { port } = server.address() as { port: number };
+    const sent = httpRequest({ host: "127.0.0.1", port, path: LINEAR_TICKET_PATH, method: "POST", headers: { origin: ALLOWED_ORIGIN, "content-type": "application/json" } });
+    const reply = new Promise<Readonly<{ status: number | undefined; body: string }>>((resolve, reject) => {
+      sent.on("error", reject).on("response", (response) => {
+        let body = "";
+        response.on("data", (chunk) => { body += String(chunk); }).on("end", () => resolve({ status: response.statusCode, body }));
+      });
+    });
+    sent.write('{"key":');
+    await checked.promise;
+    if (when === "while the body arrives") signedOut = true;
+    sent.end('"CAI-1"}');
+    const { status, body } = await reply;
+    assert.deepEqual([status, body.includes(ticket.title), asked], [403, false, expected], when);
+  }
 });
 
 void test("the team list alone decides which connection reads, or why none does", async () => {
@@ -141,9 +177,12 @@ void test("a forgotten connection releases both waiting callers with no facts be
 });
 
 void test("an answer decided before its connection was forgotten shows no facts after", async () => {
-  const reads = new KeptReads<TicketRead>(60_000);
+  let now = 5_000;
+  const reads = new KeptReads<TicketRead>(60_000, () => now);
   const lookUp = createTicketLookUp({ reads, shutdown: running(), diagnostics: () => {}, choose: () => ({ scope: SCOPE, reader: { readTicket: () => Promise.resolve(found) } }) });
   const settle = await lookUp("CAI-1");
+  now = 9_000;
+  assert.deepEqual(settle(), { outcome: "read", ticket, readAt: "1970-01-01T00:00:05.000Z" });
   await reads.forget(SCOPE.connectionId);
   assert.deepEqual(settle(), { outcome: "refused", reason: "failed" });
 });

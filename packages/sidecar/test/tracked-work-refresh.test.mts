@@ -2031,12 +2031,18 @@ void test("removing a connection or replacing its key during a ticket read relea
     await linear.sent;
     let written = false;
     const change = run.started.linear!.change([row], next(row), () => { written = true; return Promise.resolve(); });
-    const replies = (await waiting).map((settle) => settle().outcome);
+    const settles = await waiting;
+    const during = settles.map((settle) => settle());
     const writtenEarly = written;
     linear.answer.resolve();
     await change;
+    await listedOnce(run, ({ incomplete }) => incomplete === null);
+    const after = settles.map((settle) => settle());
     await run.started.stop();
-    assert.deepEqual([replies, writtenEarly, written, linear.counts.tickets], [["refused", "refused"], false, true, 1], name);
+    const refusals = (reason: string) => [{ outcome: "refused", reason }, { outcome: "refused", reason }];
+    // The read was aborted, so a connection that is listed again still shows nothing of it.
+    assert.deepEqual([during, after, writtenEarly, written, linear.counts.tickets],
+      [refusals("not-ready"), refusals(name === "removed" ? "not-connected" : "failed"), false, true, 1], name);
   }
 });
 
