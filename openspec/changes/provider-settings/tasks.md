@@ -140,6 +140,38 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   Read Gemini receipts, persisted revoke confirmations and cleanup observations. Require evidence for a Gemini cleanup verdict. Keep existing emitters compatible with older parsers.
 
+- [x] 4.17 Serve `gemini-helium` through the Gemini gateway from one model list (CAI-6550, cairn #252 merged, fc447d545)
+
+  Stored keys written with an older list stay readable and get the current list at the next key change.
+
+- [ ] 4.18 Check Docker and ports before adding a kind to a running gateway, and recover from a lost container-create reply (CAI-6556)
+
+  A refused add leaves the configuration and the running services as they were. Claude and Codex containers keep their IDs.
+
+- [ ] 4.19 Taking Gemini out of the gateway removes its container, keys and install record (CAI-6555)
+
+  A machine's Gemini key revoke confirms within its time limit.
+
+- [ ] 4.20 Remove or replace a Gemini API key in the gateway with a command (CAI-6557)
+
+  Setup gives stored keys the current model list.
+
+- [ ] 4.21 A machine's own Antigravity login keeps working when its gateway serves Gemini (CAI-5997)
+
+  Decision 3 offers both. Today a configured Gemini gateway takes every managed Antigravity start and then refuses it. This lands before the installer accepts Gemini.
+
+- [ ] 4.22 The installer and setup accept `gemini` as a gateway kind, and a later upgrade keeps it (CAI-6558)
+
+  Last of this group. The refusal stays until 4.18 to 4.21 are in. Turning Gemini on in the live fleet is a separate operator step.
+
+- [ ] 4.23 The paid review judge can use the gateway's Gemini balancer, chosen by a setting (CAI-6553)
+
+  The judge alone. Gemini review and approach seats do not use the gateway key.
+
+- [ ] 4.24 agent-config: the prose checker and the auth check reach Gemini through the gateway (CAI-5269)
+
+  The small callers alone. The Gemini seats stay out.
+
 ## 5. Muse lanes
 
 - [x] 5.1 Carry Muse through relay and placement (CAI-4765, Cairn PR #2581)
@@ -300,7 +332,7 @@ Reuse CAI-4759 and CAI-4763 for the policy store and redemption. Preserve CAI-47
     { "task": "3.4", "ticket": null, "noPr": null, "dependsOn": ["3.3"], "complexity": "judgment", "gate": null },
     { "task": "4.1", "ticket": null, "noPr": null, "dependsOn": ["3.2"], "complexity": "judgment", "gate": null },
     { "task": "4.2", "ticket": null, "noPr": null, "dependsOn": ["2.3", "4.1"], "complexity": "judgment", "gate": null },
-    { "task": "4.3", "ticket": "CAI-5234", "noPr": null, "dependsOn": ["4.11", "4.13", "6.6"], "complexity": "judgment", "gate": null },
+    { "task": "4.3", "ticket": "CAI-5234", "noPr": null, "dependsOn": ["4.11", "4.13", "4.22", "6.6"], "complexity": "judgment", "gate": null },
     { "task": "4.4", "ticket": null, "noPr": null, "dependsOn": ["2.4", "3.1", "4.2"], "complexity": "judgment", "gate": null },
     { "task": "4.5", "ticket": null, "noPr": null, "dependsOn": ["2.4", "3.1", "4.2"], "complexity": "judgment", "gate": null },
     { "task": "4.6", "ticket": "CAI-5968", "noPr": null, "dependsOn": ["1.2"], "complexity": "standard", "gate": null },
@@ -314,6 +346,14 @@ Reuse CAI-4759 and CAI-4763 for the policy store and redemption. Preserve CAI-47
     { "task": "4.14", "ticket": "CAI-5978", "noPr": null, "dependsOn": ["4.6"], "complexity": "judgment", "gate": "none" },
     { "task": "4.15", "ticket": "CAI-5990", "noPr": null, "dependsOn": ["4.8"], "complexity": "judgment", "gate": "none" },
     { "task": "4.16", "ticket": "CAI-5989", "noPr": null, "dependsOn": ["4.8"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.17", "ticket": "CAI-6550", "noPr": null, "dependsOn": ["4.14"], "complexity": "standard", "gate": "none" },
+    { "task": "4.18", "ticket": "CAI-6556", "noPr": null, "dependsOn": ["4.8"], "complexity": "standard", "gate": "none" },
+    { "task": "4.19", "ticket": "CAI-6555", "noPr": null, "dependsOn": ["4.8", "4.9"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.20", "ticket": "CAI-6557", "noPr": null, "dependsOn": ["4.14", "4.17"], "complexity": "standard", "gate": "none" },
+    { "task": "4.21", "ticket": "CAI-5997", "noPr": null, "dependsOn": ["4.7", "6.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.22", "ticket": "CAI-6558", "noPr": null, "dependsOn": ["4.18", "4.19", "4.20", "4.21"], "complexity": "standard", "gate": "none" },
+    { "task": "4.23", "ticket": "CAI-6553", "noPr": null, "dependsOn": ["4.17"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.24", "ticket": "CAI-5269", "noPr": null, "dependsOn": ["4.13", "4.17", "4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
