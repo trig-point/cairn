@@ -9,6 +9,11 @@ When eligible familiarity exists in the topic under discussion, the consumer use
 
 In this contract a high level means the `follows` or `fluent` rung of the derived subject level.
 
+A consumer MAY skip word reads after the topic's own read returns `NO_DATA`, does not resolve or fails,
+and treat each word as `NO_DATA`. It MUST NOT skip them after a measured or conflicted read, including
+one below the confidence floor. A read that fails, returns any other status or cannot be made because
+the tool is missing is treated as `NO_DATA`.
+
 #### Scenario: Held concept, unknown word
 - **WHEN** the topic is held at a high level and the term's familiarity in that topic reads `unknown`
 - **THEN** the term is glossed in plain words on first use
@@ -30,6 +35,26 @@ In this contract a high level means the `follows` or `fluent` rung of the derive
   discussion that reads `unknown`
 - **THEN** the consumer uses the `unknown` reading from the topic under discussion
 - **AND** the other topic's `known` reading changes nothing
+
+### Requirement: Each measured level sets how much is explained
+When the subject's level is measured with confidence at or above the confidence floor, the consumer
+SHALL set the depth of the explanation from that level:
+
+- `new`: start from what the thing is and what it is for, and build each step on the one before.
+- `encountered`: state the main idea again briefly, then explain the part in question in full.
+- `follows`: go straight to the point in the field's normal vocabulary, and explain only what is specific
+  or surprising.
+- `fluent`: give the answer and what is unusual about it, and skip the basics.
+
+No level decides whether a word is glossed; that follows the gloss precedence below.
+
+#### Scenario: A low level at or above the floor
+- **WHEN** the subject reads `encountered` at or above the floor
+- **THEN** the main idea is restated briefly before the part in question is explained in full
+
+#### Scenario: A fluent subject
+- **WHEN** the subject reads `fluent` at or above the floor
+- **THEN** the explanation gives the answer without the basics
 
 ### Requirement: One gloss precedence decides whether a word is glossed
 When a word is about to be used, the consumer SHALL decide whether to gloss it from that word's own
@@ -74,9 +99,9 @@ would with no data.
 - **AND** neither the topic's level and confidence nor a level the term inherits is consulted
 
 ### Requirement: The optimism bias governs depth, and applies only at or above a confidence floor
-When the subject-level estimate is uncertain or conflicted and its confidence is at or above the
-confidence floor, the consumer SHALL lean toward assuming knowledge in how much it explains and in the
-register it writes at. Below the floor it MUST NOT, because leaning optimistic on evidence too weak to
+When the subject-level estimate is conflicted and its confidence is at or above the confidence floor,
+the consumer SHALL lean toward assuming knowledge in how much it explains and in the register it writes
+at. It MUST NOT raise a level that is measured without a conflict. Below the floor it MUST NOT lean this way, because leaning optimistic on evidence too weak to
 support any reading is guessing, not calibration: register and depth follow the `NO_DATA` rules
 instead. The optimism bias applies to subject depth and register only; a conflicted term-familiarity
 read is still glossed under the gloss precedence.
@@ -164,6 +189,12 @@ what the derived estimate says. When the statement is explicit, the agent MUST r
 `knowledge_record` tool. A confirmed statement lowering his level is recorded as `level-lowered`. Otherwise, and for an agent that cannot write, the agent adopts the
 correction only for the current exchange.
 
+A correction the recorder refuses, or finds busy, also holds for the current exchange only, and the agent
+tells the operator in one short line that it was not recorded. When the recorder cannot confirm the
+write, the correction still holds for the exchange, and the agent says it could not confirm the
+recording, because the statement may be in the log. The agent MUST NOT say "not recorded" unless the reply says
+that nothing was written.
+
 The exchange-scoped override is separate from the derived read. A recorded explicit statement moves the
 derived level, so that correcting the same thing twice is not required.
 
@@ -175,6 +206,16 @@ derived level, so that correcting the same thing twice is not required.
 #### Scenario: The same correction twice
 - **WHEN** the operator made an explicit correction that was recorded, and a later exchange reads the subject
 - **THEN** the derived level reflects his stated level and he does not need to correct it again
+
+#### Scenario: The recorder refuses or is busy
+- **WHEN** the operator confirms a correction and the recorder's reply says nothing was written
+- **THEN** the correction governs the rest of the exchange
+- **AND** the agent says in one line that it was not recorded
+
+#### Scenario: The recorder cannot confirm the write
+- **WHEN** the operator confirms a correction and the reply is `delivery-unconfirmed`
+- **THEN** the correction governs the rest of the exchange
+- **AND** the agent says it could not confirm the recording, not that nothing was recorded
 
 #### Scenario: A correction that is not recorded
 - **WHEN** the operator corrects the register without an explicit statement of his level, or the agent cannot write
