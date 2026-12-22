@@ -60,7 +60,7 @@ let bootIdentity: string | undefined;
 export function currentCredentialBoot(): string {
   if (bootIdentity !== undefined) return bootIdentity;
   if (process.platform === "win32") {
-    try { return bootIdentity = readWindowsBootIdentity().replace("/", "-"); }
+    try { return bootIdentity = readWindowsBootIdentity(); }
     catch (cause) { throw new SeatRouteUnavailable("Seat credential boot could not be verified", { cause }); }
   }
   let identity: string;

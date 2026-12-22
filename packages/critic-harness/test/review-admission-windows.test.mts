@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { linkSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -13,7 +12,6 @@ import { startToolProcess } from "../src/seat-stdio.ts";
 import { profileScratchParent } from "../../../test-support/fixture-privacy.mts";
 
 const windows = { skip: process.platform !== "win32" };
-if (process.platform === "win32") spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "1"], { windowsHide: true });
 const nodeId = "review-fixture";
 const boot = "fixture-boot";
 const host = { boot, now: () => 0, wall: () => 0, inspect: reviewProcessIdentity };
