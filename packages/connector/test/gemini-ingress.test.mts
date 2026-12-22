@@ -408,3 +408,39 @@ void test("a Gemini member reports a client port bind failure without opening in
   assert.deepEqual(diagnostics, ["Gemini relay client port unavailable"]);
   assert.equal(gateway.route.geminiBaseUrl, undefined);
 });
+
+void test("Gemini closes on an early 401 or a missing-key refusal only after the lane's upload", OPTIONS, async context => {
+  const reject: RequestListener = (_incoming, response) => {
+    response.writeHead(401, { connection: "close" });
+    response.end("revoked key");
+  };
+  const upstreamPort = await listen(context, reject, reject);
+  const rows: Array<[string, boolean]> = [];
+  for (const [detail, readKey] of [["revoked key", () => "test-placeholder"], ["Gemini client key unavailable", () => undefined]] as const) {
+    const ingress = await openLaneIngress({ protocol: "gemini", upstreamPort, readKey });
+    context.after(ingress.close);
+    const { promise: socketClosed, resolve: recordClose } = Promise.withResolvers<boolean>();
+    const finished = channel("http.server.response.finish");
+    const observeFinish = (message: unknown): void => {
+      const { request: incoming } = message as { request: IncomingMessage };
+      if (incoming.socket.localPort === ingress.port) incoming.socket.once("close", () => recordClose(incoming.complete));
+    };
+    finished.subscribe(observeFinish);
+    context.after(() => { finished.unsubscribe(observeFinish); });
+    // A bare socket keeps uploading after the reply, so only the ingress can close early.
+    const lane = connect({ host: "127.0.0.1", port: ingress.port });
+    context.after(() => { lane.destroy(); });
+    const { promise: replied, resolve: sawReply } = Promise.withResolvers<void>();
+    let reply = "";
+    lane.on("data", (chunk: Buffer) => {
+      reply += chunk.toString();
+      if (reply.includes(detail)) sawReply();
+    });
+    lane.write(head("POST", MODEL + ":generateContent", "Content-Length: 1048576\r\n"));
+    lane.write(Buffer.alloc(512 * 1024));
+    await replied;
+    lane.write(Buffer.alloc(512 * 1024));
+    rows.push([detail, await socketClosed]);
+  }
+  assert.deepEqual(rows, [["revoked key", true], ["Gemini client key unavailable", true]]);
+});

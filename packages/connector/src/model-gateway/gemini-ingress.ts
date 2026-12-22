@@ -32,10 +32,25 @@ function targetOf({ method, url }: IncomingMessage): string | undefined {
   return alt.length === 1 && alt[0] === "sse" ? path + "?alt=sse" : path;
 }
 
-function refuse(incoming: IncomingMessage, response: ServerResponse, status: number, detail: string): void {
+// Node closes the socket as soon as this reply ends. With upload bytes unread that resets the lane before
+// it reads the reply, so the close waits for the body. The server's requestTimeout still ends a stalled one.
+function closeAfterUpload(incoming: IncomingMessage): void {
+  if (incoming.readableEnded) return;
+  const { socket } = incoming;
+  const close = socket.destroySoon.bind(socket);
+  socket.destroySoon = () => {
+    if (incoming.readableEnded) close();
+    else incoming.once("end", close);
+  };
+}
+
+/** A lane still waiting for 100 Continue will send no body, so there is none to wait for. */
+function refuse(incoming: IncomingMessage, response: ServerResponse, status: number, detail: string, awaitsContinue: boolean): void {
   if (response.destroyed || response.writableEnded) return;
   if (response.headersSent) return void response.destroy();
   response.writeHead(status, { "content-type": "text/plain; charset=utf-8", connection: "close" });
+  // An oversized upload is cut off, never read to its end.
+  if (!awaitsContinue && status !== 413) closeAfterUpload(incoming);
   response.end(detail);
   incoming.resume();
 }
@@ -51,7 +66,7 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
   function forward(incoming: IncomingMessage, response: ServerResponse, expectContinue: boolean): void {
     incoming.on("error", () => undefined);
     const path = targetOf(incoming);
-    if (path === undefined) return refuse(incoming, response, 403, "Gemini request refused");
+    if (path === undefined) return refuse(incoming, response, 403, "Gemini request refused", expectContinue);
     const connection = incoming.headers.connection?.toLowerCase().split(",").map(token => token.trim()) ?? [];
     const length = incoming.headers["content-length"];
     const encoding = incoming.headers["transfer-encoding"];
@@ -60,17 +75,17 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
       || (length !== undefined && encoding !== undefined)
       || (encoding !== undefined && encoding.toLowerCase() !== "chunked")
       || (incoming.method === "GET" && (encoding !== undefined || Number(length ?? 0) !== 0))) {
-      return refuse(incoming, response, 400, "Invalid Gemini request framing");
+      return refuse(incoming, response, 400, "Invalid Gemini request framing", expectContinue);
     }
     if (length !== undefined && Number(length) > GEMINI_BODY_LIMIT) {
-      return refuse(incoming, response, 413, "Gemini request too large");
+      return refuse(incoming, response, 413, "Gemini request too large", expectContinue);
     }
-    if (transportDebugEnabled()) return refuse(incoming, response, 503, "Disable NODE_DEBUG for Gemini");
+    if (transportDebugEnabled()) return refuse(incoming, response, 503, "Disable NODE_DEBUG for Gemini", expectContinue);
 
     let key: string | undefined;
     try { key = readKey(); } catch { /* A failed read and a missing key have the same outcome here. */ }
     if (key === undefined || !/^[!-~]{1,1024}$/u.test(key)) {
-      return refuse(incoming, response, 503, "Gemini client key unavailable");
+      return refuse(incoming, response, 503, "Gemini client key unavailable", expectContinue);
     }
     const headers: OutgoingHttpHeaders = { "x-goog-api-key": key, connection: "close" };
     for (const name of ["content-type", "accept"]) {
@@ -97,7 +112,7 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
         size += chunk.length;
         if (size > GEMINI_BODY_LIMIT) {
           exceeded = true;
-          refuse(incoming, response, 413, "Gemini request too large");
+          refuse(incoming, response, 413, "Gemini request too large", false);
           cancel();
           return done();
         }
@@ -113,7 +128,7 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
     };
     const badGateway = (): void => {
       drainUpload();
-      refuse(incoming, response, 502, "Gemini upstream unavailable");
+      refuse(incoming, response, 502, "Gemini upstream unavailable", expectContinue && !uploadStarted);
     };
     upstream.on("error", () => {
       if (receivedReply) return;
@@ -148,6 +163,7 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
         response.destroy();
       });
       if (!uploadStarted || incoming.readableEnded) {
+        if (!expectContinue) closeAfterUpload(incoming);
         reply.pipe(checked).pipe(response);
         return;
       }
