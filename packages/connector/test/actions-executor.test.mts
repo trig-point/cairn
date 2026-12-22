@@ -304,6 +304,7 @@ function actionWorld(
     sessionLister?: ActionExecutorOptions["sessionLister"];
     platform?: NodeJS.Platform;
     environment?: ActionExecutorOptions["environment"];
+    checkedTerminals?: ActionExecutorOptions["checkedTerminals"];
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
     reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
   }> = {},
@@ -360,6 +361,7 @@ function actionWorld(
     ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
     ...(options.platform === undefined ? {} : { platform: options.platform }),
     ...(options.environment === undefined ? {} : { environment: options.environment }),
+    ...(options.checkedTerminals === undefined ? {} : { checkedTerminals: options.checkedTerminals }),
   });
   return {
     client,
@@ -4577,7 +4579,8 @@ void test("a pane whose terminal_id changed is never written to", async () => {
     const world = actionWorld(client, { resizePane: (request, admission) => resize.resize(request, admission) });
     world.executor.receive(actionRequest(action, { ...payload, expectedTerminalId: "term-a" }, action), world.link);
     await flushActionWork();
-    if (action === "pane.resize") { flush(); await flushActionWork(); }
+    flush();
+    await flushActionWork();
     assert.deepEqual(refusalReason(world.link), { code: "not-found" }, action);
     assert.deepEqual(client.calls.filter(call => call.written && call.method !== "pane.get"), [], action);
     assert.equal(applied, 0, action);
@@ -4589,7 +4592,8 @@ void test("input and keys read a pane's terminal once until the pane ends", asyn
   for (let index = 0; index < 2; index += 1) client.enqueue("pane.get", { result: { pane: terminalPane } });
   for (let index = 0; index < 2; index += 1) client.enqueue("pane.send_text", { result: { type: "ok" } });
   client.enqueue("pane.send_keys", { result: { type: "ok" } });
-  const world = actionWorld(client);
+  const checkedTerminals = new Map<string, string>();
+  const world = actionWorld(client, { checkedTerminals });
   const expected = { paneId: "pane-t", expectedTerminalId: "term-a" };
   const send = async (action: "pane.input" | "pane.keys", requestId: string): Promise<void> => {
     world.executor.receive(actionRequest(action, action === "pane.input" ? { ...expected, text: "a" } : { ...expected, keys: ["enter"] }, requestId), world.link);
@@ -4597,7 +4601,7 @@ void test("input and keys read a pane's terminal once until the pane ends", asyn
   };
   await send("pane.input", "first");
   await send("pane.keys", "cached");
-  world.executor.paneEnded("pane-t");
+  checkedTerminals.delete("pane-t");
   await send("pane.input", "reread");
   assert.deepEqual(client.calls.map(call => call.method), ["pane.send_text", "pane.get", "pane.send_keys", "pane.send_text", "pane.get"]);
 });

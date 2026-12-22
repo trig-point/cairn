@@ -344,6 +344,8 @@ export type ActionExecutorOptions = Readonly<{
   platform?: NodeJS.Platform;
   /** What terminal.open reads to decide a Windows pane's gh login; tests supply their own. */
   environment?: NodeJS.ProcessEnv;
+  /** Panes whose terminal was read for typing, valued by daemon generation and terminal; the owner drops ended panes. */
+  checkedTerminals?: Map<string, string>;
   clock?: MonotonicClock;
   /** Stamps the resize log lines; the monotonic clock above has no calendar meaning. */
   wallClock?: () => Date;
@@ -741,8 +743,7 @@ export class ActionExecutor {
   // Per pane: resizes still running and the sequence number of the latest one started. Kept after
   // the count returns to zero, so a resize that began and ended during a read is still seen.
   private readonly resizesByPane = new Map<string, PaneResizes>();
-  /** Panes whose terminal was read once for typing, keyed by pane, valued by daemon generation and terminal. */
-  private readonly checkedTerminals = new Map<string, string>();
+  private readonly checkedTerminals: Map<string, string>;
   private resizeStarts = 0;
   private readonly reviewRoundCheckpoint: ActionExecutorOptions["reviewRoundCheckpoint"];
   private readonly reviewRoundWrite: ActionExecutorOptions["reviewRoundWrite"];
@@ -873,6 +874,7 @@ export class ActionExecutor {
     );
     this.platform = options.platform ?? process.platform;
     this.environment = options.environment ?? process.env;
+    this.checkedTerminals = options.checkedTerminals ?? new Map<string, string>();
     this.clock = options.clock ?? monotonicNowMs;
     this.wallClock = options.wallClock ?? (() => new Date());
     const resolution = START_TIME_RESOLUTION_MS.posix;
@@ -960,24 +962,11 @@ export class ActionExecutor {
     return this.supportedActions.has("agent.rename");
   }
 
-  /** Terminal support is advertised by its own hello flag, like agent.rename. */
-  public servesTerminals(): boolean {
-    return this.supportedActions.has("terminal.open");
-  }
-
-  public paneEnded(paneId: string): void {
-    this.checkedTerminals.delete(paneId);
-  }
-
-  /** A feed that reopened may have missed pane ends. */
-  public forgetCheckedTerminals(): void {
-    this.checkedTerminals.clear();
-  }
-
   public advertisedHelloActions(control: boolean) {
     const bulkMoveHold = control ? this.bulkMoveHold() : undefined;
     return {
       capabilities: this.advertisedActions(),
+      terminals: this.supportedActions.has("terminal.open"),
       reviewRoundCheckpoint: control && this.supportedActions.has("review-round.checkpoint"),
       reviewRoundWrite: control && this.supportedActions.has("review-round.write") && (this.reviewRoundWrite?.available?.() ?? true),
       supportsManagedStarts: this.supportedActions.has("agent.start.attempt"),
@@ -1668,7 +1657,7 @@ export class ActionExecutor {
     } : undefined;
     await this.requestDaemon(entry, "pane.close", { pane_id: paneId }, "ok", undefined, hooks);
     this.codexLaunches.delete(paneId);
-    this.paneEnded(paneId);
+    this.checkedTerminals.delete(paneId);
     try { this.profileBindings(entry)?.forgetProfiles([paneId]); }
     catch (error: unknown) { this.onDiagnostic("Could not retire the closed pane's profile receipt.", error); }
     if (processTable !== undefined && tree !== undefined) {

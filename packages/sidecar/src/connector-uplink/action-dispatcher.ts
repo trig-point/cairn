@@ -34,9 +34,13 @@ function supportsBoundPrompt(leg: UplinkActionLeg, action: UplinkActionName, pay
 }
 
 /** An older connector drops an expected terminal ID while parsing and would write unchecked. */
-function needsTerminalSupport(action: UplinkActionName, payload: UplinkActionPayload<UplinkActionName>): boolean {
-  return action === "terminal.open" || action === "terminal.list"
-    || ("expectedTerminalId" in payload && payload.expectedTerminalId !== undefined);
+function lacksTerminalSupport(leg: UplinkActionLeg, action: UplinkActionName, payload: UplinkActionPayload<UplinkActionName>): boolean {
+  return leg.terminals !== true && (action === "terminal.open" || action === "terminal.list"
+    || ("expectedTerminalId" in payload && payload.expectedTerminalId !== undefined));
+}
+
+function withUpdateNotice<Settlement extends object>(settled: Promise<Settlement>, nodeId: string | undefined): Promise<Settlement> {
+  return nodeId === undefined ? settled : settled.then((settlement) => ({ ...settlement, message: `Update Cairn on ${nodeId}` }));
 }
 
 type ActionBudgetRefusal = "deadline" | "budget-exhausted";
@@ -302,18 +306,16 @@ export class UplinkActionDispatcher {
     if (leg === undefined) {
       return this.localSettlement(requestId, action, "refused", "no-control-connection", correlationId, startedAt);
     }
-    if (needsTerminalSupport(action, payload) && leg.terminals !== true) {
-      return this.localSettlement(requestId, action, "unsupported", "unsupported", correlationId, startedAt)
-        .then((settlement) => ({ ...settlement, message: `Update Cairn on ${nodeId}` }));
-    }
     const published = this.capabilities.get(nodeId);
     // Older connectors drop the close condition while parsing the request.
     if (published?.leg !== leg || !published.actions.has(action)
+      || lacksTerminalSupport(leg, action, payload)
       || !supportsBoundPrompt(leg, action, payload)
       || (!published.actions.has("agent.start.attempt") && requiresStartAttemptSupport(action, payload))
       || (action === "pane.close" && "requireEmpty" in payload && payload.requireEmpty === true
         && leg.conditionalPaneClose !== true)) {
-      return this.localSettlement(requestId, action, "unsupported", "unsupported", correlationId, startedAt);
+      const unsupported = this.localSettlement(requestId, action, "unsupported", "unsupported", correlationId, startedAt);
+      return withUpdateNotice(unsupported, lacksTerminalSupport(leg, action, payload) ? nodeId : undefined);
     }
     const capacityRefusal = this.capacityRefusal(leg, action, payload);
     if (capacityRefusal !== undefined) {

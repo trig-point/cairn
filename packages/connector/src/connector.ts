@@ -519,6 +519,7 @@ export function allowsPaidJudgeOperation(operation: ReviewHistoryOperation): boo
 }
 
 export class FleetConnector {
+  private readonly checkedTerminals = new Map<string, string>();
   private readonly options: FleetConnectorOptions;
   private readonly socketFactory: UplinkSocketFactory | undefined;
   private readonly onDiagnostic: (message: string, error?: unknown) => void;
@@ -706,6 +707,7 @@ export class FleetConnector {
           githubLaneCommands: options.githubLaneCommands,
           githubLaneReady: options.githubLaneReady,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
+          checkedTerminals: this.checkedTerminals,
           nodeId: options.credential.nodeId,
           agentProfileStateRoot: options.agentProfileStateRoot,
           ...starts,
@@ -1844,10 +1846,11 @@ export class FleetConnector {
       build: this.releaseBuild(),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
-    const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint } = this.actionExecutor === undefined
+    const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals: servesTerminals } = this.actionExecutor === undefined
       ? {
         reviewRoundWrite: false,
         reviewRoundCheckpoint: false,
+        terminals: false,
         capabilities: hasConfiguredRoot ? ["directory.list", "directory.resolve"] as const : [],
         supportsManagedStarts: false,
         sourceHold: {},
@@ -1867,7 +1870,7 @@ export class FleetConnector {
     const managedStartAttempts = { ...reviewRound, ...receiptLookup, ...this.managedStartHello(control, supportsManagedStarts) };
     const corpusPublishApproval = corpusApprovalHello(control, this.options);
     const agentRename = this.actionExecutor?.servesAgentRename() === true ? { agentRename: true as const } : {};
-    const terminals = this.actionExecutor?.servesTerminals() === true ? { terminals: true as const } : {};
+    const terminals = servesTerminals ? { terminals: true as const } : {};
     // Offering this flag promises both a durable write and a fresh feed.
     const agentParentSet = this.options.daemonClient !== undefined && this.options.parentLinks !== undefined
       && this.options.feedSource.refresh !== undefined
@@ -2057,7 +2060,7 @@ export class FleetConnector {
     });
     this.feedUnsubscribe = this.options.feedSource.subscribe(
       (event: RawFeedEvent) => {
-        if (event.event === "pane.closed" || event.event === "pane.exited") this.actionExecutor?.paneEnded(event.data.pane_id);
+        if (event.event === "pane.closed" || event.event === "pane.exited") this.checkedTerminals.delete(event.data.pane_id);
         if (this.controlLink === link) {
           if (event.event === "agent.list") {
             this.latestAgentList = event;
@@ -2077,7 +2080,8 @@ export class FleetConnector {
       },
       {
         open: (generation) => {
-          this.actionExecutor?.forgetCheckedTerminals();
+          // A feed that reopened may have missed pane ends.
+          this.checkedTerminals.clear();
           if (this.controlLink === link) {
             this.options.daemonClient?.setFeedGeneration?.(generation);
           }
@@ -2508,21 +2512,7 @@ export class FleetConnector {
       if (leg.state !== "failed") this.book.move(leg, "closed", "the leg never opened");
       return;
     }
-    if (expectedTerminalId !== undefined) {
-      let current: string | undefined;
-      try {
-        current = await this.readTerminalId(paneId);
-      } catch (error: unknown) {
-        this.failLeg(leg, error instanceof Error ? error.message : String(error));
-        return;
-      }
-      // The read yields, so a close or a newer open may have ended this leg meanwhile.
-      if (leg.state !== "open") return;
-      if (current !== expectedTerminalId) {
-        this.failLeg(leg, "Another terminal holds this pane");
-        return;
-      }
-    }
+    if (expectedTerminalId !== undefined && !await this.legHoldsTerminal(leg, paneId, expectedTerminalId)) return;
     try {
       const geometryAtOpen = this.dialingGeometry.get(leg);
       this.dialingGeometry.delete(leg);
@@ -2550,6 +2540,20 @@ export class FleetConnector {
       if (error instanceof HerdrDaemonResponseError && error.daemonError.code === "pane_not_found") return undefined;
       throw error;
     }
+  }
+
+  private async legHoldsTerminal(leg: SessionLeg<SessionObserver>, paneId: string, expected: string): Promise<boolean> {
+    let current: string | undefined;
+    try {
+      current = await this.readTerminalId(paneId);
+    } catch (error: unknown) {
+      this.failLeg(leg, error instanceof Error ? error.message : String(error));
+      return false;
+    }
+    // The read yields, so a close or a newer open may have ended this leg meanwhile.
+    if (leg.state !== "open") return false;
+    if (current !== expected) this.failLeg(leg, "Another terminal holds this pane");
+    return current === expected;
   }
 
   private async refreshObservation(

@@ -144,7 +144,7 @@ which an older sidecar would refuse with the whole hello. The sidecar SHALL NOT 
 action or an `expectedTerminalId` to a connector without the flag.
 
 #### Scenario: A terminal opens while the GitHub relay is down
-- **WHEN** the relay is unavailable and the sidecar sends `terminal.open`
+- **WHEN** the relay is unavailable and a terminal is asked for
 - **THEN** the connector opens the terminal, and still refuses to create a workspace for an agent
 
 #### Scenario: A replaced pane is never written to
