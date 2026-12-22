@@ -1,13 +1,12 @@
-import { CORPUS_PATH, GLOSSARY_CONTEXT_MAX_CHARS, GLOSSARY_TERM_MAX_CHARS } from "@cairn/contract";
+import { CORPUS_PATH } from "@cairn/contract";
 import { Component, createContext, memo, useContext, type ComponentProps, type ReactNode } from "react";
-import ReactMarkdown, { defaultUrlTransform, type Components, type Options } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 
 import { rehypeImagesAsLinks, type ImagePolicy } from "../../shared/markdownImages.ts";
 import type { GlossarySource } from "../transport/index.ts";
 import { CodeBlockWithCopy } from "./CodeBlockCopy.tsx";
-import { codeSpanAddress, isGlossaryTerm } from "./codeSpans.ts";
 import { GlossaryTerm } from "./GlossaryPopover.tsx";
 import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "./localLinks.ts";
 import { markdownBudgetExceeded } from "./markdownBudget.ts";
@@ -48,98 +47,19 @@ function markInlineLinks(node: TreeNode): void {
   }
 }
 
-function linkCodeAddresses(node: TreeNode): void {
-  if (node.children === undefined) return;
-  node.children = node.children.map((child) => {
-    // A fenced block stays as written, and a span inside a link already opens something.
-    if (child.type !== "element" || child.tagName === "pre" || child.tagName === "a") return child;
-    if (child.tagName !== "code") {
-      linkCodeAddresses(child);
-      return child;
-    }
-    const href = codeSpanAddress(textOf(child));
-    return href === undefined ? child : { type: "element", tagName: "a", properties: { href }, children: [child] };
-  });
-}
-
-// Runs after sanitize, so the only hrefs it adds are the ones codeSpanAddress allows.
-function rehypeCodeAddresses(): (tree: TreeNode) => void {
-  return linkCodeAddresses;
-}
-
 // A link inside running text keeps the line's height (WCAG 2.5.8's inline exception); a link alone on its line gets the 44 px touch floor.
 function rehypeInlineLinks(): (tree: TreeNode) => void {
   return markInlineLinks;
 }
 
-const CONTEXT_BLOCKS = new Set(["p", "li", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6"]);
-
-function textOf(node: TreeNode): string {
-  return node.type === "text" ? node.value ?? "" : (node.children ?? []).map(textOf).join("");
-}
-
-/** The block's text before `target`, so the context is centred on the marked span rather than the term's first match. */
-function textBefore(node: TreeNode, target: TreeNode): string | undefined {
-  if (node === target) return "";
-  if (node.type === "text") return undefined;
-  let before = "";
-  for (const child of node.children ?? []) {
-    const inner = textBefore(child, target);
-    if (inner !== undefined) return before + inner;
-    before += textOf(child);
-  }
-  return undefined;
-}
-
-/** The term cut to the contract's limit, never between the two halves of a surrogate pair. */
-function clipTerm(text: string): string {
-  const clipped = text.slice(0, GLOSSARY_TERM_MAX_CHARS);
-  const last = clipped.charCodeAt(clipped.length - 1);
-  return last >= 0xd800 && last <= 0xdbff ? clipped.slice(0, -1) : clipped;
-}
-
-/** The block's text with whitespace collapsed, cut to the contract's limit around the term at `before`. */
-function glossaryContext(blockText: string, term: string, before: string): string {
-  const text = blockText.replace(/\s+/gu, " ").trim();
-  if (text.length <= GLOSSARY_CONTEXT_MAX_CHARS) return text;
-  const at = before.replace(/\s+/gu, " ").trimStart().length;
-  const start = Math.min(Math.max(0, at - Math.floor((GLOSSARY_CONTEXT_MAX_CHARS - term.length) / 2)), text.length - GLOSSARY_CONTEXT_MAX_CHARS);
-  return text.slice(start, start + GLOSSARY_CONTEXT_MAX_CHARS);
-}
-
-function markGlossaryTerms(node: TreeNode, block: TreeNode | undefined): void {
-  for (const child of node.children ?? []) {
-    if (child.type !== "element") continue;
-    // A code span in a fenced block is never a term, and one in a link already does something on click.
-    if (child.tagName === "pre" || child.tagName === "a") continue;
-    if (child.tagName === "code") {
-      const term = clipTerm(textOf(child).trim());
-      if (isGlossaryTerm(textOf(child).trim())) {
-        const context = block === undefined ? term : glossaryContext(textOf(block), term, textBefore(block, child) ?? "");
-        child.properties = { ...child.properties, dataGlossaryTerm: term, dataGlossaryContext: context };
-      }
-      continue;
-    }
-    markGlossaryTerms(child, CONTEXT_BLOCKS.has(child.tagName ?? "") ? child : block);
-  }
-}
-
-// Runs after sanitize, so the marks are never agent-written.
-function rehypeGlossaryTerms(): (tree: TreeNode) => void {
-  return (tree) => markGlossaryTerms(tree, undefined);
-}
-
 const GlossaryInMessage = createContext<GlossarySource | null>(null);
 
-type CodeProps = ComponentProps<"code"> & { "data-glossary-term"?: string; "data-glossary-context"?: string };
-
-// The sanitize schema lets a code element keep only its language class, so nothing else is passed on.
-function InlineCode({ className, children, ...marks }: CodeProps): React.JSX.Element {
+// Only the class reaches the DOM; the definition mark is read from node data, which the agent cannot write.
+function InlineCode({ className, children, node }: ComponentProps<"code"> & ExtraProps): React.JSX.Element {
   const source = useContext(GlossaryInMessage);
-  const term = marks["data-glossary-term"];
-  const context = marks["data-glossary-context"];
-  if (source === null || term === undefined || context === undefined) return <code className={className}>{children}</code>;
-  return <GlossaryTerm context={context} source={source} term={term}>{children}</GlossaryTerm>;
+  const mark = (node?.data as { glossary?: { term: string; context: string } } | undefined)?.glossary;
+  if (source === null || mark === undefined) return <code className={className}>{children}</code>;
+  return <GlossaryTerm context={mark.context} source={source} term={mark.term}>{children}</GlossaryTerm>;
 }
 
 // Every image becomes a link to its address, so agent text can never make the page fetch a URL on its own.
@@ -149,13 +69,11 @@ const REMARK_PLUGINS: Options["remarkPlugins"] = [remarkGfm];
 // Local links are replaced after images become links, so a local image address is caught too. Sanitize runs last, as in the corpus reader.
 const REHYPE_PLUGINS: Options["rehypePlugins"] = [
   [rehypeImagesAsLinks, REFUSE_EVERY_IMAGE],
-  // Match raw code and link tags before they become plain text.
+  // The text rules run here so they can match raw code and link tags before those become plain text.
   rehypeLocalLinksAsText,
   rehypeAgentText,
   [rehypeSanitize, CHAT_SANITIZE_SCHEMA],
-  rehypeCodeAddresses,
   rehypeInlineLinks,
-  rehypeGlossaryTerms,
 ];
 
 const COMPONENTS: Components = {
