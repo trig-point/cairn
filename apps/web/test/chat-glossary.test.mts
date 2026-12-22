@@ -434,6 +434,66 @@ void test("hover opens the popover after 250 ms of continuous hover; leaving soo
   assert.equal(request?.context, "The rename failed with EBUSY because the file was still open.");
 }));
 
+/** Runs the change and waits for the first term to get the pointer enter event it causes. */
+async function entered(page: Page, change: () => Promise<unknown>): Promise<void> {
+  await term(page, 0).evaluate((element: HTMLElement) => {
+    delete element.dataset["testEntered"];
+    element.addEventListener("pointerenter", () => { element.dataset["testEntered"] = ""; }, { once: true });
+  });
+  await change();
+  await page.locator("[data-test-entered]").waitFor();
+}
+
+const middle = async (page: Page): Promise<{ x: number; y: number }> => {
+  const box = await term(page, 0).boundingBox();
+  assert.ok(box !== null);
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+};
+
+/** Puts the mouse where the first term will be, then renders the term there without moving the mouse. */
+async function renderUnderStillMouse(page: Page): Promise<{ x: number; y: number }> {
+  const at = await middle(page);
+  const chat = page.locator("[data-test-surface=chat]");
+  await chat.evaluate((element: HTMLElement) => { element.style.display = "none"; });
+  await page.mouse.move(at.x, at.y);
+  // The click that renders it, as opening an ask does: Chromium sends no enter event for a change no press caused.
+  await chat.evaluate((element: HTMLElement) => { document.addEventListener("click", () => setTimeout(() => { element.style.display = ""; }), { once: true }); });
+  await entered(page, async () => { await page.mouse.down(); await page.mouse.up(); });
+  return at;
+}
+
+const openAndSent = async (page: Page) => [(await harness.shown(page)).open, (await harness.sent(page)).length];
+
+void test("a term that renders or scrolls under a still mouse opens nothing and sends no lookup", () => withPage(async (page) => {
+  await renderUnderStillMouse(page);
+  await harness.advance(page, 60_000);
+  assert.deepEqual(await openAndSent(page), [false, 0]);
+  await away(page);
+  const chat = page.locator("[data-test-surface=chat]");
+  const at = await middle(page);
+  // The mouse waits where the term will be once its container has scrolled by the added space.
+  await chat.evaluate((element: HTMLElement) => {
+    Object.assign(element.style, { height: "300px", overflow: "auto" });
+    Object.assign((element.firstElementChild as HTMLElement).style, { paddingTop: "150px", paddingBottom: "1000px" });
+  });
+  await page.mouse.move(at.x, at.y);
+  await entered(page, () => chat.evaluate((element) => { element.scrollTop = 150; }));
+  await harness.advance(page, 60_000);
+  assert.deepEqual(await openAndSent(page), [false, 0]);
+}));
+
+void test("moving the mouse on a term that rendered under it opens the box once", () => withPage(async (page) => {
+  const at = await renderUnderStillMouse(page);
+  await page.mouse.move(at.x + 1, at.y);
+  await harness.advance(page, 250);
+  assert.deepEqual(await openAndSent(page), [true, 1]);
+  await page.keyboard.press("Escape");
+  await until(page, false);
+  await page.mouse.move(at.x - 1, at.y);
+  await harness.advance(page, 60_000);
+  assert.deepEqual(await openAndSent(page), [false, 1]);
+}));
+
 void test("a tap opens the popover at once, and the term is cut to 80 characters with a 500 character context around it", () => withPage(async (page) => {
   await term(page, 2).tap();
   await until(page, true);

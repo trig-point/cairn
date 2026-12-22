@@ -79,7 +79,7 @@ export function GlossaryTerm({ source, term, context, children }: { source: Glos
     });
   };
 
-  const { open, trigger, content, openedByHover, show, enter, leave, contentProps } = useHoverPopover<HTMLElement>({ clock: source.clock, onOpen: lookUp, focusInside });
+  const { open, trigger, content, openedByHover, show, move, out, contentProps } = useHoverPopover<HTMLElement>({ clock: source.clock, onOpen: lookUp, focusInside });
 
   // A reply that arrives while focus is on the popover moves focus to the link.
   useEffect(() => {
@@ -104,8 +104,8 @@ export function GlossaryTerm({ source, term, context, children }: { source: Glos
           data-glossary-term={term}
           onClick={() => show(false)}
           onKeyDown={press}
-          onPointerEnter={enter}
-          onPointerLeave={leave}
+          onPointerLeave={out}
+          onPointerMove={move}
           ref={trigger}
           role="button"
           tabIndex={0}
