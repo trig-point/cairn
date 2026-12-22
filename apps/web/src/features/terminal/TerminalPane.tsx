@@ -635,9 +635,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   }, []);
 
   const sendClientMessage = useCallback((message: ClientMessage): boolean => {
-    const wire = wireRef.current;
-    const outgoing = wire === undefined ? message : wire.outgoing(message);
-    return outgoing === undefined || socketSendRef.current(outgoing);
+    return socketSendRef.current(wireRef.current?.outgoing(message) ?? message);
   }, []);
 
   const closeSocketForReconnect = useCallback((): void => {
@@ -780,18 +778,13 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     terminalAdapterRef.current?.setNativeRows(nativeRows);
   }, [nativeRows]);
 
-  const followAttach = useCallback((message: ServerMessage): void => {
-    const wire = wireRef.current;
-    if (wire === undefined || message.type !== "pane.snapshot") return;
+  // A page that is looked at takes back a shell that another page or a restart left at its size,
+  // unless the frame already brought a send or the re-attach follows a "reverted" answer.
+  const followAttach = useCallback((message: ServerMessage, before: PaneMachineState | undefined): void => {
     const state = terminalControllerRef.current?.getState();
-    const followUp = wire.attached(state?.resizeReverted === true);
-    if (followUp === "resize") {
-      // A new hold makes the pane send a size it believes it already has.
-      handleMachineEvent(paneLeaseChangedEvent({ kind: "yours", epoch: (state?.resizeAuthority?.epoch ?? 1) + 1 }));
-    } else if (followUp !== undefined && "send" in followUp) {
-      socketSendRef.current(followUp.send);
-    } else if (followUp !== undefined) {
-      handleMachineEvent({ type: "server-message", message: followUp.answer });
+    if (wireRef.current?.resized(message) === true && state?.resizeCount === before?.resizeCount
+      && state?.resizeReverted !== true && document.visibilityState === "visible" && document.hasFocus()) {
+      handleMachineEvent({ type: "viewed" });
     }
   }, [handleMachineEvent]);
 
@@ -807,7 +800,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     if (message.type === "pane.resized" && before !== undefined && resizeReplyMatches(before, message)) {
       if (message.outcome === "applied" && before.latestResizeSend?.kind === "view") {
         handleMachineEvent(event);
-        settledViewGeometry.current = controller?.getState().geometry;
+        // A terminal's page fits its own box, so it never holds its text to the size just applied.
+        if (wire === undefined) settledViewGeometry.current = controller?.getState().geometry;
         return;
       }
       if (message.outcome === "reverted" && holderResizePending(before, message.requestId)) {
@@ -824,7 +818,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       terminalAdapterRef.current?.setSettledGeometry(message.geometry.height, columns);
     }
     handleMachineEvent(event);
-    followAttach(message);
+    followAttach(message, before);
   }, [followAttach, handleMachineEvent, wakeProbe]);
 
   const handleSocketFailure = useCallback((failure: SidecarSocketFailure): void => {
@@ -891,7 +885,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     setSocketAttempts(0);
     // A visible page that re-authenticates views its pane again, since the sidecar may have
     // restarted. Raised first, so a holder's resize on the reattach answers it with one send.
-    if (authenticatedBeforeRef.current && document.visibilityState === "visible") {
+    // A terminal's page says so only once the new first frame shows another size.
+    if (authenticatedBeforeRef.current && wireRef.current === undefined && document.visibilityState === "visible") {
       handleMachineEvent({ type: "viewed" });
     }
     authenticatedBeforeRef.current = true;

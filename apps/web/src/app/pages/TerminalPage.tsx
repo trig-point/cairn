@@ -27,9 +27,10 @@ const SIGN_IN_AGAIN = "Sign in again";
 function machineBlocker(feed: MachineFeed | undefined, machine: string): string | undefined {
   if (feed?.unavailable === "version-mismatch") {
     const sides = feed.versionMismatch;
-    return sides !== undefined && sides.connector.protocolVersion < sides.plane.protocolVersion
-      ? `Update Cairn on ${machine}`
-      : `${machine} ${machineUnavailablePredicate(feed, feed.unavailable)}`;
+    if (sides === undefined || sides.connector.protocolVersion === sides.plane.protocolVersion) {
+      return `${machine} ${machineUnavailablePredicate(feed, feed.unavailable)}`;
+    }
+    return `Update Cairn on ${sides.connector.protocolVersion < sides.plane.protocolVersion ? machine : "the host"}`;
   }
   if (feed?.feed !== "live") return `${machine} is offline`;
   return needsTerminalUpdate(feed) ? `Update Cairn on ${machine}` : undefined;
@@ -75,16 +76,19 @@ export function TerminalPage(): React.JSX.Element {
 
 /** A stream that stopped with an error: the page holds its socket until the terminal can be attached again. */
 function useStreamStop(id: string, view: TerminalView, row: Terminal | undefined, blocker: string | undefined) {
-  const [stop, setStop] = useState<Readonly<{ reason: string; signedOut: boolean; away: boolean }> | undefined>(undefined);
+  const [stop, setStop] = useState<Readonly<{ reason: string | undefined; signedOut: boolean; away: boolean }> | undefined>(undefined);
   const wire = useMemo(() => createTerminalWire(id, (code, reason) => {
     setStop({ reason, signedOut: code === "unauthorized", away: false });
   }), [id]);
-  // Only the list says that a terminal is gone.
-  const gone = view !== undefined && view.denied !== true && view.problem === undefined && row === undefined;
+  // Only the list says that a terminal is gone, and it stays gone while the list is read again.
+  const missing = view !== undefined && view.denied !== true && view.problem === undefined && row === undefined;
+  const [gone, setGone] = useState(false);
+  if (missing && !gone) setGone(true);
   const signedOut = view?.denied === true || stop?.signedOut === true;
   // A stopped stream attaches again by itself once a machine that went away is back.
-  if (stop !== undefined && !stop.signedOut && !gone) {
-    if (blocker !== undefined && blocker !== "Loading" && !stop.away) setStop({ ...stop, away: true });
+  if (stop !== undefined && !stop.signedOut && !gone && !missing) {
+    // A fault from before the machine went away says nothing about how the terminal ended.
+    if (blocker !== undefined && blocker !== "Loading" && !stop.away) setStop({ ...stop, reason: undefined, away: true });
     if (blocker === undefined && stop.away) setStop(undefined);
   }
   return { wire, stop, gone, signedOut, restart: () => setStop(undefined) };
@@ -99,7 +103,8 @@ function shownLine({ signedOut, gone, reason, current, paneError }: Readonly<{
 }>): string | undefined {
   if (signedOut) return SIGN_IN_AGAIN;
   // A gone terminal keeps the reason of its end; while it is listed, what the machine is doing comes first.
-  return (gone ? reason : undefined) ?? current ?? reason ?? paneError ?? undefined;
+  if (gone) return reason ?? "Terminal is gone";
+  return current ?? reason ?? paneError ?? undefined;
 }
 
 function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
@@ -133,8 +138,8 @@ function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
     wire,
     // Anything the pane would say inside its own box would take rows from the shell.
     noticesApart: true,
-    // A terminal has no lease. The page counts as its holder, so the pane sends its size.
-    leaseState: { kind: "yours", epoch: 1 },
+    // A terminal has no lease. Unclaimed, the pane sends its size on focus and on change, and never retries.
+    leaseState: { kind: "unclaimed", epoch: 1 },
   });
   // A list being read again says nothing about a terminal already on screen.
   const current = started && blocker === "Loading" ? undefined : blocker;

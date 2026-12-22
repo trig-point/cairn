@@ -381,6 +381,7 @@ declare global {
       closed: () => number;
       asked: () => boolean;
       drop: () => void;
+      reconnect: () => void;
       machine: (fields: Partial<MachineFeed>) => void;
       emit: (message: Record<string, unknown>) => void;
       list: (...terminals: unknown[]) => void;
@@ -442,6 +443,7 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
       feeds: [{ machine: "mac", machineName: "m1", feed: "live", since: null, ...fields }] });
     const source = new FixtureFleetSource("allLive", fleetWith(feedFields));
     window.terminalPage = {
+      reconnect: () => { transport.disconnect(); transport.connect(); },
       machine: (fields) => source.push(fleetWith({ ...feedFields, ...fields })),
       sent,
       closed: () => closed,
@@ -533,18 +535,37 @@ void test("a re-attach at the size the page saw last sends nothing", async () =>
   await page.close();
 });
 
-void test("a re-attach at another size sends the page's size once", async () => {
+void test("a focused page after a sidecar restart sends its size once", async () => {
   const { page, size } = await sizedPage();
   await page.evaluate(() => window.terminalPage.drop());
   await answerAttach(page, 2, "restarted", 40, 10);
-  const again = await nthSent(page, "pane.resize", 2);
-  assert.deepEqual(again.geometry, size);
-  await answerResize(page, again);
-  await emit(page, { type: "pane.resync-required", operatorTerminalId: "one", epoch: 2, sequence: 1,
-    epochReason: "overflow", reason: "slow-consumer" });
-  await answerAttach(page, 3, "another", 30, 8);
-  await nthSent(page, "pane.resize", 3);
-  assert.equal((await sentOf(page, "pane.resize")).length, 3);
+  assert.deepEqual((await nthSent(page, "pane.resize", 2)).geometry, size);
+  assert.equal((await sentOf(page, "pane.resize")).length, 2);
+  await page.close();
+});
+
+const unfocus = (page: Page) => page.evaluate(() => { document.hasFocus = () => false; window.dispatchEvent(new Event("blur")); });
+const focus = (page: Page) => page.evaluate(() => { document.hasFocus = () => true; window.dispatchEvent(new Event("focus")); });
+
+void test("a background page whose shell changed its size sends nothing", async () => {
+  const { page } = await sizedPage();
+  await unfocus(page);
+  await page.evaluate(() => window.terminalPage.drop());
+  await answerAttach(page, 2, "elsewhere", 40, 10);
+  assert.equal((await sentOf(page, "pane.resize")).length, 1);
+  await page.close();
+});
+
+void test("a page that gets the focus during its re-attach sends once, after the first frame", async () => {
+  const { page, size } = await sizedPage();
+  await unfocus(page);
+  await page.evaluate(() => window.terminalPage.drop());
+  await nthSent(page, "pane.attach", 2);
+  await focus(page);
+  assert.equal((await sentOf(page, "pane.resize")).length, 1);
+  await answerAttach(page, 2, "unlocked", 200, 50);
+  assert.deepEqual((await nthSent(page, "pane.resize", 2)).geometry, size);
+  assert.equal((await sentOf(page, "pane.resize")).length, 2);
   await page.close();
 });
 
@@ -559,18 +580,22 @@ void test("a reverted answer shows the pane's size and is not answered with anot
   await page.close();
 });
 
-void test("an unconfirmed resize is sent once more and no further", async () => {
-  const page = await attachedPage();
-  const unconfirmed = async (nth: number): Promise<void> => {
-    const resize = await nthSent(page, "pane.resize", nth);
-    await emit(page, { type: "error", requestId: resize.requestId, code: "delivery-unconfirmed", message: "Terminal resize not confirmed" });
-  };
-  await unconfirmed(1);
-  await answerAttach(page, 2, "second");
-  await unconfirmed(2);
-  await answerAttach(page, 3, "third");
-  assert.equal((await sentOf(page, "pane.resize")).length, 2);
-  await page.close();
+void test("a refused or unconfirmed size is not sent again by itself", async () => {
+  for (const code of ["internal", "delivery-unconfirmed"]) {
+    const page = await attachedPage();
+    const first = await nthSent(page, "pane.resize", 1);
+    await emit(page, { type: "error", requestId: first.requestId, code, message: "Terminal resize failed" });
+    // Output after the refusal proves the page has taken it, with nothing to say about it.
+    await emit(page, { type: "pane.output", operatorTerminalId: "one", epoch: 1, sequence: 2, full: false,
+      epochReason: "resubscribe", geometry: { width: 80, height: 24 }, data: Buffer.from("still").toString("base64") });
+    await page.getByText("still").first().waitFor();
+    assert.equal(await page.getByRole("alert").count(), 0);
+    await page.evaluate(() => window.terminalPage.drop());
+    await answerAttach(page, 2, "again");
+    assert.equal((await sentOf(page, "pane.resize")).length, 1);
+    assert.equal(await page.getByRole("alert").count(), 0);
+    await page.close();
+  }
 });
 
 /** Ends the newest attach the way the sidecar does when its stream stops. */
@@ -597,6 +622,19 @@ void test("a stream that ends after the attach stops the page and keeps the reas
   await signedOut.close();
 });
 
+void test("a terminal that left the list says it is gone, never an older fault, with no Retry", async () => {
+  const page = await attachedPage();
+  await endStream(page, "feed-unavailable", "Machine mac has no connector connection");
+  await page.evaluate(() => window.terminalPage.machine({ feed: "dropped", since: "2026-12-22T00:00:00.000Z" }));
+  await page.getByRole("alert").filter({ hasText: "m1 is offline" }).waitFor();
+  await page.evaluate(() => window.terminalPage.list());
+  await page.getByRole("alert").filter({ hasText: "Terminal is gone" }).waitFor();
+  await page.evaluate(() => window.terminalPage.reconnect());
+  await page.getByRole("alert").filter({ hasText: "Terminal is gone" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Retry" }).count(), 0);
+  await page.close();
+});
+
 void test("a machine that goes away keeps the output, and the page attaches again when it is back", async () => {
   const page = await attachedPage();
   await endStream(page, "feed-unavailable", "Machine mac has no connector connection");
@@ -612,27 +650,14 @@ void test("a machine that goes away keeps the output, and the page attaches agai
 
 void test("a page that gets the focus sends its size once, and one without it sends none", async () => {
   const { page, size } = await sizedPage();
-  await page.evaluate(() => { document.hasFocus = () => false; window.dispatchEvent(new Event("blur")); });
+  await unfocus(page);
   await emit(page, { type: "pane.resync-required", operatorTerminalId: "one", epoch: 1, sequence: 2,
     epochReason: "overflow", reason: "slow-consumer" });
   await answerAttach(page, 2, "quiet", size.width, size.height);
   assert.equal((await sentOf(page, "pane.resize")).length, 1);
-  await page.evaluate(() => { document.hasFocus = () => true; window.dispatchEvent(new Event("focus")); });
+  await focus(page);
   await nthSent(page, "pane.resize", 2);
   assert.equal((await sentOf(page, "pane.resize")).length, 2);
-  await page.close();
-});
-
-void test("a refused size is sent again at the attach after the one the refusal caused", async () => {
-  const page = await attachedPage();
-  const first = await nthSent(page, "pane.resize", 1);
-  await emit(page, { type: "error", requestId: first.requestId, code: "internal", message: "Terminal resize failed" });
-  await answerAttach(page, 2, "recovered");
-  assert.equal((await sentOf(page, "pane.resize")).length, 1);
-  await emit(page, { type: "pane.resync-required", operatorTerminalId: "one", epoch: 2, sequence: 1,
-    epochReason: "overflow", reason: "slow-consumer" });
-  await answerAttach(page, 3, "later");
-  await nthSent(page, "pane.resize", 2);
   await page.close();
 });
 
@@ -652,6 +677,7 @@ void test("a terminal that cannot be attached says why, and loading says none of
     [{ feed: "dropped", since: "2026-12-22T00:00:00.000Z" }, ROW, "m1 is offline"],
     [{ actionCapabilities: ["pane.input"] }, ROW, "Update Cairn on m1"],
     [{ feed: "unreachable", unavailable: "version-mismatch", versionMismatch: { connector: { protocolVersion: 3, build: "a" }, plane: { protocolVersion: 4, build: "b" } } }, ROW, "Update Cairn on m1"],
+    [{ feed: "unreachable", unavailable: "version-mismatch", versionMismatch: { connector: { protocolVersion: 5, build: "a" }, plane: { protocolVersion: 4, build: "b" } } }, ROW, "Update Cairn on the host"],
   ] as const) {
     const page = await mountTerminalPage(machine);
     await page.evaluate((listed) => window.terminalPage.list(listed), row);
