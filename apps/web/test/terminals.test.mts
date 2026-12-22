@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import test, { before } from "node:test";
-import { createElement, type ComponentType } from "react";
+import test, { after, before } from "node:test";
+import { createElement, type ComponentType, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { chromium, type Browser, type Page } from "playwright";
 
 import { clientMessageSchema, parseServerMessage, type ClientMessage } from "@cairn/contract";
 
@@ -11,6 +12,7 @@ import type { TerminalClient } from "../src/shared/fleet/terminals.ts";
 import type { TerminalFormProps } from "../src/features/spawn/components/TerminalForm.tsx";
 import type { FleetSnapshot, MachineFeed } from "../src/shared/fleet/model.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 let formModule!: { TerminalForm: ComponentType<TerminalFormProps> };
@@ -220,4 +222,113 @@ void test("a pending answer keeps the ID, and the list showing it open ends the 
   assert.deepEqual(opened, ["logs"]);
   void attempt.open(draft);
   assert.deepEqual(sent.filter((message) => message.type === "terminal.open").map((message) => message.id), ["id-1", "id-2"]);
+});
+
+let browser: Browser;
+before(async () => { browser = await chromium.launch({ headless: true }); }, { timeout: WEB_TEST_HANG_CEILING_MS });
+after(async () => { await browser.close(); });
+
+interface PageWire {
+  readonly sent: ClientMessage[];
+  receive(message: Record<string, unknown>): Promise<void>;
+  reconnect(): Promise<void>;
+}
+declare global {
+  interface Window { terminalWire: PageWire }
+}
+
+/** The real Spawn page over the real terminal transport, so a click and a lost reply are what a browser does. */
+async function mountSpawnPage(): Promise<Page> {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.addInitScript("window.IS_REACT_ACT_ENVIRONMENT = true");
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const load = async <Module,>(path: string) => await import(`${origin}${path}`) as Module;
+    const { act, createElement, createRoot } = await load<{
+      act: (callback: () => void) => Promise<void>;
+      createElement: (type: unknown, props?: unknown, ...children: unknown[]) => ReactNode;
+      createRoot: (container: HTMLElement) => { render: (children: ReactNode) => void };
+    }>("/sign-out-shell-browser-harness.js");
+    const story = await load<typeof import("../src/app/pages/storySupport.tsx")>("/src/app/pages/storySupport.tsx");
+    const context = await load<typeof import("../src/shared/fleet/terminals.ts")>("/src/shared/fleet/terminals.ts");
+    const transports = await load<typeof import("../src/features/transport/terminals.ts")>("/src/features/transport/terminals.ts");
+    const fixtures = await load<typeof import("../src/shared/fleet/fixtureSource.ts")>("/src/shared/fleet/fixtureSource.ts");
+    await load("/src/styles.css");
+    const sent: ClientMessage[] = [];
+    const transport = transports.createTerminalTransport((text) => { sent.push(JSON.parse(text) as ClientMessage); return true; });
+    transport.connect();
+    const base = fixtures.createFixtureSnapshot("allLive");
+    const snapshot = { ...base, feeds: base.feeds.map((machineFeed) => ({ ...machineFeed, terminals: true, bypass: "allowed" as const,
+      actionCapabilities: ["workspace.create", "agent.start", "pane.occupancy", "pane.readiness", "pane.close", "directory.list"] })) };
+    const container = document.createElement("div");
+    document.body.append(container);
+    await act(() => createRoot(container).render(createElement(context.TerminalProvider, { value: transport.client },
+      story.createPageStory("/agents/new", "allLive", { snapshot }))));
+    window.terminalWire = {
+      sent,
+      receive: (message) => act(() => { transport.receive(message as never); }),
+      reconnect: () => act(() => { transport.disconnect(); transport.connect(); }),
+    };
+  }, sharedWebTestServerUrl());
+  return page;
+}
+
+async function fillTerminalForm(page: Page) {
+  await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  const form = page.getByRole("region", { name: "Open terminal" });
+  const machine = form.getByRole("combobox");
+  await machine.selectOption(await machine.locator("option").nth(1).getAttribute("value"));
+  await form.getByPlaceholder("/workspace/project").fill("/workspace/build");
+  return { form, folder: form.getByPlaceholder("/workspace/project"), submit: form.getByRole("button", { name: "Open terminal" }) };
+}
+
+const openIds = (page: Page) => page.evaluate(() => window.terminalWire.sent.flatMap((message) => message.type === "terminal.open" ? [message.id] : []));
+const showList = (page: Page, ...terminals: unknown[]) => page.evaluate(async (rows) => {
+  const asked = window.terminalWire.sent.findLast((message) => message.type === "terminal.list.subscribe") as Readonly<{ requestId: string }>;
+  await window.terminalWire.receive({ type: "terminal.list", requestId: asked.requestId, terminals: rows });
+}, terminals);
+
+void test("after a lost reply, the list showing the terminal open makes the form say so", async () => {
+  const page = await mountSpawnPage();
+  const { form, submit } = await fillTerminalForm(page);
+  await submit.click();
+  const [id] = await openIds(page);
+  await page.evaluate(() => window.terminalWire.reconnect());
+  await form.getByText("Terminal open not confirmed").waitFor();
+  await showList(page, { ...ROW, id });
+  assert.equal(await form.getByRole("status").textContent(), "Terminal opened");
+  await page.close();
+});
+
+void test("switching to the agent form and back keeps the attempt's ID and the agent draft", async () => {
+  const page = await mountSpawnPage();
+  const agentMachine = page.locator("#spawn-machine");
+  await agentMachine.selectOption(await agentMachine.locator("option").nth(1).getAttribute("value"));
+  await page.locator("#spawn-bypass").check();
+  const { folder, submit } = await fillTerminalForm(page);
+  await submit.click();
+  await page.evaluate(() => window.terminalWire.reconnect());
+  await page.getByRole("button", { name: "Agent", exact: true }).click();
+  assert.equal(await page.locator("#spawn-bypass").isChecked(), true);
+  await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  assert.equal(await folder.inputValue(), "/workspace/build");
+  await submit.click();
+  const ids = await openIds(page);
+  assert.deepEqual([ids.length, new Set(ids).size], [2, 1]);
+  await page.close();
+});
+
+void test("focus returns to the Close button after Cancel, and stays in the rail after a close", async () => {
+  const page = await mountSpawnPage();
+  await showList(page, ROW);
+  const rail = page.getByRole("complementary", { name: "Fleet" });
+  const close = rail.getByRole("button", { name: "Close build" });
+  await close.click();
+  await rail.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(await close.evaluate((button) => button === document.activeElement), true);
+  await close.click();
+  await rail.getByRole("button", { name: "Close", exact: true }).click();
+  assert.equal(await rail.evaluate((aside) => aside.contains(document.activeElement)), true);
+  await page.close();
 });

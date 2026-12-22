@@ -24,14 +24,15 @@ export function TerminalRow({ terminal, machineName, confirming, problem, takeFo
   return (
     <li className="grid gap-1">
       {confirming ? (
-        <div className="flex flex-wrap items-center gap-2" role="group" aria-label={`Close ${name}`}
+        <div key="confirm" className="flex flex-wrap items-center gap-2" role="group" aria-label={`Close ${name}`}
           onKeyDown={(event) => { if (event.key === "Escape") onCancel(); }}>
           <span className="min-w-0 flex-1 break-words">{`Close ${name}?`}</span>
           <button type="button" className={buttonClass} onClick={onClose}>Close</button>
           <button type="button" className={buttonClass} onClick={onCancel} autoFocus>Cancel</button>
         </div>
       ) : (
-        <div className="flex items-center gap-2">
+        // Separate keys, so no button is reused and autoFocus runs on both sides.
+        <div key="row" className="flex items-center gap-2">
           <span className="grid min-w-0 flex-1">
             <span className="truncate text-ink" title={terminal.folder}>{name}</span>
             <span className="truncate text-step--1 text-ink-3">{opening ? `${machineName} · opening` : machineName}</span>
