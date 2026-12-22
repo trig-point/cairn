@@ -121,9 +121,20 @@ export function createAskRuns(options: AskRunOptions) {
     later(terminalId, monotonicNow() - since < SLOW_AFTER_MS ? WATCH_MS : SLOW_MS);
   };
 
-  const runOf = (terminalId: string) => {
-    const db = database();
-    return db === undefined ? undefined : terminalRun(db, terminalId);
+  let lookupFailed = false;
+  /** For the pane checks: a lookup that fails reads as "no run here", so an ordinary terminal never depends on this database. */
+  const runOf = (terminalId: string): AskRun | undefined => {
+    try {
+      const db = database();
+      const run = db === undefined ? undefined : terminalRun(db, terminalId);
+      lookupFailed = false;
+      return run;
+    } catch (error: unknown) {
+      // Asked at every key, so reported once until a lookup succeeds again.
+      if (!lookupFailed) report(error);
+      lookupFailed = true;
+      return undefined;
+    }
   };
 
   async function closeTerminal(run: AskRun): Promise<void> {
@@ -186,11 +197,12 @@ export function createAskRuns(options: AskRunOptions) {
   }
 
   async function launch(run: AskRun, command: Command, requestId: string, context: RouterHandlerContext): Promise<void> {
-    const unsent = (from: AskRun, note: string) => notStarted(from, live(context) ? note : SIGNED_OUT);
+    /** For a send this sidecar refused itself: the one refusal the page or the sign-in can cause. */
+    const refusedHere = (fallback: string) => live(context) ? fallback : SIGNED_OUT;
     const opened = await terminal.open({ id: run.terminalId, nodeId: run.nodeId, workingDirectory: command.folder, requestId }, context);
-    if ("code" in opened) return unsent(run, opened.message);
+    if ("code" in opened) return notStarted(run, opened.message);
     const { paneId, terminalId } = opened;
-    if (paneId === undefined || terminalId === undefined) return unsent(run, "Terminal open not confirmed");
+    if (paneId === undefined || terminalId === undefined) return notStarted(run, "Terminal open not confirmed");
     const nonce = randomUUID().replaceAll("-", "");
     // Written before the text goes out, so that no restart can type it a second time.
     const sending = change(run, { state: "sending", nonce });
@@ -201,14 +213,18 @@ export function createAskRuns(options: AskRunOptions) {
         const current = rowOf(run.terminalId);
         return live(context) && current?.paneId === paneId && current.terminalId === terminalId;
       } });
-    if (outcome.kind === "refused") return unsent(sending, "Machine unavailable");
+    if (outcome.kind === "refused") return notStarted(sending, refusedHere("Machine unavailable"));
     const { settlement } = await outcome.settled;
     if (settlement.outcome === "ok") {
-      if (!settlement.result.sent) return unsent(sending, `No command line for ${settlement.result.shell}`);
+      if (!settlement.result.sent) return notStarted(sending, `No command line for ${settlement.result.shell}`);
       change(sending, { state: "running" });
     } else if (settlement.outcome !== "unknown") {
       // A refusal proves the line unsent; "unknown" does not, and is watched.
-      return unsent(sending, reasonOf(settlement) === "busy" ? "The shell was busy" : notSentText(settlement));
+      const reason = reasonOf(settlement);
+      if (reason === "busy") return notStarted(sending, "The shell was busy");
+      if (reason === "not-found") return notStarted(sending, "Terminal closed");
+      const note = notSentText(settlement);
+      return notStarted(sending, settlement.cause === "reply" ? note : refusedHere(note));
     }
     watch(run.terminalId);
   }
