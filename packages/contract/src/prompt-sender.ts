@@ -23,9 +23,8 @@ export type PromptSender = Readonly<{
 }>;
 
 const MAX_HEADER_TOKEN_CHARS = 64;
-const UTF8_ENCODER = new TextEncoder();
 const SENDER_LINE_PATTERN = /^((?:\[Image #\d+\] ?)*)(\r?\n?)(\[cairn-sender:[^\r\n\]]*\bid=([0-9a-f]{12,32})\](?:\r?\n|$))/u;
-const LATER_SENDER_LINE_PATTERN = /(?<=^|\n)((?:\[Image #\d+\] ?)*)(\[cairn-sender:[^\r\n\]]*\bid=([0-9a-f]{12,32})\](?:\r?\n|$))/gu;
+const LATER_SENDER_LINE_PATTERN = /(?<=^|\n)((?:(?:\[Image #\d+\] ?)+(?:\r?\n)?)?)(\[cairn-sender:[^\r\n\]]*\bid=([0-9a-f]{12,32})\](?:\r?\n|$))/gu;
 
 function sanitizeToken(raw: string): string {
   let safe = "";
@@ -70,45 +69,32 @@ export function prependPromptSenderLine(prompt: string, sender: PromptSender, de
   return prompt.length === 0 ? line : `${line}\n${prompt}`;
 }
 
-/** Extracts only the leading sender line's delivery ID and returns text with that line removed. */
-export function extractPromptSenderLine(
+/** One sender line: its image tokens begin at `start`, and the line with its break ends at `end`. */
+export type PromptSenderHeader = Readonly<{ deliveryId: string; imagePrefix: string; start: number; end: number }>;
+
+/**
+ * The leading sender line and every later one at the start of a line, as when an agent records
+ * several sends as one turn. Offsets index the original text; a repeated ID is reported again.
+ */
+export function parsePromptSenderHeaders(
   text: string,
-): Readonly<{ deliveryId: string; strippedText: string; strippedBytes: number }> | undefined {
+): Readonly<{ leading: PromptSenderHeader; later: readonly PromptSenderHeader[] }> | undefined {
   const match = SENDER_LINE_PATTERN.exec(text);
   const deliveryId = match?.[4];
   if (match === null || deliveryId === undefined) return undefined;
-  const imagePrefix = match[1] ?? "";
-  const leadingNewline = match[2] ?? "";
-  const senderLine = match[3] ?? "";
-  const remainder = text.slice(match[0].length);
-  const strippedText = remainder.length === 0 && leadingNewline.length === 0
-    ? imagePrefix.trimEnd()
-    : `${imagePrefix}${leadingNewline}${remainder}`;
-  return { deliveryId, strippedText, strippedBytes: UTF8_ENCODER.encode(senderLine).byteLength };
-}
-
-/**
- * Extracts the leading sender line and every later sender line at the start of a line (after any
- * Claude image tokens, which stay), as when Claude records several sends as one turn. Undefined when
- * there is no leading line or a delivery ID repeats.
- */
-export function extractPromptSenderLines(
-  text: string,
-): Readonly<{ deliveryIds: readonly string[]; strippedText: string; strippedBytes: number }> | undefined {
-  const leading = extractPromptSenderLine(text);
-  if (leading === undefined) return undefined;
-  const deliveryIds = [leading.deliveryId];
-  let strippedBytes = leading.strippedBytes;
-  const strippedText = leading.strippedText.replace(
-    LATER_SENDER_LINE_PATTERN,
-    (_wholeLine: string, imagePrefix: string, senderLine: string, deliveryId: string) => {
-      deliveryIds.push(deliveryId);
-      strippedBytes += UTF8_ENCODER.encode(senderLine).byteLength;
-      return imagePrefix;
-    },
-  );
-  if (new Set(deliveryIds).size !== deliveryIds.length) return undefined;
-  return { deliveryIds, strippedText, strippedBytes };
+  const leading = { deliveryId, imagePrefix: `${match[1] ?? ""}${match[2] ?? ""}`, start: 0, end: match[0].length };
+  const rest = text.slice(leading.end);
+  const matches = [...rest.matchAll(LATER_SENDER_LINE_PATTERN)];
+  const later = matches.map((found, index) => {
+    const before = matches[index - 1];
+    // An image line right after a header is that prompt's: an empty prompt is sent only with an image.
+    const headerEnd = before === undefined ? 0 : before.index + before[0].length;
+    const prefix = found[1] ?? "";
+    const skipped = found.index === headerEnd && prefix.endsWith("\n") ? prefix.length : 0;
+    const start = leading.end + found.index;
+    return { deliveryId: found[3] ?? "", imagePrefix: prefix.slice(skipped), start: start + skipped, end: start + found[0].length };
+  });
+  return { leading, later };
 }
 
 const visitKey = (agent: Pick<FleetResolvableAgent, "nodeId" | "agentId">) => `${agent.nodeId}\u0000${agent.agentId}`;

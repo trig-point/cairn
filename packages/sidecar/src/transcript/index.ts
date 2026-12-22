@@ -32,6 +32,7 @@ export type SessionTranscriptReaderOptions = Readonly<{
     nodeId: string,
     sessionId: string,
     items: readonly TranscriptPageMessage["items"][number][],
+    direction: TranscriptReadMessage["direction"],
   ) => TranscriptPageMessage["items"];
 }>;
 
@@ -167,19 +168,19 @@ function responseForSettlement(
   if (settlement.outcome !== "ok") {
     return responseForRefusal(request, settlement.outcome === "unsupported" ? "unsupported" : settlement.reason);
   }
+  // The connector fitted its page to the reply budget, so it is measured before annotation splits turns.
+  if (jsonBytes(settlement.result) > MAX_TRANSCRIPT_REPLY_FRAME_BYTES) {
+    return responseForRefusal(request, "reply-over-cap");
+  }
   let items: TranscriptPageMessage["items"];
   if (annotateItems === undefined) {
     items = [...settlement.result.items];
   } else {
     try {
-      items = annotateItems(request.nodeId, request.sessionId, settlement.result.items);
+      items = annotateItems(request.nodeId, request.sessionId, settlement.result.items, request.direction);
     } catch {
       items = [...settlement.result.items];
     }
-  }
-  // The result is part of the reply frame, so a result over the budget proves the frame was over it too.
-  if (jsonBytes({ ...settlement.result, items }) > MAX_TRANSCRIPT_REPLY_FRAME_BYTES) {
-    return responseForRefusal(request, "reply-over-cap");
   }
   return {
     type: "transcript.page",

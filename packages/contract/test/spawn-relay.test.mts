@@ -216,6 +216,16 @@ void test("keepOpen is required on the relay and uplink codecs and round-trips a
     }
   }
 });
+void test("an unconfirmed brief's reason survives both codecs", () => {
+  for (const reasonCode of ["brief-in-composer", "start-not-observed"]) {
+    const reply = { relay: 1, outcome: "delivery-unconfirmed", nodeId: "target", agentId: "agent", occurrenceId: "new", paneId: "pane", reasonCode };
+    assert.deepEqual(parseSpawnRelayReply(JSON.stringify(reply)), reply);
+    const frame = { type: "connector.agent.spawn.reply", requestId: "request", result: reply };
+    assert.deepEqual(parseSidecarFrame(JSON.stringify(frame)), frame);
+  }
+  const undelivered = { relay: 1, outcome: "started-not-delivered", nodeId: "target", agentId: "agent", occurrenceId: "new", paneId: "pane", reasonCode: "brief-in-composer" };
+  assert.throws(() => parseSpawnRelayReply(JSON.stringify(undelivered)), /spawn-relay-invalid-fields/u);
+});
 
 void test("start-only relay frames allow no prompt or other launch options", () => {
   const { firstPrompt, ...ordinary } = request;

@@ -17,7 +17,7 @@ import { parseArgs } from "node:util";
 import { decodeUnixSocketPath } from "../packages/herdr-client/src/endpoint.ts";
 import { ASCII_EMIT, encodedInvocation, readScriptResult } from "../packages/host-service/src/windows-powershell.ts";
 import { REPOSITORY, archiveName } from "./archive-names.mts";
-import { KEEP_NEWEST } from "./build-archive.mts";
+import { KEEP_HOURS, KEEP_NEWEST } from "./build-archive.mts";
 import { isWorkflowBuild } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePublication } from "./deploy-release.mts";
 import { agentProblems, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
@@ -356,7 +356,7 @@ export function readTargetArchive(target: string, api = gh): { asset: Asset } | 
   } catch (error) {
     const message = errorMessage(error);
     if (error instanceof UnavailableArchive || message.includes("(HTTP 404)")) {
-      return { problem: `build-${target} has no release archive. Pick one of the newest ${String(KEEP_NEWEST)} builds.` };
+      return { problem: `build-${target} has no release archive. Pick a build from the last ${String(KEEP_HOURS)} hours or one of the newest ${String(KEEP_NEWEST)}.` };
     }
     return { problem: `Cannot verify build-${target}: ${message}` };
   }
