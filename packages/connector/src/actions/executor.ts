@@ -1,5 +1,5 @@
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
-import type { ReviewRoundCheckpointResult } from "@cairn/contract";
+import type { AgentRole, ReviewRoundCheckpointResult } from "@cairn/contract";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
 import { GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
@@ -13,7 +13,7 @@ import { managedStartForeground, sameManagedRoute, type ManagedStartForeground, 
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
 import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, type LaunchProofTarget, type ProfileLaunchSource, type ReadyProof, type StartAttempts } from "./start-attempts.ts";
 import { prepareWindowsLaneEnvironment } from "../windows-lane-environment.ts";
-import { GitHubWorktreeRefusal, githubLaneGitOverride, githubLaneLaunchSetup, prepareWindowsGitHubShell, probeGitHubWorktree, skipGitHubLaneSetup, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
+import { GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, githubLaneLaunchSetup, posixAgentStartEnvironment, prepareWindowsGitHubShell, probeGitHubWorktree, skipGitHubLaneSetup, type AgentStartEnvironment, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
 import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
@@ -474,6 +474,8 @@ type PendingAction = {
   readonly receivedAtMs: number;
   recentReads: number;
   failureCause: string | undefined;
+  /** An agent.start's role: the wire's, or a resume's saved one; undefined uses the role its name implies. */
+  startRole?: AgentRole | null | undefined;
   startFailureDetail?: string;
   startInternalFailure?: string;
   /** What a guarded agent.prompt saw before typing; undefined until the guard reads. */
@@ -1010,7 +1012,7 @@ export class ActionExecutor {
         budgetMs: Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS), action: "agent.start",
         payload: { kind: target.kind, name: target.name, paneId: target.paneId, args: [],
           workingDirectory: target.cwd, resumeSessionId: target.sessionId, cairnAgentId: randomUUID(),
-          ...local.settings },
+          ...replayedSettings(local.settings) },
       }, link);
       // A fence raise can settle the action while its runner is still undoing the launch.
       [reply, unwritten] = await Promise.all([response.promise, local.settledUnwritten]);
@@ -3376,6 +3378,7 @@ export class ActionExecutor {
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
       : { kind: "claude" as const, sessionId: held.sessionId };
+    await this.placeRole(entry, request.payload, resume);
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     if (held !== undefined) {
       this.onDiagnostic(noHookTrustBypass("Claude launch").message);
@@ -3478,10 +3481,7 @@ export class ActionExecutor {
     const { target } = local;
     const identities = this.identities;
     const stored = await identities?.read();
-    const matches = stored?.kind === "ok" && target.priorTerminalId !== undefined
-      ? stored.records.filter(record => record.agentKind === target.kind && record.tuple.agent === herdrAgentKindFor(target.kind)
-        && record.tuple.kind === "id" && record.tuple.source === herdrSessionSourceFor(target.kind) && record.tuple.value === target.sessionId)
-      : [];
+    const matches = stored?.kind === "ok" && target.priorTerminalId !== undefined ? sessionRecords(stored.records, target) : [];
     const record = matches.length === 1 ? matches[0] : undefined;
     if (record?.launchSettings !== undefined) {
       if (record.herdrSession === identities?.herdrSession && record.launchPaneId === target.paneId
@@ -3506,6 +3506,32 @@ export class ActionExecutor {
     }
     this.onDiagnostic(`Launch settings unavailable for ${target.name}. Resuming with default settings.`);
     return undefined;
+  }
+
+  /** A wire role wins; a resume with none takes its saved role, and an unknown one uses the name rule. */
+  private async placeRole(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
+    resume: ResumeTarget | undefined): Promise<void> {
+    entry.startRole = payload.agentRole;
+    if (payload.agentRole !== undefined || resume === undefined) return;
+    const saved = await this.savedRole(resume);
+    if (saved.kind === "role") entry.startRole = saved.agentRole;
+    else this.onDiagnostic(`Saved role unavailable for ${payload.name} (${saved.reason}). Using the role its name implies.`);
+  }
+
+  private async savedRole(resume: ResumeTarget): Promise<Readonly<{ kind: "role"; agentRole: AgentRole | null }> | Readonly<{ kind: "unknown"; reason: string }>> {
+    if (this.identities === undefined) return { kind: "unknown", reason: "no identity store" };
+    const stored = await this.identities.read();
+    if (stored.kind !== "ok") return { kind: "unknown", reason: "store unreadable" };
+    const [record, ...others] = sessionRecords(stored.records, resume);
+    if (record === undefined) return { kind: "unknown", reason: "unrecorded" };
+    if (others.length > 0) return { kind: "unknown", reason: "ambiguous record" };
+    const agentRole = record.launchSettings?.agentRole;
+    if (agentRole === undefined) return { kind: "unknown", reason: record.launchSettings === undefined ? "no settings" : "not saved" };
+    return { kind: "role", agentRole };
+  }
+
+  private startEnvironment(entry: PendingAction, payload: Readonly<{ kind: string; name: string }>): AgentStartEnvironment {
+    return agentStartEnvironment({ kind: payload.kind, name: payload.name, agentRole: entry.startRole });
   }
 
   private async checkLocalResumePane(entry: PendingAction, local: LocalResume): Promise<void> {
@@ -3586,7 +3612,7 @@ export class ActionExecutor {
           trustSeeded = await this.seedWorkspaceTrust(request, { cwd, environment });
         },
         invoke: async invocation =>
-        await launch.launchInPane(this.pinnedClaudeGitHubEnvironment(invocation, repo), {
+        await launch.launchInPane(withStartEnvironment(this.pinnedClaudeGitHubEnvironment(invocation, repo), this.startEnvironment(entry, request.payload)), {
           paneId, name, terminalId: held.terminalId, sessionId: held.sessionId,
           sequence: () => herdrHookSequence(process.platform, Date.now()),
           read: (method, params, result) => this.requestDaemon(entry, method, params, result, undefined, { readOnly: true }),
@@ -3869,6 +3895,7 @@ export class ActionExecutor {
     trustSeeded: AgentStartActionResult["trustSeeded"], repo: string | undefined,
     route: Extract<LaunchRouteOutcome, { accepted: true }>, pinned?: CheckedCodexLaunch) {
     const { name, kind, paneId, attempt } = request.payload;
+    const startEnvironment = this.startEnvironment(entry, request.payload);
     const announce = resumeSessionId === undefined;
     const localTerminal = route.childEnv === undefined ? undefined : this.localResumes.get(request.requestId)?.target.terminalId;
     const receipt = managedStartReceipt(request.payload, identity, resumeSessionId, trustSeeded, localTerminal);
@@ -3878,7 +3905,7 @@ export class ActionExecutor {
     const useManagedProbe = attempt !== undefined && (kind === "codex" || kind === "claude")
       && this.supportsMarkedStart(entry);
     const setupBeforeTarget = repo === undefined || (useManagedProbe && pinned === undefined);
-    if (setupBeforeTarget) await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, kind === "claude", announce);
+    if (setupBeforeTarget) await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, kind === "claude", announce, startEnvironment);
     const daemonIdentity = this.daemonSocketIdentity();
     let probeTyped = false;
     const target = useManagedProbe
@@ -3894,7 +3921,8 @@ export class ActionExecutor {
     if (probeTyped && attempt !== undefined) {
       await this.waitForFallbackShell(entry, paneId, attempt.terminalId);
     }
-    if (!setupBeforeTarget) await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, kind === "claude", announce);
+    // Herdr's own agent.start inherits the pane shell, so an unmarked start carries its environment there.
+    if (!setupBeforeTarget) await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, kind === "claude", announce, startEnvironment);
     const local = this.localResumes.get(request.requestId)?.target;
     if (local?.duringUpgrade === true && kind === "codex") await this.confirmResumeHookTrust(entry, local, args);
     const probe = await this.checkCodexVersion(entry, { kind, pinned, paneId, terminalId: attempt?.terminalId, daemonIdentity });
@@ -3923,6 +3951,7 @@ export class ActionExecutor {
     const githubSetup = pinned === undefined || directory === undefined || repo === undefined ? [] : [githubLaneLaunchSetup(directory, repo, kind === "claude", announce)];
     const launcher = await prepareManagedLauncher(kind, target.executable, paneId, launchArgs, (marker, environment) => [
       `export CAIRN_START_ATTEMPT=${shellArguments([environment])}`,
+      posixAgentStartEnvironment(this.startEnvironment(entry, request.payload)),
       ...githubSetup,
       ...(pinned === undefined ? [] : [`export HOME=${shellArguments([pinned.launch.processHome])}`]),
       ...(bypassContext === undefined ? [] : [
@@ -3963,7 +3992,8 @@ export class ActionExecutor {
     const releaseStore = attempt === undefined ? this.claimStartStore(`gemini-resume:${request.requestId}`) : undefined;
     try {
       const launcher = await prepareManagedLauncher("gemini", target.executable, paneId, args,
-        (_marker, environment) => [`export CAIRN_START_ATTEMPT=${shellArguments([environment])}`, ...setup].join("\n"),
+        (_marker, environment) => [`export CAIRN_START_ATTEMPT=${shellArguments([environment])}`,
+          posixAgentStartEnvironment(this.startEnvironment(entry, request.payload)), ...setup].join("\n"),
         attempt === undefined ? undefined : this.launcherRoot(entry), route.childEnv);
       return await this.writeMarkedLaunch(entry, request, launch, receipt, launcher, undefined, verifyRoute);
     } finally {
@@ -4047,8 +4077,9 @@ export class ActionExecutor {
   }
 
   private async prepareGitHubLaneShell(entry: PendingAction, paneId: string, repo: string | undefined,
-    terminalId?: string, claude = true, announce = false): Promise<void> {
-    if (this.githubLaneCommands === undefined) return;
+    terminalId?: string, claude = true, announce = false, environment?: AgentStartEnvironment): Promise<void> {
+    const commands = this.githubLaneCommands;
+    if (commands === undefined) return;
     const ceilingMs = this.platform === "win32" ? GITHUB_LANE_SHELL_CEILING_MS.win32 : GITHUB_LANE_SHELL_CEILING_MS.posix;
     const deadline = Deadline.after(Math.min(ceilingMs, entry.deadline.remainingMs()), this.clock);
     let directory: string | undefined;
@@ -4058,13 +4089,13 @@ export class ActionExecutor {
     try {
       const shell = await this.readGitHubLaneShell(entry, paneId, deadline);
       cause = "Could not prepare GitHub lane shell setup.";
-      directory = await mkdtemp(shell?.kind === "cmd" ? join(this.githubLaneCommands, "setup-") : join(tmpdir(), "cairn-gh-path-"));
+      directory = await mkdtemp(shell?.kind === "cmd" ? join(commands, "setup-") : join(tmpdir(), "cairn-gh-path-"));
       const ready = join(directory, "ready");
-      const quoted = shellArguments([this.githubLaneCommands]);
       const check = `: > ${shellArguments([ready])}`;
-      const text = shell !== undefined ? await prepareWindowsGitHubShell(this.githubLaneCommands, ready, shell.kind, repo, claude, announce)
-        : repo === undefined ? `${skipGitHubLaneSetup(this.githubLaneCommands)}; ${check}`
-          : `${githubLaneLaunchSetup(this.githubLaneCommands, repo, claude, announce)}; [ "$(command -v gh)" = ${quoted}/gh ] && ${check}`;
+      const posixEnvironment = environment === undefined ? "" : `${posixAgentStartEnvironment(environment)}; `;
+      const text = shell !== undefined ? await prepareWindowsGitHubShell(commands, ready, shell.kind, repo, claude, announce, environment)
+        : repo === undefined ? `${posixEnvironment}${skipGitHubLaneSetup(commands)}; ${check}`
+          : `${posixEnvironment}${githubLaneLaunchSetup(commands, repo, claude, announce)}; [ "$(command -v gh)" = ${shellArguments([commands])}/gh ] && ${check}`;
       cause = "Could not send GitHub lane shell setup.";
       await this.sendGitHubLaneSetup(entry, paneId, terminalId, shell, text, deadline);
       cause = "GitHub lane shell did not confirm setup.";
@@ -4685,6 +4716,7 @@ export class ActionExecutor {
     }
     const identities = this.identities;
     const { kind, model, effort, permissionMode = "default", attempt } = request.payload;
+    const role = entry.startRole === undefined ? {} : { agentRole: entry.startRole };
     return await prepareLaunchIdentity({
       cairnAgentId: request.payload.cairnAgentId,
       kind: request.payload.kind,
@@ -4696,7 +4728,7 @@ export class ActionExecutor {
         : {}),
       ...(attempt === undefined ? {} : { attemptTerminalId: attempt.terminalId }),
       ...(kind !== "claude" && kind !== "codex" && kind !== "gemini" ? {} : { settings: {
-        permissionMode, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }),
+        permissionMode, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }), ...role,
       } }),
       identities,
       progress: launch,
@@ -4894,6 +4926,7 @@ export class ActionExecutor {
       ...(expectedDigest === undefined ? {} : { expectedCodexProfileDigest: expectedDigest }),
       bypass: request.payload.permissionMode === "bypass",
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
+      resumeSettings: resumeSettingsOf(request.payload, entry.startRole),
       identities: this.identities,
       listLaunches: async () => await this.readListedLaunches(entry),
       paneTerminalId: async () => await this.readPaneTerminalId(entry, paneId),
@@ -6207,6 +6240,28 @@ function managedSessionId(payload: Extract<ConnectorActionRequestFrame, { action
     && listedSession?.agent === herdrAgentKindFor(kind)
     && listedSession.source === herdrSessionSourceFor(kind) && listedSession.kind === "id"
     && typeof listedSession.value === "string" && listedSession.value.trim().length > 0 ? listedSession.value : null;
+}
+
+function sessionRecords(records: readonly AgentIdentityRecord[], target: ResumeTarget): AgentIdentityRecord[] {
+  return records.filter(record => record.agentKind === target.kind && record.tuple.agent === herdrAgentKindFor(target.kind)
+    && record.tuple.kind === "id" && record.tuple.source === herdrSessionSourceFor(target.kind) && record.tuple.value === target.sessionId);
+}
+
+function resumeSettingsOf(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
+  agentRole: AgentRole | null | undefined): Omit<SavedLaunchSettings, "permissionMode"> {
+  return { ...(payload.model === undefined ? {} : { model: payload.model }), ...(payload.effort === undefined ? {} : { effort: payload.effort }),
+    ...(agentRole === undefined ? {} : { agentRole }) };
+}
+
+/** An upgrade resume replays model, effort and permission; its role comes from the store read, not the wire. */
+function replayedSettings(settings: SavedLaunchSettings | undefined): Partial<Pick<SavedLaunchSettings, "model" | "effort" | "permissionMode">> {
+  if (settings === undefined) return {};
+  return { permissionMode: settings.permissionMode, ...(settings.model === undefined ? {} : { model: settings.model }),
+    ...(settings.effort === undefined ? {} : { effort: settings.effort }) };
+}
+
+function withStartEnvironment(invocation: ClaudeInvocation, environment: AgentStartEnvironment): ClaudeInvocation {
+  return { ...invocation, env: { ...invocation.env, ...environment } };
 }
 
 // Match local lane-start: roster IDs require a recorded or kept launch identity.

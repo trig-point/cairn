@@ -272,7 +272,7 @@ async function canonicalApprovalOptions(config: CairnConfig, enabled: boolean, n
   }) };
 }
 
-function windowsGitHubSetupFailure(windowsGitHubReady: (() => boolean) | undefined, onDiagnostic: typeof writeDiagnostic) {
+export function windowsGitHubSetupFailure(windowsGitHubReady: (() => boolean) | undefined, onDiagnostic: typeof writeDiagnostic) {
   return (error: unknown) => {
     if (windowsGitHubReady === undefined) throw error;
     onDiagnostic("Windows GitHub lane commands unavailable", error);
@@ -280,7 +280,7 @@ function windowsGitHubSetupFailure(windowsGitHubReady: (() => boolean) | undefin
   };
 }
 
-function windowsGitHubLaneReadiness(directory: string | undefined, ready: (() => boolean) | undefined) {
+export function windowsGitHubLaneReadiness(directory: string | undefined, ready: (() => boolean) | undefined) {
   return ready === undefined ? undefined : () => directory !== undefined && ready();
 }
 

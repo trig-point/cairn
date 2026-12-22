@@ -16,6 +16,7 @@ import {
 } from "@cairn/contract/config";
 import type { ReviewRoundReceipt, ServerMessage } from "@cairn/contract";
 import { parseConnectorFrame, parseSidecarFrame } from "@cairn/contract/fleet";
+import { windowsGitHubLaneReadiness, windowsGitHubSetupFailure } from "../src/bin.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
 import { PROFILE_BINDING_LIMIT, StartAttempts, startAttemptsPath } from "../src/actions/start-attempts.ts";
 import { LaneTicketReader } from "../src/lane-tickets.ts";
@@ -670,10 +671,16 @@ for (const scenario of ["clock unavailable", "terminal unread"] as const) {
     client.enqueue("pane.get", { error: new Error("pane read failed") });
     client.enqueue("agent.list", { result: { agents: [] } });
     client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
-      const path = /'([^']+[\\/]path)'/u.exec(String(client.calls.at(-1)?.params.text))?.[1] ?? assert.fail("Missing executable probe");
+      const sent = client.calls.findLast(call => call.method === "pane.send_input");
+      const path = /'([^']+[\\/]path)'/u.exec(String(sent?.params.text))?.[1] ?? assert.fail("Missing executable probe");
       writeFileSync(path, paneProbeFields(process.execPath, root).join("\0"));
     } });
-    client.enqueue("pane.send_input", { result: {} });
+    let launcher = "";
+    client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+      const sent = client.calls.findLast(call => call.method === "pane.send_input");
+      const path = /'([^']+\/launch)'$/u.exec(String(sent?.params.text))?.[1] ?? assert.fail("missing launcher script");
+      launcher = readFileSync(path, "utf8");
+    } });
     const diagnostics: string[] = [];
     const world = actionWorld(client, { platform: "darwin", startAttempts: store, diagnostics,
       fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
@@ -682,7 +689,7 @@ for (const scenario of ["clock unavailable", "terminal unread"] as const) {
       startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined), readStartedAtMs: () => Promise.resolve(1) }) });
     world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "lane", kind: "claude",
       args: [], workingDirectory: root, attempt }, "marked-start"), world.link);
-    await until(() => replies(world.link).length > 0);
+    await until(() => replies(world.link).length > 0, context.signal);
     const writes = client.calls.filter(call => call.written && ["pane.send_input", "agent.start"].includes(call.method));
     if (scenario === "clock unavailable") {
       assert.deepEqual(writes.map(call => call.method), ["pane.send_input"]);
@@ -692,6 +699,7 @@ for (const scenario of ["clock unavailable", "terminal unread"] as const) {
       assert.equal(writes.length, 2, diagnostics.join("\n"));
       const sample = diagnostics.find(line => line.includes("phase=sample"));
       assert.match(sample ?? "", /observation="terminal-unread"/u);
+      assert.match(launcher, /^export CAIRN_AGENT_KIND='lane'; export CLAUDE_CODE_AUTO_COMPACT_WINDOW='650000'$/mu);
     }
   });
 }
@@ -809,7 +817,7 @@ function windowsGitHubStart(directory: string, shell: string, shellPid = 4242,
   return world;
 }
 
-async function proveWindowsGitHubStart(shell: string, context: TestContext) {
+async function proveWindowsGitHubStart(shell: string, context: TestContext, folder = true) {
   const root = mkdtempSync(join(tmpdir(), "cairn-gh-pane-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const directory = join(root, "private bin");
@@ -818,7 +826,7 @@ async function proveWindowsGitHubStart(shell: string, context: TestContext) {
   const overrides = ["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_ASKPASS", "SSH_ASKPASS",
     "SSH_ASKPASS_REQUIRE", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
   const env: NodeJS.ProcessEnv = { ...await isolatedGitCredentials(root), ...Object.fromEntries(overrides.map(name => [name, "fixture"])) };
-  const world = windowsGitHubStart(directory, shell, undefined, undefined, root);
+  const world = windowsGitHubStart(directory, shell, undefined, undefined, folder ? root : undefined);
   const input = () => world.client.calls.find(call => call.method === "pane.send_input");
   await until(() => input() !== undefined || replies(world.link).length > 0);
   const call = input() ?? assert.fail(`${shell}: the Windows fallback did not send a shell setup command`);
@@ -827,17 +835,22 @@ async function proveWindowsGitHubStart(shell: string, context: TestContext) {
   assert.equal(call.written, true);
   const text = String(call.params.text);
   if (shell === "cmd.exe") {
-    writeFileSync(join(root, "driver.cmd"), [`@call ${text} || exit /b 1`, ...overrides.map(name => `@if defined ${name} exit /b 1`),
-      "@gh --version", "@git --version", ""].join("\r\n"));
+    writeFileSync(join(root, "driver.cmd"), [`@call ${text} || exit /b 1`, ...(folder ? [...overrides.map(name => `@if defined ${name} exit /b 1`),
+      "@gh --version", "@git --version"] : []), "@echo %CAIRN_AGENT_KIND% %CLAUDE_CODE_AUTO_COMPACT_WINDOW%", ""].join("\r\n"));
     const result = await systemGitRunner(env, join(env.SystemRoot!, "System32", "cmd.exe"))(root, ["/d", "/c", "driver.cmd"], context.signal);
     assert.ok(result.ok);
-    assert.deepEqual(result.stdout.toString().trim().split(/\r?\n/u), [process.version, process.version]);
+    const lines = result.stdout.toString().trim().split(/\r?\n/u);
+    assert.deepEqual(folder ? lines : lines.slice(-1), [...(folder ? [process.version, process.version] : []), "lane 650000"]);
   } else {
     const fixture = Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)
       .map(([key, value]) => `[Environment]::SetEnvironmentVariable(${quote(key)}, ${quote(value)}, 'Process')`).join("\n");
     const cleared = overrides.map(name => `!$env:${name}`).join(" -and ");
-    const result = await runScript(undefined, "windows-github-fallback-test", `${fixture}\n${text}\nEmit @{ gh = (gh --version); git = (git --version); clean = (${cleared}) }`);
-    assert.deepEqual("answer" in result ? result.answer : result, { gh: process.version, git: process.version, clean: true });
+    const result = await runScript(undefined, "windows-github-fallback-test", `${fixture}\n${text}\nEmit @{ gh = (gh --version); git = (git --version); clean = (${cleared}); kind = $env:CAIRN_AGENT_KIND; window = $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW }`);
+    const answer: Record<string, unknown> = "answer" in result && typeof result.answer === "object" && result.answer !== null
+      ? { ...result.answer } : assert.fail(JSON.stringify(result));
+    const placement = { kind: "lane", window: "650000" };
+    if (folder) assert.deepEqual(answer, { gh: process.version, git: process.version, clean: true, ...placement });
+    else assert.deepEqual({ kind: answer.kind, window: answer.window }, placement);
   }
   call.complete({});
   await until(() => replies(world.link).length > 0);
@@ -845,8 +858,8 @@ async function proveWindowsGitHubStart(shell: string, context: TestContext) {
   assert.ok(world.client.calls.find(item => item.method === "agent.start")?.written);
 }
 
-void test("native Windows fallback reaches the private GitHub commands in both shells", nativeGitHubPane, async context => {
-  const outcomes = await Promise.allSettled(["powershell.exe", "cmd.exe"].map(shell => proveWindowsGitHubStart(shell, context)));
+void test("native Windows fallback reaches the private GitHub commands and the start's environment in both shells, with and without a working folder", nativeGitHubPane, async context => {
+  const outcomes = await Promise.allSettled(["powershell.exe", "cmd.exe"].flatMap(shell => [true, false].map(folder => proveWindowsGitHubStart(shell, context, folder))));
   assert.deepEqual(outcomes.flatMap(result => result.status === "rejected" ? [String(result.reason)] : []), []);
 });
 
@@ -945,6 +958,21 @@ void test("Windows lane writes refuse when GitHub readiness drops before admissi
     assert.partialDeepStrictEqual(parseConnectorFrame(world.link.frames[0]!), { outcome: "refused", reason: { code: "daemon-refused", ...(action === "agent.start" ? { cause } : {}) } });
     if (action === "agent.start") assert.deepEqual(diagnostics, [`agent.start refused: ${JSON.stringify({ code: "daemon-refused", cause })}`]);
   }
+});
+
+// An unmarked start carries its environment only in the GitHub lane setup write, so a start without the commands never launches.
+void test("a connector without GitHub lane commands launches no agent", async context => {
+  assert.throws(() => windowsGitHubSetupFailure(undefined, () => undefined)(new Error("install failed")), /install failed/u);
+  const client = new FakeDaemonClient();
+  const world = actionWorld(client, { platform: "win32", githubLane: {
+    githubLaneReady: windowsGitHubLaneReadiness(windowsGitHubSetupFailure(() => true, () => undefined)(new Error("install failed")), () => true),
+    supportsStartRefusalCause: () => true,
+  } });
+  world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "claude", args: [] }, "no-github"), world.link);
+  await until(() => replies(world.link).length > 0, context.signal);
+  assert.partialDeepStrictEqual(parseConnectorFrame(world.link.frames[0]!),
+    { outcome: "refused", reason: { code: "daemon-refused", cause: "GitHub lane commands unavailable." } });
+  assert.deepEqual(client.calls.map(call => call.method), []);
 });
 
 void test("reserved busy retries only with proof and seals known exhaustion before replying", async context => {
@@ -1960,7 +1988,7 @@ void test("an unavailable Claude resume refuses before workspace creation", asyn
   assert.deepEqual(client.calls, []);
 });
 
-void test("pinned Claude resume preserves Windows PATH with the private GitHub launcher", {
+void test("pinned Claude resume preserves Windows PATH with the private GitHub launcher and carries the start's role", {
   timeout: CONNECTOR_TEST_HANG_CEILING_MS,
 }, async context => {
   const cwd = mkdtempSync(join(tmpdir(), "cairn-claude-windows-path-"));
@@ -1985,6 +2013,7 @@ void test("pinned Claude resume preserves Windows PATH with the private GitHub l
   const unavailable = () => assert.fail("Unreadable identities must never be written");
   const diagnostics: string[] = [];
   const paths: Array<string | undefined> = [];
+  const placements: Array<readonly (string | undefined)[]> = [];
   const world = actionWorld(client, { platform: "win32", diagnostics, githubLane: { githubLaneCommands: laneBin,
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4 * 1024 * 1024,
       read: () => Promise.resolve({ kind: "ok", durationMs: 0, rows: [
@@ -2003,6 +2032,8 @@ void test("pinned Claude resume preserves Windows PATH with the private GitHub l
     },
     launchInPane: invocation => {
       paths.push(invocation.env.PATH);
+      const { CAIRN_AGENT_KIND, CLAUDE_CODE_AUTO_COMPACT_WINDOW } = invocation.env;
+      placements.push([CAIRN_AGENT_KIND, CLAUDE_CODE_AUTO_COMPACT_WINDOW]);
       return Promise.resolve(0);
     },
   } });
@@ -2012,11 +2043,12 @@ void test("pinned Claude resume preserves Windows PATH with the private GitHub l
   await until(() => replies(world.link).length === 1);
   assert.equal(replies(world.link)[0]?.outcome, "ok");
   world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "lane", kind: "claude",
-    args: [], workingDirectory: cwd, resumeSessionId: sessionId,
+    args: [], workingDirectory: cwd, resumeSessionId: sessionId, agentRole: "director",
   }, "resume"), world.link);
   await until(() => replies(world.link).length === 2);
   assert.equal(replies(world.link)[1]?.outcome, "ok", diagnostics.join("\n"));
   assert.deepEqual(paths, [`${laneBin};${nativePath}`]);
+  assert.deepEqual(placements, [["director", "520000"]]);
 });
 
 void test("pinned Claude resume seeds workspace trust only inside the spawn root", async (context) => {
@@ -4255,6 +4287,7 @@ void test("a local Gemini gateway resume verifies the marked child and checks th
       const [, executable, passedSettings, conversation] = invocation;
       assert.deepEqual([passedSettings, conversation], [settings, target.sessionId]);
       assert.match(script, /export GEMINI_API_KEY='cairn-gateway-placeholder'/u);
+      assert.match(script, /^export CAIRN_AGENT_KIND='lane'; unset CLAUDE_CODE_AUTO_COMPACT_WINDOW$/mu);
       writeFileSync(join(dirname(executable!), "pid"), "5150");
       const argv = [executable, "--settings", passedSettings, "--conversation", conversation];
       const foreground = { ...startupChildProcessInfo(), foreground_process_group_id: 5150, foreground_processes: [{ pid: 5150, argv }] };

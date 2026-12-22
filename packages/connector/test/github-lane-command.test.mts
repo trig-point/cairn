@@ -13,7 +13,8 @@ import { quote } from "@cairn/host-service/windows-powershell";
 import { writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
-import { configureGitHubWorktree, githubLaneSetup, installGitHubLaneCommands, prepareWindowsGitHubShell, windowsPathToGitBash, writeGitRelayConfig } from "../src/github-lane-environment.ts";
+import { agentStartEnvironment, configureGitHubWorktree, githubLaneSetup, installGitHubLaneCommands, posixAgentStartEnvironment, prepareWindowsGitHubShell, windowsPathToGitBash, writeGitRelayConfig } from "../src/github-lane-environment.ts";
+import { quoteForPosixShell } from "../src/environment-probe.ts";
 import { runGitHubCli } from "../src/github-lane-command.ts";
 import { deriveLaneStartKey } from "../src/local-socket.ts";
 import { startSpawnRelayListener } from "../src/spawn-relay.ts";
@@ -37,13 +38,17 @@ void test("Windows shell setup sets the Claude env file only for Claude launches
   const root = await mkdtemp(join(process.cwd(), "cai-claude-shell-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const directory = join(root, "Claude's launcher");
-  const env = await isolatedGitCredentials(root);
+  // The start environment rides in the same shell so the file starts PowerShell once for both (scripts/powershell-start-allowances.json).
+  const env: NodeJS.ProcessEnv = { ...await isolatedGitCredentials(root), PATHEXT: process.env.PATHEXT,
+    CAIRN_AGENT_KIND: "stale", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "1" };
   await mkdir(directory);
   await Promise.all(["gh.exe", "git.exe"].map(tool => copyFile(process.execPath, join(directory, tool))));
+  const readyMarkers: string[] = [];
   const outcomes = await Promise.all((["ps", "cmd"] as const).map(async shell => {
     const cmd = shell === "cmd";
     const launch = `console.log(process.env.CLAUDE_ENV_FILE ?? 'missing')`;
     const child = cmd ? `@"${process.execPath}" -e "${launch}"` : `& ${quote(process.execPath)} -e ${quote(launch)}`;
+    const startChild = cmd ? `@"${process.execPath}" -e "${printStartEnvironment}"` : `& ${quote(process.execPath)} -e ${quote(printStartEnvironment)}`;
     const driver = cmd ? "driver.cmd" : "driver.ps1";
     const lines = [cmd ? "@echo off" : "$ErrorActionPreference = 'Stop'"];
     const launches = [["owner/repo", true], [undefined, true], ["owner/repo", true], ["owner/repo", false]] as const;
@@ -53,6 +58,15 @@ void test("Windows shell setup sets the Claude env file only for Claude launches
       const text = await prepareWindowsGitHubShell(directory, join(setup, "ready"), shell, repo, claude);
       lines.push(cmd ? `call ${text} || exit /b 1` : text, child);
     }
+    for (const [index, [start]] of startsInOnePane.entries()) {
+      const setup = join(directory, `${shell}-start-${index}`);
+      await mkdir(setup);
+      const ready = join(setup, "ready");
+      readyMarkers.push(ready);
+      const repo = index % 2 === 0 ? undefined : "owner/repo";
+      const text = await prepareWindowsGitHubShell(directory, ready, shell, repo, start.kind === "claude", false, agentStartEnvironment(start));
+      lines.push(cmd ? `call ${text} || exit /b 1` : text, startChild);
+    }
     await writeFile(join(root, driver), [...lines, ""].join("\r\n"));
     const executable = cmd ? "cmd.exe" : "WindowsPowerShell/v1.0/powershell.exe";
     const args = cmd ? ["/d", "/c", driver] : ["-NoProfile", "-File", driver];
@@ -61,8 +75,42 @@ void test("Windows shell setup sets the Claude env file only for Claude launches
     return result.stdout.toString().trim().split(/\r?\n/u).filter(line => line !== "GitHub lane setup skipped");
   }));
   const hook = join(directory, "claude-env");
-  const expected = [hook, "missing", hook, "missing"];
+  const expected = [hook, "missing", hook, "missing", ...expectedLines()];
   assert.deepEqual(outcomes, [expected, expected]);
+  for (const ready of readyMarkers) assert.equal(await readFile(ready, "utf8"), "", ready);
+});
+
+const printStartEnvironment = "console.log([process.env.CAIRN_AGENT_KIND, "
+  + "process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW].map(value => value === undefined ? 'unset' : value === '' ? 'empty' : value).join(' '))";
+// One pane shell runs every start in order, so a later start must clear what an earlier one exported.
+const startsInOnePane = [
+  [{ kind: "claude", name: "night-orch", agentRole: "orchestrator" }, "orchestrator 520000"],
+  [{ kind: "codex", name: "lane-a", agentRole: "lane" }, "lane unset"],
+  [{ kind: "claude", name: "boss", agentRole: "director" }, "director 520000"],
+  [{ kind: "claude", name: "lane-b" }, "lane 650000"],
+  [{ kind: "gemini", name: "team-orch" }, "orchestrator unset"],
+] as const;
+const expectedLines = () => startsInOnePane.map(([, line]) => line);
+
+void test("a start's role and Claude compaction window reach the agent's environment and replace an earlier start's", () => {
+  assert.deepEqual(startsInOnePane.map(([start]) => agentStartEnvironment(start)), [
+    { CAIRN_AGENT_KIND: "orchestrator", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "520000" },
+    { CAIRN_AGENT_KIND: "lane", CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined },
+    { CAIRN_AGENT_KIND: "director", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "520000" },
+    { CAIRN_AGENT_KIND: "lane", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "650000" },
+    { CAIRN_AGENT_KIND: "orchestrator", CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined },
+  ]);
+});
+
+void test("POSIX start environment text sets and clears the start's values in one shell", {
+  skip: process.platform === "win32",
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const script = startsInOnePane.flatMap(([start]) => [posixAgentStartEnvironment(agentStartEnvironment(start)),
+    `${quoteForPosixShell(process.execPath)} -e ${quoteForPosixShell(printStartEnvironment)}`]).join("\n");
+  const result = await systemGitRunner({ PATH: "/usr/bin:/bin" }, "/bin/sh")(process.cwd(), ["-c", script], context.signal);
+  assert.ok(result.ok, result.ok ? undefined : result.detail);
+  assert.deepEqual(result.stdout.toString().trim().split("\n"), expectedLines());
 });
 
 void test("Windows shell setup for a lane with no repository keeps gh on the user's login despite XDG_CONFIG_HOME", {
