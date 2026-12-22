@@ -4,10 +4,9 @@ import { connectionsOf, type ListedConnection } from "./levels.ts";
 import type { GroupedArchitectureModel } from "@cairn/contract/architecture";
 
 type Box = GroupedArchitectureModel["boxes"][number];
-
-// The app's global button rule is unlayered, so dropping its border and fill takes important utilities.
 type FileHref = (path: string) => string;
 
+// The app's global button rule is unlayered, so dropping its border and fill takes important utilities.
 const TAB_CLASS = "flex-none rounded-none border-0! bg-transparent! px-2";
 
 function CodeLinks({ pointers, fileHref }: { readonly pointers: Box["pointers"]; readonly fileHref: FileHref }): React.JSX.Element {

@@ -81,9 +81,9 @@ The check's cases SHALL run on pull requests with the contract package's tests, 
 - **WHEN** a merged change renames a file the model points at
 - **THEN** the next nightly run fails the check's step and names the broken pointer
 
-### Requirement: The architecture page starts at the system level
+### Requirement: The page opens on the repository list, and a map starts at its system level
 
-Cairn Web SHALL have an Architecture page, reached from the main navigation, that draws the system level first: the operator, the Cairn system, and the outside services Cairn talks to, with the connections between them. On a phone-width screen (narrower than 640 pixels, the app shell's phone range) the navigation SHALL not offer the page, and opening its URL SHALL show one line asking for a larger screen instead of the map.
+Cairn Web SHALL have an Architecture page, reached from the main navigation, that opens on the list of repositories. A repository's map SHALL draw the system level first: for Cairn, the operator, the Cairn system, and the outside services Cairn talks to, with the connections between them. On a phone-width screen (narrower than 640 pixels, the app shell's phone range) the navigation SHALL not offer the page, and opening its URL SHALL show one line asking for a larger screen instead of the map.
 
 #### Scenario: Opening the page on a phone
 
@@ -92,8 +92,18 @@ Cairn Web SHALL have an Architecture page, reached from the main navigation, tha
 
 #### Scenario: Opening the page
 
-- **WHEN** the operator opens the Architecture page with no level in the URL
-- **THEN** the page shows the system level and its connections
+- **WHEN** the operator opens the Architecture page with nothing in the URL
+- **THEN** the page shows the repository list with Cairn first
+
+#### Scenario: Opening a map
+
+- **WHEN** the operator opens a repository's map with no level in the URL
+- **THEN** the page shows that map's system level and its connections
+
+#### Scenario: A link from before the list
+
+- **WHEN** the URL names a level or a box and no repository
+- **THEN** the page shows Cairn's map
 
 ### Requirement: The operator can move between levels
 
