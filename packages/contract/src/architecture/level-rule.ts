@@ -10,7 +10,7 @@ export type DrawnLevel = {
 /** The most boxes any stretch of a level as tall as the canvas's visible area may show. */
 export const MAX_BOXES_PER_SCREEN = 12;
 
-export const childrenOf = (model: ArchitectureModel, parent: string | null) => model.boxes.filter((box) => box.parent === parent);
+const childrenOf = (model: ArchitectureModel, parent: string | null) => model.boxes.filter((box) => box.parent === parent);
 
 export function boxById(model: ArchitectureModel, id: string | undefined): Box | undefined {
   return id === undefined ? undefined : model.boxes.find((box) => box.id === id);

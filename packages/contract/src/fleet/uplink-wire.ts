@@ -3668,6 +3668,15 @@ function parseVerifiedClaudeResume(result: Readonly<Record<string, unknown>>): P
   return { verifiedClaudeResume: true };
 }
 
+function parseStartRepository(result: Readonly<Record<string, unknown>>): Pick<AgentStartActionResult, "repository"> {
+  const repository = result.repository;
+  if (repository === undefined) return {};
+  if (typeof repository !== "string" || normalizeRepositoryKey(repository) !== repository) {
+    throw new UplinkWireError("Uplink agent.start result field repository must be a lowercase owner/repo");
+  }
+  return { repository };
+}
+
 function parseAgentStartResult(value: unknown): AgentStartActionResult {
   const result = asRecord(value, "Uplink agent.start result");
   const sessionId = result.sessionId;
@@ -3691,10 +3700,6 @@ function parseAgentStartResult(value: unknown): AgentStartActionResult {
     && !(TRUST_SEED_OUTCOMES as readonly unknown[]).includes(trustSeeded)) {
     throw new UplinkWireError("Uplink agent.start result field trustSeeded is not a known outcome");
   }
-  const repository = result.repository;
-  if (repository !== undefined && (typeof repository !== "string" || normalizeRepositoryKey(repository) !== repository)) {
-    throw new UplinkWireError("Uplink agent.start result field repository must be a lowercase owner/repo");
-  }
   const identity = result.identity;
   if (identity !== undefined && !(AGENT_IDENTITY_RECORD_OUTCOMES as readonly unknown[]).includes(identity)) {
     throw new UplinkWireError("Uplink agent.start result field identity is not a known outcome");
@@ -3716,7 +3721,7 @@ function parseAgentStartResult(value: unknown): AgentStartActionResult {
     ...(groupingStatus === undefined ? {} : { groupingStatus }),
     ...(groupingReason === undefined ? {} : { groupingReason }),
     ...(trustSeeded === undefined ? {} : { trustSeeded: trustSeeded as TrustSeedOutcome }),
-    ...(repository === undefined ? {} : { repository }),
+    ...parseStartRepository(result),
     ...(identity === undefined ? {} : { identity: identity as AgentIdentityRecordOutcome }),
     ...(keptId === undefined ? {} : { cairnAgentId: keptId }),
     ...(identityReason === undefined ? {} : { identityReason: identityReason as AgentIdentityUnrecordedReason }),

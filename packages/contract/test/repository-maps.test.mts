@@ -1,27 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { GITHUB_WEB_ORIGIN } from "../src/config-values.ts";
 import { parseConnectorFrame } from "../src/fleet/uplink-wire.ts";
 import { normalizeRepositoryKey, repositoryListResponseSchema, repositoryMapResponseSchema } from "../src/index.ts";
 
 void test("mixed-case slugs and https and ssh addresses give one repository key", () => {
+  const host = new URL(GITHUB_WEB_ORIGIN).host;
   for (const input of [
     "Octo-Org/Hello.World",
     "octo-org/hello.world.git",
-    "https://github.com/OCTO-ORG/Hello.World",
-    "https://GitHub.com/Octo-Org/Hello.World.git",
-    "ssh://git@github.com/Octo-Org/Hello.World.git",
-    "git@github.com:Octo-Org/Hello.World",
+    `${GITHUB_WEB_ORIGIN}/OCTO-ORG/Hello.World`,
+    `HTTPS://${host.toUpperCase()}/Octo-Org/Hello.World.git`,
+    `ssh://git@${host}/Octo-Org/Hello.World.git`,
+    `git@${host}:Octo-Org/Hello.World`,
   ]) assert.equal(normalizeRepositoryKey(input), "octo-org/hello.world", input);
 });
 
 void test("another host or a form that names no repository gives no key", () => {
   for (const input of [
-    "https://gitlab.com/owner/repo",
-    "git@example.com:owner/repo.git",
-    "https://github.com.example.com/owner/repo",
-    "http://github.com/owner/repo",
-    "https://github.com/owner",
+    `${GITHUB_WEB_ORIGIN.replace("//", "//forge.")}/owner/repo`,
+    "git@forge.invalid:owner/repo.git",
+    `${GITHUB_WEB_ORIGIN}.forge.invalid/owner/repo`,
+    `${GITHUB_WEB_ORIGIN.replace("https:", "http:")}/owner/repo`,
+    `${GITHUB_WEB_ORIGIN}/owner`,
     "owner/repo/tree",
     "owner/..",
     "owner/...git",
@@ -34,7 +36,7 @@ void test("another host or a form that names no repository gives no key", () => 
 
 const row = {
   repository: "owner/repo",
-  onboarding: { state: "onboarding", step: "Drafting", pullRequest: "https://github.com/owner/repo/pull/1" },
+  onboarding: { state: "onboarding", step: "Drafting", pullRequest: `${GITHUB_WEB_ORIGIN}/owner/repo/pull/1` },
   map: { state: "invalid", reason: "box \"a\": has no name" },
   lastReadAt: "2026-01-02T03:04:05Z",
   lastSeenAt: "2026-01-02T03:04:05.678Z",
@@ -84,7 +86,7 @@ void test("an agent.start result keeps a repository key, parses without one and 
   const resultOf = (result: object) => (parse(result) as { result: Record<string, unknown> }).result;
   assert.equal(resultOf({ repository: "owner/repo" }).repository, "owner/repo");
   assert.equal(Object.hasOwn(resultOf({}), "repository"), false);
-  for (const repository of ["Owner/Repo", "owner/repo.git", "https://github.com/owner/repo", "owner", 7, null]) {
+  for (const repository of ["Owner/Repo", "owner/repo.git", `${GITHUB_WEB_ORIGIN}/owner/repo`, "owner", 7, null]) {
     assert.throws(() => parse({ repository }), /field repository/u, String(repository));
   }
 });

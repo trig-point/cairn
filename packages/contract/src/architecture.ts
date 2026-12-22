@@ -1,4 +1,4 @@
-export { ancestry, boxById, childrenOf, drawLevel, MAX_BOXES_PER_SCREEN, type Box, type DrawnLevel } from "./architecture/level-rule.ts";
+export { ancestry, boxById, drawLevel, MAX_BOXES_PER_SCREEN, type Box, type DrawnLevel } from "./architecture/level-rule.ts";
 export {
   architecturePointerPaths, checkArchitectureModel, CONNECTION_KINDS, describeCheckedModel, PARENT_KIND_BY_BOX_KIND,
   type ArchitectureFileReader,

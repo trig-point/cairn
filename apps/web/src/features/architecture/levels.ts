@@ -1,6 +1,6 @@
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import {
-  ancestry, boxById, childrenOf, drawLevel, MAX_BOXES_PER_SCREEN,
+  ancestry, boxById, drawLevel, MAX_BOXES_PER_SCREEN,
   type ArchitectureModel, type Box, type DrawnLevel, type GroupedArchitectureModel,
 } from "@cairn/contract/architecture";
 

@@ -1,7 +1,9 @@
+import { GITHUB_WEB_ORIGIN } from "./config-values.ts";
 import { githubOwnerSchema } from "./github-access.ts";
 
 // No `u` flag: with it, `i` would also match letters such as the Kelvin sign that lowercase into ASCII.
-const GITHUB_REPOSITORY = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)?([a-z0-9-]+)\/([a-z0-9_.-]+)$/i;
+const HOST = new URL(GITHUB_WEB_ORIGIN).host.replaceAll(".", String.raw`\.`);
+const GITHUB_REPOSITORY = new RegExp(`^(?:https://${HOST}/|ssh://git@${HOST}/|git@${HOST}:)?([a-z0-9-]+)/([a-z0-9_.-]+)$`, "i");
 
 /**
  * The one key for a GitHub repository, lowercase `owner/repo`, from a slug or an https or ssh GitHub address,
