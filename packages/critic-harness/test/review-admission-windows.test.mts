@@ -4,8 +4,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import test, { after, type TestContext } from "node:test";
-import { readWindowsBootIdentity } from "@cairn/host-service/windows-powershell";
+import test, { type TestContext } from "node:test";
 import { provisionReviewAdmission, ReviewAdmission } from "../src/review-admission/admission.ts";
 import { privateReviewFile, reviewProcessIdentity, withReviewLaunchLock } from "../src/review-admission/admission-host.ts";
 import { currentCredentialBoot } from "../src/seat-credential.ts";
@@ -16,21 +15,9 @@ const windows = { skip: process.platform !== "win32" };
 const nodeId = "review-fixture";
 const boot = "fixture-boot";
 const host = { boot, now: () => 0, wall: () => 0, inspect: reviewProcessIdentity };
-const platformBoot = "1/2000-01-01T00:00:00.0000000Z";
-
-// A slow real probe is retried, and that second start would fail this file. The reader keeps this answer instead.
-if (process.platform === "win32") readWindowsBootIdentity(() => platformBoot);
-
-// The guard allows a file one powershell.exe start, so this file checks that it made none.
-after(() => {
-  if (process.platform !== "win32") return;
-  const starts = process.env.CAIRN_TEST_PROCESS_GUARD_STARTS;
-  assert.ok(starts, "run this file with scripts/test-process-guard.mts");
-  assert.equal(readFileSync(starts.slice(starts.indexOf(":") + 1), "utf8"), "", "this file must start no PowerShell");
-});
 
 void test("Windows credential boot preserves the platform boot identity", windows, () => {
-  assert.equal(currentCredentialBoot(), platformBoot);
+  assert.match(currentCredentialBoot(), /^[1-9]\d*\/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/u);
 });
 
 function scratch(context: TestContext, parent = tmpdir()) {

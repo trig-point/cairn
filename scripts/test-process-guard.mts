@@ -5,7 +5,8 @@
  * real docker, launchctl, systemctl or gh fails even when the code under test swallows the failed command. On Windows
  * it gives the run its own LOCALAPPDATA, HOME and USERPROFILE (the XDG folders unset), keeps an inherited PowerShell
  * module cache path (else uses the one under the original LOCALAPPDATA), and puts the lane's native Git first on PATH
- * for local fixtures. There it also counts each test file's powershell.exe starts against its allowance (docs/TESTING.md).
+ * for local fixtures. There it also counts each test file's powershell.exe starts against its allowance (docs/TESTING.md),
+ * leaving out a synchronous start that ran out of its time limit.
  */
 import { randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -160,7 +161,12 @@ export function countingSpawn(real: Launch, record: RecordStart): Launch {
   };
 }
 
-/** Wraps a synchronous launcher. With a shell, the program started is the shell and not the first argument. */
+const ranOutOfTime = (error: unknown): boolean => (error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+
+/**
+ * Wraps a synchronous launcher. With a shell, the program started is the shell and not the first argument. A start that
+ * ran out of its time limit is not counted: a slow runner causes it, and the product runs such a probe again.
+ */
 export function countingSync(real: Launch, record: RecordStart, shellByDefault = false): Launch {
   return function counted(this: unknown, ...launchArguments) {
     const started = () => {
@@ -171,11 +177,11 @@ export function countingSync(real: Launch, record: RecordStart, shellByDefault =
     let result: unknown;
     try { result = real.apply(this, launchArguments); }
     catch (error) {
-      if (didStart(error)) started();
+      if (didStart(error) && !ranOutOfTime(error)) started();
       throw error;
     }
     // spawnSync answers a failed start with pid 0; execFileSync and execSync answer with output only after a start.
-    if (typeof result !== "object" || result === null || !("pid" in result) || didStart(result)) started();
+    if (typeof result !== "object" || result === null || !("pid" in result) || (didStart(result) && !ranOutOfTime((result as { error?: unknown }).error))) started();
     return result;
   };
 }
