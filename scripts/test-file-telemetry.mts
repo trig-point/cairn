@@ -11,7 +11,7 @@ const repositoryRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const sendBudgetMilliseconds = 20_000;
 const recordsPerRequest = 1_000;
 
-type TestFileDuration = Readonly<{ file: string; durationMs: number; outcome: "passed" | "failed" }>;
+type TestFileDuration = Readonly<{ file: string; durationMs: number; outcome: "passed" | "failed"; vitest?: boolean }>;
 type RunContext = Readonly<{ platform: string; runner: string; runId: string; runAttempt: string; workflow: string; job: string; ceilingMs: number }>;
 type Rows = { rows: TestFileDuration[]; unreadable: number };
 
@@ -38,7 +38,7 @@ function parsedRow(value: unknown): TestFileDuration | undefined {
   if (repositoryPath.startsWith("..") || isAbsolute(repositoryPath)) return undefined;
   if (typeof candidate.durationMs !== "number" || !Number.isFinite(candidate.durationMs) || candidate.durationMs < 0) return undefined;
   if (candidate.outcome !== "passed" && candidate.outcome !== "failed") return undefined;
-  return { file: candidate.file, durationMs: Math.round(candidate.durationMs), outcome: candidate.outcome };
+  return { file: candidate.file, durationMs: Math.round(candidate.durationMs), outcome: candidate.outcome, vitest: candidate.vitest === true };
 }
 
 function readEntry(entry: string, text: string, keep: (value: unknown) => void): void {
@@ -58,7 +58,7 @@ function readEntry(entry: string, text: string, keep: (value: unknown) => void):
     const name = attributes.get("name");
     const failed = Number(attributes.get("failures") ?? Number.NaN) + Number(attributes.get("errors") ?? Number.NaN);
     keep(name === undefined || Number.isNaN(failed) ? undefined
-      : { file: resolve(root, name), durationMs: Number(attributes.get("time") ?? Number.NaN) * 1000, outcome: failed > 0 ? "failed" : "passed" });
+      : { file: resolve(root, name), durationMs: Number(attributes.get("time") ?? Number.NaN) * 1000, outcome: failed > 0 ? "failed" : "passed", vitest: true });
   }
 }
 
@@ -88,6 +88,13 @@ function readTestFileDurations(runnerTemp: string): Rows {
     try { readEntry(entry, readFileSync(join(directory, entry), "utf8"), keep); } catch { result.unreadable += 1; }
   }
   return result;
+}
+
+/** One log line per file, which the nightly summary reads; node:test prints its own times but Vitest files would be missing. */
+export function testFileDurationLines(runnerTemp: string): string[] {
+  const { rows, unreadable } = readTestFileDurations(runnerTemp);
+  const lines = rows.map((row) => `TEST_FILE_DURATION ${row.vitest ? "vitest" : "node"} ${relative(repositoryRoot, row.file).replaceAll("\\", "/")} ms=${String(row.durationMs)}`);
+  return unreadable === 0 ? lines : [...lines, `TEST_FILE_DURATIONS_UNREADABLE ${String(unreadable)}`];
 }
 
 /** The workspace package that owns a test file, read from its repository path. */
@@ -170,6 +177,9 @@ export async function sendTestFileDurations(environment: NodeJS.ProcessEnv, post
 
 if (isMainModule(process.argv[1], import.meta.url)) {
   const started = process.hrtime.bigint();
+  try {
+    for (const file of process.env.RUNNER_TEMP === undefined ? [] : testFileDurationLines(process.env.RUNNER_TEMP)) process.stdout.write(`${file}\n`);
+  } catch (error) { process.stdout.write(`Test file durations could not be listed: ${String(error)}\n`); }
   const { line, exitCode } = await sendTestFileDurations(process.env);
   process.stdout.write(`${line}\n`);
   try {
