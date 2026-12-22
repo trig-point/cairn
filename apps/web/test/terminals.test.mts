@@ -66,7 +66,8 @@ void test("an open works on a page without the Terminals group", async () => {
   const opening = transport.client.open({ id: "one", nodeId: "mac", workingDirectory: "build" });
   const request = sent[0];
   assert.equal(request?.type, "terminal.open");
-  transport.receive(parseServerMessage({ type: "terminal.opened", requestId: request.requestId, terminal: ROW }));
+  const reply = { type: "terminal.opened", requestId: request.requestId, terminal: ROW };
+  transport.receive(parseServerMessage(reply));
   assert.equal(await opening, null);
   assert.equal(sent.length, 1);
 });
