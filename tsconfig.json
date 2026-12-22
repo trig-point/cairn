@@ -23,5 +23,6 @@
     ".githooks/**/*.mts",
     "packages/**/*.ts",
     "packages/**/*.mts"
-  ]
+  ],
+  "exclude": ["packages/chat-view"]
 }

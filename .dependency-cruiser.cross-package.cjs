@@ -4,7 +4,7 @@ const testFileExclusion = "\\.test\\.[cm]?[jt]sx?$";
 module.exports = {
   ...baseConfig,
   forbidden: baseConfig.forbidden.filter(
-    (rule) => rule.name === "no-cross-package-source-imports",
+    (rule) => ["no-cross-package-source-imports", "chat-view-imports", "chat-view-importers"].includes(rule.name),
   ),
   options: {
     ...baseConfig.options,

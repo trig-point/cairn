@@ -9,6 +9,7 @@ import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { closeStaticServer, startStaticServer, type StaticServer } from "./support/static-server.mts";
 import { openStorybookBuild, type StorybookBuild } from "./support/storybook-build.mts";
 import { measureTouchTargets, TOUCH_TARGET_MINIMUM_PX, type ExemptControl, type MeasuredControl } from "./support/touch-targets.mts";
+import { STORYBOOK_STORY_FILES_ENV } from "./support/web-test-plan.mts";
 
 const ceiling = { timeout: WEB_TEST_HANG_CEILING_MS };
 const workersPerViewport = 3;
@@ -71,6 +72,7 @@ const requiredControls: ReadonlyMap<string, readonly (RequiredControl | LayoutCo
   ["chat-chatpanel--read-failed", [{ role: "button", name: "Try again" }, { role: "button", name: "Open Terminal" }]],
   ["chat-chatpanel--machine-cannot-serve-chat", [{ role: "button", name: "Open Terminal" }]],
   ["chat-code-block-copy--reply", [{ role: "button", name: "Copy" }]],
+  ["chat-view-code-block-copy-button--alone", [{ role: "button", name: "Copy" }]],
   ["terminal-terminalpane-touch--scrolled-up", [{ role: "button", name: "Back to live" }]],
   ["agent-agentdeparted--departed-pane-closed", [{ role: "button", name: "back to the board" }]],
   ["app-pages-agentpage--stuck-starting", [{ role: "button", name: "Kill" }, { role: "button", name: "Forget" }, { role: "button", name: "back to the board" }]],
@@ -276,6 +278,12 @@ async function scanViewport(stories: readonly StoryEntry[], viewport: ScanViewpo
   measuredTotal += measuredHere;
   return measuredHere;
 }
+
+void test("the Chat View package's story is in the built index whenever the build selects it", () => {
+  const selection = process.env[STORYBOOK_STORY_FILES_ENV];
+  const selected = selection === undefined || selection.length === 0 || selection.includes("packages/chat-view/src/CodeBlockCopy.stories.tsx");
+  assert.equal(entries.some((entry) => entry.id === "chat-view-code-block-copy-button--alone"), selected);
+});
 
 for (const storyFile of storyFiles) {
   void test(`on a touch screen, every control in ${storyFile} is at least 44 px or exempt for an allowed reason`, ceiling, async () => {

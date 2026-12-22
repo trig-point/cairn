@@ -223,3 +223,12 @@ void test("on the live repository the plan is the answer of Storybook's own stat
     rmSync(workDirectory, { recursive: true, force: true });
   }
 });
+
+void test("a browser package's story is in the inventory and reaches the Storybook build by a web-relative path", () => {
+  const storyFile = "packages/chat-view/src/CodeBlockCopy.stories.tsx";
+  assert.ok(readWebTestInventory(repositoryRoot).storyFiles.includes(storyFile));
+  const testFile = "apps/web/test/copy.test.mts";
+  const inventory: WebTestInventory = { storyFiles: [storyFile], testFiles: [testFile], storyBackedTests: new Map([[testFile, [storyFile]]]), webPackageFolders: ["packages/chat-view/"] };
+  const stats: StatsReading = { ok: true, modules: { storyModules: new Map([[storyFile, new Set(["packages/chat-view/"])]]), previewModules: new Set() } };
+  assert.deepEqual(planStorySuite(inventory, ["packages/chat-view/src/CodeBlockCopy.tsx"], stats).storybookStoryFiles, [`../../${storyFile}`]);
+});

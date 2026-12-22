@@ -23,7 +23,7 @@
     "count": 6,
     "reason": "readAgentView: catch without a binding; readToolCalls: catch without a binding; saveAgentView: catch without a binding; saveToolCalls: catch without a binding; readHeaderCollapsed: catch without a binding; saveHeaderCollapsed: catch without a binding."
   },
-  "apps/web/src/features/chat/CodeBlockCopy.tsx": {
+  "packages/chat-view/src/CodeBlockCopy.tsx": {
     "count": 1,
     "reason": "copy: catch without a binding."
   },

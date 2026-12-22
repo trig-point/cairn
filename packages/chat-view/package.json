@@ -1,0 +1,26 @@
+{
+  "name": "@cairn/chat-view",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./CodeBlockCopy": "./src/CodeBlockCopy.tsx"
+  },
+  "scripts": {
+    "build": "tsc --noEmit --project tsconfig.json",
+    "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/*.test.mts",
+    "typecheck": "tsc --noEmit --project tsconfig.json && tsc --noEmit --project test/tsconfig.json && tsc --noEmit --project tsconfig.stories.json"
+  },
+  "peerDependencies": {
+    "lucide-react": "1.14.0",
+    "react": "19.2.8",
+    "react-markdown": "10.1.0"
+  },
+  "devDependencies": {
+    "@storybook/react-vite": "10.4.6",
+    "@types/react": "19.2.18",
+    "lucide-react": "1.14.0",
+    "react": "19.2.8",
+    "react-markdown": "10.1.0"
+  }
+}

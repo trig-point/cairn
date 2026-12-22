@@ -1,4 +1,8 @@
 {
+  "browserSourceRoots": [
+    "apps/web/src",
+    "packages/chat-view/src"
+  ],
   "nodeBuiltins": [
     "child_process",
     "cluster",

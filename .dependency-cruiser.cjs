@@ -22,6 +22,9 @@ function regexAlternatives(values) {
   return values.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
 }
 
+const browserSourcePaths = `^(?:${regexAlternatives(webBoundaryInventory.browserSourceRoots)})/`;
+const browserPackagePaths = `^(?:${regexAlternatives(webBoundaryInventory.browserSourceRoots.map((root) => root.replace(/\/src$/u, "")))})/`;
+
 const browserNodeBuiltinPattern =
   `^(?:${regexAlternatives(webBoundaryInventory.nodeBuiltins)})(/|$)`;
 // The ^node: catch-all is version-independent; only bare-name matches depend on the cruise runtime pinned to 22.23.4 in package.json engines, .nvmrc, and .github/workflows/ci.yml.
@@ -128,13 +131,13 @@ module.exports = {
       severity: "error",
       comment:
         "no-web-server-packages: apps/web is a static browser bundle and cannot import server-capable packages.",
-      from: { path: "^apps/web/" },
+      from: { path: browserPackagePaths },
       to: { path: serverCapablePackagePaths },
     },
     {
       name: "no-web-contract-config-imports",
       severity: "error",
-      from: { path: "^apps/web/" },
+      from: { path: browserPackagePaths },
       to: { path: [...contractConfigPackagePaths, ...contractConfigSourcePaths] },
     },
     {
@@ -156,7 +159,7 @@ module.exports = {
       severity: "error",
       comment:
         "no-web-sidecar-imports: apps/web communicates through @cairn/contract and cannot import the server authority.",
-      from: { path: "^apps/web/" },
+      from: { path: browserPackagePaths },
       to: { path: [...serverAuthorityPackagePaths, ...serverAuthoritySourcePaths] },
     },
     {
@@ -185,6 +188,27 @@ module.exports = {
         dependencyTypesNot: ["aliased"],
       },
     },
+    {
+      name: "chat-view-imports",
+      severity: "error",
+      comment:
+        "chat-view-imports: the Chat View package imports nothing from apps/ and no workspace package except the @cairn/contract root, by path or by alias.",
+      from: { path: "^packages/chat-view/" },
+      to: {
+        path: [
+          "^apps/",
+          "^packages/(?!chat-view/|contract/(?:src/index\\.ts|dist/index\\.(?:js|d\\.ts))$)",
+          "^@cairn/(?!contract$|chat-view(?:/|$))",
+        ],
+      },
+    },
+    {
+      name: "chat-view-importers",
+      severity: "error",
+      comment: "chat-view-importers: only the web app and the package itself import the Chat View package.",
+      from: { pathNot: "^(?:apps/web|packages/chat-view)/" },
+      to: { path: ["^packages/chat-view/", "^@cairn/chat-view(?:/|$)", "(^|/)node_modules/@cairn/chat-view/"] },
+    },
     ...featureBoundaryRules,
     ...diagramRules,
     {
@@ -192,7 +216,7 @@ module.exports = {
       severity: "error",
       comment:
         "no-browser-node-builtins: browser source cannot import Node server built-ins.",
-      from: { path: "^apps/web/src/" },
+      from: { path: browserSourcePaths },
       to: {
         path: browserNodeBuiltinPattern,
       },
