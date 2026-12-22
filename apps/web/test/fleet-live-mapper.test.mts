@@ -645,6 +645,6 @@ void test("a feed keeps the terminal support it was told of until the connection
   const source = new LiveFleetSource({ now: () => firstObservedAt });
   source.receive(parsed);
   assert.equal(source.snapshot().feeds[0]?.terminals, true);
-  source.setTransportState("reconnecting");
+  source.setTransportState("down");
   assert.equal(source.snapshot().feeds[0]?.terminals, undefined);
 });
