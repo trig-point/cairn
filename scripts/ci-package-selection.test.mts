@@ -47,11 +47,13 @@ void test("each package belongs to exactly one build-test job", () => {
   }
 });
 void test("Windows CI selects changes to its workflow or router and skips unrelated scripts", () => {
-  const selected = [".github/workflows/ci.yml", "scripts/ci-runner.mts", "scripts/ci-timing-report.mts"].map(path => {
+  const selected = [".github/workflows/ci.yml", "scripts/ci-runner.mts", "scripts/run-package-tests.mts", "scripts/ci-timing-report.mts"].map(path => {
     const paths = [path];
     return selectionOutputs(paths, selectPackages(paths, packages)).windows;
   });
-  assert.deepEqual(selected, ["true", "true", "false"]);
+  assert.deepEqual(selected, ["true", "true", "true", "false"]);
+  // The Windows job picks packages with turbo --affected, which sees a root script only through this list.
+  assert.ok((JSON.parse(readFileSync("turbo.json", "utf8")) as { globalDependencies: string[] }).globalDependencies.includes("scripts/run-package-tests.mts"));
 });
 
 for (const path of [
