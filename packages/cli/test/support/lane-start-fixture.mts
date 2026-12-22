@@ -181,6 +181,7 @@ export async function writeApprovalChecker(fixture: LaneStartFixture) {
   await writeFile(join(fixture.tooling, "lane-ticket-check.mts"), "");
   await writeFile(join(fixture.tooling, "run.mts"), 'import { writeFileSync } from "node:fs";\n'
     + 'if (process.env.CAIRN_TEST_APPROVAL_ARGV !== undefined) writeFileSync(process.env.CAIRN_TEST_APPROVAL_ARGV, JSON.stringify(process.argv.slice(2)));\n'
+    + 'process.stderr.write(process.env.CAIRN_TEST_APPROVAL_STDERR ?? "");\n'
     + 'const answer = process.argv.includes("--ticket") ? process.env.CAIRN_TEST_APPROVAL : "start approved\\n";\n'
     + 'if (answer === undefined) process.exitCode = 1; else process.stdout.write(answer);\n');
   fixture.environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\n";
