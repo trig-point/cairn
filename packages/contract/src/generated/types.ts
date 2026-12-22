@@ -2035,6 +2035,7 @@ export type PromptPendingMessage = {
   epoch: number;
   waitedMs: number;
   deliveryNote?: string | undefined;
+  promptInComposer?: boolean | undefined;
   sessionId: string;
 } | {
   type: "prompt.pending";
@@ -2043,6 +2044,7 @@ export type PromptPendingMessage = {
   epoch: number;
   waitedMs: number;
   deliveryNote?: string | undefined;
+  promptInComposer?: boolean | undefined;
   occurrenceId: string;
 };
 

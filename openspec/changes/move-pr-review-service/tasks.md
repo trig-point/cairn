@@ -148,7 +148,11 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [ ] 10.13 The move-pr-review-service keel ticks the finished CAI-6211 chain and has a row for CAI-6245 (CAI-6246)
 - [ ] 10.14 Flake: critic-harness "a gateway seat with a view reads a view file through the harness" fails on a PR CI run with "Seat route listener could not be confirmed" (CAI-6247)
 - [ ] 10.15 Flake: critic-harness seat-launcher.test.mts finishes on GitHub-hosted ubuntu-latest, instead of stalling to the 150 s file limit with no test reported (CAI-6325)
-- [ ] 10.16 After a connector dies during a paid judge round, the next review panel on that machine runs once the round's processes are gone, without a reboot (CAI-6442)
+- [x] 10.16 After a connector dies during a paid judge round, the next review panel on that machine runs once the round's processes are gone, without a reboot (CAI-6442)
+- [ ] 10.17 agent-config: Codex and Claude review seats find the connector behind Cairn's log writer on macOS and Linux, instead of failing "No reply" on every panel (CAI-6478)
+  - Standard. Cairn 1d43a9b2f starts macOS and Linux services through its log writer.
+- [ ] 10.18 agent-config: the review launcher gives native Windows its Claude and Gemini seats, instead of refusing every panel on jetragon with 1 of 5 seats (CAI-6479)
+  - Standard. Seen on jetragon on Dec 21, when no other machine could review.
 
 Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 blocks CAI-6191). Blockers outside this keel: CAI-4171 blocks 10.1, and so do CAI-6190 and CAI-6182, both Done (CAI-6182 is in Web V1 fast follows). Task 10.4 (CAI-6211) is a container with no PR of its own; its children 10.5 to 10.7 are each one PR or OPS item, and 10.6 waits on 10.5 and 10.7 on 10.6 as their Linear blocks relations say. Task 10.3 (CAI-6221) blocks CAI-5066 in Linear, so 7.5 now waits on 10.3. Task 10.12 waits on 10.6 (CAI-6227 blocks CAI-6245 in Linear).
 
@@ -255,7 +259,9 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.13", "ticket": "CAI-6246", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.14", "ticket": "CAI-6247", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.15", "ticket": "CAI-6325", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "10.16", "ticket": "CAI-6442", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"}
+    {"task": "10.16", "ticket": "CAI-6442", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "10.17", "ticket": "CAI-6478", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.18", "ticket": "CAI-6479", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
   ]
 }
 ```

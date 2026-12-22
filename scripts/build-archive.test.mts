@@ -101,33 +101,58 @@ void test("the checksum file holds the archive bytes' SHA-256 and rejects other 
   assert.equal(checksumMatches(new TextEncoder().encode("abd"), "cairn.tar.gz", line), false);
 });
 
+void test("retention keeps every build younger than 24 hours beyond the newest 20", () => {
+  const sha = (index: number) => index.toString(16).padStart(40, "0");
+  const now = Date.parse("2026-12-01T00:00:00Z");
+  const hour = 3_600_000;
+  const aged = (age: number) => new Date(now - age).toISOString();
+  const recent = (count: number) => Array.from({ length: count }, (_, index) => aged(index * 60_000));
+  const rows = [
+    { name: "25 builds in one day", dates: recent(25), deleted: [] },
+    { name: "older than a day, outside the newest 20", dates: [...recent(20), aged(25 * hour)], deleted: [20] },
+    { name: "older than a day, inside the newest 20", dates: [...recent(19), aged(25 * hour)], deleted: [] },
+    { name: "just under 24 hours", dates: [...recent(20), aged(24 * hour - 1)], deleted: [] },
+    { name: "exactly 24 hours is no longer younger", dates: [...recent(20), aged(24 * hour)], deleted: [20] },
+    { name: "an unreadable date is kept and takes no place in the newest 20", dates: ["unreadable", ...Array.from({ length: 21 }, (_, index) => aged((48 + index) * hour))], deleted: [21] },
+  ];
+  for (const { name, dates, deleted } of rows) {
+    const builds = dates.map((createdAt, index) => ({ commit: sha(index), createdAt }));
+    const releases = builds.map(build => ({ tag: `build-${build.commit}`, createdAt: build.createdAt, author: "github-actions[bot]" }));
+    assert.deepEqual(releasesToDelete(releases, 20, now), deleted.map(index => `build-${sha(index)}`), `releases: ${name}`);
+    assert.deepEqual(publicBuildsToDelete(builds, [], 20, now), deleted.map(sha), `bucket: ${name}`);
+  }
+});
+
 void test("retention deletes only this workflow's build releases beyond the newest 20", () => {
   const sha = (index: number) => index.toString(16).padStart(40, "0");
   const releases = Array.from({ length: 25 }, (_, index) => ({ tag: `build-${sha(index)}`, createdAt: `2026-11-${String(index + 1).padStart(2, "0")}T00:00:00Z`, author: "github-actions[bot]" }));
   releases.push({ tag: "v1.0.0", createdAt: "2026-10-01T00:00:00Z", author: "github-actions[bot]" },
     { tag: `build-${sha(99)}`, createdAt: "2026-10-01T00:00:00Z", author: "example-person" }, { tag: "build-tools-1", createdAt: "2026-10-01T00:00:00Z", author: "github-actions[bot]" });
-  assert.deepEqual(releasesToDelete(releases), [4, 3, 2, 1, 0].map(index => `build-${sha(index)}`));
+  assert.deepEqual(releasesToDelete(releases, 20, Date.parse("2026-12-01T00:00:00Z")), [4, 3, 2, 1, 0].map(index => `build-${sha(index)}`));
 });
 
 void test("pruning deletes releases past the newest 20 without reading any install run", context => {
   context.mock.method(process.stdout, "write", () => true);
   const sha = (index: number) => index.toString(16).padStart(40, "0");
-  const releases = Array.from({ length: 22 }, (_, index) => ({ tag_name: `build-${sha(index)}`, created_at: `2026-11-${String(index + 1).padStart(2, "0")}T00:00:00Z`, author: { login: "github-actions[bot]" } }));
+  const releases = Array.from({ length: 22 }, (_, index) => ({ tag_name: `build-${sha(index)}`, published_at: `2026-11-${String(index + 1).padStart(2, "0")}T00:00:00Z`, author: { login: "github-actions[bot]" } }));
+  // A rerun publishes an old commit now; GitHub dates created_at by the commit.
+  const rerun = { tag_name: `build-${sha(30)}`, created_at: "2026-10-01T00:00:00Z", published_at: "2026-11-30T23:55:00Z", author: { login: "github-actions[bot]" } };
   const asked: string[] = [];
   const command = (argumentsList: readonly string[]): string => {
     asked.push(argumentsList.join(" "));
     // An install run that used the oldest build would have pinned it before.
-    return argumentsList.join(" ").includes("/actions/") ? JSON.stringify([{ workflow_runs: [{ head_sha: sha(0), display_title: "Install" }] }]) : JSON.stringify([releases]);
+    return argumentsList.join(" ").includes("/actions/") ? JSON.stringify([{ workflow_runs: [{ head_sha: sha(0), display_title: "Install" }] }]) : JSON.stringify([[...releases, rerun]]);
   };
-  assert.deepEqual(pruneReleases("owner/repo", 20, command), [`build-${sha(1)}`, `build-${sha(0)}`]);
+  assert.deepEqual(pruneReleases("owner/repo", 20, command, Date.parse("2026-12-01T00:00:00Z")), [`build-${sha(2)}`, `build-${sha(1)}`, `build-${sha(0)}`]);
   assert.deepEqual(asked, ["api --paginate --slurp repos/owner/repo/releases?per_page=100",
-    ...[1, 0].map(index => `release delete build-${sha(index)} --repo owner/repo --cleanup-tag --yes`)]);
+    ...[2, 1, 0].map(index => `release delete build-${sha(index)} --repo owner/repo --cleanup-tag --yes`)]);
 });
 
 void test("pruning accepts an already removed release and still fails on every other delete error", context => {
   const tags = ["a", "b"].map(letter => `build-${letter.repeat(40)}`);
-  const releases = tags.map(tag_name => ({ tag_name, created_at: "2026-11-13T00:00:00Z", author: { login: "github-actions[bot]" } }));
+  const releases = tags.map(tag_name => ({ tag_name, published_at: "2026-11-13T00:00:00Z", author: { login: "github-actions[bot]" } }));
   const output = context.mock.method(process.stdout, "write", () => true);
+  const now = Date.parse("2026-12-01T00:00:00Z");
   for (const stderr of ["release not found\n", "HTTP 403: Forbidden\n", "release not found: permission denied\n", "warning\nrelease not found\n", undefined]) {
     const failure = Object.assign(new Error("gh failed"), { stderr });
     const deleted: string[] = [];
@@ -141,11 +166,11 @@ void test("pruning accepts an already removed release and still fails on every o
     };
     output.mock.resetCalls();
     if (stderr === "release not found\n") {
-      assert.deepEqual(pruneReleases("owner/repo", 0, command), tags);
+      assert.deepEqual(pruneReleases("owner/repo", 0, command, now), tags);
       assert.deepEqual(deleted, tags);
       assert.equal(output.mock.calls.map(call => call.arguments[0]).join(""), `already removed ${tags[0]}\ndeleted ${tags[1]}\nkept 0 build releases, deleted 2\n`);
     } else {
-      assert.throws(() => pruneReleases("owner/repo", 0, command), error => error === failure);
+      assert.throws(() => pruneReleases("owner/repo", 0, command, now), error => error === failure);
       assert.deepEqual(deleted, [tags[0]]);
       assert.equal(output.mock.callCount(), 0);
     }
@@ -161,8 +186,9 @@ void test("public retention counts only this publisher's build files, dated by t
   const builds = publicBuilds(objects);
   assert.equal(builds.length, 22);
   assert.equal(builds.find(build => build.commit === sha(0))?.createdAt, "2026-11-01T00:00:00Z");
-  assert.deepEqual(publicBuildsToDelete(builds, [sha(0)]), [sha(1)]);
-  assert.deepEqual(publicBuildsToDelete(builds, [sha(0), sha(1)]), []);
+  const now = Date.parse("2026-12-01T00:00:00Z");
+  assert.deepEqual(publicBuildsToDelete(builds, [sha(0)], 20, now), [sha(1)]);
+  assert.deepEqual(publicBuildsToDelete(builds, [sha(0), sha(1)], 20, now), []);
   const bootstrap = bootstrapKeys(sha(0));
   assert.deepEqual(publicBuildKeys(sha(0)), [publicKeys(sha(0)).checksum, bootstrap.checksum, publicKeys(sha(0)).archive, bootstrap.archive]);
   assert.deepEqual(publicBuilds([{ key: bootstrap.checksum, modified: "partial" }]), [{ commit: sha(0), createdAt: "partial" }]);

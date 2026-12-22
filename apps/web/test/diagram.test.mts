@@ -161,6 +161,13 @@ void test("a placed diagram keeps the attribution, links the notices, and draws 
   assert.match(markup, /<span class="diagram-chip" data-tone="warning" title="Waits on 1\.1">Stalled<\/span>/u);
 });
 
+void test("a card with a description draws it under the title, and a card without one draws none", () => {
+  const described = [{ ...nodes[0]!, description: "Takes the work in." }, ...nodes.slice(1)];
+  const markup = view({ status: "ready", nodes: described, edges, preset: model.columnsPreset, positions: new Map([["a", { x: 0, y: 0 }], ["b", { x: 300, y: 0 }], ["c", { x: 300, y: 100 }]]) });
+  assert.match(markup, /<div class="diagram-card-title">Task a<\/div><p class="diagram-card-description">Takes the work in\.<\/p>/u);
+  assert.equal(markup.match(/diagram-card-description/gu)?.length, 1);
+});
+
 void test("Enter on a focused node opens it and Escape returns focus to the canvas", () => {
   const opened: string[] = [];
   let focusedCanvas = 0;

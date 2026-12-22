@@ -1,4 +1,4 @@
-import { drawLevel } from "./levels.ts";
+import { drawLevel, MAX_BOXES_PER_SCREEN } from "./levels.ts";
 import type { ArchitectureModel, BoxKind, ConnectionKind, GroupedArchitectureModel } from "./model.ts";
 
 /** Returns a file's text by repository path (forward slashes), or undefined when there is no such file. */
@@ -19,8 +19,6 @@ export const CONNECTION_KINDS = ["http", "websocket", "socket", "process", "file
 const MAX_LABEL_LENGTH = 60;
 const MAX_DESCRIPTION_LENGTH = 120;
 const MAX_DETAILS_LENGTH = 600;
-/** Most boxes one group may draw, its own boxes plus the stand-ins for the boxes they connect to. */
-const MAX_GROUP_SIZE = 12;
 
 const KEBAB_CASE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
@@ -210,8 +208,8 @@ function checkGroupSizes(model: ArchitectureModel, levels: readonly Fields[]): s
       if (own.has(line.target) && !own.has(line.source)) standIns.add(line.source);
     }
     const size = own.size + standIns.size;
-    if (size > MAX_GROUP_SIZE) {
-      problems.push(`${group.where}: draws ${size} boxes (${own.size} own, ${standIns.size} stand-ins), over ${MAX_GROUP_SIZE}`);
+    if (size > MAX_BOXES_PER_SCREEN) {
+      problems.push(`${group.where}: draws ${size} boxes (${own.size} own, ${standIns.size} stand-ins), over ${MAX_BOXES_PER_SCREEN}`);
     }
   }
   return problems;

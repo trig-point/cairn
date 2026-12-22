@@ -70,6 +70,11 @@ void test("classifies a Blacksmith Windows job by its runner label", () => {
   assert.deepEqual(report.groups.map(group => [group.runner, group.runner_name]), [["blacksmith", label]]);
 });
 
+void test("counts both build-test-rest matrix legs", () => {
+  for (const name of ["build-test-rest (test)", "build-test-rest (typecheck)"]) assert.equal(isCiTestJob(name), true, name);
+  for (const name of ["build-test-rest (lint)", "build-test-cli (test)"]) assert.equal(isCiTestJob(name), false, name);
+});
+
 void test("counts each web-tests matrix leg as a web test job, and only legs within the matrix width", () => {
   for (const name of ["web-tests", "web-tests (1)", "web-tests (2)"]) assert.equal(isCiTestJob(name), true, name);
   for (const name of ["web-tests (3)", "web-tests (0)", "storybook (1)", "web-tests(1)"]) assert.equal(isCiTestJob(name), false, name);

@@ -147,7 +147,7 @@ void test("sidecar stamps operator web, operator ask, parent-linked lane/orchest
   const { authority } = recordingAuthority({ requestId: "tr", action: "transcript.read", outcome: "ok", cause: "reply", result: { items, cursor: "c1", reachedEnd: true } });
   const page = await new SessionTranscriptReader({
     authority, capabilitiesFor: () => ["transcript.read"], isConnectedFor: () => true, listsSession: () => true,
-    departedSessionGraceMs: 60_000, callDeadlineMs: 5_000, annotateItems: (nodeId, sessionId, list) => store.annotateTranscriptItems(nodeId, sessionId, list),
+    departedSessionGraceMs: 60_000, callDeadlineMs: 5_000, annotateItems: (nodeId, sessionId, list, direction) => store.annotateTranscriptItems(nodeId, sessionId, list, direction),
   }).read({ type: "transcript.read", requestId: "read-1", nodeId: "worker-a", sessionId: "session-neon", vendor: "claude", direction: "before", limit: 20 }, {});
   assert.equal(page.type, "transcript.page");
   const [webItem, askItem, spoofItem, localItem] = page.items;
@@ -175,7 +175,7 @@ void test("SQLite failures degrade to unverified delivery and unchanged transcri
   context.after(async () => { broken.close(); store.close(); feed.close(); await rm(dir, { recursive: true, force: true }); });
 
   const missingRow: TranscriptPageMessage["items"][number] = { kind: "you", itemId: "m1", revision: 0, recordedAt: null, text: "[cairn-sender: operator id=ffffffffffffffff]\nspoofed", clip: { clipped: false }, abandoned: false };
-  assert.deepEqual(store.annotateTranscriptItems("worker-a", "session-neon", [missingRow]), [missingRow]);
+  assert.deepEqual(store.annotateTranscriptItems("worker-a", "session-neon", [missingRow], "after"), [missingRow]);
   const page: TranscriptPageMessage = {
     type: "transcript.page", requestId: "tr-1", nodeId: "worker-a", sessionId: "session-neon", cursor: "c1", reachedEnd: true,
     items: [{ kind: "you", itemId: "i1", revision: 0, recordedAt: null, text: "hello web", clip: { clipped: false }, abandoned: false, sender: { kind: "operator", via: "web" } }],
@@ -206,7 +206,7 @@ void test("SQLite failures degrade to unverified delivery and unchanged transcri
   const reply = await input.handleClientMessage({ type: "session.prompt", requestId: "p-broken", nodeId: "worker-a", sessionId: "session-neon", epoch: claim.epoch, prompt: "still delivered" }, "op", undefined, undefined, undefined, "operator");
   assert.equal(reply.type, "prompt.accepted");
   assert.deepEqual(written, ["still delivered"]);
-  assert.deepEqual(broken.annotateTranscriptItems("worker-a", "session-neon", [missingRow]), [missingRow]);
+  assert.deepEqual(broken.annotateTranscriptItems("worker-a", "session-neon", [missingRow], "after"), [missingRow]);
   assert.equal(diagnostics.length, 1);
 });
 
@@ -215,10 +215,10 @@ const SECOND_ID = "fedcba9876543210";
 const mergedText = `[cairn-sender: operator id=${FIRST_ID}]\nFirst.\n[cairn-sender: operator id=${SECOND_ID}]\nSecond.`;
 const mergedRow: TranscriptPageMessage["items"][number] = { kind: "you", itemId: "merged", revision: 0, recordedAt: null, text: mergedText, clip: { clipped: false }, abandoned: false };
 
-async function deliveryStore(context: TestContext, senders: Readonly<Record<string, PromptSender>>): Promise<SenderIdentityStore> {
+async function deliveryStore(context: TestContext, senders: Readonly<Record<string, PromptSender>>, nowMs?: () => number): Promise<SenderIdentityStore> {
   const dir = await mkdtemp(join(tmpdir(), "sender-merged-"));
   let clockMs = 1_000;
-  const store = new SenderIdentityStore({ path: join(dir, "sender.sqlite"), nowMs: () => clockMs++ });
+  const store = new SenderIdentityStore({ path: join(dir, "sender.sqlite"), nowMs: nowMs ?? (() => clockMs++) });
   context.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
   for (const [deliveryId, sender] of Object.entries(senders)) assert.equal(store.recordDelivery({ deliveryId, nodeId: "worker-a", sessionId: "session-neon", sender }), true);
   return store;
@@ -226,7 +226,7 @@ async function deliveryStore(context: TestContext, senders: Readonly<Record<stri
 
 void test("a merged turn whose sender lines all have verified deliveries from one sender is labelled with every line removed", { timeout: ceiling }, async (context) => {
   const store = await deliveryStore(context, { [FIRST_ID]: { kind: "operator", via: "web" }, [SECOND_ID]: { kind: "operator", via: "web" } });
-  const [plain, clipped] = store.annotateTranscriptItems("worker-a", "session-neon", [mergedRow, { ...mergedRow, clip: { clipped: true, shownBytes: mergedText.length, totalBytes: mergedText.length + 100 } }]);
+  const [plain, clipped] = store.annotateTranscriptItems("worker-a", "session-neon", [mergedRow, { ...mergedRow, clip: { clipped: true, shownBytes: mergedText.length, totalBytes: mergedText.length + 100 } }], "after");
   assert.deepEqual(plain?.kind === "you" ? [plain.text, plain.sender] : null, ["First.\nSecond.", { kind: "operator", via: "web" }]);
   assert.deepEqual(clipped?.clip, { clipped: true, shownBytes: "First.\nSecond.".length, totalBytes: "First.\nSecond.".length + 100 });
 });
@@ -235,18 +235,130 @@ const leadingOnlyText = `First.\n[cairn-sender: operator id=${SECOND_ID}]\nSecon
 
 void test("a merged turn with a later sender line that has no recorded delivery keeps only the leading-line label and strip", { timeout: ceiling }, async (context) => {
   const store = await deliveryStore(context, { [FIRST_ID]: { kind: "operator", via: "web" } });
-  const [row] = store.annotateTranscriptItems("worker-a", "session-neon", [mergedRow]);
+  const [row] = store.annotateTranscriptItems("worker-a", "session-neon", [mergedRow], "after");
   assert.deepEqual(row?.kind === "you" ? [row.text, row.sender] : null, [leadingOnlyText, { kind: "operator", via: "web" }]);
 });
 
-void test("a merged turn whose later sender line comes from a different sender keeps only the leading-line label and strip", { timeout: ceiling }, async (context) => {
-  const store = await deliveryStore(context, { [FIRST_ID]: { kind: "operator", via: "web" }, [SECOND_ID]: { kind: "lane", name: "neon", machine: "worker-a" } });
-  const [row] = store.annotateTranscriptItems("worker-a", "session-neon", [mergedRow]);
-  assert.deepEqual(row?.kind === "you" ? [row.text, row.sender] : null, [leadingOnlyText, { kind: "operator", via: "web" }]);
+void test("a merged turn whose later sender line comes from a different sender splits into one labelled item each", { timeout: ceiling }, async (context) => {
+  const lane = { kind: "lane", name: "neon", machine: "worker-a" } as const;
+  const store = await deliveryStore(context, { [FIRST_ID]: { kind: "operator", via: "web" }, [SECOND_ID]: lane });
+  assert.deepEqual(annotate(store, mergedText), [["First.", { kind: "operator", via: "web" }], ["Second.", lane]]);
 });
 
 void test("a single send whose body pastes an older delivery's stamp line keeps that line and the leading label", { timeout: ceiling }, async (context) => {
   const store = await deliveryStore(context, { [SECOND_ID]: { kind: "operator", via: "web" }, [FIRST_ID]: { kind: "operator", via: "web" } });
-  const [row] = store.annotateTranscriptItems("worker-a", "session-neon", [mergedRow]);
+  const [row] = store.annotateTranscriptItems("worker-a", "session-neon", [mergedRow], "after");
   assert.deepEqual(row?.kind === "you" ? [row.text, row.sender] : null, [leadingOnlyText, { kind: "operator", via: "web" }]);
+});
+
+const [SEND_ONE, SEND_TWO, SEND_THREE, SEND_FOUR] = ["a", "b", "c", "d"].map(digit => digit.repeat(16)) as [string, string, string, string];
+const OPERATOR = { kind: "operator", via: "web" } as const;
+const ASK = { kind: "operator", via: "ask" } as const;
+const AUTOMATION = { kind: "automation" } as const;
+const stamp = (deliveryId: string, words = "operator") => `[cairn-sender: ${words} id=${deliveryId}]`;
+const turn = (text: string, clip: Extract<TranscriptPageMessage["items"][number], { kind: "you" }>["clip"] = { clipped: false }) =>
+  ({ kind: "you", itemId: "turn", revision: 3, recordedAt: "2026-12-21T12:00:00.000Z", text, clip, abandoned: true }) as const;
+
+/** Each returned item as [text, sender], which is what the chat shows. */
+function annotate(store: SenderIdentityStore, text: string) {
+  return store.annotateTranscriptItems("worker-a", "session-neon", [turn(text)], "after")
+    .map(item => item.kind === "you" ? [item.text, item.sender] : null);
+}
+
+void test("an operator, automation, operator turn shows as three attributed items with no header text", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: AUTOMATION, [SEND_THREE]: OPERATOR });
+  const merged = turn(`${stamp(SEND_ONE)}\nFirst.\n${stamp(SEND_TWO, "automation")}\nNotice.\n${stamp(SEND_THREE)}\nSecond.`);
+  const piece = (itemId: string, text: string, sender: PromptSender) => ({ ...merged, itemId, text, sender });
+  const oldestFirst = [piece("turn", "First.", OPERATOR), piece(`turn#${SEND_TWO}`, "Notice.", AUTOMATION), piece(`turn#${SEND_THREE}`, "Second.", OPERATOR)];
+  assert.deepEqual(store.annotateTranscriptItems("worker-a", "session-neon", [merged], "after"), oldestFirst);
+  assert.deepEqual(store.annotateTranscriptItems("worker-a", "session-neon", [merged], "before"), oldestFirst.toReversed());
+});
+
+void test("an operator prompt sent by web and one answered by ask split", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: ASK });
+  assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\nTyped.\n${stamp(SEND_TWO, "operator via=ask")}\nAnswered.`), [["Typed.", OPERATOR], ["Answered.", ASK]]);
+});
+
+void test("an unrecorded, repeated or out-of-order header stays as text and later headers still count", { timeout: ceiling }, async (context) => {
+  for (const [name, middle, last] of [["one sender", OPERATOR, OPERATOR], ["several senders", OPERATOR, AUTOMATION]] as const) {
+    // Recording order is SEND_FOUR, SEND_THREE, SEND_ONE, SEND_TWO: SEND_FOUR and SEND_THREE are older than the leading SEND_ONE.
+    const store = await deliveryStore(context, { [SEND_FOUR]: OPERATOR, [SEND_THREE]: OPERATOR, [SEND_ONE]: middle, [SEND_TWO]: last });
+    const rejected = [stamp("e".repeat(16)), stamp(SEND_ONE), stamp(SEND_FOUR), stamp(SEND_THREE)].join("\nrejected\n");
+    const kept = `Lead.\n${rejected}\nrejected`;
+    assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\n${kept}\n${stamp(SEND_TWO)}\nGood.`),
+      last === middle ? [[`${kept}\nGood.`, middle]] : [[kept, middle], ["Good.", last]], name);
+  }
+});
+
+void test("a header typed after a later one stays as text and the headers after it still split", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: OPERATOR, [SEND_THREE]: AUTOMATION, [SEND_FOUR]: OPERATOR });
+  assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\none\n${stamp(SEND_THREE)}\ntwo\n${stamp(SEND_TWO)}\nthree\n${stamp(SEND_FOUR)}\nfour`),
+    [["one", OPERATOR], [`two\n${stamp(SEND_TWO)}\nthree`, AUTOMATION], ["four", OPERATOR]]);
+});
+
+void test("headers recorded in the same millisecond split in insertion order and a pasted older one stays as text", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, { [SEND_TWO]: AUTOMATION, [SEND_ONE]: OPERATOR, [SEND_THREE]: AUTOMATION }, () => 1_000);
+  const body = `Look:\n${stamp(SEND_TWO, "automation")}\nwhat is this?`;
+  assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\n${body}\n${stamp(SEND_THREE)}\nNotice.`), [[body, OPERATOR], ["Notice.", AUTOMATION]]);
+});
+
+void test("a header naming a newer delivery from another session or machine stays as text", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR });
+  store.recordDelivery({ deliveryId: SEND_TWO, nodeId: "worker-a", sessionId: "session-solo", sender: AUTOMATION });
+  store.recordDelivery({ deliveryId: SEND_THREE, nodeId: "mac", sessionId: "session-neon", sender: AUTOMATION });
+  const body = `one\n${stamp(SEND_TWO)}\ntwo\n${stamp(SEND_THREE)}\nthree`;
+  assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\n${body}`), [[body, OPERATOR]]);
+});
+
+void test("the sender comes from the stored row and never from the header's words", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, { [SEND_ONE]: AUTOMATION, [SEND_TWO]: OPERATOR });
+  assert.deepEqual(annotate(store, `${stamp(SEND_ONE, "operator")}\nfirst\n${stamp(SEND_TWO, "automation name=director")}\nsecond`),
+    [["first", AUTOMATION], ["second", OPERATOR]]);
+});
+
+void test("a turn whose first header is not recorded stays untouched even when a later one is", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, { [SEND_TWO]: OPERATOR, [SEND_THREE]: AUTOMATION });
+  const text = `${stamp(SEND_ONE)}\none\n${stamp(SEND_TWO)}\ntwo\n${stamp(SEND_THREE)}\nthree`;
+  assert.deepEqual(annotate(store, text), [[text, undefined]]);
+});
+
+void test("image tokens stay with their own prompt on the header's line, on their own line and on an empty first prompt", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: AUTOMATION });
+  for (const [text, first, second] of [
+    [`[Image #1]${stamp(SEND_ONE)}\none\n[Image #2] ${stamp(SEND_TWO)}\ntwo`, "[Image #1]one", "[Image #2] two"],
+    [`[Image #1]\n${stamp(SEND_ONE)}\none\n[Image #2]\n${stamp(SEND_TWO)}\ntwo`, "[Image #1]\none", "[Image #2]\ntwo"],
+    [`${stamp(SEND_ONE)}\n[Image #1]\n${stamp(SEND_TWO)}\ntwo`, "[Image #1]", "two"],
+    [`${stamp(SEND_ONE)}\n${stamp(SEND_TWO)}`, "", ""],
+  ] as const) {
+    assert.deepEqual(annotate(store, text), [[first, OPERATOR], [second, AUTOMATION]], text);
+  }
+});
+
+void test("a CRLF turn splits and loses only the line break before each header", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: AUTOMATION });
+  assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\r\none\r\n\r\n${stamp(SEND_TWO)}\r\ntwo`), [["one\r\n", OPERATOR], ["two", AUTOMATION]]);
+});
+
+void test("a clipped merged turn leaves the hidden bytes on the last piece only", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: AUTOMATION, [SEND_THREE]: OPERATOR });
+  const HIDDEN = 100;
+  const bytes = (text: string) => Buffer.byteLength(text, "utf8");
+  const clippedTo = (shown: string) => turn(shown, { clipped: true, shownBytes: bytes(shown), totalBytes: bytes(shown) + HIDDEN });
+  const pieces = (shown: string) => store.annotateTranscriptItems("worker-a", "session-neon", [clippedTo(shown)], "after")
+    .map(item => item.kind === "you" ? [item.text, item.clip] : null);
+  const whole = { clipped: false } as const;
+  const cut = (text: string) => ({ clipped: true, shownBytes: bytes(text), totalBytes: bytes(text) + HIDDEN });
+  const head = `${stamp(SEND_ONE)}\nhéllo\n${stamp(SEND_TWO)}\nnötice ✓`;
+  assert.deepEqual(pieces(head), [["héllo", whole], ["nötice ✓", cut("nötice ✓")]], "cut inside a body");
+  const partial = stamp(SEND_THREE).slice(0, -4);
+  assert.deepEqual(pieces(`${head}\n${partial}`), [["héllo", whole], [`nötice ✓\n${partial}`, cut(`nötice ✓\n${partial}`)]], "cut inside a header");
+  assert.deepEqual(pieces(`${head}\n${stamp(SEND_THREE)}`), [["héllo", whole], [`nötice ✓\n${stamp(SEND_THREE)}`, cut(`nötice ✓\n${stamp(SEND_THREE)}`)]], "cut before the line break");
+  assert.deepEqual(pieces(`${head}\n${stamp(SEND_THREE)}\n`), [["héllo", whole], ["nötice ✓", whole], ["", cut("")]], "cut after the line break");
+  assert.deepEqual(pieces(stamp(SEND_ONE)), [[stamp(SEND_ONE), cut(stamp(SEND_ONE))]], "cut before the first line break");
+});
+
+void test("an empty image prompt in the middle of a turn keeps its image", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: AUTOMATION, [SEND_THREE]: ASK });
+  assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\none\n${stamp(SEND_TWO)}\n[Image #2]\n${stamp(SEND_THREE)}\nthree`),
+    [["one", OPERATOR], ["[Image #2]", AUTOMATION], ["three", ASK]]);
 });

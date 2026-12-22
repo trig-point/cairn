@@ -15,6 +15,8 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { parse } from "yaml";
 import {   selectPlatforms } from "./ci-package-selection.mts";
+import { checkCiResult } from "./ci-result.mts";
+import { requestedParts, REST_PARTS, turboRuns } from "./ci-test-selection.mts";
 import { parseNightlyEntries, readNightlyEntries, selectTestFiles } from "./ci-nightly-selection.mts";
 import {   shouldRunNightly } from "./ci-nightly-run.mts";
 import { packageTestOptions, readTestConcurrency, readTestTimeout } from "./run-package-tests.mts";
@@ -104,23 +106,21 @@ void test("Windows results require both test steps to pass when the route select
   assert.equal(results.if, "always()");
   assert.match(results.run!, /\$env:TESTS\b/u);
   assert.match(results.run!, /\$env:TOUCHED_NIGHTLY_OK -ne 'true'/u);
-  const typecheck = jobs.windows!.steps.find(step => step.id === "typecheck");
+  // Linux CI typechecks on the PR and on every push to main, so no Windows shard repeats it.
+  assert.doesNotMatch(JSON.stringify(jobs.windows!.steps), /typecheck/iu);
   const progress = jobs.windows!.steps.find(step => step.id === "progress");
-  assert.ok(typecheck && progress);
-  assert.match(results.run!, /\$env:TYPECHECK_OK -ne 'true'/u);
+  assert.ok(progress);
   const cases = [1, 2].flatMap(shard => ["", "[]", '["packages/cli/test/admit.test.mts"]'].flatMap(nightly_touched =>
     ["success", "failure", "cancelled", "skipped"].map(outcome => ({ shard, nightly_touched, outcome }))));
   for (const { shard, nightly_touched, outcome } of cases) {
     const hasFiles = nightly_touched.startsWith('["') && shard === 1;
-    const context = { matrix: { shard }, needs: { route: { outputs: { nightly_touched } } }, steps: { build: { outcome: "success" }, tests: { outcome: "failure" }, touched_nightly: { outcome }, typecheck: { outcome } } };
+    const context = { matrix: { shard }, needs: { route: { outputs: { nightly_touched } } }, steps: { build: { outcome: "success" }, tests: { outcome: "failure" }, touched_nightly: { outcome } } };
     assert.equal(evaluateCondition(ordinary.if, context), true);
-    assert.equal(evaluateCondition(typecheck.if, context), shard === 1);
     assert.equal(evaluateCondition(nightly.if, context), hasFiles);
     assert.equal(evaluateCondition(nightly.if, context, { cancelled: true }), false);
     assert.equal(evaluateExpression(progress.env?.CAIRN_TOUCHED_NIGHTLY_TESTS, context), shard === 1 && nightly_touched !== "" ? nightly_touched : "[]");
     assert.equal(evaluateExpression(results.env?.TESTS, context), "failure");
     assert.equal(evaluateExpression(results.env?.TOUCHED_NIGHTLY_OK, context), outcome === (hasFiles ? "success" : "skipped"));
-    assert.equal(evaluateExpression(results.env?.TYPECHECK_OK, context), outcome === (shard === 1 ? "success" : "skipped"));
     context.steps.build.outcome = "failure";
     assert.equal(evaluateCondition(nightly.if, context), false);
   }
@@ -361,9 +361,55 @@ void test("pull_request workflows use only GitHub-hosted runners and no workflow
   }
 });
 
+void test("build-test-rest splits tests and typecheck into two legs without dropping a step or a package", async () => {
+  const job = (await readWorkflow("ci.yml")).workflow.jobs["build-test-rest"]!;
+  assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { part: [...REST_PARTS] } });
+  const gate = job.steps.find(step => step.name === "Test and typecheck selected packages")!;
+  assert.equal(gate.run, "node scripts/ci-test-selection.mts --run --only=${{ matrix.part }}");
+  const cache = job.steps.find(step => step.name === "Cache Turbo build outputs")!;
+  assert.match(String(cache.with?.key), /matrix\.part/u);
+  const restoreKeys = String(cache.with?.["restore-keys"]).trim().split("\n");
+  assert.deepEqual(restoreKeys.map(key => key.includes("matrix.part")), [true, false, false, true, false, false]);
+
+  const legsRunning = (packages: string[]) => Object.fromEntries(job.steps.map(step => [step.name ?? step.uses!.split("@")[0]!, REST_PARTS.filter(part => {
+    const outcome = packages.length === 0 ? "skipped" : "success";
+    return evaluateCondition(step.if ?? "${{ true }}", { matrix: { part }, env: { CI_SELECTION: JSON.stringify({ packages }) }, steps: { test_packages: { outcome, outputs: packages.length === 0 ? {} : { mode: "full" } } } });
+  }).join(" ")]));
+  const selected = legsRunning(["@cairn/web"]);
+  for (const name of ["Install", "actions/setup-dotnet", "Build packages before tests", "Test and typecheck selected packages"]) assert.equal(selected[name], "test typecheck", name);
+  for (const name of ["Rebuild and compare Windows atomic assets", "Contract generated-artifact drift", "Static web build assertion", "Web boundary red proofs"]) assert.equal(selected[name], "typecheck", name);
+  for (const name of ["Check coverage reports", "Upload coverage reports", "Report unfinished package test files", "Send test file durations to Grafana"]) assert.equal(selected[name], "test", name);
+  assert.deepEqual(Object.entries(selected).filter(([, legs]) => legs === "").map(([name]) => name), ["Report unselected packages"]);
+  const empty = legsRunning([]);
+  assert.equal(empty["Report unselected packages"], "test typecheck");
+  assert.equal(empty["Test and typecheck selected packages"], "");
+});
+
+void test("a package that only typechecks still reaches the typecheck leg", () => {
+  const packages = ["@cairn/core", "@cairn/web", "@cairn/journeys"];
+  const budget = { packages: 2, filesPerPackage: 2 };
+  const runs = (only: string) => turboRuns(packages, requestedParts(["--run", only]), budget).map(run => run.arguments_);
+  assert.deepEqual(runs("--only=typecheck"), [["typecheck", ...packages.map(name => `--filter=${name}`)]]);
+  assert.deepEqual(runs("--only=test").map(([task]) => task), ["test"]);
+  assert.deepEqual(turboRuns(packages, requestedParts(["--run"]), budget).map(run => run.arguments_[0]), ["test", "typecheck"]);
+  for (const bad of ["--only=", "--only=lint"]) assert.throws(() => requestedParts(["--run", bad]), /Unknown part/u);
+});
+
+for (const part of REST_PARTS) {
+  void test(`a failed or cancelled ${part} leg of build-test-rest fails ci-result`, async () => {
+    const job = (await readWorkflow("ci.yml")).workflow.jobs["build-test-rest"]!;
+    assert.ok((job.strategy?.matrix?.part as string[] | undefined)?.includes(part), `no ${part} leg`);
+    assert.equal(job["continue-on-error"], undefined);
+    assert.equal(job.steps.find(step => step.name === "Test and typecheck selected packages")!["continue-on-error"], undefined);
+    const passed = Object.fromEntries(["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"].map(name => [name, { result: "success" }]));
+    // GitHub reports a matrix job as failed or cancelled when any of its legs is.
+    for (const result of ["failure", "cancelled"]) assert.deepEqual(checkCiResult({ ...passed, "build-test-rest": { result } }), [`build-test-rest: ${result} (no skip reason)`]);
+  });
+}
+
 void test("platform paths select native suites without selecting ordinary PRs", () => {
   assert.deepEqual(selectPlatforms(["apps/web/src/main.ts", "packages/notify/src/index.ts"]), { windows: false, macos: false });
-  for (const file of ["packages/host-service/test/job.test.mts", "packages/cli/src/setup/host.ts", "packages/cli/src/setup-tool-windows-process.ts", "packages/connector/src/model-gateway/windows-privacy.ts", "scripts/windows-hide-allowances.json", "ci/nightly-only.json", "packages/cli/test/windows-path.test.mts", "packages/cli/test/member-legacy-snapshots.test.mts", "packages/corpus-core/eval/judge-seats.test.ts", "packages/review-store/test/revision-five.test.mts", "packages/sidecar/src/index.ts", "packages/sidecar/test/compose.test.mts", "packages/review-store/src/index.ts", "packages/review-store/test/writer.test.mts"]) {
+  for (const file of ["packages/host-service/test/job.test.mts", "packages/cli/src/setup/host.ts", "packages/cli/src/setup-tool-windows-process.ts", "packages/connector/src/model-gateway/windows-privacy.ts", "scripts/windows-hide-allowances.json", "ci/nightly-only.json", "packages/cli/test/windows-path.test.mts", "packages/cli/test/member-legacy-snapshots.test.mts", "packages/corpus-core/eval/judge-seats.test.ts", "packages/review-store/test/revision-five.test.mts", "packages/sidecar/src/index.ts", "packages/sidecar/test/compose.test.mts", "packages/review-store/src/index.ts", "packages/review-store/test/writer.test.mts", "packages/cli/src/uninstall-files.ts", "packages/cli/test/uninstall-files.test.mts", "packages/mcp/src/read-root.ts", "packages/movement/src/index.ts"]) {
     assert.equal(selectPlatforms([file]).windows, true, file);
   }
   for (const file of ["packages/host-service/src/launchd.ts", "packages/cli/src/macos-service.ts", "packages/cli/src/darwin-file.ts", "packages/host-service/assets/service.plist", "packages/cli/test/macos-path.test.mts", "packages/host-service/test/launchd.test.mts", "packages/cli/test/darwin-path.test.mts", "packages/critic-harness/test/seat-launcher.test.mts", "packages/cli/test/corpus-launch-mux.test.mts"]) {
@@ -378,7 +424,7 @@ void test("nightly inventory filters PR files, preserves nightly files and rejec
   for (const invalid of [{ ...entries[0], ticket: "bad" }, { ...entries[0], ticket: null }, { ...entries[0], unknown: true }, { ...entries[0], platform: "linux" }, { file: "packages/core/src/slow.test.mts", prCheck: "wiring" }]) assert.throws(() => parseNightlyEntries([invalid]), Error);
   for (const [mode, expected] of [["pr", ["scripts/wiring.test.mts"]], ["nightly", files]] as const) assert.deepEqual(selectTestFiles(files, entries, mode), expected);
   const windowsOnly = parseNightlyEntries([{ ...entries[0], platform: "win32" }]); assert.deepEqual([selectTestFiles(files, [], "pr"), selectTestFiles(files, windowsOnly, "pr", "linux"), selectTestFiles(files, windowsOnly, "pr", "win32")], [files, files, ["scripts/wiring.test.mts"]]);
-  for (const [file, prCheck, ticket] of [...["host-install-identity", "install-host", "uninstall", "setup-cloudflare-tunnel", "backup-init", "install", "revoke"].map(name => [`packages/cli/test/${name}.test.mts`, "build-test-cli", name === "revoke" ? "CAI-3825" : "CAI-3820"]), ["packages/sidecar/test/self-revoke.test.mts", "build-test-sidecar", "CAI-3825"], ...["connector/test/gateway-key-retention", "connector/test/corpus-publication-collector"].map(path => [`packages/${path}.test.mts`, "build-test-rest", "CAI-3825"])] as const) {
+  for (const [file, prCheck, ticket] of [...["install-host", "setup-cloudflare-tunnel"].map(name => [`packages/cli/test/${name}.test.mts`, "build-test-cli", "CAI-3820"]), ["packages/sidecar/test/self-revoke.test.mts", "build-test-sidecar", "CAI-3825"], ...["connector/test/gateway-key-retention", "connector/test/corpus-publication-collector"].map(path => [`packages/${path}.test.mts`, "build-test-rest", "CAI-3825"])] as const) {
     const inventory = readNightlyEntries();
     assert.deepEqual(inventory.find(entry => entry.file === file), { file, prCheck, ticket, platform: "win32" });
     for (const [mode, platform, expected] of [["pr", "win32", []], ["nightly", "win32", [file]], ["pr", "linux", [file]], ["pr", "darwin", [file]]] as const) assert.deepEqual(selectTestFiles([file], inventory, mode, platform), expected, `${file}: ${mode} ${platform}`);

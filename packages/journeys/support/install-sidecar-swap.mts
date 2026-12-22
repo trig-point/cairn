@@ -6,16 +6,14 @@ import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdir, open, readFile, realpath, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { createServer } from "node:net";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { loadConfig, resolveConfigFilePath, resolveDispatchRosterPath, type CairnConfigInput } from "@cairn/contract/config";
-import { serializeConfig } from "@cairn/contract/config-writer";
+import { loadConfig, resolveDispatchRosterPath } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import type { AgentStateMessage, ServerMessage } from "@cairn/contract";
-import { describeLockRefusal, normalizeWindowsFinalPath, tryTakeRunLock } from "@cairn/host-service";
+import { normalizeWindowsFinalPath, serviceProgramArguments } from "@cairn/host-service";
 import { PlaneClient } from "./client.mts";
 import { taskXmlPolicy } from "./gateway-task-xml.mts";
-import { privateAccessFile, writeAccessFile } from "./install-access.mts";
 import { FIXTURE_EMAIL } from "./install-fixture-identity.mts";
 
 export const SWAP_RECORD = "sidecar-swap.json";
@@ -24,7 +22,7 @@ const READY_CEILING_MS = 180_000;
 const DRAIN_CEILING_MS = 60_000;
 const LOG_LIMIT_BYTES = 2 * 1024 * 1024;
 const COMMAND_CEILING_MS = 90_000;
-const ALLOWED_DRIFT = ["sidecar.port", "fleet.dispatchRosterPath"];
+export const ALLOWED_DRIFT = ["sidecar.port", "sidecar.access.operatorEmail", "fleet.dispatchRosterPath"];
 // Product diagnostics (sidecar bin.ts, pending-joins.ts, self-revoke.ts) that mean the copy acted on shared install state after it started.
 const FORBIDDEN_OUTPUT = [/fleet registry (reload|generation)/u, /Member revoke/u, /\bjoin \S+ requestId=/u, /\bjoin refusals /u];
 
@@ -112,8 +110,10 @@ type InstalledConfig = {
   fleet?: { dispatchRosterPath?: string };
 };
 
+/** The copy trusts the test email the browser journey signs in with; the installed config keeps the operator setup wrote. */
 export function swapConfig(installed: InstalledConfig, port: number, rosterPath: string): InstalledConfig {
-  return { ...installed, sidecar: { ...installed.sidecar, port }, fleet: { ...installed.fleet, dispatchRosterPath: rosterPath } };
+  const { access } = installed.sidecar;
+  return { ...installed, sidecar: { ...installed.sidecar, port, ...(access === undefined ? {} : { access: { ...access, operatorEmail: FIXTURE_EMAIL } }) }, fleet: { ...installed.fleet, dispatchRosterPath: rosterPath } };
 }
 
 /** The values a Windows task launcher sets, read from its fixed single-quoted assignment lines. */
@@ -137,10 +137,12 @@ export function windowsLauncherDefinition(text: string, runner: NodeJS.ProcessEn
 }
 
 export function launchdDefinition(plist: { ProgramArguments?: unknown; WorkingDirectory?: unknown; EnvironmentVariables?: unknown }): Definition {
-  const args = plist.ProgramArguments, environment = plist.EnvironmentVariables;
-  if (!Array.isArray(args) || args.length !== 2 || !args.every(part => typeof part === "string") || !(args[1] as string).endsWith("/packages/sidecar/dist/bin.js")
+  const declared: unknown = plist.ProgramArguments, environment = plist.EnvironmentVariables;
+  // A logged service declares the log writer's command, with the sidecar's program and entry inside it.
+  const args = Array.isArray(declared) && declared.every(part => typeof part === "string") ? serviceProgramArguments(declared) : undefined;
+  if (args?.length !== 2 || !args[1]!.endsWith("/packages/sidecar/dist/bin.js")
     || typeof environment !== "object" || environment === null || typeof plist.WorkingDirectory !== "string") throw new Error("Sidecar launchd definition has no readable program, folder or environment");
-  return { program: args[0] as string, arguments: [args[1] as string], workingDirectory: plist.WorkingDirectory, environment: { ...environment as Record<string, string> } };
+  return { program: args[0]!, arguments: [args[1]!], workingDirectory: plist.WorkingDirectory, environment: { ...environment as Record<string, string> } };
 }
 
 /** Splits output chunks into whole lines, so redaction and the output check never see half a line. */
@@ -396,44 +398,6 @@ export type SwapOptions = { configPath: string; environment: NodeJS.ProcessEnv; 
 async function swapInHost(options: SwapOptions): Promise<{ host: SwapHost; installed: Installed; recordPath: string }> {
   const installed = await readInstalled(options.configPath, options.environment);
   return { host: machineHost(installed), installed, recordPath: join(options.stateDirectory, SWAP_RECORD) };
-}
-
-export async function configureInstalledFixtureOperator(options: SwapOptions): Promise<void> {
-  const configPath = resolve(options.configPath);
-  if (configPath !== resolve(resolveConfigFilePath(options.environment))) throw new Error("Fixture config path differs from the run's path");
-  const { host, installed, recordPath } = await swapInHost(options);
-  if (configPath !== resolve(resolveConfigFilePath(installed.definition.environment))) throw new Error("Fixture config path differs from the service's path");
-  const { lockPath } = resolveHostInstallPaths(options.environment, installed.config.daemon.nodeId);
-  const attempt = await tryTakeRunLock(lockPath, "configure install fixture operator");
-  if (attempt.kind !== "held") throw new Error(describeLockRefusal(attempt));
-  try { await applyFixtureOperator(options.stateDirectory, host, installed, recordPath); }
-  finally { attempt.lock.release(); }
-}
-
-async function applyFixtureOperator(stateDirectory: string, host: SwapHost, installed: Installed, recordPath: string): Promise<void> {
-  const { sidecar } = installed.config;
-  await recoverSwap(recordPath, host, sidecar.port);
-  const current = await privateAccessFile(installed.configPath);
-  if (current.bytes.toString("utf8") !== installed.text) throw new Error("Fixture config changed before operator setup");
-  const access = sidecar.access;
-  if (access === undefined) throw new Error("Installed fixture has no Access configuration");
-  if (access.operatorEmail === FIXTURE_EMAIL) return;
-  if (access.operatorEmail !== undefined && (typeof access.operatorEmail !== "string" || access.operatorEmail.trim() !== "")) {
-    throw new Error("Installed fixture has a different operator configured");
-  }
-  const updated = { ...installed.config, sidecar: { ...sidecar, access: { ...access, operatorEmail: FIXTURE_EMAIL } } };
-  const text = serializeConfig(updated as CairnConfigInput, installed.configPath);
-  const marker = randomUUID();
-  await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
-  await writeSwapRecord(recordPath, { version: 1, marker, phase: "marked", directory: join(stateDirectory, `sidecar-operator-${marker}`), port: sidecar.port, lanes: [] });
-  await afterRecord(recordPath, host, sidecar.port, () => Promise.resolve(), async () => {
-    // If interrupted, recovery starts whichever config the atomic write left on disk.
-    await host.stopService();
-    const latest = await privateAccessFile(installed.configPath);
-    if (latest.identity !== current.identity || !latest.bytes.equals(current.bytes)) throw new Error("Fixture config changed during operator setup");
-    await writeAccessFile(installed.configPath, updated, true, text);
-    if (await recoverSwap(recordPath, host, sidecar.port) !== "recovered") throw new Error("Fixture operator recovery record is missing");
-  });
 }
 
 /** A stage entry: puts the installed sidecar back when an earlier stage died mid-swap. Options are built only when a record exists. */

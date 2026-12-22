@@ -248,6 +248,11 @@ jobs:
     needs: route
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    # Tests and typecheck run on separate runners; in one step they outran its limit.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [test, typecheck]
     permissions:
       actions: read
       contents: read
@@ -288,10 +293,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .turbo/cache
-          key: ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ matrix.part }}-
             ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-
             ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-${{ github.job }}-${{ matrix.part }}-
             ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-${{ github.job }}-
             ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-
 
@@ -306,7 +313,7 @@ jobs:
         run: pnpm turbo run build
 
       - name: Rebuild and compare Windows atomic assets
-        if: steps.test_packages.outputs.mode == 'full' || steps.test_packages.outputs.atomic_assets == 'true'
+        if: matrix.part == 'typecheck' && (steps.test_packages.outputs.mode == 'full' || steps.test_packages.outputs.atomic_assets == 'true')
         run: pnpm --filter @cairn/host-service assets:check
 
       - name: Test and typecheck selected packages
@@ -314,18 +321,18 @@ jobs:
         timeout-minutes: 8
         env:
           CAIRN_COVERAGE_DIR: ${{ runner.temp }}/coverage
-        run: node scripts/ci-test-selection.mts --run
+        run: node scripts/ci-test-selection.mts --run --only=${{ matrix.part }}
 
       - name: Check coverage reports
         id: coverage
-        if: fromJSON(env.CI_SELECTION).packages[0] != null
+        if: matrix.part == 'test' && fromJSON(env.CI_SELECTION).packages[0] != null
         env:
           CAIRN_COVERAGE_DIR: ${{ runner.temp }}/coverage
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/coverage-reports.mts
 
       - name: Upload coverage reports
-        if: ${{ !cancelled() && fromJSON(env.CI_SELECTION).packages[0] != null }}
+        if: ${{ !cancelled() && matrix.part == 'test' && fromJSON(env.CI_SELECTION).packages[0] != null }}
         uses: actions/upload-artifact@v4
         with:
           name: coverage-${{ github.job }}-${{ github.run_attempt }}${{ steps.coverage.outcome != 'success' && '-unchecked' || '' }}
@@ -337,20 +344,23 @@ jobs:
         run: echo 'No packages selected for build-test-rest'
 
       - name: Report unfinished package test files
-        if: always() && steps.test_packages.outcome != 'skipped'
+        if: always() && matrix.part == 'test' && steps.test_packages.outcome != 'skipped'
         run: node scripts/test-file-progress.mts --selection "${RUNNER_TEMP}/turbo-test-selection.json" --exclude '@cairn/journeys'
 
       - name: Contract generated-artifact drift
+        if: matrix.part == 'typecheck'
         run: pnpm contract:drift
 
       - name: Static web build assertion
+        if: matrix.part == 'typecheck'
         run: node scripts/assert-web-static-build.mts
 
       - name: Web boundary red proofs
+        if: matrix.part == 'typecheck'
         timeout-minutes: 8
         run: node scripts/check-web-boundary-fixtures.mts
       - name: Send test file durations to Grafana
-        if: always()
+        if: always() && matrix.part == 'test'
         continue-on-error: true
         timeout-minutes: 2
         env:
@@ -783,7 +793,7 @@ jobs:
               $affected = $LASTEXITCODE -eq 0
             }
           }
-          $arguments = @('turbo', 'run', 'test', 'typecheck', '--dry=json')
+          $arguments = @('turbo', 'run', 'test', '--dry=json')
           if ($affected) { $arguments += '--affected' } else { 'Push, changed CI workflow or nightly list, or unresolved base; selecting the full workspace.' }
           $json = pnpm @arguments
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -796,17 +806,6 @@ jobs:
         id: build
         run: pnpm turbo run build
 
-      # Typecheck and the touched nightly-only files do not shard, so only the first shard runs them.
-      - name: Typecheck by package
-        if: ${{ matrix.shard == 1 }}
-        id: typecheck
-        timeout-minutes: 30
-        env:
-          SELECTION_SCOPE: ${{ steps.selection.outputs.scope }}
-        run: |
-          $allowEmpty = @(if ($env:SELECTION_SCOPE -eq 'affected') { '--allow-empty' })
-          node scripts/package-task-report.mts --task typecheck --selection "$env:RUNNER_TEMP\turbo-test-selection.json" --ceiling-minutes 10 @allowEmpty
-
       - name: Test by package
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         id: tests
@@ -818,6 +817,7 @@ jobs:
           $allowEmpty = @(if ($env:SELECTION_SCOPE -eq 'affected') { '--allow-empty' })
           node scripts/package-task-report.mts --task test --selection "$env:RUNNER_TEMP\turbo-test-selection.json" --ceiling-minutes 11 --budget-minutes 11 --exclude '@cairn/web' --exclude '@cairn/journeys' @allowEmpty
 
+      # The touched nightly-only files do not shard, so only the first shard runs them.
       - name: Test touched nightly-only files
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 1 && needs.route.outputs.nightly_touched != '' && needs.route.outputs.nightly_touched != '[]' }}
         id: touched_nightly
@@ -846,18 +846,16 @@ jobs:
           INSTALL: ${{ steps.install.outcome }}
           SELECTION: ${{ steps.selection.outcome }}
           BUILD: ${{ steps.build.outcome }}
-          TYPECHECK: ${{ steps.typecheck.outcome }}
           TESTS: ${{ steps.tests.outcome }}
           TOUCHED_NIGHTLY: ${{ steps.touched_nightly.outcome }}
           TOUCHED_NIGHTLY_OK: ${{ steps.touched_nightly.outcome == ((matrix.shard == 1 && needs.route.outputs.nightly_touched != '' && needs.route.outputs.nightly_touched != '[]') && 'success' || 'skipped') }}
-          TYPECHECK_OK: ${{ steps.typecheck.outcome == (matrix.shard == 1 && 'success' || 'skipped') }}
           PROGRESS: ${{ steps.progress.outcome }}
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: |
-          $line = "Windows shard $env:SHARD: install $env:INSTALL, selection $env:SELECTION, build $env:BUILD, typecheck $env:TYPECHECK, tests $env:TESTS, touched nightly-only tests $env:TOUCHED_NIGHTLY, test files $env:PROGRESS"
+          $line = "Windows shard $env:SHARD: install $env:INSTALL, selection $env:SELECTION, build $env:BUILD, tests $env:TESTS, touched nightly-only tests $env:TOUCHED_NIGHTLY, test files $env:PROGRESS"
           $line
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $line
-          if ($env:TOUCHED_NIGHTLY_OK -ne 'true' -or $env:TYPECHECK_OK -ne 'true') {
+          if ($env:TOUCHED_NIGHTLY_OK -ne 'true') {
             "::error title=Windows results::$line"
             exit 1
           }

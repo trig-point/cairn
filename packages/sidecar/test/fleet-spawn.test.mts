@@ -46,12 +46,13 @@ void test("a start-only pane releases ownership when close dispatch throws", asy
 const PASS_THROUGH_DIRECTORY_RESOLVER: SpawnDirectoryResolver = {
   resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }),
 };
-const START_OPTIONS = {
+// Built per start: a deadline taken at file load runs out under the later cases.
+const startOptions = () => ({
   name: "agent-one",
   kind: "codex",
   args: ["--model", "test-model"],
-  deadlineMs: performance.now() + 5_000,
-} as const;
+  deadlineMs: performance.now() + TEST_HANG_CEILING_MILLISECONDS,
+}) as const;
 
 void test("create and start wait for an unacknowledged authority fence before checking capabilities", async () => {
   let timerCalls = 0;
@@ -131,7 +132,7 @@ void test("create and start wait for an unacknowledged authority fence before ch
     const startResult = harness.port.startAgent(
       SPAWN_NODE_ID,
       createdPane,
-      START_OPTIONS,
+      startOptions(),
       SPAWN_REQUESTER,
     );
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -171,7 +172,7 @@ void test("legacy Claude resumes recover from a lost reply while pinned resumes 
   const sessionId = "11111111-1111-4111-8111-111111111111";
   const keptId = "22222222-2222-4222-8222-222222222222";
   const claudeResume = { sessionId, permissionMode: "default" as const };
-  const launchRecord = { agentName: START_OPTIONS.name, harness: "claude", model: "opus" };
+  const launchRecord = { agentName: startOptions().name, harness: "claude", model: "opus" };
   const requester = { ...SPAWN_REQUESTER, profile: null, claudeResume, launchRecord };
   const directory = await mkdtemp(join(tmpdir(), "replyless-resume-"));
   const path = join(directory, "attempts.sqlite");
@@ -195,8 +196,7 @@ void test("legacy Claude resumes recover from a lost reply while pinned resumes 
       cairn_agent_id: keptId, cairn_agent_id_status: "bound",
     }));
     const start = harness.port.startAgent(SPAWN_NODE_ID, created, {
-      ...START_OPTIONS, kind: "claude", args: [], resumeSessionId: sessionId, cairnAgentId: sessionId,
-      deadlineMs: performance.now() + 5_000,
+      ...startOptions(), kind: "claude", args: [], resumeSessionId: sessionId, cairnAgentId: sessionId,
     }, requester);
     if (pinned) await assert.rejects(start);
     else assert.equal((await start).sessionId, sessionId);
@@ -223,7 +223,7 @@ void test("verified Claude resumes keep a blocked feed status", async () => {
     agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId },
   }));
   const result = await harness.port.startAgent(SPAWN_NODE_ID, created, {
-    ...START_OPTIONS, kind: "claude", args: [], resumeSessionId: sessionId, deadlineMs: performance.now() + 5_000,
+    ...startOptions(), kind: "claude", args: [], resumeSessionId: sessionId,
   }, requester);
   assert.equal(result.startedState, "blocked");
 });
@@ -302,7 +302,7 @@ void test("Codex resume dispatches its session and receipt only through a suppor
   harness.dispatcher.queue("workspace.create", { outcome: "ok", result: { paneId: "pane-1", terminalId: "terminal-1", workspaceId: "workspace-1", profileReceipt: sessionId } });
   const pane = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
   harness.dispatcher.onDispatch = () => harness.records.emit(harness.observation({}, "resumed"));
-  await harness.port.startAgent(SPAWN_NODE_ID, pane, { ...START_OPTIONS, resumeSessionId: sessionId }, requester);
+  await harness.port.startAgent(SPAWN_NODE_ID, pane, { ...startOptions(), resumeSessionId: sessionId }, requester);
   const [create, start] = harness.dispatcher.payloads as Array<Record<string, unknown>>;
   assert.equal(create?.resumeSessionId, sessionId);
   assert.deepEqual(start?.profileHandoff, { marker: "cairn-spawn test-marker", receipt: sessionId });
@@ -314,7 +314,7 @@ void test("a remote agent.start carries the start's role and parent as a value o
     const harness = spawnHarness(SPAWN_NODE_ID);
     const pane = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, SPAWN_REQUESTER);
     harness.dispatcher.onDispatch = () => harness.records.emit(harness.observation({}, "placed"));
-    await harness.port.startAgent(SPAWN_NODE_ID, pane, { ...START_OPTIONS, ...placement }, SPAWN_REQUESTER);
+    await harness.port.startAgent(SPAWN_NODE_ID, pane, { ...startOptions(), ...placement }, SPAWN_REQUESTER);
     const start = harness.dispatcher.payloads.at(-1) as Record<string, unknown>;
     assert.deepEqual({ ...("agentRole" in start ? { agentRole: start.agentRole } : {}),
       ...("parentAgentId" in start ? { parentAgentId: start.parentAgentId } : {}) }, placement);
@@ -328,7 +328,7 @@ void test("a ticket from another team reaches agent.start only at protocol 59, a
     const requester = { ...SPAWN_REQUESTER, ticket };
     const pane = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
     harness.dispatcher.onDispatch = () => harness.records.emit(harness.observation({}, `occurrence-${String(version)}`));
-    await harness.port.startAgent(SPAWN_NODE_ID, pane, START_OPTIONS, requester);
+    await harness.port.startAgent(SPAWN_NODE_ID, pane, startOptions(), requester);
     sent.push((harness.dispatcher.payloads.at(-1) as Record<string, unknown>).ticket);
   }
   assert.deepEqual(sent, ["CAI-5425", "WAR-205"]);
@@ -351,7 +351,7 @@ void test("subscribe happens before start and both reply-feed orders use observa
   const feedFirstStarted = await feedFirst.port.startAgent(
     SPAWN_NODE_ID,
     firstPane,
-    START_OPTIONS,
+    startOptions(),
     SPAWN_REQUESTER,
   );
   assert.equal(feedFirstStarted.occurrenceId, "occurrence-feed-first");
@@ -367,7 +367,7 @@ void test("subscribe happens before start and both reply-feed orders use observa
   const startPromise = replyFirst.port.startAgent(
     SPAWN_NODE_ID,
     secondPane,
-    START_OPTIONS,
+    startOptions(),
     SPAWN_REQUESTER,
   );
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -433,7 +433,7 @@ void test("a retained predecessor occurrence is forbidden after subscription; re
     }
   };
   await assert.rejects(
-    harness.port.startAgent(SPAWN_NODE_ID, created, START_OPTIONS, SPAWN_REQUESTER),
+    harness.port.startAgent(SPAWN_NODE_ID, created, startOptions(), SPAWN_REQUESTER),
     /predecessor identity retained occurrenceId=occurrence-predecessor/u,
   );
 });
@@ -454,7 +454,7 @@ void test("start skips every wrong feed identity before accepting the matching o
   const started = await harness.port.startAgent(
     SPAWN_NODE_ID,
     created,
-    START_OPTIONS,
+    startOptions(),
     SPAWN_REQUESTER,
   );
   assert.equal(started.occurrenceId, "matching-occurrence");
@@ -495,7 +495,7 @@ void test("feed state maps interactive, working, and blocked exactly", async () 
     const started = await harness.port.startAgent(
       SPAWN_NODE_ID,
       created,
-      START_OPTIONS,
+      startOptions(),
       SPAWN_REQUESTER,
     );
     assert.equal(started.startedState, stateCase.expected);
@@ -647,7 +647,7 @@ void test("actionable start refusals keep typed codes while other refusals remai
       reason: { code: refusalCase.wireCode },
     });
     await assert.rejects(
-      harness.port.startAgent(SPAWN_NODE_ID, created, START_OPTIONS, SPAWN_REQUESTER),
+      harness.port.startAgent(SPAWN_NODE_ID, created, startOptions(), SPAWN_REQUESTER),
       (error: unknown) => error instanceof SpawnAdapterFailure
         && error.code === refusalCase.daemonCode,
       refusalCase.wireCode,
@@ -894,7 +894,7 @@ void test("acknowledged create and start keep their request IDs when reservation
     const requester = { ...SPAWN_REQUESTER, reservation };
     const result = operation === "bind" ? harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester)
       : harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester).then(pane =>
-        harness.port.startAgent(SPAWN_NODE_ID, pane, { ...START_OPTIONS, deadlineMs: performance.now() + 5_000 }, requester));
+        harness.port.startAgent(SPAWN_NODE_ID, pane, startOptions(), requester));
     await assert.rejects(result, (error: unknown) => {
       assert.ok(error instanceof Error);
       assert.match(error.message, /Lane reservation storage unavailable/u);
@@ -1385,7 +1385,7 @@ async function runManaged(row: ManagedRow) {
   const reads = () => harness.dispatcher.actions.filter(action => action === "agent.start.attempt").length;
   const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
   harness.dispatcher.queue("agent.start", { outcome: "ok", result: { paneId: created.paneId, agentId: created.terminalId, sessionId: READY_SESSION } });
-  const started = harness.port.startAgent(SPAWN_NODE_ID, created, { ...START_OPTIONS, kind: "claude", args: [], deadlineMs: 2_000 }, requester)
+  const started = harness.port.startAgent(SPAWN_NODE_ID, created, { ...startOptions(), kind: "claude", args: [], deadlineMs: 2_000 }, requester)
     .then(result => result.occurrenceId, (error: unknown) => error);
   await turns(20, () => reads() > 0);
   row.duringRead?.(harness, ms => moveTo(ms, false));
@@ -1468,7 +1468,7 @@ void test("a reserved Gemini resume proves start from Herdr's agy row and antigr
     }, "occurrence-agy"));
   };
   const started = await harness.port.startAgent(SPAWN_NODE_ID, created, {
-    ...START_OPTIONS, kind: "gemini", args: [], resumeSessionId: sessionId, deadlineMs: performance.now() + 250,
+    ...startOptions(), kind: "gemini", args: [], resumeSessionId: sessionId,
   }, requester);
   assert.deepEqual([started.occurrenceId, started.agentKind, started.sessionId], ["occurrence-agy", "gemini", sessionId]);
 });

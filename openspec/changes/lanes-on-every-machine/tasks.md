@@ -276,11 +276,11 @@ Lane GitHub access:
   - Standard. Related to 2.3 (CAI-5658) and 2.9 (CAI-5736), no edge.
 - [x] 4.31 CAI-6012 cairn-loop-token refuses, instead of exiting 0, when a lane's git sends the push through the connector relay as the operator
   - Done (agent-config #596 merged, 13769c366).
-- [ ] 4.32 CAI-6297 cairn lane stop closes a lane's pane on any machine through the plane's agent.kill and prints the kill report
+- [x] 4.32 CAI-6297 cairn lane stop closes a lane's pane on any machine through the plane's agent.kill and prints the kill report
   - Standard. Builds on the plane's existing agent.kill and kill report and on set-parent's roster lookup; no prerequisite. Draft PR cairn #3204.
 - [x] 4.33 CAI-6305 The sidecar's named-parent search treats a machine whose feed reopened but whose roster has not arrived as not ready (depends on: 4.27)
   - Done (cairn #3219 merged, 5c6c420e5). Found in the CAI-6143 R1 panel (cairn #3210). The CLI half moved to 4.37. Linear: CAI-6143 blocks CAI-6305.
-- [ ] 4.34 CAI-6306 cairn lane start says whether a typed brief sat in the composer or was submitted without a seen start
+- [x] 4.34 CAI-6306 cairn lane start says whether a typed brief sat in the composer or was submitted without a seen start
   - Standard. Fix from the CAI-6146 spike. Draft PR cairn #3215.
 - [x] 4.35 CAI-6308 Flake: sidecar "a disconnected DONE report stays unconfirmed and leaves the lane open" fails on the macOS CI runner
   - Done (cairn #3221 merged, 9725edc83). The test waited on nothing between the report and the turn end; it now waits for the connector to receive the report.
@@ -340,7 +340,7 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
   - Done (agent-config #617 merged, 812471c).
 - [ ] 8.9 CAI-6304 A web or CLI resume of a designated director starts it with CAIRN_AGENT_KIND=director (depends on: 8.7)
   - Standard. Found in the CAI-6301 R1 panel; the spawn resume has no Cairn ID at the sidecar once the agent leaves the roster. Linear: CAI-6301 blocks CAI-6304.
-- [ ] 8.10 CAI-6318 Starts, restarts and resumes send the agent's role and parent on agent.start as known, none or unknown
+- [x] 8.10 CAI-6318 Starts, restarts and resumes send the agent's role and parent on agent.start as known, none or unknown
   - Standard. Part A of 8.7, split off cairn #3207 at 856 lines; 8.7 keeps the connector pane stamping and waits for it. Linear: CAI-6318 blocks CAI-6301.
 
 ## 9. Gemini lane state and the Fleet restart menu
