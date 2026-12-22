@@ -57,7 +57,8 @@ void test("paid recovery is not held by an unrelated tree with its own session a
     const pid = 2 ** 31 - 2;
     const birth = process.platform === "darwin" ? "darwin:18446744073709551615" : `linux:${pid}:18446744073709551615`;
     const scans = [[successor, stranger], [successor, stranger, { ...stranger, pid: SEAT_PID + 2, birth: "child", parent: stranger.birth }]];
-    assert.equal(paidLaunchRetainReason([{ pid, birth }], () => 1_000, () => scans.shift()!), undefined);
+    let read = 0;
+    assert.equal(paidLaunchRetainReason([{ pid, birth }], () => 1_000, () => scans[read++ % 2]!), undefined);
   });
 
 void test("ignores unrelated census churn and refuses a changing seat descendant", () => {
