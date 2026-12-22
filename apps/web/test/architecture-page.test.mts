@@ -3,12 +3,12 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
 import { chromium, type Browser, type Page } from "playwright";
+import type { GroupedArchitectureModel } from "@cairn/contract/architecture";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { layoutLevel } from "../src/features/architecture/levels.ts";
-import type { GroupedArchitectureModel } from "../src/features/architecture/model.ts";
 
 const screenshotDirectory = process.env.CAIRN_ARCHITECTURE_SCREENSHOT_DIR;
 let browser: Browser;
