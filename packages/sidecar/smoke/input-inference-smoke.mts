@@ -231,11 +231,10 @@ function smokeConfigInput(
   };
 }
 
-type FeedFrame = Readonly<{ socket: string; receivedAt: string; raw: string; message: ServerMessage }>;
+type FeedFrame = Readonly<{ socket: string; receivedAt: string; message: ServerMessage }>;
 
 type FeedSocket = Readonly<{
   label: string;
-  version: number;
   socket: WebSocket;
   received: FeedFrame[];
   waitFor(predicate: (frame: FeedFrame) => boolean, description: string, timeoutMs: number): Promise<FeedFrame>;
@@ -270,7 +269,7 @@ async function openFeedSocket(sidecar: SidecarHandle, label: string): Promise<Fe
     if (!isFeedFrame(message)) {
       return;
     }
-    const frame: FeedFrame = { socket: label, receivedAt: new Date().toISOString(), raw, message };
+    const frame: FeedFrame = { socket: label, receivedAt: new Date().toISOString(), message };
     if (message.type === "agent.state") {
       agentNames.set(message.agentId, message.name);
     }
@@ -287,7 +286,6 @@ async function openFeedSocket(sidecar: SidecarHandle, label: string): Promise<Fe
   socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: `cai-2040-feed-${label}` }));
   return {
     label,
-    version: hello.version,
     socket,
     received,
     waitFor: async (predicate, description, timeoutMs) => {
@@ -534,9 +532,11 @@ async function crossClaudeProse(run: SmokeRun, claudeId: string): Promise<void> 
   const claudeMarker = run.current.received.length;
   stamp(`claude question turn: ${await herdrTolerant(["agent", "prompt", CLAUDE_AGENT, QUESTION_PROMPT, "--wait", "--until", "idle", "--until", "done", "--until", "blocked"], 180_000)}`);
   await settle(5_000);
+  const answered = run.current.received.some((frame) =>
+    afterActivity(run.current, CLAUDE_AGENT, claudeMarker)(frame) && isSettledReading(frame));
   run.crossings.push({
     name: "2b Claude prose question (comparison)",
-    verdict: "CROSSED",
+    verdict: answered ? "CROSSED" : "NOT CROSSED",
     observed: timeline(framesFor(run.current, claudeId, claudeMarker)),
     notes: ["Claude prose is not parsed by design; recorded for the reading it produces"],
   });

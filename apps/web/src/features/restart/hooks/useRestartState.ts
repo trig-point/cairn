@@ -25,7 +25,7 @@ export interface RestartTransportContextValue {
   readonly store: RestartStateStore;
   /** False when the frame could not be sent; the store already records why. */
   readonly sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode) => boolean;
-  /** Whether this page's sidecar speaks the restart; false until the handshake says so. */
+  /** False while the page is not connected. */
   readonly restartAvailable: () => boolean;
 }
 

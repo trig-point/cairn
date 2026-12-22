@@ -71,7 +71,7 @@ function failureWords(errorCode: RestartRecord["errorCode"]): string {
     case "unknown-message-type":
       return "Plane can't restart agents";
     case "not-connected":
-      return "Pane not connected yet";
+      return "Pane not connected";
     case "operator-session-required":
       return "Operator sign-in required";
     case "not-sent":

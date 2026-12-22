@@ -1251,7 +1251,7 @@ export function createLiveFleetSocketBridge(
     const requestId = createClientRequestId("sessions");
     pastConversationsStore.begin(requestId, nodeId, kind, workingDirectory);
     if (negotiatedProtocolVersion === undefined) {
-      pastConversationsStore.markNotSent(requestId, "Not connected yet");
+      pastConversationsStore.markNotSent(requestId, "Not connected");
       return requestId;
     }
     const message: AgentSessionsListMessage = { type: "agent.sessions.list", requestId, nodeId, kind, workingDirectory };
@@ -1957,7 +1957,7 @@ function advertisesCorpusInbox(message: AgentFeedStatusMessage): boolean {
   return message.status === "feed-available" && message.actionCapabilities?.includes("corpus.inbox") === true;
 }
 
-const OCCURRENCE_TARGET_REFUSAL = "This pane is not connected yet";
+const OCCURRENCE_TARGET_REFUSAL = "This pane is not connected";
 
 function takeoverInputAvailable(negotiatedVersion: number | undefined): boolean {
   return negotiatedVersion !== undefined;
