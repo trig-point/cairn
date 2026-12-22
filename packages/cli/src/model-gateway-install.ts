@@ -14,7 +14,7 @@ import type { InstallRecord } from "./install-shared-types.ts";
 import { IMAGE_ID, type ReceiptItem } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { CAIRN_CREATED_LABEL, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
-import type { DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
+import type { ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { readCodexAccountPresence, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { installWait, type InstallProgress } from "./install-progress.ts";
@@ -366,12 +366,23 @@ export async function installModelGateway(inputs: Readonly<{
     const clock = inputs.clock ?? admissionClock;
     const healthPolling = inputs.healthPolling ?? { now: () => clock.now(), wait: (milliseconds: number) => clock.wait(milliseconds, new AbortController().signal) };
     const problem = await installModelGatewayResources({ ...inputs, clock, healthPolling });
+    if (problem !== undefined) await reportGeminiNotRunning(inputs);
     exitCode = problem === undefined ? 0 : 1;
     if (problem === undefined) inputs.print("Gateway sign-in complete.");
     return problem;
   } finally {
     try { await inputs.telemetry?.(started, exitCode); } catch { /* Telemetry cannot fail installation. */ }
   }
+}
+
+// The host announces Gemini in its config before this install runs, so a stop short of its container has to be said.
+async function reportGeminiNotRunning(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record" | "balancers" | "planOverride" | "sidecarPort" | "stateDirectory" | "rerunCommand" | "print">): Promise<void> {
+  const balancers = inputs.balancers ?? inputs.record.modelGateway?.balancers;
+  const plan = balancers?.includes("gemini") ? buildPlan(inputs.stateDirectory, inputs.planOverride, balancers, inputs.sidecarPort) : undefined;
+  // Settings and debug refusals promise no Docker call.
+  if (plan === undefined || !await cliproxyDebugSafe()) return;
+  const live = await inspectContainer(inputs.adapter, plan.cliproxy);
+  if ("reason" in live || !live.exists || !live.running) inputs.print(`Gemini is configured but not running. Finish it with: ${inputs.rerunCommand}`);
 }
 
 async function installModelGatewayResources(inputs: ModelGatewayResourceInputs): Promise<string | undefined> {
@@ -381,7 +392,10 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
     || !balancers.every((kind) => MODEL_BALANCER_IDS.includes(kind))) return "Gateway agent kinds are missing or invalid; rerun install.";
   const plan = buildPlan(inputs.stateDirectory, inputs.planOverride, balancers, inputs.sidecarPort);
   if (plan === undefined) return "Model gateway settings are invalid; nothing was changed.";
-  const preflight = await installWait(inputs, "checking gateway Docker resources", inputs.clock ?? admissionClock, () => prepareModelGatewayInstall(inputs, plan));
+  const preflight = await installWait(inputs, "checking gateway Docker resources", inputs.clock ?? admissionClock, async () => {
+    await adoptUnrecordedContainers(inputs, plan);
+    return prepareModelGatewayInstall(inputs, plan);
+  });
   if ("reason" in preflight) return preflight.reason;
   for (const resource of inputs.record.modelGateway?.resources ?? []) {
     if (resource.kind === "container" && MODEL_BALANCER_IDS.some((kind) => !balancers.includes(kind)
@@ -1139,14 +1153,62 @@ async function inspectTeamClaudeGateway(adapter: ModelGatewayDockerAdapter, plan
   return { state: serving === "serving" ? "done-and-ours" : "absent" };
 }
 
-type GatewayResourceCheckInputs = GatewayPreflightInputs & Pick<ModelGatewayResourceInputs, "stateDirectory" | "balancers" | "planOverride" | "sidecarPort">;
+type GatewayResourceCheckInputs = GatewayPreflightInputs & Pick<ModelGatewayResourceInputs, "stateDirectory" | "balancers" | "planOverride" | "sidecarPort">
+  & Readonly<{ portProblem?: ModelGatewayRuntime["portProblem"] }>;
 
 /** The balancer install's own preflight, run without writing before a host that adds its own gateway writes anything (CAI-4404). */
 export async function checkModelGatewayResources(inputs: GatewayResourceCheckInputs): Promise<string | undefined> {
   const plan = buildPlan(inputs.stateDirectory, inputs.planOverride, inputs.balancers ?? DEFAULT_MODEL_BALANCER_IDS, inputs.sidecarPort);
   if (plan === undefined) return "Model gateway settings are invalid.";
-  const preflight = await prepareModelGatewayInstall(inputs, plan, true);
-  return "reason" in preflight ? preflight.reason : undefined;
+  const checked = { ...inputs, record: structuredClone(inputs.record) };
+  await adoptUnrecordedContainers(checked, plan);
+  const preflight = await prepareModelGatewayInstall(checked, plan, true);
+  return "reason" in preflight ? preflight.reason : await takenPortProblem(inputs.portProblem, plan, preflight.existingContainers);
+}
+
+// Only a container still to be created needs its ports free; a live one holds its own.
+async function takenPortProblem(portProblem: ModelGatewayRuntime["portProblem"], plan: ModelGatewayPlan,
+  existingContainers: ReadonlyMap<string, ExistingContainer>): Promise<string | undefined> {
+  const kinds = { teamclaude: "claude", "codex-lb": "codex", cliproxyapi: "gemini" } as const;
+  for (const container of selectedContainers(plan)) {
+    if (existingContainers.get(container.name)?.exists) continue;
+    for (const { hostPort } of container.ports) {
+      const problem = await portProblem?.(kinds[container.kind], hostPort);
+      if (problem !== undefined) return `Port ${hostPort}, which container ${container.name} needs, is not free (${problem})`;
+    }
+  }
+  return undefined;
+}
+
+async function cliproxyDebugSafe(): Promise<boolean> {
+  const { assertCliproxyDebugSafe } = await import("@cairn/host-service/cliproxy-management");
+  try { assertCliproxyDebugSafe(); return true; } catch { return false; }
+}
+
+// A lost create reply leaves a container with no recorded ID. Anything short of Cairn's label and an exact match
+// stays unrecorded, so the checks that follow treat it as before.
+async function adoptUnrecordedContainers(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record" | "signal">, plan: ModelGatewayPlan): Promise<void> {
+  if (plan.balancers.includes("gemini") && !await cliproxyDebugSafe()) return;
+  for (const container of selectedContainers(plan, true)) {
+    const recorded = findResource(inputs.record, "container", container.name);
+    if (recorded?.kind === "container" && recorded.containerId !== undefined) continue;
+    const live = await inspectContainer(inputs.adapter, container);
+    if ("reason" in live || !live.exists || !await containerCarriesLabel(inputs.adapter, live.settings.id)) continue;
+    const defaults = await inspectPinnedImageDefaults(inputs.adapter, container.image);
+    if ("reason" in defaults || containerDifferences(container, live.settings, defaults, !live.running || live.settings.restarting).length > 0) continue;
+    const resource = containerRecord(container, true, live.settings.id);
+    if (container.kind === "cliproxyapi") {
+      const { cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
+      if (!await resolveInstalledGemini({ resources: [resource] }, inputs.adapter, cliproxyDeadline(inputs.signal), container.name)) continue;
+    }
+    upsertResource(inputs.record, resource, plan.publicCaPath);
+  }
+}
+
+async function containerCarriesLabel(adapter: ModelGatewayDockerAdapter, id: string): Promise<boolean> {
+  const [key = "", value = ""] = CAIRN_CREATED_LABEL.split("=");
+  const result = await runCaptured(adapter, ["container", "inspect", "--format", `{{.Id}} {{index .Config.Labels "${key}"}}`, id]);
+  return !("reason" in result) && result.stdout.trim() === `${id} ${value}`;
 }
 
 async function inspectPlannedContainers(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record">, plan: ModelGatewayPlan, check: boolean): Promise<Map<string, ExistingContainer> | Readonly<{ reason: string }>> {

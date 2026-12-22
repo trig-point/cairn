@@ -154,6 +154,18 @@ async function planDocker(entries: readonly ReceiptEntry[], context: ReplayConte
   return docker;
 }
 
+/** The receipt names a container before Docker creates it, so it can prove one the install record never got an ID for. */
+export async function removeReceiptContainers(loaded: LoadedReceipt, recorded: ReadonlySet<string>, docker: ReplayContext["docker"],
+  print: (line: string) => void, left: (line: string) => void): Promise<void> {
+  const owned: (Entry<"docker"> & Readonly<{ target: string }>)[] = [];
+  for (const entry of created<Entry<"docker">>(loaded.receipt?.entries ?? [], ["docker"])) {
+    if (entry.object !== "container" || recorded.has(entry.name)) continue;
+    const { found, target } = await dockerOwnership(docker, entry);
+    if (found === "cairn") owned.push({ ...entry, target });
+  }
+  await removeDocker(owned, docker, print, left);
+}
+
 /** Setup's PATH line for the agent CLIs stays with them, as the bootstrap plan says, including when --remove-agent-clis removes them. */
 async function planLines(entries: readonly ReceiptEntry[], base: ReplayBase, context: ReplayContext, { failures }: Notes): Promise<Entry<"line">[]> {
   const lines: Entry<"line">[] = [];

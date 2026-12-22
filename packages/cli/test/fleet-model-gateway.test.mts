@@ -14,6 +14,7 @@ import type WebSocket from "ws";
 import { parseSidecarFrame, CONNECTOR_PROTOCOL_VERSION } from "@cairn/contract/fleet";
 import { probeAdmission, type AdmissionSocketFactory, type FleetModelGateway } from "../src/admission-probe.ts";
 import { applyHostFleetGateway, decideMemberGateway, gatewayAlreadyApplied, memberGatewayBlock, MODEL_RELAY_PORT, planHostFleetGateway } from "../src/fleet-model-gateway.ts";
+import { checkAddedGatewayResources } from "../src/host-gateway-add-check.ts";
 import { teamClaudeCaPath } from "../src/model-gateway-install.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { runInstall, runMemberInstall, type InstallContext, type InstallRequest } from "./support/isolated-install-commands.mts";
@@ -194,6 +195,65 @@ void test(`an own-logins host adding its own gateway refuses on ${conflict} befo
   assert.ok(!docker.calls.some((call) => call[0] === "pull"), "the check pulled an image");
   assert.equal(await readFile(host.configPath, "utf8"), before, "the refused add changed the config");
   assert.equal((await json<{ fleetModelGateway?: string }>(host.recordPath)).fleetModelGateway, "own-logins");
+}));
+
+const absentResources: DockerAnswer = (args) => args[0] === "info" ? { exitCode: 0, stdout: "29.0.0" }
+  : args[0] === "image" ? { exitCode: 1, stdout: "", stderr: "Error: No such image" }
+  : args[1] === "ls" ? { exitCode: 0, stdout: "" } : { exitCode: 1, stdout: "" };
+
+/** A host whose gateway runs one kind, as its record shows it, without running the balancer install here. */
+async function codexGatewayHost(host: HostSandbox): Promise<InstallRequest> {
+  const own = { modelGatewayMachine: "host-node", relayHostname: RELAY_HOSTNAME } as const;
+  // The balancer install itself fails on these fakes, after the config and record a running gateway has are written.
+  await runInstall(hostRequest({ ...own, modelGatewayKinds: ["codex"] }),
+    { ...host.context, docker: dockerSpy(absentResources).adapter, modelGatewayRuntime: { portProblem: () => Promise.resolve(undefined) } });
+  assert.deepEqual((await json<CairnConfigInput>(host.configPath)).modelRelay?.balancers, ["codex"]);
+  const modelGateway = { resources: [{ kind: "volume", name: "codex-lb-data", created: true }], balancers: ["codex"], publicCaPath: teamClaudeCaPath(host.cairnState) };
+  await writeFile(host.recordPath, JSON.stringify({ ...await json<object>(host.recordPath), modelGateway }));
+  return hostRequest({ ...own, modelGatewayKinds: ["claude", "codex"], overwrite: true });
+}
+const serviceCalls = (host: HostSandbox) => host.taskOperations?.length ?? host.launchctlCalls.length;
+
+for (const [fault, docker, taken, refusal] of [
+  ["a taken port", absentResources, true, /^Port \d+, which container \S+ needs, is not free .* Nothing was written\.$/u],
+  ["a Docker that cannot list containers", (args: readonly string[]) => args[1] === "ls" ? { exitCode: 1, stdout: "" } : absentResources(args), false, /Docker could not .* Nothing was written\.$/u]] as const)
+void test(`adding a kind to a running gateway refuses on ${fault} before any write or restart`, async () => withHost(async (host) => {
+  const add = await codexGatewayHost(host);
+  const config = await readFile(host.configPath, "utf8");
+  const record = await readFile(host.recordPath, "utf8");
+  const calls = serviceCalls(host);
+  const context = (answer: DockerAnswer, held: boolean): InstallContext => ({ ...host.context, docker: dockerSpy(answer).adapter,
+    modelGatewayRuntime: { portProblem: () => Promise.resolve(held ? "held" : undefined) } });
+  const refused = await runInstall(add, context(docker, taken));
+  assert.match(refused.status === "refused" ? refused.reason : "", refusal);
+  assert.equal(await readFile(host.configPath, "utf8"), config);
+  assert.equal(await readFile(host.recordPath, "utf8"), record);
+  assert.equal(serviceCalls(host), calls, "the refused add touched a service");
+
+  const clean = await runInstall(add, context(absentResources, false));
+  assert.doesNotMatch(clean.status === "refused" ? clean.reason : "", /Nothing was written/u);
+  assert.deepEqual((await json<CairnConfigInput>(host.configPath)).modelRelay?.balancers, ["claude", "codex"]);
+}));
+
+void test("a gateway rerun that adds no kind is not refused by the check", async () => withHost(async (host) => {
+  await codexGatewayHost(host);
+  const config = await readFile(host.configPath, "utf8");
+  const same = hostRequest({ modelGatewayMachine: "host-node", relayHostname: RELAY_HOSTNAME, modelGatewayKinds: ["codex"] });
+  const outcome = await runInstall(same, { ...host.context, docker: dockerSpy(absentResources).adapter,
+    modelGatewayRuntime: { portProblem: () => Promise.resolve("held") } });
+  assert.doesNotMatch(outcome.status === "refused" ? outcome.reason : "", /Nothing was written/u);
+  assert.equal(await readFile(host.configPath, "utf8"), config);
+}));
+
+void test("adding Gemini refuses a sidecar port that is Gemini's, given or saved", async () => withHost(async (host) => {
+  await codexGatewayHost(host);
+  const paths = resolveHostInstallPaths(host.context.environment, "host-node");
+  const request = { ...hostRequest(), modelGatewayMachine: "host-node", modelGatewayKinds: ["codex", "gemini"] as const } as Parameters<typeof checkAddedGatewayResources>[0];
+  const context = { ...host.context, docker: dockerSpy().adapter } as Parameters<typeof checkAddedGatewayResources>[1];
+  assert.equal(await checkAddedGatewayResources({ ...request, sidecarPort: 8317 }, context, paths), "Model gateway settings are invalid.");
+  const saved = await json<CairnConfigInput>(host.configPath);
+  await writeFile(host.configPath, JSON.stringify({ ...saved, sidecar: { ...saved.sidecar, port: 8317 } }));
+  assert.equal(await checkAddedGatewayResources(request, context, paths), "Model gateway settings are invalid.");
 }));
 
 void test("an own-logins record beside gateway settings needs --overwrite unless they are exactly the asked gateway", () => {
