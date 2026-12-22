@@ -984,8 +984,8 @@
     "reason": "localResumeReady: silent rejection handler."
   },
   "packages/connector/src/local-review-history.ts": {
-    "count": 5,
-    "reason": "requestLocalReviewHistory: catch without a binding; requestLocalReviewHistory: caught error not rethrown, returned or recorded; handle: catch without a binding (x2); startLocalReviewHistoryListener: silent rejection handler."
+    "count": 4,
+    "reason": "requestLocalReviewHistory: catch without a binding; handle: catch without a binding (x2); startLocalReviewHistoryListener: silent rejection handler."
   },
   "packages/connector/src/local-review-seat.ts": {
     "count": 2,

@@ -125,20 +125,6 @@ async function checkListings(port: number, socket: WebSocket, authoringRoot: str
     "corpus folder changed during the listing",
     "corpus traversal unknown-cursor",
   ]);
-
-  const olderSocket = await openBrowserSocket(port);
-  try {
-    await runClientHello(olderSocket, {
-      requestId: "older-hello",
-      protocolVersions: { min: PROTOCOL_VERSION_MIN, max: 38 },
-      capabilities: [],
-      timeoutMilliseconds: 2_000,
-    });
-    const older = await request(olderSocket, { type: "corpus.list", requestId: "older-list", nodeId: NODE_ID, limit: 10 });
-    assert.equal("message" in older.message ? older.message.message : older.raw, "corpus.list needs browser protocol 39");
-  } finally {
-    await closeBrowserSocket(olderSocket);
-  }
 }
 
 // The corpus writer's own sequence (stage-live.ts): a private temp file, fsync, then rename over the target.

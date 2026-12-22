@@ -104,5 +104,5 @@ void test("a row already reading unknown loses its screen reason when the connec
   assert.deepEqual(readingsOf(), {
     unreadable: ["unknown", "inference-unavailable"],
     pending: ["unknown", "inference-unavailable"],
-  }, "a reconnect trusts no retained screen reason until the hello proves 26 again");
+  }, "a reconnect trusts no retained screen reason until a new hello");
 });

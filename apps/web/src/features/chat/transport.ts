@@ -33,8 +33,8 @@ export type TranscriptReadOutcome =
   | { readonly kind: "no-answer"; readonly reason: string };
 
 /**
- * How one chunk read of a clipped call's full output settled. `unsupported` means the page's own
- * sidecar connection is too old to carry the read, so nothing was sent.
+ * How one chunk read of a clipped call's full output settled. `unsupported` means the page has not
+ * finished connecting to its sidecar, so nothing was sent.
  */
 export type TranscriptItemReadOutcome =
   | {

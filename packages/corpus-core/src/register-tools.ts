@@ -14,7 +14,7 @@ import {aidbUpdate} from "./update.ts";
 import {aidbProposeTopic} from "./propose-topic.ts";
 import {createHandoff} from "./handoff.ts";
 import {knowledgeReadConfig, knowledgeReadHandler} from "./knowledge-read.ts";
-import {registerKnowledgeRecord} from "./knowledge-record.ts";
+import {registerKnowledgeNameTopic, registerKnowledgeRecord} from "./knowledge-record.ts";
 import type {WriteDeadline} from "./stage-live.ts";
 import {findDuplicates, formatDispositionDocumentStatus, formatDispositionMatches, getBacklinks, getDoc, getGraph, getIndexStatus, lookupDisposition, searchDocs, searchRecurrence, suggestBridges, suggestLabels, type SnapshotCommit} from "./read.ts";
 import {type CorpusOptions, loadCorpus} from "./corpus.ts";
@@ -622,6 +622,8 @@ registerTool("knowledge_read", knowledgeReadConfig,
 
 registerKnowledgeRecord(server, async () => (await deps.resolveReadRoot()).root,
 	input => forwardWriteSafely(deps.forwardWrite, "knowledge_record", input));
+registerKnowledgeNameTopic(server, async () => (await deps.resolveReadRoot()).root,
+	input => forwardWriteSafely(deps.forwardWrite, "knowledge_name_topic", input));
 
 const SUFFIX_VALUES = [
 	"plan",

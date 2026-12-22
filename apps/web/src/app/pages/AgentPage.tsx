@@ -705,7 +705,7 @@ function useLegacyInputClaim(
       if (document.visibilityState !== "visible" || store.isResumeSettling()) return;
       document.removeEventListener("visibilitychange", claimOnVisible);
       const state = store.get(claimKey);
-      // Older sidecars need a claim before the browser can accept input.
+      // Without takeover, the browser needs a claim before it can accept input.
       if (state.kind === "unclaimed" || (state.kind === "lease-unknown" && state.reason === "connection-lost")) {
         claimLease(claimKey);
       }

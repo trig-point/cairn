@@ -208,6 +208,10 @@ async function runJudgeRequest(operation: JudgeRoundOperation, io: RequestIO): P
       io.write(JSON.stringify(reply.kind === "judge" && reply.tier !== undefined ? { ...result, tier: reply.tier } : result));
       return result.status === "failed" ? 4 : 0;
     }
+    // Exit and output stay as for any undelivered round; the reason says a later retry can work.
+    if (reply.kind === "local-unavailable" && reply.reason === "busy") {
+      return refusal(io, { kind: "delivery-unconfirmed", operationId: invocationId, reason: reply.reason }, 3);
+    }
     const exitCode = writeUnavailableReply(io, reply, invocationId, unsent)
       ?? writeJudgeRefusal(io, reply, invocationId, roundKey, skip, !skip && !subscription, unsent);
     if (exitCode !== undefined) return exitCode;

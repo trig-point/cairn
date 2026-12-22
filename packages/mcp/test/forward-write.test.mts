@@ -27,6 +27,8 @@ const WRITTEN_FACTS = {
 const KNOWLEDGE_RECEIPT = {topicId: "11111111-1111-4111-8111-111111111111", sourceId: "22222222-2222-4222-8222-222222222222",
 	calibration: "exited", alreadyRecorded: false} as const;
 
+const NAME_RECEIPT = {topicId: KNOWLEDGE_RECEIPT.topicId, alreadyRecorded: false};
+
 // The host's reply when the canonical machine has no open control leg, copied from its handler.
 const CANONICAL_UNREACHABLE_MESSAGE =
 	"The canonical corpus machine unreachable-canonical could not be sent this write (no open control connection), so nothing was written. Retry once its connector is connected; if it stays unreachable, the fleet screen shows why.";
@@ -43,6 +45,8 @@ const relay = await fakeRelay((request) => {
 	if (nodeId === "silent") return undefined;
 	if (nodeId === "stopping") return "close";
 	const kind = request.payload.kind;
+	if (kind === "knowledge-record" && !("event" in request.payload.statement)) return {relay: 1, operationId: request.operationId,
+		sent: true, result: {outcome: "knowledge-topic-named", receipt: NAME_RECEIPT}};
 	if (kind === "knowledge-record") return {relay: 1, operationId: request.operationId, sent: true,
 		result: {outcome: "knowledge-recorded", receipt: KNOWLEDGE_RECEIPT}};
 	return {
@@ -95,6 +99,30 @@ void test("knowledge_record returns a typed receipt and keeps the operation ID o
 		assert.deepEqual(lastRequest(), relayed({kind: "knowledge-record", statement}));
 		assert.deepEqual(outcome, {outcome: "knowledge-recorded", receipt: KNOWLEDGE_RECEIPT,
 			reply: {...KNOWLEDGE_RECEIPT, operationId: "caller:operation-001"}});
+	} finally {
+		await rm(home.XDG_CONFIG_HOME, {recursive: true, force: true});
+	}
+});
+
+void test("knowledge_name_topic relays the naming and returns the host's identity receipt", async () => {
+	const statement = {name: "Raft", operator_confirmed: true, new_topic_confirmed: true};
+	const {forwardWrite, home} = await forwarderFor({nodeId: "member", canonicalNodeId: "mac"});
+	try {
+		const outcome = await forwardWrite("knowledge_name_topic", statement);
+		assert.deepEqual(lastRequest(), relayed({kind: "knowledge-record", statement}));
+		assert.deepEqual(outcome, {outcome: "knowledge-topic-named", receipt: NAME_RECEIPT,
+			reply: {...NAME_RECEIPT, operationId: "caller:operation-001"}});
+	} finally {
+		await rm(home.XDG_CONFIG_HOME, {recursive: true, force: true});
+	}
+});
+
+void test("an unconfirmed naming says to re-submit the name", async () => {
+	const {forwardWrite, home} = await forwarderFor({nodeId: "member", canonicalNodeId: "stopping"});
+	try {
+		const outcome = await forwardWrite("knowledge_name_topic", {name: "Raft", operator_confirmed: true, new_topic_confirmed: true});
+		assert.ok(outcome.outcome === "failed" && outcome.code === "delivery-unconfirmed");
+		assert.match(outcome.message, /\. Re-submit the same name with a new operation_id\.$/u);
 	} finally {
 		await rm(home.XDG_CONFIG_HOME, {recursive: true, force: true});
 	}
@@ -410,6 +438,23 @@ void test("an older connector on this machine turns a knowledge read into an upg
 	socket.emit("connect"); socket.emit("data", Buffer.from(`${JSON.stringify(older)}\n`)); socket.emit("end");
 	assert.deepEqual(await pending, {ok: false, sent: false, code: "knowledge-read-upgrade-required",
 		message: "Upgrade this machine's connector to read knowledge. Nothing was sent."});
+});
+
+void test("an older connector on this machine turns a topic naming into an upgrade refusal", async () => {
+	const request: CorpusRelayLocalRequest = {relay: 1, operationId: "knowledge:name", canonicalNodeId: "canonical-node", payload: {
+		kind: "knowledge-record", statement: {name: "Raft", operator_confirmed: true, new_topic_confirmed: true}}};
+	// The replies older connector listeners send for a statement or a kind their schema rejects.
+	for (const message of ["Invalid knowledge statement. Nothing was sent.",
+		"Uplink corpus relay payload field kind is not one of write, update, handoff-create, topic-proposal. Nothing was sent."]) {
+		const older = {relay: 1, sent: false, result: {outcome: "error", code: "validation-failed", message}};
+		const socket = new Socket();
+		socket.write = () => true;
+		const pending = exchangeCorpusRelay({socketPath: "unused", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 1}, request,
+			() => () => undefined, () => socket);
+		socket.emit("connect"); socket.emit("data", Buffer.from(`${JSON.stringify(older)}\n`)); socket.emit("end");
+		assert.deepEqual(await pending, {ok: false, sent: false, code: "knowledge-record-upgrade-required",
+			message: "Upgrade this machine's connector to record knowledge. Nothing was sent."});
+	}
 });
 
 void test("an older connector on this machine turns a quiz answer into an upgrade refusal", async () => {

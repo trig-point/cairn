@@ -85,7 +85,7 @@ export class CorpusReadRouter {
         : canonical.listsKnowledgeTopics !== true ? `the connector on corpus host ${this.#canonicalNodeId}` : undefined;
       if (component !== undefined) {
         return Promise.resolve({ outcome: "refused", refusal: KNOWLEDGE_READ_UPGRADE_REQUIRED,
-          message: `Upgrade ${component} to read knowledge. Nothing was sent.` });
+          message: `Upgrade ${component} to list topics. Nothing was sent.` });
       }
     }
     const requestId = randomUUID();

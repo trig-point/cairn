@@ -484,6 +484,9 @@ void test("planning refuses a new topic or name that another topic answers to", 
       });
     });
   }
+  await context.test("a topic may be named what it already holds", () => {
+    assert.doesNotThrow(() => planIdentityEvents(state, [{type: "topic-named", topicId: holderId, surfaceForm: "RAFT"}]));
+  });
   await context.test("a new topic may repeat its own display name", () => {
     assert.equal(planIdentityEvents(state, [topicCreated(otherId, "Paxos", null, ["paxos"])]).topics.size, 2);
   });
@@ -508,7 +511,12 @@ void test("a topic may take a name that a term holds", async () => {
   const termId = mintTermId();
   const {store} = await createStore();
   await store.append(topicCreated(topicId, "Raft"));
-  await store.append(termCreated(termId, "Leader lease", [topicId]));
+  const otherId = mintTopicId();
+  await store.append(topicCreated(otherId, "Leases"));
+  await store.append(termCreated(termId, "Leader lease", [otherId]));
+  await store.append({type: "term-in-topic-asserted", termId, topicId: otherId});
+  const held = resolveSurfaceForm(await store.load(), "Leader lease");
+  assert.equal(held.status === "match" && held.candidate.kind, "term");
 
   await store.append({type: "topic-named", topicId, surfaceForm: "Leader lease"});
 

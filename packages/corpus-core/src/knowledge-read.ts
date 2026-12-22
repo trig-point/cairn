@@ -24,7 +24,7 @@ const TOPIC_LIST_BYTES = 64 * 1024;
 export const knowledgeReadConfig = {
 	title: "Read what the knowledge log says about a subject",
 	description: "Read the recorded level for a topic, or a term in a topic, before explaining it to the operator. " +
-		"Returns level, confidence and retrievability as separate fields, with the operator's words as evidence; " +
+		"Returns level, confidence and retrievability as separate fields, with the recorded evidence; " +
 		"disagreeing readings return status \"conflict\" with each of them. " +
 		"A term also returns its familiarity. A no-data status means the log does not know: it is not a low level. " +
 		"list_topics adds the log's topics by name, to check whether an unknown subject is one of them. " +

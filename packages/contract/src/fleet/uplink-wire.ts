@@ -75,8 +75,8 @@ import {
 import { MAX_PROCESS_OBSERVATION_PIDS } from "../process-observation.ts";
 import { isCorpusOperationId } from "../corpus-operation-id.ts";
 import {
-  KNOWLEDGE_RECORD_UPGRADE_REQUIRED, knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, knowledgeStatementSchema,
-  type KnowledgeRecordReceipt, type KnowledgeRecordRefusal, type KnowledgeStatement,
+  KNOWLEDGE_RECORD_UPGRADE_REQUIRED, knowledgeNameReceiptSchema, knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema,
+  knowledgeWriteSchema, type KnowledgeNameReceipt, type KnowledgeRecordReceipt, type KnowledgeRecordRefusal, type KnowledgeWrite,
 } from "../knowledge-record.ts";
 import { CORPUS_READ_TOOL_NAMES, typedCorpusDocumentSchema, type CorpusReadToolName, type TypedCorpusDocument } from "../corpus-mcp-tools.ts";
 import { isPaneReadCoverage, type PaneReadCoverage } from "../pane-read-coverage.ts";
@@ -347,6 +347,7 @@ const CORPUS_INBOX_REFUSED_OUTCOMES = ["guard-refused", "inbox-refused"] as cons
 const CORPUS_WRITE_OUTCOMES = [
   "written",
   "knowledge-recorded",
+  "knowledge-topic-named",
   "knowledge-refused",
   "guard-refused",
   "publisher-rejected",
@@ -704,7 +705,7 @@ export type CorpusWriteActionPayload = (
     }>
   | Readonly<{
       kind: "knowledge-record";
-      statement: KnowledgeStatement;
+      statement: KnowledgeWrite;
       source: string;
     }>) & Readonly<{
       operationId?: string;
@@ -728,6 +729,7 @@ export type CorpusWrittenFacts = Readonly<{
 /** A publisher refusal is the write's answer, not a transport failure, so it rides an ok reply. */
 type KnowledgeWriteResult =
   | Readonly<{ outcome: "knowledge-recorded"; receipt: KnowledgeRecordReceipt }>
+  | Readonly<{ outcome: "knowledge-topic-named"; receipt: KnowledgeNameReceipt }>
   | Readonly<{ outcome: "knowledge-refused"; refusal: KnowledgeRecordRefusal }>;
 
 export type CorpusWriteActionResult = (
@@ -1667,6 +1669,7 @@ export type ConnectorHelloFrame = Readonly<{
   knowledgeRecord?: true;
   knowledgeRead?: true;
   knowledgeTopicList?: true;
+  knowledgeNameTopic?: true;
   knowledgeQuiz?: true;
   reviewRoundWrite?: true;
   reviewRoundCheckpoint?: typeof REVIEW_ROUND_CHECKPOINT_VERSION;
@@ -1749,6 +1752,7 @@ export type ConnectorHelloAckFrame = Readonly<{
   knowledgeRecord?: true;
   knowledgeRead?: true;
   knowledgeTopicList?: true;
+  knowledgeNameTopic?: true;
   knowledgeQuiz?: true;
   directWriteReceipts?: true;
   startRefusalCause?: true;
@@ -3524,6 +3528,7 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     ...(record.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
     ...(record.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
     ...(record.knowledgeTopicList === true ? { knowledgeTopicList: true as const } : {}),
+    ...(record.knowledgeNameTopic === true ? { knowledgeNameTopic: true as const } : {}),
     ...(record.knowledgeQuiz === true ? { knowledgeQuiz: true as const } : {}),
     ...(record.startRefusalCause === true ? { startRefusalCause: true as const } : {}),
     ...(record.museRelay === true ? { museRelay: true as const } : {}),
@@ -3967,7 +3972,7 @@ function parseCorpusWritePayload(value: unknown): CorpusWriteActionPayload {
   const operationFields = parseOperationFields(payload);
   switch (kind) {
     case "knowledge-record": {
-      const statement = knowledgeStatementSchema.safeParse(payload.statement);
+      const statement = knowledgeWriteSchema.safeParse(payload.statement);
       if (!statement.success) throw new UplinkWireError("Invalid knowledge statement");
       return { kind, source, ...operationFields, statement: statement.data };
     }
@@ -4086,6 +4091,11 @@ function parseKnowledgeWriteResult(outcome: KnowledgeWriteResult["outcome"], res
     if (!receipt.success) throw new UplinkWireError("Invalid knowledge record receipt");
     return { outcome, receipt: receipt.data };
   }
+  if (outcome === "knowledge-topic-named") {
+    const receipt = knowledgeNameReceiptSchema.safeParse(result.receipt);
+    if (!receipt.success) throw new UplinkWireError("Invalid topic name receipt");
+    return { outcome, receipt: receipt.data };
+  }
   const refusal = knowledgeRecordRefusalSchema.safeParse(result.refusal);
   if (!refusal.success) throw new UplinkWireError("Invalid knowledge record refusal");
   return { outcome, refusal: refusal.data };
@@ -4093,9 +4103,9 @@ function parseKnowledgeWriteResult(outcome: KnowledgeWriteResult["outcome"], res
 
 function parseCorpusRelayResult(value: unknown): CorpusRelayResult {
   const result = asRecord(value, "Uplink corpus relay result");
-  const outcome = requiredMember(result, "outcome", ["written", "error", "knowledge-recorded", "knowledge-refused"], "Uplink corpus relay result");
-  if (outcome === "knowledge-recorded" || outcome === "knowledge-refused") {
-    refuseUnknownFields(result, ["outcome", outcome === "knowledge-recorded" ? "receipt" : "refusal"], "Uplink corpus relay result");
+  const outcome = requiredMember(result, "outcome", ["written", "error", "knowledge-recorded", "knowledge-topic-named", "knowledge-refused"], "Uplink corpus relay result");
+  if (outcome === "knowledge-recorded" || outcome === "knowledge-topic-named" || outcome === "knowledge-refused") {
+    refuseUnknownFields(result, ["outcome", outcome === "knowledge-refused" ? "refusal" : "receipt"], "Uplink corpus relay result");
     return parseKnowledgeWriteResult(outcome, result);
   }
   if (outcome === "written") {
@@ -4306,6 +4316,7 @@ function parseCorpusWriteResult(value: unknown): CorpusWriteActionResult {
   const operationFields = parseOperationFields(result);
   switch (outcome) {
     case "knowledge-recorded":
+    case "knowledge-topic-named":
     case "knowledge-refused":
       return { ...parseKnowledgeWriteResult(outcome, result), ...operationFields };
     case "written":
@@ -4993,7 +5004,7 @@ function managedPlacementFlags(record: Record<string, unknown>): Pick<ConnectorH
   };
 }
 
-function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "knowledgeRecord" | "knowledgeRead" | "knowledgeTopicList" | "knowledgeQuiz" | "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
+function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "knowledgeRecord" | "knowledgeRead" | "knowledgeTopicList" | "knowledgeNameTopic" | "knowledgeQuiz" | "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
   return {
     ...(record.reviewRoundCheckpoint === REVIEW_ROUND_CHECKPOINT_VERSION ? { reviewRoundCheckpoint: REVIEW_ROUND_CHECKPOINT_VERSION } : {}),
     ...(record.reviewRoundReceiptLookup === REVIEW_ROUND_RECEIPT_LOOKUP_VERSION ? { reviewRoundReceiptLookup: REVIEW_ROUND_RECEIPT_LOOKUP_VERSION } : {}),
@@ -5002,6 +5013,7 @@ function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloF
     ...(record.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
     ...(record.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
     ...(record.knowledgeTopicList === true ? { knowledgeTopicList: true as const } : {}),
+    ...(record.knowledgeNameTopic === true ? { knowledgeNameTopic: true as const } : {}),
     ...(record.knowledgeQuiz === true ? { knowledgeQuiz: true as const } : {}),
     ...(record.corpusPublishApprovalAccess === true ? { corpusPublishApprovalAccess: true as const } : {}),
   };

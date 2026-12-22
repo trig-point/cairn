@@ -1960,6 +1960,7 @@ function composedCorpusHandlers(options: Readonly<{
   options.uplink?.useCorpusRelay(new CorpusWriteHandler({
     ...routing,
     supportsKnowledgeRecord: (nodeId) => options.uplink?.supportsKnowledgeRecord(nodeId) === true,
+    supportsKnowledgeNameTopic: (nodeId) => options.uplink?.supportsKnowledgeNameTopic(nodeId) === true,
     supportsKnowledgeQuiz: (nodeId) => options.uplink?.supportsKnowledgeQuiz(nodeId) === true,
   }));
   options.uplink?.useCorpusReadRouter(new CorpusReadRouter({ canonicalNodeId }));
