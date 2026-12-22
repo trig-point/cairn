@@ -27,14 +27,15 @@ const metadata = new Set([".git", ".gitmodules", ".gitattributes", ".claude", ".
 
 export async function createApproachView(repository: ApproachRepository, scratch: string, signal: AbortSignal,
   gate: SeatProcessGate, unverifiedDrain: () => void, caller = realpathSync.native(process.cwd()),
-  operatorRules?: string, reviewChunks?: readonly PatchChunk[]): Promise<ApproachView> {
+  operatorRules?: string, reviewChunks?: readonly PatchChunk[], options: { readonly everyFile?: boolean } = {}): Promise<ApproachView> {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(repository.commit)) throw new Error("Expected a full commit ID");
   const repo = realpathSync.native(repository.path);
   const paths = trustedSeatPath(repo, process.env.PATH, [caller]);
   const command = resolveReviewExecutable(repo, paths, "git", undefined, [caller]);
   if (!command) throw new Error("Git launcher is unavailable");
   const env = snapshotGitEnvironment({ PATH: paths.join(delimiter) });
-  const budget = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+  // A local review seat's copy can outlast 30 seconds on a slow host, so only the seat's own deadline ends it.
+  const budget = options.everyFile === true ? signal : AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
   const run = (cwd: string, environment: NodeJS.ProcessEnv, args: string[], limit: number, input?: string) =>
     runReviewPreparation({ command, args, cwd, env: environment, limit, unverifiedDrain,
       ...(input === undefined ? {} : { input }) }, budget, gate);
@@ -50,7 +51,7 @@ export async function createApproachView(repository: ApproachRepository, scratch
   const type = (await git(["cat-file", "-t", repository.commit], 128)).toString("utf8").trim();
   if (type !== "commit") throw new Error("Repository pin is not a commit");
   const tree = await git(["ls-tree", "-rlz", "--full-tree", "--end-of-options", repository.commit], 8 * 1024 * 1024);
-  const entries = readCommittedTree(tree).filter(entry => !entry.path.split("/").some(part => {
+  const entries = readCommittedTree(tree).filter(entry => options.everyFile === true || !entry.path.split("/").some(part => {
     const name = part.toLowerCase();
     return metadata.has(name) && !(reviewChunks && (name === "agents.md" || name === "claude.md"));
   }));
