@@ -288,7 +288,7 @@ Lane GitHub access:
   - Standard. Found in the CAI-6306 R1 panel; same file as 4.34, so it waits for it.
 - [ ] 4.37 CAI-6310 A managed cairn lane start's named-parent search refuses at a machine whose feed reopened but whose roster has not arrived (depends on: 4.33)
   - Standard. Split from CAI-6305: the CLI cannot see roster completeness in the plane's current replies, so this needs a reply field that tells an incomplete roster from a completed empty one.
-- [ ] 4.38 CAI-6332 cairn lane start returns as soon as its start watch settles, instead of waiting up to 4 s for the composer to empty (depends on: 4.34)
+- [ ] 4.38 CAI-6332 The check that a typed brief was submitted waits long enough for a long brief, and ends as soon as the lane has started (depends on: 4.34)
   - Standard. Follow-up from the CAI-6306 round 4 panel; same confirm loop as 4.34. Linear: CAI-6306 blocks CAI-6332.
 
 ## 5. Wave 5: after the prompt-handling tickets
