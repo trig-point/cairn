@@ -1056,7 +1056,7 @@ export type TerminalListActionResult = Readonly<{
   panes: readonly Readonly<{ paneId: string; state: (typeof TERMINAL_PANE_STATES)[number] }>[];
 }>;
 const TERMINAL_PANE_STATES = ["live", "replaced", "gone"] as const;
-const TERMINAL_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/u;
+export const TERMINAL_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/u;
 
 export type DirectoryListActionPayload = Readonly<{
   relativePath: string;

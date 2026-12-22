@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { TerminalListActionResult, TerminalPaneRef } from "@cairn/contract/fleet";
+import { TERMINAL_ID_PATTERN, type TerminalListActionResult, type TerminalPaneRef } from "@cairn/contract/fleet";
 import { HerdrDaemonClientError } from "@cairn/herdr-client";
 
 const TERMINAL_LABEL_PREFIX = "cairn-terminal-";
@@ -35,9 +35,10 @@ export function listTerminals(workspaces: unknown, panes: unknown, asked: readon
   const marked = new Map<string, string>();
   for (const workspace of rows(workspaces, "workspace.list")) {
     const { label } = workspace;
-    if (typeof label === "string" && label.startsWith(TERMINAL_LABEL_PREFIX)) {
-      marked.set(text(workspace, "workspace_id", "workspace.list"), label.slice(TERMINAL_LABEL_PREFIX.length));
-    }
+    if (typeof label !== "string" || !label.startsWith(TERMINAL_LABEL_PREFIX)) continue;
+    const id = label.slice(TERMINAL_LABEL_PREFIX.length);
+    // An id the wire refuses would cost this machine its whole reply and control link.
+    if (TERMINAL_ID_PATTERN.test(id)) marked.set(text(workspace, "workspace_id", "workspace.list"), id);
   }
   const live = rows(panes, "pane.list").map((pane) => ({
     workspaceId: text(pane, "workspace_id", "pane.list"),

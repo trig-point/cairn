@@ -1627,8 +1627,11 @@ export class ActionExecutor {
     const checked = `${entry.request.daemonGeneration} ${expected}`;
     if (expected === undefined || this.checkedTerminals.get(paneId) === checked) return undefined;
     return { beforeWrite: async () => {
+      // A pane that ends during the read drops this marker, so its result is not kept.
+      const reading = `reading ${entry.request.requestId}`;
+      this.checkedTerminals.set(paneId, reading);
       await this.requireExpectedTerminal(entry, paneId, expected);
-      this.checkedTerminals.set(paneId, checked);
+      if (this.checkedTerminals.get(paneId) === reading) this.checkedTerminals.set(paneId, checked);
     } };
   }
 

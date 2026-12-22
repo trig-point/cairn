@@ -752,7 +752,14 @@ class ObservationBridge implements PaneFrameSource {
     this.binding = undefined;
   }
 
+  /** The connector was never sent this open, so nothing may follow it there. */
+  public withhold(reason: string): void {
+    this.opened = false;
+    this.fail("observation-failed", reason);
+  }
+
   public resize(geometry: UplinkGeometry): void {
+    if (!this.opened) return;
     this.resolveConnection()?.send({
       type: "connector.observe.resize",
       observationId: this.observationId,
@@ -1361,7 +1368,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   }
 
   public open(target: PaneSourceTarget, maxFrameRingBytes: number): PaneSourceOpenResult {
-    const targetKey = `${target.nodeId} ${target.sessionId} ${target.paneId}`;
+    const targetKey = targetKeyOf(target);
     const existing = this.targets.get(targetKey);
     if (existing !== undefined) {
       return { kind: "opened", source: existing.bridge, ring: existing.ring };
@@ -1385,7 +1392,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
    * Re-observes an open target at a new geometry without replacing its stable source and ring.
    */
   public resizeObservation(target: PaneSourceTarget, geometry: UplinkGeometry): boolean {
-    const entry = this.targets.get(`${target.nodeId} ${target.sessionId} ${target.paneId}`);
+    const entry = this.targets.get(targetKeyOf(target));
     if (entry === undefined) {
       return false;
     }
@@ -2612,7 +2619,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
         // Only an observe.open is withheld; failing it now spares the viewer the baseline timeout.
         else if (frame.type === "connector.observe.open") {
           this.targetsByObservationId.get(singleUseObservationBase(frame.observationId) ?? frame.observationId)
-            ?.bridge.fail("observation-failed", `Update Cairn on ${nodeId}`);
+            ?.bridge.withhold(`Update Cairn on ${nodeId}`);
         }
       },
     });
@@ -2704,6 +2711,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ...(frame.epochReason === undefined ? {} : { epochReason: frame.epochReason }),
     });
   }
+}
+
+/** Viewers that expect different terminals never share a stream. */
+function targetKeyOf({ nodeId, sessionId, paneId, expectedTerminalId }: PaneSourceTarget): string {
+  return `${nodeId} ${sessionId} ${paneId} ${expectedTerminalId ?? ""}`;
 }
 
 /** An older connector ignores an expected terminal and would stream whatever holds the pane, so it is not asked. */
