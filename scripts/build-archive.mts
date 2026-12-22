@@ -262,8 +262,8 @@ export function buildBootstrap(checkout: string, commit: string, out: string, do
 
 /** Deletes build releases outside the retention rule and prints each tag it removes. */
 export function pruneReleases(repository: string, keep = KEEP_NEWEST, command = gh, now = Date.now()): string[] {
-  const releases = (JSON.parse(command(["api", "--paginate", "--slurp", `repos/${repository}/releases?per_page=100`])) as { tag_name: string; created_at: string; author: { login: string } | null }[][])
-    .flat().map(release => ({ tag: release.tag_name, createdAt: release.created_at, author: release.author?.login ?? "" }));
+  const releases = (JSON.parse(command(["api", "--paginate", "--slurp", `repos/${repository}/releases?per_page=100`])) as { tag_name: string; published_at: string | null; author: { login: string } | null }[][])
+    .flat().map(release => ({ tag: release.tag_name, createdAt: release.published_at ?? "", author: release.author?.login ?? "" }));
   const doomed = releasesToDelete(releases, keep, now);
   for (const tag of doomed) {
     try {

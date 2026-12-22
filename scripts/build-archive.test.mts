@@ -134,21 +134,23 @@ void test("retention deletes only this workflow's build releases beyond the newe
 void test("pruning deletes releases past the newest 20 without reading any install run", context => {
   context.mock.method(process.stdout, "write", () => true);
   const sha = (index: number) => index.toString(16).padStart(40, "0");
-  const releases = Array.from({ length: 22 }, (_, index) => ({ tag_name: `build-${sha(index)}`, created_at: `2026-11-${String(index + 1).padStart(2, "0")}T00:00:00Z`, author: { login: "github-actions[bot]" } }));
+  const releases = Array.from({ length: 22 }, (_, index) => ({ tag_name: `build-${sha(index)}`, published_at: `2026-11-${String(index + 1).padStart(2, "0")}T00:00:00Z`, author: { login: "github-actions[bot]" } }));
+  // A rerun publishes an old commit now; GitHub dates created_at by the commit.
+  const rerun = { tag_name: `build-${sha(30)}`, created_at: "2026-10-01T00:00:00Z", published_at: "2026-11-30T23:55:00Z", author: { login: "github-actions[bot]" } };
   const asked: string[] = [];
   const command = (argumentsList: readonly string[]): string => {
     asked.push(argumentsList.join(" "));
     // An install run that used the oldest build would have pinned it before.
-    return argumentsList.join(" ").includes("/actions/") ? JSON.stringify([{ workflow_runs: [{ head_sha: sha(0), display_title: "Install" }] }]) : JSON.stringify([releases]);
+    return argumentsList.join(" ").includes("/actions/") ? JSON.stringify([{ workflow_runs: [{ head_sha: sha(0), display_title: "Install" }] }]) : JSON.stringify([[...releases, rerun]]);
   };
-  assert.deepEqual(pruneReleases("owner/repo", 20, command, Date.parse("2026-12-01T00:00:00Z")), [`build-${sha(1)}`, `build-${sha(0)}`]);
+  assert.deepEqual(pruneReleases("owner/repo", 20, command, Date.parse("2026-12-01T00:00:00Z")), [`build-${sha(2)}`, `build-${sha(1)}`, `build-${sha(0)}`]);
   assert.deepEqual(asked, ["api --paginate --slurp repos/owner/repo/releases?per_page=100",
-    ...[1, 0].map(index => `release delete build-${sha(index)} --repo owner/repo --cleanup-tag --yes`)]);
+    ...[2, 1, 0].map(index => `release delete build-${sha(index)} --repo owner/repo --cleanup-tag --yes`)]);
 });
 
 void test("pruning accepts an already removed release and still fails on every other delete error", context => {
   const tags = ["a", "b"].map(letter => `build-${letter.repeat(40)}`);
-  const releases = tags.map(tag_name => ({ tag_name, created_at: "2026-11-13T00:00:00Z", author: { login: "github-actions[bot]" } }));
+  const releases = tags.map(tag_name => ({ tag_name, published_at: "2026-11-13T00:00:00Z", author: { login: "github-actions[bot]" } }));
   const output = context.mock.method(process.stdout, "write", () => true);
   const now = Date.parse("2026-12-01T00:00:00Z");
   for (const stderr of ["release not found\n", "HTTP 403: Forbidden\n", "release not found: permission denied\n", "warning\nrelease not found\n", undefined]) {
