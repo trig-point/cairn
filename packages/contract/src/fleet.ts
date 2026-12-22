@@ -352,6 +352,6 @@ export {
   KNOWLEDGE_READ_UPGRADE_REQUIRED, KNOWLEDGE_RECORD_TEXT_BYTES, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, KNOWLEDGE_RESUBMIT,
   isQuizEvent, isQuizWrite, knowledgeReadInputSchema, knowledgeRecordInputSchema, type KnowledgeReadInput,
   isTopicNaming, knowledgeNameReceiptSchema, knowledgeNameTopicInputSchema,
-  type KnowledgeNameReceipt, type KnowledgeNameTopicInput, type KnowledgeNaming, type KnowledgeWrite,
+  type KnowledgeNameReceipt, type KnowledgeNameTopicInput,
   knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, type KnowledgeRecordInput, type KnowledgeRecordReceipt,
 } from "./knowledge-record.ts";

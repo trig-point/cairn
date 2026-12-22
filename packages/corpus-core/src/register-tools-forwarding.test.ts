@@ -325,11 +325,11 @@ describe("write tools and the host's forwarder", () => {
 		expect(readCalls).toEqual([]);
 	});
 
-	it("knowledge_record consults the write forwarder and reads do not", async () => {
+	it("the knowledge write tools consult the write forwarder and reads do not", async () => {
 		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "absent-publisher.json"));
 		const connected = await connect({outcome: "failed", code: "internal", message: "unexpected write forwarding"});
 		const {tools} = await connected.listTools();
-		const writes = new Set<string>([...WRITE_CALLS.map((call) => call.name), "knowledge_record"]);
+		const writes = new Set<string>([...WRITE_CALLS.map((call) => call.name), "knowledge_record", "knowledge_name_topic"]);
 		const readsAndLocalPickup = tools.filter((tool) => !writes.has(tool.name));
 		expect(readsAndLocalPickup).toHaveLength(14);
 		const readArguments = new Map<string, Record<string, unknown>>(Object.entries({
@@ -351,7 +351,8 @@ describe("write tools and the host's forwarder", () => {
 			context: {kind: "conversation-session", reference: "codex:confirmed-session"},
 		}});
 		expect(recorded.structuredContent).toMatchObject({code: "internal", message: "unexpected write forwarding"});
-		expect(calls.map(call => call.tool)).toEqual(["knowledge_record"]);
+		await connected.callTool({name: "knowledge_name_topic", arguments: {name: "Raft", operator_confirmed: true, new_topic_confirmed: true}});
+		expect(calls.map(call => call.tool)).toEqual(["knowledge_record", "knowledge_name_topic"]);
 		expect(readCalls).not.toContain("cockpit_handoff");
 		expect(readCalls).toContain("knowledge_read");
 		expect(readCalls).not.toContain("knowledge_record");

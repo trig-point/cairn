@@ -29,6 +29,7 @@ let schema: z.ZodType;
 let resolveHostRoot: () => Promise<string>;
 let nameTopic: (input: unknown) => Promise<CallToolResult>;
 let acceptsNaming: (input: unknown) => boolean;
+let nameUnparsed: (input: unknown) => Promise<CallToolResult>;
 
 beforeEach(async () => {
 	scratch = await realpath(await mkdtemp(join(tmpdir(), "cairn-knowledge-record-")));
@@ -45,6 +46,7 @@ beforeEach(async () => {
 			if (name === "knowledge_name_topic") {
 				nameTopic = (input) => callback(inputSchema.parse(input));
 				acceptsNaming = (input) => inputSchema.safeParse(input).success;
+				nameUnparsed = callback;
 				return;
 			}
 			expect(name).toBe("knowledge_record");
@@ -182,6 +184,12 @@ it("adds a confirmed name to a picked topic, with no observation, and audits it"
 	}
 	expect([...(await identityLog()).topics.values()]).toMatchObject([{surfaceForms: ["Raft consensus"]}]);
 	await expect(lstat(join(directory, "observations.jsonl"))).rejects.toMatchObject({code: "ENOENT"});
+});
+
+it("refuses an added name whose topic id is no topic id, creating nothing", async () => {
+	const result = await nameUnparsed({name: "Raft", topic_id: "not-a-topic-id", operator_confirmed: true});
+	expect(result.structuredContent).toMatchObject({code: "unknown-topic"});
+	await expect(lstat(join(directory, "identity.jsonl"))).rejects.toMatchObject({code: "ENOENT"});
 });
 
 it("refuses either naming action without the operator's confirmation", () => {

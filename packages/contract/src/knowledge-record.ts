@@ -76,7 +76,7 @@ const statement = z.strictObject({
   }),
 });
 
-export const knowledgeStatementSchema = statement
+const knowledgeStatementSchema = statement
   .refine(({event, subject}) => event === "level-lowered" || subject.kind === "topic", {
     message: "A term in a topic is accepted for a lowering.",
   }).refine(({event, level}) => event !== "level-lowered" || level !== "fluent", {
@@ -111,7 +111,7 @@ const naming = z.strictObject({
   surface_forms: z.array(text).max(32).optional().describe("Other names, for a new topic only."),
 });
 
-export const knowledgeNamingSchema = naming
+const knowledgeNamingSchema = naming
   .refine(({topic_id, new_topic_confirmed}) => (topic_id === undefined) !== (new_topic_confirmed === undefined), {
     message: "Supply exactly one of topic_id or new_topic_confirmed.",
   }).refine(({topic_id, corpus_slug, surface_forms}) =>
@@ -133,7 +133,7 @@ export const knowledgeNameReceiptSchema = z.strictObject({
   alreadyRecorded: z.boolean(),
 });
 
-export type KnowledgeNaming = z.infer<typeof knowledgeNamingSchema>;
+type KnowledgeNaming = z.infer<typeof knowledgeNamingSchema>;
 export type KnowledgeNameTopicInput = z.infer<typeof knowledgeNameTopicInputSchema>;
 export type KnowledgeWrite = z.infer<typeof knowledgeWriteSchema>;
 export type KnowledgeNameReceipt = z.infer<typeof knowledgeNameReceiptSchema>;
@@ -146,7 +146,6 @@ export const knowledgeRecordReceiptSchema = z.strictObject({
 });
 
 export type KnowledgeRecordInput = z.infer<typeof knowledgeRecordInputSchema>;
-export type KnowledgeStatement = z.infer<typeof knowledgeStatementSchema>;
 export type KnowledgeRecordReceipt = z.infer<typeof knowledgeRecordReceiptSchema>;
 
 export const knowledgeRecordRefusalSchema = z.object({

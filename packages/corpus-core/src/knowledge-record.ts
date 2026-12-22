@@ -141,10 +141,17 @@ function recordOnHost(root: string, input: KnowledgeRecordInput) {
 }
 
 function nameOnHost(root: string, input: KnowledgeNameTopicInput) {
-	const {name, topic_id, corpus_slug = null, surface_forms = []} = input;
-	return writeOnHost(root, NAME_TOOL, "self-report", ({identityStore}) => isTopicId(topic_id)
-		? recordTopicName({identityStore}, topic_id, name)
-		: recordNewTopic({identityStore, mintTopicId}, {name, corpusSlug: corpus_slug, surfaceForms: surface_forms}));
+	const {name, topic_id, new_topic_confirmed, corpus_slug = null, surface_forms = []} = input;
+	return writeOnHost(root, NAME_TOOL, "self-report", async ({identityStore}) => {
+		if (new_topic_confirmed === true) {
+			return recordNewTopic({identityStore, mintTopicId}, {name, corpusSlug: corpus_slug, surfaceForms: surface_forms});
+		}
+		// An id the model refuses must never fall through to creating a topic, which cannot be removed.
+		if (!isTopicId(topic_id)) {
+			throw new KnowledgeRecorderError("unknown-topic", `topic ${topic_id} does not exist; nothing was written`, null);
+		}
+		return recordTopicName({identityStore}, topic_id, name);
+	});
 }
 
 export function knowledgeFailure(code: string, message: string, topicId: string | null = null) {
