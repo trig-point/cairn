@@ -1533,6 +1533,15 @@ void test("named illegal frames are refused with UplinkWireError", () => {
   }
 });
 
+void test("agent.start carries the expected repository as a normalized owner/name and rejects anything else", () => {
+  const start = (expectedRepository: unknown) => JSON.stringify({ ...validPaneReadinessRequest, action: "agent.start",
+    payload: { paneId: "pane-a", name: "lane", kind: "claude", args: [], expectedRepository } });
+  const frame = parseSidecarFrame(start("Trig-Point/Cairn.git"));
+  assert.ok(frame.type === "connector.action.request" && frame.action === "agent.start");
+  assert.equal(frame.payload.expectedRepository, "trig-point/cairn");
+  for (const bad of ["cairn", "", 7, "owner/name/extra"]) assert.throws(() => parseSidecarFrame(start(bad)), String(bad));
+});
+
 void test("pane.read allows a recent read up to 1,000 lines and keeps a visible read at 200", () => {
   const readFrame = (source: string, lines: number) => JSON.stringify({
     ...validPaneReadinessRequest,
