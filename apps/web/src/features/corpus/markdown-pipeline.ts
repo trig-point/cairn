@@ -8,7 +8,7 @@ import {WIKILINK_INTERNAL_SCHEME} from "./remark-wikilink.ts";
  * be regression-tested without rendering React.
  */
 
-export {SANITIZE_SCHEMA} from "../../shared/markdownSanitize.ts";
+export {SANITIZE_SCHEMA} from "@cairn/chat-view/markdownSanitize";
 
 /*
  * react-markdown runs its own urlTransform on every href/src and
