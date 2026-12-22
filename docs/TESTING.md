@@ -18,7 +18,7 @@ CI uses Node 22.23.4 and pnpm 11.2.2.
 | Layer | Where it runs | When it starts | What it covers |
 |---|---|---|---|
 | `ci.yml`, Linux jobs | GitHub-hosted `ubuntu-latest` | Every ready PR; every push to main (all packages) | Package tests and typecheck, web tests, story tests, lint and repository checks; changed-line coverage runs on PRs only |
-| `ci.yml`, `windows` and `macos` | GitHub-hosted `windows-latest` and `macos-latest` | Ready PRs that touch platform paths (see the trigger map); never on a push to main | Package tests and typecheck on the native OS |
+| `ci.yml`, `windows` and `macos` | GitHub-hosted `windows-latest` and `macos-latest` | Ready PRs that touch platform paths (see the trigger map); never on a push to main | Package tests on the native OS; typecheck on macOS only |
 | `ci-result` and `platform-result` | `ubuntu-latest` | Every ready PR and every push; `ci-result` also runs on a draft PR and fails there | One pass or fail answer for the Linux jobs, and one for the platform jobs |
 | `guardrails.yml` | `ubuntu-latest` | Every ready PR and every push to main; also when the PR body or labels change | Rules about the PR and about CI itself |
 | `install-route-guard.yml`, `openspec.yml`, `powershell-choke-point.yml` | `ubuntu-latest` | Install route guard: PRs that touch the install workflows or `ci/install-route-jobs.*`, and daily. OpenSpec: PRs that touch `openspec/`. PowerShell choke point: every PR and push to main | Narrow checks on their own files |
@@ -109,7 +109,7 @@ Any one of these paths starts it:
 - `.github/workflows/ci.yml`, `scripts/ci-runner.mts`, `scripts/windows-hide-allowances.json`, `ci/nightly-only.json`, `packages/cli/test/member-legacy-snapshots.test.mts` or `packages/corpus-core/eval/judge-seats.test.ts`;
 - a listed nightly-only test, or a source file it imports (see below).
 
-The job runs six shards. Each plans its packages with `turbo --affected`, unless the PR changed `ci.yml` or `ci/nightly-only.json`, which runs the full workspace. Each node:test and Vitest file runs in one shard; a shard with none of a suite's files passes and prints `CAIRN_TEST_SHARD_EMPTY`. Shard 1 also runs the typecheck and any touched nightly-only tests.
+The job runs six shards. Each plans its packages with `turbo --affected`, unless the PR changed `ci.yml` or `ci/nightly-only.json`, which runs the full workspace. Each node:test and Vitest file runs in one shard; a shard with none of a suite's files passes and prints `CAIRN_TEST_SHARD_EMPTY`. Shard 1 also runs any touched nightly-only tests. The Windows PR job runs no typecheck.
 
 ### Paths that start the macOS job
 
@@ -167,7 +167,7 @@ A PR pulls them into Windows when it changes a listed file, or a source file in 
 
 ## What each package tests
 
-Package tests run through `scripts/run-package-tests.mts` (node:test with a per-test timeout and a process guard) unless noted. On the Linux `build-test-*` jobs a package's `typecheck` runs in the same step as its tests; the Windows and macOS jobs run it as its own step first.
+Package tests run through `scripts/run-package-tests.mts` (node:test with a per-test timeout and a process guard) unless noted. On the Linux `build-test-*` jobs a package's `typecheck` runs in the same step as its tests; the macOS job runs it as its own step first. The Windows PR job has no typecheck.
 
 | Package | Where the tests are | What they cover |
 |---|---|---|
