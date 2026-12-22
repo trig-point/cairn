@@ -4,6 +4,7 @@ export {
 } from "./validation.ts";
 
 export {normalizeSurfaceForm} from "./normalization.ts";
+export {appendSynced} from "./synced-append.ts";
 
 export {
   describeTermMatch,
