@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { mock } from "node:test";
 import { buildInstallConfig } from "@cairn/contract/install-config";
-import { configSchema } from "@cairn/contract/config";
+import { configSchema, resolveConfigFilePath } from "@cairn/contract/config";
 import { LANE_UPLINK_PATH, machineSubprotocols } from "@cairn/contract/fleet";
 import { withSharedPowerShell } from "@cairn/host-service";
-import { approveManagedLane, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName } from "../src/managed-lane-start.ts";
-import { runLaneStartCommand } from "../src/lane-start.ts";
+import { checkLane, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName } from "../src/managed-lane-start.ts";
+import { parseLaneStartArguments, runLaneStartCommand } from "../src/lane-start.ts";
 // scripts/ci-nightly-selection.mts picks this file for a source change only through direct ../src imports.
 import "../src/lane-placement.ts";
 import "../src/lane-start-journal.ts";
@@ -156,6 +156,51 @@ void test("a ticketed lane name keeps the ticket number after the first dash for
   assert.throws(() => ticketedManagedLaneName(`ABCDEFGHIJK-${"1".repeat(20)}`, "worker"), /invalid-ticketed-lane-name/u);
 });
 
+void test("the lane check is asked with the typed name and the resolved pins, and only for a new or ticketed start", async context => {
+  const root = await mkdtemp(join(os.tmpdir(), "lane-check-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const account = os.userInfo();
+  const userInfo = mock.method(os, "userInfo", () => ({ ...account, homedir: root }));
+  syncBuiltinESMExports();
+  context.after(() => { userInfo.mock.restore(); syncBuiltinESMExports(); });
+  const tooling = join(root, "Developer", "agent-config", "codex", "cairn-tooling");
+  const argv = join(root, "argv.json");
+  const environment: NodeJS.ProcessEnv = { ...process.env, CAIRN_TEST_ANSWER: "start approved\n" };
+  const start = { name: "worker", kind: "codex", model: "gpt-test", effort: "high" };
+  const asked = async (command: Parameters<typeof checkLane>[0]) => {
+    await rm(argv, { force: true });
+    await checkLane(command, environment, undefined);
+    return await readFile(argv, "utf8").then(text => (JSON.parse(text) as string[]).slice(1), () => "not asked");
+  };
+
+  assert.equal(await asked(start), "not asked", "no tooling and no ticket");
+  await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { code: "ENOENT" });
+  await mkdir(tooling, { recursive: true });
+  await writeFile(join(tooling, "run.mts"), 'import { writeFileSync } from "node:fs";\n'
+    + `writeFileSync(${JSON.stringify(argv)}, JSON.stringify(process.argv.slice(2)));\n`
+    + 'process.stdout.write(process.env.CAIRN_TEST_ANSWER);\n');
+  assert.equal(await asked(start), "not asked", "no checker and no ticket");
+  await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { message: "Update agent-config to install lane-ticket-check.mts" });
+  await writeFile(join(tooling, "lane-ticket-check.mts"), "");
+
+  const templatesEnvironment = { ...process.env, XDG_CONFIG_HOME: join(root, "config"), HOME: root };
+  const templates = join(dirname(resolveConfigFilePath(templatesEnvironment)), "lane-templates.json");
+  await mkdir(dirname(templates), { recursive: true });
+  await writeFile(templates, JSON.stringify({ review: { kind: "agy", model: "gemini-4-helium-high" } }));
+  const templated = parseLaneStartArguments(["start", "worker", "--machine", "member", "--cwd", "/work", "--brief", "brief.md", "--template", "review"],
+    templatesEnvironment);
+  assert.deepEqual(await asked(templated), ["--name", "worker", "--kind", "gemini", "--model", "gemini-4-helium-high"], "template pins, no effort");
+  assert.equal(await asked({ name: "worker", kind: "codex", resumeSessionId: "session" }), "not asked", "resume without a ticket");
+  environment.CAIRN_TEST_ANSWER = "CAI-4200 approved\n";
+  assert.deepEqual(await asked({ name: "worker", kind: "codex", resumeSessionId: "session", ticket: "CAI-4200" }),
+    ["--ticket", "CAI-4200", "--name", "worker", "--kind", "codex"], "resume with a ticket");
+  await assert.rejects(asked(start), { message: "lane-approval-unconfirmed" }, "a ticket answer to a start without one");
+  environment.CAIRN_TEST_ANSWER = "CAI-4200 approved\nextra\n";
+  await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { message: "lane-approval-unconfirmed" }, "an answer with an extra line");
+  environment.CAIRN_TEST_ANSWER = "start approved\n";
+  await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { message: "lane-approval-unconfirmed" }, "the answer for no ticket to a ticketed start");
+});
+
 void test("managed approval refuses before feed or relay", () => withSharedPowerShell(async () => {
   const { environment, plane, requests, root, callCli, tooling, args, options, warnings } = fixture();
   const before = requests.length;
@@ -168,25 +213,30 @@ void test("managed approval refuses before feed or relay", () => withSharedPower
   }
   assert.equal(await runLaneStartCommand([...args, ...managed.slice(0, -1), `CAI-${"1".repeat(29)}`], options), 2);
   assert.match(warnings.at(-1) ?? "", /^cairn: invalid lane start command\n/u);
-  assert.match((await callCli(managed)).stderr, /^cairn: ticket check: /mu);
+  assert.match((await callCli(managed)).stderr, /^cairn: lane check: /mu);
   await mkdir(tooling, { recursive: true });
   const approvalArgv = join(root, "managed-approval-argv.json");
   await writeFile(join(tooling, "run.mts"), 'import { writeFileSync } from "node:fs";\n'
     + `writeFileSync(${JSON.stringify(approvalArgv)}, JSON.stringify(process.argv.slice(2)));\n`
     + 'process.stderr.write(process.env.CAIRN_TEST_APPROVAL_STDERR ?? "");\n'
     + 'if (process.env.CAIRN_TEST_APPROVAL_KILL !== undefined) process.kill(process.pid, "SIGKILL");\n'
-    + 'if (process.env.CAIRN_TEST_APPROVAL === undefined) process.exitCode = 1; else process.stdout.write(process.env.CAIRN_TEST_APPROVAL);\n');
+    + 'const unasked = !process.argv.includes("--ticket") && !process.env.CAIRN_TEST_APPROVAL_STDERR;\n'
+    + 'const answer = unasked ? "start approved\\n" : process.env.CAIRN_TEST_APPROVAL;\n'
+    + 'if (answer === undefined) process.exitCode = 1; else process.stdout.write(answer);\n');
   for (const flags of [managed, managed.slice(1)]) {
     const missing = await callCli(flags);
     assert.notEqual(missing.exit, 0);
-    assert.deepEqual(missing.stderr.match(/^cairn: ticket check: .*$/gmu),
-      ["cairn: ticket check: Update agent-config to install lane-ticket-check.mts"]);
+    assert.deepEqual(missing.stderr.match(/^cairn: lane check: .*$/gmu),
+      ["cairn: lane check: Update agent-config to install lane-ticket-check.mts"]);
   }
   await writeFile(join(tooling, "lane-ticket-check.mts"), "");
   const installing = "Cairn install in progress or incomplete at /opt/cairn/release. Retry after it finishes.";
   environment.CAIRN_TEST_APPROVAL_STDERR = `${installing}\n`;
-  assert.deepEqual((await callCli(managed)).stderr.match(/^cairn: ticket check.*$/gmu), [`cairn: ticket check: ${installing}`]);
-  assert.deepEqual(JSON.parse(await readFile(approvalArgv, "utf8")), ["lane-ticket-check.mts", "--ticket", "CAI-4200"]);
+  const named = (name: string) => args.map(value => value === "worker" ? name : value);
+  const asked = ["--kind", "codex", "--model", pins.model, "--effort", pins.effort];
+  // The typed name goes to the checker; the ticket suffix is added after it.
+  assert.deepEqual((await callCli(managed, named("crew-orch"))).stderr.match(/^cairn: lane check.*$/gmu), [`cairn: lane check: ${installing}`]);
+  assert.deepEqual(JSON.parse(await readFile(approvalArgv, "utf8")), ["lane-ticket-check.mts", "--ticket", "CAI-4200", "--name", "crew-orch", ...asked]);
   const banner = "Cairn release: /opt/cairn/release\n";
   const reason = "CAI-4200 is not approved for a lane";
   const unusable = "lane-approval-check-failed";
@@ -211,7 +261,7 @@ void test("managed approval refuses before feed or relay", () => withSharedPower
     for (const { label, stderr, printed } of readings) {
       environment.CAIRN_TEST_APPROVAL_STDERR = stderr;
       if (label === "stopped before exiting") environment.CAIRN_TEST_APPROVAL_KILL = "1";
-      await assert.rejects(approveManagedLane("CAI-4200", environment, undefined), { message: printed }, label);
+      await assert.rejects(checkLane({ name: "build", ticket: "CAI-4200" }, environment, undefined), { message: printed }, label);
     }
   } finally {
     userInfo.mock.restore();
@@ -219,8 +269,12 @@ void test("managed approval refuses before feed or relay", () => withSharedPower
   }
   delete environment.CAIRN_TEST_APPROVAL_STDERR;
   delete environment.CAIRN_TEST_APPROVAL_KILL;
-  environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\nextra\n";
-  assert.match((await callCli(managed)).stderr, /lane-approval-unconfirmed/u);
+  const noPins = "this lane needs --kind claude --model claude-sonnet-5-6 --effort low";
+  environment.CAIRN_TEST_APPROVAL_STDERR = `${banner}${noPins}\n`;
+  // Without a ticket the refusal prints as written, and neither the plane nor the relay hears of the start.
+  assert.deepEqual((await callCli(["--parent", "crew-orch"])).stderr.match(/^cairn: lane check.*$/gmu), [`cairn: lane check: ${noPins}`]);
+  assert.deepEqual(JSON.parse(await readFile(approvalArgv, "utf8")), ["lane-ticket-check.mts", "--name", "worker", ...asked]);
+  delete environment.CAIRN_TEST_APPROVAL_STDERR;
   assert.deepEqual([plane.handshakeHeaders.length, requests.length], [0, before]);
 }));
 

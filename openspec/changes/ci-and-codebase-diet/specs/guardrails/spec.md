@@ -5,9 +5,11 @@
 
 `specs/source-cut/spec.md` defines the V1 freeze, the permitted bug fixes and operator-requested tweaks, and what qualifies as an install-run fix. Nightly triage filing a V1 ticket SHALL NOT approve it for a lane. The shared ticket approval and `merge-check.mts` SHALL enforce that spec's ticket state, project, blocker and changed-path rules. Every start, resumption and fix-round prompt SHALL use a fresh approval. A missing API key or unreachable Linear SHALL refuse the lane. Each refusal SHALL be one plain line. The ticket key SHALL appear in the lane's registry entry and herdr name.
 
+Where the checker is installed, `cairn lane start` SHALL ask it before every new start, passing the lane name as typed and the resolved kind, model and effort, plus the ticket when there is one. The answer SHALL be `<KEY> approved` with a ticket and `start approved` without one; a refusal SHALL be printed as written and nothing SHALL be sent to the relay. A missing checker SHALL refuse a start with a ticket and SHALL NOT stop one without. A resume without a ticket SHALL NOT ask.
+
 #### Scenario: No ticket
 - **WHEN** a lane is started without a ticket key
-- **THEN** it is refused
+- **THEN** the installed checker decides whether it starts, and where no checker is installed it starts
 
 #### Scenario: Linear is unreachable
 - **WHEN** the ticket cannot be read from Linear

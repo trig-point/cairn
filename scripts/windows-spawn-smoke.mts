@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Proves a release build can start and stop one agent on a native Windows test machine, then writes the spawn
- * receipt the host deploy gate reads. The candidate build must already be installed there; this selects it by SHA.
+ * receipt the host deploy gate reads. The candidate build must already be installed there; this selects it by SHA. A machine with agent-config checks the start: pass --model and --effort it allows.
  *
  *   node scripts/windows-spawn-smoke.mts --target <full-sha> --machine <ssh alias> --expect-computer-name <its COMPUTERNAME>
  */
