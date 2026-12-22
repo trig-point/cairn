@@ -2217,14 +2217,17 @@ void test("an agent.start that names another repository than its folder holds is
   const notCheckout = "This folder is not a Git checkout.";
   const own = `https://${GITHUB_HOST}/trig-point/cairn.git`;
   const secret = "fixture-token";
-  for (const { name, url = own, cwd = checkout, githubLane = setUp, expected = "trig-point/cairn", cause } of [
+  const noLaneSetup = "GitHub lanes are not set up on this machine.";
+  for (const { name, url = own, cwd = checkout, githubLane = setUp, expected = "trig-point/cairn", route = 51927, cause } of [
     { name: "another repository", expected: "example/other", cause: other },
     { name: "a plain folder", cwd: plain, cause: notCheckout },
     { name: "no folder", cwd: "", cause: notCheckout },
     { name: "an SSH address", url: `git@${GITHUB_HOST}:trig-point/cairn.git`, cause: noAddress },
     { name: "an address with a token", url: `https://${secret}@${GITHUB_HOST}/trig-point/cairn.git`, cause: noAddress },
-    { name: "no lane setup", githubLane: {}, cause: "GitHub lanes are not set up on this machine." },
+    { name: "no lane setup", githubLane: {}, cause: noLaneSetup },
+    { name: "a retired relay route", route: "retired" as const, cause: noLaneSetup },
   ]) await context.test(name, async nested => {
+    for (const directory of [laneBin, dirname(laneBin)]) await writeGitRelayConfig(directory, route);
     assert.ok((await git(checkout, ["remote", "set-url", "origin", url], nested.signal)).ok);
     const configs = () => ["config", "config.worktree"].map(file => readFileSync(join(checkout, ".git", file), "utf8"));
     const before = configs();
@@ -2255,6 +2258,7 @@ void test("an agent.start that names a repository is refused when the lane setup
   await gitHubFixture(root, context.signal);
   const laneBin = join(root, "bin", "lane-bin");
   mkdirSync(laneBin, { recursive: true });
+  for (const directory of [laneBin, dirname(laneBin)]) await writeGitRelayConfig(directory, 51927);
   const sessionId = "11111111-1111-4111-8111-111111111111";
   const client = new FakeDaemonClient();
   client.enqueue("agent.list", { result: { agents: [] } });

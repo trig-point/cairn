@@ -348,7 +348,7 @@ void test("an expected repository reaches agent.start at protocol 61, and an old
   harness.dispatcher.onDispatch = () => harness.records.emit(harness.observation({}, "named"));
   await harness.port.startAgent(SPAWN_NODE_ID, pane, startOptions(), requester);
   assert.equal((harness.dispatcher.payloads.at(-1) as Record<string, unknown>).expectedRepository, repository);
-  const stale = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN });
+  const stale = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => 60 });
   await assert.rejects(stale.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester),
     { name: "SpawnAdapterFailure", message: `Upgrade Cairn on ${SPAWN_NODE_ID} to start a lane for ${repository} (not dispatched)` });
   assert.deepEqual(stale.dispatcher.actions, []);
