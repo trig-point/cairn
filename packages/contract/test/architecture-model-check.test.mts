@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { GroupedArchitectureModel } from "../src/features/architecture/model.ts";
+import type { GroupedArchitectureModel } from "../src/architecture/model.ts";
 import {
   CONNECTION_KINDS,
   PARENT_KIND_BY_BOX_KIND,
+  architecturePointerPaths,
   checkArchitectureModel,
   describeCheckedModel,
-} from "../src/features/architecture/model-check.ts";
+} from "../src/architecture/model-check.ts";
 
 const SERVER_PATH = "packages/sidecar/src/server.ts";
 const WEB_PATH = "apps/web/src/main.tsx";
@@ -214,6 +215,32 @@ const RULE_CASES: readonly RuleCase[] = [
     rejected: variant((model) => (boxIn(model, "operator").parent = "cairn")),
     problem: 'box "operator": a person has no parent, but sits in "cairn"',
   },
+  ...(["operator", "cairn", "github"] as const).map((id) => ({
+    rule: `the root box ${id} has a parent of exactly null`,
+    accepted: BASE,
+    rejected: variant((model) => delete boxIn(model, id).parent),
+    problem: `box "${id}": a ${String(boxIn(BASE, id).kind)} needs its parent set to null`,
+  })),
+  ...([
+    ["a parent segment", "packages/../secrets", 'has a ".." segment'],
+    ["a current-folder segment", "./packages/a.ts", 'has a "." segment'],
+    ["a leading slash", "/etc/a.ts", 'starts with "/"'],
+    ["a trailing slash", "packages/sidecar/", 'ends with "/"'],
+    ["a backslash", "packages\\a.ts", "has a backslash"],
+    ["an empty segment", "packages//a.ts", "has an empty segment"],
+    ["a control character", "packages/a\u0000.ts", "has a control character"],
+  ] as const).map(([label, path, reason]) => ({
+    rule: `a box pointer path refuses ${label}`,
+    accepted: BASE,
+    rejected: variant((model) => (boxIn(model, "github").pointers = [{ path, symbol: "createRoot(" }])),
+    problem: `box "github": pointer path ${JSON.stringify(path)} ${reason}`,
+  })),
+  {
+    rule: "a connection pointer path is a plain repository path",
+    accepted: BASE,
+    rejected: variant((model) => (connectionIn(model, "web-server-to-registry").pointers = [{ path: "../a.ts", symbol: "start(" }])),
+    problem: 'connection "web-server-to-registry": pointer path "../a.ts" has a ".." segment',
+  },
   {
     rule: "both connection ends exist",
     accepted: BASE,
@@ -380,6 +407,21 @@ for (const ruleCase of RULE_CASES) {
     assert.deepEqual(checkArchitectureModel(ruleCase.rejected, readFrom(FILES)), [ruleCase.problem]);
   });
 }
+
+void test("the check asks its reader only for safe paths, all of which can be listed first", () => {
+  const model = variant((edited) => {
+    boxIn(edited, "github").pointers = [{ path: "../outside.ts", symbol: "createRoot(" }, webPointer];
+  });
+  const listed = architecturePointerPaths(model);
+  assert.deepEqual(listed.toSorted(), [WEB_PATH, SERVER_PATH].toSorted());
+  const asked: string[] = [];
+  checkArchitectureModel(model, (path) => {
+    asked.push(path);
+    return FILES.get(path);
+  });
+  assert.deepEqual(asked.toSorted(), listed.toSorted());
+  assert.deepEqual(architecturePointerPaths({ boxes: "none" }), []);
+});
 
 void test("a model whose parents loop gets its problems listed instead of an endless parent walk", () => {
   const model = variant((edited) => {

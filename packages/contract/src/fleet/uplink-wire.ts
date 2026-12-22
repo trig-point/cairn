@@ -1266,6 +1266,8 @@ export type AgentStartActionResult = Readonly<{
   groupingStatus?: "grouped" | "standalone" | "ungrouped";
   groupingReason?: string;
   trustSeeded?: TrustSeedOutcome;
+  /** The lane's repository as lowercase `owner/repo`; absent from a connector that does not report it. */
+  repository?: string;
   /** Present exactly when the payload carried a Cairn agent ID. */
   identity?: AgentIdentityRecordOutcome;
   /** Present exactly when identity is unrecorded. */
@@ -3666,6 +3668,15 @@ function parseVerifiedClaudeResume(result: Readonly<Record<string, unknown>>): P
   return { verifiedClaudeResume: true };
 }
 
+function parseStartRepository(result: Readonly<Record<string, unknown>>): Pick<AgentStartActionResult, "repository"> {
+  const repository = result.repository;
+  if (repository === undefined) return {};
+  if (typeof repository !== "string" || normalizeRepositoryKey(repository) !== repository) {
+    throw new UplinkWireError("Uplink agent.start result field repository must be a lowercase owner/repo");
+  }
+  return { repository };
+}
+
 function parseAgentStartResult(value: unknown): AgentStartActionResult {
   const result = asRecord(value, "Uplink agent.start result");
   const sessionId = result.sessionId;
@@ -3710,6 +3721,7 @@ function parseAgentStartResult(value: unknown): AgentStartActionResult {
     ...(groupingStatus === undefined ? {} : { groupingStatus }),
     ...(groupingReason === undefined ? {} : { groupingReason }),
     ...(trustSeeded === undefined ? {} : { trustSeeded: trustSeeded as TrustSeedOutcome }),
+    ...parseStartRepository(result),
     ...(identity === undefined ? {} : { identity: identity as AgentIdentityRecordOutcome }),
     ...(keptId === undefined ? {} : { cairnAgentId: keptId }),
     ...(identityReason === undefined ? {} : { identityReason: identityReason as AgentIdentityUnrecordedReason }),
@@ -5490,3 +5502,4 @@ function requiredBase64(record: Record<string, unknown>, key: string): string {
   }
   return value;
 }
+import { normalizeRepositoryKey } from "../repository-key.ts";

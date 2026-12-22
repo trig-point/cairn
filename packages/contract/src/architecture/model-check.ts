@@ -1,4 +1,4 @@
-import { drawLevel, MAX_BOXES_PER_SCREEN } from "./levels.ts";
+import { drawLevel, MAX_BOXES_PER_SCREEN } from "./level-rule.ts";
 import type { ArchitectureModel, BoxKind, ConnectionKind, GroupedArchitectureModel } from "./model.ts";
 
 /** Returns a file's text by repository path (forward slashes), or undefined when there is no such file. */
@@ -44,6 +44,30 @@ type BoxIndex = {
   readonly boxById: ReadonlyMap<string, Fields>;
   readonly boxesWithParts: ReadonlySet<string>;
 };
+
+/** Why a pointer path is not a plain repository path, or undefined when it is one. */
+function pathProblem(path: string): string | undefined {
+  if (/\p{Cc}/u.test(path)) return "has a control character";
+  if (path.includes("\\")) return "has a backslash";
+  if (path.startsWith("/")) return 'starts with "/"';
+  if (path.endsWith("/")) return 'ends with "/"';
+  const segments = path.split("/");
+  if (segments.includes("")) return "has an empty segment";
+  const dots = segments.find((segment) => segment === "." || segment === "..");
+  return dots === undefined ? undefined : `has a "${dots}" segment`;
+}
+
+/**
+ * The distinct safe file paths the model points at, so a caller can read them all before running the check
+ * against them in memory. The check never asks its reader for any other path.
+ */
+export function architecturePointerPaths(model: unknown): string[] {
+  if (!isFields(model)) return [];
+  const items = [model.boxes, model.connections].flatMap((list) => (Array.isArray(list) ? (list as unknown[]) : []));
+  const paths = items.flatMap((item) => (isFields(item) && Array.isArray(item.pointers) ? (item.pointers as unknown[]) : []))
+    .flatMap((pointer) => (isFields(pointer) && typeof pointer.path === "string" && pointer.path.trim() !== "" ? [pointer.path] : []));
+  return [...new Set(paths)].filter((path) => pathProblem(path) === undefined);
+}
 
 /**
  * Validates an architecture model and resolves each code pointer through `readFile`.
@@ -123,6 +147,8 @@ function checkBox(box: Fields, index: BoxIndex): string[] {
   const neededParentKind = PARENT_KIND_BY_BOX_KIND[box.kind];
   if (box.parent === null || box.parent === undefined) {
     if (neededParentKind !== null) problems.push(`${where}: a ${box.kind} needs a parent of kind ${neededParentKind}`);
+    // The page finds roots by a null parent, so an absent one would leave the box undrawn.
+    else if (box.parent === undefined) problems.push(`${where}: a ${box.kind} needs its parent set to null`);
     return problems;
   }
   const parent = typeof box.parent === "string" ? index.boxById.get(box.parent) : undefined;
@@ -230,6 +256,9 @@ function pointerChecker(readFile: ArchitectureFileReader): (where: string, point
     return (pointers as unknown[]).flatMap((pointer): string[] => {
       const fields = isFields(pointer) ? pointer : {};
       if (typeof fields.path !== "string" || fields.path.trim() === "") return [`${where}: a pointer has no path`];
+      const unsafe = pathProblem(fields.path);
+      // Escaped so a control character in the path cannot reach a terminal or a log.
+      if (unsafe !== undefined) return [`${where}: pointer path ${JSON.stringify(fields.path)} ${unsafe}`];
       if (typeof fields.symbol !== "string" || fields.symbol.trim() === "") {
         return [`${where}: the pointer to ${fields.path} has an empty symbol`];
       }

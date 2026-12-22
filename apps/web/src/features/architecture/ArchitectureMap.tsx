@@ -5,7 +5,7 @@ import { toNode, useArchitecturePreset } from "./architectureDiagram.ts";
 import { ArchitectureSections } from "./ArchitectureSections.tsx";
 import { DetailsPanel } from "./DetailsPanel.tsx";
 import { crumbSearch, hasChildren, layoutLevel, openParts, searchOf, selectBox, trail, viewOf, type ArchitectureSearch } from "./levels.ts";
-import type { GroupedArchitectureModel } from "./model.ts";
+import type { GroupedArchitectureModel } from "@cairn/contract/architecture";
 
 export interface ArchitectureMapProps {
   readonly model: GroupedArchitectureModel;

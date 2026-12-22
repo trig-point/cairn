@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Diagram } from "../../shared/diagram/index.tsx";
 import { toNode, useArchitecturePreset } from "./architectureDiagram.ts";
 import { sectionGaps, type CardSpan, type DrawnSection } from "./levels.ts";
-import type { ArchitectureModel } from "./model.ts";
+import type { ArchitectureModel } from "@cairn/contract/architecture";
 
 type SectionsProps = {
   readonly model: ArchitectureModel;
