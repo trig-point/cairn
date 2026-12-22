@@ -220,6 +220,8 @@ export {
   TERMINAL_ID_PATTERN,
   type TerminalListActionPayload,
   type TerminalListActionResult,
+  type TerminalCloseActionPayload,
+  type TerminalCloseActionResult,
   type TerminalOpenActionPayload,
   type TerminalOpenActionResult,
   type TerminalPaneRef,

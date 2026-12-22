@@ -4,6 +4,8 @@ import { loadConfig } from "@cairn/contract/config";
 import { CONNECTOR_PROTOCOL_VERSION, serializeFrame, type SidecarToConnectorFrame } from "@cairn/contract/fleet";
 import { decodeUnixSocketPath, HerdrDaemonClient, HerdrSocketFeedSource } from "@cairn/herdr-client";
 import { FleetConnector } from "../src/connector.ts";
+import { identityPlatformFor } from "../src/process-capture.ts";
+import { processTablePlatformFor } from "../src/process-table.ts";
 import { fakeSocket, type FakeSocket } from "../test/support/fake-socket.mts";
 
 const NODE_ID = "terminal-smoke";
@@ -40,7 +42,11 @@ export async function startHarness() {
       daemonClient.setFeedGeneration(next);
       holder.connector?.daemonGenerationChanged(next);
     } });
+  const tablePlatform = processTablePlatformFor(process.platform);
   const fleet = new FleetConnector({
+    // As the installed connector does, so a Windows close ends the processes it would.
+    ...(tablePlatform === undefined ? {} : { processTable: { platform: tablePlatform,
+      identityPlatform: identityPlatformFor(process.platform), maxBufferBytes: connector.uplink.processTableMaxBufferBytes } }),
     uplinkUrl: "ws://127.0.0.1:1/connector",
     credential: { nodeId: NODE_ID, secret: randomUUID() },
     daemon: { clientSocketPath: decodeUnixSocketPath(connector.daemon.clientSocketUrl), protocolVersion: connector.daemon.protocolVersion,

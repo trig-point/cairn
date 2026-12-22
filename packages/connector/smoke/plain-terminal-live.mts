@@ -11,7 +11,9 @@
  * Herdr sockets. `gh auth status` and the XDG_CONFIG_HOME check read this shell's environment.
  */
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import { startHarness, waitFor, type Frame } from "./plain-terminal-harness.mts";
 
 const windows = process.platform === "win32";
@@ -174,11 +176,175 @@ export async function runLive(harness: Harness, print: (text: string) => void, w
   return failures === 0 ? 0 : 1;
 }
 
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error: unknown) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+/** The shell and foreground pids of a pane, once its long-running command is in the foreground. */
+async function longRunning(harness: Harness, paneId: string): Promise<number[] | undefined> {
+  return await waitFor(async () => {
+    const reply = await harness.daemonClient.request(harness.nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info");
+    const info = reply.process_info as { shell_pid: number; foreground_processes: { pid: number; name: string }[] };
+    const command = info.foreground_processes.filter((entry) => /^(?:sleep|ping)(?:\.exe)?$/iu.test(entry.name));
+    return command.length === 0 ? undefined : [info.shell_pid, ...command.map((entry) => entry.pid)];
+  });
+}
+
+const LONG_COMMAND = windows ? "ping -n 600 127.0.0.1\r" : "sleep 600\r";
+
+/** One close of a split terminal, against another marked workspace that must survive it. */
+async function closeChecks(harness: Harness, opened: string[], check: Check): Promise<void> {
+  const open = async () => {
+    const id = randomUUID();
+    const reply = await harness.action("terminal.open", { id, workingDirectory: homedir() });
+    const pane = reply.result as { workspaceId: string; paneId: string; terminalId: string } | undefined;
+    if (pane === undefined) throw new Error(`no terminal to close: ${JSON.stringify(reply.reason)}`);
+    opened.push(pane.workspaceId);
+    return { id, ...pane };
+  };
+  const workspaces = async () => ((await harness.daemonClient.request(harness.nodeId, "workspace.list", {}, "workspace_list"))
+    .workspaces as Frame[]).map((workspace) => workspace.workspace_id as string);
+  const other = await open();
+  const terminal = await open();
+  const split = (await harness.daemonClient.request(harness.nodeId, "pane.split",
+    { target_pane_id: terminal.paneId, direction: "right", focus: false }, "pane_info")).pane as { pane_id: string; terminal_id: string };
+  const pids: number[] = [];
+  for (const [paneId, expectedTerminalId] of [[terminal.paneId, terminal.terminalId], [split.pane_id, split.terminal_id]] as const) {
+    await harness.action("pane.input", { paneId, expectedTerminalId, text: LONG_COMMAND });
+    pids.push(...await longRunning(harness, paneId) ?? []);
+  }
+  check("both panes of the split terminal run a process", pids.length >= 4, `pids ${pids.join(" ")}`);
+  const payload = { id: terminal.id, paneId: terminal.paneId, expectedTerminalId: terminal.terminalId };
+  const wrong = await harness.action("terminal.close", { ...payload, expectedTerminalId: "not-this-terminal" });
+  check("terminal.close with a wrong terminal ID is refused", wrong.outcome === "refused", JSON.stringify(wrong.reason));
+  check("the refused close left the workspace and its processes", (await workspaces()).includes(terminal.workspaceId) && pids.every(running));
+  const before = await workspaces();
+  const closed = await harness.action("terminal.close", payload);
+  check("terminal.close ends the split terminal", closed.outcome === "ok" && closed.result?.alreadyGone === false,
+    JSON.stringify(closed.result ?? closed.reason));
+  const after = await workspaces();
+  check("its workspace is gone", !after.includes(terminal.workspaceId));
+  const ended = await waitFor(() => pids.some(running) ? undefined : true) === true;
+  check("its processes ended", ended, ended ? "" : `still running ${pids.filter(running).join(" ")}`);
+  const missing = before.filter((id) => id !== terminal.workspaceId && !after.includes(id));
+  check("every other workspace survives", after.includes(other.workspaceId) && missing.length === 0, missing.join(" "));
+  const again = await harness.action("terminal.close", payload);
+  check("a second terminal.close succeeds", again.outcome === "ok" && again.result?.alreadyGone === true,
+    JSON.stringify(again.result ?? again.reason));
+}
+
+const RAW_READER = `process.stdin.setRawMode(true);
+process.stdout.write("\\u001b[?2004hcairn-raw-ready\\n");
+process.stdin.on("data", (data) => {
+  process.stdout.write("cairn-hex=" + data.toString("hex") + "\\n");
+  if (data.includes("q")) { process.stdout.write("\\u001b[?2004l"); process.exit(0); }
+});
+`;
+
+/** CAI-6508: what each browser-terminal key does when its bytes go through pane.input. Printed, never failed. */
+async function measureKeys(harness: Harness, opened: string[], print: (text: string) => void): Promise<void> {
+  const reply = await harness.action("terminal.open", { id: randomUUID(), workingDirectory: homedir() });
+  const pane = reply.result as { workspaceId: string; paneId: string; terminalId: string } | undefined;
+  if (pane === undefined) throw new Error(`no terminal to measure: ${JSON.stringify(reply.reason)}`);
+  opened.push(pane.workspaceId);
+  const target = { paneId: pane.paneId, expectedTerminalId: pane.terminalId };
+  const input = async (text: string) => { await harness.action("pane.input", { ...target, text }); };
+  const rows = async () => ((await harness.action("pane.read", { ...target, source: "recent", lines: 500 })).result?.text as string | undefined ?? "")
+    .split(/\r?\n/u).map((row) => row.trimEnd());
+  const shows = async (marker: string, times = 1) => await waitFor(async () =>
+    (await rows()).filter((row) => row === marker).length >= times ? true : undefined) === true;
+  const report = (key: string, works: boolean) => print(`INFO ${key} through pane.input ${works ? "works" : "does not work"}\n`);
+  const left = "\u001b[D";
+  const right = "\u001b[C";
+
+  await input("echo cairn-enter\r");
+  report("Enter", await shows("cairn-enter"));
+  await input(LONG_COMMAND);
+  await longRunning(harness, pane.paneId);
+  await input("\u0003");
+  await input("echo cairn-interrupted\r");
+  report("Ctrl+C on a running command", await shows("cairn-interrupted"));
+  await input("echo cairn-kill zzz" + left.repeat(4) + "\u000b\r");
+  report("Ctrl+K", await shows("cairn-kill"));
+  await input("echo cairn-up\r");
+  await shows("cairn-up");
+  await input("\u001b[A\r");
+  report("Up", await shows("cairn-up", 2));
+  await input("echo cairn-first\r");
+  await input("echo cairn-second\r");
+  await shows("cairn-second");
+  await input("\u001b[A\u001b[A\u001b[B\r");
+  report("Down", await shows("cairn-second", 2));
+  await input("echo cairn-rd" + left.repeat(2) + "lef" + right.repeat(2) + "ok\r");
+  report("Left and Right", await shows("cairn-lefrdok"));
+  const home = await homeSequence(async (text) => { await input(text); }, shows, print);
+  report("Home", home !== undefined);
+  await input("eecho cairn-delete" + (home ?? "") + "\u001b[3~\r");
+  report("Delete", await shows("cairn-delete"));
+
+  const scratch = mkdtempSync(join(tmpdir(), "cairn-keys-"));
+  try {
+    writeFileSync(join(scratch, "cairn-tab-target"), "");
+    await input(`echo ${join(scratch, "cairn-tab-ta")}\t\r`);
+    report("Tab", await waitFor(async () => (await rows()).some((row) => !row.includes("echo ") && row.endsWith("cairn-tab-target"))
+      ? true : undefined) === true);
+    await input("echo cairn-before-clear\r");
+    await shows("cairn-before-clear");
+    await input("\u000c");
+    report("Ctrl+L", await waitFor(async () => {
+      const screen = (await harness.action("pane.read", { ...target, source: "visible", lines: 40 })).result?.text;
+      return typeof screen === "string" && !screen.includes("cairn-before-clear") ? true : undefined;
+    }) === true);
+    const reader = join(scratch, "raw-reader.mjs");
+    writeFileSync(reader, RAW_READER);
+    await input(`${windows ? "& " : ""}"${process.execPath}" "${reader}"\r`);
+    await shows("cairn-raw-ready");
+    // The reader asks for bracketed paste, so a wrapped write shows the paste markers 1b5b3230307e.
+    await input("ab\rcd\tq");
+    const hex = await waitFor(async () => {
+      const got = (await rows()).filter((row) => row.startsWith("cairn-hex=")).map((row) => row.slice("cairn-hex=".length)).join("");
+      return got.includes("71") ? got : undefined;
+    });
+    print(`INFO pane.input sent 61620d63640971, a raw reader that asked for bracketed paste got ${hex ?? "nothing"}\n`);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/** Returns the exit code. It closes its own workspaces however the checks end. */
+export async function runClose(harness: Harness, print: (text: string) => void): Promise<number> {
+  const opened: string[] = [];
+  let failures = 0;
+  let completed = false;
+  const check: Check = (name, passed, detail = "") => {
+    if (!passed) failures += 1;
+    print(`${passed ? "PASS" : "FAIL"} ${name}${detail === "" ? "" : `: ${detail}`}\n`);
+  };
+  try {
+    await closeChecks(harness, opened, check);
+    await measureKeys(harness, opened, print);
+    completed = true;
+  } finally {
+    await closeOpened(harness, opened, check);
+    await harness.stop();
+    const verdict = failures === 0 ? "ALL PASSED" : `${failures} FAILED`;
+    print(`${completed ? verdict : `STOPPED before every check ran, ${failures} FAILED`}\n`);
+  }
+  return failures === 0 ? 0 : 1;
+}
+
 if (import.meta.main) {
   // A lane's shell may already set this, which the installed connector's does not and a new pane never inherits.
   if (process.env.GH_CONFIG_DIR !== undefined) {
     delete process.env.GH_CONFIG_DIR;
     process.stdout.write("INFO dropped GH_CONFIG_DIR from this process before starting the connector\n");
   }
-  process.exitCode = await runLive(await startHarness(), (text) => process.stdout.write(text));
+  const print = (text: string) => { process.stdout.write(text); };
+  const code = await runLive(await startHarness(), print);
+  process.exitCode = await runClose(await startHarness(), print) || code;
 }

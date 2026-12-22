@@ -949,6 +949,30 @@ void test("on Windows, a process that cannot be confirmed as the pane's own is l
   assert.deepEqual(ended, [], "a reused or unproven pid would end a process outside the pane");
 });
 
+void test("on Windows, a terminal close ends what outlives it in every pane of the workspace", async () => {
+  const { executor, link, replies, tableReads, statusReads, client, ended } = world({ windows: true });
+  executor.receive(request("terminal.close", { id: "one", paneId: "w1:p1", expectedTerminalId: "term-a" }, 5_000), link);
+  const pane = { pane_id: "w1:p1", terminal_id: "term-a", workspace_id: "w1" };
+  client.calls[0]?.resolve({ panes: [pane, { ...pane, pane_id: "w1:p2", terminal_id: "term-b" }] });
+  await turns(10);
+  client.calls[1]?.resolve({ workspaces: [{ workspace_id: "w1", label: "cairn-terminal-one" }] });
+  await turns(10);
+  const shells = [11844, 12844];
+  const table = tableOk([row(900, 1, "herdr.exe"), ...shells.map(pid => row(pid, 900, "powershell.exe"))]);
+  client.calls.slice(2).forEach((call, index) => call.resolve({ process_info: { shell_pid: shells[index], foreground_processes: [] } }));
+  tableReads.forEach(read => read.resolve(table));
+  await turns(20);
+  client.calls[4]?.resolve({});
+  await turns(10);
+  statusReads.forEach(read => read.resolve({ status: "read",
+    rows: read.pids.map(pid => ({ pid, kind: "identity" as const, startedAtMs: pid * 1_000 })) }));
+  await turns(20);
+  assert.deepEqual(client.calls.map(call => call.method),
+    ["pane.list", "workspace.list", "pane.process_info", "pane.process_info", "workspace.close"]);
+  assert.deepEqual(ended.map(target => target.pid).sort(), shells);
+  assert.equal(replies[0]?.outcome, "ok");
+});
+
 void test("Windows close reports the requested agent and process limit from one table", async () => {
   for (const shape of ["over-limit", "within-limit", "agent-unread"] as const) {
     const { executor, link, replies, tableReads, statusReads, client } = world({ windows: true });

@@ -2519,6 +2519,7 @@ void test("an expected terminal id survives parsing on every frame that carries 
     "pane.read": { paneId: "p", source: "visible", lines: 10 },
     "pane.close": { paneId: "p" },
     "pane.resize": { paneId: "p", columns: 100, rows: 30 },
+    "terminal.close": { id: "one", paneId: "p" },
   };
   for (const [action, payload] of Object.entries(payloads)) {
     const frame = { ...base, action, payload: { ...payload, expectedTerminalId: "term-a" } };

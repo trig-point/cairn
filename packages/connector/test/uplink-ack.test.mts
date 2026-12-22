@@ -76,7 +76,7 @@ const TRANSCRIPT_ACTIONS: readonly string[] = ["transcript.read", "transcript.it
 // Hello flags let older sidecars continue to parse the capability list.
 const FLAG_OFFERED_ACTIONS: readonly string[] = [
   "agent.rename", "agent.parent.set", "agent.start.attempt", "bulk-move.hold", "review-round.write",
-  "corpus.approval.read", "corpus.approval.save", "review-round.checkpoint", "terminal.open", "terminal.list",
+  "corpus.approval.read", "corpus.approval.save", "review-round.checkpoint", "terminal.open", "terminal.list", "terminal.close",
 ];
 // Test contract corrected because: the past-conversation list is offered only by a connector with a
 // session lister, which these connectors are not (CAI-2459).
@@ -331,6 +331,7 @@ void test("an installed executor advertises directory.list with a configured roo
     assert.equal(hello.type, "connector.hello");
     if (hello.type === "connector.hello") {
       assert.equal(hello.terminals, true);
+      assert.equal(hello.terminalClose, true);
       assert.deepEqual(
         hello.capabilities,
         UPLINK_ACTION_NAMES.filter((actionName) => !NOT_OFFERED_HERE.includes(actionName)),
