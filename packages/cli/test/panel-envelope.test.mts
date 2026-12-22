@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { defaultReviewPanelSeats, reviewPanelRoster } from "@cairn/critic-harness";
+import { defaultReviewPanelSeats, pausedSeatIds, reviewPanelRoster } from "@cairn/critic-harness";
 import { buildPanelEnvelope, writeSeatSidecar, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 
 void test("the full roster adds the new gateway models and keeps Ember opt-in", () => {
@@ -79,8 +79,9 @@ void test("fails an all-CLI panel without a reviewed majority", () => {
   }
 });
 
-void test("the full roster replaces Carbon with Neon and drops the Ergo seat", () => {
-  const neon = defaultReviewPanelSeats.find(seat => seat.id === "gemini-4-neon");
+void test("the roster keeps Neon, defaults to it only when it is not paused, and drops Carbon and Ergo", () => {
+  assert.equal(defaultReviewPanelSeats.some(seat => seat.id === "gemini-4-neon"), !pausedSeatIds.includes("gemini-4-neon"));
+  const neon = reviewPanelRoster.find(seat => seat.id === "gemini-4-neon");
   assert.deepEqual(neon, {
     id: "gemini-4-neon", callerId: "gemini-4-neon", displayName: "Gemini 4 Neon",
     kind: "direct", provider: "gemini", model: "gemini-4-neon", effort: "xhigh", tokens: 65_536,

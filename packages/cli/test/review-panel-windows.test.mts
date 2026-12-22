@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ReviewAdmission, reviewPanelProfile } from "@cairn/critic-harness";
+import { pausedSeatIds, ReviewAdmission, reviewPanelProfile, reviewPanelRoster } from "@cairn/critic-harness";
 import { activateReviewAdmission } from "../src/review-panel/activate.ts";
 import { runCalibrationCommand } from "../src/review-panel/calibration.ts";
 import { launchSeat, panelPreparationGate, panelSeatGate, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
@@ -38,15 +38,16 @@ void test("A failed Windows seat preparation leaves another seat running", async
   assert.equal(panel.signal.aborted, false);
 });
 
-void test("Windows panel defaults to the CLI seats and Gemini Neon", windows, () => {
+void test("Windows panel defaults to the CLI seats and any direct seat that is not paused", windows, () => {
   const args = ["--prompt-file", "focus.md", "--request-id", "fixture-round"];
   const parse = (...extra: string[]) => {
     const options = parseReviewPanelOptions([...args, ...extra]);
     assert.ok(options !== "help");
     return options.seats.map(seat => seat.id);
   };
-  assert.deepEqual(parse(), ["codex-gpt-6.2-sol", "gemini-4-neon", "sonnet", "conventions"]);
-  assert.deepEqual(parse("--exclude", "sonnet"), ["codex-gpt-6.2-sol", "gemini-4-neon", "conventions"]);
+  const neon = pausedSeatIds.includes("gemini-4-neon") ? [] : ["gemini-4-neon"];
+  assert.deepEqual(parse(), ["codex-gpt-6.2-sol", ...neon, "sonnet", "conventions"]);
+  assert.deepEqual(parse("--exclude", "sonnet"), ["codex-gpt-6.2-sol", ...neon, "conventions"]);
   assert.deepEqual(parse("--include", "musewonder-1.0"), ["musewonder-1.0"]);
 });
 
@@ -69,12 +70,14 @@ void test("Windows seat transport refusal settles only the seat and admission fa
 
 void test("Windows panel names missing owner handoff and the deferred gateway route", windows, async context => {
   const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "fixture-round",
-    "--include", "gemini-4-neon,qwen3.8"]);
+    "--include", "qwen3.8"]);
   assert.ok(options !== "help");
+  const seats = reviewPanelRoster.filter(seat => seat.id === "gemini-4-neon" || seat.id === "qwen3.8-gw");
+  assert.equal(seats.length, 2);
   const seatContext = { repo: process.cwd(), head: "", baseRef: "", prompt: "", timeoutMs: 1, signal: context.signal,
     processGate: () => assert.fail("Unavailable API seat entered admission") };
-  const profile = reviewPanelProfile({ seatIds: options.seats.map(seat => seat.id) });
-  for (const seat of options.seats) {
+  const profile = reviewPanelProfile({ seatIds: seats.map(seat => seat.id) });
+  for (const seat of seats) {
     const result = await launchSeat(seat, seatContext, options, { direct: undefined, gateway: undefined }, profile);
     assert.deepEqual(result.outcome, { status: "unavailable", reason: seat.kind === "gateway"
       ? "Windows gateway review seats require PR 2" : "Seat credential handoff is unavailable" });
@@ -109,7 +112,7 @@ void test("Windows CLI panel parsing refuses timeout beyond the job owner's two-
   assert.ok(allowed !== "help");
   assert.equal(allowed.timeoutMs, 7_200_000);
   assert.throws(() => parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "fixture-round",
-    "--timeout-ms", "7200000"]), /--timeout-ms must be between 1 and 1200000/u);
+    "--include", "qwen3.8", "--timeout-ms", "7200000"]), /--timeout-ms must be between 1 and 1200000/u);
   assert.throws(() => parseReviewPanelOptions([...args, "7200001"]), /--timeout-ms must be between 1 and 7200000/u);
 });
 

@@ -5,8 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { approachVerdict, classifyCompletedReview, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
-  type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
+import { approachVerdict, classifyCompletedReview, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
+  refusePausedSeats, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
@@ -200,6 +200,19 @@ void test("Ember remains selectable by its caller ID", () => {
   const ember = parseReviewPanelOptions([...args, "--include", "ember1"]);
   if (ember === "help") assert.fail("Expected review options");
   assert.deepEqual(ember.seats.map(seat => seat.id), ["ember1-gw"]);
+});
+
+void test("a paused seat is refused by name in review and approach modes and stays excludable", { skip: pausedSeatIds.length === 0 && "No seat is paused" }, () => {
+  const args = ["--prompt-file", "focus.md", "--request-id", "paused-seats"];
+  for (const include of ["gemini-4-neon", "sonnet, gemini-4-neon"]) {
+    assert.throws(() => parseReviewPanelOptions([...args, "--include", include]), /^Error: Seat gemini-4-neon is paused; remove it from --include$/u);
+  }
+  assert.throws(() => parseApproachOptions([...approachArgs("brief.md", "paused-approach"), "--include", "gemini-neon"]),
+    /^Error: Seat gemini-neon is paused; remove it from --include$/u);
+  const options = parseReviewPanelOptions([...args, "--exclude", "gemini-4-neon"]);
+  if (options === "help") assert.fail("Expected review options");
+  assert.ok(options.seats.every(seat => seat.id !== "gemini-4-neon"));
+  assert.doesNotThrow(() => refusePausedSeats(["gemini-4-neon"], []));
 });
 
 void test("retired gateway IDs remain accepted only as exclusions", () => {

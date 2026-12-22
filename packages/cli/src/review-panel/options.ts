@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { defaultReviewPanelSeats, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
+import { defaultReviewPanelSeats, refusePausedSeats, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
 import type { PanelEnvelope } from "./panel-envelope.ts";
 
 const windowsCredentialOwner = "cairn-review-credential-owner.cmd";
@@ -104,6 +104,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   if (!promptFile?.trim()) throw new Error("--prompt-file is required");
   const requestId = requestIdOption(values["request-id"]);
   const include = seatFilters(values.include, "include");
+  refusePausedSeats(include);
   const exclude = seatFilters(values.exclude, "exclude");
   const seats = selectPanelSeats(include, exclude);
   if (!seats.length) throw new Error("Review panel selection is empty");
