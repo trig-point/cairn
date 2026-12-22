@@ -37,8 +37,8 @@ Mutation testing remains paused until Web V1 ships under the active operator rul
 ## 4. Review shares on every fleet machine
 
 - [x] 4.1 Add an installed review-share command that runs a round's share of seats at an exact PR head on any fleet machine and streams back a result bundle
-- [ ] 4.2 OPS (no PR): run review shares on the M1, recorded in the M5 store with their seat artifacts (CAI-5063, canceled in Linear)
-- [ ] 4.3 OPS (no PR): run review shares in the Windows host's WSL through the installed command, so split rounds stop using the hand-built WSL panel script (CAI-5064, canceled in Linear)
+- [x] 4.2 OPS (no PR): run review shares on the M1, recorded in the M5 store with their seat artifacts (CAI-5063); canceled in Linear, no PR
+- [x] 4.3 OPS (no PR): run review shares in the Windows host's WSL through the installed command, so split rounds stop using the hand-built WSL panel script (CAI-5064); canceled in Linear, no PR
 - [ ] 4.4 Run a remote Codex seat on a fleet machine (the M1 first) in Cairn's review panel, so rounds after the review switch use more than the M5
 - [x] 4.6 Take a remote Codex share's disable list from the installed release's own value, so the two lists cannot drift (CAI-5564, agent-config #576 merged, 0132990c6)
 - [x] 4.7 Show a legacy-encoded (non UTF-8) diff to a remote Codex share losslessly, or refuse it visibly
@@ -97,7 +97,7 @@ Tasks 6.2 and 6.4 follow the first runner task (6.1), and 6.4 also needs the sub
 - [ ] 7.4 OPS (no PR): run review shares natively on the Windows host, recorded in the M5 store with their seat artifacts
 - [ ] 7.5 OPS (no PR): run review shares natively on the member-b, recorded in the M5 store with their seat artifacts
 - [x] 7.6 Review a real PR diff with the member-b Codex seat after agent-config #336, and join codex-member-b to rounds as a remote share
-- [ ] 7.7 Run a member-b Codex review share again once the Windows system config layer is qualified, instead of refusing it on Windows (CAI-5552 canceled in Linear)
+- [x] 7.7 Run a member-b Codex review share again once the Windows system config layer is qualified, instead of refusing it on Windows (CAI-5552); canceled in Linear, no PR
 - [x] 7.8 Let a Codex review share of a large PR on native Windows review from the pinned patch file, instead of being capped at the inline prompt size
 - [x] 7.9 Record each seat's route kind and endpoint in Cairn's review run record, so seats that time out together can be diagnosed
 - [x] 7.10 Give a Codex review seat up to 20 minutes once a stalled seat is ended early (depends on: 7.1) (CAI-5770, cairn #3144 merged, 7a3b3926c)
@@ -113,7 +113,7 @@ Tasks 7.4 and 7.5 follow the share command (4.1) and the Windows sync (7.3), and
 
 ## 8. Fleet machine upkeep
 
-- [ ] 8.1 Write a small sync status file from the host Mac each run, and copy it with scp in the M5 freshness check (CAI-5313, canceled in Linear: superseded by CAI-5457)
+- [x] 8.1 Write a small sync status file from the host Mac each run, and copy it with scp in the M5 freshness check (CAI-5313); canceled in Linear, no PR: superseded by CAI-5457
 - [x] 8.2 Check in setup on a lane machine that git user.name and user.email resolve and long paths are on, and stop with one line naming the commands when they do not
 - [x] 8.3 Keep the Codex composer tests' feed open through the Answer regression, fix the 0.159 fixture notes, and classify a real modal-over-composer capture as not idle
 - [x] 8.4 Gate the new Git refusal causes on host support, so a member ahead of its host gets a clean refusal at hello instead of a dropped control leg
@@ -125,8 +125,8 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 ## 9. Open tickets added to the keel on Dec 18
 
 - [x] 9.1 The M1 can record review rounds: cairn review-request there returns a result, instead of "not-configured" for a missing reviewHistory section (CAI-5887, Done with no PR: its premise was met by CAI-5893, cairn #2922 merged, aaae79c90, and CAI-5903, cairn #2945 merged, 92433921a)
-- [ ] 9.2 After a judge's connector is killed mid-score, the next judge on that machine runs once its seat children have ended, instead of refusing until reboot on an unresolved paid row (CAI-5932)
-- [ ] 9.3 A judge claim held by another machine expires shortly after its round cap, instead of blocking every other machine's judge on that round for an hour (CAI-5933, canceled in Linear)
+- [x] 9.2 After a judge's connector is killed mid-score, the next judge on that machine runs once its seat children have ended, instead of refusing until reboot on an unresolved paid row (CAI-5932, trig-point/cairn-private-archive#3162 merged, 14e3c4deb)
+- [x] 9.3 A judge claim held by another machine expires shortly after its round cap, instead of blocking every other machine's judge on that round for an hour (CAI-5933); canceled in Linear, no PR
 - [ ] 9.4 Move modelRelay.review.providerNodeId and canonical review store off work-only host Mac (mac) onto a personal fleet host (the M5 or the Windows host) (CAI-6053)
 - [ ] 9.5 OPS (no PR): enroll subscriptionJudge on the review members so review_judge_round runs and panel rounds are filtered (CAI-6108)
 - [x] 9.6 The move-pr-review-service keel has a row and a ticket key for every open ticket in PR review service on every fleet machine (CAI-6171, cairn #3136 merged, a742ac524)
@@ -135,7 +135,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 
 - [ ] 10.1 Cairn's review panel adds an opt-in Codex seat on the M1 test Mac and records its verdict, route and pins like a local seat (CAI-5598 PR 2b) (CAI-6191)
 - [ ] 10.2 A Muse review seat on native Windows runs a Muse build qualified from a trusted artifact reference (CAI-6199)
-- [ ] 10.3 A Windows member's LOCALAPPDATA Cairn folder is left protected and user-only by install and repair, so native review jobs can stage on the Windows test machine (CAI-6221)
+- [x] 10.3 A Windows member's LOCALAPPDATA Cairn folder is left protected and user-only by install and repair, so native review jobs can stage on the Windows test machine (CAI-6221, trig-point/cairn-private-archive#3165 merged, 5565e95d1)
 - [x] 10.4 The panel runner's driver writes one stage lifecycle record, and the restage guard refuses to remove a stage only while that record says the round is live (CAI-6211) (container, closed when 10.5 to 10.7 finished)
 - [x] 10.5 One shared process identity check, the stage lifecycle record module, and the restage guard with its mark-ended way out (CAI-6211 PR 1) (CAI-6226, agent-config #606 merged, c43fbae5d)
 - [x] 10.6 The panel runner's driver writes the stage lifecycle record at start and every exit, and the judge moves an awaiting-judge record to ended (CAI-6211 PR 2) (CAI-6227, agent-config #609 merged, 2bb20e701)
@@ -145,11 +145,11 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [ ] 10.10 On macOS, a review seat's descendants stay attributable after their intermediate parent exits, so paid recovery is not fenced by a new-session child (CAI-6225)
 - [x] 10.11 The move-pr-review-service keel has a row for every open ticket in PR review service on every fleet machine (Dec 19 additions) (CAI-6239, cairn #3173 merged, a18aedf8b)
 - [ ] 10.12 A stage stays protected while Cairn's judge round outlives the runner's judge wrapper, until Cairn reports the round settled (CAI-6245)
-- [ ] 10.13 The move-pr-review-service keel ticks the finished CAI-6211 chain and has a row for CAI-6245 (CAI-6246)
-- [ ] 10.14 Flake: critic-harness "a gateway seat with a view reads a view file through the harness" fails on a PR CI run with "Seat route listener could not be confirmed" (CAI-6247)
-- [ ] 10.15 Flake: critic-harness seat-launcher.test.mts finishes on GitHub-hosted ubuntu-latest, instead of stalling to the 150 s file limit with no test reported (CAI-6325)
+- [x] 10.13 The move-pr-review-service keel ticks the finished CAI-6211 chain and has a row for CAI-6245 (CAI-6246, trig-point/cairn-private-archive#3178 merged, bb45ee7c9)
+- [x] 10.14 Flake: critic-harness "a gateway seat with a view reads a view file through the harness" fails on a PR CI run with "Seat route listener could not be confirmed" (CAI-6247, trig-point/cairn-private-archive#3214 merged, 5645acd4a)
+- [x] 10.15 Flake: critic-harness seat-launcher.test.mts finishes on GitHub-hosted ubuntu-latest, instead of stalling to the 150 s file limit with no test reported (CAI-6325, cairn #7 merged, e7b21020e)
 - [x] 10.16 After a connector dies during a paid judge round, the next review panel on that machine runs once the round's processes are gone, without a reboot (CAI-6442)
-- [ ] 10.17 agent-config: Codex and Claude review seats find the connector behind Cairn's log writer on macOS and Linux, instead of failing "No reply" on every panel (CAI-6478)
+- [x] 10.17 agent-config: Codex and Claude review seats find the connector behind Cairn's log writer on macOS and Linux, instead of failing "No reply" on every panel (CAI-6478, agent-config #628 merged, b1a9eab18)
   - Standard. Cairn 1d43a9b2f starts macOS and Linux services through its log writer.
 - [ ] 10.18 agent-config: the review launcher gives native Windows its Claude and Gemini seats, instead of refusing every panel on jetragon with 1 of 5 seats (CAI-6479)
   - Standard. Seen on jetragon on Dec 21, when no other machine could review.
