@@ -36,12 +36,13 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
 
 ## 4. Live hovers
 
-- [ ] 4.1 SPIKE (no PR): Design round for the hovers, for the operator to pick
+- [x] 4.1 SPIKE (no PR): Design round for the hovers, for the operator to pick
+  Picked on Dec 22: the detailed design on desktop, the compact one on a touch screen (design.md, decision 12).
   Two mockups of the ticket, pull request, commit and agent hovers, with loading, stale, refused and offline states, light and dark. Done when the operator has picked.
 - [ ] 4.2 Show a ticket's live facts on its link
-  Built in the package on the picked design, with the page's side of the request from 3.1. It shares the definition popover's timing, escape and leave behaviour. Focus differs: a definition opens on Enter, while here Enter follows the link and resting on it with the keyboard opens the hover. Tests: showing a message sends no lookup and a hover sends one; a link that scrolls under a still mouse sends none; keyboard focus that stays sends one, tabbing past sends none, and Enter follows the link; the hover shows the facts and their age; a refused or slow lookup says so and the link still opens; a tap follows the link and sends none.
+  Built in the package on the picked design, with the page's side of the request from 3.1. It shares the definition popover's timing, escape and leave behaviour. Focus differs: a definition opens on Enter, while here Enter follows the link and resting on it with the keyboard opens the hover. Tests: showing a message sends no lookup and a hover sends one; a link that scrolls under a still mouse sends none; keyboard focus that stays sends one, tabbing past sends none, and Enter follows the link; the hover shows the facts and their age; a refused or slow lookup says so and the link still opens; on a touch screen a tap opens the compact box, sends one lookup and leaves the page where it is, and the box's bottom row opens the link; neither box changes size when the facts arrive.
 - [ ] 4.3 Show a pull request's and a commit's live facts on their links
-  Two more bodies on the hover from 4.2, with the page's side of the requests from 3.2 and 3.3. Tests: checks and reviews show for an open pull request; a commit shows the first line of its message, its author and date; the offline state leaves both links working.
+  Two more bodies on the hover from 4.2, with the page's side of the requests from 3.2 and 3.3. Tests: checks and reviews show for an open pull request, in both boxes; a commit shows the first line of its message, its author and date; the offline state leaves both links working.
 - [ ] 4.4 Link an agent's name to its page, with what it is doing on hover
   One more entry in the list and one more hover body, from the live agents the page already holds and passes in. Tests: one live match links and shows its machine and state; two matches or none stay plain text; an agent that has left stays plain text.
 

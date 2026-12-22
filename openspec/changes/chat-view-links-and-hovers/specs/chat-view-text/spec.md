@@ -63,7 +63,7 @@ The connector SHALL send the repository it verified when it started an agent as 
 
 ### Requirement: The host looks up one item only when the operator asks
 
-The host SHALL answer a request for the facts of one ticket, one pull request or one commit. The page SHALL send that request only when the operator moves the pointer onto the link and rests there, or rests on it with the keyboard. Showing a message, a link scrolling under a still pointer, tabbing past a link and a tap SHALL send nothing. The host SHALL refuse, without calling Linear or GitHub, a ticket whose team is not in exactly one connected workspace, a commit that is not 7 to 40 hex characters, and a repository unless a live agent was started in it, or Tracked Work stores it as a project's Keel source or as a pull request link of a completed ticket. It SHALL decide this at each request, before using a kept answer. It SHALL read a repository only with the key saved for that repository's owner. It SHALL answer only a live operator, never a lane or an automation.
+The host SHALL answer a request for the facts of one ticket, one pull request or one commit. The page SHALL send that request only when the operator moves the pointer onto the link and rests there, rests on it with the keyboard, or taps it on a touch screen. Showing a message, a link scrolling under a still pointer and tabbing past a link SHALL send nothing. The host SHALL refuse, without calling Linear or GitHub, a ticket whose team is not in exactly one connected workspace, a commit that is not 7 to 40 hex characters, and a repository unless a live agent was started in it, or Tracked Work stores it as a project's Keel source or as a pull request link of a completed ticket. It SHALL decide this at each request, before using a kept answer. It SHALL read a repository only with the key saved for that repository's owner. It SHALL answer only a live operator, never a lane or an automation.
 
 #### Scenario: A message full of references
 
@@ -96,7 +96,12 @@ A lookup SHALL return a fixed set of short fields and the time they were read, a
 
 ### Requirement: A hover shows live facts and never blocks the link
 
-Hovering or focusing a ticket link SHALL show its title and status; a pull request link its title, state, checks and reviews; a commit link the first line of its message, its author and date. Each SHALL show how old the facts are. A tap SHALL follow the link. A slow, refused or failed lookup SHALL leave a link that opens.
+Hovering or focusing a ticket link SHALL show its title and status; a pull request link its title, state, checks and reviews; a commit link the first line of its message, its author and date. Each SHALL show how old the facts are. A desktop pointer or keyboard SHALL open the detailed box. On a touch screen a tap SHALL open the compact box, and the box SHALL hold the link. A slow, refused or failed lookup SHALL leave a link that opens.
+
+#### Scenario: A tap on a phone
+
+- **WHEN** the operator taps a ticket link on a touch screen
+- **THEN** the compact box opens with the link in it, and the page stays where it is
 
 #### Scenario: The host is offline
 
