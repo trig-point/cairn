@@ -62,6 +62,7 @@ function rig(options: Readonly<{ ready?: boolean; refusedVersion?: number; upgra
     readyLink: () => (state.ready ? link : undefined),
     refusedPlaneVersion: () => state.refusedVersion,
     knowledgeRecordUpgrade: () => options.upgrade,
+    knowledgeReadUpgrade: () => options.upgrade,
     timer,
     replyTimeoutMs: REPLY_TIMEOUT_MS,
     readinessWaitMs: READINESS_WAIT_MS,
@@ -92,6 +93,17 @@ void test("a missing member or sidecar capability refuses before the connector s
     assert.deepEqual(result.result, {outcome: "error", code: "knowledge-record-upgrade-required",
       message: `Upgrade ${upgrade} to record knowledge. Nothing was sent.`});
     assert.equal(result.sent, false);
+  }
+});
+
+void test("a missing member or sidecar capability refuses a knowledge read before it is sent", async () => {
+  for (const upgrade of ["this machine's connector", "the sidecar"]) {
+    const {requester, link} = rig({upgrade});
+    const result = await requester.relayRead({relay: 1, type: "connector.corpus.read", requestId: "local-read",
+      canonicalNodeId: "canonical-node", tool: "knowledge_read", arguments: {topic: {name: "Consensus"}}});
+    assert.deepEqual(result.result, {outcome: "refused", refusal: "knowledge-read-upgrade-required",
+      message: `Upgrade ${upgrade} to read knowledge. Nothing was sent.`});
+    assert.deepEqual(link.reads, []);
   }
 });
 

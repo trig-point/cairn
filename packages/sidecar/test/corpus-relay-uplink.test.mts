@@ -115,6 +115,7 @@ function dialLeg(memory: MemoryUplink, credential: MachineCredential, options: R
   protocolVersion?: number;
   capabilities?: readonly string[];
   knowledgeRecord?: true;
+  knowledgeRead?: true;
   onFrame?: (frame: SidecarToConnectorFrame, leg: RawLeg) => void;
 }> = {}): RawLeg {
   const socket = memory.dialRawLeg(credential.secret);
@@ -170,6 +171,7 @@ function dialLeg(memory: MemoryUplink, credential: MachineCredential, options: R
     daemonProtocolVersion: 20,
     ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
     ...(options.knowledgeRecord === true ? {knowledgeRecord: true} : {}),
+    ...(options.knowledgeRead === true ? {knowledgeRead: true} : {}),
   }));
   return leg;
 }
@@ -211,7 +213,7 @@ class CanonicalConnector {
   public dial(memory: MemoryUplink, protocolVersion?: number, advertisesKnowledge = true): RawLeg {
     const leg = dialLeg(memory, CANONICAL, {
       capabilities: ["corpus.write"],
-      ...(advertisesKnowledge ? {knowledgeRecord: true} : {}),
+      ...(advertisesKnowledge ? {knowledgeRecord: true, knowledgeRead: true} : {}),
       ...(protocolVersion === undefined ? {} : { protocolVersion }),
       onFrame: (frame, owner) => {
         if (frame.type === "connector.corpus.serve") {
@@ -511,6 +513,28 @@ void test("a member's read reaches the canonical leg under a sidecar-minted ID a
     } } });
     assert.deepEqual(await readOutcome(member, "read-1"), ANSWERED);
   }, "read route");
+});
+
+void test("a knowledge read reaches only a canonical connector that offered to read knowledge", async () => {
+  for (const offered of [false, true]) {
+    await withBoundedUplinkFixture((register) => world(register, {}, null), async ({ memory, canonical }) => {
+      canonical.dial(memory, undefined, offered);
+      const member = dialLeg(memory, MEMBER, {knowledgeRead: true});
+      becomeControl(member);
+      member.send(readFrame("knowledge", { tool: "knowledge_read", arguments: { topic: { name: "Consensus" } } }));
+      if (offered) {
+        const [serve] = await canonical.served(1);
+        assert.equal(serve!.tool, "knowledge_read");
+        canonical.answer(0, ANSWERED);
+        assert.deepEqual(await readOutcome(member, "knowledge"), ANSWERED);
+      } else {
+        assert.deepEqual(await readOutcome(member, "knowledge"), { outcome: "refused", refusal: "knowledge-read-upgrade-required",
+          message: `Upgrade the connector on corpus host ${CANONICAL.nodeId} to read knowledge. Nothing was sent.` });
+        assert.deepEqual(canonical.serves, []);
+      }
+      assert.ok(member.received.some((frame) => frame.type === "connector.hello.ack" && frame.knowledgeRead === true));
+    }, "knowledge read capability");
+  }
 });
 
 void test("eight reads stay open beside four writes, the ninth is refused at once, and a reconnect keeps the count", async () => {

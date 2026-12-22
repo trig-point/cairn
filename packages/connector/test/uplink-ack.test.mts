@@ -119,6 +119,32 @@ void test("a sidecar hello ack without knowledge capability leaves the knowledge
   } finally { await connector.stop(); }
 });
 
+void test("a knowledge read leaves only for a sidecar that acknowledged it", async () => {
+  for (const acknowledged of [false, true]) {
+    const socket = fakeSocket();
+    const sentReads = () => socket.sent.map(text => parseConnectorFrame(text)).filter(frame => frame.type === "connector.corpus.read");
+    const connector = connectorOn(socket, []);
+    try {
+      connector.start();
+      socket.open();
+      assert.partialDeepStrictEqual(parseConnectorFrame(socket.sent[0] ?? ""), {type: "connector.hello", knowledgeRead: true});
+      socket.receive(serializeFrame({type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+        nodeId: CREDENTIAL.nodeId, fence: 0, ...(acknowledged ? {knowledgeRead: true as const} : {})}));
+      const pending = connector.relayCorpusRead({relay: 1, type: "connector.corpus.read", requestId: "read-knowledge",
+        canonicalNodeId: "canonical", tool: "knowledge_read", arguments: {topic: {name: "Consensus"}}});
+      if (acknowledged) {
+        await waitUntil(() => sentReads().length === 1, "the knowledge read was not sent");
+        await connector.stop();
+        await pending;
+      } else {
+        assert.partialDeepStrictEqual((await pending).result, {refusal: "knowledge-read-upgrade-required",
+          message: "Upgrade the sidecar to read knowledge. Nothing was sent."});
+        assert.deepEqual(sentReads(), []);
+      }
+    } finally { await connector.stop(); }
+  }
+});
+
 void test("start-only checks the host capability before sending the caller request ID", async () => {
   const socket = fakeSocket();
   const request = { relay: 1, startOnly: true, requestId: "caller-canary", nodeId: CREDENTIAL.nodeId,

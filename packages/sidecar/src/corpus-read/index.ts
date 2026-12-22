@@ -17,7 +17,7 @@ type CorpusReadTimer = Readonly<{
 }>;
 
 /** The canonical host's current control leg: the identity its reply must arrive on, and its sender. */
-export type CorpusReadHost = Readonly<{ leg: object; send(frame: ConnectorCorpusServeFrame): boolean }>;
+export type CorpusReadHost = Readonly<{ leg: object; readsKnowledge?: boolean; send(frame: ConnectorCorpusServeFrame): boolean }>;
 
 type CorpusReadRouterOptions = Readonly<{
   canonicalNodeId: string;
@@ -73,6 +73,10 @@ export class CorpusReadRouter {
     const canonical = hostFor(this.#canonicalNodeId);
     // Connection loss is distinct from the connected host's reader restarting.
     if (canonical === undefined) return Promise.resolve(this.#unreachable());
+    if (frame.tool === "knowledge_read" && canonical.readsKnowledge !== true) {
+      return Promise.resolve({ outcome: "refused", refusal: "knowledge-read-upgrade-required",
+        message: `Upgrade the connector on corpus host ${this.#canonicalNodeId} to read knowledge. Nothing was sent.` });
+    }
     const requestId = randomUUID();
     this.#inFlight.set(memberNodeId, open + 1);
     return new Promise((resolve) => {

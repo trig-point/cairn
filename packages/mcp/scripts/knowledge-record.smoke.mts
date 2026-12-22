@@ -34,6 +34,17 @@ function attestation(topic: Record<string, unknown>, operationId: string) {
 	}};
 }
 
+// The read tool's own reply, so a member run proves the host derived it.
+async function assertReadsBack(client: Awaited<ReturnType<typeof connectBundle>>, topic: Record<string, unknown>, topicId: unknown): Promise<unknown> {
+	const read = await client.callTool({name: "knowledge_read", arguments: {topic}});
+	assert.notEqual(read.isError, true, JSON.stringify(read));
+	const [block] = read.content as {text: string}[];
+	const estimate = JSON.parse(block!.text) as Record<string, unknown>;
+	assert.partialDeepStrictEqual(estimate, {status: "measured", level: "fluent", subject: {kind: "topic", topicId},
+		evidence: [{evidence: query}]});
+	return estimate;
+}
+
 async function readback(root: string, topicId: string, sourceId: string): Promise<void> {
 	assert.ok(isTopicId(topicId));
 	const folder = join(root, "_knowledge");
@@ -63,6 +74,10 @@ async function relaySmoke(mode: "member" | "upgrade", configHome: string, runId:
 			assert.partialDeepStrictEqual(result.structuredContent, {code: "knowledge-record-upgrade-required",
 				message: "Upgrade this machine's connector to record knowledge. Nothing was sent."});
 			report("UPGRADE PASS", result.structuredContent);
+			const read = await client.callTool({name: "knowledge_read", arguments: {topic: {name: `Consensus relay ${runId}`}}});
+			assert.equal(read.isError, true);
+			assert.match(JSON.stringify(read.content), /\[knowledge-read-upgrade-required\] Upgrade this machine's connector to read knowledge\./u);
+			report("READ UPGRADE PASS", read.content);
 		} finally {
 			await client.close();
 		}
@@ -120,6 +135,7 @@ async function relaySmoke(mode: "member" | "upgrade", configHome: string, runId:
 			assert.partialDeepStrictEqual(retry.structuredContent, {topicId: receipt.topicId, sourceId: receipt.sourceId,
 				alreadyRecorded: true, operationId: `knowledge-smoke:${runId}:retry`});
 			report("RESUBMISSION PASS", retry.structuredContent);
+			report("MEMBER READ PASS", await assertReadsBack(client, {topic_id: receipt.topicId}, receipt.topicId));
 		} finally {
 			await client.close();
 		}
@@ -169,6 +185,7 @@ try {
 			evidence: query, event: "attested", sourceKind: "self-report", calibrationEra: false,
 		});
 		report("ATTESTATION", {topicId: firstTopic, sourceId: receipt.sourceId});
+		report("HOST READ PASS", await assertReadsBack(client, {corpus_slug: "raft"}, firstTopic));
 
 		await chmod(observationsPath, 0o444);
 		let recoveryTopic: unknown;

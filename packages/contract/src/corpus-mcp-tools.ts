@@ -24,6 +24,7 @@ export const CORPUS_MCP_TOOL_NAMES = [
   "cockpit_handoff",
   "create_handoff",
   "index_status",
+  "knowledge_read",
   "knowledge_record",
 ] as const;
 
@@ -45,6 +46,7 @@ export const CORPUS_READ_TOOL_NAMES = [
   "aidb_suggest_labels",
   "aidb_topics",
   "index_status",
+  "knowledge_read",
 ] as const satisfies readonly (typeof CORPUS_MCP_TOOL_NAMES)[number][];
 
 export type CorpusReadToolName = (typeof CORPUS_READ_TOOL_NAMES)[number];

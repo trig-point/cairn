@@ -396,3 +396,17 @@ void test("the direct receipt flag falls back only after a known pre-dispatch le
 		await legacyRelay.close();
 	}
 });
+
+void test("an older connector on this machine turns a knowledge read into an upgrade status", async () => {
+	const request: CorpusReadLocalRequest = {relay: 1, type: "connector.corpus.read", requestId: "knowledge", canonicalNodeId: "canonical-node", tool: "knowledge_read", arguments: {}};
+	// The reply main's connector listener sends for a tool name it does not know.
+	const older = {relay: 1, sent: false, result: {outcome: "error", code: "validation-failed",
+		message: "Uplink corpus read frame field tool is not one of aidb_backlinks, aidb_conventions. Nothing was sent."}};
+	const socket = new Socket();
+	socket.write = () => true;
+	const pending = exchangeCorpusReadRelay({socketPath: "unused", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 1}, request,
+		() => () => undefined, () => socket);
+	socket.emit("connect"); socket.emit("data", Buffer.from(`${JSON.stringify(older)}\n`)); socket.emit("end");
+	assert.deepEqual(await pending, {ok: false, sent: false, code: "knowledge-read-upgrade-required",
+		message: "Upgrade this machine's connector to read knowledge. Nothing was sent."});
+});

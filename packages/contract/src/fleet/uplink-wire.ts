@@ -848,6 +848,8 @@ const CORPUS_READ_REFUSAL_REASONS = [
   "read-limit-reached",
   "path-under-inbox",
   "typed-read-unavailable",
+  // Sent only for knowledge_read, so an older peer never receives it.
+  "knowledge-read-upgrade-required",
 ] as const;
 
 type CorpusReadRefusalReason = (typeof CORPUS_READ_REFUSAL_REASONS)[number];
@@ -1640,6 +1642,7 @@ export type UplinkGeometry = Readonly<{
 
 export type ConnectorHelloFrame = Readonly<{
   knowledgeRecord?: true;
+  knowledgeRead?: true;
   reviewRoundWrite?: true;
   reviewRoundCheckpoint?: typeof REVIEW_ROUND_CHECKPOINT_VERSION;
   reviewRoundReceiptLookup?: typeof REVIEW_ROUND_RECEIPT_LOOKUP_VERSION;
@@ -1715,6 +1718,7 @@ export type HelloBypass = (typeof HELLO_BYPASS_VALUES)[number];
 
 export type ConnectorHelloAckFrame = Readonly<{
   knowledgeRecord?: true;
+  knowledgeRead?: true;
   directWriteReceipts?: true;
   startRefusalCause?: true;
   museRelay?: true;
@@ -3415,6 +3419,7 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     ...directorRoleField(record),
     ...(record.directWriteReceipts === true ? { directWriteReceipts: true as const } : {}),
     ...(record.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
+    ...(record.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
     ...(record.startRefusalCause === true ? { startRefusalCause: true as const } : {}),
     ...(record.museRelay === true ? { museRelay: true as const } : {}),
     ...(record.geminiRelay === true ? { geminiRelay: true as const } : {}),
@@ -4866,13 +4871,14 @@ function managedPlacementFlags(record: Record<string, unknown>): Pick<ConnectorH
   };
 }
 
-function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "knowledgeRecord" | "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
+function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "knowledgeRecord" | "knowledgeRead" | "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
   return {
     ...(record.reviewRoundCheckpoint === REVIEW_ROUND_CHECKPOINT_VERSION ? { reviewRoundCheckpoint: REVIEW_ROUND_CHECKPOINT_VERSION } : {}),
     ...(record.reviewRoundReceiptLookup === REVIEW_ROUND_RECEIPT_LOOKUP_VERSION ? { reviewRoundReceiptLookup: REVIEW_ROUND_RECEIPT_LOOKUP_VERSION } : {}),
     ...(record.reviewRoundWrite === true ? { reviewRoundWrite: true as const } : {}),
     ...(record.directWriteReceipts === true ? { directWriteReceipts: true as const } : {}),
     ...(record.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
+    ...(record.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
     ...(record.corpusPublishApprovalAccess === true ? { corpusPublishApprovalAccess: true as const } : {}),
   };
 }

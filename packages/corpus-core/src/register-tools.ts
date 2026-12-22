@@ -13,6 +13,7 @@ import type {DirectPublishAdmission} from "./publish-policy.ts";
 import {aidbUpdate} from "./update.ts";
 import {aidbProposeTopic} from "./propose-topic.ts";
 import {createHandoff} from "./handoff.ts";
+import {knowledgeReadConfig, knowledgeReadHandler} from "./knowledge-read.ts";
 import {registerKnowledgeRecord} from "./knowledge-record.ts";
 import type {WriteDeadline} from "./stage-live.ts";
 import {findDuplicates, formatDispositionDocumentStatus, formatDispositionMatches, getBacklinks, getDoc, getGraph, getIndexStatus, lookupDisposition, searchDocs, searchRecurrence, suggestBridges, suggestLabels, type SnapshotCommit} from "./read.ts";
@@ -613,6 +614,9 @@ registerTool(
 		}
 	},
 );
+
+registerTool("knowledge_read", knowledgeReadConfig,
+	knowledgeReadHandler(async () => (await deps.resolveReadRoot()).root));
 
 registerKnowledgeRecord(server, async () => (await deps.resolveReadRoot()).root,
 	input => forwardWriteSafely(deps.forwardWrite, "knowledge_record", input));
