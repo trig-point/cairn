@@ -9,6 +9,7 @@ import {
   githubTokenReplyFrameSchema, githubTokenRequestFrameSchema, type GitHubTokenReplyFrame, type GitHubTokenRequestFrame,
 } from "../github-access.ts";
 import { machineNameSchema } from "./join.ts";
+import { KNOWLEDGE_READ_UPGRADE_REQUIRED } from "../knowledge-record.ts";
 import { agentReportFits, agentReportFrameSchema, agentReportVersionEligible, type AgentReportFrame } from "./agent-report-wire.ts";
 import { parseSignInPairReply, parseSignInPairRequest, type SignInPairReply, type SignInPairRequest } from "./sign-in-pair.ts";
 import { parseGatewayHealth, type GatewayHealth } from "./gateway-health.ts";
@@ -849,7 +850,7 @@ const CORPUS_READ_REFUSAL_REASONS = [
   "path-under-inbox",
   "typed-read-unavailable",
   // Sent only for knowledge_read, so an older peer never receives it.
-  "knowledge-read-upgrade-required",
+  KNOWLEDGE_READ_UPGRADE_REQUIRED,
 ] as const;
 
 type CorpusReadRefusalReason = (typeof CORPUS_READ_REFUSAL_REASONS)[number];

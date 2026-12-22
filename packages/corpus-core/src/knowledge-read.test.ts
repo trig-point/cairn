@@ -1,16 +1,21 @@
 import {lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {DatabaseSync} from "node:sqlite";
 import type {KnowledgeReadInput} from "@cairn/contract/fleet";
 import {
-	JsonLinesCalibrationStore, JsonLinesIdentityStore, JsonLinesObservationStore, mintTermId, mintTopicId,
+	IdentityStoreReadError, JsonLinesCalibrationStore, JsonLinesIdentityStore, JsonLinesObservationStore, mintTermId, mintTopicId,
 	recordKnowledgeStatement, type IdentityEvent,
 } from "@cairn/knowledge-model";
+import type {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
+import type {CallToolResult} from "@modelcontextprotocol/sdk/types.js";
 import {afterEach, beforeEach, expect, it, vi} from "vitest";
 
+import {shortHostname} from "./corpus-write-guard.ts";
 import {NodeCorpusWriteLock} from "./corpus-write-lock-node.ts";
 import {CorpusReadRefusedError} from "./errors.ts";
 import {knowledgeReadHandler} from "./knowledge-read.ts";
+import {registerKnowledgeRecord} from "./knowledge-record.ts";
 
 let scratch: string;
 let directory: string;
@@ -133,8 +138,43 @@ it("names a held lock and an unavailable lock instead of answering", async () =>
 	} finally {
 		await lock.release();
 	}
+	// A second connection stands in for a writer in another process, which the in-process queue cannot see.
+	const otherProcess = new DatabaseSync(join(scratch, "coordinator", "write-lock.sqlite"));
+	try {
+		otherProcess.exec("BEGIN IMMEDIATE");
+		expect(await read({topic: {name: "Raft"}})).toEqual({error: "knowledge-reader-busy"});
+	} finally {
+		otherProcess.close();
+	}
 	vi.stubEnv("CAIRN_CORPUS_WRITE_LOCK_DB", "");
 	expect(await read({topic: {name: "Raft"}})).toEqual({error: "knowledge-reader-unavailable"});
+});
+
+it("answers two overlapping reads from one process", async () => {
+	await attest();
+	const topic = {name: "Raft"};
+	const measured = {status: "measured", level: "fluent"};
+	expect(await Promise.all([read({topic}), read({topic})])).toMatchObject([measured, measured]);
+});
+
+it("lands a record started during a read", async () => {
+	await attest();
+	const configPath = join(scratch, "publisher.json");
+	await writeFile(configPath, JSON.stringify({
+		corpusHome: join(scratch, "corpus-home"), fetchIntervalMinutes: 5, freshnessWindowMinutes: 15,
+		canonical: {host: shortHostname(), authoringRoot: scratch},
+	}));
+	vi.stubEnv("AIDB_CORPUS_CONFIG", configPath);
+	let record: ((input: unknown) => Promise<CallToolResult>) | undefined;
+	const server = {registerTool: (_name: string, _config: unknown, callback: typeof record) => {record = callback;}};
+	registerKnowledgeRecord(server as unknown as McpServer, () => Promise.resolve(scratch));
+	const [answer, receipt] = await Promise.all([read({topic: {name: "Raft"}}), record!({
+		subject: {kind: "topic", topic: {name: "Raft"}}, event: "level-lowered", level: "follows", evidence: "I only follow it.",
+		context: {kind: "conversation-session", reference: "codex:later-session"},
+	})]);
+	expect(answer).toMatchObject({status: "measured"});
+	expect(receipt.isError).toBeUndefined();
+	expect(receipt.structuredContent).toMatchObject({alreadyRecorded: false});
 });
 
 it("names a damaged log and a linked folder instead of answering", async () => {
@@ -160,7 +200,10 @@ it("gives a damaged log and a refused root their own codes and records the cause
 	vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {lines.push(String(chunk)); return true;});
 	const damaged = await knowledgeReadHandler(() => Promise.resolve(scratch))({topic: {name: "Raft"}});
 	const refused = await knowledgeReadHandler(() => Promise.reject(new CorpusReadRefusedError("AUTHORING_ROOT_INVALID")))({topic: {name: "Raft"}});
+	const denied = new IdentityStoreReadError("identity.jsonl", Object.assign(new Error("denied"), {code: "EACCES"}));
+	await knowledgeReadHandler(() => Promise.reject(denied))({topic: {name: "Raft"}});
 	vi.restoreAllMocks();
+	expect(lines.join("")).toContain("(EACCES)");
 	expect(damaged).toMatchObject({structuredContent: {code: "knowledge-log-corrupt"}});
 	expect(refused).toMatchObject({structuredContent: {code: "knowledge-read-refused"}});
 	expect(JSON.stringify(refused)).toContain("(authoring-root-invalid)");

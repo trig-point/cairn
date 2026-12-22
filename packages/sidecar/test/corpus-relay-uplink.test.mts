@@ -210,10 +210,11 @@ class CanonicalConnector {
     });
   }
 
-  public dial(memory: MemoryUplink, protocolVersion?: number, advertisesKnowledge = true): RawLeg {
+  public dial(memory: MemoryUplink, protocolVersion?: number, advertisesKnowledge: boolean | "record-only" = true): RawLeg {
     const leg = dialLeg(memory, CANONICAL, {
       capabilities: ["corpus.write"],
-      ...(advertisesKnowledge ? {knowledgeRecord: true, knowledgeRead: true} : {}),
+      ...(advertisesKnowledge === false ? {} : {knowledgeRecord: true}),
+      ...(advertisesKnowledge === true ? {knowledgeRead: true} : {}),
       ...(protocolVersion === undefined ? {} : { protocolVersion }),
       onFrame: (frame, owner) => {
         if (frame.type === "connector.corpus.serve") {
@@ -518,7 +519,7 @@ void test("a member's read reaches the canonical leg under a sidecar-minted ID a
 void test("a knowledge read reaches only a canonical connector that offered to read knowledge", async () => {
   for (const offered of [false, true]) {
     await withBoundedUplinkFixture((register) => world(register, {}, null), async ({ memory, canonical }) => {
-      canonical.dial(memory, undefined, offered);
+      canonical.dial(memory, undefined, offered ? true : "record-only");
       const member = dialLeg(memory, MEMBER, {knowledgeRead: true});
       becomeControl(member);
       member.send(readFrame("knowledge", { tool: "knowledge_read", arguments: { topic: { name: "Consensus" } } }));
@@ -528,9 +529,9 @@ void test("a knowledge read reaches only a canonical connector that offered to r
         canonical.answer(0, ANSWERED);
         assert.deepEqual(await readOutcome(member, "knowledge"), ANSWERED);
       } else {
+        assert.deepEqual(canonical.serves, []);
         assert.deepEqual(await readOutcome(member, "knowledge"), { outcome: "refused", refusal: "knowledge-read-upgrade-required",
           message: `Upgrade the connector on corpus host ${CANONICAL.nodeId} to read knowledge. Nothing was sent.` });
-        assert.deepEqual(canonical.serves, []);
       }
       assert.ok(member.received.some((frame) => frame.type === "connector.hello.ack" && frame.knowledgeRead === true));
     }, "knowledge read capability");

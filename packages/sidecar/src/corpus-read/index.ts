@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import {KNOWLEDGE_READ_UPGRADE_REQUIRED} from "@cairn/contract/fleet";
 import type {
   ConnectorCorpusReadFrame,
   ConnectorCorpusServeFrame,
@@ -74,7 +75,7 @@ export class CorpusReadRouter {
     // Connection loss is distinct from the connected host's reader restarting.
     if (canonical === undefined) return Promise.resolve(this.#unreachable());
     if (frame.tool === "knowledge_read" && canonical.readsKnowledge !== true) {
-      return Promise.resolve({ outcome: "refused", refusal: "knowledge-read-upgrade-required",
+      return Promise.resolve({ outcome: "refused", refusal: KNOWLEDGE_READ_UPGRADE_REQUIRED,
         message: `Upgrade the connector on corpus host ${this.#canonicalNodeId} to read knowledge. Nothing was sent.` });
     }
     const requestId = randomUUID();

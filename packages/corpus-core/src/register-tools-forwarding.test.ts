@@ -317,6 +317,14 @@ describe("write tools and the host's forwarder", () => {
 		expect(localReads).toBe(0);
 	});
 
+	it("refuses a knowledge read with an unknown key by naming it, before any forward", async () => {
+		const connected = await connect({outcome: "local"});
+		const result = await connected.callTool({name: "knowledge_read", arguments: {topic: {name: "Raft"}, term: "quorum"}});
+		expect(result.isError).toBe(true);
+		expect(getResponseText(result)).toContain('"term"');
+		expect(readCalls).toEqual([]);
+	});
+
 	it("knowledge_record consults the write forwarder and reads do not", async () => {
 		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "absent-publisher.json"));
 		const connected = await connect({outcome: "failed", code: "internal", message: "unexpected write forwarding"});

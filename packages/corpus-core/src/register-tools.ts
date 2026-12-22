@@ -290,7 +290,7 @@ function forwardedDocumentResult(
 	return outcome.outcome === "written" ? withWrittenDocumentUrl(result, outcome.written) : result;
 }
 
-function registerTool<InputArgs extends z.ZodRawShape>(
+function registerTool<InputArgs extends z.ZodRawShape | z.ZodType>(
 	name: string,
 	config: {title: string; description: string; inputSchema: InputArgs},
 	callback: ToolCallback<InputArgs>,
@@ -298,7 +298,8 @@ function registerTool<InputArgs extends z.ZodRawShape>(
 	const readTool = CORPUS_READ_TOOL_NAMES.find((tool) => tool === name);
 	if (readTool === undefined || deps.forwardRead === undefined) return server.registerTool<z.ZodRawShape, InputArgs>(name, config, callback);
 	const routed = (async (...parameters: Parameters<ToolCallback<InputArgs>>) => {
-		const [args, extra] = parameters;
+		const [input, extra] = parameters;
+		const args = input as Readonly<Record<string, unknown>>;
 		// Forward before local formatting, which would overwrite the host's source and build identity.
 		if (readTool !== undefined && deps.forwardRead !== undefined) {
 			const answer = await deps.forwardRead(readTool, args);
@@ -311,7 +312,7 @@ function registerTool<InputArgs extends z.ZodRawShape>(
 				return {...answer.result, content: answer.result.content.map((part) => ({...part, text: `build: ${BUILD_HASH} @ ${BUILD_TIME}\n${part.text}`}))};
 			}
 		}
-		return callback(args, extra);
+		return (callback as ToolCallback<z.ZodRawShape>)(args, extra);
 	}) as ToolCallback<InputArgs>;
 	return server.registerTool<z.ZodRawShape, InputArgs>(name, config, routed);
 }

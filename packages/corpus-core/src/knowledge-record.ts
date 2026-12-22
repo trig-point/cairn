@@ -13,6 +13,7 @@ import {forwardedToolResult, type ForwardOutcome} from "./write-forwarding.ts";
 import {assertWriteAuthorized, shortHostname} from "./corpus-write-guard.ts";
 import {NodeCorpusWriteLock} from "./corpus-write-lock-node.ts";
 import {CorpusReadRefusedError, CorpusWriteRefusedError, ReadError} from "./errors.ts";
+import {runInboxPromotion} from "./inbox-promotion-queue.ts";
 import {isKnowledgePath} from "./inbox/knowledge-path.ts";
 import {assertPublisherAlive, syncPublishedDirectories} from "./publisher-durability.ts";
 import {redactSecrets} from "./redact.ts";
@@ -96,7 +97,7 @@ export async function knowledgeStores(directory: string) {
 
 async function recordOnHost(root: string, input: KnowledgeRecordInput) {
 	const authorizedRoot = await assertWriteAuthorized(root);
-	return withCorpusWriteLock(new NodeCorpusWriteLock(), `${KNOWLEDGE_DIRECTORY}/`, async () => {
+	return runInboxPromotion(() => withCorpusWriteLock(new NodeCorpusWriteLock(), `${KNOWLEDGE_DIRECTORY}/`, async () => {
 		const directory = await assertKnowledgeDirectory(authorizedRoot);
 		const {paths, ...stores} = await knowledgeStores(directory.path);
 		await assertPublisherAlive();
@@ -110,7 +111,7 @@ async function recordOnHost(root: string, input: KnowledgeRecordInput) {
 	}, (error, resource) => auditLog({
 		ts: new Date().toISOString(), tool: TOOL_NAME, source: "self-report", requested: resource, resolved: null,
 		sha256: null, outcome: "lock-release-failed", error: error instanceof Error ? error.name : "unknown",
-	}));
+	})));
 }
 
 export function knowledgeFailure(code: string, message: string, topicId: string | null = null) {

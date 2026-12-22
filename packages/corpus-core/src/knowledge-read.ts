@@ -9,6 +9,7 @@ import {
 import {shortHostname} from "./corpus-write-guard.ts";
 import {NodeCorpusWriteLock} from "./corpus-write-lock-node.ts";
 import {CorpusReadRefusedError, ReadError} from "./errors.ts";
+import {runInboxPromotion} from "./inbox-promotion-queue.ts";
 import {assertKnowledgeDirectory, KNOWLEDGE_DIRECTORY, knowledgeFailure, knowledgeStores} from "./knowledge-record.ts";
 import {redactSecrets} from "./redact.ts";
 import {auditLog} from "./stage.ts";
@@ -22,7 +23,8 @@ export const knowledgeReadConfig = {
 		"Returns level, confidence, retrievability and conflict as separate fields, with the operator's words as evidence; " +
 		"a term also returns its familiarity. A no-data status means the log does not know: it is not a low level. " +
 		"Writes nothing.",
-	inputSchema: knowledgeReadInputSchema.shape,
+	// The whole schema, not its shape: the shape alone drops an unknown key instead of refusing it.
+	inputSchema: knowledgeReadInputSchema,
 };
 
 type TopicMatch =
@@ -96,7 +98,8 @@ function answer(logs: KnowledgeLogs, input: KnowledgeReadInput, now: Date): obje
 
 /** Creates nothing: a missing folder or identity log is the normal state before the first statement. */
 async function readOnHost(root: string, input: KnowledgeReadInput): Promise<object> {
-	return withCorpusWriteLock(new NodeCorpusWriteLock({busyTimeoutMs: LOCK_WAIT_MS}), `${KNOWLEDGE_DIRECTORY}/`, async () => {
+	// The lock refuses a second holder in one process at once, so this process's own users queue for it.
+	return runInboxPromotion(() => withCorpusWriteLock(new NodeCorpusWriteLock({busyTimeoutMs: LOCK_WAIT_MS}), `${KNOWLEDGE_DIRECTORY}/`, async () => {
 		const directory = await assertKnowledgeDirectory(root);
 		if (!directory.exists) return {status: "no-data", reason: "no-knowledge-log"};
 		const {paths, identityStore, calibrationStore, observationStore} = await knowledgeStores(directory.path);
@@ -108,7 +111,7 @@ async function readOnHost(root: string, input: KnowledgeReadInput): Promise<obje
 	}, (error, resource) => auditLog({
 		ts: new Date().toISOString(), tool: "knowledge_read", source: "self-report", requested: resource, resolved: null,
 		sha256: null, outcome: "lock-release-failed", error: error instanceof Error ? error.name : "unknown",
-	}));
+	})));
 }
 
 async function isMissing(path: string): Promise<boolean> {
@@ -119,7 +122,9 @@ async function isMissing(path: string): Promise<boolean> {
 }
 
 function auditCause(error: unknown): void {
-	const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+	const code = (error as {cause?: {code?: unknown}} | null)?.cause?.code;
+	const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+	const detail = typeof code === "string" ? `${message} (${code})` : message;
 	auditLog({
 		ts: new Date().toISOString(), tool: "knowledge_read", source: "self-report", requested: `${KNOWLEDGE_DIRECTORY}/`, resolved: null,
 		sha256: null, outcome: "knowledge-log-read-failed", error: redactSecrets(detail).text,

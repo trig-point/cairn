@@ -52,7 +52,7 @@ class FakeLink implements CorpusRelayLink {
   }
 }
 
-function rig(options: Readonly<{ ready?: boolean; refusedVersion?: number; upgrade?: string }> = {}) {
+function rig(options: Readonly<{ ready?: boolean; refusedVersion?: number; upgrade?: string; readUpgrade?: string }> = {}) {
   const timer = new ManualTimer();
   const link = new FakeLink();
   const diagnostics: string[] = [];
@@ -62,7 +62,7 @@ function rig(options: Readonly<{ ready?: boolean; refusedVersion?: number; upgra
     readyLink: () => (state.ready ? link : undefined),
     refusedPlaneVersion: () => state.refusedVersion,
     knowledgeRecordUpgrade: () => options.upgrade,
-    knowledgeReadUpgrade: () => options.upgrade,
+    knowledgeReadUpgrade: () => options.readUpgrade,
     timer,
     replyTimeoutMs: REPLY_TIMEOUT_MS,
     readinessWaitMs: READINESS_WAIT_MS,
@@ -98,13 +98,15 @@ void test("a missing member or sidecar capability refuses before the connector s
 
 void test("a missing member or sidecar capability refuses a knowledge read before it is sent", async () => {
   for (const upgrade of ["this machine's connector", "the sidecar"]) {
-    const {requester, link} = rig({upgrade});
-    const result = await requester.relayRead({relay: 1,
+    const {requester, link} = rig({readUpgrade: upgrade});
+    const pending = requester.relayRead({relay: 1,
       type: "connector.corpus.read", requestId: "local-read",
       canonicalNodeId: "canonical-node", tool: "knowledge_read", arguments: {topic: {name: "Consensus"}}});
+    await settle();
+    assert.deepEqual(link.reads, []);
+    const result = await pending;
     assert.deepEqual(result.result, {outcome: "refused", refusal: "knowledge-read-upgrade-required",
       message: `Upgrade ${upgrade} to read knowledge. Nothing was sent.`});
-    assert.deepEqual(link.reads, []);
   }
 });
 
