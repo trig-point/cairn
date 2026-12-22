@@ -77,6 +77,6 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const EveryState: Story = {};
-export const PullRequest: Story = { render: () => everyState(PULL_REQUEST, "trig-point/cairn#157", pullRequest, "GitHub does not have this pull request") };
-export const FailedChecks: Story = { render: () => everyState(PULL_REQUEST, "trig-point/agent-config#629", failedDraft, "GitHub does not have this pull request") };
+export const PullRequest: Story = { render: () => everyState(PULL_REQUEST, `trig-point/cairn#${157}`, pullRequest, "GitHub does not have this pull request") };
+export const FailedChecks: Story = { render: () => everyState(PULL_REQUEST, `trig-point/agent-config#${629}`, failedDraft, "GitHub does not have this pull request") };
 export const Commit: Story = { render: () => everyState(COMMIT, "f373c26", commit, "GitHub does not have this commit") };
