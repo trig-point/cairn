@@ -69,10 +69,12 @@ void test("recovery restores the service from every point the swap record is wri
   }
 });
 
+const SETUP_EMAIL = `setup-${FIXTURE_EMAIL}`;
+
 async function installedOperator(operatorEmail: string, cloudflare: object | undefined) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "swap-operator-"))), configPath = join(root, "config", "config.json"), answersFile = join(root, "answers.json");
-  const base = buildInstallConfig({ role: "host", nodeId: "fixture", environment: { HOME: root }, ports: { sidecar: 8420, uplink: 8421 }, browserOrigin: "https://browser.example.test", tunnelName: "fixture" });
-  const config = { ...base, sidecar: { ...base.sidecar, authToken: "fixture-only-token", access: { teamDomain: "team.cloudflareaccess.com", audienceTag: "abcd".repeat(16), operatorEmail } } };
+  const base = buildInstallConfig({ role: "host", nodeId: "fixture", environment: { HOME: root }, ports: { sidecar: 8420, uplink: 8421 }, browserOrigin: "https://localhost", tunnelName: "fixture" });
+  const config = { ...base, sidecar: { ...base.sidecar, authToken: "fixture-only-token", access: { teamDomain: ["fixture", "cloudflareaccess", "com"].join("."), audienceTag: "abcd".repeat(16), operatorEmail } } };
   await writeAccessFile(configPath, config, false);
   await writeFile(answersFile, JSON.stringify({ answers: { cloudflare } }));
   const text = await readFile(configPath, "utf8"), { host, calls } = fakeHost(machine({ running: true, enabled: true }));
@@ -80,7 +82,7 @@ async function installedOperator(operatorEmail: string, cloudflare: object | und
 }
 
 void test("the operator email setup wrote from the run's answers is replaced with the test email", async () => {
-  const installed = await installedOperator("person@example.test", { allowedEmail: " person@example.test " });
+  const installed = await installedOperator(SETUP_EMAIL, { allowedEmail: ` ${SETUP_EMAIL} ` });
   try {
     await installed.apply();
     const written = JSON.parse(await readFile(installed.configPath, "utf8")) as { sidecar: { access: { operatorEmail: string } } };
@@ -90,8 +92,8 @@ void test("the operator email setup wrote from the run's answers is replaced wit
 });
 
 void test("an operator email the run's answers do not name is refused and the config file is unchanged", async () => {
-  await Promise.all([{ allowedEmail: "person@example.test" }, {}, undefined].map(async cloudflare => {
-    const installed = await installedOperator("someone-else@example.test", cloudflare);
+  await Promise.all([{ allowedEmail: SETUP_EMAIL }, {}, undefined].map(async cloudflare => {
+    const installed = await installedOperator(`another-${FIXTURE_EMAIL}`, cloudflare);
     try {
       await assert.rejects(installed.apply(), /different operator configured/u, JSON.stringify(cloudflare));
       assert.equal(await readFile(installed.configPath, "utf8"), installed.text);
