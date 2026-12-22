@@ -113,9 +113,10 @@ const READ_ARGUMENTS = new Map<string, Record<string, unknown>>(Object.entries({
 	aidb_backlinks: {relative_path: DOC_PATH}, aidb_get: {relative_path: DOC_PATH}, aidb_graph: {doc: DOC_PATH},
 	aidb_search: {query: "fixture"}, aidb_recurrence: {query: "fixture"}, aidb_disposition_lookup: {dedupe_key: "fixture"},
 	aidb_find_duplicates: {relative_path: DOC_PATH}, aidb_suggest_labels: {relative_path: DOC_PATH},
+	knowledge_read: {topic: {name: "Raft"}},
 }));
 
-void test("the twelve member reads preserve host answers and errors without reading a snapshot", async () => {
+void test("the thirteen member reads preserve host answers and errors without reading a snapshot", async () => {
 	const corpusHome = await snapshotCorpusHome("snapshot-marker-4471");
 	const home = await mkdtemp(join(tmpdir(), "cairn-mcp-home-"));
 	let fail = false;

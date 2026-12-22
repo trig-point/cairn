@@ -54,7 +54,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 
 `guardrails.yml` runs `scripts/run-guardrails.mts`, which runs every script in `scripts/guardrails/`. It checks out the default branch's copy of those scripts, so a PR cannot edit the rules it is judged by. Three guardrails run today:
 
-- `ci-layout.mts` checks the shape of the workflows: the job list in `ci.yml`, that `ci-result` needs exactly its result jobs, that test steps match `ci/targets.json`, that the Windows shards are exactly 1 to N, and that label events never rerun heavy CI.
+- `ci-layout.mts` checks the shape of the workflows: the job list in `ci.yml`, that `ci-result` needs exactly its result jobs, that test steps match `ci/targets.json`, that the Windows shards are exactly 1 to N, that label events never rerun heavy CI, and that each nightly Windows leg keeps its time limit (checked on a PR only when it changes `nightly.yml`, and on every push to main).
 - `pr-tests-lines.mts` requires a `Tests:` list in the PR body. Each test case the PR adds needs one line with six fields separated by semicolons: the case title; the behaviour; the defect class; the closest existing test (or `none` with a reason); why that test falls short; and the change that turned it red.
 - `sibling-tests.mts` stops a module from growing more test files than it had (`name.test.mts` next to `name-controls.test.mts`). When a PR merges or removes sibling files, each case they held must appear in the kept file or be listed under `Validity outcomes:` in the PR body.
 
@@ -134,7 +134,7 @@ The macOS job does not filter by package. It typechecks every package and tests 
 | | Every ready PR | Nightly only |
 |---|---|---|
 | Linux package tests | Affected packages and their dependents; all packages on a push to main | Nothing extra |
-| Windows package tests | Affected packages in six shards, only when a Windows path is touched, 12 minute step | Every package except `web` and `journeys`, listed nightly-only files included, in twelve parallel legs with a 20 minute test step each; one leg also runs the gateway supervisor tests |
+| Windows package tests | Affected packages in six shards, only when a Windows path is touched, 12 minute step | Every package except `web` and `journeys`, listed nightly-only files included, in twelve parallel legs with a 15 minute job limit and a 12 minute test step each; one leg also runs the gateway supervisor tests |
 | Windows connector restart | Not run | `windows-restart`, scheduled runs only, on a self-hosted Windows test machine |
 | macOS package tests | Every package, only when a macOS path is touched, 7 minutes per package | Every package, 10 minutes per package |
 | Journeys | Mocked-networking browser journeys and the supervisor and hosted-install unit tests | Real-process `@smoke`, `@regression` and gateway journeys |
@@ -145,6 +145,8 @@ The macOS job does not filter by package. It typechecks every package and tests 
 Nightly starts with a `select` job. A scheduled or manual run is skipped when the last completed Nightly run on that branch passed on the same commit, so an idle main is not retested. `nightly-result` fails if `windows`, `macos`, `checks` or `journeys` did not pass (and `windows-restart` on scheduled runs). Run it by hand with `windows-only` to run only the Windows legs, or with `journey-tag` set to `smoke` or `regression`.
 
 The nightly Windows tests run in the `windows-legs` matrix, listed as `windows (<leg>)`: six shards of `@cairn/cli` (two test files at a time), two each of `@cairn/sidecar` and `@cairn/connector`, one for `@cairn/corpus-core` with `@cairn/review-store`, and `rest`. `rest` is defined by exclusion, so a new package runs there. `@cairn/web` and `@cairn/journeys` run in no leg, and nightly Windows runs no typecheck. The `windows` job runs no tests: it fails unless every leg passed, and it is the job the release deploy gate and the timing report read.
+
+The `timing-comment` job summarizes the slowest leg and the 10 slowest files. It does not run on a `windows-only` dispatch, the 150 second limit is per test for Vitest files, and Linux times cover node:test files only.
 
 ### `ci/nightly-only.json`
 

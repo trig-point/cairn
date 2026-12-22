@@ -624,9 +624,17 @@ rely on the recorder for exclusion. If lock acquisition returns `BUSY`, return
 `operation_id`. If acquisition returns `UNAVAILABLE`, return `knowledge-recorder-unavailable`
 with “Nothing was written”. Record lock release failures in the audit log.
 
-Under the lock, the recorder SHALL resolve identity from the logs using `resolveSurfaceForm`
-by topic id, verified corpus slug or unique normalized name. It reuses the single match, refuses
-ambiguity as `ambiguous-topic` and refuses a conflicting slug and name as `conflicting-topic-identity`.
+Under the lock, the recorder SHALL resolve identity from the logs using `resolveSurfaceForm`, keeping
+only candidates of the kind it is looking for, by topic id, verified corpus slug or normalized name
+unique among topics (display names and aliases). It reuses the single match. A name more than one
+topic holds is refused as `ambiguous-topic`, even when the id or slug picks one of them, and a topic
+id, slug and name that name different topics are refused as `conflicting-topic-identity`. A term
+never blocks a topic. A name only a term holds is an unmatched name: beside a known topic id or slug
+the statement records against that topic, and with no such match, including an unknown slug, creating
+the topic needs confirmation, which is allowed. When such a name is refused as an unconfirmed new
+topic or an unknown topic, the message says that it is a term and in which topics, counting active
+term-in-topic pairs only. The operator's one confirmation of the statement also covers whether the
+subject is a topic or a term, and for a term which topic; no wire field carries it.
 Terms resolve by written form within the topic. The recorder may mint ids for an unknown subject
 when the statement requires it and the operator explicitly confirms any new topic. A lowering may
 only use existing identity. Before the first append, validate the exact planned records against
@@ -660,6 +668,10 @@ failure, return `knowledge-append-failed`. Return a `SourceId` only after its ob
 synced, including when re-submission finds a matching complete line from an earlier attempt.
 Re-submit under a new `operation_id`, using the returned topic id when provided. A request with
 the same id can only retrieve a retained relay result.
+
+#### Scenario: A new topic shares its name with a term
+- **WHEN** only terms hold the name and the operator has confirmed a new topic
+- **THEN** the recorder creates the topic
 
 #### Scenario: The transition is durable and the append fails
 - **WHEN** an intact observation log confirms that the exit observation is absent after the transition

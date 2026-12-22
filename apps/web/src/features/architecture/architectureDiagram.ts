@@ -41,5 +41,6 @@ export function toNode(model: ArchitectureModel, box: Box, standIn: boolean): Di
     ariaLabel: `${box.name}, ${kindText(box)}${standIn ? ", outside this view" : ""}`,
     chips: [{ text: kindText(box), tone: hasChildren(model, box.id) ? "info" : "neutral" }],
     ...(standIn ? { muted: true } : {}),
+    ...(hasChildren(model, box.id) ? { action: { text: "Parts", label: `View ${box.name} parts` } } : {}),
   };
 }

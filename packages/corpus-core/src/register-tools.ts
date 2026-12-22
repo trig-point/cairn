@@ -13,6 +13,7 @@ import type {DirectPublishAdmission} from "./publish-policy.ts";
 import {aidbUpdate} from "./update.ts";
 import {aidbProposeTopic} from "./propose-topic.ts";
 import {createHandoff} from "./handoff.ts";
+import {knowledgeReadConfig, knowledgeReadHandler} from "./knowledge-read.ts";
 import {registerKnowledgeRecord} from "./knowledge-record.ts";
 import type {WriteDeadline} from "./stage-live.ts";
 import {findDuplicates, formatDispositionDocumentStatus, formatDispositionMatches, getBacklinks, getDoc, getGraph, getIndexStatus, lookupDisposition, searchDocs, searchRecurrence, suggestBridges, suggestLabels, type SnapshotCommit} from "./read.ts";
@@ -289,7 +290,7 @@ function forwardedDocumentResult(
 	return outcome.outcome === "written" ? withWrittenDocumentUrl(result, outcome.written) : result;
 }
 
-function registerTool<InputArgs extends z.ZodRawShape>(
+function registerTool<InputArgs extends z.ZodRawShape | z.ZodType>(
 	name: string,
 	config: {title: string; description: string; inputSchema: InputArgs},
 	callback: ToolCallback<InputArgs>,
@@ -297,7 +298,8 @@ function registerTool<InputArgs extends z.ZodRawShape>(
 	const readTool = CORPUS_READ_TOOL_NAMES.find((tool) => tool === name);
 	if (readTool === undefined || deps.forwardRead === undefined) return server.registerTool<z.ZodRawShape, InputArgs>(name, config, callback);
 	const routed = (async (...parameters: Parameters<ToolCallback<InputArgs>>) => {
-		const [args, extra] = parameters;
+		const [input] = parameters;
+		const args = input as Readonly<Record<string, unknown>>;
 		// Forward before local formatting, which would overwrite the host's source and build identity.
 		if (readTool !== undefined && deps.forwardRead !== undefined) {
 			const answer = await deps.forwardRead(readTool, args);
@@ -310,7 +312,8 @@ function registerTool<InputArgs extends z.ZodRawShape>(
 				return {...answer.result, content: answer.result.content.map((part) => ({...part, text: `build: ${BUILD_HASH} @ ${BUILD_TIME}\n${part.text}`}))};
 			}
 		}
-		return callback(args, extra);
+		const invoke = callback as (...values: typeof parameters) => ReturnType<ToolCallback<z.ZodRawShape>>;
+		return invoke(...parameters);
 	}) as ToolCallback<InputArgs>;
 	return server.registerTool<z.ZodRawShape, InputArgs>(name, config, routed);
 }
@@ -613,6 +616,9 @@ registerTool(
 		}
 	},
 );
+
+registerTool("knowledge_read", knowledgeReadConfig,
+	knowledgeReadHandler(async () => (await deps.resolveReadRoot()).root));
 
 registerKnowledgeRecord(server, async () => (await deps.resolveReadRoot()).root,
 	input => forwardWriteSafely(deps.forwardWrite, "knowledge_record", input));

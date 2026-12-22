@@ -3,7 +3,7 @@
 - [x] 1.1 Scaffold `packages/knowledge-model` as `@cairn/knowledge-model`, following the `@cairn/fleet-settings` layout. Landed in PR #582, merge f3ffb8f. Barrel is empty by design; the one test asserts that and was mutation-verified red before being trusted, because `node --test` exits 0 on an unmatched glob.
 - [x] 1.2 Identity: topics and terms in one space, familiarity keyed to a term-in-topic pair, topics joined to the corpus topic slugs the research and review surfaces already use. Landed in PR #593, merge verified on main by content check. Four approach-gate rounds preceded it; the last ended NO-CONSENSUS on verdict lines only and was resolved by writing the membership event grammar down (PR #590) rather than by a fifth round. Six guards were mutation-verified red before being trusted.
 - [x] 1.3 Retired. The seed (PR #597 in aidb-standalone) did not move into Cairn; host-minted identities replace it, so no topic or term is created ahead of a real observation.
-- [ ] 1.4 Decide whether a topic name can match a term and state the rule in the identity and recording specs.
+- [ ] 1.4 Decide whether a topic name can match a term and state the rule in the identity and recording specs, and apply it in the recorder and in `knowledge_read`.
 
 ## 2. Store
 
@@ -18,18 +18,18 @@
 - [x] 2.4c-i Reserve `_knowledge/`: every generic corpus write path refuses it, and the doc walk, search and readers skip it. Landed in PR #83, merged as `0faccf55e`.
 - [x] 2.4c-ii Expose the host recorder through `knowledge_record`, writing into `_knowledge/`. Landed in PR #96, merged as `9dc8a0ee3`; on a test machine the host smoke recorded a statement and search did not return the hidden `_knowledge/` note.
 - [x] 2.4d Forward `knowledge_record` with the relay wire, typed receipt and hello flag. On a test machine, write a real statement from a member, read back the host stores, and verify recovery and search isolation. Landed in PR #104, merged as `4565469ba`; on a test machine a member recorded a statement, a re-submission after a dropped reply returned the same topic with nothing recorded twice, the host stores read back one transition and one observation, and an older connector got the upgrade message.
-- [ ] 2.5 Optional, later: an "I know this" mark in the glossary popover, once the knowledge log exists and only if it adds value. A term mark records term familiarity only: it never sets a subject level and never exits topic calibration. The glossary popover itself ships first as a definition plus a Learn more link, separate from the knowledge model
+- [ ] 2.5 Optional, later: an "I know this" mark in the glossary popover, once the knowledge log exists and only if it adds value. The mark uses the topic-scoped term lookup. A term mark records term familiarity only: it never sets a subject level and never exits topic calibration. The glossary popover itself ships first as a definition plus a Learn more link, separate from the knowledge model
 
 ## 3. Reachability
 
-- [ ] 3.1 Agents read the knowledge log through a dedicated host read tool, `knowledge_read`. Members forward the read to the host through the corpus read path the document tools already use. It returns the subject estimate, or a term familiarity, from the task 2.2 reader, loads the three logs under the recorder's `_knowledge/` lock, writes nothing, and never creates a topic or term. Tests: a recorded statement reads back with its level and evidence; an unknown subject reads as unknown, not as a level; a member's read is answered by the host; an unreachable or older host gives a named status.
+- [x] 3.1 Agents read the knowledge log through a dedicated host read tool, `knowledge_read`. Members forward the read to the host through the corpus read path the document tools already use. It returns the subject estimate, or a term familiarity, from the task 2.2 reader, loads the three logs under the recorder's `_knowledge/` lock, writes nothing, and never creates a topic or term. Tests: a recorded statement reads back with its level and evidence; an unknown subject reads as unknown, not as a level; a member's read is answered by the host; an unreachable or older host gives a named status. Landed in PR #155, merged as `c68166c07`; on a test machine a host and a member read back a recorded statement, and an older connector got the upgrade message.
 
 ## 4. Consumption
 
-- [ ] 4.1 Write the calibrated-explanation contract into the global agent rules, and narrow the existing plain-terms rule to the `NO_DATA` case. Decide whether a recorder refusal is an exchange-only case in the explanation spec. The contract text stays in this change; its implementation ticket lives in trig-point/agent-config
+- [ ] 4.1 Write the calibrated-explanation contract into the global agent rules, and let it replace the existing plain-terms rule for explanations addressed to the operator; the plain-terms rule keeps names, tickets, briefs and every other reader. The spec settles an unrecorded correction: it holds for the exchange, and the operator is told. The contract text stays in this change; its implementation ticket lives in trig-point/agent-config
 - [ ] 4.2 Add the estimate read step to the four explain skills, gated on the artifact's audience rather than on which skill is running
 - [ ] 4.3 Adherence logging, reporting demonstrated consultations and stating that the denominator is unknown
-- [ ] 4.4 A manual command that opens the surface for the subject under discussion, running placement where it is unknown
+- [ ] 4.4 A manual command that opens the surface for the subject under discussion, running placement where it is unknown. It resolves with the resolver that is told no kind, and tells the operator about a term match before offering a topic
 
 ## 5. Placement (later)
 
@@ -73,7 +73,7 @@ guessed here.
     {"task": "1.1", "ticket": "CAI-1156", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none"},
     {"task": "1.2", "ticket": "CAI-1157", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "none"},
     {"task": "1.3", "ticket": "CAI-1158", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
-    {"task": "1.4", "ticket": "CAI-6401", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "1.4", "ticket": "CAI-6401", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none"},
     {"task": "2.0", "ticket": "CAI-6330", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "2.1", "ticket": "CAI-1159", "noPr": null, "dependsOn": ["1.2"], "complexity": "judgment", "gate": "none"},
     {"task": "2.2a", "ticket": "CAI-6425", "noPr": null, "dependsOn": ["2.4b-ii"], "complexity": "judgment", "gate": "none"},
@@ -90,8 +90,8 @@ guessed here.
     {"task": "4.1", "ticket": "CAI-1164", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none"},
     {"task": "4.2", "ticket": "CAI-1165", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none"},
     {"task": "4.3", "ticket": "CAI-1172", "noPr": null, "dependsOn": ["4.2"], "complexity": "standard", "gate": "none"},
-    {"task": "4.4", "ticket": "CAI-1173", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none"},
-    {"task": "5.1", "ticket": "CAI-1166", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none"},
+    {"task": "4.4", "ticket": "CAI-1173", "noPr": null, "dependsOn": ["3.1", "1.4"], "complexity": "standard", "gate": "none"},
+    {"task": "5.1", "ticket": "CAI-1166", "noPr": null, "dependsOn": ["3.1", "1.4"], "complexity": "standard", "gate": "none"},
     {"task": "5.2", "ticket": "CAI-1167", "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": "none"}
   ]
 }
