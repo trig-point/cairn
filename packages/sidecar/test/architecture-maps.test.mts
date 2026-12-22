@@ -565,8 +565,9 @@ void test("a lookup that could not check is reported once for each repository an
   await looked();
   say("missing");
   await looked();
-  assert.deepEqual(remote.reported, [
-    `Repository pull request lookup could not check ${REPOSITORY}: read-error: see <address> with <token>`,
-    `Repository pull request lookup could not check ${REPOSITORY}: missing`,
-  ]);
+  // Only the last reason is kept, so an earlier one is news again.
+  say(`read-error: see ${GITHUB_WEB_ORIGIN}/status with ${token}`);
+  await looked();
+  const redacted = `Repository pull request lookup could not check ${REPOSITORY}: read-error: see <address> with ‹redacted:GitHub personal access token›`;
+  assert.deepEqual(remote.reported, [redacted, `Repository pull request lookup could not check ${REPOSITORY}: missing`, redacted]);
 });

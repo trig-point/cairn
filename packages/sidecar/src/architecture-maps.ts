@@ -1,6 +1,7 @@
 import { architectureModelSchema, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { architecturePointerPaths, checkArchitectureModel, MAP_FILE_LIMITS, REPOSITORY_MAP_FILE } from "@cairn/contract/architecture";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
+import { redactSecrets } from "@cairn/corpus-core";
 import type { ArchitectureStore, StoredMap } from "./architecture-store.ts";
 
 export { REPOSITORY_MAP_FILE };
@@ -166,7 +167,7 @@ export class RepositoryMaps {
   readonly #options: RepositoryMapsOptions;
   readonly #running = new Map<string, Promise<void>>();
   readonly #looked = new Map<string, Looked>();
-  readonly #reported = new Set<string>();
+  readonly #reported = new Map<string, string>();
   #lookup: Promise<void> | undefined;
   readonly #stop = new AbortController();
 
@@ -313,13 +314,12 @@ export class RepositoryMaps {
     if (unreadMerge !== undefined) this.#readAfterMerge(repository, stored);
   }
 
-  /** Once per repository and reason: a failing lookup repeats for as long as the page is open. */
+  /** Only a changed reason is reported: a failing lookup repeats while the page is open. */
   #report(repository: string, reason: string): void {
-    const safe = reason.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/giu, "<address>").replace(/\b(?:gh[a-z]|github_pat)_\w+/gu, "<token>");
-    const message = `Repository pull request lookup could not check ${repository}: ${safe}`;
-    if (this.#reported.has(message)) return;
-    this.#reported.add(message);
-    this.#options.diagnostics(message);
+    const safe = redactSecrets(reason.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/giu, "<address>")).text;
+    if (this.#reported.get(repository) === safe) return;
+    this.#reported.set(repository, safe);
+    this.#options.diagnostics(`Repository pull request lookup could not check ${repository}: ${safe}`);
   }
 
   async #refresh(source: RepositoryMapSource, repository: string): Promise<void> {
