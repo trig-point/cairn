@@ -456,9 +456,10 @@ async function renderUnderStillMouse(page: Page): Promise<{ x: number; y: number
   const chat = page.locator("[data-test-surface=chat]");
   await chat.evaluate((element: HTMLElement) => { element.style.display = "none"; });
   await page.mouse.move(at.x, at.y);
-  // The click that renders it, as opening an ask does: Chromium sends no enter event for a change no press caused.
-  await chat.evaluate((element: HTMLElement) => { document.addEventListener("click", () => setTimeout(() => { element.style.display = ""; }), { once: true }); });
-  await entered(page, async () => { await page.mouse.down(); await page.mouse.up(); });
+  // Chromium sends no enter event for a change no press preceded, so a press comes first, as opening an ask does.
+  await page.mouse.down();
+  await page.mouse.up();
+  await entered(page, () => chat.evaluate((element: HTMLElement) => { element.style.display = ""; }));
   return at;
 }
 
