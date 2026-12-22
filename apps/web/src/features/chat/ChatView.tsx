@@ -16,8 +16,8 @@ import {
   type ChatSessionController,
   type ChatSessionState,
 } from "./controller.ts";
-import { AgentMarkdown } from "./AgentMarkdown.tsx";
-import { useGlossarySource } from "./GlossaryPopover.tsx";
+import { AgentMarkdown } from "@cairn/chat-view/AgentMarkdown";
+import { useGlossarySource } from "@cairn/chat-view/GlossaryPopover";
 import { ChatFooter } from "./ChatFooter.tsx";
 import { chatTextSizeStyle, DEFAULT_CHAT_TEXT_SIZE, useChatTextSize, type ChatTextSize } from "./chatTextSize.ts";
 import type { ChatSentPrompt } from "./echo.ts";

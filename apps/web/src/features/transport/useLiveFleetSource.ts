@@ -1,3 +1,4 @@
+import type { GlossarySource } from "@cairn/chat-view/glossarySource";
 import { toast } from "sonner";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
@@ -61,7 +62,7 @@ import { createFleetWakeProbe, listenForPageWake } from "./page-wake.ts";
 import { createFleetHealthReader, type FleetHealthReader } from "./fleet-health.ts";
 import { createPublishApproval, type PublishApprovalControl } from "./publish-approval.ts";
 import { createTrackedWorkReader, type TrackedWorkReader } from "./tracked-work.ts";
-import { createGlossaryClient, type GlossarySource } from "./glossary.ts";
+import { createGlossaryClient } from "./glossary.ts";
 import { createUsageReader, type UsageReader } from "./usage.ts";
 import { RAIL_GROUPS_CAPABILITY } from "@cairn/contract";
 import { createStuckStartsTransport } from "./stuck-starts.ts";

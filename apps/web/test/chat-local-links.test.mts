@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { opensInBrowser } from "../src/features/chat/localLinks.ts";
+import { opensInBrowser } from "@cairn/chat-view/localLinks";
 
 // Built from parts so the config guard does not read these fixture paths and hosts as machine config.
 const HOME = ["", "Users", "operator"].join("/");

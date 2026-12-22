@@ -1,5 +1,5 @@
 import { corpusDocumentHref } from "@cairn/contract";
-import { SANITIZE_SCHEMA } from "../../shared/markdownSanitize.ts";
+import { SANITIZE_SCHEMA } from "./markdownSanitize.ts";
 import { referenceRules, type ReferenceFacts } from "./references.ts";
 import { applyTextRules, DEFINITION, WEB_ADDRESS, type TextPart, type TextRule, type TreeNode } from "./textRules.ts";
 

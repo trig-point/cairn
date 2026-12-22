@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import rehypeSanitize from "rehype-sanitize";
 
-import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "../src/features/chat/localLinks.ts";
+import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "@cairn/chat-view/localLinks";
 
 // Built from parts so the config guard does not read these fixture paths and hosts as machine config.
 const HOME_NOTE = ["~", "notes", "a.md"].join("/");

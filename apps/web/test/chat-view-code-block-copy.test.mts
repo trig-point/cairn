@@ -30,6 +30,7 @@ after(async () => {
 
 void test("the Chat View package's copy button copies its block and is styled by the app's style sheet", ceiling, async () => {
   const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   try {
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
     await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
