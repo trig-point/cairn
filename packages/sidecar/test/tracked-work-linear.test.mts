@@ -9,7 +9,7 @@ import { GITHUB_HOST, LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
 import { keyFileSource } from "../src/tracked-work-linear-connections.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
-import { HOURLY_REQUEST_BUDGET, LinearQuota, POINTS_BUDGET, RESERVED_SEND_POINTS } from "../src/tracked-work-linear-quota.ts";
+import { HOURLY_REQUEST_BUDGET, LinearQuota, POINTS_BUDGET, REQUEST_BUDGET_CEILING, RESERVED_SEND_POINTS, type Spend } from "../src/tracked-work-linear-quota.ts";
 import type { MembershipBaseline, MembershipRead } from "../src/tracked-work-drivers.ts";
 import { PROJECT_UUID, captured, classCaptured, classLabel, fakeLinear, issue, move, notFound, type Call, type Source } from "./tracked-work-linear-fake.mts";
 
@@ -39,6 +39,7 @@ function linear(source: Source, options: Options = {}) {
     read: (baseline?: MembershipBaseline, signal = new AbortController().signal) => driver.readMembership("project-1", signal, baseline),
     links: (ids: readonly string[]) => driver.readLinks(ids, new AbortController().signal),
     initiative: () => driver.readInitiative("a1b2c3d4e5f6", new AbortController().signal),
+    teamKeys: () => driver.readTeamKeys(new AbortController().signal),
   };
 }
 
@@ -787,4 +788,18 @@ void test("CAI-5558: a read returns the project's Linear UUID, lower-cased, once
       assert.equal("canonicalProjectId" in result, row.canonicalProjectId !== undefined, "no key at all when there is no ID");
     });
   }
+});
+
+void test("every page of a workspace's teams arrives with the address name Linear gives", async () => {
+  const teams = ["CAI", "PER", "OPS", "WEB", "APP"];
+  const { calls, teamKeys } = linear({ issues: [], nestedPage: 2, workspace: { urlKey: "cairn", teams } });
+  assert.deepEqual(await teamKeys(), { kind: "read", workspace: "cairn", teamKeys: teams });
+  assert.deepEqual(calls.map((call) => call.variables.after), [null, "2", "4"]);
+});
+
+void test("a team key read sends nothing once only the follow-up reserve is left in the hour", async () => {
+  const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  for (let sent = 0; sent < HOURLY_REQUEST_BUDGET - REQUEST_BUDGET_CEILING; sent += 1) quota.settle((quota.admit() as { spend: Spend }).spend, 1);
+  const { calls, teamKeys } = linear({ issues: [], workspace: { urlKey: "cairn", teams: ["CAI"] } }, { quota });
+  assert.deepEqual([await teamKeys(), calls.length], [{ kind: "failed", reason: "hourly-request-budget" }, 0]);
 });

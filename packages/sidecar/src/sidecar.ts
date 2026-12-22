@@ -3,6 +3,7 @@ import type { LinearConnectionRoutes } from "./linear-connections-route.ts";
 import { keepBrowserSocketAlive } from "./browser-socket-keepalive.ts";
 import { createLaneTemplatesHandler } from "./lane-templates.ts";
 import { createProviderSettingsHandler, type ProviderSettingsPaths } from "./provider-settings.ts";
+import { createLinearTeamKeysHandler } from "./linear-team-keys.ts";
 import { createRecentLanesHandler } from "./recent-lanes.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { performance } from "node:perf_hooks";
@@ -24,6 +25,7 @@ import {
   SIDECAR_AUTH_SUBPROTOCOL,
   SIDECAR_HEALTHZ_PATH,
   SIDECAR_WEBSOCKET_PATH,
+  type LinearTeamKeysResponse,
   type RecentClosedLane,
 } from "@cairn/contract";
 import {
@@ -125,6 +127,7 @@ export type StartSidecarOptions = Readonly<{
   laneTemplatesPath?: string | undefined;
   providerSettingsPaths?: ProviderSettingsPaths | undefined;
   readRecentLanes?: (() => readonly RecentClosedLane[]) | undefined;
+  readTeamKeys?: (() => LinearTeamKeysResponse) | undefined;
   authenticateSetupHost?: (secret: string) => (() => boolean) | undefined;
   onConnection?: (connection: SidecarConnection) => void | Promise<void>;
   readFleetOccupancy?: () => FleetOccupancyReport;
@@ -160,6 +163,8 @@ export async function startSidecar(
     : createProviderSettingsHandler(validatedConfig, options.providerSettingsPaths, accessVerifier);
   const recentLanes = options.readRecentLanes === undefined ? undefined
     : createRecentLanesHandler(validatedConfig, options.readRecentLanes, accessVerifier);
+  const teamKeys = options.readTeamKeys === undefined ? undefined
+    : createLinearTeamKeysHandler(validatedConfig, options.readTeamKeys, accessVerifier);
   const operatorEmailMissing = validatedConfig.access !== undefined && validatedConfig.access.operatorEmail === undefined;
   const configuredWeb = resolveWebBuildDirectory(validatedConfig.webBuildDirectory);
   // A web build named through releases\current is served from this sidecar's own release.
@@ -213,6 +218,7 @@ export async function startSidecar(
     if (options.linearConnections?.handleHttp(request, response, accessVerifier) === true) return;
     if (providerSettings?.(request, response) === true) return;
     if (recentLanes?.(request, response) === true) return;
+    if (teamKeys?.(request, response) === true) return;
     if (options.agentProfile?.handleHttp(request, response, accessVerifier) === true) return;
     if (laneTemplates?.(request, response) === true) return;
     void handleHttpRequest(request, response, startedAt, { accessEnabled: accessVerifier !== undefined, operatorEmailMissing }, staticWeb, {

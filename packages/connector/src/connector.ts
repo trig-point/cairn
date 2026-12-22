@@ -624,6 +624,8 @@ export class FleetConnector {
         : this.knowledgeReadLink !== link ? "the sidecar" : undefined,
       knowledgeNameTopicUpgrade: (link) => this.offeredKnowledgeNameTopicLink !== link ? "this machine's connector"
         : this.knowledgeNameTopicLink !== link ? "the sidecar" : undefined,
+      knowledgeQuizUpgrade: (link) => this.offeredKnowledgeQuizLink !== link ? "this machine's connector"
+        : this.knowledgeQuizLink !== link ? "the sidecar" : undefined,
       knowledgeTopicListUpgrade: (link) => this.offeredKnowledgeTopicListLink !== link ? "this machine's connector"
         : this.knowledgeTopicListLink !== link ? "the sidecar" : undefined,
       timer: options.corpusRelay.timer ?? systemReconnectDelayTimer,
@@ -988,6 +990,8 @@ export class FleetConnector {
   private knowledgeTopicListLink: OwnedSocket | undefined;
   private offeredKnowledgeNameTopicLink: OwnedSocket | undefined;
   private knowledgeNameTopicLink: OwnedSocket | undefined;
+  private offeredKnowledgeQuizLink: OwnedSocket | undefined;
+  private knowledgeQuizLink: OwnedSocket | undefined;
   private startRefusalCauseLink: OwnedSocket | undefined;
   private museRelayLink: OwnedSocket | undefined;
   private geminiRelayLink: OwnedSocket | undefined;
@@ -1550,6 +1554,7 @@ export class FleetConnector {
       this.offeredKnowledgeReadLink = hello.type === "connector.hello" && hello.knowledgeRead === true ? link : undefined;
       this.offeredKnowledgeTopicListLink = hello.type === "connector.hello" && hello.knowledgeTopicList === true ? link : undefined;
       this.offeredKnowledgeNameTopicLink = hello.type === "connector.hello" && hello.knowledgeNameTopic === true ? link : undefined;
+      this.offeredKnowledgeQuizLink = hello.type === "connector.hello" && hello.knowledgeQuiz === true ? link : undefined;
       this.offeredGeminiKindLink = hello.type === "connector.hello" && hello.geminiKind === true ? link : undefined;
       this.offeredLaunchProofLink = hello.type === "connector.hello" && hello.startLaunchProof === true ? link : undefined;
       link.send(serializeFrame(hello));
@@ -1853,7 +1858,7 @@ export class FleetConnector {
     const frame = {
       type: "connector.hello",
       ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(),
-        managedPlacement: 1 as const, knowledgeRecord: true as const, knowledgeRead: true as const, knowledgeTopicList: true as const, knowledgeNameTopic: true as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
+        managedPlacement: 1 as const, knowledgeRecord: true as const, knowledgeRead: true as const, knowledgeTopicList: true as const, knowledgeQuiz: true as const, knowledgeNameTopic: true as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
       ...this.advertisedGeminiHello(control),
       protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       forkCommit: this.options.daemon.forkCommit,
@@ -1861,11 +1866,11 @@ export class FleetConnector {
       build: this.releaseBuild(),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
-    const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals: servesTerminals } = this.actionExecutor === undefined
+    const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals } = this.actionExecutor === undefined
       ? {
         reviewRoundWrite: false,
         reviewRoundCheckpoint: false,
-        terminals: false,
+        terminals: {},
         capabilities: hasConfiguredRoot ? ["directory.list", "directory.resolve"] as const : [],
         supportsManagedStarts: false,
         sourceHold: {},
@@ -1885,7 +1890,6 @@ export class FleetConnector {
     const managedStartAttempts = { ...reviewRound, ...receiptLookup, ...this.managedStartHello(control, supportsManagedStarts) };
     const corpusPublishApproval = corpusApprovalHello(control, this.options);
     const agentRename = this.actionExecutor?.servesAgentRename() === true ? { agentRename: true as const } : {};
-    const terminals = servesTerminals ? { terminals: true as const } : {};
     // Offering this flag promises both a durable write and a fresh feed.
     const agentParentSet = this.options.daemonClient !== undefined && this.options.parentLinks !== undefined
       && this.options.feedSource.refresh !== undefined
@@ -2245,6 +2249,7 @@ export class FleetConnector {
     this.knowledgeReadLink = frame.knowledgeRead === true ? link : undefined;
     this.knowledgeTopicListLink = frame.knowledgeTopicList === true ? link : undefined;
     this.knowledgeNameTopicLink = frame.knowledgeNameTopic === true ? link : undefined;
+    this.knowledgeQuizLink = frame.knowledgeQuiz === true ? link : undefined;
     this.bindGeminiKind(link, frame.geminiKind);
     this.directorRoleLink = frame.directorRole === true ? link : undefined;
   }

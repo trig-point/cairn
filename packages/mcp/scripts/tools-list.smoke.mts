@@ -66,6 +66,8 @@ try {
 			if (name === "knowledge_record" && field === "subject") {
 				const subject = schema.properties?.subject;
 				assert.ok(subject && "oneOf" in subject && Array.isArray(subject.oneOf), "knowledge_record.subject distinguishes topics and terms");
+			} else if (name === "knowledge_record" && field === "evidence") {
+				assert.partialDeepStrictEqual(schema.properties?.[field], {anyOf: [{type: "string"}, {type: "object", required: ["question", "answer", "reason"]}]});
 			} else {
 				assert.partialDeepStrictEqual(schema.properties?.[field], {type: fieldType}, `${name}.${field}`);
 			}
@@ -75,7 +77,7 @@ try {
 			assert.ok(!schema.required?.includes("operation_id"), `${name}: operation_id stays optional`);
 		}
 		if (name === "knowledge_record") {
-			assert.partialDeepStrictEqual(schema.properties?.event, {enum: ["attested", "level-lowered"]});
+			assert.partialDeepStrictEqual(schema.properties?.event, {enum: ["attested", "level-lowered", "answered-question", "prompted-elaboration"]});
 			assert.ok(!Object.hasOwn(schema.properties ?? {}, "source"));
 		}
 		if (name === "create_handoff") {

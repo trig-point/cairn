@@ -8,6 +8,7 @@ import { wantsTypedCorpusRead } from "@cairn/contract";
 import {
   CORPUS_RELAY_LOCAL_VERSION,
   KNOWLEDGE_READ_UPGRADE_REQUIRED,
+  isQuizWrite,
   isTopicNaming,
   KNOWLEDGE_RECORD_UPGRADE_REQUIRED,
   serializeFrame,
@@ -30,6 +31,7 @@ export type CorpusRelayRequesterOptions = Readonly<{
   knowledgeReadUpgrade?: (link: CorpusRelayLink) => string | undefined;
   knowledgeTopicListUpgrade?: (link: CorpusRelayLink) => string | undefined;
   knowledgeNameTopicUpgrade?: (link: CorpusRelayLink) => string | undefined;
+  knowledgeQuizUpgrade?: (link: CorpusRelayLink) => string | undefined;
   /** The control link once the host has admitted it and it has carried a feed frame; otherwise undefined. */
   readyLink: () => CorpusRelayLink | undefined;
   /** The host's protocol version when its last answer was a version refusal. */
@@ -173,9 +175,13 @@ export class CorpusRelayRequester {
     if (request.payload.kind !== "knowledge-record") return undefined;
     const check = this.#options.knowledgeRecordUpgrade;
     let component = check === undefined ? "the connector" : check(link);
-    if (component === undefined && isTopicNaming(request.payload.statement)) {
+    const {statement} = request.payload;
+    if (component === undefined && isTopicNaming(statement)) {
       const nameCheck = this.#options.knowledgeNameTopicUpgrade;
       component = nameCheck === undefined ? "the connector" : nameCheck(link);
+    } else if (component === undefined && isQuizWrite(statement)) {
+      const quizCheck = this.#options.knowledgeQuizUpgrade;
+      component = quizCheck === undefined ? "the connector" : quizCheck(link);
     }
     return component === undefined ? undefined : localError(request.operationId, false, KNOWLEDGE_RECORD_UPGRADE_REQUIRED,
       `Upgrade ${component} to record knowledge. Nothing was sent.`);

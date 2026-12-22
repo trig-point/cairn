@@ -1471,7 +1471,7 @@ void test("a Settings connection's key reaches no diagnostic or store row when L
  * Starts tracked work on one config connection whose key file is missing, with a stored item on it and one on
  * `gone-work`, which neither config nor the vault names. `logged` settles once a diagnostic starts with the prefix.
  */
-async function startWith(name: string, vault: CredentialVault, options: Readonly<{ ownerAccess?: (owner: string) => Promise<OwnerAccess>; schedule?: ReturnType<typeof steppedSchedule>["schedule"]; configWork?: boolean; fetchRequest?: typeof fetch }> = {}) {
+async function startWith(name: string, vault: CredentialVault, options: Readonly<{ ownerAccess?: (owner: string) => Promise<OwnerAccess>; schedule?: ReturnType<typeof steppedSchedule>["schedule"]; configWork?: boolean; fetchRequest?: typeof fetch; configKeyPath?: string; configNamesNoWorkspace?: boolean }> = {}) {
   const statePath = join(directory, `${name}.json`);
   const seeded = TrackedWorkStore.open(trackedWorkStorePath(statePath));
   if (seeded.kind !== "opened") return assert.fail(seeded.kind);
@@ -1482,9 +1482,9 @@ async function startWith(name: string, vault: CredentialVault, options: Readonly
   const messages: string[] = [];
   const waiters: { prefix: string; settle: () => void }[] = [];
   const logged = (prefix: string) => (messages.some((message) => message.startsWith(prefix)) ? Promise.resolve() : new Promise<void>((settle) => { waiters.push({ prefix, settle }); }));
-  const connection = { tokenPath: join(directory, "absent.key"), reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900, workspace: "config-ws" };
+  const { configWork = true, configKeyPath = join(directory, "absent.key"), configNamesNoWorkspace = false, ...startOptions } = options;
+  const connection = { tokenPath: configKeyPath, reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900, ...configNamesNoWorkspace ? {} : { workspace: "config-ws" } };
   // Startup reads only sidecar.linear and sidecar.webhooks.
-  const { configWork = true, ...startOptions } = options;
   const config = { sidecar: { linear: { connections: configWork ? { "config-work": connection } : {} } } } as unknown as CairnConfig;
   const started = await startTrackedWork({ config, statePath, quota: new LinearQuota(() => NOW), linearVault: vault, ...startOptions, diagnostics: (message) => {
     const text = String(message);
@@ -1873,4 +1873,121 @@ void test("CAI-5558: a Linear read through the driver fills the stored project I
   hold = false;
   await busyRefresher.refreshItem(busyItem);
   assert.equal(busy.store.item(busyItem)?.canonicalProjectId, PROJECT_UUID, "the next read fills it");
+});
+
+/** Linear as each key sees it; `sources` is read at every send, so a test can change what a key answers. */
+function linearByKey(sources: Record<string, Source>) {
+  const sent: string[] = [];
+  const fetchRequest = ((url: string, init: RequestInit) => {
+    const key = (init.headers as Record<string, string>).authorization!;
+    sent.push(`${key} ${/query (\w+)/u.exec(init.body as string)?.[1]}`);
+    return fakeLinear(sources[key]!).fetchRequest(url, init);
+  }) as typeof fetch;
+  return { sent, fetchRequest };
+}
+
+const teamsOf = (urlKey: string, ...teams: string[]): Source => ({ issues: [], workspace: { urlKey, teams } });
+const settingsRow = (name: string, key: string) => ({ name, workspace: `${name}-ws`, organizationId: randomUUID(), key, generation: randomUUID(), checkedAt: NOW.toISOString() });
+const rowsVault = (rows: readonly unknown[]) => vaultOf(() => Promise.resolve(JSON.stringify(rows)));
+const listed = (run: Awaited<ReturnType<typeof startWith>>) => ({
+  teams: run.started.teamKeys().teams.map((team) => `${team.workspace}/${team.key}${team.shared ? " shared" : ""}`),
+  incomplete: run.started.teamKeys().incomplete,
+});
+async function listedOnce(run: Awaited<ReturnType<typeof startWith>>, done: (list: ReturnType<typeof listed>) => boolean) {
+  while (!done(listed(run))) await nextTick();
+  return listed(run);
+}
+
+void test("connections give one team key list, shared only across workspaces, naming a config connection that has no workspace by Linear's address name", async () => {
+  const { fetchRequest } = linearByKey({ lin_api_fixture: teamsOf("from-linear", "CAI", "OPS"), lin_api_b: teamsOf("other", "OPS", "WEB"), lin_api_c: teamsOf("other", "WEB") });
+  const run = await startWith("team-keys-two", rowsVault([settingsRow("second", "lin_api_b"), settingsRow("third", "lin_api_c")]), { fetchRequest, configKeyPath: tokenPath, configNamesNoWorkspace: true });
+  const list = await listedOnce(run, ({ incomplete }) => incomplete === null);
+  await run.started.stop();
+  assert.deepEqual(list, { teams: ["from-linear/CAI", "from-linear/OPS shared", "other/OPS shared", "other/WEB"], incomplete: null });
+});
+
+void test("the team key list keeps the last keys after a failed read and stays incomplete while one connection has never been read", async () => {
+  const stepped = steppedSchedule();
+  const refused: Source = { issues: [], respond: () => ({ errors: [{ message: "refused" }], data: null }) };
+  const sources = { lin_api_fixture: teamsOf("first", "CAI"), lin_api_b: refused };
+  const { fetchRequest, sent } = linearByKey(sources);
+  const run = await startWith("team-keys-failed", rowsVault([settingsRow("second", "lin_api_b")]), { fetchRequest, configKeyPath: tokenPath, schedule: stepped.schedule });
+  await run.logged("Linear team keys of second could not be read");
+  const unread = await listedOnce(run, ({ teams }) => teams.length > 0);
+  sources.lin_api_fixture = refused;
+  const configReads = () => sent.filter((call) => call === "lin_api_fixture WorkspaceTeams").length;
+  // A tick that finds the first pass still running only joins it, so the tick is repeated until one reads.
+  while (configReads() < 2) {
+    stepped.pending.find((entry) => entry.delayMs === 900_000)!.callback();
+    await nextTick();
+  }
+  await run.logged("Linear team keys of config-work could not be read");
+  const after = listed(run);
+  await run.started.stop();
+  assert.deepEqual([unread, after], [{ teams: ["first/CAI"], incomplete: "unread" }, { teams: ["first/CAI"], incomplete: "unread" }]);
+});
+
+void test("removing a connection or replacing its key drops its team keys before the change is written, and the new key's workspace replaces them", async () => {
+  const { fetchRequest } = linearByKey({ lin_api_a: teamsOf("first", "CAI"), lin_api_b: teamsOf("second", "OPS"), lin_api_c: teamsOf("third", "WEB"),
+    lin_api_d: { issues: [], respond: () => ({ errors: [{ message: "refused" }], data: null }) } });
+  const [first, second] = [settingsRow("first", "lin_api_a"), settingsRow("second", "lin_api_b")];
+  let held = [first, second];
+  let nextRead: Promise<string> | undefined;
+  const run = await startWith("team-keys-change", vaultOf(() => {
+    const read = nextRead ?? Promise.resolve(JSON.stringify(held));
+    nextRead = undefined;
+    return read;
+  }), { fetchRequest, configWork: false });
+  await listedOnce(run, ({ incomplete }) => incomplete === null);
+  const replaced = [first, { ...second, key: "lin_api_c", generation: randomUUID() }];
+  let during: ReturnType<typeof listed> | undefined;
+  await run.started.linear!.change([first, second], replaced, () => { during = listed(run); held = replaced; return Promise.resolve(); });
+  const reread = await listedOnce(run, ({ incomplete }) => incomplete === null);
+  await run.started.linear!.change(replaced, [first], () => { held = [first]; return Promise.resolve(); });
+  const removed = listed(run);
+  await run.started.linear!.change([first], [first, second], () => { held = [first, second]; return Promise.resolve(); });
+  await listedOnce(run, ({ incomplete }) => incomplete === null);
+  // The write rejects, and the reread that finds the row erased answers only after the held connection is read again.
+  const reread2 = Promise.withResolvers<string>();
+  await assert.rejects(run.started.linear!.change([first, second], [first], () => { nextRead = reread2.promise; return Promise.reject(new Error("write failed")); }));
+  await listedOnce(run, ({ teams }) => teams.includes("second/OPS"));
+  reread2.resolve(JSON.stringify([first]));
+  await listedOnce(run, ({ incomplete }) => incomplete === null);
+  await run.started.linear!.change([first], [first, { ...second, key: "lin_api_d" }], () => { held = [first, { ...second, key: "lin_api_d" }]; return Promise.resolve(); });
+  const addedAgain = listed(run);
+  await run.started.stop();
+  assert.deepEqual(addedAgain, { teams: ["first/CAI"], incomplete: "unread" });
+  assert.deepEqual([during, reread, removed], [
+    { teams: ["first/CAI"], incomplete: "unread" },
+    { teams: ["first/CAI", "third/WEB"], incomplete: null },
+    { teams: ["first/CAI"], incomplete: null },
+  ]);
+});
+
+void test("a Settings write that fails reads the held connection's team keys again", async () => {
+  const { fetchRequest, sent } = linearByKey({ lin_api_a: teamsOf("first", "CAI") });
+  const row = settingsRow("first", "lin_api_a");
+  const run = await startWith("team-keys-rejected", rowsVault([row]), { fetchRequest, configWork: false });
+  await listedOnce(run, ({ incomplete }) => incomplete === null);
+  const teamReads = () => sent.filter((call) => call.endsWith("WorkspaceTeams")).length;
+  const earlier = teamReads();
+  await assert.rejects(run.started.linear!.change([row], [{ ...row, generation: randomUUID() }], () => Promise.reject(new Error("write failed"))));
+  await nextTick();
+  const later = teamReads();
+  await run.started.stop();
+  assert.equal(later - earlier, 1);
+});
+
+void test("the team key list is incomplete while the Settings vault has not answered, and when the tracked-work store cannot open", async () => {
+  const answer = Promise.withResolvers<string | undefined>();
+  const waiting = await startWith("team-keys-loading", vaultOf(() => answer.promise), { configWork: false });
+  const loading = listed(waiting);
+  const config = { sidecar: { linear: { connections: {} } } } as unknown as CairnConfig;
+  // The first start still holds the store's lock.
+  const blocked = await startTrackedWork({ config, statePath: join(directory, "team-keys-loading.json"), quota: new LinearQuota(() => NOW), diagnostics: () => {} });
+  const unavailable = blocked.teamKeys();
+  await blocked.stop();
+  assert.deepEqual([loading, unavailable], [{ teams: [], incomplete: "loading" }, { teams: [], incomplete: "unavailable" }]);
+  answer.resolve(undefined);
+  await waiting.started.stop();
 });

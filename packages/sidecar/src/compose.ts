@@ -1744,6 +1744,7 @@ async function composeStartedSidecar(
       readRecentLanes: () => (
         reservations === undefined ? [] : readRecentClosedLanes(reservations.closedLaneCandidates(), consumer)
       ),
+      readTeamKeys: trackedWork.teamKeys,
       onConnection: (connection) => router.onConnection(connection),
       resolveIdentity: (presentedResumeToken) => controller.resolveIdentity(presentedResumeToken),
       ...(options.accessKeySet === undefined ? {} : { accessKeySet: options.accessKeySet }),
@@ -1957,6 +1958,7 @@ function composedCorpusHandlers(options: Readonly<{
     ...routing,
     supportsKnowledgeRecord: (nodeId) => options.uplink?.supportsKnowledgeRecord(nodeId) === true,
     supportsKnowledgeNameTopic: (nodeId) => options.uplink?.supportsKnowledgeNameTopic(nodeId) === true,
+    supportsKnowledgeQuiz: (nodeId) => options.uplink?.supportsKnowledgeQuiz(nodeId) === true,
   }));
   options.uplink?.useCorpusReadRouter(new CorpusReadRouter({ canonicalNodeId }));
   return {

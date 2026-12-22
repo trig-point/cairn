@@ -1,7 +1,7 @@
 import {lstat, mkdir, realpath} from "node:fs/promises";
 import {dirname, join, relative} from "node:path";
 import {
-	KNOWLEDGE_RECORD_TEXT_BYTES, knowledgeNameTopicInputSchema, knowledgeRecordInputSchema,
+	isQuizEvent, KNOWLEDGE_RECORD_TEXT_BYTES, knowledgeNameTopicInputSchema, knowledgeRecordInputSchema,
 	type KnowledgeNameTopicInput, type KnowledgeRecordInput,
 } from "@cairn/contract/fleet";
 import {CorpusWriteLockError, withCorpusWriteLock} from "@cairn/core";
@@ -37,6 +37,16 @@ function recorderSubject({topic: input, ...subject}: KnowledgeRecordInput["subje
 	return subject.kind === "topic" ? {kind: "topic", topic}
 		: {kind: "term-in-topic", topic, writtenForm: subject.written_form};
 }
+
+// Indenting a part's own line breaks leaves only the template's labels at the start of a line.
+const indented = (part: string) => part.replaceAll("\n", "\n  ");
+
+function storedEvidence(evidence: KnowledgeRecordInput["evidence"]): string {
+	return typeof evidence === "string" ? evidence
+		: `Question: ${indented(evidence.question)}\nAnswer: ${indented(evidence.answer)}\nReason: ${indented(evidence.reason)}`;
+}
+
+const auditSource = ({event}: KnowledgeRecordInput) => isQuizEvent(event) ? "live" : "self-report";
 
 function inputStrings(value: unknown): string[] {
 	if (typeof value === "string") return [value];
@@ -103,7 +113,7 @@ export async function knowledgeStores(directory: string) {
 type KnowledgeStores = Omit<Awaited<ReturnType<typeof knowledgeStores>>, "paths">;
 
 /** Runs one knowledge write on the corpus host: authorized, locked, with its folder synced first. */
-async function writeOnHost<T>(root: string, tool: string, write: (stores: KnowledgeStores) => Promise<T>): Promise<T> {
+async function writeOnHost<T>(root: string, tool: string, source: string, write: (stores: KnowledgeStores) => Promise<T>): Promise<T> {
 	const authorizedRoot = await assertWriteAuthorized(root);
 	return runInboxPromotion(() => withCorpusWriteLock(new NodeCorpusWriteLock(), `${KNOWLEDGE_DIRECTORY}/`, async () => {
 		const directory = await assertKnowledgeDirectory(authorizedRoot);
@@ -114,21 +124,25 @@ async function writeOnHost<T>(root: string, tool: string, write: (stores: Knowle
 		await syncPublishedDirectories(paths.identity, authorizedRoot, [directory.path]);
 		return write(stores);
 	}, (error, resource) => auditLog({
-		ts: new Date().toISOString(), tool, source: "self-report", requested: resource, resolved: null,
+		ts: new Date().toISOString(), tool, source, requested: resource, resolved: null,
 		sha256: null, outcome: "lock-release-failed", error: error instanceof Error ? error.name : "unknown",
 	})));
 }
 
 function recordOnHost(root: string, input: KnowledgeRecordInput) {
-	return writeOnHost(root, RECORD_TOOL, stores => recordKnowledgeStatement({
-		...stores,
-		mintTopicId, mintTermId, now: () => new Date(),
-	}, {subject: recorderSubject(input.subject), event: input.event, level: input.level, evidence: input.evidence, context: input.context}));
+	const {event, level, context} = input;
+	return writeOnHost(root, RECORD_TOOL, auditSource(input), stores => {
+		const fields = {subject: recorderSubject(input.subject), level, evidence: storedEvidence(input.evidence), context};
+		return recordKnowledgeStatement({
+			...stores,
+			mintTopicId, mintTermId, now: () => new Date(),
+		}, isQuizEvent(event) ? {...fields, event, placementFloor: true} : {...fields, event});
+	});
 }
 
 function nameOnHost(root: string, input: KnowledgeNameTopicInput) {
 	const {name, topic_id, corpus_slug = null, surface_forms = []} = input;
-	return writeOnHost(root, NAME_TOOL, ({identityStore}) => isTopicId(topic_id)
+	return writeOnHost(root, NAME_TOOL, "self-report", ({identityStore}) => isTopicId(topic_id)
 		? recordTopicName({identityStore}, topic_id, name)
 		: recordNewTopic({identityStore, mintTopicId}, {name, corpusSlug: corpus_slug, surfaceForms: surface_forms}));
 }
@@ -146,7 +160,7 @@ function hostReadRefusal(error: ReadError) {
 	return knowledgeFailure("corpus-write-refused", `Corpus host ${shortHostname()} refused the knowledge write (${reason.toLowerCase().replaceAll("_", "-")}). Nothing was written.`);
 }
 
-function writeRefusal(tool: string, error: unknown) {
+function writeRefusal(tool: string, source: string, error: unknown) {
 	if (error instanceof KnowledgeRecorderError) return knowledgeFailure(error.code, redactSecrets(error.message).text, error.topicId);
 	if (error instanceof CorpusWriteLockError) {
 		return error.code === "BUSY"
@@ -167,7 +181,7 @@ function writeRefusal(tool: string, error: unknown) {
 	}
 	const detail = error instanceof Error ? error.message : String(error);
 	auditLog({
-		ts: new Date().toISOString(), tool, source: "self-report", requested: `${KNOWLEDGE_DIRECTORY}/`, resolved: null,
+		ts: new Date().toISOString(), tool, source, requested: `${KNOWLEDGE_DIRECTORY}/`, resolved: null,
 		sha256: null, outcome: "knowledge-log-prepare-failed", error: redactSecrets(detail).text,
 	});
 	return knowledgeFailure("knowledge-recorder-unavailable", "The knowledge log could not be prepared. Nothing was recorded.");
@@ -177,26 +191,30 @@ interface KnowledgeWriteTool<Input> {
 	readonly tool: string;
 	readonly outcome: "knowledge-recorded" | "knowledge-topic-named";
 	readonly write: (root: string, input: Input) => Promise<object>;
+	/** The audit line's source. */
+	readonly source: (input: Input) => string;
+	/** The input as it will be stored, which the unsafe-text check reads. */
+	readonly stored: (input: Input) => unknown;
 }
 
 function knowledgeWriteHandler<Input>(
-	{tool, outcome, write}: KnowledgeWriteTool<Input>,
+	{tool, outcome, write, source: sourceOf, stored}: KnowledgeWriteTool<Input>,
 	resolveHostRoot: () => Promise<string>,
 	forward: ((input: Input) => Promise<ForwardOutcome | undefined>) | undefined,
 ) {
 	return async (input: Input) => {
-		if (containsUnsafeText(input)) return knowledgeFailure("knowledge-text-refused", "The text failed the secret or size check. Nothing was written.");
+		if (containsUnsafeText(stored(input))) return knowledgeFailure("knowledge-text-refused", "The text failed the secret or size check. Nothing was written.");
 		const forwarded = await forward?.(input);
 		if (forwarded?.outcome === "written") return knowledgeFailure("delivery-unconfirmed", "The corpus host returned a document receipt for a knowledge write.");
 		if (forwarded !== undefined && forwarded.outcome !== "local") return forwardedToolResult(forwarded, () => "");
 		try {
 			const receipt = await write(await resolveHostRoot(), input);
-			const audit = {ts: new Date().toISOString(), tool, source: "self-report", requested: KNOWLEDGE_DIRECTORY,
+			const audit = {ts: new Date().toISOString(), tool, source: sourceOf(input), requested: KNOWLEDGE_DIRECTORY,
 				resolved: null, sha256: null, outcome, receipt};
 			auditLog(audit);
 			return {content: [{type: "text" as const, text: JSON.stringify(receipt)}], structuredContent: {...receipt}};
 		} catch (error) {
-			return writeRefusal(tool, error);
+			return writeRefusal(tool, sourceOf(input), error);
 		}
 	};
 }
@@ -208,11 +226,14 @@ export function registerKnowledgeRecord(
 ): void {
 	server.registerTool(RECORD_TOOL, {
 		title: "Record a confirmed knowledge statement",
-		description: "Record an attestation or lowering on the corpus host. Call only after the operator confirms the statement. " +
+		description: "Record an attestation, lowering or quiz answer on the corpus host. Call only after the operator confirms the statement. " +
 			"That confirmation also covers whether the subject is a topic or a term, and for a term which topic. " +
 			"Use an existing conversation session reference with its own identity.",
 		inputSchema: knowledgeRecordInputSchema,
-	}, knowledgeWriteHandler({tool: RECORD_TOOL, outcome: "knowledge-recorded", write: recordOnHost}, resolveHostRoot, forward));
+	}, knowledgeWriteHandler({
+		tool: RECORD_TOOL, outcome: "knowledge-recorded", write: recordOnHost, source: auditSource,
+		stored: input => ({...input, evidence: storedEvidence(input.evidence)}),
+	}, resolveHostRoot, forward));
 }
 
 export function registerKnowledgeNameTopic(
@@ -225,5 +246,7 @@ export function registerKnowledgeNameTopic(
 		description: "Add a name to a topic, or create a topic, without recording a level. " +
 			"Call only after the operator confirms it. A name cannot be removed.",
 		inputSchema: knowledgeNameTopicInputSchema,
-	}, knowledgeWriteHandler({tool: NAME_TOOL, outcome: "knowledge-topic-named", write: nameOnHost}, resolveHostRoot, forward));
+	}, knowledgeWriteHandler({
+		tool: NAME_TOOL, outcome: "knowledge-topic-named", write: nameOnHost, source: () => "self-report", stored: input => input,
+	}, resolveHostRoot, forward));
 }

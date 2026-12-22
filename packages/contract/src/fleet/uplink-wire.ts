@@ -267,6 +267,7 @@ export const UPLINK_ACTION_NAMES = [
   "gateway.keys.reconcile",
   "terminal.open",
   "terminal.list",
+  "terminal.close",
 ] as const;
 
 export type UplinkActionName = (typeof UPLINK_ACTION_NAMES)[number];
@@ -1055,6 +1056,9 @@ export type TerminalOpenActionPayload = Readonly<{ id: string; workingDirectory:
 export type TerminalOpenActionResult = Readonly<{ workspaceId: string; paneId: string; terminalId: string }>;
 export type TerminalPaneRef = Readonly<{ paneId: string; terminalId: string }>;
 export type TerminalListActionPayload = Readonly<{ panes: readonly TerminalPaneRef[] }>;
+/** `id` names the terminal's workspace mark; the workspace itself is always read from the pane. */
+export type TerminalCloseActionPayload = Readonly<{ id: string; paneId: string; expectedTerminalId: string }>;
+export type TerminalCloseActionResult = Readonly<{ alreadyGone: boolean }>;
 export type TerminalListActionResult = Readonly<{
   terminals: readonly (TerminalOpenActionResult & Readonly<{ id: string }>)[];
   /** One entry per asked pane: "replaced" means another terminal now holds the pane ID. */
@@ -1223,6 +1227,7 @@ type UplinkActionRequest =
   | Readonly<{ action: "gateway.keys.reconcile"; payload: GatewayKeysReconcileActionPayload }>
   | Readonly<{ action: "terminal.open"; payload: TerminalOpenActionPayload }>
   | Readonly<{ action: "terminal.list"; payload: TerminalListActionPayload }>
+  | Readonly<{ action: "terminal.close"; payload: TerminalCloseActionPayload }>
   | Readonly<{ action: "corpus.write"; payload: CorpusWriteActionPayload }>
   | Readonly<{ action: "review-round.write"; payload: ReviewRoundWrite }>
   | Readonly<{ action: "review-round.checkpoint"; payload: ReviewRoundCheckpointRequest | Readonly<{ invalid: true }> }>
@@ -1514,6 +1519,7 @@ type UplinkSuccessfulActionReply =
     }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.open"; outcome: "ok"; result: TerminalOpenActionResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.list"; outcome: "ok"; result: TerminalListActionResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "terminal.close"; outcome: "ok"; result: TerminalCloseActionResult }>)
   | (UplinkActionReplyBase & Readonly<{
       action: "workspace.create";
       outcome: "ok";
@@ -1670,6 +1676,7 @@ export type ConnectorHelloFrame = Readonly<{
   knowledgeRead?: true;
   knowledgeTopicList?: true;
   knowledgeNameTopic?: true;
+  knowledgeQuiz?: true;
   reviewRoundWrite?: true;
   reviewRoundCheckpoint?: typeof REVIEW_ROUND_CHECKPOINT_VERSION;
   reviewRoundReceiptLookup?: typeof REVIEW_ROUND_RECEIPT_LOOKUP_VERSION;
@@ -1713,6 +1720,8 @@ export type ConnectorHelloFrame = Readonly<{
   agentRename?: true;
   /** Present when terminal actions and expected terminal IDs are honored; kept out of capabilities like agentRename. */
   terminals?: true;
+  /** Present when terminal.close is served; a connector can have `terminals` without it. */
+  terminalClose?: true;
   boundPrompt?: true;
   corpusPublishApprovalAccess?: true;
   /** Older sidecars reject new names in the capabilities array. */
@@ -1750,6 +1759,7 @@ export type ConnectorHelloAckFrame = Readonly<{
   knowledgeRead?: true;
   knowledgeTopicList?: true;
   knowledgeNameTopic?: true;
+  knowledgeQuiz?: true;
   directWriteReceipts?: true;
   startRefusalCause?: true;
   museRelay?: true;
@@ -2336,11 +2346,20 @@ function optionalAgentRenameOf(record: Record<string, unknown>): true | undefine
   return value;
 }
 
-function optionalTerminalsOf(record: Record<string, unknown>): true | undefined {
-  const value = record.terminals;
-  if (value === undefined) return undefined;
-  if (value !== true) throw new UplinkWireError("Uplink frame field terminals must be true when present");
-  return value;
+function terminalFlagsOf(record: Record<string, unknown>): { terminals?: true; terminalClose?: true } {
+  const flags: { terminals?: true; terminalClose?: true } = {};
+  for (const field of ["terminals", "terminalClose"] as const) {
+    const value = record[field];
+    if (value === undefined) continue;
+    if (value !== true) throw new UplinkWireError(`Uplink frame field ${field} must be true when present`);
+    flags[field] = true;
+  }
+  return flags;
+}
+
+function parseTerminalClosePayload(value: unknown): TerminalCloseActionPayload {
+  const payload = asRecord(value, "Uplink terminal.close payload");
+  return { id: terminalIdOf(payload), paneId: requiredString(payload, "paneId"), expectedTerminalId: requiredString(payload, "expectedTerminalId") };
 }
 
 function expectedTerminalOf(record: Record<string, unknown>): ExpectedTerminal {
@@ -3333,6 +3352,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseTerminalOpenPayload(record.payload) };
     case "terminal.list":
       return { ...base, action, payload: parseTerminalListPayload(record.payload) };
+    case "terminal.close":
+      return { ...base, action, payload: parseTerminalClosePayload(record.payload) };
     case "pane.input":
       return { ...base, action, payload: parseTextInputPayload(record.payload) };
     case "agent.prompt":
@@ -3514,6 +3535,7 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     ...(record.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
     ...(record.knowledgeTopicList === true ? { knowledgeTopicList: true as const } : {}),
     ...(record.knowledgeNameTopic === true ? { knowledgeNameTopic: true as const } : {}),
+    ...(record.knowledgeQuiz === true ? { knowledgeQuiz: true as const } : {}),
     ...(record.startRefusalCause === true ? { startRefusalCause: true as const } : {}),
     ...(record.museRelay === true ? { museRelay: true as const } : {}),
     ...(record.geminiRelay === true ? { geminiRelay: true as const } : {}),
@@ -4647,6 +4669,9 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
       return { type: "connector.action.reply", requestId, action, outcome, result: terminalRefOf(record.result), ...replyTiming };
     case "terminal.list":
       return { type: "connector.action.reply", requestId, action, outcome, result: parseTerminalListResult(record.result), ...replyTiming };
+    case "terminal.close":
+      return { type: "connector.action.reply", requestId, action, outcome,
+        result: { alreadyGone: requiredBoolean(asRecord(record.result, "Uplink terminal.close result"), "alreadyGone") }, ...replyTiming };
     case "workspace.create":
       return {
         type: "connector.action.reply",
@@ -4985,7 +5010,7 @@ function managedPlacementFlags(record: Record<string, unknown>): Pick<ConnectorH
   };
 }
 
-function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "knowledgeRecord" | "knowledgeRead" | "knowledgeTopicList" | "knowledgeNameTopic" | "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
+function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "knowledgeRecord" | "knowledgeRead" | "knowledgeTopicList" | "knowledgeNameTopic" | "knowledgeQuiz" | "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
   return {
     ...(record.reviewRoundCheckpoint === REVIEW_ROUND_CHECKPOINT_VERSION ? { reviewRoundCheckpoint: REVIEW_ROUND_CHECKPOINT_VERSION } : {}),
     ...(record.reviewRoundReceiptLookup === REVIEW_ROUND_RECEIPT_LOOKUP_VERSION ? { reviewRoundReceiptLookup: REVIEW_ROUND_RECEIPT_LOOKUP_VERSION } : {}),
@@ -4995,6 +5020,7 @@ function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloF
     ...(record.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
     ...(record.knowledgeTopicList === true ? { knowledgeTopicList: true as const } : {}),
     ...(record.knowledgeNameTopic === true ? { knowledgeNameTopic: true as const } : {}),
+    ...(record.knowledgeQuiz === true ? { knowledgeQuiz: true as const } : {}),
     ...(record.corpusPublishApprovalAccess === true ? { corpusPublishApprovalAccess: true as const } : {}),
   };
 }
@@ -5064,7 +5090,7 @@ function parseHelloFrame(
   const capabilities = optionalCapabilitiesOf(record);
   const grouping = optionalGroupingOf(record);
   const agentRename = optionalAgentRenameOf(record);
-  const terminals = optionalTerminalsOf(record);
+  const terminalFlags = terminalFlagsOf(record);
   const bypass = optionalBypassOf(record);
   const resume = optionalResumeOf(record);
   const gatewayKey = optionalGatewayKeyReportOf(record);
@@ -5085,7 +5111,7 @@ function parseHelloFrame(
     ...(capabilities === undefined ? {} : { capabilities }),
     ...(grouping === undefined ? {} : { grouping }),
     ...(agentRename === undefined ? {} : { agentRename }),
-    ...(terminals === undefined ? {} : { terminals }),
+    ...terminalFlags,
     ...corpusHelloFlags(record),
     ...managedPlacementFlags(record),
     ...startLaunchProofField(record),

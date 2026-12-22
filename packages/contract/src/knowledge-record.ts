@@ -36,18 +36,41 @@ export const knowledgeReadInputSchema = z.strictObject({
 
 export type KnowledgeReadInput = z.infer<typeof knowledgeReadInputSchema>;
 
+// The levels each quiz event can record.
+export const QUIZ_LEVELS = {
+  "answered-question": ["new", "encountered"],
+  "prompted-elaboration": ["encountered", "follows"],
+} as const;
+
+export const isQuizEvent = (event: string): event is keyof typeof QUIZ_LEVELS => Object.hasOwn(QUIZ_LEVELS, event);
+
+const quizEvidence = z.strictObject({
+  question: text,
+  answer: text,
+  reason: text.describe("The reason for the level."),
+});
+
+// Both forms fail a union, so the missing parts must be named here.
+function missingQuizParts({input}: {input?: unknown}): string | undefined {
+  if (typeof input !== "object" || input === null) return undefined;
+  const missing = Object.keys(quizEvidence.shape)
+    .filter(part => !text.safeParse((input as Record<string, unknown>)[part]).success);
+  return missing.length === 0 ? undefined : `A quiz answer needs its ${missing.join(", ")}.`;
+}
+
 const statement = z.strictObject({
   subject: z.discriminatedUnion("kind", [
     z.strictObject({kind: z.literal("topic"), topic}),
     z.strictObject({kind: z.literal("term-in-topic"), topic, written_form: text}),
   ]),
-  event: z.enum(["attested", "level-lowered"]),
+  event: z.enum(["attested", "level-lowered", "answered-question", "prompted-elaboration"]),
   level: z.enum(["new", "encountered", "follows", "fluent"]),
-  evidence: text.describe("The operator's words."),
+  evidence: z.union([text, quizEvidence], {error: missingQuizParts})
+    .describe("The operator's words. For a quiz answer, the question, the answer and the reason for the level."),
   axis: z.literal("follow").optional().describe("The host stamps the follow axis."),
   date: z.iso.date().optional().describe("The host stamps the current UTC date."),
   context: z.strictObject({
-    kind: z.literal("conversation-session"),
+    kind: z.enum(["conversation-session", "calibration-run"]).describe("calibration-run for a quiz answer only."),
     reference: z.string().max(1024).regex(new RegExp(`^(?:${SUPPORTED_AGENT_KINDS.join("|")}):[^\\s:]+$`, "u"))
       .describe("The issuing harness and its existing session ID, for example codex:<session-id>."),
   }),
@@ -58,6 +81,20 @@ export const knowledgeStatementSchema = statement
     message: "A term in a topic is accepted for a lowering.",
   }).refine(({event, level}) => event !== "level-lowered" || level !== "fluent", {
     path: ["level"], message: "A lowering cannot set the top level, fluent.",
+  }).superRefine(({event, level, evidence, context}, refinement) => {
+    const quiz = isQuizEvent(event);
+    const refuse = (path: string, message: string) => refinement.addIssue({code: "custom", path: [path], message});
+    if (quiz !== (context.kind === "calibration-run")) {
+      refuse("context", quiz ? "A quiz answer is accepted only in a calibration-run context."
+        : "An attestation or lowering is accepted only in a conversation-session context.");
+    }
+    if (quiz === (typeof evidence === "string")) {
+      refuse("evidence", quiz ? "A quiz answer needs its question, answer, reason."
+        : "An attestation or lowering takes the operator's words as one string.");
+    }
+    if (isQuizEvent(event) && !(QUIZ_LEVELS[event] as readonly string[]).includes(level)) {
+      refuse("level", `${event} records ${QUIZ_LEVELS[event].join(" or ")}.`);
+    }
   });
 
 const operationId = z.string().regex(new RegExp(CORPUS_OPERATION_ID_PATTERN, "u")).optional()
@@ -88,6 +125,8 @@ export const knowledgeNameTopicInputSchema = knowledgeNamingSchema.safeExtend({o
 export const knowledgeWriteSchema = z.union([knowledgeStatementSchema, knowledgeNamingSchema]);
 
 export const isTopicNaming = (write: KnowledgeWrite): write is KnowledgeNaming => !("event" in write);
+
+export const isQuizWrite = (write: KnowledgeWrite) => !isTopicNaming(write) && isQuizEvent(write.event);
 
 export const knowledgeNameReceiptSchema = z.strictObject({
   topicId: knowledgeId,

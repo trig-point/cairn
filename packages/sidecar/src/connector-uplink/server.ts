@@ -1,6 +1,6 @@
 import { type GitHubTokenRequestFrame, type GitHubTokenResult, type LaneAttemptsRequestFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import type { SignInPairReply, SignInPairRequest } from "@cairn/contract/fleet";
-import { isTopicNaming, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, singleUseObservationBase, singleUseObservationId } from "@cairn/contract/fleet";
+import { isQuizWrite, isTopicNaming, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, singleUseObservationBase, singleUseObservationId } from "@cairn/contract/fleet";
 import type { AdmittedCredential, RegistrySnapshot } from "@cairn/contract/fleet-revocation";
 import type { GeminiGatewayCapabilities, GeminiGatewayDeclaration } from "./gemini-gateway-capabilities.ts";
 import { directLoopbackRequest } from "../lane-count-http.ts";
@@ -292,12 +292,14 @@ function relayError(code: CorpusRelayErrorCode, message: string): CorpusRelayRes
 
 function acceptsCorpusWrite(leg: AdmittedLeg, frame: ConnectorCorpusWriteFrame): boolean {
   return frame.payload.kind !== "knowledge-record"
-    || leg.knowledgeRecord === true && (!isTopicNaming(frame.payload.statement) || leg.knowledgeNameTopic === true);
+    || leg.knowledgeRecord === true && (!isTopicNaming(frame.payload.statement) || leg.knowledgeNameTopic === true)
+      && (!isQuizWrite(frame.payload.statement) || leg.knowledgeQuiz === true);
 }
 
 function applyPromptAndPlacementFlags(leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.hello" }>): void {
   if (frame.boundPrompt === true) leg.boundPrompt = true;
   if (frame.terminals === true) leg.terminals = true;
+  if (frame.terminalClose === true) leg.terminalClose = true;
   if (frame.managedPlacement === 1) leg.managedPlacement = 1;
 }
 
@@ -317,6 +319,7 @@ function actionCapabilitiesOf(frame: ConnectorHelloFrame): UplinkActionName[] {
   const admitted: UplinkActionName[] = [...capabilities];
   if (frame.agentRename === true) admitted.push("agent.rename");
   if (frame.terminals === true) admitted.push("terminal.open", "terminal.list");
+  if (frame.terminalClose === true) admitted.push("terminal.close");
   if (frame.reviewRoundWrite === true) admitted.push("review-round.write");
   if (frame.reviewRoundCheckpoint === REVIEW_ROUND_CHECKPOINT_VERSION) admitted.push("review-round.checkpoint");
   return admitted;
@@ -382,6 +385,7 @@ type AdmittedLeg = {
   knowledgeRead: boolean;
   knowledgeTopicList: boolean;
   knowledgeNameTopic: boolean;
+  knowledgeQuiz: boolean;
   directWriteReceipts?: true;
   reviewRoundReceiptLookup?: true;
   readonly id: string;
@@ -421,6 +425,7 @@ type AdmittedLeg = {
   managedRouteCheck?: 1;
   boundPrompt?: true;
   terminals?: true;
+  terminalClose?: true;
   managedPlacement?: 1;
   bulkMoveHold?: string | null;
   launchEnvironment: LaunchEnvironment | undefined;
@@ -1267,6 +1272,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.connections.get(nodeId)?.leg?.knowledgeNameTopic === true;
   }
 
+  public supportsKnowledgeQuiz(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg?.knowledgeQuiz === true;
+  }
+
   public supportsKnowledgeRecord(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg?.knowledgeRecord === true;
   }
@@ -1553,6 +1562,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       knowledgeRead: false,
       knowledgeTopicList: false,
       knowledgeNameTopic: false,
+      knowledgeQuiz: false,
       protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       capabilities: [],
       grouping: undefined,
@@ -1622,6 +1632,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.knowledgeRead = frame.knowledgeRead === true;
     leg.knowledgeTopicList = frame.knowledgeTopicList === true;
     leg.knowledgeNameTopic = frame.knowledgeNameTopic === true;
+    leg.knowledgeQuiz = frame.knowledgeQuiz === true;
     leg.helloAccepted = true;
     leg.judgeHistory = frame.judgeHistory;
     this.loggedVersionMismatches.delete(leg.nodeId);
@@ -1714,6 +1725,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ...(leg.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
       ...(leg.knowledgeTopicList === true ? { knowledgeTopicList: true as const } : {}),
       ...(leg.knowledgeNameTopic === true ? { knowledgeNameTopic: true as const } : {}),
+      ...(leg.knowledgeQuiz === true ? { knowledgeQuiz: true as const } : {}),
       ...(leg.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
       ...(judgeHistory ? { judgeHistory: true as const } : {}),
       protocolVersion: leg.protocolVersion,

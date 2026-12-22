@@ -66,6 +66,7 @@ const EXPECTED_ROWS: ReadonlyArray<
   { action: "transcript.item.read", mutation: false, scope: "read", evidence: "none" },
   { action: "terminal.open", mutation: true, scope: "spawn", evidence: "none" },
   { action: "terminal.list", mutation: false, scope: "read", evidence: "none" },
+  { action: "terminal.close", mutation: true, scope: "spawn", evidence: "none" },
   { action: "agent.rename", mutation: true, scope: "lease", evidence: "none" },
   { action: "agent.parent.set", mutation: true, scope: "lease", evidence: "none" },
   { action: "agent.sessions.list", mutation: false, scope: "read", evidence: "none" },
@@ -771,7 +772,7 @@ void test("a lease holder can close an external pane without create evidence", a
 void test("every mutation that names a pane passes the terminal write check before it is sent", () => {
   // Written out so that a new mutation fails here until someone decides whether it names a pane.
   const namesPane: Readonly<Record<string, boolean>> = {
-    "pane.input": true, "agent.prompt": true, "pane.keys": true, "pane.close": true, "pane.resize": true,
+    "pane.input": true, "agent.prompt": true, "pane.keys": true, "pane.close": true, "pane.resize": true, "terminal.close": true,
     "agent.start": true, "agent.forget": true, "agent.rename": true, "agent.parent.set": true,
     "bulk-move.hold": false, "agent.start.attempt": false, "workspace.create": false, "review-round.write": false,
     "corpus.write": false, "corpus.approval.save": false, "corpus.promote": false, "corpus.discard": false, "terminal.open": false,

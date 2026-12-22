@@ -28,6 +28,7 @@ import {
 } from "../src/fleet.ts";
 
 import fc from "fast-check";
+import { GITHUB_WEB_ORIGIN } from "../src/config-values.ts";
 import { MAX_PANE_RESIZE_DIMENSION, MIN_PANE_RESIZE_DIMENSION } from "../src/config.ts";
 import {
   newestPaneReadRows,
@@ -2519,6 +2520,7 @@ void test("an expected terminal id survives parsing on every frame that carries 
     "pane.read": { paneId: "p", source: "visible", lines: 10 },
     "pane.close": { paneId: "p" },
     "pane.resize": { paneId: "p", columns: 100, rows: 30 },
+    "terminal.close": { id: "one", paneId: "p" },
   };
   for (const [action, payload] of Object.entries(payloads)) {
     const frame = { ...base, action, payload: { ...payload, expectedTerminalId: "term-a" } };
@@ -2526,6 +2528,19 @@ void test("an expected terminal id survives parsing on every frame that carries 
   }
   const observe = { type: "connector.observe.open", observationId: "o", sessionId: "s", paneId: "p", expectedTerminalId: "term-a" };
   assert.deepEqual(parseSidecarFrame(JSON.stringify(observe)), observe);
+});
+
+void test("an agent.start result keeps a repository key, parses without one and refuses a malformed one", () => {
+  const parse = (result: object) => parseConnectorFrame(JSON.stringify({
+    type: "connector.action.reply", requestId: "request-1", action: "agent.start", outcome: "ok",
+    result: { agentId: "term-1", sessionId: null, paneId: "w1:p1", ...result },
+  }));
+  const resultOf = (result: object) => (parse(result) as { result: Record<string, unknown> }).result;
+  assert.equal(resultOf({ repository: "owner/repo" }).repository, "owner/repo");
+  assert.equal(Object.hasOwn(resultOf({}), "repository"), false);
+  for (const repository of ["Owner/Repo", "owner/repo.git", `${GITHUB_WEB_ORIGIN}/owner/repo`, "owner", 7, null]) {
+    assert.throws(() => parse({ repository }), /field repository/u, String(repository));
+  }
 });
 
 void test("the feed keeps an owner/repo, and drops any other repository value without refusing the list", () => {

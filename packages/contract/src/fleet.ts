@@ -220,6 +220,8 @@ export {
   TERMINAL_ID_PATTERN,
   type TerminalListActionPayload,
   type TerminalListActionResult,
+  type TerminalCloseActionPayload,
+  type TerminalCloseActionResult,
   type TerminalOpenActionPayload,
   type TerminalOpenActionResult,
   type TerminalPaneRef,
@@ -348,7 +350,7 @@ export { SIGN_IN_PAIR_MAX_AGE_MS, type CurrentSignInPair, type SignInPairReply, 
 export { isSingleUseObservationId, singleUseObservationBase, singleUseObservationId } from "./fleet/observation-id.ts";
 export {
   KNOWLEDGE_READ_UPGRADE_REQUIRED, KNOWLEDGE_RECORD_TEXT_BYTES, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, KNOWLEDGE_RESUBMIT,
-  knowledgeReadInputSchema, knowledgeRecordInputSchema, type KnowledgeReadInput,
+  isQuizEvent, isQuizWrite, knowledgeReadInputSchema, knowledgeRecordInputSchema, type KnowledgeReadInput,
   isTopicNaming, knowledgeNameReceiptSchema, knowledgeNameTopicInputSchema,
   type KnowledgeNameReceipt, type KnowledgeNameTopicInput, type KnowledgeNaming, type KnowledgeWrite,
   knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, type KnowledgeRecordInput, type KnowledgeRecordReceipt,

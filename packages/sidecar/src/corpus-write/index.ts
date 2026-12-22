@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import { MAX_CONTENT_BYTES } from "@cairn/corpus-core/inbox-publisher";
 import {
+  isQuizWrite,
   isTopicNaming,
   KNOWLEDGE_RECORD_UPGRADE_REQUIRED,
   type ConnectorCorpusWriteFrame,
@@ -27,6 +28,7 @@ export type CorpusWriteHandlerOptions = Readonly<{
   capabilitiesFor: (nodeId: string) => readonly UplinkActionName[] | undefined;
   supportsKnowledgeRecord?: (nodeId: string) => boolean;
   supportsKnowledgeNameTopic?: (nodeId: string) => boolean;
+  supportsKnowledgeQuiz?: (nodeId: string) => boolean;
   isConnectedFor: (nodeId: string) => boolean;
   callDeadlineMs: number;
   clock?: MonotonicClock | undefined;
@@ -108,6 +110,7 @@ export class CorpusWriteHandler {
   readonly #capabilitiesFor: CorpusWriteHandlerOptions["capabilitiesFor"];
   readonly #supportsKnowledgeRecord: CorpusWriteHandlerOptions["supportsKnowledgeRecord"];
   readonly #supportsKnowledgeNameTopic: CorpusWriteHandlerOptions["supportsKnowledgeNameTopic"];
+  readonly #supportsKnowledgeQuiz: CorpusWriteHandlerOptions["supportsKnowledgeQuiz"];
   readonly #isConnectedFor: CorpusWriteHandlerOptions["isConnectedFor"];
   readonly #callDeadlineMs: number;
   readonly #clock: MonotonicClock;
@@ -122,6 +125,7 @@ export class CorpusWriteHandler {
     this.#capabilitiesFor = options.capabilitiesFor;
     this.#supportsKnowledgeRecord = options.supportsKnowledgeRecord;
     this.#supportsKnowledgeNameTopic = options.supportsKnowledgeNameTopic;
+    this.#supportsKnowledgeQuiz = options.supportsKnowledgeQuiz;
     this.#isConnectedFor = options.isConnectedFor;
     this.#callDeadlineMs = options.callDeadlineMs;
     this.#clock = options.clock ?? monotonicNowMs;
@@ -234,7 +238,8 @@ export class CorpusWriteHandler {
   #dispatchRefusal(nodeId: string, payload: CorpusWriteActionPayload): CorpusRelayResult | undefined {
     if (!this.#isConnectedFor(nodeId)) return canonicalUnreachable(nodeId);
     if (payload.kind === "knowledge-record" && (this.#supportsKnowledgeRecord?.(nodeId) !== true
-      || isTopicNaming(payload.statement) && this.#supportsKnowledgeNameTopic?.(nodeId) !== true)) {
+      || isTopicNaming(payload.statement) && this.#supportsKnowledgeNameTopic?.(nodeId) !== true
+      || isQuizWrite(payload.statement) && this.#supportsKnowledgeQuiz?.(nodeId) !== true)) {
       return relayError(KNOWLEDGE_RECORD_UPGRADE_REQUIRED, `Upgrade the connector on corpus host ${nodeId} to record knowledge. Nothing was sent.`);
     }
     if (!(this.#capabilitiesFor(nodeId) ?? []).includes("corpus.write")) {
