@@ -55,9 +55,13 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
   Landed in #227, merged as `3e3ee0bf9`.
   Built in the package on the picked design, with the page's side of the request from 3.1. It shares the definition popover's timing, escape and leave behaviour. Focus differs: a definition opens on Enter, while here Enter follows the link and resting on it with the keyboard opens the hover. Tests: showing a message sends no lookup and a hover sends one; a link that scrolls under a still mouse sends none; keyboard focus that stays sends one, tabbing past sends none, and Enter follows the link; the hover shows the facts and their age; a refused or slow lookup says so and the link still opens; on a touch screen a tap opens the compact box, sends one lookup and leaves the page where it is, and the box's bottom row opens the link; neither box changes size when the facts arrive.
 - [ ] 4.3 Show a pull request's and a commit's live facts on their links
-  Two more bodies on the hover from 4.2, with the page's side of the requests from 3.2 and 3.3. Tests: checks and reviews show for an open pull request, in both boxes; a commit shows the first line of its message, its author and date; the offline state leaves both links working.
+  Two more bodies on the hover from 4.2, with the page's side of the requests from 3.2 and 3.3, in Chat View and on the Asks and Answers pages. Tests: checks and reviews show for an open pull request, in both boxes; a commit shows the first line of its message, its author and date; the offline state leaves both links working.
 - [ ] 4.4 Link an agent's name to its page, with what it is doing on hover
-  One more entry in the list and one more hover body, from the live agents the page already holds and passes in. Tests: one live match links and shows its machine and state; two matches or none stay plain text; an agent that has left stays plain text.
+  One more entry in the list and one more hover body, from the live agents the page already holds and passes in, in Chat View and on the Asks and Answers pages. Tests: one live match links and shows its machine and state; two matches or none stay plain text; an agent that has left stays plain text.
+- [ ] 4.5 Show the definition and ticket hovers on the Asks and Answers pages
+  Added on Dec 22, when the operator asked for the Chat View work on both pages. The pages take both sources from the providers the app already mounts; nothing new is asked of the host, and decision 3 in design.md is corrected with it. Tests: a term in an ask shows its definition on hover; a ticket link in an open ask, an answered ask and an answer shows the ticket's facts; opening an ask or an answer sends no lookup.
+- [ ] 4.6 Keep the repository an ask or an answer was posted from
+  The host saves the repository on record for the posting agent at that moment and sends it along, so a bare pull request number and a commit hash link there as in Chat View. Stated or absent, never guessed; one stored before this has none. Tests: an ask and an answer from an agent with a checked repository link both; without one both stay plain text; an ask stored before the change opens; an agent that moves later does not change the ask's links.
 
 ## Keel
 
@@ -81,7 +85,9 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
     { "task": "4.1", "ticket": "CAI-6496", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-6497", "noPr": null, "dependsOn": ["2.2", "3.1", "4.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-6498", "noPr": null, "dependsOn": ["3.3", "4.2"], "complexity": "standard", "gate": "none" },
-    { "task": "4.4", "ticket": "CAI-6499", "noPr": null, "dependsOn": ["4.3"], "complexity": "standard", "gate": "none" }
+    { "task": "4.4", "ticket": "CAI-6499", "noPr": null, "dependsOn": ["4.3"], "complexity": "standard", "gate": "none" },
+    { "task": "4.5", "ticket": "CAI-6531", "noPr": null, "dependsOn": ["4.2"], "complexity": "standard", "gate": "none" },
+    { "task": "4.6", "ticket": "CAI-6532", "noPr": null, "dependsOn": ["4.5"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
