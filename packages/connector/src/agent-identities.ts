@@ -3,14 +3,13 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, type AgentEffortLevel } from "@cairn/contract";
+import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
 import { createReplacingCommit, type ReplacingCommitOptions } from "@cairn/contract/config-writer";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
 import { acquireRosterKernelLock } from "./dispatch-roster-kernel-lock.ts";
 import { githubRepositoryOwner } from "./github-git-relay.ts";
 import { writeFileDurably } from "./durable-write.ts";
-import { placementFields, type PlacementFields } from "./resume-placement.ts";
 
 /** The file beside the dispatch roster that holds each web spawn's Cairn agent ID (CAI-2034). */
 export const AGENT_IDENTITIES_FILE_NAME = "agent-identities.json";
@@ -27,7 +26,9 @@ export type SavedLaunchSettings = Readonly<{
   model?: string;
   effort?: AgentEffortLevel;
   permissionMode: "default" | "bypass";
-} & PlacementFields>;
+  /** The start's role: null is a proven none, and an absent field is unknown. */
+  agentRole?: AgentRole | null;
+}>;
 
 /**
  * One Cairn agent ID and the provider conversation it names. Herdr listings update its display hints.
@@ -489,18 +490,18 @@ export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLau
   const { model, effort } = value;
   if (model !== undefined && !isText(model)) return undefined;
   if (effort !== undefined && (typeof effort !== "string" || (!isAgentEffortLevel(effort) || !agentKindAcceptsEffort(kind, effort)))) return undefined;
-  const placement = parseSavedPlacement(value);
-  if (placement === undefined) return undefined;
+  const role = parseSavedRole(value);
+  if (role === undefined) return undefined;
   return {
     permissionMode: value.permissionMode,
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
-    ...placementFields(placement),
+    ...role,
   };
 }
 
 /** The role is a value, null for a proven none, or absent for unknown; anything else rejects the settings. */
-function parseSavedPlacement(value: Record<string, unknown>): PlacementFields | undefined {
+function parseSavedRole(value: Record<string, unknown>): Pick<SavedLaunchSettings, "agentRole"> | undefined {
   const { agentRole } = value;
   if (agentRole === undefined) return {};
   return agentRole === null || isAgentRole(agentRole) ? { agentRole } : undefined;

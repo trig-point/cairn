@@ -699,7 +699,7 @@ for (const scenario of ["clock unavailable", "terminal unread"] as const) {
       assert.equal(writes.length, 2, diagnostics.join("\n"));
       const sample = diagnostics.find(line => line.includes("phase=sample"));
       assert.match(sample ?? "", /observation="terminal-unread"/u);
-      assert.match(launcher, /^export CAIRN_AGENT_KIND='lane'; export CAIRN_PARENT_AGENT_ID=''; export CLAUDE_CODE_AUTO_COMPACT_WINDOW='650000'$/mu);
+      assert.match(launcher, /^export CAIRN_AGENT_KIND='lane'; export CLAUDE_CODE_AUTO_COMPACT_WINDOW='650000'$/mu);
     }
   });
 }
@@ -1610,50 +1610,46 @@ void test("agent.start returns null when the daemon acknowledgement has no sessi
   });
 });
 
-void test("agent.start writes a named parent and its Cairn agent ID after the daemon start succeeds", async () => {
-  for (const parent of [{}, { parentAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d" }]) {
-    const client = new FakeDaemonClient();
-    client.enqueue("agent.start", {
-      result: {
-        type: "agent_started",
-        agent: { terminal_id: "terminal-a", pane_id: "pane-a", session_id: "session-a" },
+void test("agent.start writes a named parent after the daemon start succeeds", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.start", {
+    result: {
+      type: "agent_started",
+      agent: { terminal_id: "terminal-a", pane_id: "pane-a", session_id: "session-a" },
+    },
+  });
+  const setEntries: unknown[] = [];
+  const world = actionWorld(client, {
+    rosterMutation: {
+      setParent: (entry) => {
+        setEntries.push(entry);
+        return Promise.resolve();
       },
-    });
-    const setEntries: unknown[] = [];
-    const world = actionWorld(client, {
-      rosterMutation: {
-        setParent: (entry) => {
-          setEntries.push(entry);
-          return Promise.resolve();
-        },
-        clearParent: () => Promise.resolve(),
-        forgetAgent: () => Promise.resolve(false),
-      },
-    });
+      clearParent: () => Promise.resolve(),
+      forgetAgent: () => Promise.resolve(false),
+    },
+  });
 
-    world.executor.receive(actionRequest(
-      "agent.start",
-      {
-        paneId: "pane-a",
-        name: "lane-a",
-        kind: "codex",
-        args: [],
-        parentName: "fable-cairn-orch",
-        ...parent,
-      },
-      "agent-start-parent",
-    ), world.link);
-    await flushActionWork();
-
-    assert.deepEqual(setEntries, [{
-      agentName: "lane-a",
+  world.executor.receive(actionRequest(
+    "agent.start",
+    {
+      paneId: "pane-a",
+      name: "lane-a",
+      kind: "codex",
+      args: [],
       parentName: "fable-cairn-orch",
-      pane: "pane-a",
-      parentLabel: "fable-cairn-orch",
-      ...parent,
-    }]);
-    assert.equal((successfulResult(world.link) as { groupingStatus?: string }).groupingStatus, "grouped");
-  }
+    },
+    "agent-start-parent",
+  ), world.link);
+  await flushActionWork();
+
+  assert.deepEqual(setEntries, [{
+    agentName: "lane-a",
+    parentName: "fable-cairn-orch",
+    pane: "pane-a",
+    parentLabel: "fable-cairn-orch",
+  }]);
+  assert.equal((successfulResult(world.link) as { groupingStatus?: string }).groupingStatus, "grouped");
 });
 
 const TICKETED_AGENT_ID = "f38c371f-1973-4774-bd4c-c35400f756f9";
@@ -1992,7 +1988,7 @@ void test("an unavailable Claude resume refuses before workspace creation", asyn
   assert.deepEqual(client.calls, []);
 });
 
-void test("pinned Claude resume preserves Windows PATH with the private GitHub launcher and carries the start's role and parent", {
+void test("pinned Claude resume preserves Windows PATH with the private GitHub launcher and carries the start's role", {
   timeout: CONNECTOR_TEST_HANG_CEILING_MS,
 }, async context => {
   const cwd = mkdtempSync(join(tmpdir(), "cairn-claude-windows-path-"));
@@ -2036,8 +2032,8 @@ void test("pinned Claude resume preserves Windows PATH with the private GitHub l
     },
     launchInPane: invocation => {
       paths.push(invocation.env.PATH);
-      const { CAIRN_AGENT_KIND, CAIRN_PARENT_AGENT_ID, CLAUDE_CODE_AUTO_COMPACT_WINDOW } = invocation.env;
-      placements.push([CAIRN_AGENT_KIND, CAIRN_PARENT_AGENT_ID, CLAUDE_CODE_AUTO_COMPACT_WINDOW]);
+      const { CAIRN_AGENT_KIND, CLAUDE_CODE_AUTO_COMPACT_WINDOW } = invocation.env;
+      placements.push([CAIRN_AGENT_KIND, CLAUDE_CODE_AUTO_COMPACT_WINDOW]);
       return Promise.resolve(0);
     },
   } });
@@ -2046,14 +2042,13 @@ void test("pinned Claude resume preserves Windows PATH with the private GitHub l
   }, "create"), world.link);
   await until(() => replies(world.link).length === 1);
   assert.equal(replies(world.link)[0]?.outcome, "ok");
-  const parentAgentId = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
   world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "lane", kind: "claude",
-    args: [], workingDirectory: cwd, resumeSessionId: sessionId, agentRole: "director", parentAgentId,
+    args: [], workingDirectory: cwd, resumeSessionId: sessionId, agentRole: "director",
   }, "resume"), world.link);
   await until(() => replies(world.link).length === 2);
   assert.equal(replies(world.link)[1]?.outcome, "ok", diagnostics.join("\n"));
   assert.deepEqual(paths, [`${laneBin};${nativePath}`]);
-  assert.deepEqual(placements, [["director", parentAgentId, "520000"]]);
+  assert.deepEqual(placements, [["director", "520000"]]);
 });
 
 void test("pinned Claude resume seeds workspace trust only inside the spawn root", async (context) => {
@@ -4292,7 +4287,7 @@ void test("a local Gemini gateway resume verifies the marked child and checks th
       const [, executable, passedSettings, conversation] = invocation;
       assert.deepEqual([passedSettings, conversation], [settings, target.sessionId]);
       assert.match(script, /export GEMINI_API_KEY='cairn-gateway-placeholder'/u);
-      assert.match(script, /^export CAIRN_AGENT_KIND='lane'; export CAIRN_PARENT_AGENT_ID=''; unset CLAUDE_CODE_AUTO_COMPACT_WINDOW$/mu);
+      assert.match(script, /^export CAIRN_AGENT_KIND='lane'; unset CLAUDE_CODE_AUTO_COMPACT_WINDOW$/mu);
       writeFileSync(join(dirname(executable!), "pid"), "5150");
       const argv = [executable, "--settings", passedSettings, "--conversation", conversation];
       const foreground = { ...startupChildProcessInfo(), foreground_process_group_id: 5150, foreground_processes: [{ pid: 5150, argv }] };

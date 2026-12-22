@@ -1,5 +1,5 @@
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
-import type { ReviewRoundCheckpointResult } from "@cairn/contract";
+import type { AgentRole, ReviewRoundCheckpointResult } from "@cairn/contract";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
 import { GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
@@ -15,7 +15,7 @@ import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, ty
 import { prepareWindowsLaneEnvironment } from "../windows-lane-environment.ts";
 import { GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, githubLaneLaunchSetup, posixAgentStartEnvironment, prepareWindowsGitHubShell, probeGitHubWorktree, skipGitHubLaneSetup, type AgentStartEnvironment, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
 import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
-import { ParentLinksWriteError, type RestoredParent } from "../agent-parent-links.ts";
+import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
 import { LOCAL_RESUME_BUDGET_MS, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "../local-resume.ts";
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
@@ -137,7 +137,6 @@ import type {
   RelaunchIdentityRequest,
   SavedLaunchSettings,
 } from "../agent-identities.ts";
-import { placementFields, recordedCairnAgentId, resolveResumePlacement, type ResumePlacement, type SavedPlacement } from "../resume-placement.ts";
 import { CodexThreadError, type OpenCodexThread } from "../codex-thread.ts";
 import { MuseSessionError, type OpenMuseSession } from "../muse-session.ts";
 import {
@@ -240,12 +239,9 @@ export interface ActionRosterMutation {
     pane: string;
     parentLabel: string;
     cairnAgentId?: string;
-    parentAgentId?: string;
   }>): Promise<void>;
   clearParent(entry: Readonly<{ agentName: string; pane: string }>): Promise<void>;
-  restoreParent?(entry: Readonly<{ agentName: string; pane: string; cairnAgentId?: string; recordedCairnAgentId?: string }>): Promise<boolean>;
-  /** A restore with no sidecar behind it reads its parent here, from the parent assignments and the roster. */
-  restoredParent?(agent: Readonly<{ name: string; snapshot: RawAgentSnapshot; cairnAgentId: string | undefined }>): RestoredParent;
+  restoreParent?(entry: Readonly<{ agentName: string; pane: string; cairnAgentId?: string }>): Promise<boolean>;
   /** Resolves true when an entry was removed, which is what record_dropped reports. */
   forgetAgent(entry: Readonly<{ agentName?: string; pane: string }>): Promise<boolean>;
 }
@@ -478,10 +474,8 @@ type PendingAction = {
   readonly receivedAtMs: number;
   recentReads: number;
   failureCause: string | undefined;
-  /** An agent.start's role and parent, resolved once before the launch; every consumer reads only this. */
-  placement?: ResumePlacement;
-  /** The Cairn ID the identity store recorded for a resumed conversation, which a kept roster entry must carry. */
-  recordedCairnAgentId?: string | undefined;
+  /** An agent.start's role: the wire's, or a resume's saved one; undefined uses the role its name implies. */
+  startRole?: AgentRole | null | undefined;
   startFailureDetail?: string;
   startInternalFailure?: string;
   /** What a guarded agent.prompt saw before typing; undefined until the guard reads. */
@@ -3384,7 +3378,7 @@ export class ActionExecutor {
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
       : { kind: "claude" as const, sessionId: held.sessionId };
-    await this.placeStart(entry, request.payload, resume, local !== undefined);
+    await this.placeRole(entry, request.payload, resume);
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     if (held !== undefined) {
       this.onDiagnostic(noHookTrustBypass("Claude launch").message);
@@ -3514,51 +3508,30 @@ export class ActionExecutor {
     return undefined;
   }
 
-  /** The one store read behind a start's placement; a new conversation has nothing saved to keep. */
-  private async savedPlacementOf(resume: ResumeTarget | undefined): Promise<SavedPlacement> {
-    if (resume === undefined) return { kind: "new" };
+  /** A wire role wins; a resume with none takes its saved role, and an unknown one uses the name rule. */
+  private async placeRole(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
+    resume: ResumeTarget | undefined): Promise<void> {
+    entry.startRole = payload.agentRole;
+    if (payload.agentRole !== undefined || resume === undefined) return;
+    const saved = await this.savedRole(resume);
+    if (saved.kind === "role") entry.startRole = saved.agentRole;
+    else this.onDiagnostic(`Saved role unavailable for ${payload.name} (${saved.reason}). Using the role its name implies.`);
+  }
+
+  private async savedRole(resume: ResumeTarget): Promise<Readonly<{ kind: "role"; agentRole: AgentRole | null }> | Readonly<{ kind: "unknown"; reason: string }>> {
     if (this.identities === undefined) return { kind: "unknown", reason: "no identity store" };
     const stored = await this.identities.read();
     if (stored.kind !== "ok") return { kind: "unknown", reason: "store unreadable" };
     const [record, ...others] = sessionRecords(stored.records, resume);
     if (record === undefined) return { kind: "unknown", reason: "unrecorded" };
     if (others.length > 0) return { kind: "unknown", reason: "ambiguous record" };
-    const { cairnAgentId } = record;
-    return record.launchSettings === undefined ? { kind: "unknown", reason: "no settings", cairnAgentId }
-      : { kind: "saved", fields: placementFields(record.launchSettings), cairnAgentId };
-  }
-
-  private async placeStart(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
-    resume: ResumeTarget | undefined, localRestore: boolean): Promise<void> {
-    const saved = await this.savedPlacementOf(resume);
-    const restored = localRestore && resume !== undefined ? this.restoredParentOf(payload.name, resume, saved) : undefined;
-    entry.placement = this.reportPlacement(resolveResumePlacement(payload.name, payload, saved, restored));
-    entry.recordedCairnAgentId = recordedCairnAgentId(saved);
-  }
-
-  /** A restore with no sidecar behind it has no wire parent, so it asks the two owners as this conversation's record knows it. */
-  private restoredParentOf(name: string, resume: ResumeTarget, saved: SavedPlacement): RestoredParent {
-    const cairnAgentId = recordedCairnAgentId(saved);
-    return this.rosterMutation?.restoredParent?.({ name, cairnAgentId, snapshot: {
-      agent: herdrAgentKindFor(resume.kind), agent_session: { agent: herdrAgentKindFor(resume.kind), source: herdrSessionSourceFor(resume.kind),
-        kind: "id", value: resume.sessionId },
-      ...(cairnAgentId === undefined ? {} : { cairn_agent_id: cairnAgentId, cairn_agent_id_status: "bound" }),
-    } as RawAgentSnapshot }) ?? { kind: "unknown", reason: "no parent owners to read" };
-  }
-
-  private reportPlacement(resolved: ReturnType<typeof resolveResumePlacement>): ResumePlacement {
-    for (const diagnostic of resolved.diagnostics) this.onDiagnostic(diagnostic);
-    return resolved.placement;
-  }
-
-  private startPlacement(entry: PendingAction): ResumePlacement {
-    if (entry.placement === undefined) throw new ActionRefusalError("internal", "agent.start placement unresolved");
-    return entry.placement;
+    const agentRole = record.launchSettings?.agentRole;
+    if (agentRole === undefined) return { kind: "unknown", reason: record.launchSettings === undefined ? "no settings" : "not saved" };
+    return { kind: "role", agentRole };
   }
 
   private startEnvironment(entry: PendingAction, payload: Readonly<{ kind: string; name: string }>): AgentStartEnvironment {
-    const { agentRole, parentAgentId } = this.startPlacement(entry);
-    return agentStartEnvironment({ kind: payload.kind, name: payload.name, agentRole, parentAgentId });
+    return agentStartEnvironment({ kind: payload.kind, name: payload.name, agentRole: entry.startRole });
   }
 
   private async checkLocalResumePane(entry: PendingAction, local: LocalResume): Promise<void> {
@@ -3681,7 +3654,7 @@ export class ActionExecutor {
         }),
       });
       if (!marked) this.startAttempts?.settleLaunch(request.requestId, "ready");
-      const grouping = await this.updateDispatchRoster(entry, request, paneId, cairnAgentId, restoring);
+      const grouping = await this.updateDispatchRoster(request, paneId, cairnAgentId, restoring);
       return { ...verifiedResult(), ...grouping };
     } catch (error) {
       if (!written) {
@@ -3896,7 +3869,7 @@ export class ActionExecutor {
       await this.observeCanaryStart(entry, request, startResult);
       return { ...startResult, sessionId };
     }
-    const grouping = await this.updateDispatchRoster(entry, request, paneId, verifiedCairnAgentId(request.payload, identity), restoring);
+    const grouping = await this.updateDispatchRoster(request, paneId, verifiedCairnAgentId(request.payload, identity), restoring);
     return { ...startResult, sessionId, ...grouping };
   }
 
@@ -4743,7 +4716,7 @@ export class ActionExecutor {
     }
     const identities = this.identities;
     const { kind, model, effort, permissionMode = "default", attempt } = request.payload;
-    const placement = placementFields(this.startPlacement(entry));
+    const role = entry.startRole === undefined ? {} : { agentRole: entry.startRole };
     return await prepareLaunchIdentity({
       cairnAgentId: request.payload.cairnAgentId,
       kind: request.payload.kind,
@@ -4755,7 +4728,7 @@ export class ActionExecutor {
         : {}),
       ...(attempt === undefined ? {} : { attemptTerminalId: attempt.terminalId }),
       ...(kind !== "claude" && kind !== "codex" && kind !== "gemini" ? {} : { settings: {
-        permissionMode, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }), ...placement,
+        permissionMode, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }), ...role,
       } }),
       identities,
       progress: launch,
@@ -4953,7 +4926,7 @@ export class ActionExecutor {
       ...(expectedDigest === undefined ? {} : { expectedCodexProfileDigest: expectedDigest }),
       bypass: request.payload.permissionMode === "bypass",
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
-      resumeSettings: resumeSettingsOf(request.payload, this.startPlacement(entry)),
+      resumeSettings: resumeSettingsOf(request.payload, entry.startRole),
       identities: this.identities,
       listLaunches: async () => await this.readListedLaunches(entry),
       paneTerminalId: async () => await this.readPaneTerminalId(entry, paneId),
@@ -5046,7 +5019,6 @@ export class ActionExecutor {
   }
 
   private async updateDispatchRoster(
-    entry: PendingAction,
     request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
     paneId: string,
     cairnAgentId: string | undefined,
@@ -5056,28 +5028,27 @@ export class ActionExecutor {
       return {};
     }
     try {
-      const { roster, parentName, parentNode, parentAgentId } = this.startPlacement(entry);
-      if (!restoring && roster === "clear") {
-        await this.rosterMutation.clearParent({ agentName: request.payload.name, pane: paneId });
-        return { groupingStatus: "standalone" };
-      }
-      // An unknown parent keeps the entry the roster has, as a deploy restore does, unless it is another agent's.
-      if (restoring || roster === "keep" || parentName === undefined) {
-        const recorded = entry.recordedCairnAgentId;
+      if (restoring) {
         const kept = await this.rosterMutation.restoreParent?.({
           agentName: request.payload.name, pane: paneId, ...(cairnAgentId === undefined ? {} : { cairnAgentId }),
-          ...(recorded === undefined ? {} : { recordedCairnAgentId: recorded }),
         });
         return kept === undefined ? {} : { groupingStatus: kept ? "grouped" : "standalone" };
       }
+      if (request.payload.parentName === undefined) {
+        await this.rosterMutation.clearParent({ agentName: request.payload.name, pane: paneId });
+        return { groupingStatus: "standalone" };
+      }
       await this.rosterMutation.setParent({
         agentName: request.payload.name,
-        parentName,
-        ...(typeof parentNode === "string" ? { parentNode } : {}),
+        parentName: request.payload.parentName,
+        ...(request.payload.parentNode === undefined
+          ? {}
+          : { parentNode: request.payload.parentNode }),
         pane: paneId,
-        parentLabel: parentName,
-        ...(cairnAgentId === undefined ? {} : { cairnAgentId }),
-        ...(typeof parentAgentId === "string" ? { parentAgentId } : {}),
+        parentLabel: request.payload.parentName,
+        ...(cairnAgentId === undefined
+          ? {}
+          : { cairnAgentId }),
       });
       return { groupingStatus: "grouped" };
     } catch (error: unknown) {
@@ -6277,12 +6248,12 @@ function sessionRecords(records: readonly AgentIdentityRecord[], target: ResumeT
 }
 
 function resumeSettingsOf(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
-  placement: ResumePlacement): Omit<SavedLaunchSettings, "permissionMode"> {
+  agentRole: AgentRole | null | undefined): Omit<SavedLaunchSettings, "permissionMode"> {
   return { ...(payload.model === undefined ? {} : { model: payload.model }), ...(payload.effort === undefined ? {} : { effort: payload.effort }),
-    ...placementFields(placement) };
+    ...(agentRole === undefined ? {} : { agentRole }) };
 }
 
-/** An upgrade resume replays model, effort and permission; its placement comes from the store read, not the wire. */
+/** An upgrade resume replays model, effort and permission; its role comes from the store read, not the wire. */
 function replayedSettings(settings: SavedLaunchSettings | undefined): Partial<Pick<SavedLaunchSettings, "model" | "effort" | "permissionMode">> {
   if (settings === undefined) return {};
   return { permissionMode: settings.permissionMode, ...(settings.model === undefined ? {} : { model: settings.model }),

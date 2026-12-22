@@ -399,7 +399,6 @@ export function githubLaneSetup(directory: string): string {
 /** What a start exports into its pane; undefined means the pane must not carry that name. */
 export type AgentStartEnvironment = Readonly<{
   CAIRN_AGENT_KIND: AgentRole;
-  CAIRN_PARENT_AGENT_ID: string;
   CLAUDE_CODE_AUTO_COMPACT_WINDOW: string | undefined;
 }>;
 
@@ -410,19 +409,18 @@ export type AgentStartEnvironment = Readonly<{
 const LEADER_COMPACT_WINDOW = "520000";
 const LANE_COMPACT_WINDOW = "650000";
 
-/** A role or parent that is none or unknown exports the name rule's role and an empty parent. */
+/** A role that is none or unknown exports the role its name implies. */
 export function agentStartEnvironment(start: Readonly<{
-  kind: string; name: string; agentRole?: AgentRole | null | undefined; parentAgentId?: string | null | undefined;
+  kind: string; name: string; agentRole?: AgentRole | null | undefined;
 }>): AgentStartEnvironment {
   const role = start.agentRole ?? roleForAgentName(start.name);
   return {
     CAIRN_AGENT_KIND: role,
-    CAIRN_PARENT_AGENT_ID: start.parentAgentId ?? "",
     CLAUDE_CODE_AUTO_COMPACT_WINDOW: start.kind !== "claude" ? undefined : isGroupLeader(role) ? LEADER_COMPACT_WINDOW : LANE_COMPACT_WINDOW,
   };
 }
 
-// The wire and the identity store accept only a known role and a lowercase UUID, and the windows are digits.
+// The wire and the identity store accept only a known role, and the windows are digits.
 function startEnvironmentEntries(environment: AgentStartEnvironment): [string, string | undefined][] {
   return Object.entries(environment);
 }

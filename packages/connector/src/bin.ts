@@ -26,7 +26,7 @@ import { describeStartupError } from "./startup-error.ts";
 import { ShutdownBudget, type ShutdownStep } from "./shutdown.ts";
 import { CodexPermissionModeReader, LivePermissionModeReader } from "./live-permission-mode.ts";
 import { ModelSettingsStore } from "./model-settings.ts";
-import { AgentParentLinks, resolveAgentParentLinksPath, restoredParent } from "./agent-parent-links.ts";
+import { AgentParentLinks, resolveAgentParentLinksPath } from "./agent-parent-links.ts";
 import { startSettingsResetServer } from "./settings-reset.ts";
 import { ownReleasePath, resolveModelSettingsPaths, runningRelease } from "@cairn/contract/config";
 import { configuredReviewRoundCheckpoint } from "./review-round-checkpoint.ts";
@@ -360,7 +360,6 @@ export async function buildConnector(
   const settingsPaths = resolveModelSettingsPaths(connectorConfig.paths.stateRoot);
   const dispatchRosterPath = resolveDispatchRosterPath(config.fleet.dispatchRosterPath);
   const credential = await readMachineCredential(connectorConfig.uplink.credentialPath);
-  const parentLinks = new AgentParentLinks({ path: resolveAgentParentLinksPath(dispatchRosterPath), nodeId: credential.nodeId, onDiagnostic });
   const corpusReader = config.corpus.canonicalNodeId === credential.nodeId && connectorConfig.corpusPublisher !== undefined
     ? new CorpusReader({ canonicalNodeId: config.corpus.canonicalNodeId, nodeId: credential.nodeId,
       command: connectorConfig.corpusPublisher, environment, onDiagnostic })
@@ -844,9 +843,8 @@ export async function buildConnector(
       nodeId: credential.nodeId,
       onDiagnostic,
     }),
-    parentLinks,
+    parentLinks: new AgentParentLinks({ path: resolveAgentParentLinksPath(dispatchRosterPath), nodeId: credential.nodeId, onDiagnostic }),
     rosterMutation: {
-      restoredParent: (agent) => restoredParent(parentLinks, dispatchRosterPath, agent),
       setParent: async (entry) => setDispatchRosterParent({
         rosterPath: dispatchRosterPath,
         onDiagnostic: (message) => writeLine(process.stderr, message),

@@ -14,7 +14,6 @@ import type {
 import { listedTuple } from "./agent-identity-binder.ts";
 import { CodexThreadError, type OpenCodexThread } from "./codex-thread.ts";
 import type { OpenMuseSession } from "./muse-session.ts";
-import { placementFields } from "./resume-placement.ts";
 
 /** How a launch carries its recorded provider session, and what the reply says about the ID. */
 export type LaunchIdentity = Readonly<{
@@ -335,7 +334,7 @@ export type ResumeIdentityRequest = Readonly<{
   expectedCodexProfileDigest?: string;
   storeUnreadable?: true;
   priorLaunch?: AgentIdentityRecord;
-  /** The resume's model and effort and its resolved placement (resolveResumePlacement); the record takes them as they are. */
+  /** The resume's model, effort and resolved role; the record takes them as they are. */
   resumeSettings?: Omit<SavedLaunchSettings, "permissionMode">;
   bypass: boolean;
   identities: ResumeIdentityStore | undefined;
@@ -374,7 +373,7 @@ function resumedLaunchSettings(settings: Omit<SavedLaunchSettings, "permissionMo
   return {
     ...(settings?.model === undefined ? {} : { model: settings.model }),
     ...(settings?.effort === undefined ? {} : { effort: settings.effort }),
-    ...placementFields(settings ?? {}),
+    ...(settings?.agentRole === undefined ? {} : { agentRole: settings.agentRole }),
     permissionMode: bypass ? "bypass" : "default",
   };
 }
