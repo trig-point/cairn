@@ -1416,8 +1416,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         machine.replacement = undefined;
       }
     }
+    const rosterArrived = !machine.rosterComplete;
     machine.rosterComplete = true;
     machine.lastCompletedRoster = undefined;
+    // After the rows, so a reader that sees true already holds them.
+    if (rosterArrived) this.publish(this.statusMessage(machine));
     for (const listener of [...this.rosterCompleteListeners.values()]) {
       listener(machine.source.nodeId);
     }
@@ -2253,6 +2256,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       ? {
           type: "agent.feed.status",
           status: "feed-available",
+          rosterComplete: machine.rosterComplete,
           ...this.offerFields(machine.source.nodeId),
           ...(this.options.promptAttachmentsFor?.(machine.source.nodeId) === true ? { promptAttachments: true } : {}),
           ...bypassField(this.options.bypassFor?.(machine.source.nodeId)),

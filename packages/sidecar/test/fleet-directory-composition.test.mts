@@ -266,10 +266,14 @@ void test("composeSidecar routes remote directory.list through the uplink and re
       type: "agent.feed.status",
       nodeId: REMOTE_NODE_ID,
       status: "feed-available",
+      rosterComplete: false,
       actionCapabilities: [...REMOTE_READ_CAPABILITIES],
       harness: notReportedHarness,
     });
-    assert.deepEqual(await localAvailableStatus, {
+    // The local list races the page's subscribe, so only the flag's presence is fixed here.
+    const { rosterComplete: localRosterComplete, ...localStatus } = await localAvailableStatus;
+    assert.equal(typeof localRosterComplete, "boolean");
+    assert.deepEqual(localStatus, {
       type: "agent.feed.status",
       nodeId: LOCAL_NODE_ID,
       status: "feed-available",
@@ -291,6 +295,7 @@ void test("composeSidecar routes remote directory.list through the uplink and re
       type: "agent.feed.status",
       nodeId: REMOTE_NODE_ID,
       status: "feed-available",
+      rosterComplete: false,
       actionCapabilities: [...REMOTE_ACTION_CAPABILITIES],
       harness: notReportedHarness,
     });

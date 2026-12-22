@@ -77,7 +77,7 @@ async function stop(plane: PlaneConnection, localNode: string, request: Request,
   const roster = readFleetRoster(plane.history(), localNode);
   // A machine whose feed recovered before the fence is up; only its latest status counts, as in the roster.
   const reported = plane.history().flatMap(message => message.type === "agent.feed.status" && message.nodeId !== undefined ? [message.nodeId] : []);
-  const lane = findLane(roster, request, [...new Set(reported)].filter(node => roster.feed(node) === "down").sort());
+  const lane = findLane(roster, request, [...new Set(reported)].sort());
   checkCaller(roster, lane, localNode, runtime.environment.HERDR_PANE_ID);
   const kill: AgentKillMessage = { type: "agent.kill", requestId: `lane-stop-${randomUUID()}`, nodeId: lane.nodeId,
     sessionId: lane.sessionId ?? occurrenceLeaseKey(lane.nodeId, lane.occurrenceId).sessionId, agentId: lane.agentId,
@@ -88,11 +88,17 @@ async function stop(plane: PlaneConnection, localNode: string, request: Request,
     async () => await closeAndReport(plane, kill, where, signal, runtime));
 }
 
-/** A down machine's rows leave the roster, so without --machine, any down machine could hold the lane. */
-function findLane(roster: FleetRoster, request: Request, down: readonly string[]): FleetAgent {
-  if (request.machine !== undefined && roster.feed(request.machine) === "down") throw new Refusal(`${request.machine} is offline`, EXIT.offline);
-  if (request.machine === undefined && down.length > 0) {
-    throw new Refusal(`${down.join(", ")} ${down.length === 1 ? "is" : "are"} offline; add --machine to stop a lane elsewhere`, EXIT.offline);
+/** A down or pending machine may hide rows, so without --machine, any such machine could hold the lane. */
+function findLane(roster: FleetRoster, request: Request, reported: readonly string[]): FleetAgent {
+  const searched = request.machine === undefined ? reported : [request.machine];
+  const down = searched.filter(node => roster.feed(node) === "down");
+  if (down.length > 0) {
+    throw new Refusal(request.machine !== undefined ? `${request.machine} is offline`
+      : `${down.join(", ")} ${down.length === 1 ? "is" : "are"} offline; add --machine to stop a lane elsewhere`, EXIT.offline);
+  }
+  const pending = searched.filter(node => roster.feed(node) === "pending");
+  if (pending.length > 0) {
+    throw new Refusal(`${pending.join(", ")}'s agent list has not arrived; retry`, EXIT.offline);
   }
   const named = roster.agents.filter(agent => agent.name === request.lane && (request.machine === undefined || agent.nodeId === request.machine));
   const [lane] = named;

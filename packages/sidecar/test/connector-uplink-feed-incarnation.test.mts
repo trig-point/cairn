@@ -251,6 +251,7 @@ void test("control-leg replacement evicts sessionless occurrences before a stale
       "feed-unavailable",
       "feed-available",
       "feed-available",
+      "feed-available",
     ]);
     assert.equal(
       statusMessages.filter((message) => message.status === "feed-unavailable").length,
