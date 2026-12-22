@@ -51,9 +51,11 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
     await capture(page, "system-level");
 
     await node(page, "cairn").click();
+    await details.getByRole("button", { name: "View Cairn parts" }).click();
     await node(page, "sidecar").waitFor();
     assert.deepEqual(search(page), { level: "cairn" });
     await node(page, "sidecar").click();
+    await details.getByRole("button", { name: "View Sidecar parts" }).click();
     await node(page, "sidecar-web-server").waitFor();
     assert.deepEqual(search(page), { level: "sidecar" });
     assert.equal(await details.getByRole("heading", { level: 2 }).textContent(), "Sidecar");
@@ -62,6 +64,7 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
     await node(page, "sidecar-web-server").click();
     await page.waitForURL((url) => url.searchParams.get("box") === "sidecar-web-server");
     await details.getByRole("heading", { level: 2, name: "Web server" }).waitFor();
+    await details.getByRole("tab", { name: "Connections" }).click();
     const outLinks = await details.getByRole("region", { name: "Out" }).getByRole("link").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
     const onMain = (path: string) => `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/${path}`;
     assert.deepEqual(outLinks, [onMain("packages/sidecar/src/auth.ts"), onMain("packages/sidecar/src/sidecar.ts")]);

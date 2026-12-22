@@ -70,11 +70,13 @@ void test("an unknown level or a box not drawn on the level falls back to the sy
   assert.deepEqual([parts.level?.id, parts.selected?.id], ["sidecar", "sidecar-feed"]);
 });
 
-void test("opening a box with children shows its level, and opening one without selects it on the current level", () => {
-  const programs = openBox(MODEL, { level: null, selected: null }, "cairn");
+void test("choosing a box with parts selects it on the current level, and only opening its parts changes level", () => {
+  const programs = openParts(MODEL, { level: null, selected: null }, "cairn");
   assert.deepEqual(searchOf(programs), { level: "cairn" });
-  assert.deepEqual(searchOf(openBox(MODEL, programs, "sidecar")), { level: "sidecar" });
-  assert.deepEqual(searchOf(openBox(MODEL, programs, "web")), { level: "cairn", box: "web" });
+  const chosen = selectBox(MODEL, programs, "sidecar");
+  assert.deepEqual(searchOf(chosen), { level: "cairn", box: "sidecar" });
+  assert.deepEqual(searchOf(openParts(MODEL, chosen, "sidecar")), { level: "sidecar" });
+  assert.deepEqual(searchOf(openParts(MODEL, programs, "web")), { level: "cairn" });
 });
 
 void test("each coarser crumb returns to its level with the box on the path to the current level selected", () => {
