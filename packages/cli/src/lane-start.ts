@@ -30,7 +30,7 @@ import { LANE_STOP_USAGE, runLaneStopCommand } from "./lane-stop.ts";
 
 export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> [--effort <effort>] [--bypass] [--keep-open] [--resume <Claude, Codex or Gemini session ID>] [--managed] [--ticket <KEY>]\n"
   + "  --template <id> loads machine, kind, folder (--cwd), model and effort from lane-templates.json; explicit flags override it.\n"
-  + "  --model and --effort are required unless --template sets them. --resume may omit both.\n"
+  + "  --model and --effort are required unless --template sets them. --resume may omit both; with --ticket, an installed lane checker can ask for them.\n"
   + "  Gemini model IDs with an effort suffix can omit --effort.\n"
   + "  --parent names an orchestrator, director or their lane. Searches this machine, then --machine.\n"
   + "  --parent-machine limits --parent to one machine during --resume.\n"

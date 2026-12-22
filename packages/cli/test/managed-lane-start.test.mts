@@ -195,6 +195,8 @@ void test("the lane check is asked with the typed name and the resolved pins, an
   assert.deepEqual(await asked({ name: "worker", kind: "codex", resumeSessionId: "session", ticket: "CAI-4200" }),
     ["--ticket", "CAI-4200", "--name", "worker", "--kind", "codex"], "resume with a ticket");
   await assert.rejects(asked(start), { message: "lane-approval-unconfirmed" }, "a ticket answer to a start without one");
+  environment.CAIRN_TEST_ANSWER = "CAI-4200 approved\nextra\n";
+  await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { message: "lane-approval-unconfirmed" }, "an answer with an extra line");
   environment.CAIRN_TEST_ANSWER = "start approved\n";
   await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { message: "lane-approval-unconfirmed" }, "the answer for no ticket to a ticketed start");
 });

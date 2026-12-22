@@ -9,7 +9,7 @@ Where the checker is installed, `cairn lane start` SHALL ask it before every new
 
 #### Scenario: No ticket
 - **WHEN** a lane is started without a ticket key
-- **THEN** it is refused
+- **THEN** the installed checker decides whether it starts, and where no checker is installed it starts
 
 #### Scenario: Linear is unreachable
 - **WHEN** the ticket cannot be read from Linear
