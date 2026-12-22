@@ -199,6 +199,10 @@
     "count": 1,
     "reason": "parseJob: catch without a binding."
   },
+  "packages/cli/src/backup/key-acl.ts": {
+    "count": 1,
+    "reason": "runDescriptorProcess: caught error not rethrown, returned or recorded."
+  },
   "packages/cli/src/backup/processes.ts": {
     "count": 1,
     "reason": "sendToParent: catch without a binding."
@@ -254,6 +258,10 @@
   "packages/cli/src/corpus-git.ts": {
     "count": 1,
     "reason": "onBudgetExpired: catch without a binding."
+  },
+  "packages/cli/src/corpus-init.ts": {
+    "count": 1,
+    "reason": "stagingFolder: silent rejection handler."
   },
   "packages/cli/src/corpus-older-install.ts": {
     "count": 2,
@@ -403,6 +411,10 @@
     "count": 2,
     "reason": "laneHistorySource: silent rejection handler; readRelayedLaneAttempts: catch without a binding."
   },
+  "packages/cli/src/lane-canary.ts": {
+    "count": 2,
+    "reason": "runLaneCanaryCommand: catch without a binding (x2)."
+  },
   "packages/cli/src/lane-direct.ts": {
     "count": 1,
     "reason": "register: silent rejection handler."
@@ -460,8 +472,8 @@
     "reason": "readLegacyCredential: catch without a binding; connectorServices: silent rejection handler; verifyManaged: silent rejection handler."
   },
   "packages/cli/src/member-herdr-restore.ts": {
-    "count": 6,
-    "reason": "planResumes: catch without a binding; interrupted: silent rejection handler; prepare: silent rejection handler; prepare: catch without a binding; finish: catch without a binding; finish: silent rejection handler."
+    "count": 8,
+    "reason": "planResumes: catch without a binding; interrupted: silent rejection handler; preflight: silent rejection handler (x2); prepare: silent rejection handler; prepare: catch without a binding; finish: catch without a binding; finish: silent rejection handler."
   },
   "packages/cli/src/member-install-config.ts": {
     "count": 5,
@@ -720,8 +732,8 @@
     "reason": "powershell: catch without a binding."
   },
   "packages/cli/src/windows-host-principal.ts": {
-    "count": 2,
-    "reason": "normalizedFields: catch without a binding; pipePath: catch without a binding."
+    "count": 3,
+    "reason": "runTokenProbe: caught error not rethrown, returned or recorded; normalizedFields: catch without a binding; pipePath: catch without a binding."
   },
   "packages/connector/src/actions/codex-hook-trust.ts": {
     "count": 2,
@@ -848,8 +860,8 @@
     "reason": "module scope: silent rejection handler (x2); read: silent rejection handler; save: silent rejection handler; module scope: catch without a binding (x2)."
   },
   "packages/connector/src/corpus/publisher-reply.ts": {
-    "count": 1,
-    "reason": "auditedSha256: catch without a binding."
+    "count": 2,
+    "reason": "interpretKnowledgeReceipt: catch without a binding; auditedSha256: catch without a binding."
   },
   "packages/connector/src/corpus/reader-transport.ts": {
     "count": 1,
@@ -1036,8 +1048,8 @@
     "reason": "stop: silent rejection handler."
   },
   "packages/connector/src/model-gateway/windows-privacy.ts": {
-    "count": 1,
-    "reason": "fileIsPrivate: catch without a binding."
+    "count": 2,
+    "reason": "fileIsPrivate: catch without a binding; writePrivateFile: catch without a binding."
   },
   "packages/connector/src/model-settings.ts": {
     "count": 8,
@@ -1056,8 +1068,8 @@
     "reason": "parseWindowsProcessTable: catch without a binding."
   },
   "packages/connector/src/process-table.ts": {
-    "count": 1,
-    "reason": "readLinuxProcessClockMs: catch without a binding."
+    "count": 2,
+    "reason": "runProcessTableCommand: caught error not rethrown, returned or recorded; readLinuxProcessClockMs: catch without a binding."
   },
   "packages/connector/src/push-checks.ts": {
     "count": 4,
@@ -1219,6 +1231,10 @@
     "count": 6,
     "reason": "readRepositoryPinFile: caught error not rethrown, returned or recorded; nodeFromLanePath: silent rejection handler; ensurePnpm: catch without a binding; ensurePnpm: silent rejection handler; readVersion: catch without a binding; repositoryPin: caught error not rethrown, returned or recorded."
   },
+  "packages/connector/src/windows-pane-harness.ts": {
+    "count": 4,
+    "reason": "lookupMuse: silent rejection handler; scanCopies: silent rejection handler; readWindowsCopy: catch without a binding; readWindowsHarnessResult: catch without a binding."
+  },
   "packages/connector/src/windows-private-pipe.ts": {
     "count": 1,
     "reason": "startWindowsPrivatePipe: silent rejection handler."
@@ -1379,6 +1395,10 @@
     "count": 3,
     "reason": "removeStaged: catch without a binding; applyProposedTopics: catch without a binding; applyProposedStatus: catch without a binding."
   },
+  "packages/corpus-core/src/knowledge-record.ts": {
+    "count": 1,
+    "reason": "containsUnsafeText: catch without a binding."
+  },
   "packages/corpus-core/src/publication-report.ts": {
     "count": 3,
     "reason": "parsePublicationReport: catch without a binding; readCanonicalPublication: caught error not rethrown, returned or recorded (x2)."
@@ -1452,12 +1472,12 @@
     "reason": "writeQuietly: catch without a binding."
   },
   "packages/critic-harness/src/credential-owner-files.ts": {
-    "count": 4,
-    "reason": "prepareOwnerCredential: catch without a binding (x2); sweepOwnerCredentials: catch without a binding (x2)."
+    "count": 5,
+    "reason": "addRoute: catch without a binding; prepareOwnerCredential: catch without a binding (x2); sweepOwnerCredentials: catch without a binding (x2)."
   },
   "packages/critic-harness/src/credential-owner.mts": {
-    "count": 5,
-    "reason": "yoSecret: catch without a binding; addRoute: catch without a binding; removeOwnedCredentials: caught error not rethrown, returned or recorded; ownerProcessSignal: catch without a binding; emitOwnerRun: catch without a binding."
+    "count": 4,
+    "reason": "yoSecret: catch without a binding; removeOwnedCredentials: caught error not rethrown, returned or recorded; ownerProcessSignal: catch without a binding; emitOwnerRun: catch without a binding."
   },
   "packages/critic-harness/src/fleet-credential-source.ts": {
     "count": 1,
@@ -1465,7 +1485,11 @@
   },
   "packages/critic-harness/src/judge-config.ts": {
     "count": 2,
-    "reason": "readJudgeRegistry: catch without a binding; resolveJudgeRoute: catch without a binding."
+    "reason": "readJudgeRegistry: catch without a binding; checkJudgeRoute: catch without a binding."
+  },
+  "packages/critic-harness/src/judge-credential.ts": {
+    "count": 1,
+    "reason": "verifyJudgeCredentialHandoff: catch without a binding."
   },
   "packages/critic-harness/src/judge-evidence.ts": {
     "count": 2,
@@ -1683,6 +1707,14 @@
     "count": 4,
     "reason": "frame: catch without a binding; frame: silent rejection handler; openWorkerChannel: silent rejection handler (x2)."
   },
+  "packages/knowledge-model/src/absent-log.ts": {
+    "count": 1,
+    "reason": "isAbsentLog: caught error not rethrown, returned or recorded."
+  },
+  "packages/knowledge-model/src/recorder.ts": {
+    "count": 1,
+    "reason": "stepFailure: caught error not rethrown, returned or recorded."
+  },
   "packages/mcp/src/forward/publication-client.ts": {
     "count": 1,
     "reason": "askPublication: catch without a binding."
@@ -1799,6 +1831,10 @@
     "count": 2,
     "reason": "managedStartRefusal: catch without a binding; holdForPlacement: catch without a binding."
   },
+  "packages/sidecar/src/compose.ts": {
+    "count": 2,
+    "reason": "composeSidecar: catch without a binding; roleForRef: catch without a binding."
+  },
   "packages/sidecar/src/connector-uplink/action-dispatcher.ts": {
     "count": 1,
     "reason": "logPromptLine: catch without a binding."
@@ -1895,6 +1931,14 @@
     "count": 1,
     "reason": "rateLimitWait: silent rejection handler."
   },
+  "packages/sidecar/src/glossary/codex-model.ts": {
+    "count": 4,
+    "reason": "complete: catch without a binding; complete: silent rejection handler; readCapped: silent rejection handler; parseStream: catch without a binding."
+  },
+  "packages/sidecar/src/glossary/index.ts": {
+    "count": 2,
+    "reason": "entryFrom: catch without a binding; parseCache: catch without a binding."
+  },
   "packages/sidecar/src/handshake/hello.ts": {
     "count": 1,
     "reason": "parseJsonFrame: catch without a binding."
@@ -1960,8 +2004,8 @@
     "reason": "closeWithRestart: catch without a binding; closeServers: silent rejection handler."
   },
   "packages/sidecar/src/spawn-relay.ts": {
-    "count": 1,
-    "reason": "startupReason: catch without a binding."
+    "count": 2,
+    "reason": "startOnly: catch without a binding; startupReason: catch without a binding."
   },
   "packages/sidecar/src/spawn/index.ts": {
     "count": 1,
@@ -1977,7 +2021,7 @@
   },
   "packages/sidecar/src/tracked-work-github.ts": {
     "count": 4,
-    "reason": "readMerges: silent rejection handler; readKeelFile: silent rejection handler; module scope: catch without a binding; module scope: silent rejection handler."
+    "reason": "module scope: silent rejection handler (x2); readKeelFile: silent rejection handler; module scope: catch without a binding."
   },
   "packages/sidecar/src/tracked-work-linear-connections.ts": {
     "count": 1,
@@ -2044,8 +2088,8 @@
     "reason": "spawnEvidenceProblem: catch without a binding; apiList: catch without a binding; pollUntilDone: catch without a binding."
   },
   "scripts/host-deploy-runner.mts": {
-    "count": 8,
-    "reason": "parseGo: catch without a binding; parseAgents: catch without a binding; selfRollbackProblem: catch without a binding; releaseInUse: catch without a binding; loopbackRead: silent rejection handler (x3); declared: catch without a binding."
+    "count": 9,
+    "reason": "parseGo: catch without a binding; parseAgents: catch without a binding; selfRollbackProblem: catch without a binding; releaseInUse: catch without a binding; loopbackRead: silent rejection handler (x3); declared: catch without a binding; readCanaryReply: catch without a binding."
   },
   "scripts/nightly-triage.mts": {
     "count": 2,
