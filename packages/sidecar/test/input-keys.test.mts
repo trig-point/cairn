@@ -1089,7 +1089,9 @@ void test("a pasted-content marker holds the brief only when it is alone and cou
 /** A sessionless prompt on a stepped clock, with a screen chosen by the time of each read. */
 async function confirmOnSteppedClock(
   screenAt: (nowMs: number) => string,
-  { brief = "Print the marker exactly.", startsAtMs, closesAtMs }: Readonly<{ brief?: string; startsAtMs?: number; closesAtMs?: number }> = {},
+  { brief = "Print the marker exactly.", kickoff = false, startsAtMs, startsDuringRead = false, closesAtMs }: Readonly<{
+    brief?: string; kickoff?: boolean; startsAtMs?: number; startsDuringRead?: boolean; closesAtMs?: number;
+  }> = {},
 ): Promise<{ response: ServerMessage; keys: readonly (readonly string[])[]; checkedAtMs: number; endedAtMs: number }> {
   const registry = createRegistry();
   const port = new RecordingPort();
@@ -1098,7 +1100,11 @@ async function confirmOnSteppedClock(
   const clock = new SteppedClock();
   const connection = new AbortController();
   let working: (value: boolean) => void = () => undefined;
-  const handler = createHandler(registry, port, { readRecent: () => Promise.resolve(screenAt(clock.nowMs)) }, {
+  const readRecent = (): Promise<string> => {
+    if (startsDuringRead && port.promptCalls.length > 0) working(true);
+    return Promise.resolve(screenAt(clock.nowMs));
+  };
+  const handler = createHandler(registry, port, { readRecent }, {
     occurrenceLocator: locator,
     activity: {
       watchSession: () => () => undefined,
@@ -1118,6 +1124,8 @@ async function confirmOnSteppedClock(
     ownerId,
     () => { checkedAtMs = clock.nowMs; },
     connection.signal,
+    undefined, "automation", undefined, undefined, undefined,
+    { kickoff },
   ).then((message) => { response = message; endedAtMs = clock.nowMs; });
   // Half a poll per step, so an event can land between two reads.
   while (response === undefined && clock.nowMs < 60_000) {
@@ -1127,7 +1135,7 @@ async function confirmOnSteppedClock(
     await drainMicrotasks();
     if (response === undefined) clock.advance(500);
   }
-  await sent;
+  await withTestDeadline(sent, "the prompt on the stepped clock");
   if (response === undefined) throw new Error("the prompt did not settle");
   return { response, keys: port.keysCalls.map(call => call.keys), checkedAtMs, endedAtMs };
 }
@@ -1140,15 +1148,21 @@ void test("a brief Codex finishes drawing after 14 s still gets its one Enter", 
   const brief = "x".repeat(9_000);
   const rows: Array<[string, unknown, readonly (readonly string[])[]]> = [];
   for (const [label, before] of [["empty box meanwhile", emptyBox], ["part drawn meanwhile", `\n\u203a xxxx\n${composerFooter}`]] as const) {
-    const { response, keys } = await confirmOnSteppedClock(nowMs => nowMs < 14_000 ? before : pastedBox, { brief });
+    const { response, keys } = await confirmOnSteppedClock(nowMs => nowMs < 14_000 ? before : pastedBox, { brief, kickoff: true });
     rows.push([label, "promptInComposer" in response ? response.promptInComposer : "absent", keys]);
   }
   assert.deepEqual(rows, [["empty box meanwhile", true, [["enter"]]], ["part drawn meanwhile", true, [["enter"]]]]);
 });
 
-void test("a short reply with no start seen leaves the check after the delivery timeout", async () => {
-  const { keys, checkedAtMs } = await confirmOnSteppedClock(() => emptyBox);
-  assert.deepEqual([keys, checkedAtMs], [[], 5_000]);
+void test("a browser reply of 9,000 characters with no start seen leaves the check at the time it does on main", async () => {
+  const { keys, checkedAtMs } = await confirmOnSteppedClock(() => emptyBox, { brief: "x".repeat(9_000) });
+  // The last read one poll short of the 5 s delivery timeout is the one that gives up.
+  assert.deepEqual([keys, checkedAtMs], [[], 4_000]);
+});
+
+void test("a start seen during a read ends the check before its Enter", async () => {
+  const { response, keys, endedAtMs } = await confirmOnSteppedClock(() => heldBox, { startsDuringRead: true });
+  assert.deepEqual([response.type, keys, endedAtMs], ["prompt.accepted", [], 0]);
 });
 
 void test("a connection that closes while the brief is being drawn does not drop its Enter", async () => {
@@ -1166,7 +1180,7 @@ void test("a start seen while the check is reading ends the check at once", asyn
 });
 
 void test("a brief held after the Enter is reported held without spending the rest of the window", async () => {
-  const { response, keys, endedAtMs } = await confirmOnSteppedClock(() => pastedBox, { brief: "x".repeat(9_000) });
+  const { response, keys, endedAtMs } = await confirmOnSteppedClock(() => pastedBox, { brief: "x".repeat(9_000), kickoff: true });
   assert.partialDeepStrictEqual(response, { type: "prompt.pending", promptInComposer: true });
   assert.deepEqual(keys, [["enter"]]);
   // At most one delivery timeout after the Enter, then one more waiting for the start.

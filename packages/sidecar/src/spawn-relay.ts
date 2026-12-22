@@ -488,7 +488,7 @@ export class SpawnRelay {
       const onWrite = (): void => { writeIssued = true; onPromptWriteIssued(); };
       const lease = currentLease();
       const answer = ready.sessionId === null
-        ? await this.#options.input.deliverOccurrenceKeys({ type: "occurrence.keys", requestId: frame.requestId, nodeId: frame.nodeId, agentId: spawned.agentId, occurrenceId: spawned.occurrenceId, epoch: lease.epoch, data: `${frame.firstPrompt}\r` }, ownerId, () => undefined, signal, undefined, "automation", undefined, onWrite)
+        ? await this.#options.input.deliverOccurrenceKeys({ type: "occurrence.keys", requestId: frame.requestId, nodeId: frame.nodeId, agentId: spawned.agentId, occurrenceId: spawned.occurrenceId, epoch: lease.epoch, data: `${frame.firstPrompt}\r` }, ownerId, () => undefined, signal, undefined, "automation", undefined, onWrite, undefined, { kickoff: true })
         : await this.#options.input.handleClientMessage({ type: "session.prompt", requestId: frame.requestId, nodeId: frame.nodeId, sessionId: lease.sessionId, occurrenceId: spawned.occurrenceId, epoch: lease.epoch, prompt: frame.firstPrompt },
             ownerId, undefined, undefined, signal, frame.kind === "claude" ? { firstClaudeTerminalId: spawned.agentId } : "automation",
             undefined, onWrite, undefined, { kickoff: true });

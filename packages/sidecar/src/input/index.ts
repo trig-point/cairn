@@ -78,9 +78,9 @@ const BRACKETED_PASTE_START = `${ANSI_ESCAPE_CHARACTER}[200~`;
 const BRACKETED_PASTE_END = `${ANSI_ESCAPE_CHARACTER}[201~`;
 export const MAX_SESSION_KEYS_BYTES = 64 * 1024;
 const OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS = 1_000;
-const OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS = 20_000;
-// Codex on Windows drew 3,500 characters in 6.7 s and 9,000 in 13.8 s, about 1.3 ms each.
-const OCCURRENCE_PROMPT_DRAW_MS_PER_CHARACTER = 2;
+const OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS = 8_000;
+// Codex on Windows drew 3,500 characters in 6.7 s and 9,000 in 13.8 s.
+const OCCURRENCE_KICKOFF_CONFIRMATION_WINDOW_MS = 20_000;
 export const MAX_IN_FLIGHT_FRAMES_PER_SESSION = 64;
 
 export interface SessionLocator {
@@ -314,6 +314,8 @@ type OccurrencePromptContext = Readonly<{
   signal: AbortSignal | undefined;
   current?: (() => boolean) | undefined;
   onPromptWriteIssued?: (() => void) | undefined;
+  /** A lane's first brief, which its box may take far longer to draw than a reply. */
+  kickoff?: boolean | undefined;
 }>;
 
 type PromptWatchTracking = Readonly<{
@@ -528,11 +530,14 @@ function inputHoldsPrompt(inputText: string, promptText: string): boolean {
 
 /**
  * Left needs a read that held the brief, the Enter nudge, then an empty readable box; held needs the
- * nudge and the brief on the last read. Anything else before the brief is seen is a brief still being drawn.
+ * nudge and the brief on the last read. An empty box before the brief is seen is keys not yet painted;
+ * for a kickoff, anything else there is a brief still being drawn.
  */
-function composerReading(inputText: string | undefined, promptText: string, nudgeSent: boolean, canWait: boolean): "holds" | "left" | "wait" | "unseen" {
+function composerReading(inputText: string | undefined, promptText: string, nudgeSent: boolean, canWait: boolean, kickoff: boolean): "holds" | "left" | "wait" | "unseen" {
   if (inputText !== undefined && inputHoldsPrompt(inputText, promptText)) return "holds";
-  if (nudgeSent) return inputText?.trim() === "" ? "left" : "unseen";
+  const empty = inputText?.trim() === "";
+  if (!empty && (nudgeSent || !kickoff)) return "unseen";
+  if (nudgeSent) return "left";
   return canWait ? "wait" : "unseen";
 }
 
@@ -1047,6 +1052,7 @@ export class SessionInputHandler {
     takeover?: TakeoverStep,
     onPromptWriteIssued?: () => void,
     current?: () => boolean,
+    dispatch: Pick<OccurrencePromptContext, "kickoff"> = {},
   ): Promise<ServerMessage> {
     if (message.data.length === 0) {
       return createError(message.requestId, "validation-failed", "Occurrence keys data must be non-empty", "data");
@@ -1072,7 +1078,7 @@ export class SessionInputHandler {
           : this.#deliverOccurrenceKeys(
               outcome.deliver,
               ownerId,
-              { sequence, onPromptDelivered, onLatePromptSettled, signal, onPromptWriteIssued, current },
+              { sequence, onPromptDelivered, onLatePromptSettled, signal, onPromptWriteIssued, current, kickoff: dispatch.kickoff },
               origin,
             );
       },
@@ -1360,7 +1366,7 @@ export class SessionInputHandler {
       if (confirmed !== undefined) {
         this.#supersedePredecessors(confirmed);
       }
-      const { deliveryNote, promptInComposer } = await this.#occurrencePromptDeliveryNote(message, occurrence.paneId, admissionValidator, startWatch);
+      const { deliveryNote, promptInComposer } = await this.#occurrencePromptDeliveryNote(message, occurrence.paneId, admissionValidator, startWatch, prompt.kickoff === true);
       const acceptedMessage: KeysAcceptedMessage = keysAcceptedSchema.parse({
         type: "keys.accepted",
         requestId: message.requestId,
@@ -1459,6 +1465,7 @@ export class SessionInputHandler {
     paneId: string,
     admissionValidator: InputAdmissionValidator,
     startWatch: PromptStartWatch | undefined,
+    kickoff: boolean,
   ): Promise<{ deliveryNote?: string; promptInComposer?: boolean }> {
     const promptText = promptTextBeforeTrailingEnter(message.data);
     if (promptText === undefined || isSlashPrompt(promptText)) {
@@ -1471,7 +1478,7 @@ export class SessionInputHandler {
           admissionVerdict: confirmationAdmission,
         });
       }
-      await this.#confirmOccurrencePromptSubmission(message, paneId, promptText, admissionValidator, startWatch);
+      await this.#confirmOccurrencePromptSubmission(message, paneId, promptText, admissionValidator, startWatch, kickoff);
       return {};
     } catch (failure: unknown) {
       const deliveryNote = `Prompt accepted; submission confirmation was skipped: ${describeFailure(failure)}`;
@@ -1617,11 +1624,11 @@ export class SessionInputHandler {
     promptText: string,
     admissionValidator: InputAdmissionValidator,
     startWatch: PromptStartWatch | undefined,
+    kickoff: boolean,
   ): Promise<void> {
-    let deadline = this.#now() + Math.min(
-      OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS,
-      this.#deliveryTimeoutMs + OCCURRENCE_PROMPT_DRAW_MS_PER_CHARACTER * promptText.length,
-    );
+    let deadline = this.#now() + (kickoff
+      ? OCCURRENCE_KICKOFF_CONFIRMATION_WINDOW_MS
+      : Math.min(this.#deliveryTimeoutMs, OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS));
     let nudgeSent = false;
     // A cancelled watch is not a start: a closed page must not drop the Enter its person pressed.
     const startSeen = (): boolean => startWatch?.started === true;
@@ -1653,7 +1660,7 @@ export class SessionInputHandler {
       ) {
         return;
       }
-      const reading = composerReading(paneInputText(paneText), promptText, nudgeSent, deadline - this.#now() > OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS);
+      const reading = composerReading(paneInputText(paneText), promptText, nudgeSent, deadline - this.#now() > OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS, kickoff);
       if (reading === "wait") {
         await this.#waitFor(OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS, startWatch);
         continue;

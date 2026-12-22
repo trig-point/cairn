@@ -1133,6 +1133,18 @@ void test("after a managed stale-fence refusal the refused start ID cannot launc
     [1, 1], "one pane created and that pane closed");
 });
 
+void test("a lane's typed brief is delivered as a kickoff", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options } = harness(undefined, null);
+  let kickoff: boolean | undefined;
+  options.input.deliverOccurrenceKeys = (_message, _owner, _late, _signal, _delivered, _origin, _takeover, onWrite, _current, dispatch) => {
+    onWrite?.();
+    kickoff = dispatch?.kickoff;
+    return Promise.resolve({ type: "prompt.pending", requestId: "request", occurrenceId: "new", epoch: 1, waitedMs: 5_000 });
+  };
+  await new SpawnRelay(options).relay("source", frame, new AbortController().signal);
+  assert.equal(kickoff, true);
+});
+
 void test("a typed brief with no seen start names whether it sat in the composer", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   for (const [promptInComposer, reasonCode] of [[true, "brief-in-composer"], [false, "start-not-observed"]] as const) {
     const { options } = harness(undefined, null);
