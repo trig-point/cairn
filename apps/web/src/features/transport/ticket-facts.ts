@@ -21,7 +21,7 @@ export function createTicketFactsSource(accessToken: string | undefined, clock: 
       try {
         return await requestLinearTicket({ key, accessToken, signal: abort.signal });
       } catch (error) {
-        // The box says the host is not answering; the link still works.
+        // The box says the lookup failed; the link still works.
         return { outcome: "offline", cause: error };
       } finally {
         cancelDeadline();
