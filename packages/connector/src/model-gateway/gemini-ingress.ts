@@ -32,25 +32,29 @@ function targetOf({ method, url }: IncomingMessage): string | undefined {
   return alt.length === 1 && alt[0] === "sse" ? path + "?alt=sse" : path;
 }
 
-// Node closes the socket as soon as this reply ends. With upload bytes unread that resets the lane before
-// it reads the reply, so the close waits for the body. The server's requestTimeout still ends a stalled one.
-function closeAfterUpload(incoming: IncomingMessage): void {
-  if (incoming.readableEnded) return;
+// Node closes the socket as soon as a reply ends. With upload bytes unread that resets the lane before it
+// reads the reply, so the close waits for the body, up to the body limit and the server's requestTimeout.
+function closeAfterUpload(incoming: IncomingMessage, read = 0): void {
+  if (Math.max(read, Number(incoming.headers["content-length"] ?? 0)) > GEMINI_BODY_LIMIT) return;
   const { socket } = incoming;
   const close = socket.destroySoon.bind(socket);
   socket.destroySoon = () => {
     if (incoming.readableEnded) close();
     else incoming.once("end", close);
   };
+  let size = read;
+  incoming.on("data", (chunk: Buffer) => {
+    size += chunk.length;
+    if (size > GEMINI_BODY_LIMIT) socket.destroy();
+  });
 }
 
 /** A lane still waiting for 100 Continue will send no body, so there is none to wait for. */
-function refuse(incoming: IncomingMessage, response: ServerResponse, status: number, detail: string, awaitsContinue: boolean): void {
+function refuse(incoming: IncomingMessage, response: ServerResponse, status: number, detail: string, awaitsContinue: boolean, read?: number): void {
   if (response.destroyed || response.writableEnded) return;
   if (response.headersSent) return void response.destroy();
   response.writeHead(status, { "content-type": "text/plain; charset=utf-8", connection: "close" });
-  // An oversized upload is cut off, never read to its end.
-  if (!awaitsContinue && status !== 413) closeAfterUpload(incoming);
+  if (!awaitsContinue) closeAfterUpload(incoming, read);
   response.end(detail);
   incoming.resume();
 }
@@ -112,7 +116,7 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
         size += chunk.length;
         if (size > GEMINI_BODY_LIMIT) {
           exceeded = true;
-          refuse(incoming, response, 413, "Gemini request too large", false);
+          refuse(incoming, response, 413, "Gemini request too large", false, size);
           cancel();
           return done();
         }
@@ -128,7 +132,7 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
     };
     const badGateway = (): void => {
       drainUpload();
-      refuse(incoming, response, 502, "Gemini upstream unavailable", expectContinue && !uploadStarted);
+      refuse(incoming, response, 502, "Gemini upstream unavailable", expectContinue && !uploadStarted, size);
     };
     upstream.on("error", () => {
       if (receivedReply) return;
@@ -162,18 +166,10 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
         cancel();
         response.destroy();
       });
-      if (!uploadStarted || incoming.readableEnded) {
-        if (!expectContinue) closeAfterUpload(incoming);
-        reply.pipe(checked).pipe(response);
-        return;
-      }
-      // Ending a closing response can reset the lane socket while upload bytes are unread.
+      if (!expectContinue || uploadStarted) closeAfterUpload(incoming, size);
+      // An empty reply still reaches the lane while it uploads.
       response.flushHeaders();
-      reply.pipe(checked).pipe(response, { end: false });
-      checked.once("end", () => {
-        if (incoming.readableEnded) response.end();
-        else incoming.once("end", () => response.end());
-      });
+      reply.pipe(checked).pipe(response);
     });
     const sendBody = (): void => {
       if (receivedReply || uploadDraining || limited.destroyed || upstream.destroyed || upstream.writableEnded
