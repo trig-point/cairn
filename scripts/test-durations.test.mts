@@ -30,24 +30,6 @@ void test("output without completed test files exits nonzero without publishing 
     assert.ok(message.includes(name), message);
   }
 });
-void test("captured package and web markers preserve owning jobs and measured seconds", () => {
-  for (const name of ["build-test-cli", "build-test-sidecar", "build-test-rest", "build-test"]) {
-    const report = buildDurations(input(name));
-    assert.equal(report.durations.files.length, 6);
-    const packageFile = report.durations.files.find((entry) => entry.file === "packages/fleet-settings/test/record.test.mts")!;
-    assert.equal(packageFile.job, name);
-    assert.equal(packageFile.seconds, 0.331);
-    assert.equal(packageFile.samples[0]!.outcome, "passed");
-    const webFile = report.durations.files.find((entry) => entry.file === "apps/web/test/agent-slash-commands.test.mts")!;
-    assert.equal(webFile.job, "web-tests");
-    assert.equal(webFile.seconds, 0.251109093);
-    assert.equal(webFile.samples[0]!.outcome, "unavailable");
-    assert.deepEqual(report.durations.provenance.run_ids, [40429858482]);
-    assert.equal(report.durations.provenance.coverage.find((entry) => entry.job === "checks")!.completed_files, 0);
-    assert.equal(parseCompletedFiles(logs[0]!.lines[0]!.replace("passed", "failed"))[0]!.outcome, "failed");
-    assert.deepEqual(parseCompletedFiles(`##[group]@cairn/fleet-settings test\n${logs[0]!.lines[0]!.replace("@cairn/fleet-settings:test: ", "")}`), parseCompletedFiles(logs[0]!.lines[0]!));
-  }
-});
 const durationLine = (runner: string, file: string, milliseconds: number) => `2026-12-22T01:00:00Z TEST_FILE_DURATION ${runner} ${file} ms=${String(milliseconds)}\r`;
 void test("the nightly summary names the slowest leg and the 10 slowest files with their share and Linux time", () => {
   const nodeFiles = Array.from({ length: 11 }, (_, index) => durationLine("node", `packages/cli/test/f${String(index)}.test.mts`, (index + 1) * 1000));
@@ -80,4 +62,22 @@ void test("nightly legs are read from the run's jobs, and a log that cannot be r
   const pages = (() => Promise.resolve([job(1, "windows (cli)"), job(2, "windows (rest)"), job(3, "windows")])) as Parameters<typeof collectNightlyLegs>[2];
   const legs = await collectNightlyLegs("o/r", "7", pages, (endpoint) => endpoint.includes("/2/") ? Promise.reject(new Error("gone")) : Promise.resolve("log"));
   assert.deepEqual(legs, [{ name: "windows (cli)", seconds: 90, log: "log" }, { name: "windows (rest)", seconds: 90, log: null }]);
+});
+void test("captured package and web markers preserve owning jobs and measured seconds", () => {
+  for (const name of ["build-test-cli", "build-test-sidecar", "build-test-rest", "build-test"]) {
+    const report = buildDurations(input(name));
+    assert.equal(report.durations.files.length, 6);
+    const packageFile = report.durations.files.find((entry) => entry.file === "packages/fleet-settings/test/record.test.mts")!;
+    assert.equal(packageFile.job, name);
+    assert.equal(packageFile.seconds, 0.331);
+    assert.equal(packageFile.samples[0]!.outcome, "passed");
+    const webFile = report.durations.files.find((entry) => entry.file === "apps/web/test/agent-slash-commands.test.mts")!;
+    assert.equal(webFile.job, "web-tests");
+    assert.equal(webFile.seconds, 0.251109093);
+    assert.equal(webFile.samples[0]!.outcome, "unavailable");
+    assert.deepEqual(report.durations.provenance.run_ids, [40429858482]);
+    assert.equal(report.durations.provenance.coverage.find((entry) => entry.job === "checks")!.completed_files, 0);
+    assert.equal(parseCompletedFiles(logs[0]!.lines[0]!.replace("passed", "failed"))[0]!.outcome, "failed");
+    assert.deepEqual(parseCompletedFiles(`##[group]@cairn/fleet-settings test\n${logs[0]!.lines[0]!.replace("@cairn/fleet-settings:test: ", "")}`), parseCompletedFiles(logs[0]!.lines[0]!));
+  }
 });
