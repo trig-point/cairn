@@ -96,11 +96,15 @@ type FleetFeed = "available" | "down" | "unknown";
 export type FleetRoster = Readonly<{ agents: FleetAgent[]; feed(node: string): FleetFeed }>;
 
 export function readFleetRoster(history: readonly ServerMessage[], localNode: string): FleetRoster {
-  const latest = new Map<string, string>();
-  for (const message of history) if (message.type === "agent.feed.status" && message.nodeId !== undefined) latest.set(message.nodeId, message.status);
+  const latest = new Map<string, boolean>();
+  for (const message of history) {
+    if (message.type !== "agent.feed.status" || message.nodeId === undefined) continue;
+    // Only an explicit false: an older sidecar sends no flag, and every named parent would be refused.
+    latest.set(message.nodeId, message.status === "feed-available" && message.rosterComplete !== false);
+  }
   // The plane sends a status for every machine it holds, so any other machine without one is unknown to it.
   // This machine, or an empty status stream, proves nothing and counts as down.
-  const feed = (node: string): FleetFeed => latest.get(node) === "feed-available" ? "available"
+  const feed = (node: string): FleetFeed => latest.get(node) === true ? "available"
     : latest.has(node) || node === localNode || latest.size === 0 ? "down" : "unknown";
   return { agents: liveAgents(history), feed };
 }
