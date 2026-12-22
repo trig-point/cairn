@@ -80,6 +80,21 @@ void test("a publisher that replies and audits, then stays alive, settles writte
   for (const kill of kills) await kill();
 });
 
+void test("a naming receipt ends the wait for a publisher that stays alive", async () => {
+  const { publisher, kills } = publisherFor("named");
+  const cleanup = new AbortController();
+  try {
+    const result = await awaitWithDeadline(publisher.publish({ kind: "knowledge-record", source: "node", operationId: "knowledge:name",
+      statement: { name: "Raft", operator_confirmed: true, new_topic_confirmed: true } }, cleanup.signal, ROOMY_MS),
+    "a naming settlement", CONNECTOR_TEST_HANG_CEILING_MS);
+    assert.equal(result.outcome, "knowledge-topic-named");
+  } finally {
+    cleanup.abort();
+  }
+  assert.equal(kills.length, 1);
+  for (const kill of kills) await kill();
+});
+
 void test("a refusal from a publisher that stays alive settles as the refusal without waiting for it to exit", async () => {
   assert.ok(WRITE);
   const { publisher, kills } = publisherFor("refusal");

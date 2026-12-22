@@ -52,7 +52,7 @@ class FakeLink implements CorpusRelayLink {
   }
 }
 
-function rig(options: Readonly<{ ready?: boolean; refusedVersion?: number; upgrade?: string; readUpgrade?: string; listUpgrade?: string }> = {}) {
+function rig(options: Readonly<{ ready?: boolean; refusedVersion?: number; upgrade?: string; nameUpgrade?: string; readUpgrade?: string; listUpgrade?: string }> = {}) {
   const timer = new ManualTimer();
   const link = new FakeLink();
   const diagnostics: string[] = [];
@@ -63,6 +63,7 @@ function rig(options: Readonly<{ ready?: boolean; refusedVersion?: number; upgra
     refusedPlaneVersion: () => state.refusedVersion,
     knowledgeRecordUpgrade: () => options.upgrade,
     knowledgeReadUpgrade: () => options.readUpgrade,
+    knowledgeNameTopicUpgrade: () => options.nameUpgrade,
     knowledgeTopicListUpgrade: () => options.listUpgrade,
     timer,
     replyTimeoutMs: REPLY_TIMEOUT_MS,
@@ -97,6 +98,16 @@ void test("a missing member or sidecar capability refuses before the connector s
   }
 });
 
+void test("a missing naming capability refuses a topic naming before it is sent", async () => {
+  const {requester, link} = rig({nameUpgrade: "the sidecar"});
+  const pending = requester.relay({...REQUEST, payload: {kind: "knowledge-record",
+    statement: {name: "Raft", operator_confirmed: true, new_topic_confirmed: true}}});
+  await settle();
+  assert.deepEqual(link.sent, []);
+  assert.deepEqual((await pending).result, {outcome: "error", code: "knowledge-record-upgrade-required",
+    message: "Upgrade the sidecar to record knowledge. Nothing was sent."});
+});
+
 void test("a missing member or sidecar capability refuses a knowledge read before it is sent", async () => {
   for (const upgrade of ["this machine's connector", "the sidecar"]) {
     const {requester, link} = rig({readUpgrade: upgrade});
@@ -122,7 +133,7 @@ void test("a topic list is refused without its capability while a plain knowledg
     assert.equal(link.reads.length, listTopics === undefined ? 1 : 0);
     if (listTopics !== undefined) {
       assert.deepEqual((await pending).result, {outcome: "refused", refusal: "knowledge-read-upgrade-required",
-        message: "Upgrade the sidecar to read knowledge. Nothing was sent."});
+        message: "Upgrade the sidecar to list topics. Nothing was sent."});
     } else {
       controller.abort();
       await pending.catch(() => undefined);

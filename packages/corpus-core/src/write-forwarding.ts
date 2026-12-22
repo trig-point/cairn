@@ -3,9 +3,9 @@
  */
 import {prependTopicWarning} from "./topic-warning.ts";
 import {sanitizeFilesystemRefusalMessage, sanitizeFilesystemRefusalValue} from "./errors.ts";
-import type {KnowledgeRecordReceipt} from "@cairn/contract/fleet";
+import type {KnowledgeNameReceipt, KnowledgeRecordReceipt} from "@cairn/contract/fleet";
 
-export type CorpusWriteToolName = "aidb_write" | "aidb_update" | "aidb_propose_topic" | "create_handoff" | "knowledge_record";
+export type CorpusWriteToolName = "aidb_write" | "aidb_update" | "aidb_propose_topic" | "create_handoff" | "knowledge_record" | "knowledge_name_topic";
 
 /** What the canonical machine's publisher reported for a forwarded write. */
 export interface ForwardedWrite {
@@ -24,6 +24,7 @@ export type ForwardOutcome =
 	| {readonly outcome: "local"}
 	| {readonly outcome: "written"; readonly written: ForwardedWrite; readonly reply: Record<string, unknown>}
 	| {readonly outcome: "knowledge-recorded"; readonly receipt: KnowledgeRecordReceipt; readonly reply: Record<string, unknown>}
+	| {readonly outcome: "knowledge-topic-named"; readonly receipt: KnowledgeNameReceipt; readonly reply: Record<string, unknown>}
 	| {
 			readonly outcome: "failed";
 			readonly code: string;
@@ -110,7 +111,7 @@ export function forwardedToolResult(
 			structuredContent: outcome.reply,
 		};
 	}
-	if (outcome.outcome === "knowledge-recorded") {
+	if (outcome.outcome === "knowledge-recorded" || outcome.outcome === "knowledge-topic-named") {
 		return {content: [{type: "text", text: JSON.stringify(outcome.receipt)}], structuredContent: outcome.reply};
 	}
 	const label = outcome.refusal === undefined ? outcome.code : `${outcome.code}: ${outcome.refusal}`;

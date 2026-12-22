@@ -100,3 +100,12 @@ void test("a local reply round-trips a written result, a host error and a versio
     result: { outcome: "error", code: "version-mismatch", message: "m", corpusWriteRefusal: "root-is-snapshot" },
   })), UplinkWireError);
 });
+
+void test("a topic naming and its identity receipt cross the relay", () => {
+  const statement = {name: "Raft", operator_confirmed: true, new_topic_confirmed: true};
+  const request = parseCorpusRelayLocalRequest(JSON.stringify({relay: 1, operationId: "knowledge:name", canonicalNodeId: "canonical",
+    payload: {kind: "knowledge-record", statement}}));
+  assert.deepEqual(request.payload, {kind: "knowledge-record", statement});
+  const result = {outcome: "knowledge-topic-named", receipt: {topicId: "11111111-1111-4111-8111-111111111111", alreadyRecorded: false}};
+  assert.deepEqual(parseCorpusRelayLocalReply(JSON.stringify({relay: 1, operationId: "knowledge:name", sent: true, result})).result, result);
+});
