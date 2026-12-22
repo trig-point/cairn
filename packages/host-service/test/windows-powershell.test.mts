@@ -81,6 +81,19 @@ void test("a service command policy is handed the System32 Windows PowerShell, n
   assert.deepEqual(programs, [join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")]);
 });
 
+void test("a boot probe that runs out of time is run once more and the answer is kept", async () => {
+  // A second copy of the module, so the fake answer never reaches the cases that probe for real.
+  const copy = new URL("../src/windows-powershell.ts?boot-retry", import.meta.url).href;
+  const { readWindowsBootIdentity: read } = await import(copy) as typeof powershell;
+  let probes = 0;
+  const probe = () => {
+    probes += 1;
+    if (probes === 1) throw Object.assign(new Error("spawnSync powershell.exe ETIMEDOUT"), { code: "ETIMEDOUT" });
+    return "answer";
+  };
+  assert.deepEqual([read(probe), read(probe), probes], ["answer", "answer", 2]);
+});
+
 const windowsOnly = { skip: process.platform !== "win32", timeout: ceiling };
 type Who = Readonly<{ pid: number; file: string; folder: string; probe: string | null }>;
 const WHO = "Emit @{ pid = $PID; file = [Environment]::GetCommandLineArgs()[-1]; folder = [Environment]::CurrentDirectory; probe = $env:CAIRN_DEFAULT_PROBE }";

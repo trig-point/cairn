@@ -112,15 +112,14 @@ const windowsBootIdentityScript = `$ErrorActionPreference = 'Stop'\n${WINDOWS_BO
 
 let windowsBootIdentity: string | Error | undefined;
 
-export function readWindowsBootIdentity(): string {
-  if (process.platform !== "win32") throw new Error("Windows boot identity unavailable");
+export function readWindowsBootIdentity(probe: () => string = probeWindowsBootIdentity): string {
   if (windowsBootIdentity instanceof Error) throw windowsBootIdentity;
   if (windowsBootIdentity !== undefined) return windowsBootIdentity;
   try {
     try {
-      windowsBootIdentity = probeWindowsBootIdentity();
+      windowsBootIdentity = probe();
     } catch {
-      windowsBootIdentity = probeWindowsBootIdentity();
+      windowsBootIdentity = probe();
     }
     return windowsBootIdentity;
   } catch (cause) {
@@ -130,6 +129,7 @@ export function readWindowsBootIdentity(): string {
 }
 
 function probeWindowsBootIdentity(): string {
+  if (process.platform !== "win32") throw new Error("Windows boot identity unavailable");
   const prepared = preparePowerShellScript(windowsBootIdentityScript);
   try {
     const output = execFileSync(windowsScriptExecutable(POWERSHELL), [...prepared.argumentList], {
