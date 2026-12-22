@@ -362,6 +362,18 @@ void test("a paid retry answered from its settled run prints that outcome with i
   ]);
 });
 
+void test("a paid judge call the connector had no room for names busy and stays unconfirmed", async () => {
+  const output: string[] = [], warnings: string[] = [];
+  assert.equal(await runReviewRequest([], {
+    input: Readable.from([JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId: "paid-busy" })]),
+    write: value => output.push(value), warn: value => warnings.push(value),
+    dispatch: () => assert.fail("Judge reached generic dispatch"), judgeUnenrolled: () => assert.fail("A paid request checked enrollment"),
+    judgeCredentialRef: "seat-Fixt01", judge: () => Promise.resolve({ kind: "local-unavailable", reason: "busy" }),
+  }), 3);
+  assert.deepEqual(output, []);
+  assert.deepEqual(warnings, [JSON.stringify({ kind: "delivery-unconfirmed", operationId: "paid-busy", reason: "busy" })]);
+});
+
 void test("every paid reply without a settled cost prints unknown, and known 0 only where nothing was claimed", async () => {
   const unavailable = (reason: string) => ({ kind: "judge-unavailable", reason });
   const judged = (result: object) => ({ kind: "judge", result });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { chmod, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { connect } from "node:net";
+import { connect, createServer } from "node:net";
 import { once } from "node:events";
 import { hkdfSync, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -151,6 +151,47 @@ void privateFixtureTest("a wrong local credential never dispatches a history ope
   } finally { await listener.close(); }
   await assert.rejects(startLocalReviewHistoryListener(paths, credential, () => Promise.resolve({ outcome: "delivery-unconfirmed" })),
     /credential mismatch/u);
+});
+
+void privateFixtureTest("a line read on an already closed socket rejects", options, async context => {
+  const paths = await fixture(context);
+  const path = localReviewSocketPath(paths.stateRoot);
+  const server = createServer(client => client.destroy());
+  server.listen(path);
+  await once(server, "listening");
+  const raw = connect(path);
+  context.after(() => { raw.destroy(); server.close(); });
+  await once(raw, "close");
+  // A signal that never aborts, so only the reader's own look at the socket can settle it.
+  await assert.rejects(readLocalLine(raw, 1024, new AbortController().signal), /local-socket-ended/u);
+});
+
+void privateFixtureTest("a client over the listener's limit is told busy until one leaves", options, async context => {
+  const paths = await fixture(context);
+  const reply = { outcome: "tool-result", result: { content: [] } } satisfies ReviewHistoryResult;
+  const listener = await startLocalReviewHistoryListener(paths, credential, () => Promise.resolve(reply));
+  const held: Array<ReturnType<typeof connect>> = [];
+  context.after(async () => {
+    for (const raw of held) raw.destroy();
+    await listener.close();
+  });
+  const path = localReviewSocketPath(paths.stateRoot);
+  const domain = localReviewAuthDomain(path, credential.nodeId);
+  for (let count = 0; count < 4; count++) {
+    const raw = connect(path);
+    held.push(raw);
+    raw.write(`${domain} client ${randomBytes(32).toString("hex")}\n`);
+    assert.match(await readLocalLine(raw, 1024), / server /u);
+  }
+  assert.deepEqual(await requestLocalReviewHistory(paths, query), { kind: "local-unavailable", reason: "busy" });
+  held[0]!.destroy();
+  // The listener frees the slot once it sees the close, which the client cannot observe.
+  let freed = await requestLocalReviewHistory(paths, query);
+  while (freed.kind === "local-unavailable" && freed.reason === "busy") {
+    await nextTurn();
+    freed = await requestLocalReviewHistory(paths, query);
+  }
+  assert.deepEqual(freed, { kind: "fleet", result: reply });
 });
 
 void privateFixtureTest("a lost local write reply remains unconfirmed and leaves the fleet slot occupied", options, async context => {
