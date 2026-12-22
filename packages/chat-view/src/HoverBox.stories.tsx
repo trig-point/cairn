@@ -55,7 +55,7 @@ const views = (facts: HoverFacts, refusal: string): readonly HoverView[] => [
 type Kind = HoverBoxProps["kind"];
 const TICKET: Kind = { slug: "ticket", noun: "Ticket", Icon: Ticket, detailedHeight: "h-[204px]" };
 const PULL_REQUEST: Kind = { slug: "pull-request", noun: "Pull request", Icon: GitPullRequest, detailedHeight: "h-[208px]" };
-const COMMIT: Kind = { slug: "commit", noun: "Commit", Icon: GitCommitHorizontal, detailedHeight: "h-[167px]" };
+const COMMIT: Kind = { slug: "commit", noun: "Commit", Icon: GitCommitHorizontal, detailedHeight: "h-[187px]" };
 
 function everyState(kind: Kind, reference: string, facts: HoverFacts, refusal: string): React.JSX.Element {
   const boxes = views(facts, refusal).map((view): HoverBoxProps => ({ kind, reference, view }));

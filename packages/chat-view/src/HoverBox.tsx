@@ -42,6 +42,18 @@ function Bar({ className }: { className: string }): React.JSX.Element {
   return <span aria-hidden="true" className={`block rounded-[1px] ${className}`} data-hover-bar />;
 }
 
+/** A long repository is cut before the number after it, which is what tells the reference apart. */
+function ReferenceText({ reference, className, tail }: { reference: string; className: string; tail: string }): React.JSX.Element {
+  const at = reference.indexOf("#");
+  if (at < 0) return <span className={`min-w-0 truncate ${className}`}>{reference}</span>;
+  return (
+    <>
+      <span className={`min-w-0 truncate ${className}`}>{reference.slice(0, at)}</span>
+      <span className={`shrink-0 ${tail} ${className}`}>{reference.slice(at)}</span>
+    </>
+  );
+}
+
 /** The box a mouse or keyboard opens. */
 export function DetailedHoverBox({ kind, reference, view }: HoverBoxProps): React.JSX.Element {
   const facts = "facts" in view ? view.facts : undefined;
@@ -49,7 +61,7 @@ export function DetailedHoverBox({ kind, reference, view }: HoverBoxProps): Reac
     <article className={`flex w-[min(348px,calc(100vw-16px))] flex-col rounded-[var(--radius)] border border-border bg-surface text-left text-ink shadow-md ${kind.detailedHeight}`} data-hover-box="detailed" data-hover-state={view.state}>
       <div className="flex min-h-10 items-center gap-2 border-b border-border px-3.5">
         <kind.Icon aria-hidden="true" className="size-[15px] shrink-0 text-ink-2" />
-        <span className="min-w-0 truncate font-mono text-step--1">{reference}</span>
+        <ReferenceText className="font-mono text-step--1" reference={reference} tail="-ml-2" />
         {facts?.badge === undefined ? null : <span className="ml-auto shrink-0 rounded-[var(--radius)] border border-border px-1.5 py-px text-step--1 font-medium text-ink-2">{facts.badge}</span>}
       </div>
       {facts === undefined ? (
@@ -89,7 +101,7 @@ function CompactBody({ view }: { view: HoverView }): React.JSX.Element {
   }
   if ("notice" in view) {
     return (
-      <span className="flex items-center gap-1.5 text-step-0 font-semibold leading-[18px]" role="status">
+      <span className="flex items-center gap-1.5 text-step-0 font-semibold leading-[calc(18px*var(--ui-zoom,1))]" role="status">
         {view.state === "offline" ? <CircleAlert aria-hidden="true" className={`${ICON} text-caution`} /> : <Info aria-hidden="true" className={`${ICON} text-ink-2`} />}
         {view.notice}
       </span>
@@ -107,7 +119,7 @@ export function CompactHoverBox({ kind, reference, view, href }: HoverBoxProps &
       </div>
       <a className="mx-3 flex h-[44px] shrink-0 items-center gap-1.5 border-t border-border whitespace-nowrap text-ink-2 no-underline" data-hover-link href={href} rel="noopener noreferrer" target="_blank">
         <kind.Icon aria-hidden="true" className={SMALL_ICON} />
-        <span className="min-w-0 truncate underline underline-offset-2">{reference}</span>
+        <ReferenceText className="underline underline-offset-2" reference={reference} tail="-ml-1.5" />
         {view.state === "fresh" ? <span className="ml-auto shrink-0 pl-2 tabular-nums" data-hover-age>Fetched {view.facts.age} ago</span> : null}
         {view.state === "stale" ? (
           <span className="ml-auto flex shrink-0 items-center gap-1 pl-2 font-semibold tabular-nums text-caution" data-hover-age>

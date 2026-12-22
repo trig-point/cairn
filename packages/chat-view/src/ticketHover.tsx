@@ -41,8 +41,8 @@ export function ticketContent(ticket: LinearTicket, now: number): HoverContent {
     ),
     compact: (
       <>
-        <span className="line-clamp-2 text-step-0 leading-[18px]">{ticket.title}</span>
-        <span className="mt-1.5 flex items-center gap-1.5 text-step-0 font-semibold leading-[18px]">
+        <span className="line-clamp-2 text-step-0 leading-[calc(18px*var(--ui-zoom,1))]">{ticket.title}</span>
+        <span className="mt-1.5 flex items-center gap-1.5 text-step-0 font-semibold leading-[calc(18px*var(--ui-zoom,1))]">
           <CircleDot aria-hidden="true" className="size-[14px] shrink-0" />
           <span className="min-w-0 truncate">{ticket.status.name}</span>
         </span>

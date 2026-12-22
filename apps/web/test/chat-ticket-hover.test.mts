@@ -406,7 +406,8 @@ void test("an open pull request shows its title, state, checks and reviews in bo
   await host.answer(pullRequestReply());
   await openState(page, "fresh");
   const detailed = await openBox(page).innerText();
-  for (const expected of ["example/repo#157", "Open", "Changes requested", PULL_REQUEST_TITLE, "11 passed", "1 running", "0 failed", "20 sec ago"]) assert.ok(detailed.includes(expected), expected);
+  assert.equal((await openBox(page).textContent())?.includes("example/repo#157"), true);
+  for (const expected of ["Open", "Changes requested", PULL_REQUEST_TITLE, "11 passed", "1 running", "0 failed", "20 sec ago"]) assert.ok(detailed.includes(expected), expected);
   assert.equal(detailed.includes("skipped"), false);
   assert.deepEqual(await openBox(page).locator("[data-check]").evaluateAll((pieces) => pieces.map((piece) => piece.getAttribute("data-check"))), [...Array<string>(11).fill("passed"), "running"]);
   assert.deepEqual(await openSize(page), [348, 208]);

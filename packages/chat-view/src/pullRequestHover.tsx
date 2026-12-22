@@ -10,12 +10,13 @@ const PULL_REQUEST: HoverKind = { slug: "pull-request", noun: "Pull request", Ic
 
 const STATES: Readonly<Record<GitHubPullRequest["state"], string>> = { open: "Open", draft: "Draft", closed: "Closed", merged: "Merged" };
 const REVIEWS: Readonly<Record<GitHubPullRequest["reviewDecision"], string>> = {
-  approved: "Approved", "changes-requested": "Changes requested", "review-required": "Review required", none: "No review yet",
+  approved: "Approved", "changes-requested": "Changes requested", "review-required": "Review required", none: "No review decision",
 };
 const CHECK_WORDS: Readonly<Record<GitHubPullRequest["checks"]["state"], string>> = {
   passed: "Checks passed", failed: "Checks failed", skipped: "Checks skipped", running: "Checks running", none: "No checks", unknown: "Checks not readable",
 };
-const CHECK_KINDS = ["passed", "skipped", "failed", "running"] as const;
+/** The order of the labels, the summary and the bar's pieces. */
+const CHECK_KINDS = ["passed", "running", "failed", "skipped"] as const;
 type CheckKind = (typeof CHECK_KINDS)[number];
 type Counts = Readonly<Record<CheckKind, number>>;
 
@@ -74,20 +75,15 @@ function checkSummary({ checks }: GitHubPullRequest, lead: Lead): string | undef
   const counts = "counts" in checks ? checks.counts : undefined;
   if (counts === undefined) return lead.about === "checks" ? undefined : CHECK_WORDS[checks.state];
   const led: CheckKind | undefined = lead.about !== "checks" ? undefined : counts.failed > 0 ? "failed" : counts.running > 0 ? "running" : undefined;
-  const kinds = (["passed", "running", "failed", "skipped"] as const).filter((kind) => kind !== led && counts[kind] > 0);
+  const kinds = CHECK_KINDS.filter((kind) => kind !== led && counts[kind] > 0);
   const parts = kinds.map((kind, index) => (index === 0 && led === undefined ? checkCount(counts[kind], kind) : `${String(counts[kind])} ${kind}`));
   return parts.length === 0 ? undefined : parts.join(", ");
 }
 
-function reviewLine({ state, reviewDecision }: GitHubPullRequest): string {
-  const over = state === "merged" || state === "closed";
-  return over && reviewDecision === "none" ? "No review" : REVIEWS[reviewDecision];
-}
-
-function Checks({ checks }: Pick<GitHubPullRequest, "checks">): React.JSX.Element {
+function Checks({ checks, led }: Pick<GitHubPullRequest, "checks"> & { led: boolean }): React.JSX.Element | null {
   const counts = "counts" in checks ? checks.counts : undefined;
-  if (counts === undefined) return <p className="m-0 mt-auto text-step--1 text-ink-2">{CHECK_WORDS[checks.state]}</p>;
-  const labels = (["passed", "running", "failed", "skipped"] as const).filter((kind) => kind !== "skipped" || counts.skipped > 0);
+  if (counts === undefined) return led ? null : <p className="m-0 mt-auto text-step--1 text-ink-2">{CHECK_WORDS[checks.state]}</p>;
+  const labels = CHECK_KINDS.filter((kind) => kind !== "skipped" || counts.skipped > 0);
   return (
     <div aria-label="Checks" className="mt-auto grid gap-1" role="group">
       <div aria-hidden="true" className="flex h-[5px] gap-[2px]" data-check-bar>
@@ -104,8 +100,9 @@ function Checks({ checks }: Pick<GitHubPullRequest, "checks">): React.JSX.Elemen
 
 export function pullRequestContent(pullRequest: GitHubPullRequest): HoverContent {
   const lead = leadOf(pullRequest);
-  const review = lead.about === "review" ? undefined : reviewLine(pullRequest);
-  const details = [checkSummary(pullRequest, lead), review, lead.about === "state" ? undefined : STATES[pullRequest.state]]
+  const review = lead.about === "review" ? undefined : REVIEWS[pullRequest.reviewDecision];
+  // Ordered so that a narrow box cuts the checks first. GitHub also gives no decision where none is required.
+  const details = [lead.about === "state" ? undefined : STATES[pullRequest.state], pullRequest.reviewDecision === "none" ? undefined : review, checkSummary(pullRequest, lead)]
     .filter((part) => part !== undefined)
     .join(" · ");
   const LeadIcon = lead.tone === "failure" ? CircleX : lead.tone === "changes" ? CircleAlert : CircleDot;
@@ -119,17 +116,17 @@ export function pullRequestContent(pullRequest: GitHubPullRequest): HoverContent
         </p>
         <p className={`m-0 shrink-0 text-step-1 leading-[1.33] ${review === undefined ? "line-clamp-2" : "line-clamp-1"}`}>{pullRequest.title}</p>
         {review === undefined ? null : <p className="m-0 text-step--1 text-ink-2">{review}</p>}
-        <Checks checks={pullRequest.checks} />
+        <Checks checks={pullRequest.checks} led={lead.about === "checks"} />
       </>
     ),
     compact: (
       <>
-        <span className="line-clamp-2 text-step-0 leading-[18px]">{pullRequest.title}</span>
-        <span className={`mt-1.5 flex items-center gap-1.5 text-step-0 font-semibold leading-[18px] ${lead.tone === "failure" ? "text-needs-human" : lead.tone === "changes" ? "text-caution" : ""}`} data-hover-lead={lead.tone ?? "plain"}>
+        <span className="line-clamp-2 text-step-0 leading-[calc(18px*var(--ui-zoom,1))]">{pullRequest.title}</span>
+        <span className={`mt-1.5 flex items-center gap-1.5 text-step-0 font-semibold leading-[calc(18px*var(--ui-zoom,1))] ${lead.tone === "failure" ? "text-needs-human" : lead.tone === "changes" ? "text-caution" : ""}`} data-hover-lead={lead.tone ?? "plain"}>
           <LeadIcon aria-hidden="true" className="size-[14px] shrink-0" />
           <span className="min-w-0 truncate">{lead.text}</span>
         </span>
-        <span className="mt-0.5 block truncate text-ink-2">{details}</span>
+        <span className="mt-0.5 block truncate text-ink-2" data-hover-details>{details}</span>
       </>
     ),
   };
