@@ -21,7 +21,7 @@ const MAX_LABEL_LENGTH = 60;
 const MAX_DESCRIPTION_LENGTH = 120;
 const MAX_DETAILS_LENGTH = 600;
 
-/** The most of each a map may hold, several times what Cairn's own map uses. Only counts are limited here; a reader of another repository caps the bytes. */
+/** The most boxes, connections and pointers a map may hold, several times what Cairn's own map uses. Only counts are limited here; a reader of another repository caps the bytes. */
 export const MAX_BOXES = 200;
 export const MAX_CONNECTIONS = 400;
 export const MAX_POINTERS = 1000;

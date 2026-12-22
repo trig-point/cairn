@@ -7,7 +7,7 @@ export const REPOSITORY_MAP_FILE = ".cairn/architecture.json";
 
 /** The most one repository's read may take. Cairn's own map is 61 KB over 89 files of 2.7 MB, the largest 347 KB. */
 export const MAP_READ_CAPS = {
-  /** Also the most one stored copy can hold. */
+  /** One stored copy can hold no more than this either. */
   mapBytes: 256 * 1024,
   pointerFiles: 200,
   fileBytes: 512 * 1024,
@@ -24,7 +24,7 @@ export const MAP_RETRY_MAX_MS = 60 * 60_000;
 
 type CouldNotRead = Readonly<{ kind: "could-not-check"; reason: string }>;
 
-/** A repository's files at one commit. A path with no file is left out; a file that cannot be read whole fails the read. */
+/** A repository's files at one commit. A path with no file is left out; a file that cannot be read in full fails the read. */
 export type RepositoryMapSource = Readonly<{
   head(repository: string, signal: AbortSignal): Promise<Readonly<{ kind: "commit"; commit: string }> | CouldNotRead>;
   files(repository: string, commit: string, paths: readonly string[], signal: AbortSignal): Promise<Readonly<{ kind: "read"; files: ReadonlyMap<string, string> }> | CouldNotRead>;
@@ -66,7 +66,8 @@ function storedCopy(model: unknown): Readonly<{ model: RepositoryMapResponse["mo
 }
 
 function mapStatus(problem: string | undefined, { decided, failure }: StoredMap): RepositoryRow["map"] {
-  if (problem !== undefined) return { state: "invalid", reason: problem };
+  // A later decision says more than the fault in the copy it replaced.
+  if (problem !== undefined && decided?.outcome === "accepted") return { state: "invalid", reason: problem };
   if (failure !== undefined) return { state: "could-not-check" };
   if (decided === undefined) return { state: "unread" };
   return decided.outcome === "invalid" ? { state: "invalid", reason: decided.reason } : { state: decided.outcome };
@@ -94,7 +95,7 @@ function isDue(stored: StoredMap | undefined, now: number): boolean {
   return now - Date.parse(stored.checkedAt) >= wait;
 }
 
-/** What one finished read of a commit found; a read that cannot finish returns why. */
+/** What one finished read of a commit found; a read that cannot finish returns the reason. */
 async function readAt(source: RepositoryMapSource, repository: string, commit: string, signal: AbortSignal): Promise<
   Readonly<{ kind: "no-map" }> | Readonly<{ kind: "invalid"; reason: string }> | Readonly<{ kind: "accepted"; model: unknown }> | CouldNotRead
 > {
@@ -142,7 +143,7 @@ export class RepositoryMaps {
       ({ repository, lastSeenAt, ...this.#load(repository, maps.get(repository)).row })) };
   }
 
-  /** Answers from the stored copy and leaves any refresh running behind the answer. */
+  /** Answers from the stored copy and leaves any refresh running in the background. */
   public async open(repository: string): Promise<OpenedMap> {
     const listing = await this.#options.store.list();
     const maps = await this.#options.store.maps();
@@ -169,7 +170,7 @@ export class RepositoryMaps {
     await this.settled();
   }
 
-  /** The one place that decides which repository is bundled with the host instead of read. */
+  /** The one place that decides which repository is served from the bundle instead of read from GitHub. */
   #load(repository: string, stored: StoredMap | undefined): View {
     const bundled = "bundled" in this.#options ? this.#options.bundled : CAIRN_SOURCE_REPOSITORY;
     return repository === bundled ? BUNDLED_VIEW : storedView(stored);
@@ -181,11 +182,16 @@ export class RepositoryMaps {
     const { store } = this.#options;
     const before = (await store.maps())?.get(repository);
     const signal = this.#stop.signal;
-    const head = await source.head(repository, signal);
-    // A stored copy the current check refuses is read again even at the same commit.
+    // A source that throws is a read that could not finish, so it backs off like any other.
+    const thrown = (error: unknown): CouldNotRead => {
+      if (!signal.aborted) this.#options.diagnostics(`Repository map refresh failed for ${repository}: ${String(error)}`);
+      return { kind: "could-not-check", reason: String(error) };
+    };
+    const head = await source.head(repository, signal).catch(thrown);
+    // A commit decided as accepted is read again when the current check refuses its stored copy.
     const unchanged = head.kind === "commit" && before?.decided?.commit === head.commit
-      && (before.accepted === undefined || storedCopy(before.accepted.model).problem === undefined);
-    const found = head.kind !== "commit" ? head : unchanged ? undefined : await readAt(source, repository, head.commit, signal);
+      && (before.decided.outcome !== "accepted" || before.accepted === undefined || storedCopy(before.accepted.model).problem === undefined);
+    const found = head.kind !== "commit" ? head : unchanged ? undefined : await readAt(source, repository, head.commit, signal).catch(thrown);
     if (signal.aborted) return;
     const at = this.#now().toISOString();
     const { failure, ...kept } = before ?? { checkedAt: at };
@@ -211,7 +217,7 @@ export type RepositoryMapsOptions = Readonly<{
   store: ArchitectureStore;
   /** Without one, stored copies are served and nothing is read. */
   source?: RepositoryMapSource | undefined;
-  /** The repository served from the bundle; present and undefined reads every repository. */
+  /** The repository served from the bundle; when it is set to undefined, every repository is read. */
   bundled?: string | undefined;
   diagnostics: (message: string) => void;
   now?: () => Date;

@@ -75,7 +75,7 @@ async function setup(context: TestContext, options: { text?: string; bundled?: s
     await maps.settled();
     return { row: await row(), copy: await open() };
   };
-  return { maps, store, remote, open, row, refreshed, at: (elapsed: number) => new Date(START + elapsed).toISOString() };
+  return { maps, store, source, remote, open, row, refreshed, at: (elapsed: number) => new Date(START + elapsed).toISOString() };
 }
 
 void test("an accepted map is served with its commit and read time, behind an answer that did not wait", async context => {
@@ -165,11 +165,14 @@ void test("a read that cannot finish keeps the accepted copy and waits longer ea
 
 void test("a map or its files over a cap could not be checked", async context => {
   const manyPointers = { ...model(), boxes: [{ ...model().boxes[0]!,
-    pointers: Array.from({ length: MAP_READ_CAPS.pointerFiles + 1 }, (_, index) => ({ path: `f${index}`, symbol: "x" })) }] };
+    pointers: Array.from({ length: 201 }, (_, index) => ({ path: `f${index}`, symbol: "x" })) }] };
+  const sixteenPlusOne = Array.from({ length: 17 }, (_, index) => `part${index}`);
+  const manyFiles = { ...model(), boxes: [{ ...model().boxes[0]!, pointers: sixteenPlusOne.map(path => ({ path, symbol: "run" })) }] };
   for (const [name, files] of [
-    ["map bytes", { [REPOSITORY_MAP_FILE]: " ".repeat(MAP_READ_CAPS.mapBytes + 1) }],
+    ["map bytes", { [REPOSITORY_MAP_FILE]: " ".repeat(262_145) }],
     ["pointer files", { [REPOSITORY_MAP_FILE]: JSON.stringify(manyPointers) }],
-    ["one file's bytes", { ...goodFiles(), [CODE]: "run".padEnd(MAP_READ_CAPS.fileBytes + 1) }],
+    ["one file's bytes", { ...goodFiles(), [CODE]: "run".padEnd(524_289) }],
+    ["all files' bytes", { [REPOSITORY_MAP_FILE]: JSON.stringify(manyFiles), ...Object.fromEntries(sixteenPlusOne.map(path => [path, "run".padEnd(500_000)])) }],
   ] as const) {
     await context.test(name, async subtest => {
       const { remote, refreshed } = await setup(subtest);
@@ -207,10 +210,17 @@ void test("Cairn's bundled map has no read time and is never read, and the reade
     lastReadAt: null, lastSeenAt: bundled.at(0) });
   await bundled.maps.settled();
   assert.equal(bundled.remote.heads, 0);
-  const swapped = await setup(context, { repository: CAIRN, bundled: undefined });
-  const { copy, row } = await swapped.refreshed(0);
-  assert.deepEqual(copy, { model: model(), commit: FIRST, refreshing: false });
-  assert.equal(row.lastReadAt, swapped.at(0));
+  const swapped = new RepositoryMaps({ store: bundled.store, source: bundled.source, bundled: undefined,
+    now: () => new Date(START), diagnostics: message => assert.fail(message) });
+  await swapped.open(CAIRN);
+  await swapped.settled();
+  const opened = await swapped.open(CAIRN);
+  assert.ok(opened.kind === "map");
+  assert.deepEqual(repositoryMapResponseSchema.parse(opened.response), { model: model(), commit: FIRST, refreshing: false });
+  const listed = await swapped.list();
+  assert.ok(listed.kind === "read");
+  assert.deepEqual(repositoryListResponseSchema.parse({ repositories: listed.repositories }).repositories,
+    [{ repository: CAIRN, onboarding: { state: "onboarded" }, map: { state: "accepted" }, lastReadAt: bundled.at(0), lastSeenAt: bundled.at(0) }]);
 });
 
 void test("an unrecorded repository is unknown and an unreadable record says so", async context => {
@@ -219,4 +229,60 @@ void test("an unrecorded repository is unknown and an unreadable record says so"
   const broken = new ArchitectureStore(join(tmpdir(), "cairn-no-such\0"), () => {});
   const unreadable = new RepositoryMaps({ store: broken, diagnostics: () => {} });
   assert.deepEqual([await unreadable.open(REPOSITORY), await unreadable.list()], [{ kind: "unreadable" }, { kind: "unreadable" }]);
+});
+
+void test("a reader that throws is a read that could not finish, and backs off", async context => {
+  for (const method of ["head", "files"] as const) {
+    const { store, remote, source, at } = await setup(context);
+    const diagnostics: string[] = [];
+    let now = START;
+    const maps = new RepositoryMaps({ store, now: () => new Date(now), diagnostics: message => diagnostics.push(message),
+      source: { ...source, [method]: () => { remote.heads += method === "head" ? 1 : 0; return Promise.reject(new Error("socket closed")); } } });
+    for (const wait of [0, MAP_RETRY_MS - 1]) {
+      now += wait;
+      await maps.open(REPOSITORY);
+      await maps.settled();
+    }
+    const stored = (await store.maps())?.get(REPOSITORY);
+    assert.deepEqual([stored?.checkedAt, stored?.failure], [at(0), { reason: "Error: socket closed", count: 1 }], method);
+    assert.deepEqual([remote.heads, diagnostics], [1, [`Repository map refresh failed for ${REPOSITORY}: Error: socket closed`]], method);
+  }
+});
+
+void test("a refused copy is read once at its commit, and a later decision is not hidden behind it", async context => {
+  const readAt = new Date(START).toISOString();
+  const accepted = { model: model("x".repeat(121)), commit: FIRST, readAt };
+  const stored = (decided: object) => JSON.stringify({ version: 1, repositories: {}, maps: { [REPOSITORY]: { checkedAt: readAt, decided, accepted } } });
+  const stillBad = await setup(context, { text: stored({ commit: FIRST, outcome: "accepted" }) });
+  stillBad.remote.files = goodFiles("x".repeat(121));
+  await stillBad.refreshed();
+  assert.equal(stillBad.remote.read.length, 2);
+  await stillBad.refreshed();
+  assert.equal(stillBad.remote.read.length, 2);
+  const gone = await setup(context, { text: stored({ commit: FIRST, outcome: "no-map" }) });
+  const { map, onboarding } = await gone.row();
+  assert.deepEqual([map, onboarding], [{ state: "no-map" }, { state: "not-onboarded" }]);
+});
+
+void test("stopping during a read ends it and saves nothing", async context => {
+  const { store, source } = await setup(context);
+  let started = () => {};
+  const reading = new Promise<void>(resolve => { started = resolve; });
+  const maps = new RepositoryMaps({ store, diagnostics: message => assert.fail(message), source: { ...source,
+    head: (_repository, signal) => new Promise(resolve => {
+      signal.addEventListener("abort", () => resolve({ kind: "could-not-check", reason: "aborted" }));
+      started();
+    }) } });
+  await maps.open(REPOSITORY);
+  await reading;
+  await maps.stop();
+  await store.written();
+  assert.equal((await store.maps())?.size, 0);
+});
+
+void test("Cairn never seen has no row", async context => {
+  const { maps } = await setup(context);
+  const listed = await maps.list();
+  assert.ok(listed.kind === "read");
+  assert.deepEqual(listed.repositories.map(row => row.repository), [REPOSITORY]);
 });
