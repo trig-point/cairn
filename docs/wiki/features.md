@@ -123,6 +123,16 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
 `Valid: N tasks, M ready`, with a count of unknown ticket states when present. It exits non-zero
 with the problem if the block is invalid (`packages/cli/src/keel-command.ts`).
 
+## Checking a repository's map
+
+Run `cairn architecture check` anywhere inside a repository's checkout to check its map,
+`.cairn/architecture.json`, before you push. Give a file path to check another map. It reads what is
+committed, so commit the map and the files it points at first.
+
+It prints one line when the map passes. Otherwise it prints one line per problem, naming the box or
+connection, and exits non-zero. It refuses what the host refuses: a symlink, a binary file, a file
+or map that is too large, or too many pointed-at files.
+
 ## Managed lanes
 
 `cairn lane start` starts an agent on any fleet machine and hands it a brief. A managed lane ties
