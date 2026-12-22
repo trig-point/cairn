@@ -514,6 +514,12 @@ type LaneStartOptions = ProgressContext & Readonly<{
   environment: NodeJS.ProcessEnv; print(line: string): void; warn(line: string): void;
 }>;
 
+/** Prints the lane checker's note on its own line, below any open progress line. */
+const checkNote = (options: LaneStartOptions, endLine: () => void) => (line: string): void => {
+  endLine();
+  options.warn(`cairn: lane check: ${line}`);
+};
+
 async function runGuardedLaneStart(
   command: LaneStartArguments, ticket: string, firstPrompt: string, invokedAt: number,
   connector: NonNullable<CairnConfig["connector"]>, credential: MachineCredential,
@@ -576,7 +582,7 @@ async function runGuardedLaneStart(
   try {
     if (journal.saved !== undefined) return await replay(journal.saved);
     setStage("lane check");
-    await checkLane(command, options.environment, options.signal, line => options.warn(`cairn: lane check: ${line}`));
+    await checkLane(command, options.environment, options.signal, checkNote(options, endLine));
     const profile = profileRequired ? readProfile() : undefined;
     if (profile !== undefined && profile.status !== "verified") {
       options.warn(`cairn: ${profile.status === "absent" ? "profile-missing" : "profile-unverified"}`);
@@ -751,7 +757,7 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
           return exitCode;
         }
         stage = "lane check";
-        await checkLane(command, options.environment, options.signal, line => options.warn(`cairn: lane check: ${line}`));
+        await checkLane(command, options.environment, options.signal, checkNote(options, endLine));
         stage = "request-invalid";
         const targetNode = nodeId ?? credential.nodeId;
         const request = parseSpawnRelayRequest(JSON.stringify({ ...launch, relay: 1, firstPrompt, nodeId: targetNode,

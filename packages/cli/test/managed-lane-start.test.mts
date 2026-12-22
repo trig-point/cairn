@@ -203,6 +203,12 @@ void test("the lane check is asked with the typed name and the resolved pins, an
   assert.deepEqual(await noted(`${banner}not checked: ZZZ-1\u0007\nrun.mts: telemetry unavailable\n`), ["not checked: ZZZ-1"]);
   assert.deepEqual(await noted(banner), [], "the banner alone is not a note");
   assert.deepEqual(await noted(`${banner}(node) warning\ntrace\n`), [], "several lines are not a note");
+  // A note beside a missing or wrong approval changes nothing: the start is refused and nothing is printed.
+  for (const answer of ["", "CAI-9 approved\n"]) {
+    environment.CAIRN_TEST_ANSWER = answer;
+    await assert.rejects(noted(`${banner}not checked: ZZZ-1\n`), { message: "lane-approval-unconfirmed" });
+    assert.deepEqual(notes, []);
+  }
   delete environment.CAIRN_TEST_NOTE;
   environment.CAIRN_TEST_ANSWER = "CAI-4200 approved\n";
   assert.deepEqual(await asked({ name: "worker", kind: "codex", resumeSessionId: "session", ticket: "CAI-4200" }),
@@ -287,12 +293,6 @@ void test("managed approval refuses before feed or relay", () => withSharedPower
   // Without a ticket the refusal prints as written, and neither the plane nor the relay hears of the start.
   assert.deepEqual((await callCli(["--parent", "crew-orch"])).stderr.match(/^cairn: lane check.*$/gmu), [`cairn: lane check: ${noPins}`]);
   assert.deepEqual(JSON.parse(await readFile(approvalArgv, "utf8")), ["lane-ticket-check.mts", "--name", "worker", ...asked]);
-  // A passing check with a note prints it and goes on to the plane checks.
-  environment.CAIRN_TEST_APPROVAL_STDERR = `${banner}not checked: ZZZ-1\n`;
-  environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\n";
-  assert.match((await callCli(managed)).stderr, /^cairn: lane check: not checked: ZZZ-1$/mu);
-  delete environment.CAIRN_TEST_APPROVAL;
-  delete environment.CAIRN_TEST_APPROVAL_STDERR;
   assert.deepEqual([plane.handshakeHeaders.length, requests.length], [0, before]);
 }));
 
@@ -348,11 +348,17 @@ void test("managed starts report only observed grouping and brief delivery", () 
           value: mode === "wrong-parent" ? alternate.name : parent.name } });
       if (groupingUnconfirmed) plane.closePeers();
     };
+    // One passing start carries a checker note: it is printed and the start goes on.
+    if (mode === "target-parent") environment.CAIRN_TEST_APPROVAL_STDERR = "Cairn release: /opt/cairn/release\nnot checked: ZZZ-1\n";
     // A real launch after a settled start with the same intent covers the default invocation time.
     const result = await (mode === "grouped" ? runCli : callCli)(managed, mode === "delivery-unconfirmed" ? args.map(value => value === "worker" ? "unconfirmed" : value) : args);
     if (mode === "target-parent") agents.unshift(parent);
     if (mode !== "late-target-parent") agents.pop();
     assert.equal(result.exit, expected, mode);
+    if (mode === "target-parent") {
+      assert.deepEqual(result.stderr.match(/^cairn: lane check.*$/gmu), ["cairn: lane check: not checked: ZZZ-1"]);
+      delete environment.CAIRN_TEST_APPROVAL_STDERR;
+    }
     assert.match(result.stdout, /w1:p1.*\nCairn agent ID cairn-agent/u);
     assert.equal(result.stdout.includes("under crew-orch"), !groupingUnconfirmed);
     assert.equal(result.stdout.includes("brief submitted"), mode !== "delivery-unconfirmed");
