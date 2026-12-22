@@ -650,7 +650,10 @@ async function autoCloseWorld(context: TestContext, options: NonNullable<Paramet
   return (await autoCloseHost(context, options)).attach(defaultIdentity, source);
 }
 
-/** One composed host for auto-close cases; `attach` adds a lane, and subcases sharing it each attach their own identity. */
+/**
+ * One composed host for auto-close cases. Subcases sharing it run through `subcase`, with their own identity: they share
+ * its timers and parent pane, so each ends only after its work settles (a notice seen at the connector is still pending).
+ */
 async function autoCloseHost(context: TestContext, options: NonNullable<Parameters<typeof startWorld>[2]> = {}) {
   const timer = new ManualSourceTimer();
   const diagnostics: string[] = [];
@@ -706,7 +709,12 @@ async function autoCloseHost(context: TestContext, options: NonNullable<Paramete
     return { world, lane, timer, diagnostics, laneDiagnostics, identity, advance, sender, finish, send, closes, depart, reopenNotices, released,
       skipped, savedPhase };
   };
-  return { world, lane, timer, advance, attach };
+  const subcase = (context: TestContext, label: string, identity: CompletingIdentity,
+    body: (rig: Awaited<ReturnType<typeof attach>>) => Promise<void>) => context.test(label, async () => {
+    await body(await attach(identity));
+    await waitFor(() => timer.timeoutDelays().length === 0, `${identity.name}'s timers clear`);
+  });
+  return { world, lane, timer, advance, attach, subcase };
 }
 
 void test("a written DONE closes at 30 seconds and announces a reopen only after departure", async (context) => {
@@ -773,8 +781,8 @@ void test("an unconfirmed close records departure and offers reopen regardless o
   const identities = orders.map((_order, index) => completingIdentity(index + 1));
   const host = await autoCloseHost(context, { savedLanes: identities.map(identity => savedCompletingLane({}, identity)),
     holdReply: request => request.action === "pane.close", killTiming: { deadlineMilliseconds: 1_000, daemonCallTimeoutMilliseconds: 5_000 } });
-  for (const [index, order] of orders.entries()) await context.test(order, async () => {
-    const { world, timer, advance, finish, send, closes, depart, reopenNotices, released, skipped, savedPhase } = await host.attach(identities[index]!);
+  for (const [index, order] of orders.entries()) await host.subcase(context, order, identities[index]!, async ({
+    world, timer, advance, finish, send, closes, depart, reopenNotices, released, skipped, savedPhase }) => {
     assert.equal(savedPhase(), "live");
     await send();
     await finish();
@@ -904,8 +912,7 @@ void test("a delivered follow-up cancels auto-close before the feed observes a n
   ];
   const identities = writes.map((_write, index) => completingIdentity(index + 1));
   const host = await autoCloseHost(context, { savedLanes: identities.map(identity => savedCompletingLane({}, identity)) });
-  for (const [index, { label, message, receipt }] of writes.entries()) await context.test(label, async () => {
-    const rig = await host.attach(identities[index]!);
+  for (const [index, { label, message, receipt }] of writes.entries()) await host.subcase(context, label, identities[index]!, async rig => {
     assert.equal(rig.savedPhase(), "live");
     await rig.send();
     await rig.finish();
@@ -1059,8 +1066,7 @@ void test("keep-open, malformed and missing saved rows never arm", async (contex
   const host = await autoCloseHost(context, { savedLanes: rows.map(([, extra], index) =>
     extra === undefined ? undefined : savedCompletingLane(extra, identities[index])) });
   for (const [index, [reason, extra]] of rows.entries()) {
-    await context.test(reason, async () => {
-      const rig = await host.attach(identities[index]!);
+    await host.subcase(context, reason, identities[index]!, async rig => {
       assert.equal(rig.savedPhase(), extra === undefined ? undefined : "live");
       await rig.send();
       await rig.finish();
