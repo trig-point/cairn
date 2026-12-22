@@ -82,7 +82,7 @@ export async function serveHost(page: Page, host: Host): Promise<string[]> {
     }
     if (url.pathname === REPOSITORY_LIST_PATH) {
       const rows = asked.filter((entry) => entry === REPOSITORY_LIST_PATH).length > 1 ? host.later ?? host.rows : host.rows;
-      return rows === undefined ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: { repositories: rows } });
+      return rows === undefined ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: { repositories: rows, refreshing: false } });
     }
     const replies = [host.maps[repository ?? ""] ?? []].flat();
     const reply = replies[Math.min(asked.filter((entry) => entry === asked.at(-1)).length, replies.length) - 1];

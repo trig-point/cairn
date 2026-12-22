@@ -5,7 +5,8 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { repositoryListResponseSchema, repositoryMapResponseSchema } from "@cairn/contract";
 import {
-  MAP_READ_CAPS, MAP_RETRY_MS, MAP_STALE_MS, REPOSITORY_MAP_FILE, RepositoryMaps, type RepositoryMapSource,
+  MAP_OPEN_PULL_MS, MAP_PULLS_PER_CALL, MAP_READ_CAPS, MAP_RETRY_MS, MAP_STALE_MS, REPOSITORY_MAP_FILE, RepositoryMaps,
+  type PullRequestLookup, type RepositoryMapSource,
 } from "../src/architecture-maps.ts";
 import { ArchitectureStore } from "../src/architecture-store.ts";
 
@@ -43,8 +44,14 @@ async function setup(context: TestContext, options: { text?: string; bundled?: s
     heads: 0,
     read: [] as string[],
     gate: Promise.resolve(),
+    pulls: { kind: "read", open: undefined, merged: undefined, closed: undefined } as PullRequestLookup,
+    lookups: [] as string[][],
   };
   const source: RepositoryMapSource = {
+    pulls(_owner, repositories) {
+      remote.lookups.push([...repositories]);
+      return Promise.resolve(repositories.map(() => remote.pulls));
+    },
     async head() {
       remote.heads += 1;
       await remote.gate;
@@ -66,7 +73,7 @@ async function setup(context: TestContext, options: { text?: string; bundled?: s
   const row = async () => {
     const listed = await maps.list();
     assert.ok(listed.kind === "read");
-    return repositoryListResponseSchema.parse({ repositories: listed.repositories }).repositories.find(each => each.repository === repository)!;
+    return repositoryListResponseSchema.parse({ repositories: listed.repositories, refreshing: listed.refreshing }).repositories.find(each => each.repository === repository)!;
   };
   /** Opens after `wait`, lets the refresh finish, then reports what a reader sees. */
   const refreshed = async (wait = MAP_STALE_MS) => {
@@ -75,7 +82,19 @@ async function setup(context: TestContext, options: { text?: string; bundled?: s
     await maps.settled();
     return { row: await row(), copy: await open() };
   };
-  return { maps, store, source, remote, open, row, refreshed, at: (elapsed: number) => new Date(START + elapsed).toISOString() };
+  const reply = async () => {
+    const listed = await maps.list();
+    assert.ok(listed.kind === "read");
+    return repositoryListResponseSchema.parse({ repositories: listed.repositories, refreshing: listed.refreshing });
+  };
+  /** Lists after `wait`, lets the lookup and what it starts finish, then lists again. */
+  const looked = async (wait = MAP_STALE_MS) => {
+    now += wait;
+    await maps.list();
+    await maps.settled();
+    return row();
+  };
+  return { maps, store, source, remote, open, row, refreshed, reply, looked, at: (elapsed: number) => new Date(START + elapsed).toISOString() };
 }
 
 void test("an accepted map is served with its commit and read time, behind an answer that did not wait", async context => {
@@ -219,7 +238,7 @@ void test("Cairn's bundled map has no read time and is never read, and the reade
   assert.deepEqual(repositoryMapResponseSchema.parse(opened.response), { model: model(), commit: FIRST, refreshing: false, layout: "layered" });
   const listed = await swapped.list();
   assert.ok(listed.kind === "read");
-  assert.deepEqual(repositoryListResponseSchema.parse({ repositories: listed.repositories }).repositories,
+  assert.deepEqual(repositoryListResponseSchema.parse({ repositories: listed.repositories, refreshing: listed.refreshing }).repositories,
     [{ repository: CAIRN, onboarding: { state: "onboarded" }, map: { state: "accepted" }, lastReadAt: bundled.at(0), lastSeenAt: bundled.at(0) }]);
 });
 
@@ -307,4 +326,163 @@ void test("a repository's layout is answered with its map, Cairn's with no sight
   assert.equal((await unwritable.open(CAIRN)).kind, "map");
   await writeFile(folder, "a file, so nothing can be made under it");
   assert.equal(await unwritable.setLayout(CAIRN, "force"), "unwritten");
+});
+
+const pull = (number: number) => `https://github.com/owner/repo/pull/${number}`;
+const found = (change: { open?: string; merged?: string; closed?: string } = {}): PullRequestLookup =>
+  ({ kind: "read", open: undefined, merged: undefined, closed: undefined, ...change });
+
+void test("each state of a row wins over the ones after it", async context => {
+  const { remote, looked, refreshed } = await setup(context);
+  remote.files = {};
+  remote.pulls = found({ open: pull(3), merged: pull(2), closed: pull(1) });
+  let release = () => {};
+  remote.gate = new Promise(resolve => { release = resolve; });
+  const all = looked(0);
+  release();
+  assert.deepEqual((await all).onboarding, { state: "onboarding", step: "Pull request open", pullRequest: pull(3) });
+  const merged = await setup(context);
+  merged.remote.pulls = found({ merged: pull(2), closed: pull(1) });
+  let finish = () => {};
+  merged.remote.gate = new Promise(resolve => { finish = resolve; });
+  await merged.maps.list();
+  // The lookup has no gate, so it has answered once the read it started is waiting.
+  while (merged.remote.heads === 0) await new Promise(resolve => setImmediate(resolve));
+  const waiting = await merged.row();
+  assert.deepEqual([waiting.onboarding, waiting.closedPullRequest], [{ state: "onboarding", step: "Reading map" }, undefined]);
+  merged.remote.files = {};
+  finish();
+  await merged.maps.settled();
+  const closed = await merged.row();
+  assert.deepEqual([closed.onboarding, closed.closedPullRequest], [{ state: "not-onboarded" }, pull(1)]);
+  remote.files = goodFiles();
+  remote.commit = SECOND;
+  const accepted = (await refreshed()).row;
+  assert.deepEqual([accepted.onboarding, accepted.closedPullRequest], [{ state: "onboarded" }, undefined]);
+});
+
+void test("an accepted map is never looked up", async context => {
+  const { remote, refreshed, looked } = await setup(context);
+  await refreshed(0);
+  remote.lookups.length = 0;
+  await looked();
+  assert.deepEqual(remote.lookups, []);
+});
+
+void test("a failed lookup keeps the last state and waits longer each time", async context => {
+  const { remote, looked } = await setup(context);
+  remote.pulls = found({ closed: pull(1) });
+  await looked(0);
+  remote.pulls = { kind: "could-not-check", reason: "points-budget" };
+  const kept = await looked();
+  assert.deepEqual([kept.onboarding, kept.closedPullRequest], [{ state: "not-onboarded" }, pull(1)]);
+  for (const [wait, lookups] of [[MAP_RETRY_MS - 1, 2], [1, 3], [2 * MAP_RETRY_MS - 1, 3], [1, 4]] as const) {
+    await looked(wait);
+    assert.equal(remote.lookups.length, lookups);
+  }
+});
+
+void test("a repository never read stays not read when the lookup fails or finds nothing", async context => {
+  for (const pulls of [found(), { kind: "could-not-check", reason: "missing" } as const]) {
+    const { remote, looked } = await setup(context);
+    remote.pulls = pulls;
+    const row = await looked(0);
+    assert.deepEqual([row.onboarding, row.map, row.closedPullRequest, remote.heads], [{ state: "unread" }, { state: "unread" }, undefined, 0]);
+  }
+});
+
+void test("an open pull request is looked up again after five minutes and others after the stale time", async context => {
+  for (const [pulls, wait] of [[found({ open: pull(3) }), MAP_OPEN_PULL_MS], [found({ closed: pull(1) }), MAP_STALE_MS]] as const) {
+    const { remote, looked } = await setup(context);
+    remote.pulls = pulls;
+    await looked(0);
+    await looked(wait - 1);
+    assert.equal(remote.lookups.length, 1);
+    await looked(1);
+    assert.equal(remote.lookups.length, 2);
+  }
+});
+
+void test("a merged pull request leads to one read and ends Reading map even if the map is invalid", async context => {
+  const { remote, looked, reply } = await setup(context);
+  remote.files = { [REPOSITORY_MAP_FILE]: "{" };
+  remote.pulls = found({ merged: pull(2) });
+  const row = await looked(0);
+  assert.deepEqual([row.onboarding, row.map.state, remote.heads], [{ state: "not-onboarded" }, "invalid", 1]);
+  await looked();
+  assert.equal(remote.heads, 1);
+  assert.equal((await reply()).refreshing, false);
+});
+
+void test("a read already running when a merge is seen does not end Reading map", async context => {
+  const { remote, maps, open, row } = await setup(context);
+  remote.files = {};
+  remote.pulls = found({ merged: pull(2) });
+  const releases: (() => void)[] = [];
+  const hold = () => { remote.gate = new Promise(resolve => { releases.push(resolve); }); };
+  hold();
+  await open();
+  await maps.list();
+  while ((await row()).onboarding.state !== "onboarding") await new Promise(resolve => setImmediate(resolve));
+  hold();
+  releases[0]!();
+  while (remote.heads < 2) await new Promise(resolve => setImmediate(resolve));
+  const listed = await maps.list();
+  assert.ok(listed.kind === "read");
+  assert.deepEqual([listed.repositories[0]!.onboarding, listed.refreshing], [{ state: "onboarding", step: "Reading map" }, true]);
+  releases[1]!();
+  await maps.settled();
+  assert.deepEqual([(await row()).onboarding, remote.heads], [{ state: "not-onboarded" }, 2]);
+});
+
+void test("a failed read ends Reading map, and a read after a merge waits out the back-off", async context => {
+  const { remote, looked, refreshed } = await setup(context);
+  remote.refusal = "rate-limited";
+  remote.pulls = found({ merged: pull(2) });
+  await refreshed(0);
+  const backingOff = await looked(0);
+  assert.deepEqual([backingOff.onboarding, remote.heads], [{ state: "onboarding", step: "Reading map" }, 1]);
+  const ended = await looked(MAP_RETRY_MS);
+  assert.deepEqual([ended.onboarding, ended.map, remote.heads], [{ state: "unread" }, { state: "could-not-check" }, 2]);
+});
+
+void test("the list answers before the lookup, says it is running, and starts only one", async context => {
+  const { remote, maps, source, store } = await setup(context);
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const gated = new RepositoryMaps({ store, diagnostics: message => assert.fail(message), source: { ...source,
+    pulls: async (owner, repositories, signal) => { await held; return source.pulls(owner, repositories, signal); } } });
+  const answers = [await gated.list(), await gated.list()];
+  assert.deepEqual(answers.map(answer => answer.kind === "read" && answer.refreshing), [true, true]);
+  release();
+  await gated.settled();
+  const after = await gated.list();
+  assert.deepEqual([after.kind === "read" && after.refreshing, remote.lookups.length], [false, 1]);
+  await maps.stop();
+});
+
+void test("a lookup asks one owner at a time for at most fifty repositories", async context => {
+  const { remote, store, looked } = await setup(context);
+  for (let index = 0; index < MAP_PULLS_PER_CALL; index += 1) store.record(`owner/r${index}`, new Date(START).toISOString());
+  store.record("other/repo", new Date(START).toISOString());
+  await looked(0);
+  assert.deepEqual(remote.lookups.map(batch => [batch.length, new Set(batch.map(name => name.split("/")[0])).size]).sort(), [[1, 1], [1, 1], [50, 1]]);
+});
+
+void test("stopping during a lookup ends it and learns nothing", async context => {
+  const { store, source } = await setup(context);
+  let started = () => {};
+  const asking = new Promise<void>(resolve => { started = resolve; });
+  let ended = false;
+  const maps = new RepositoryMaps({ store, diagnostics: message => assert.fail(message), source: { ...source,
+    pulls: (_owner, repositories, signal) => new Promise(resolve => {
+      signal.addEventListener("abort", () => { ended = true; resolve(repositories.map(() => found({ open: pull(3) }))); });
+      started();
+    }) } });
+  await maps.list();
+  await asking;
+  await maps.stop();
+  const listed = await maps.list();
+  assert.ok(listed.kind === "read");
+  assert.deepEqual([ended, listed.refreshing, listed.repositories[0]!.onboarding], [true, false, { state: "unread" }]);
 });

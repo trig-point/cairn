@@ -34,9 +34,11 @@ const repositoryRowSchema = z.strictObject({
   map: mapStatusSchema,
   lastReadAt: z.iso.datetime().nullable(),
   lastSeenAt: z.iso.datetime(),
+  closedPullRequest: z.url({ protocol: /^https$/ }).exactOptional(),
 });
 
-export const repositoryListResponseSchema = z.strictObject({ repositories: z.array(repositoryRowSchema) });
+/** `refreshing` says the host is still looking for pull requests, or reading a map after a merge. */
+export const repositoryListResponseSchema = z.strictObject({ repositories: z.array(repositoryRowSchema), refreshing: z.boolean() });
 
 const commitSchema = z.string().regex(/^[0-9a-f]{40}$/);
 
@@ -50,6 +52,7 @@ export const repositoryMapResponseSchema = z.union([
 
 export type RepositoryLayout = z.infer<typeof repositoryLayoutSchema>;
 export type RepositoryRow = z.infer<typeof repositoryRowSchema>;
+export type RepositoryList = z.infer<typeof repositoryListResponseSchema>;
 export type RepositoryMapResponse = z.infer<typeof repositoryMapResponseSchema>;
 
 async function readFromHost(path: string, what: string, accessToken: string | undefined, signal: AbortSignal | undefined): Promise<unknown> {
@@ -61,8 +64,8 @@ async function readFromHost(path: string, what: string, accessToken: string | un
 
 export async function requestRepositoryList({ accessToken, signal }: Readonly<{
   accessToken: string | undefined; signal?: AbortSignal;
-}>): Promise<RepositoryRow[]> {
-  return repositoryListResponseSchema.parse(await readFromHost(REPOSITORY_LIST_PATH, "Repository list", accessToken, signal)).repositories;
+}>): Promise<RepositoryList> {
+  return repositoryListResponseSchema.parse(await readFromHost(REPOSITORY_LIST_PATH, "Repository list", accessToken, signal));
 }
 
 export async function saveRepositoryLayout({ repository, layout, accessToken }: Readonly<{

@@ -36,6 +36,7 @@ const DRAWABLE: RepositoryMapResponse = { model: STORED, commit: COMMIT, refresh
 const listed = (repository: string, onboarding: RepositoryRow["onboarding"], map: RepositoryRow["map"], lastReadAt: string | null): RepositoryRow =>
   ({ repository, onboarding, map, lastReadAt, lastSeenAt: "2026-03-04T20:30:00Z" });
 const PULL_REQUEST = `${GITHUB_WEB_ORIGIN}/octo/new-tool/pull/12`;
+const NEVER_READ_BEFORE = listed("octo/fresh", { state: "unread" }, { state: "unread" }, null);
 const ROWS: RepositoryRow[] = [
   listed(CAIRN_SOURCE_REPOSITORY, { state: "onboarded" }, { state: "accepted" }, null),
   listed("octo/broken", { state: "not-onboarded" }, { state: "invalid", reason: "box \"a\" has no name" }, null),
@@ -212,6 +213,26 @@ void test("Cairn is listed and draws its bundled map when the host's list cannot
     assert.deepEqual(search(page), { repo: CAIRN_SOURCE_REPOSITORY });
   }, true);
 });
+
+void test("a list whose lookup is running is asked for once more and then shows the closed pull request", () =>
+  onHost({ rows: [NEVER_READ_BEFORE], maps: {} }, "/architecture", async (page, asked) => {
+    let reads = 0;
+    await page.route(`**${REPOSITORY_LIST_PATH}`, async (route) => {
+      reads += 1;
+      const row = reads > 1 ? { ...NEVER_READ_BEFORE, onboarding: { state: "not-onboarded" }, closedPullRequest: PULL_REQUEST } : NEVER_READ_BEFORE;
+      await route.fulfill({ json: { repositories: [row], refreshing: true } });
+    });
+    await page.reload({ waitUntil: "load" });
+    await mount(page);
+    await stepUntil(page, repositoryRow(page, "octo/fresh"));
+    await page.clock.runFor(REFRESH_RECHECK_MS);
+    await stepUntil(page, repositoryRow(page, "octo/fresh").getByText("Closed without merging"));
+    assert.equal(await repositoryRow(page, "octo/fresh").getByRole("link", { name: "#12" }).getAttribute("href"), PULL_REQUEST);
+    await page.clock.runFor(REFRESH_RECHECK_MS * 3);
+    await askSentinel(page);
+    assert.equal(reads, 2);
+    assert.ok(asked.length > 0);
+  }, true));
 
 const NEVER_READ = listed("octo/fresh", { state: "unread" }, { state: "unread" }, null);
 

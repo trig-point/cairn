@@ -16,6 +16,8 @@ const SECOND = "b".repeat(40);
 const CODE = "src/app.ts";
 const CAPTURED = JSON.parse(readFileSync(new URL("./fixtures/tracked-work/github-captured.json", import.meta.url), "utf8")) as { errors: { type: string; message: string }[] };
 
+const PULLS = JSON.parse(readFileSync(new URL("./fixtures/architecture-map-pulls-captured.json", import.meta.url), "utf8")) as Record<"open" | "closed" | "merged" | "none", { data: Record<string, unknown>; errors?: Record<string, unknown>[] }>;
+
 type Call = Readonly<{ query: string; variables: Record<string, string>; authorization: string | null }>;
 type Entry = Record<string, unknown> | null;
 
@@ -156,5 +158,47 @@ void test("text calls are split by bytes and by file count, and every file comes
 void test("an owner with no key is could-not-check and no other owner's key is tried", async context => {
   const { remote, asked, refreshed } = await setup(context, "stranger/repo");
   const after = await refreshed(0);
-  assert.deepEqual([after.map, remote.calls, asked], ["could-not-check", [], ["stranger"]]);
+  // The map read and the pull request lookup each ask for a key.
+  assert.deepEqual([after.map, remote.calls, [...new Set(asked)]], ["could-not-check", [], ["stranger"]]);
+});
+
+const PUBLIC = "trig-point/cairn";
+
+async function pullsOf(context: TestContext, body: unknown, repositories: readonly string[]) {
+  const { remote } = await setup(context);
+  remote.reply = () => Response.json(body);
+  const source = githubMapSource(new GitHubMergeReader({
+    access: () => Promise.resolve({ kind: "ready", token: "token", generation: "1" }),
+    refreshIntervalMs: 3_600_000,
+    fetchRequest: (_input, init) => {
+      remote.calls.push({ ...JSON.parse(init!.body as string) as Omit<Call, "authorization">, authorization: null });
+      return Promise.resolve(remote.reply!());
+    },
+  }));
+  return { read: await source.pulls(repositories[0]!.split("/")[0]!, repositories, new AbortController().signal), calls: remote.calls };
+}
+
+const none = { kind: "read", open: undefined, merged: undefined, closed: undefined } as const;
+const link = (number: number) => `https://github.com/${PUBLIC}/pull/${number}`;
+
+void test("captured pull request replies give the open, closed and merged links, and one error fails only its repository", async context => {
+  const open = await pullsOf(context, PULLS.open, [PUBLIC, "trig-point/no-such-repository"]);
+  assert.deepEqual(open.read[0], { ...none, open: link(275) });
+  assert.match(open.read[1]!.kind === "could-not-check" ? open.read[1]!.reason : "", /read-error: Could not resolve/u);
+  assert.equal(open.calls.length, 1);
+  assert.deepEqual(open.calls[0]!.variables, { owner: "trig-point", branch: "agent/architecture-map", name0: "cairn", name1: "no-such-repository" });
+  for (const [name, expected] of [["closed", { ...none, closed: link(210) }], ["merged", { ...none, merged: link(268) }], ["none", none]] as const) {
+    assert.deepEqual((await pullsOf(context, PULLS[name], [PUBLIC])).read, [expected], name);
+  }
+});
+
+void test("a fork's pull request, another base or an unread older page is never taken for an answer", async context => {
+  const node = (change: object) => ({ url: link(1), state: "OPEN", baseRefName: "main", isCrossRepository: false, ...change });
+  const reply = (nodes: object[], hasNextPage = false) => ({ data: { repo0: { nameWithOwner: PUBLIC, defaultBranchRef: { name: "main" },
+    open: { pageInfo: { hasNextPage }, nodes }, finished: { pageInfo: { hasNextPage: false }, nodes: [] } } } });
+  const others = [node({ isCrossRepository: true }), node({ baseRefName: "release" })];
+  assert.deepEqual((await pullsOf(context, reply(others), [PUBLIC])).read, [none]);
+  assert.deepEqual((await pullsOf(context, reply(others, true), [PUBLIC])).read, [{ kind: "could-not-check", reason: "too many pull requests to check" }]);
+  assert.deepEqual((await pullsOf(context, { ...reply([]), errors: [{ message: "timeout" }] }, [PUBLIC])).read,
+    [{ kind: "could-not-check", reason: "read-error: timeout" }]);
 });

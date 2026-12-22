@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { requestRepositoryList, requestRepositoryMap, saveRepositoryLayout, type RepositoryLayout, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
+import { requestRepositoryList, requestRepositoryMap, saveRepositoryLayout, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
 /** How long after a reply that says the host is still reading before the page asks once more. */
@@ -29,7 +29,7 @@ export function withCairn(rows: readonly RepositoryRow[] | undefined): readonly 
 }
 
 export function useRepositoryList({ enabled, accessToken }: HostAccess) {
-  return useQuery<RepositoryRow[]>({
+  const query = useQuery<RepositoryList>({
     queryKey: ["architecture", "repositories"],
     enabled,
     retry: false,
@@ -37,6 +37,26 @@ export function useRepositoryList({ enabled, accessToken }: HostAccess) {
     refetchOnReconnect: false,
     queryFn: ({ signal }) => requestRepositoryList({ accessToken, signal }),
   });
+  return { ...query, data: query.data?.repositories, refreshing: query.data?.refreshing === true };
+}
+
+/** Asks once more, after a delay or on window focus, when a reply said the host was still reading. */
+export function useRecheckOnce(refreshing: boolean, refetch: () => unknown) {
+  const rechecked = useRef(false);
+  useEffect(() => {
+    if (!refreshing || rechecked.current) return undefined;
+    const recheck = () => {
+      if (rechecked.current) return;
+      rechecked.current = true;
+      void refetch();
+    };
+    const timer = window.setTimeout(recheck, REFRESH_RECHECK_MS);
+    window.addEventListener("focus", recheck);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", recheck);
+    };
+  }, [refreshing, refetch]);
 }
 
 /** Asks for the map once per opening, and once more if the host said it was still reading. */
@@ -69,23 +89,7 @@ export function useRepositoryMap(repository: string, { enabled, accessToken }: H
       }
     },
   });
-  const rechecked = useRef(false);
-  const refreshing = query.data?.refreshing === true;
-  const { refetch } = query;
-  useEffect(() => {
-    if (!refreshing || rechecked.current) return undefined;
-    const recheck = () => {
-      if (rechecked.current) return;
-      rechecked.current = true;
-      void refetch();
-    };
-    const timer = window.setTimeout(recheck, REFRESH_RECHECK_MS);
-    window.addEventListener("focus", recheck);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("focus", recheck);
-    };
-  }, [refreshing, refetch]);
+  useRecheckOnce(query.data?.refreshing === true, query.refetch);
   return query;
 }
 
