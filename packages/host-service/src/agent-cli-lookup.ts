@@ -230,9 +230,8 @@ exit "$lookup_status"`;
 }
 
 export function createAgentCliResolver(platform: NodeJS.Platform, runTool?: ServiceCommandPolicy["capture"], environment = process.env,
-  search: "login" | "provided-path" = "login", windowsCacheEnvironment?: NodeJS.ProcessEnv, posixSignal?: AbortSignal,
-  windowsCaller?: SharedLookupCaller) {
-  return platform === "win32" ? createWindowsAgentCliResolver(runTool, environment, search, windowsCacheEnvironment, windowsCaller)
+  search: "login" | "provided-path" = "login", windowsCacheEnvironment?: NodeJS.ProcessEnv, posixSignal?: AbortSignal) {
+  return platform === "win32" ? createWindowsAgentCliResolver(runTool, environment, search, windowsCacheEnvironment)
     : (command: string) => resolveAgentCliInLoginShell(command, runTool, environment, posixSignal);
 }
 
@@ -297,19 +296,7 @@ export function runResolvedAgentCli<Result>(lookup: ResolvedAgentCli, args: read
 
 const WINDOWS_LOOKUP_FRESHNESS_MILLISECONDS = 30_000;
 type WindowsLookupEntry = Readonly<{ executable: string; directory: string; searchPath: readonly string[]; expiresAt: number }>;
-type WindowsLookupMiss = Extract<AgentCliResolution, { found: false }>;
-type WindowsSharedLookup = Readonly<{ entry?: WindowsLookupEntry; miss?: WindowsLookupMiss; ownLimit: boolean; failure?: unknown; thrown?: Error }>;
-type WindowsLookupSlot = { entry?: WindowsLookupEntry; running?: Promise<WindowsSharedLookup> };
-
-/** Passed by a caller that shares lookups with others running at the same time, each under its own limit. */
-export type SharedLookupCaller = Readonly<{
-  /** How the lookup this caller started ended; `ownLimit` when its own deadline or abort stopped it. */
-  ending: () => Readonly<{ ownLimit: boolean; failure?: unknown }>;
-  /** Records the failure of a lookup another caller started. */
-  adopt: (failure: unknown) => void;
-  /** Waits for another caller's lookup; undefined once this caller's own limit passes. */
-  wait: <Value>(running: Promise<Value>) => Promise<Value | undefined>;
-}>;
+type WindowsLookupSlot = { entry?: WindowsLookupEntry };
 type WindowsLookupScope = Readonly<{ path: string; agents: Map<string, WindowsLookupSlot> }>;
 const windowsLookups = {
   login: new WeakMap<NodeJS.ProcessEnv, WindowsLookupScope>(),
@@ -326,78 +313,46 @@ function windowsLookupCache(environment: NodeJS.ProcessEnv, search: keyof typeof
   return agents;
 }
 
-/** Another caller's ending, as this caller reads it under its own limit. */
-async function joinLookup(command: string, caller: SharedLookupCaller, running: Promise<WindowsSharedLookup>):
-  Promise<"ask-again" | Readonly<{ entry: WindowsLookupEntry }> | Readonly<{ miss: WindowsLookupMiss }>> {
-  const shared = await caller.wait(running);
-  if (shared === undefined) return { miss: { found: false, command, detail: "lookup timed out", timedOut: true } };
-  if (shared.ownLimit) return "ask-again";
-  if (shared.thrown !== undefined) throw shared.thrown;
-  caller.adopt(shared.failure);
-  if (shared.entry !== undefined) return { entry: shared.entry };
-  if (shared.miss !== undefined) return { miss: shared.miss };
-  return "ask-again";
-}
-
 /** Resolves an agent CLI the way the registering user's PowerShell does. */
 export function createWindowsAgentCliResolver(runTool: ToolRunner = runToolProcess,
   environment = serviceCommandPolicy()?.environment ?? process.env, search: "login" | "provided-path" = "login",
-  cacheEnvironment?: NodeJS.ProcessEnv, caller?: SharedLookupCaller) {
+  cacheEnvironment?: NodeJS.ProcessEnv) {
   const resolved = (command: string, { executable, directory, searchPath }: WindowsLookupEntry): ResolvedAgentCli => ({
     found: true, command, executable, directory, environment: agentEnvironment(environment, searchPath, win32),
   });
   return async (command: string): Promise<AgentCliResolution> => {
     if (!COMMAND_NAME.test(command)) return { found: false, command, detail: "not a plain command name" };
     const agents = cacheEnvironment === undefined ? undefined : windowsLookupCache(cacheEnvironment, search);
-    for (;;) {
-      const startedAt = performance.now();
-      const slot = agents?.get(command);
-      const cached = slot?.entry;
-      if (cached !== undefined && startedAt < cached.expiresAt && executableFileProblem(cached.executable) === undefined) {
-        return resolved(command, cached);
-      }
-      if (caller !== undefined && slot?.running !== undefined) {
-        const shared = await joinLookup(command, caller, slot.running);
-        // Another caller's shorter limit says nothing about this one, so ask again.
-        if (shared === "ask-again") continue;
-        return "entry" in shared ? resolved(command, shared.entry) : shared.miss;
-      }
+    const startedAt = performance.now();
+    const cached = agents?.get(command)?.entry;
+    if (cached !== undefined && startedAt < cached.expiresAt && executableFileProblem(cached.executable) === undefined) {
+      return resolved(command, cached);
+    }
 
-      // Each attempt gets its own slot so a later miss still supersedes an older lookup.
-      const pending: WindowsLookupSlot = {};
-      agents?.set(command, pending);
-      const attempt = (async (): Promise<AgentCliResolution> => {
-        try {
-          const outcome = await runScript(runTool, "resolve-cli", resolveCliScript(command, search));
-          if ("failure" in outcome) return { found: false, command, detail: `PowerShell lookup failed: ${outcome.failure.message}` };
-          const source = outcome.answer.source;
-          if (outcome.answer.status !== "resolved" || (source !== null && typeof source !== "string")) {
-            return { found: false, command, detail: `PowerShell lookup answer did not parse: ${JSON.stringify(outcome.answer)}` };
-          }
-          if (source === null) return { found: false, command, absent: true, detail: "Get-Command found no application by that name" };
-          const path = outcome.answer.path;
-          if (typeof path !== "string") return { found: false, command, detail: "PowerShell lookup did not return PATH" };
-          const extension = win32.extname(source);
-          if (!isWindowsDrivePath(source) || win32.basename(source, extension).toLowerCase() !== command.toLowerCase()) {
-            return { found: false, command, detail: `lookup answered ${source}, which is not a file named ${command}` };
-          }
-          const directory = win32.dirname(source);
-          if (directory.includes(";")) return { found: false, command, detail: `${directory} contains ";" and cannot be a PATH entry` };
-          pending.entry = { executable: source, directory, searchPath: path.split(win32.delimiter).filter(entry => win32.isAbsolute(entry)),
-            expiresAt: startedAt + WINDOWS_LOOKUP_FRESHNESS_MILLISECONDS };
-          return resolved(command, pending.entry);
-        } finally {
-          if (pending.entry === undefined && agents?.get(command) === pending) agents.delete(command);
-        }
-      })();
-      if (caller !== undefined) {
-        pending.running = attempt.then(
-          (result): WindowsSharedLookup => ({ ...(pending.entry === undefined ? {} : { entry: pending.entry }),
-            ...(result.found ? {} : { miss: result }), ...caller.ending() }),
-          (cause: unknown): WindowsSharedLookup => ({ ownLimit: false, thrown: new Error("shared lookup failed", { cause }) }),
-        ).finally(() => { delete pending.running; });
+    // Each attempt gets its own slot so a later miss still supersedes an older lookup.
+    const pending: WindowsLookupSlot = {};
+    agents?.set(command, pending);
+    try {
+      const outcome = await runScript(runTool, "resolve-cli", resolveCliScript(command, search));
+      if ("failure" in outcome) return { found: false, command, detail: `PowerShell lookup failed: ${outcome.failure.message}` };
+      const source = outcome.answer.source;
+      if (outcome.answer.status !== "resolved" || (source !== null && typeof source !== "string")) {
+        return { found: false, command, detail: `PowerShell lookup answer did not parse: ${JSON.stringify(outcome.answer)}` };
       }
-      return await attempt;
+      if (source === null) return { found: false, command, absent: true, detail: "Get-Command found no application by that name" };
+      const path = outcome.answer.path;
+      if (typeof path !== "string") return { found: false, command, detail: "PowerShell lookup did not return PATH" };
+      const extension = win32.extname(source);
+      if (!isWindowsDrivePath(source) || win32.basename(source, extension).toLowerCase() !== command.toLowerCase()) {
+        return { found: false, command, detail: `lookup answered ${source}, which is not a file named ${command}` };
+      }
+      const directory = win32.dirname(source);
+      if (directory.includes(";")) return { found: false, command, detail: `${directory} contains ";" and cannot be a PATH entry` };
+      pending.entry = { executable: source, directory, searchPath: path.split(win32.delimiter).filter(entry => win32.isAbsolute(entry)),
+        expiresAt: startedAt + WINDOWS_LOOKUP_FRESHNESS_MILLISECONDS };
+      return resolved(command, pending.entry);
+    } finally {
+      if (pending.entry === undefined && agents?.get(command) === pending) agents.delete(command);
     }
   };
 }
