@@ -22,7 +22,7 @@ export const MAP_PULLS_PER_CALL = 50;
 
 type CouldNotRead = Readonly<{ kind: "could-not-check"; reason: string }>;
 
-/** The newest pull request of each kind on the map's branch. `closed` is set only when the newest finished one did not merge. */
+/** The newest open and newest finished pull request on the map's branch. `merged` or `closed` says how the finished one ended. */
 export type PullRequestLookup =
   | Readonly<{ kind: "read"; open: string | undefined; merged: string | undefined; closed: string | undefined }>
   | CouldNotRead;
@@ -32,11 +32,13 @@ type Looked = {
   checkedAt: number;
   failures: number;
   found?: Extract<PullRequestLookup, { kind: "read" }>;
+  /** The last merge seen, kept when a later answer leaves it out, so it is read once. */
+  seenMerge?: string;
   /** A merged pull request whose map read has not finished. */
   unreadMerge?: string | undefined;
 };
 
-/** A repository's files at one commit. A path with no file is left out; a file that cannot be read in full fails the read. */
+/** A repository's pull requests on the map's branch, and its files at one commit. A path with no file is left out; a file that cannot be read in full fails the read. */
 export type RepositoryMapSource = Readonly<{
   /** One answer for each repository, in order; all of them belong to `owner`. */
   pulls(owner: string, repositories: readonly string[], signal: AbortSignal): Promise<readonly PullRequestLookup[]>;
@@ -118,7 +120,9 @@ function onboardingRow(row: View["row"], looked: Looked | undefined): View["row"
 
 function isLookupDue(looked: Looked | undefined, now: number): boolean {
   if (looked === undefined) return true;
-  const wait = looked.failures > 0 ? retryWait(looked.failures) : looked.found?.open !== undefined ? MAP_OPEN_PULL_MS : MAP_STALE_MS;
+  const retry = looked.failures > 0 ? retryWait(looked.failures) : undefined;
+  // A failure must not bring an open pull request's next lookup closer.
+  const wait = looked.found?.open !== undefined ? Math.max(MAP_OPEN_PULL_MS, retry ?? 0) : retry ?? MAP_STALE_MS;
   return now - looked.checkedAt >= wait;
 }
 
@@ -157,11 +161,12 @@ async function readAt(source: RepositoryMapSource, repository: string, commit: s
   return { kind: "accepted", model: architectureModelSchema.parse(model) };
 }
 
-/** The stored map of every recorded repository, and the one background refresh each may have running. */
+/** Every recorded repository's stored map, the one refresh each may have running, and the one pull request lookup. */
 export class RepositoryMaps {
   readonly #options: RepositoryMapsOptions;
   readonly #running = new Map<string, Promise<void>>();
   readonly #looked = new Map<string, Looked>();
+  readonly #reported = new Set<string>();
   #lookup: Promise<void> | undefined;
   readonly #stop = new AbortController();
 
@@ -272,11 +277,14 @@ export class RepositoryMaps {
     const signal = this.#stop.signal;
     for (const [owner, repositories] of Map.groupBy(due, repository => repository.split("/")[0]!)) {
       for (let start = 0; start < repositories.length && !signal.aborted; start += MAP_PULLS_PER_CALL) {
-        const batch = repositories.slice(start, start + MAP_PULLS_PER_CALL);
-        const answers = await source.pulls(owner, batch, signal).catch((error: unknown) => {
-          if (!signal.aborted) this.#options.diagnostics(`Repository pull request lookup failed for ${owner}: ${String(error)}`);
-          return batch.map(() => ({ kind: "could-not-check" as const, reason: String(error) }));
-        });
+        const maps = await this.#options.store.maps();
+        if (maps === undefined) return;
+        // A map may have been accepted since the lookup began.
+        const batch = repositories.slice(start, start + MAP_PULLS_PER_CALL)
+          .filter(repository => this.#load(repository, maps.get(repository)).row.onboarding.state !== "onboarded");
+        if (batch.length === 0) continue;
+        const answers = await source.pulls(owner, batch, signal)
+          .catch((error: unknown) => batch.map(() => ({ kind: "could-not-check" as const, reason: String(error) })));
         if (signal.aborted) return;
         const stored = await this.#options.store.maps();
         for (const [index, repository] of batch.entries()) this.#learn(repository, answers[index]!, stored?.get(repository));
@@ -288,13 +296,25 @@ export class RepositoryMaps {
     const before = this.#looked.get(repository);
     const checkedAt = this.#now().getTime();
     if (answer.kind !== "read") {
+      this.#report(repository, answer.reason);
       // What was known stays: a lookup that did not finish says nothing.
       this.#looked.set(repository, { ...before, checkedAt, failures: (before?.failures ?? 0) + 1 });
       return;
     }
-    const unreadMerge = answer.merged === before?.found?.merged ? before?.unreadMerge : answer.merged;
-    this.#looked.set(repository, { checkedAt, failures: 0, found: answer, unreadMerge });
+    const isNewMerge = answer.merged !== undefined && answer.merged !== before?.seenMerge;
+    const unreadMerge = isNewMerge ? answer.merged : before?.unreadMerge;
+    const seenMerge = answer.merged ?? before?.seenMerge;
+    this.#looked.set(repository, { checkedAt, failures: 0, found: answer, unreadMerge, ...(seenMerge === undefined ? {} : { seenMerge }) });
     if (unreadMerge !== undefined) this.#readAfterMerge(repository, stored);
+  }
+
+  /** Once per repository and reason: a failing lookup repeats for as long as the page is open. */
+  #report(repository: string, reason: string): void {
+    const safe = reason.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/giu, "<address>").replace(/\b(?:gh[a-z]_|github_pat_)\w+/gu, "<token>");
+    const message = `Repository pull request lookup could not check ${repository}: ${safe}`;
+    if (this.#reported.has(message)) return;
+    this.#reported.add(message);
+    this.#options.diagnostics(message);
   }
 
   async #refresh(source: RepositoryMapSource, repository: string): Promise<void> {

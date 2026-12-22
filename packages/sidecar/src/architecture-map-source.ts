@@ -17,7 +17,7 @@ const PULLS = (states: string) => `pullRequests(headRefName: $branch, states: ${
 
 const couldNot = (reason: string): CouldNotRead => ({ kind: "could-not-check", reason });
 
-/** Reads a repository's files at one commit through GitHub, with the key of the repository's own owner and no other. */
+/** Reads pull requests on the map's branch, and a repository's files at one commit, from GitHub with that repository owner's key only. */
 export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall">): RepositoryMapSource {
   /** Any error fails the call: a partial reply would make a file look missing. */
   async function ask(repository: string, parameters: string, selection: string, variables: Fields, signal: AbortSignal) {
@@ -91,12 +91,8 @@ export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall">): Re
     // None among the newest is not "none" while older ones are unread.
     if ([open, finished].some(list => list.more && list.pulls.length === 0)) return couldNot("too many pull requests to check");
     const [newest] = finished.pulls;
-    return {
-      kind: "read",
-      open: open.pulls[0]?.url as string | undefined,
-      merged: finished.pulls.find(pull => pull.state === "MERGED")?.url as string | undefined,
-      closed: newest?.state === "CLOSED" ? newest.url as string : undefined,
-    };
+    const newestUrl = (state: string): string | undefined => newest?.state === state ? newest.url as string : undefined;
+    return { kind: "read", open: open.pulls[0]?.url as string | undefined, merged: newestUrl("MERGED"), closed: newestUrl("CLOSED") };
   }
 
   return {

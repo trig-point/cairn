@@ -10,6 +10,7 @@ import {
   type PullRequestLookup, type RepositoryMapSource,
 } from "../src/architecture-maps.ts";
 import { ArchitectureStore } from "../src/architecture-store.ts";
+import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 
 const REPOSITORY = "owner/repo";
 const CAIRN = "trig-point/cairn";
@@ -30,6 +31,15 @@ function model(description = "Runs the thing.") {
 
 const goodFiles = (description?: string) => ({ [REPOSITORY_MAP_FILE]: JSON.stringify(model(description)), [CODE]: "function run() {}" });
 
+/** Polls for something no event announces. */
+async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
+  const deadline = performance.now() + TEST_HANG_CEILING_MILLISECONDS;
+  while (!await condition()) {
+    assert.ok(performance.now() < deadline, "the wait never ended");
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+
 async function setup(context: TestContext, options: { text?: string; bundled?: string | undefined; repository?: string } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-repository-maps-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
@@ -47,6 +57,7 @@ async function setup(context: TestContext, options: { text?: string; bundled?: s
     gate: Promise.resolve(),
     pulls: { kind: "read", open: undefined, merged: undefined, closed: undefined } as PullRequestLookup,
     lookups: [] as string[][],
+    reported: [] as string[],
   };
   const source: RepositoryMapSource = {
     pulls(_owner, repositories) {
@@ -64,7 +75,11 @@ async function setup(context: TestContext, options: { text?: string; bundled?: s
     },
   };
   let now = START;
-  const maps = new RepositoryMaps({ store, source, now: () => new Date(now), diagnostics: message => assert.fail(message),
+  const diagnostics = (message: string) => {
+    if (message.startsWith("Repository pull request lookup")) remote.reported.push(message);
+    else assert.fail(message);
+  };
+  const maps = new RepositoryMaps({ store, source, now: () => new Date(now), diagnostics,
     ..."bundled" in options ? { bundled: options.bundled } : {} });
   const open = async () => {
     const opened = await maps.open(repository);
@@ -95,7 +110,8 @@ async function setup(context: TestContext, options: { text?: string; bundled?: s
     await maps.settled();
     return row();
   };
-  return { maps, store, source, remote, open, row, refreshed, reply, looked, at: (elapsed: number) => new Date(START + elapsed).toISOString() };
+  const advance = (wait: number) => { now += wait; };
+  return { maps, store, source, remote, open, row, refreshed, reply, looked, advance, diagnostics, at: (elapsed: number) => new Date(START + elapsed).toISOString() };
 }
 
 void test("an accepted map is served with its commit and read time, behind an answer that did not wait", async context => {
@@ -340,7 +356,7 @@ void test("each state of a row wins over the ones after it", async context => {
   let release = () => {};
   remote.gate = new Promise(resolve => { release = resolve; });
   await maps.list();
-  while (remote.heads === 0) await new Promise(resolve => setImmediate(resolve));
+  await until(() => remote.heads > 0);
   assert.deepEqual((await row()).onboarding, { state: "onboarding", step: "Pull request open", pullRequest: pull(3) });
   release();
   await maps.settled();
@@ -350,7 +366,7 @@ void test("each state of a row wins over the ones after it", async context => {
   merged.remote.gate = new Promise(resolve => { finish = resolve; });
   await merged.maps.list();
   // The lookup has no gate, so it has answered once the read it started is waiting.
-  while (merged.remote.heads === 0) await new Promise(resolve => setImmediate(resolve));
+  await until(() => merged.remote.heads > 0);
   const waiting = await merged.row();
   assert.deepEqual([waiting.onboarding, waiting.closedPullRequest], [{ state: "onboarding", step: "Reading map" }, undefined]);
   merged.remote.files = {};
@@ -390,6 +406,7 @@ void test("a repository never read stays not read when the lookup fails or finds
     const { remote, looked } = await setup(context);
     remote.pulls = pulls;
     const row = await looked(0);
+    assert.equal(remote.lookups.length, 1);
     assert.deepEqual([row.onboarding, row.map, row.closedPullRequest, remote.heads], [{ state: "unread" }, { state: "unread" }, undefined, 0]);
   }
 });
@@ -426,10 +443,10 @@ void test("a read already running when a merge is seen does not end Reading map"
   hold();
   await open();
   await maps.list();
-  while ((await row()).onboarding.state !== "onboarding") await new Promise(resolve => setImmediate(resolve));
+  await until(async () => (await row()).onboarding.state === "onboarding");
   hold();
   releases[0]!();
-  while (remote.heads < 2 && (await row()).onboarding.state === "onboarding") await new Promise(resolve => setImmediate(resolve));
+  await until(async () => remote.heads >= 2 || (await row()).onboarding.state !== "onboarding");
   const listed = await maps.list();
   assert.ok(listed.kind === "read");
   assert.deepEqual([listed.repositories[0]!.onboarding, listed.refreshing], [{ state: "onboarding", step: "Reading map" }, true]);
@@ -488,4 +505,68 @@ void test("stopping during a lookup ends it and learns nothing", async context =
   const listed = await maps.list();
   assert.ok(listed.kind === "read");
   assert.deepEqual([ended, listed.refreshing, listed.repositories[0]!.onboarding], [true, false, { state: "unread" }]);
+});
+
+void test("a merge is read once though a later answer leaves it out, and it wins over a newer closed one while it waits", async context => {
+  const { maps, remote, row, looked, advance } = await setup(context);
+  remote.files = {};
+  remote.pulls = found({ merged: pull(2) });
+  let release = () => {};
+  remote.gate = new Promise(resolve => { release = resolve; });
+  await maps.list();
+  await until(() => remote.heads > 0);
+  remote.pulls = found({ closed: pull(3) });
+  advance(MAP_STALE_MS);
+  await maps.list();
+  await until(() => remote.lookups.length === 2);
+  await until(async () => { const listed = await maps.list(); return listed.kind === "read" && listed.refreshing; });
+  const waiting = await row();
+  assert.deepEqual([waiting.onboarding, waiting.closedPullRequest], [{ state: "onboarding", step: "Reading map" }, undefined]);
+  release();
+  await maps.settled();
+  assert.equal((await looked()).closedPullRequest, pull(3));
+  remote.pulls = found({ merged: pull(2) });
+  await looked();
+  assert.equal(remote.heads, 1);
+});
+
+void test("a repository accepted between two calls of one lookup is not asked about", async context => {
+  const { store, source, remote, diagnostics } = await setup(context);
+  store.record("other/repo", new Date(START).toISOString());
+  const maps = new RepositoryMaps({ store, diagnostics, now: () => new Date(START), source: { ...source,
+    pulls: (owner, repositories, signal) => {
+      const readAt = new Date(START).toISOString();
+      store.saveMap("other/repo", { checkedAt: readAt, decided: { commit: FIRST, outcome: "accepted" }, accepted: { model: model(), commit: FIRST, readAt } });
+      return source.pulls(owner, repositories, signal);
+    } } });
+  await maps.list();
+  await maps.settled();
+  assert.deepEqual(remote.lookups, [[REPOSITORY]]);
+});
+
+void test("a failed lookup with a known open pull request waits at least five minutes", async context => {
+  const { remote, looked } = await setup(context);
+  remote.pulls = found({ open: pull(3) });
+  await looked(0);
+  remote.pulls = { kind: "could-not-check", reason: "points-budget" };
+  await looked(MAP_OPEN_PULL_MS);
+  for (const [wait, lookups] of [[MAP_RETRY_MS, 2], [MAP_OPEN_PULL_MS - MAP_RETRY_MS - 1, 2], [1, 3]] as const) {
+    assert.deepEqual((await looked(wait)).onboarding, { state: "onboarding", step: "Pull request open", pullRequest: pull(3) });
+    assert.equal(remote.lookups.length, lookups);
+  }
+});
+
+void test("a lookup that could not check is reported once for each repository and reason, without addresses or tokens", async context => {
+  const { remote, looked } = await setup(context);
+  const token = ["ghp", "a".repeat(36)].join("_");
+  const say = (reason: string) => { remote.pulls = { kind: "could-not-check", reason }; };
+  say(`read-error: see ${GITHUB_WEB_ORIGIN}/status with ${token}`);
+  await looked(0);
+  await looked();
+  say("missing");
+  await looked();
+  assert.deepEqual(remote.reported, [
+    `Repository pull request lookup could not check ${REPOSITORY}: read-error: see <address> with <token>`,
+    `Repository pull request lookup could not check ${REPOSITORY}: missing`,
+  ]);
 });

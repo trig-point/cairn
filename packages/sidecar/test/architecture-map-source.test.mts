@@ -73,7 +73,9 @@ async function setup(context: TestContext, repository = REPOSITORY) {
   });
   const source = githubMapSource(github);
   let now = START;
-  const maps = new RepositoryMaps({ store, source, now: () => new Date(now), diagnostics: message => assert.fail(message) });
+  const maps = new RepositoryMaps({ store, source, now: () => new Date(now), diagnostics: message => {
+    if (!message.startsWith("Repository pull request lookup")) assert.fail(message);
+  } });
   const refreshed = async (wait = MAP_STALE_MS) => {
     now += wait;
     await maps.open(repository);
@@ -193,6 +195,14 @@ void test("captured pull request replies give the open, closed and merged links,
   for (const [name, expected] of [["closed", { ...none, closed: link(210) }], ["merged", { ...none, merged: link(268) }], ["none", none]] as const) {
     assert.deepEqual((await pullsOf(context, PULLS[name], [PUBLIC])).read, [expected], name);
   }
+});
+
+void test("only the newest finished pull request of this repository decides between merged and closed", async context => {
+  const node = (number: number, state: string) => ({ url: link(number), state, baseRefName: "main", isCrossRepository: false });
+  const reply = (nodes: object[]) => ({ data: { repo0: { nameWithOwner: PUBLIC, defaultBranchRef: { name: "main" },
+    open: { pageInfo: { hasNextPage: false }, nodes: [] }, finished: { pageInfo: { hasNextPage: true }, nodes } } } });
+  assert.deepEqual((await pullsOf(context, reply([node(2, "CLOSED"), node(1, "MERGED")]), [PUBLIC])).read, [{ ...none, closed: link(2) }]);
+  assert.deepEqual((await pullsOf(context, reply([node(2, "MERGED"), node(1, "CLOSED")]), [PUBLIC])).read, [{ ...none, merged: link(2) }]);
 });
 
 void test("a fork's pull request, another base or an unread older page is never taken for an answer", async context => {
