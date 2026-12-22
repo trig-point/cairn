@@ -50,7 +50,9 @@ void test("ordinary relay requests and frames enforce the lane ticket key", () =
   const { relay, ...payload } = request;
   const frame = { ...payload, type: "connector.agent.spawn", requestId: "request" };
   for (const [parse, message] of [[parseSpawnRelayRequest, { ...payload, relay }], [parseConnectorAgentSpawn, frame]] as const) {
-    assert.equal(parse(JSON.stringify({ ...message, ticket: "CAI-6024" })).ticket, "CAI-6024");
+    const parsed = parse(JSON.stringify({ ...message, ticket: "CAI-6024" }));
+    assert.ok(parsed.startOnly !== true);
+    assert.equal(parsed.ticket, "CAI-6024");
     for (const ticket of ["cai-6024", "CAI-" + "1".repeat(29)]) {
       assert.throws(() => parse(JSON.stringify({ ...message, ticket })), /spawn-relay-invalid-fields/u);
     }
@@ -223,4 +225,40 @@ void test("an unconfirmed brief's reason survives both codecs", () => {
   }
   const undelivered = { relay: 1, outcome: "started-not-delivered", nodeId: "target", agentId: "agent", occurrenceId: "new", paneId: "pane", reasonCode: "brief-in-composer" };
   assert.throws(() => parseSpawnRelayReply(JSON.stringify(undelivered)), /spawn-relay-invalid-fields/u);
+});
+
+void test("start-only relay frames allow no prompt or other launch options", () => {
+  const { firstPrompt, ...ordinary } = request;
+  const start = { ...ordinary, startOnly: true, requestId: "caller" };
+  const { relay, ...fields } = start;
+  void relay;
+  const frame = { ...fields, type: "connector.agent.spawn" };
+  assert.deepEqual(parseSpawnRelayRequest(JSON.stringify(start)), start);
+  assert.deepEqual(parseConnectorFrame(JSON.stringify(frame)), frame);
+  for (const invalid of [{ firstPrompt }, { model: "custom" }, { keepOpen: true }, { kind: "muse" }, { requestId: undefined }]) {
+    assert.throws(() => parseSpawnRelayRequest(JSON.stringify({ ...start, ...invalid })), /spawn-relay-invalid-fields/u);
+    assert.throws(() => parseConnectorFrame(JSON.stringify({ ...frame, ...invalid })));
+  }
+  assert.throws(() => parseSpawnRelayRequest(JSON.stringify(ordinary)), /spawn-relay-invalid-fields/u);
+});
+
+void test("start-only replies preserve failure location, dispatch and cleanup separately", () => {
+  const result = { relay: 1, outcome: "start-only", ok: false, stage: "startup",
+    code: "folder-trust", dispatch: "request=launch", paneId: "pane", occurrenceId: "current", closed: false };
+  const reply = { type: "connector.agent.spawn.reply", requestId: "caller", result };
+  assert.deepEqual(parseSpawnRelayReply(JSON.stringify(result)), result);
+  assert.deepEqual(parseSidecarFrame(JSON.stringify(reply)), reply);
+});
+
+void test("only the start-only relay arm carries a canary deadline", () => {
+  const { firstPrompt, ...ordinary } = request;
+  void firstPrompt;
+  const start = { ...ordinary, startOnly: true, requestId: "caller", deadlineAt: 42 };
+  const { relay, ...fields } = start;
+  void relay;
+  const frame = { ...fields, type: "connector.agent.spawn" };
+  assert.deepEqual(parseSpawnRelayRequest(JSON.stringify(start)), start);
+  assert.deepEqual(parseConnectorFrame(JSON.stringify(frame)), frame);
+  assert.throws(() => parseSpawnRelayRequest(JSON.stringify({ ...request, deadlineAt: 42 })));
+  assert.throws(() => parseSpawnRelayRequest(JSON.stringify({ ...start, deadlineAt: -1 })));
 });

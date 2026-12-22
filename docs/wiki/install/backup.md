@@ -10,7 +10,7 @@ On Windows, `~` means the home folder of the user who installed Cairn. Read corp
 
 | Back up | Where |
 | --- | --- |
-| The whole corpus folder, on the host | `corpus.authoringRoot` in the machine config. A fresh install saves it at `${XDG_STATE_HOME:-~/.local/state}/cairn/authoring`. |
+| The whole corpus folder on the host, including `_inbox/` and `_knowledge/` | `corpus.authoringRoot` in the machine config. A fresh install saves it at `${XDG_STATE_HOME:-~/.local/state}/cairn/authoring`. |
 | Machine config, which includes your saved setup answers | The `cairn` folder in `.config` under `~`, or `XDG_CONFIG_HOME/cairn` if you set it. |
 | Corpus config, on the host | The `aidb-corpus` folder in `.config` under `~`, even if you set `XDG_CONFIG_HOME`. |
 | Machine credentials and other Cairn state | The `cairn` folder in `.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set. |

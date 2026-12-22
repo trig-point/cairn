@@ -24,6 +24,8 @@ const WRITTEN_FACTS = {
 	bytesWritten: 42,
 	contentSha256: "c".repeat(64),
 };
+const KNOWLEDGE_RECEIPT = {topicId: "11111111-1111-4111-8111-111111111111", sourceId: "22222222-2222-4222-8222-222222222222",
+	calibration: "exited", alreadyRecorded: false} as const;
 
 // The host's reply when the canonical machine has no open control leg, copied from its handler.
 const CANONICAL_UNREACHABLE_MESSAGE =
@@ -41,6 +43,8 @@ const relay = await fakeRelay((request) => {
 	if (nodeId === "silent") return undefined;
 	if (nodeId === "stopping") return "close";
 	const kind = request.payload.kind;
+	if (kind === "knowledge-record") return {relay: 1, operationId: request.operationId, sent: true,
+		result: {outcome: "knowledge-recorded", receipt: KNOWLEDGE_RECEIPT}};
 	return {
 		relay: 1,
 		operationId: request.operationId,
@@ -81,6 +85,20 @@ function lastRequest(): CorpusRelayLocalRequest {
 function relayed(payload: Record<string, unknown>): CorpusRelayLocalRequest {
 	return {relay: 1, operationId: "caller:operation-001", canonicalNodeId: "mac", payload, ...(payload.kind === "write" ? {directWriteReceipts: true} : {})} as CorpusRelayLocalRequest;
 }
+
+void test("knowledge_record returns a typed receipt and keeps the operation ID outside the statement", async () => {
+	const {forwardWrite, home} = await forwarderFor({nodeId: "member", canonicalNodeId: "mac"});
+	const statement = {subject: {kind: "topic", topic: {name: "Consensus"}}, event: "attested", level: "follows",
+		evidence: "I can follow it.", context: {kind: "conversation-session", reference: "codex:session-id"}};
+	try {
+		const outcome = await forwardWrite("knowledge_record", statement);
+		assert.deepEqual(lastRequest(), relayed({kind: "knowledge-record", statement}));
+		assert.deepEqual(outcome, {outcome: "knowledge-recorded", receipt: KNOWLEDGE_RECEIPT,
+			reply: {...KNOWLEDGE_RECEIPT, operationId: "caller:operation-001"}});
+	} finally {
+		await rm(home.XDG_CONFIG_HOME, {recursive: true, force: true});
+	}
+});
 
 void test("aidb_write off the canonical machine sends one request to this machine's connector relay", async () => {
 	const {forwardWrite} = await forwarderFor({nodeId: "gpu-box", canonicalNodeId: "mac"});

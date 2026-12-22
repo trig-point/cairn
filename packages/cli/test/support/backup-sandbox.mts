@@ -68,6 +68,8 @@ export async function makeSandbox(): Promise<Sandbox> {
   createWriteLockStore(sandbox.writeLockStore);
   createAppStore(sandbox.appStore).close();
   await writeFile(sandbox.keyPath, "not read by these tests\n", { mode: 0o600 });
+  // An elevated token makes BUILTIN\Administrators the owner of new files, and the key gate requires this user.
+  if (process.platform === "win32") execFileSync("takeown", ["/f", sandbox.keyPath], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
   gitIn(root, ["init", "--bare", "--quiet", sandbox.remote]);
   return sandbox;
 }

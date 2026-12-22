@@ -39,6 +39,7 @@ import {ReadError} from "./errors.ts";
 import {assertHtmlTextSafe} from "./html-document.ts";
 import {readHtmlFile, type HtmlRootIdentity} from "./html-file.ts";
 import {isCorpusHtmlPath, isHtmlPath} from "./read-path.ts";
+import {isKnowledgePath} from "./inbox/knowledge-path.ts";
 
 
 // Mirrors aidb-index.ts SKIP_DIRS. `_topics` is handled separately (parsed as
@@ -232,7 +233,8 @@ async function walkDocuments(
 	const out: string[] = [];
 	let entries: DirEnt[];
 	try {
-		entries = await readdir(dir, {withFileTypes: true});
+		entries = (await readdir(dir, {withFileTypes: true}))
+			.filter((entry) => dir !== root || !isKnowledgePath(entry.name));
 	} catch (error) {
 		const reason = formatCoverageReason(error, root);
 		coverageFailures.push({path: dir, operation: "readdir", reason});

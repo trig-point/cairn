@@ -71,3 +71,22 @@ void test("the uplink frame carries the request's keepOpen", options, async () =
     await pending;
   }
 });
+
+void test("the canary deadline bounds an in-flight relay and prevents a late send", options, async context => {
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000 });
+  const sent: string[] = [];
+  const link = { sendChecked(text: string) { sent.push(text); return true; } };
+  const requester = new SpawnRelayRequester(() => link);
+  const canary = { relay: 1, startOnly: true, requestId: "canary", nodeId: "target", name: "cairn-lane-canary",
+    kind: "claude", workingDirectory: "/work", keepOpen: false, deadlineAt: 1_040 } as const;
+  try {
+    const pending = requester.relay(canary);
+    assert.partialDeepStrictEqual(parseConnectorFrame(sent[0]!), { deadlineAt: canary.deadlineAt });
+    context.mock.timers.tick(40);
+    assert.partialDeepStrictEqual(await Promise.race([pending, Promise.resolve(null)]), {
+      code: "relay-unconfirmed", dispatch: "dispatch unconfirmed", closed: false,
+    });
+    assert.partialDeepStrictEqual(await requester.relay(canary), { code: "canary-timeout", dispatch: "not dispatched" });
+    assert.equal(sent.length, 1);
+  } finally { requester.linkGone(link); }
+});

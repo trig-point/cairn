@@ -162,8 +162,8 @@
         "reason": "module initializer probe: spawnSync(...) (child launch); run: execute(...) (child launch)."
       },
       "packages/cli/test/support/backup-sandbox.mts": {
-        "count": 2,
-        "reason": "gitIn: execFileSync(...) (child launch); blobAt: execFileSync(...) (child launch)."
+        "count": 3,
+        "reason": "gitIn: execFileSync(...) (child launch); blobAt: execFileSync(...) (child launch); makeSandbox: execFileSync(...) (child launch)."
       },
       "packages/cli/test/support/corpus-launch-client.mts": {
         "count": 1,

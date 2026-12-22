@@ -1,5 +1,6 @@
 import {lstat, readdir, stat} from "node:fs/promises";
 import {join, relative, sep} from "node:path";
+import {isKnowledgePath} from "./inbox/knowledge-path.ts";
 import {isCorpusHtmlPath} from "./read-path.ts";
 
 // Preserve the existing external-edit and snapshot-health freshness bound.
@@ -17,6 +18,7 @@ async function fingerprint(root: string): Promise<string | null> {
 		].map((field) => field.toString())]));
 		if (!info.isDirectory()) return;
 		for (const entry of await readdir(path, {withFileTypes: true})) {
+			if (isRoot && isKnowledgePath(entry.name)) continue;
 			if (entry.isSymbolicLink()) continue;
 			if (entry.isDirectory()) {
 				const topicTree = topics || (isRoot && entry.name === "_topics");

@@ -138,6 +138,32 @@ it("keeps reserved profile content out of corpus search and get", async () => {
 	await expect(getDoc({relativePath: "profile-alias/private.md", corpus: c()})).rejects.toMatchObject({code: "NOT_FOUND"});
 });
 
+it("omits the reserved knowledge folder from document search and index counts", async () => {
+	const originalCount = (await getIndexStatus({corpus: c()})).docCount;
+	await write("_Knowledge/record.md", "# Private log\n\nwidget");
+	await write("_Knowledge/page.html", page("<p>widget</p>"));
+	await write("_knowledge-notes/record.md", "# Public notes\n\nwidget");
+	const hits = await searchDocs({query: "widget", corpus: c()});
+	expect(hits.map((hit) => hit.path).sort()).toEqual([BETA, "_knowledge-notes/record.md"].sort());
+	expect((await getIndexStatus({corpus: c()})).docCount).toBe(originalCount + 1);
+});
+
+it("refuses reads in the reserved knowledge folder by name", async () => {
+	for (const directory of ["_knowledge", "_Knowledge", "_KNOWLEDGE"]) {
+		for (const filename of ["record.md", "page.html", "observations.jsonl"]) {
+			await expect(getDoc({relativePath: `./${directory}/${filename}`, corpus: c()}))
+				.rejects.toMatchObject({code: "IS_KNOWLEDGE"});
+		}
+	}
+});
+
+it("refuses a document read whose path resolves into the reserved knowledge folder", async () => {
+	await write("_Knowledge/record.md", "# Private log\n");
+	await linkDirectory(join(root, "_Knowledge"), join(root, "knowledge-alias"));
+	await expect(getDoc({relativePath: "knowledge-alias/record.md", corpus: c()}))
+		.rejects.toMatchObject({code: "IS_KNOWLEDGE"});
+});
+
 async function readCode(fn: () => Promise<unknown>): Promise<string | undefined> {
 	try {
 		await fn();
@@ -219,6 +245,11 @@ describe("getBacklinks", () => {
 });
 
 describe("getGraph", () => {
+	it("omits reserved knowledge references from the topic graph", async () => {
+		await write("_topics/example.md", `---\ntitle: Example\ndocs:\n  - ${ALPHA}\n  - /_Knowledge/record.md\n---\n`);
+		expect((await getGraph({topic: "example", corpus: c()})).docs).toEqual([ALPHA]);
+	});
+
 	it("doc anchor → its tickets + topics", async () => {
 		const g = await getGraph({doc: ALPHA, corpus: c()});
 		expect(g.tickets).toContain("CAI-34");

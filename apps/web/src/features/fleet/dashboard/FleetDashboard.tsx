@@ -290,8 +290,9 @@ function OrchestratorContent({
 }): React.JSX.Element {
   return (
     <>
-      <HeadRow head={block.head} lanes={block.cards} context={context} />
+      <HeadRow head={block.head} lanes={block.descendantLanes} context={context} />
       <Lanes><CardGrid cards={block.cards} context={context} wide={wide} /></Lanes>
+      {block.childGroups?.map((child) => <NamedBlock key={child.key} block={child} context={context} />)}
     </>
   );
 }

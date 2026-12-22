@@ -1,7 +1,7 @@
 import {readFile} from "node:fs/promises";
 
 import {isAbsentLog} from "./absent-log.ts";
-import type {CalibrationState} from "./calibration-store.ts";
+import type {CalibrationState, TopicCalibration} from "./calibration-store.ts";
 
 import {
   isTermId,
@@ -24,11 +24,11 @@ import {
   type ReliabilityWeight,
   type SourceId,
   type SourceKind,
-  type SubjectLevel,
   type TermFamiliarity,
   type TermObservationSubject,
 } from "./observation.ts";
-import {appendSynced} from "./synced-append.ts";
+import {compareSubjectLevels, isSubjectLevel, type SubjectLevel} from "./subject-level.ts";
+import {appendSynced, syncLog} from "./synced-append.ts";
 import {
   assertExactFields,
   ContractValidationError,
@@ -56,6 +56,24 @@ export interface ObservationState {
   readonly tombstones: readonly SourceTombstonedEvent[];
 }
 
+/** The era stamp establishes order relative to calibration control across the two logs. */
+export function isCalibrationExitWitness(
+  observation: Observation,
+  topicId: TopicId,
+  calibration: TopicCalibration | undefined,
+  tombstonedSources: ReadonlySet<SourceId>,
+): boolean {
+  return calibration !== undefined
+    && !tombstonedSources.has(observation.sourceId)
+    && observation.subject.kind === "topic"
+    && observation.subject.topicId === topicId
+    && observation.axis === "follow"
+    && observation.calibrationEra === false
+    && ((observation.sourceKind === "self-report" && observation.event === "attested")
+      || (observation.sourceKind === "live" && observation.context.kind === "calibration-run"
+        && (observation.event === "answered-question" || observation.event === "prompted-elaboration")));
+}
+
 export interface ObservationStore {
   load(): Promise<ObservationState>;
 
@@ -74,6 +92,9 @@ export interface ObservationStore {
   ): Promise<SourceId>;
 
   tombstoneSource(sourceId: SourceId, reason: string): Promise<void>;
+
+  /** Flushes the log, so an observation read back from it is durable before its source id is returned. */
+  sync(): Promise<void>;
 }
 
 export class ObservationStoreReadError extends Error {
@@ -181,14 +202,6 @@ interface MutableObservationState {
   readonly tombstones: SourceTombstonedEvent[];
 }
 
-export const SUBJECT_LEVEL_ORDER = Object.freeze({
-  new: 0,
-  encountered: 1,
-  follows: 2,
-  fluent: 3,
-} as const satisfies Record<SubjectLevel, number>);
-
-const SUBJECT_LEVELS = new Set<SubjectLevel>(["new", "encountered", "follows", "fluent"]);
 const TERM_FAMILIARITIES = new Set<TermFamiliarity>(["unknown", "known"]);
 const SOURCE_KINDS = new Set<SourceKind>(["live", "authored-artifact", "self-report", "mined"]);
 const OBSERVABLE_EVENTS: Readonly<Record<ObservableEvent, true>> = Object.freeze({
@@ -361,9 +374,7 @@ function parseSubject(value: unknown): ObservationSubject {
 }
 
 function parseSubjectLevel(value: unknown): SubjectLevel {
-  if (typeof value === "string" && SUBJECT_LEVELS.has(value as SubjectLevel)) {
-    return value as SubjectLevel;
-  }
+  if (isSubjectLevel(value)) return value;
   throw new ContractValidationError("invalid observation", [
     validationIssue("invalid-subject-level", `subject level ${String(value)} is not allowed`, "observedLevel"),
   ]);
@@ -412,7 +423,7 @@ function assertSubjectLevelCap(
   calibrationEra: boolean,
 ): void {
   const cap = subjectLevelCap(event, calibrationEra);
-  if (SUBJECT_LEVEL_ORDER[level] <= SUBJECT_LEVEL_ORDER[cap.maximumLevel]) return;
+  if (compareSubjectLevels(level, cap.maximumLevel) <= 0) return;
   const capScope = cap.loweredByCalibration ? " in a calibration-era observation" : "";
   throw new ContractValidationError("invalid observation", [
     validationIssue(
@@ -791,5 +802,9 @@ export class JsonLinesObservationStore implements ObservationStore {
     } catch (error: unknown) {
       throw new ObservationStoreAppendError(this.#filePath, error);
     }
+  }
+
+  async sync(): Promise<void> {
+    await syncLog(this.#filePath);
   }
 }

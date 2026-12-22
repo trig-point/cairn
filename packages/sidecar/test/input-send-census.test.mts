@@ -103,6 +103,7 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "sidecar to connector forwarder",
   "packages/connector/src/environment-probe.ts :: observe :: this.call :: pane.send_input":
     "environment probe into the throwaway workspace it created, never an agent's pane",
+  "packages/connector/src/environment-probe.ts :: observeWindows :: this.call :: pane.send_input": "environment probe into the throwaway workspace it created, never an agent's pane",
   "packages/connector/src/actions/executor.ts :: verifyCodexPane :: this.requestDaemon :: pane.send_input":
     "nonce check into the new managed workspace's verified shell before the agent starts",
   "packages/connector/src/actions/executor.ts :: startPinnedClaude :: this.writeManagedStart :: pane.send_input":

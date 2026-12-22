@@ -5,7 +5,9 @@ import type {
   CorpusWriteRefusalReason,
   CorpusWrittenFacts,
 } from "@cairn/contract/fleet";
+import { knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema } from "@cairn/contract/fleet";
 import {sanitizeFilesystemRefusalMessage} from "@cairn/corpus-core/errors";
+import type { PublisherToolCall } from "./mcp-stdio.ts";
 
 /** The publisher's MCP tool for each kind, and the tool name its audit line carries. */
 const PUBLISHER_TOOL_BY_KIND = {
@@ -13,6 +15,7 @@ const PUBLISHER_TOOL_BY_KIND = {
   update: "aidb_update",
   "handoff-create": "create_handoff",
   "topic-proposal": "aidb_propose_topic",
+  "knowledge-record": "knowledge_record",
 } as const satisfies Readonly<Record<CorpusWriteKind, string>>;
 
 /**
@@ -50,7 +53,7 @@ const PUBLISHER_ERROR_TEXT = /^\[(?:corpus-write-refused: ([a-z][a-z-]*)|([A-Z][
 const AUDIT_LINE_PREFIX = "[cairn-mcp audit] ";
 const INBOX_PREFIX = "_inbox/";
 
-export type PublisherReply = Readonly<{ isError: boolean; text: string; stderr: string }>;
+export type PublisherReply = Omit<PublisherToolCall, "serverVersion">;
 
 type StagingFacts = Readonly<{
   /** The hash the tool text states, when it states one; the audit line must agree with it. */
@@ -118,6 +121,10 @@ export function publisherToolCall(payload: CorpusWriteActionPayload): Readonly<{
           source: payload.source,
         }),
       };
+    case "knowledge-record":
+      return {toolName: PUBLISHER_TOOL_BY_KIND[payload.kind], toolArguments: definedEntries({
+        ...payload.statement, operation_id: payload.operationId,
+      })};
   }
 }
 
@@ -139,8 +146,13 @@ export function interpretPublisherReply(
   reply: PublisherReply,
 ): CorpusWriteActionResult {
   if (reply.isError) {
-    return interpretRejection(reply);
+    const rejection = interpretRejection(reply);
+    if (kind !== "knowledge-record" || rejection.outcome !== "publisher-rejected") return rejection;
+    const refusal = knowledgeRecordRefusalSchema.safeParse(reply.structuredContent);
+    if (!refusal.success || refusal.data.code !== rejection.code) return rejection;
+    return { outcome: "knowledge-refused", refusal: {...refusal.data, message: rejection.message} };
   }
+  if (kind === "knowledge-record") return interpretKnowledgeReceipt(reply);
   const facts = stagingFactsOf(kind, reply.text);
   if (facts === undefined) {
 		return unreadable(`The ${PUBLISHER_TOOL_BY_KIND[kind]} success text did not parse`);
@@ -155,6 +167,26 @@ export function interpretPublisherReply(
   return { outcome: "written", written: facts.written(audited.sha256) };
 }
 
+function interpretKnowledgeReceipt(reply: PublisherReply): CorpusWriteActionResult {
+  const receipt = knowledgeRecordReceiptSchema.safeParse(reply.structuredContent);
+  if (!receipt.success) return unreadable("The knowledge tool returned no valid receipt");
+  const audit = reply.stderr.split("\n").filter(line => line.startsWith(AUDIT_LINE_PREFIX));
+  const matches = audit.filter(line => {
+    try {
+      const entry: unknown = JSON.parse(line.slice(AUDIT_LINE_PREFIX.length));
+      if (typeof entry !== "object" || entry === null || !("receipt" in entry)
+        || !("tool" in entry) || entry.tool !== PUBLISHER_TOOL_BY_KIND["knowledge-record"]
+        || !("outcome" in entry) || entry.outcome !== "knowledge-recorded") return false;
+      const audited = knowledgeRecordReceiptSchema.safeParse(entry.receipt);
+      return audited.success && JSON.stringify(audited.data) === JSON.stringify(receipt.data);
+    } catch {
+      return false;
+    }
+  });
+  if (matches.length !== 1) return unreadable("The knowledge receipt has no unique matching audit line");
+  return {outcome: "knowledge-recorded", receipt: receipt.data};
+}
+
 /** Whether a publisher-rejected code leaves the write unconfirmed because it may have landed. */
 export function isUnconfirmedPublisherCode(code: string): boolean {
   return UNCONFIRMED_PUBLISHER_CODES.has(code);
@@ -162,7 +194,7 @@ export function isUnconfirmedPublisherCode(code: string): boolean {
 
 /** Whether a reply settles the write either way: published, or refused with nothing published. */
 export function isDefinitePublisherReply(result: CorpusWriteActionResult): boolean {
-  return result.outcome === "written" || result.outcome === "guard-refused"
+  return result.outcome === "written" || result.outcome === "knowledge-recorded" || result.outcome === "knowledge-refused" || result.outcome === "guard-refused"
     || (result.outcome === "publisher-rejected" && !isUnconfirmedPublisherCode(result.code));
 }
 
@@ -281,7 +313,7 @@ const TOPIC_STATUS =
 const HANDOFF_STATUS =
   /^Published handoff LIVE to (\S+) \((\d+) bytes, (?:first in its chain|superseding (\S+))\)\. Repointed (\S+) head for scope "[^"\n]*"\. sha256=([0-9a-f]{64})\.$/u;
 
-function stagingFactsOf(kind: CorpusWriteKind, text: string): StagingFacts | undefined {
+function stagingFactsOf(kind: CorpusWrittenFacts["kind"], text: string): StagingFacts | undefined {
   switch (kind) {
     case "write":
       return writeFacts(text);

@@ -20,6 +20,7 @@ import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput
 import { approveManagedLane, LANE_APPROVAL_CHECKER_MISSING, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName } from "./managed-lane-start.ts";
 import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, readLanePlacement, replayedLane, requestLanePlacement, type PlacementRequest } from "./lane-placement.ts";
 import { openLaneStartJournal, type SavedLaneStart } from "./lane-start-journal.ts";
+import { runLaneCanaryCommand } from "./lane-canary.ts";
 import { runLaneRecentCommand } from "./lane-recent.ts";
 import { LANE_REOPEN_USAGE, resolveLaneReopen } from "./lane-reopen.ts";
 import { LaneTemplateError, loadLaneTemplate, runLaneTemplatesCommand } from "./lane-templates.ts";
@@ -43,7 +44,7 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + `${LANE_REOPEN_USAGE}\n`
   + "  cairn lane templates\n"
   + `${LANE_SET_PARENT_USAGE}\n${LANE_DIRECT_USAGE}`;
-type LaneStartArguments = Omit<Extract<SpawnRelayRequest, { nodeId: string }>, "relay" | "firstPrompt" | "profile" | "nodeId">
+type LaneStartArguments = Omit<Exclude<Extract<SpawnRelayRequest, { nodeId: string }>, { startOnly: true }>, "relay" | "firstPrompt" | "profile" | "nodeId">
   & { nodeId?: string; briefPath: string; ticket?: string; managed?: true; standalone?: true };
 const execute = promisify(execFile);
 const PERSON_GATES: ReadonlySet<string> = new Set(SPAWN_PERSON_GATE_REASONS);
@@ -274,6 +275,12 @@ function needsLaunchPins(kind: string | undefined, model: string | undefined, ef
   return suffixStart <= 0 || !agentKindAcceptsEffort(kind, model.slice(suffixStart + 1));
 }
 
+function parsePromptSpawnRequest(text: string) {
+  const request = parseSpawnRelayRequest(text);
+  if (request.startOnly === true) throw new Error("lane-start-usage");
+  return request;
+}
+
 export function parseLaneStartArguments(args: readonly string[], environment: NodeJS.ProcessEnv = process.env): LaneStartArguments {
   const { values, positionals, tokens } = parseArgs({
     args: [...args], strict: true, allowPositionals: true, tokens: true,
@@ -301,7 +308,7 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
   if (values.resume === undefined && needsLaunchPins(normalizedKind, model, effort)) {
     throw new LaneStartRefusal("lane start needs --model and --effort (pass both, or a --template that sets both)");
   }
-  const request = parseSpawnRelayRequest(JSON.stringify({
+  const request = parsePromptSpawnRequest(JSON.stringify({
     relay: 1, name: positionals[1], kind: normalizedKind ?? rawKind,
     ...(machine === undefined ? { placement: lanePlacement(undefined) } : { nodeId: machine }),
     workingDirectory: values.cwd ?? template?.folder, firstPrompt: "validate", ...ownLoginProfile(normalizedKind),
@@ -677,9 +684,17 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
   const reopened = commandArgs[0] === "reopen" ? await resolveLaneReopen(commandArgs, historyOptions) : commandArgs;
   if (typeof reopened === "number") return reopened;
   const args = reopened;
-  if (args[0] === "recent") return await runLaneRecentCommand(args, historyOptions);
-  if (args[0] === "templates") return runLaneTemplatesCommand(args, options);
-  if (args[0] === "set-parent") return runLaneSetParentCommand(args.slice(1), { ...options, connect: (signal, report) => connectLanePlane(options.environment, signal, report) });
+  switch (args[0]) {
+    case "canary": {
+      const started = process.hrtime.bigint();
+      const exitCode = await runLaneCanaryCommand(args.slice(1), historyOptions);
+      await emitCommandRun("lane-canary", started, exitCode, options.environment);
+      return exitCode;
+    }
+    case "recent": return await runLaneRecentCommand(args, historyOptions);
+    case "templates": return runLaneTemplatesCommand(args, options);
+    case "set-parent": return runLaneSetParentCommand(args.slice(1), { ...options, connect: (signal, report) => connectLanePlane(options.environment, signal, report) });
+  }
   const resume = args[0] === "resume";
   const invokedAt = Math.floor(performance.timeOrigin);
   const started = process.hrtime.bigint();

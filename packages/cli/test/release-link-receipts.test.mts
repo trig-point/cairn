@@ -2,7 +2,7 @@
 import { isolatedHome } from "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,8 @@ import { gitIn } from "./support/backup-sandbox.mts";
 import { field } from "./support/windows-member-fixture.mts";
 import { captureStep, compareTask, failed, hostLayout, isEntryPoint, keptReleases, legacyProblems, linkProblems, mayBeAbsent, parseOptions, readRecord, receiptSlot, scanForStage,
   scriptIdentity, stageHits, TASK_FILTER, taskHits, taskProcesses, type HostLayout, type Readers, type TaskReading } from "../smoke/release-link-receipts.mts";
+// The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
+const scratchBase = process.platform === "win32" ? realpathSync.native(tmpdir()) : tmpdir();
 
 const sha = (digit: string) => digit.repeat(40);
 const STAGE = "C:\\work\\cairn-stage-1276a555-20261211";
@@ -31,7 +33,7 @@ const windowsOnly = { skip: process.platform === "win32" ? false : "the release 
 const link = process.platform === "win32" ? "junction" : "dir";
 
 function scratch(context: { after: (done: () => void) => void }): string {
-  const root = mkdtempSync(join(tmpdir(), "cairn-release-receipts-"));
+  const root = mkdtempSync(join(scratchBase, "cairn-release-receipts-"));
   context.after(() => { rmSync(root, { recursive: true, force: true }); });
   return root;
 }
@@ -488,7 +490,7 @@ void test("the proof runs only as the process entry point, so importing it runs 
   assert.equal(isEntryPoint(fileURLToPath(proof), proof.href), true);
   assert.equal(isEntryPoint(fileURLToPath(import.meta.url), proof.href), false, "this test file is the entry point here");
   assert.equal(isEntryPoint(undefined, proof.href), false, "an eval or a REPL has no entry file");
-  assert.equal(isEntryPoint(join(tmpdir(), "no-such-entry.mts"), proof.href), false, "a missing entry file never matches");
+  assert.equal(isEntryPoint(join(scratchBase, "no-such-entry.mts"), proof.href), false, "a missing entry file never matches");
 });
 
 void test("a link that is not a canonical release folder fails, whatever its name", () => {

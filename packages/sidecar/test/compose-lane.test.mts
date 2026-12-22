@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
-import test, { type TestContext } from "node:test";
+import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage } from "@cairn/contract";
 import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
@@ -103,6 +103,25 @@ function agentList(status: string, extra?: readonly RawAgentSnapshot[]): string 
   });
 }
 
+let privateParentFolder: Promise<string> | undefined;
+
+/**
+ * Protecting a folder starts PowerShell on Windows, so profile worlds share one protected parent and inherit its
+ * entries; the product's private check accepts inherited entries from the allowed accounts.
+ */
+function privateParent(): Promise<string> {
+  privateParentFolder ??= (async () => {
+    const parent = await mkdtemp(join(tmpdir(), "cairn-compose-lane-private-"));
+    await protectPrivateDirectory(parent);
+    return parent;
+  })();
+  return privateParentFolder;
+}
+
+after(async () => {
+  if (privateParentFolder !== undefined) await rm(await privateParentFolder, { recursive: true, force: true });
+});
+
 /** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
 async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; omitOperatorEmail?: true },
   report?: {
@@ -114,7 +133,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     diagnostics?: string[];
     parentSet?: true;
     autoCloseConfig?: unknown;
-    savedLane?: object;
+    savedLanes?: readonly (object | undefined)[];
     killTiming?: Partial<CairnConfig["kill"]>;
     minimumActionBudgetMs?: number;
     boundPrompt?: true;
@@ -126,10 +145,9 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   context.after(async () => {
     for (const release of releases.reverse()) await release();
   });
-  const root = await mkdtemp(join(tmpdir(), "cairn-compose-lane-"));
+  // The profile lock sits in this folder, and a Windows temp folder can grant other accounts access, so this folder inherits the protected parent's entries.
+  const root = await mkdtemp(join(profile === undefined ? tmpdir() : await privateParent(), "cairn-compose-lane-"));
   register(() => rm(root, { recursive: true, force: true }));
-  // The profile lock sits in this folder, and a Windows temp folder can grant other accounts access.
-  if (profile !== undefined) await protectPrivateDirectory(root);
   await mkdir(join(root, "credentials"), { recursive: true });
   const laneCredential = join(root, "credentials", "lane.json");
   const otherCredential = join(root, "credentials", "other.json");
@@ -143,12 +161,14 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   if (report?.autoCloseConfig !== undefined) Object.assign(config.sidecar, { laneAutoClose: report.autoCloseConfig });
   if (report?.killTiming !== undefined) Object.assign(config.kill, report.killTiming);
   if (report?.minimumActionBudgetMs !== undefined) config.sidecar.uplink.minimumActionBudgetMs = report.minimumActionBudgetMs;
-  if (report?.savedLane !== undefined) {
+  const savedLanes = (report?.savedLanes ?? []).filter(row => row !== undefined);
+  if (savedLanes.length > 0) {
     await mkdir(join(root, "state"));
     const database = new DatabaseSync(`${config.sidecar.fleet!.statePath}.lane-attempts.sqlite`);
     try {
       database.exec("CREATE TABLE lane_attempts (request_id TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
-      database.prepare("INSERT INTO lane_attempts VALUES (?, ?)").run("auto-close-fixture", JSON.stringify(report.savedLane));
+      const insert = database.prepare("INSERT INTO lane_attempts VALUES (?, ?)");
+      for (const row of savedLanes) insert.run((row as { id: string }).id, JSON.stringify(row));
     } finally { database.close(); }
   }
   if (report?.reviewCheckpoint) config.input.daemonCallDeadlineMilliseconds = 2_000;
@@ -319,7 +339,7 @@ void test("a host naming a gateway machine secures the model-gateway folder unde
   await assert.rejects(fs.stat(gatewayFolder(processStateHome)), { code: "ENOENT" }, "the process state home is left untouched");
 });
 
-void test("operator and admitted machine WebSockets read the same usage states", async (context) => {
+void test("operator and admitted machine WebSockets read the same usage states", (context) => withSharedPowerShell(async () => {
   const world = await startWorld(context, { usage: true });
   const request = { type: "usage.get", requestId: "read-usage", version: 1 };
   for (const connection of [await openBrowser(world, await world.assertion(OPERATOR_EMAIL)), await openLane(world)]) {
@@ -331,9 +351,9 @@ void test("operator and admitted machine WebSockets read the same usage states",
       providers: { claude: { status: "unavailable", reason: "disconnected", lastObservedAt: null } } }, "an unreachable pool has no fresh reading");
   }
   assert.deepEqual(await profileLane(world, { ...request, requestId: "bad\n".repeat(64) }), { type: "error", code: "unauthorized", message: "Usage access denied" });
-});
+}));
 
-void test("CAI-5803: an operator browser and a lane are told the sidecar answers tracked work slices, and an opted-in lane also keeps report queueing", async (context) => {
+void test("CAI-5803: an operator browser and a lane are told the sidecar answers tracked work slices, and an opted-in lane also keeps report queueing", (context) => withSharedPowerShell(async () => {
   const world = await startWorld(context, { usage: true });
   const connections = [await openBrowser(world, await world.assertion(OPERATOR_EMAIL)), await openLane(world), await openLane(world, undefined, LANE_SECRET, [REPORT_QUEUED_CAPABILITY])];
   const acknowledged = connections.map(({ messages }) => messages.find((message) => message.type === "hello.ack"))
@@ -341,9 +361,9 @@ void test("CAI-5803: an operator browser and a lane are told the sidecar answers
   assert.deepEqual(acknowledged, [[TRACKED_WORK_SLICES_CAPABILITY], [TRACKED_WORK_SLICES_CAPABILITY], [TRACKED_WORK_SLICES_CAPABILITY, REPORT_QUEUED_CAPABILITY]]);
   const laneSendsSlices = LANE_MESSAGE_TYPES.has("tracked-work.summary.get") && LANE_MESSAGE_TYPES.has("tracked-work.slice.get");
   assert.equal(acknowledged[1]?.includes(TRACKED_WORK_SLICES_CAPABILITY), laneSendsSlices, "a lane hears of slices exactly when it may send summary and slice reads");
-});
+}));
 
-void test("privileged routes refuse a different Access user, a token and an expired operator socket", async (context) => {
+void test("privileged routes refuse a different Access user, a token and an expired operator socket", (context) => withSharedPowerShell(async () => {
   const world = await startWorld(context, { usage: true });
   const other = await openBrowser(world, await world.assertion("viewer@example.invalid"));
   const token = await openBrowser(world, undefined, [
@@ -382,7 +402,7 @@ void test("privileged routes refuse a different Access user, a token and an expi
       : message.type === "corpus.approval.result" ? message.result.outcome : message.type]).sort(),
       requests.map(({ type, refusal }) => [type, refusal ?? "unauthorized"]).sort());
   }
-});
+}));
 
 function replyTo(messages: readonly ServerMessage[], requestId: string, type: string): ServerMessage | undefined {
   return messages.find((message) => message.type === type && "requestId" in message && message.requestId === requestId);
@@ -576,77 +596,130 @@ function reportStatus(lane: Awaited<ReturnType<typeof openLane>>, reportId: stri
   return readReportStatus(lane, requestReportStatus(lane, reportId));
 }
 
-const completingSession = "6d91c167-d0a1-4c29-b488-ace2ed867193";
-const completingLane: RawAgentSnapshot = {
-  agent: "codex", name: "completing-lane", role: "lane", parent_name: "lane-target", parent_node: LANE_NODE_ID,
-  pane_id: "completing-pane", terminal_id: "completing-terminal", workspace_id: "completing-workspace", agent_status: "working",
-  state_change_seq: 1, agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: completingSession },
-};
+type CompletingIdentity = Readonly<{
+  name: string; session: string; pane: string; terminal: string; workspace: string; requestId: string; occurrence: string;
+  sendId: string; laterSendId: string; reportRequest: string;
+}>;
 
-function savedCompletingLane(extra: object = {}) {
+/** Subcases sharing one world each drive their own lane, so no report, row or close from one can satisfy another. */
+function completingIdentity(index = 0): CompletingIdentity {
+  const tail = index === 0 ? "" : `-${String(index)}`;
   return {
-    request: { requestId: "auto-close-fixture", nodeId: LANE_NODE_ID, name: completingLane.name, kind: "codex" },
-    id: "auto-close-fixture", principal: "fixture", digest: "digest", phase: "live", workingDirectory: "C:/work/lane",
-    binding: { paneId: completingLane.pane_id, terminalId: completingLane.terminal_id, workspaceId: completingLane.workspace_id },
-    live: { occurrenceId: "saved-occurrence", sessionId: completingSession, confirmed: true }, ...extra,
+    name: `completing-lane${tail}`, session: `6d91c167-d0a1-4c29-b488-${(0xace2ed867193 + index).toString(16)}`,
+    pane: `completing-pane${tail}`, terminal: `completing-terminal${tail}`, workspace: `completing-workspace${tail}`,
+    requestId: `auto-close-fixture${tail}`, occurrence: `saved-occurrence${tail}`,
+    sendId: String(5925 + index * 10).padStart(8, "0"), laterSendId: String(5926 + index * 10).padStart(8, "0"),
+    reportRequest: `${reportRequest}${tail}`,
   };
 }
 
-function endCompletingTurn(world: World): void {
-  world.control.send(agentList("idle", [{ ...completingLane, agent_status: "done", state_change_seq: 2 }]));
+const defaultIdentity = completingIdentity();
+const completingSession = defaultIdentity.session;
+
+function completingSnapshot(identity: CompletingIdentity): RawAgentSnapshot {
+  return {
+    agent: "codex", name: identity.name, role: "lane", parent_name: "lane-target", parent_node: LANE_NODE_ID,
+    pane_id: identity.pane, terminal_id: identity.terminal, workspace_id: identity.workspace, agent_status: "working",
+    state_change_seq: 1, agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: identity.session },
+  };
 }
 
-const doneReport = `completing-lane to lane-target: DONE ${"a".repeat(40)} none\nImplemented close timing`;
+const completingLane = completingSnapshot(defaultIdentity);
+
+function savedCompletingLane(extra: object = {}, identity = defaultIdentity) {
+  return {
+    request: { requestId: identity.requestId, nodeId: LANE_NODE_ID, name: identity.name, kind: "codex" },
+    id: identity.requestId, principal: "fixture", digest: "digest", phase: "live", workingDirectory: "C:/work/lane",
+    binding: { paneId: identity.pane, terminalId: identity.terminal, workspaceId: identity.workspace },
+    live: { occurrenceId: identity.occurrence, sessionId: identity.session, confirmed: true }, ...extra,
+  };
+}
+
+function endCompletingTurn(world: World, identity = defaultIdentity): void {
+  world.control.send(agentList("idle", [{ ...completingSnapshot(identity), agent_status: "done", state_change_seq: 2 }]));
+}
+
+function doneReportOf(identity: CompletingIdentity): string {
+  return `${identity.name} to lane-target: DONE ${"a".repeat(40)} none\nImplemented close timing`;
+}
+
+const doneReport = doneReportOf(defaultIdentity);
 
 async function autoCloseWorld(context: TestContext, options: NonNullable<Parameters<typeof startWorld>[2]> = {},
   source: RawAgentSnapshot = completingLane) {
+  return (await autoCloseHost(context, options)).attach(defaultIdentity, source);
+}
+
+/**
+ * One composed host for auto-close cases. Subcases sharing it run through `subcase`, with their own identity: they share
+ * its timers and parent pane, so each ends only after its work settles (a notice seen at the connector is still pending).
+ */
+async function autoCloseHost(context: TestContext, options: NonNullable<Parameters<typeof startWorld>[2]> = {}) {
   const timer = new ManualSourceTimer();
   const diagnostics: string[] = [];
   let now = 0;
-  const world = await startWorld(context, undefined, { autoCloseConfig: { enabled: true }, savedLane: savedCompletingLane(), ...options,
+  const world = await startWorld(context, undefined, { autoCloseConfig: { enabled: true }, savedLanes: [savedCompletingLane()], ...options,
     diagnostics, timing: { fenceReadinessClock: () => now, fenceReadinessTimer: (callback, delay) => {
       const handle = timer.setTimeout(callback, delay);
       return () => timer.clearTimeout(handle);
     } } });
   const lane = await openLane(world);
   lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "auto-close-feed" }));
-  world.control.send(agentList("idle", [source]));
-  const sender = () => lane.messages.filter(message => message.type === "agent.state").findLast(message => message.sessionId === completingSession);
-  await waitFor(() => sender()?.type === "agent.state", "the lane appears in the feed");
-  const finish = async () => {
-    endCompletingTurn(world);
-    await waitFor(() => sender()?.state !== "running", "the turn ends");
-  };
   const advance = (milliseconds: number) => { now += milliseconds; timer.advance(milliseconds); };
-  const send = async (text = doneReport, id = "00005925", request = reportRequest) => {
-    laneReport(lane, id, text, request);
-    await waitFor(() => replyTo(lane.messages, request, "prompt.delivered") !== undefined, "the report was written");
+  const attach = async (identity: CompletingIdentity, source: RawAgentSnapshot = completingSnapshot(identity)) => {
+    const sender = () => lane.messages.filter(message => message.type === "agent.state").findLast(message => message.sessionId === identity.session);
+    const closes = () => world.actionRequests.filter(request => request.action === "pane.close" && request.payload.paneId === identity.pane);
+    const reopenNotices = () => world.actionRequests.filter(request => request.action === "agent.prompt"
+      && request.payload.text.includes(`lane reopen ${identity.name} --machine`));
+    const laneDiagnostics = () => diagnostics.filter(line => line.includes(`"sessionId":"${identity.session}"`));
+    const savedPhase = () => {
+      const database = new DatabaseSync(`${world.config.sidecar.fleet!.statePath}.lane-attempts.sqlite`, { readOnly: true });
+      try {
+        return database.prepare("SELECT json_extract(state, '$.phase') AS phase FROM lane_attempts WHERE request_id = ?")
+          .get(identity.requestId)?.phase;
+      } finally { database.close(); }
+    };
+    // A reset missed by another subcase shows up here by name rather than as a pass from leftover state.
+    assert.deepEqual(timer.timeoutDelays(), [], `no timer is pending before ${identity.name} attaches`);
+    assert.equal(sender(), undefined, `${identity.name} has no feed record yet`);
+    assert.deepEqual([...closes(), ...reopenNotices()], [], `${identity.name} has no close or reopen notice yet`);
+    assert.deepEqual(laneDiagnostics(), [], `${identity.name} has no auto-close decision yet`);
+    assert.equal(world.actionRequests.some(request => request.action === "agent.prompt"
+      && request.payload.text.includes(`[send ${identity.sendId}]`)), false, `no report from ${identity.name} was written yet`);
+    world.control.send(agentList("idle", [source]));
+    await waitFor(() => sender()?.type === "agent.state", "the lane appears in the feed");
+    const finish = async () => {
+      endCompletingTurn(world, identity);
+      await waitFor(() => sender()?.state !== "running", "the turn ends");
+    };
+    const send = async (text = doneReportOf(identity), id = identity.sendId, request = identity.reportRequest) => {
+      laneReport(lane, id, text, request);
+      await waitFor(() => replyTo(lane.messages, request, "prompt.delivered") !== undefined, "the report was written");
+    };
+    const depart = async () => {
+      const occurrence = sender();
+      assert.ok(occurrence?.type === "agent.state");
+      world.control.send(serializeFrame({ type: "connector.feed", event: { event: "pane.closed",
+        data: { pane_id: identity.pane, workspace_id: identity.workspace } } }));
+      await waitFor(() => lane.messages.some(message => message.type === "agent.gone" && message.occurrenceId === occurrence.occurrenceId),
+        "the feed confirms departure");
+    };
+    const released = () => lane.messages.some(message => message.type === "lease.released" && message.sessionId === identity.session);
+    const skipped = () => laneDiagnostics().some(line => line.includes('"action":"skip"'));
+    return { world, lane, timer, diagnostics, laneDiagnostics, identity, advance, sender, finish, send, closes, depart, reopenNotices, released,
+      skipped, savedPhase };
   };
-  const closes = () => world.actionRequests.filter(request => request.action === "pane.close");
-  const reopenNotices = () => world.actionRequests.filter(request => request.action === "agent.prompt" && request.payload.text.includes("lane reopen"));
-  const depart = async () => {
-    const occurrence = sender();
-    assert.ok(occurrence?.type === "agent.state");
-    world.control.send(serializeFrame({ type: "connector.feed", event: { event: "pane.closed",
-      data: { pane_id: completingLane.pane_id, workspace_id: completingLane.workspace_id } } }));
-    await waitFor(() => lane.messages.some(message => message.type === "agent.gone" && message.occurrenceId === occurrence.occurrenceId),
-      "the feed confirms departure");
-  };
-  const released = () => lane.messages.some(message => message.type === "lease.released" && message.sessionId === completingSession);
-  const skipped = () => diagnostics.some(line => line.includes('"action":"skip"'));
-  const savedPhase = () => {
-    const database = new DatabaseSync(`${world.config.sidecar.fleet!.statePath}.lane-attempts.sqlite`, { readOnly: true });
-    try {
-      return database.prepare("SELECT json_extract(state, '$.phase') AS phase FROM lane_attempts WHERE request_id = ?")
-        .get("auto-close-fixture")?.phase;
-    } finally { database.close(); }
-  };
-  return { world, lane, timer, diagnostics, advance, sender, finish, send, closes, depart, reopenNotices, released, skipped, savedPhase };
+  const subcase = (context: TestContext, label: string, identity: CompletingIdentity,
+    body: (rig: Awaited<ReturnType<typeof attach>>) => Promise<void>) => context.test(label, async () => {
+    await body(await attach(identity));
+    await waitFor(() => timer.timeoutDelays().length === 0, `${identity.name}'s timers clear`);
+  });
+  return { world, lane, timer, advance, attach, subcase };
 }
 
 void test("a written DONE closes at 30 seconds and announces a reopen only after departure", async (context) => {
   const { world, lane, timer, diagnostics, sender, finish, send, closes } = await autoCloseWorld(context,
-    { savedLane: savedCompletingLane({ replyFields: { permissionMode: "bypass" } }) });
+    { savedLanes: [savedCompletingLane({ replyFields: { permissionMode: "bypass" } })] });
   await send();
   assert.equal(timer.timeoutDelays().includes(30_000), false);
   await finish();
@@ -704,9 +777,13 @@ void test("a DONE written after turn end gets a full close window from its recei
 });
 
 void test("an unconfirmed close records departure and offers reopen regardless of receipt order", async (context) => {
-  for (const order of ["departure first", "unknown reply first", "departure survives the observation deadline"] as const) await context.test(order, async sub => {
-    const { world, timer, advance, finish, send, closes, depart, reopenNotices, released, skipped, savedPhase } = await autoCloseWorld(sub,
-      { holdReply: request => request.action === "pane.close", killTiming: { deadlineMilliseconds: 1_000, daemonCallTimeoutMilliseconds: 5_000 } });
+  const orders = ["departure first", "unknown reply first", "departure survives the observation deadline"] as const;
+  const identities = orders.map((_order, index) => completingIdentity(index + 1));
+  const host = await autoCloseHost(context, { savedLanes: identities.map(identity => savedCompletingLane({}, identity)),
+    holdReply: request => request.action === "pane.close", killTiming: { deadlineMilliseconds: 1_000, daemonCallTimeoutMilliseconds: 5_000 } });
+  for (const [index, order] of orders.entries()) await host.subcase(context, order, identities[index]!, async ({
+    world, timer, advance, finish, send, closes, depart, reopenNotices, released, skipped, savedPhase }) => {
+    assert.equal(savedPhase(), "live");
     await send();
     await finish();
     advance(30_000);
@@ -833,15 +910,17 @@ void test("a delivered follow-up cancels auto-close before the feed observes a n
     { label: "raw input", message: { type: "session.input", data: "Follow-up" }, receipt: "input.accepted" },
     { label: "terminal submit", message: { type: "session.keys", data: "Follow-up\r" }, receipt: "keys.accepted" },
   ];
-  for (const { label, message, receipt } of writes) await context.test(label, async sub => {
-    const rig = await autoCloseWorld(sub);
+  const identities = writes.map((_write, index) => completingIdentity(index + 1));
+  const host = await autoCloseHost(context, { savedLanes: identities.map(identity => savedCompletingLane({}, identity)) });
+  for (const [index, { label, message, receipt }] of writes.entries()) await host.subcase(context, label, identities[index]!, async rig => {
+    assert.equal(rig.savedPhase(), "live");
     await rig.send();
     await rig.finish();
     assert.ok(rig.timer.timeoutDelays().includes(30_000));
     const browser = await openBrowser(rig.world);
     const occurrence = rig.sender();
     assert.equal(occurrence?.type, "agent.state");
-    const target = { nodeId: LANE_NODE_ID, sessionId: completingSession };
+    const target = { nodeId: LANE_NODE_ID, sessionId: rig.identity.session };
     const response = async (requestId: string, type: string) => {
       await waitFor(() => replyTo(browser.messages, requestId, type) !== undefined, `${requestId} returns ${type}`);
       return replyTo(browser.messages, requestId, type);
@@ -863,7 +942,7 @@ void test("a delivered follow-up cancels auto-close before the feed observes a n
     assert.deepEqual(rig.closes().map(request => request.action), []);
     assert.equal(armedAfterReceipt, false);
     assert.equal(rig.savedPhase(), "live");
-    await rig.send(doneReport, "00005926", "follow-up-done");
+    await rig.send(undefined, rig.identity.laterSendId, `follow-up-done-${String(index)}`);
     assert.equal(rig.timer.timeoutDelays().includes(30_000), false, "another DONE cannot rearm the close");
   });
 });
@@ -982,13 +1061,16 @@ void test("the latest report of the sending turn decides whether it closes", asy
 });
 
 void test("keep-open, malformed and missing saved rows never arm", async (context) => {
-  for (const [reason, row] of [["keep-open", savedCompletingLane({ keepOpen: true })],
-    ["invalid-saved-row", savedCompletingLane({ keepOpen: false })], ["missing-saved-row", undefined]] as const) {
-    await context.test(reason, async sub => {
-      const rig = await autoCloseWorld(sub, { savedLane: row });
+  const rows = [["keep-open", { keepOpen: true }], ["invalid-saved-row", { keepOpen: false }], ["missing-saved-row", undefined]] as const;
+  const identities = rows.map((_row, index) => completingIdentity(index + 1));
+  const host = await autoCloseHost(context, { savedLanes: rows.map(([, extra], index) =>
+    extra === undefined ? undefined : savedCompletingLane(extra, identities[index])) });
+  for (const [index, [reason, extra]] of rows.entries()) {
+    await host.subcase(context, reason, identities[index]!, async rig => {
+      assert.equal(rig.savedPhase(), extra === undefined ? undefined : "live");
       await rig.send();
       await rig.finish();
-      assert.ok(rig.diagnostics.some(line => line.includes(`"reason":"${reason}"`)));
+      assert.ok(rig.laneDiagnostics().some(line => line.includes(`"reason":"${reason}"`)));
       assert.equal(rig.timer.timeoutDelays().includes(30_000), false);
       rig.advance(30_000);
       assert.deepEqual(rig.closes(), []);

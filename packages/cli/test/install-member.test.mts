@@ -21,6 +21,7 @@ import { MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS } from "@cairn/contract/i
 import type { AdmissionSocketFactory } from "../src/admission-probe.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 import { runInstall, runMemberInstall, memberAdmitLine } from "./support/isolated-install-commands.mts";
+import { installCommandResult } from "../src/install-command-result.ts";
 import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
 import { setupAdmissionWaiting } from "../src/member-handoff-guard.ts";
@@ -615,7 +616,7 @@ void test("member replacement resumes saved sessions through the connector witho
   const rerunContext: Fixture["context"] = { ...fixture.context, repositoryRoot: await nextMemberRelease(fixture),
     print: line => {
       fixture.context.print?.(line);
-      if (line.startsWith(`Resume unconfirmed for ${exhausted.name} `)) exhaustionReported.resolve();
+      if (line.startsWith(`cairn lane resume ${exhausted.name} `)) exhaustionReported.resolve();
     },
     member: { ...fixture.context.member, herdrRead: restoredHerdr([worker, retrying, noAnswer, refused, exhausted, expired]) },
   };
@@ -627,13 +628,16 @@ void test("member replacement resumes saved sessions through the connector witho
   })));
   assert.deepEqual(Object.fromEntries(attempts), { worker: 1, "codex-worker": 3, "no-answer": 1, refused: 1, exhausted: 3, expired: 1 });
   assert.equal(await readFile(herdrConfig, "utf8"), "# user settings\n");
-  assert.deepEqual(fixture.output.filter(line => /^(Resume |cairn lane resume )/u.test(line)).sort(), [
-    "Resume sent to codex-worker with defaults (launch settings missing).",
-    ...[worker, noAnswer, refused, exhausted, expired].flatMap(agent => [
-      `Resume unconfirmed for ${agent.name} (${agent.agent} session ${agent.agent_session.value}) [${agent === noAnswer ? "Session resume is unconfirmed"
-        : agent === expired ? "Connector fence did not settle" : "Session resume refused (stale-fence)"}].`,
-      `cairn lane resume ${agent.name} --kind ${agent.agent} --pane ${agent.pane_id} --terminal after-${agent.pane_id} --cwd '${cwd}' --session ${agent.agent_session.value}`,
-    ]),
+  assert.deepEqual(fixture.output.filter(line => /^(Resume |cairn lane resume )/u.test(line)).sort(),
+    [worker, noAnswer, refused, exhausted, expired].map(agent =>
+      `cairn lane resume ${agent.name} --kind ${agent.agent} --pane ${agent.pane_id} --terminal after-${agent.pane_id} --cwd '${cwd}' --session ${agent.agent_session.value}`).sort());
+  const command = installCommandResult(result);
+  assert.equal(command.exitCode, 5);
+  assert.deepEqual(command.stderr.trimEnd().split("\n").sort(), [
+    `herdr-resume-defaulted (${retrying.pane_id}): ${retrying.name}: launch-settings-unavailable`,
+    ...[worker, noAnswer, refused, exhausted, expired].map(agent =>
+      `herdr-resume-unconfirmed (${agent.pane_id}): ${agent.name}: ${agent === noAnswer ? "Session resume is unconfirmed"
+        : agent === expired ? "Connector fence did not settle" : "Session resume refused (stale-fence)"}`),
   ].sort());
 
   noAnswer.agent_session.value = "invalid session reference";
@@ -710,8 +714,10 @@ void test("member restore names each lane when the connector fence never settles
   assert.equal(attempts, 0, "a never-ready connector received no resume requests");
   assert.ok(samples.length > 1);
   assert.equal(fixture.clock.now() - samples[0]!, 15_000);
-  for (const agent of agents) assert.ok(fixture.output.includes(
-    `Resume unconfirmed for ${agent.name} (${agent.agent} session ${agent.agent_session.value}) [Connector fence did not settle].`), fixture.output.join("\n"));
+  const command = installCommandResult(result);
+  assert.equal(command.exitCode, 5);
+  assert.deepEqual(command.stderr.trimEnd().split("\n"), agents.map(agent =>
+    `herdr-resume-unconfirmed (${agent.pane_id}): ${agent.name}: Connector fence did not settle`));
 });
 
 void test("member restore retries after the fence rises at the Herdr launch write", launchdOnly, async (context) => {
@@ -800,7 +806,7 @@ void test("member restore retries after the fence rises at the Herdr launch writ
   assert.equal(result.status, "written", result.status === "refused" ? result.reason : "");
   assert.deepEqual(steps, ["resume at 1", "fence rose before launch", "cleanup", "resume at 2", "launch"]);
   assert.deepEqual(launches, [[pane.pane_id, ["resume", agent.agent_session.value, "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false", ...legacyFlags]]]);
-  assert.deepEqual(fixture.output.filter(line => /^Resume (sent|unconfirmed)/u.test(line)), [`Resume sent to ${agent.name} with default permissions (launch evidence missing).`]);
+  assert.equal(installCommandResult(result).stderr, `herdr-resume-defaulted (${agent.pane_id}): ${agent.name}: permission-defaulted\n`);
 });
 
 void test("member retry recovers the Herdr restore setting and keeps edits made during restart", launchdOnly, async () => sandbox(async fixture => {
@@ -854,8 +860,7 @@ void test("Windows member replacement names Codex sessions whose hook trust cann
   const agents = [attachedAgent("worker", "w1:p1", "codex", fixture.paths.home)];
   const outcome = await runMemberInstall({ ...await herdrUpgrade(fixture), overwrite: true }, { ...fixture.context, repositoryRoot: await nextMemberRelease(fixture),
     member: { ...fixture.context.member, herdrRead: () => Promise.resolve({ type: "agent_list", agents }) } });
-  assert.ok(refusalReason(outcome).includes(`worker (codex session ${restoreSession})`), JSON.stringify(outcome));
-  assert.match(refusalReason(outcome), /managed probe cannot resolve the pane's Codex executable, working directory and CODEX_HOME/u);
+  assert.match(refusalReason(outcome), /Windows Codex hook trust unverified in w1:p1 \(worker\)/u);
   assert.ok(fixture.windows!.scheduler.loaded.has("cairn.herdr"));
   assert.ok(!fixture.windows!.scheduler.operations.includes("replace cairn.herdr"));
   assert.ok(!fixture.output.some(line => line.startsWith("Resume sent")));
@@ -887,7 +892,23 @@ void test("member replacement accounts for saved sessions before holding native 
   assert.deepEqual(attempts, [{ type: "session.resume", kind: "claude", name: worker.name, paneId: worker.pane_id,
     terminalId: `after-${worker.pane_id}`, priorTerminalId: worker.terminal_id, cwd: worker.cwd, sessionId: restoreSession, duringUpgrade: true }],
     fixture.output.filter(line => line.startsWith("Resume")).join("\n"));
+  const command = installCommandResult(retried);
+  assert.equal(command.exitCode, 5);
+  assert.equal(command.stderr, "herdr-resume-defaulted (w1:p1): worker: launch-settings-unavailable\n");
   await assert.rejects(readFile(join(fixture.paths.herdr, "config.toml")), { code: "ENOENT" });
+
+  const failed = installCommandResult(await runMemberInstall(await herdrUpgrade(fixture, "herdr-after-resume"), {
+    ...fixture.context, member: { ...fixture.context.member, herdrRead: read }, writeOperations: {
+      ...nodeConfigWriteOperations,
+      async commitReplacing(temporary, target) {
+        if (target === fixture.paths.recordPath && attempts.length === 2) throw new Error("Fixture record write failure after resume");
+        await nodeConfigWriteOperations.commitReplacing(temporary, target);
+      },
+    },
+  }));
+  assert.equal(attempts.length, 2);
+  assert.equal(failed.exitCode, 1);
+  assert.match(failed.stderr, /^herdr-resume-defaulted \(w1:p1\): worker: launch-settings-unavailable$/mu);
 });
 
 void test("a member rerun leaves an earlier mcp-mux Claude record to the repoint and never runs cairn mcp install", async () => sandbox(async (fixture) => {

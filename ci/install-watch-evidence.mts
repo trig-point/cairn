@@ -2,6 +2,7 @@ import { mkdtemp, lstat, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { INSTALL_NOT_STARTED, isSafeAccessCode } from "../packages/journeys/support/install-helper-diagnostic.mts";
+import { PUBLISH_JOB, RELEASE_JOB } from "../packages/journeys/support/install-build.mts";
 import { installStages, isInstallMachine, isReadyCheck, parseReceiptJson, parseStageReceipt, readInstallBundle, readReceiptFile, type InstallPlatform, type InstallStage, type ReadyCheck } from "../packages/journeys/support/install-stage-receipts.mts";
 import { REPOSITORY } from "../scripts/archive-names.mts";
 import { installRepository } from "./install-repository.mts";
@@ -43,7 +44,7 @@ export async function readPublisherListing(command: Command, endpoint: URL | str
       throw new Error("PUBLISHER_INVALID");
     if (!jobs || row.status !== "completed") return row;
     if (typeof row.conclusion !== "string") throw new Error("PUBLISHER_INVALID");
-    if (row.name !== "publish" || row.conclusion !== "success") return row;
+    if ((row.name !== RELEASE_JOB && row.name !== PUBLISH_JOB) || row.conclusion !== "success") return row;
     const completed = timestamp(row.completed_at);
     if (!Number.isFinite(completed)) throw new Error("PUBLISHER_INVALID");
     return completed <= deadline ? row : { ...row, conclusion: "late" };

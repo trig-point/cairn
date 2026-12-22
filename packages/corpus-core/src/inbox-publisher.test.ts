@@ -8,7 +8,7 @@ import {authorizeRoot} from "./corpus-write-guard.fixture.ts";
 import {type CorpusWriteRefusalCode, CorpusWriteRefusedError, WriteError} from "./errors.ts";
 import {PromoteStaleError, ResearchStoreAbsentError, type ResearchEvidenceReader} from "./inbox/index.ts";
 import {AGENT_PROFILE_DIRECTORY} from "./inbox/agent-profile-path.ts";
-import {discardInbox, listInbox, promoteInbox} from "./inbox-publisher.ts";
+import {discardInbox, isInboxPath, listInbox, promoteInbox, promotesToPath} from "./inbox-publisher.ts";
 /** No research store on this machine, the fresh-install case: every promotion here is ordinary. */
 const noResearchStore: ResearchEvidenceReader = {
 	read: () => Promise.reject(new ResearchStoreAbsentError("/nowhere/research-runs.db")),
@@ -77,6 +77,16 @@ afterEach(async () => {
 });
 
 describe("listInbox", () => {
+	it("omits reserved knowledge destinations and resolved aliases from inbox previews", async () => {
+		const privatePath = await put("_Knowledge/record.md", LIVE_BODY);
+		await symlink(dirname(privatePath), join(root, "knowledge-alias"));
+		await put("_inbox/_Knowledge/record.md", EDITED_BODY);
+		await put("_inbox/knowledge-alias/record.md",
+			`---\ninbox_op: update\nupdates_path: knowledge-alias/record.md\nbase_sha256: ${sha256(LIVE_BODY)}\n---\n${EDITED_BODY}`);
+		const publicPath = await stageCreate();
+		expect((await listInbox(root)).map(({entry}) => entry.path)).toEqual([publicPath]);
+	});
+
 	it("keeps listing when a public update destination is a dangling link", async () => {
 		const update = await stageUpdate();
 		const create = await stageCreate();
@@ -134,6 +144,24 @@ describe("listInbox", () => {
 });
 
 describe("promoteInbox", () => {
+	it("does not admit a staged entry with a reserved knowledge destination", async () => {
+		const stagedPath = await put("_inbox/_Knowledge/record.md", EDITED_BODY);
+		expect(isInboxPath(stagedPath, root)).toBe(false);
+		expect(promotesToPath(stagedPath, root)).toBeNull();
+		await expect(promoteInbox(root, stagedPath, PROMOTE_OPTIONS)).rejects.toMatchObject({code: "ESCAPES_INBOX"});
+		await expect(discardInbox(root, stagedPath)).rejects.toMatchObject({code: "ESCAPES_INBOX"});
+		expect(await readFile(stagedPath, "utf8")).toBe(EDITED_BODY);
+	});
+
+	it("refuses a promotion whose destination resolves into the reserved knowledge folder", async () => {
+		const privatePath = await put("_Knowledge/record.md", LIVE_BODY);
+		await symlink(dirname(privatePath), join(root, "knowledge-alias"));
+		const stagedPath = await put("_inbox/knowledge-alias/pending.md", EDITED_BODY);
+		const before = await treeSnapshot();
+		expect(await refusalOf(promoteInbox(root, stagedPath, PROMOTE_OPTIONS))).toBe("DESTINATION_ESCAPES_AUTHORING_ROOT");
+		expect(await treeSnapshot()).toEqual(before);
+	});
+
 	it("moves a staged create into the live tree, marks it trusted and removes the staged copy", async () => {
 		const stagedPath = await stageCreate();
 		const result = await promoteInbox(root, stagedPath, PROMOTE_OPTIONS);

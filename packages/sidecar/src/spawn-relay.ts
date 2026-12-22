@@ -2,6 +2,9 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { ReservationRefused } from "./spawn/reservations.ts";
 import type { AgentSpawnManagedMessage, AgentSpawnPlacementMessage, AgentSpawnedMessage, AgentStateMessage, ServerMessage } from "@cairn/contract";
 import { once } from "node:events";
+import { lstat, mkdir, realpath } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { LANE_CANARY_FOLDER, LANE_CANARY_NAME, startOnlyFailure } from "@cairn/connector";
 import { isProfileSpawnRefusal, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS,
   type ConnectorAgentSpawnFrame, type SpawnRelayReply, type SpawnStartupReason as StartupReason,
   type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
@@ -13,7 +16,8 @@ import type { PaneObserver, SessionInputHandler } from "./input/index.ts";
 import { occurrenceLeaseKey, type LeaseRegistry } from "./lease/index.ts";
 
 type Options = Readonly<{
-  spawn: Pick<SpawnHandler, "handleClientMessage"> & Partial<Pick<SpawnHandler, "claimReservation" | "handleManagedMessage">>;
+  spawn: Pick<SpawnHandler, "handleClientMessage"> & Partial<Pick<SpawnHandler, "claimReservation" | "handleManagedMessage" | "handleStartOnly">>;
+  canarySpawnRoot?: string | undefined;
   input: Pick<SessionInputHandler, "handleClientMessage" | "deliverOccurrenceKeys">;
   feed: Pick<FeedConsumer, "subscribe" | "getRoster" | "availability" | "absenceProvenFor">;
   leases: LeaseRegistry;
@@ -45,7 +49,7 @@ function kickoffBytes(firstPrompt: string): NonNullable<SpawnRequester["kickoffB
   };
 }
 
-function kickoffLine(request: ConnectorAgentSpawnFrame, spawned: AgentSpawnedMessage): string {
+function kickoffLine(request: PromptRelayFrame, spawned: AgentSpawnedMessage): string {
   const parent = spawned.parentRef;
   if (spawned.groupingStatus === "grouped" && parent?.kind === "name") {
     return parentLine(parent.value, parent.node);
@@ -58,15 +62,41 @@ type StartupShape = Readonly<{
   finalLineClass: "empty" | "question" | "prompt" | "text";
   knownFragments: Readonly<{ claude: boolean; codex: boolean; welcome: boolean; theme: boolean; login: boolean; trust: boolean; apiKey: boolean; hooks: boolean; commandNotFound: boolean }>;
 }>;
-type TargetedRelayFrame = ConnectorAgentSpawnFrame & { nodeId: string };
+type StartOnlyFrame = Extract<ConnectorAgentSpawnFrame, { startOnly: true }>;
+type PromptRelayFrame = Exclude<ConnectorAgentSpawnFrame, StartOnlyFrame>;
+type TargetedRelayFrame = PromptRelayFrame & { nodeId: string };
+
+async function exists(path: string): Promise<boolean> {
+  return lstat(path).then(() => true, (error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return false;
+  });
+}
+
+async function hasGitMetadata(directory: string): Promise<boolean> {
+  return await exists(join(directory, ".git"))
+    || (await exists(join(directory, "HEAD")) && (await exists(join(directory, "objects")) || await exists(join(directory, "commondir"))));
+}
+
+async function checkCanaryFolder(root: string, folder: string, create: boolean): Promise<void> {
+  if (await realpath(root) !== root || join(root, LANE_CANARY_FOLDER) !== folder) throw new Error("Canary folder is outside spawn root");
+  for (let parent = root; ; parent = dirname(parent)) {
+    if (await hasGitMetadata(parent)) throw new Error("Canary folder is in Git");
+    if (parent === dirname(parent)) break;
+  }
+  if (create) await mkdir(folder, { recursive: true, mode: 0o700 });
+  if (!(await lstat(folder)).isDirectory() || await realpath(folder) !== folder || await hasGitMetadata(folder)) {
+    throw new Error("Canary folder must be a non-Git directory");
+  }
+}
 
 /** A fresh Claude or Codex start on a named machine with no profile; `ticket` is not the test (CAI-6093). */
 export function isUnmanagedRelayStart(frame: ConnectorAgentSpawnFrame): boolean {
-  return !("placement" in frame) && (frame.kind === "claude" || frame.kind === "codex")
+  return frame.startOnly !== true && !("placement" in frame) && (frame.kind === "claude" || frame.kind === "codex")
     && frame.resumeSessionId === undefined && frame.profile === undefined;
 }
 
-function relayProfileException(frame: Pick<ConnectorAgentSpawnFrame, "kind" | "resumeSessionId">): Pick<SpawnRequester, "profileException"> {
+function relayProfileException(frame: Pick<PromptRelayFrame, "kind" | "resumeSessionId">): Pick<SpawnRequester, "profileException"> {
   if (frame.kind === "muse" || frame.kind === "gemini") return { profileException: frame.kind };
   return frame.resumeSessionId === undefined ? {} : { profileException: frame.kind === "claude" ? "relay-resume" : "resume" };
 }
@@ -175,6 +205,7 @@ export class SpawnRelay {
     return frame.kind === "muse" || frame.kind === "gemini" || frame.resumeSessionId !== undefined ? null : await this.approveProfile(frame.profile, signal);
   }
   public async relay(source: string, request: ConnectorAgentSpawnFrame, sourceSignal: AbortSignal): Promise<SpawnRelayReply> {
+    if (request.startOnly === true) return await this.startOnly(source, request, sourceSignal);
     if (sourceSignal.aborted) return relayRefusal("source-revoked", "", NOT_DISPATCHED);
     const leaseLost = new AbortController();
     const timeout = (this.#options.timeoutSignal ?? AbortSignal.timeout)(SPAWN_RELAY_TIMEOUT_MS - 5_000 - STARTUP_READ_BUDGET_MS);
@@ -232,6 +263,29 @@ export class SpawnRelay {
       this.#options.onDiagnostic?.(new Error(JSON.stringify({ action: "spawn-relay-failed", source, target: frame.nodeId, kind: frame.kind, permissionMode: frame.permissionMode ?? "default", ...diagnosis }), { cause }));
       return { ...facts, outcome: sent ? "delivery-unconfirmed" : "started-not-delivered", ...(reasonCode === undefined ? {} : { reasonCode }) };
     } finally { stopGateWatch(); release(); stopLeaseTracking(); signal.removeEventListener("abort", release); }
+  }
+
+  private async startOnly(source: string, frame: StartOnlyFrame, signal: AbortSignal): Promise<SpawnRelayReply> {
+    const { spawn, canarySpawnRoot } = this.#options;
+    if (spawn.handleStartOnly === undefined || canarySpawnRoot === undefined) return startOnlyFailure("admission", "start-only-unavailable");
+    if (source !== frame.nodeId || signal.aborted) return startOnlyFailure("admission", "start-only-local-control-required");
+    const deadline = frame.deadlineAt === undefined ? undefined
+      : performance.now() + Math.min(SPAWN_RELAY_TIMEOUT_MS, frame.deadlineAt - Date.now());
+    const remainingMs = deadline === undefined ? undefined : () => deadline - performance.now();
+    if (remainingMs !== undefined && remainingMs() <= 0) return startOnlyFailure("admission", "canary-timeout");
+    const root = resolve(canarySpawnRoot);
+    const folder = frame.workingDirectory;
+    if (frame.name !== LANE_CANARY_NAME) return startOnlyFailure("workspace", "invalid-canary-name");
+    try { await checkCanaryFolder(root, folder, true); }
+    catch { return startOnlyFailure("workspace", "invalid-canary-folder"); }
+    return await spawn.handleStartOnly({
+      type: "agent.spawn", requestId: frame.requestId, nodeId: frame.nodeId, name: frame.name,
+      kind: frame.kind, workingDirectory: folder, parentAgentId: null,
+    }, {
+      ownerId: `node:${source}`, requestId: frame.requestId, isCurrent: () => !signal.aborted,
+      profile: null, profileException: "unmanaged", recheckWorkspace: () => checkCanaryFolder(root, folder, false),
+      startOnly: { remainingMs, diagnose: async (paneId, budget) => (await this.startupReason(frame.nodeId, paneId, budget)).reasonCode },
+    });
   }
   private async startManaged(source: string, frame: Extract<ConnectorAgentSpawnFrame, { placement: unknown }>,
     ownerId: string, signal: AbortSignal): Promise<AgentSpawnedMessage | SpawnRelayReply> {
@@ -302,7 +356,7 @@ export class SpawnRelay {
       .update(JSON.stringify([ownerId, admissionPayload, startId, nodeId, kind, route.revision, route.label])).digest();
   }
 
-  private async startForRelay(source: string, frame: Extract<ConnectorAgentSpawnFrame, { nodeId: string }>,
+  private async startForRelay(source: string, frame: Extract<PromptRelayFrame, { nodeId: string }>,
     ownerId: string, signal: AbortSignal): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { ticket, ...admissionPayload } = frame;
     const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt), isCurrent: () => !signal.aborted,
@@ -391,10 +445,10 @@ export class SpawnRelay {
     if (promptInComposer === undefined) return { ...facts, outcome: "delivery-unconfirmed" };
     return { ...facts, outcome: "delivery-unconfirmed", reasonCode: promptInComposer ? "brief-in-composer" : "start-not-observed" };
   }
-  private async startupReason(nodeId: string, paneId: string): Promise<StartupDiagnosis> {
+  private async startupReason(nodeId: string, paneId: string, budget = STARTUP_READ_BUDGET_MS): Promise<StartupDiagnosis> {
     const observer = this.#options.observer;
-    if (observer === undefined) return { reasonCode: "pane-read-unavailable" };
-    const deadline = (this.#options.timeoutSignal ?? AbortSignal.timeout)(STARTUP_READ_BUDGET_MS);
+    if (observer === undefined || budget <= 0) return { reasonCode: "pane-read-unavailable" };
+    const deadline = (this.#options.timeoutSignal ?? AbortSignal.timeout)(Math.min(STARTUP_READ_BUDGET_MS, Math.floor(budget)));
     let expired = (): void => undefined;
     try {
       // Fixed public fields keep pane contents and read errors out of diagnostics.

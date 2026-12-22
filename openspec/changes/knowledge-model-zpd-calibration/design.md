@@ -137,12 +137,10 @@ the receipts and recovery rules for both exits.
 ## Open Questions
 
 - The decay half-life is a guess, and nothing in V1 produces the delayed-recall observations that would
-  calibrate it. Ship one named constant and revisit.
+  calibrate it. Task 2.2 shipped it as one named constant, 30 days; check it against the first real
+  observations.
 - Whether tombstones earn their machinery, or whether a bad source should be superseded observation by
   observation. The spec requires them; if the answer turns out to be no, that requirement goes before
   task 2.1 is built rather than after.
-- What the confidence floor's scale and value are. The floor is defined once, in the
-  estimate-derivation spec ("Confidence is reliability-weighted"), and task 2.2 sets it as a named
-  constant for the same reason as the half-life.
-- How the higher-of rule for a term's level combines when the topic's read is a conflict and the term
-  also has its own eligible floor. Task 2.2 decides.
+- Whether the confidence floor is right. Task 2.2 set it to 0.50 on a scale of 0 to 1, tested on fixtures
+  only; check it with the half-life.

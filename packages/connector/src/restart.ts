@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, resolve, sep } from "node:path";
 import { resolveConfigFilePath, type CairnConfig } from "@cairn/contract/config";
-import { createLaunchdServiceManager, gracefulStopNote, launchdDaemonRestartInvocation, parseWindowsTaskName, stopTaskJob } from "@cairn/host-service";
+import { createLaunchdServiceManager, gracefulStopNote, launchdDaemonRestartInvocation, parseWindowsTaskName, stopTaskJob, systemPowerShell } from "@cairn/host-service";
 import {
   CONNECTOR_SUPERVISOR_EXECUTABLES,
   DEFAULT_CONNECTOR_RESTART_TIMEOUT_MILLISECONDS,
@@ -206,7 +206,7 @@ export function connectorRestartInvocation(
     "} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }",
   ].join("\n");
   return {
-    executable: CONNECTOR_SUPERVISOR_EXECUTABLES.windowsTask,
+    executable: systemPowerShell(),
     arguments: ["-NoProfile", "-NonInteractive", "-Command", restartTask],
   };
 }
@@ -535,7 +535,7 @@ function isSupervisorAvailable(
 ): Promise<boolean> {
   const executable = supervisor.kind === "launchd"
     ? CONNECTOR_SUPERVISOR_EXECUTABLES.launchd
-    : CONNECTOR_SUPERVISOR_EXECUTABLES.windowsTask;
+    : systemPowerShell();
   const argumentsList = supervisor.kind === "launchd"
     ? ["print", `gui/${String(userId ?? "")}/${supervisor.label}`]
     : [
@@ -884,7 +884,7 @@ async function readProcessIdentity(
   }
 
   if (platform === "win32") {
-    const query = await runCommand("powershell.exe", [
+    const query = await runCommand(systemPowerShell(), [
       "-NoProfile",
       "-NonInteractive",
       "-Command",

@@ -90,6 +90,7 @@ export const JOIN_REQUESTS_PROTOCOL_VERSION_MIN = 37;
 export const JOIN_REQUESTS_CAPABILITY = "fleet.join.requests";
 export const JOIN_ANSWER_PROTOCOL_VERSION_MIN = 38;
 export const JOIN_ANSWER_CAPABILITY = "fleet.join.answer";
+export const JOIN_ANSWER_ROLE_CAPABILITY = "fleet.join.answer.role";
 // Version 39 serves every corpus read reply from the host's folder with source and readAt in place
 // of a snapshot and freshness (CAI-3913, CAI-3937). An older page cannot parse them, so the sidecar
 // answers its corpus.read, list, prefixes and status with unknown-message-type.

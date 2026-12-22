@@ -683,6 +683,8 @@ export type FleetJoinAnswerMessage = {
   requestId: string;
   joinRequestId: string;
   decision: "approve" | "deny";
+  role?: "member" | "director" | "orchestrator" | undefined;
+  crew?: string | undefined;
 };
 
 export type FleetJoinResultMessage = {
@@ -690,7 +692,7 @@ export type FleetJoinResultMessage = {
   requestId?: string | undefined;
   joinRequestId: string;
   status: "approved" | "denied" | "admitted" | "incomplete" | "failed";
-  reason?: "Request already answered" | "Request expired" | "Host unavailable" | "Waiting for host" | "Admission failed" | "Admission timed out" | "Admission unconfirmed" | "Host setup unconfirmed" | "Invalid admission request" | undefined;
+  reason?: "Request already answered" | "Request expired" | "Host unavailable" | "Waiting for host" | "Admission failed" | "Admission timed out" | "Admission unconfirmed" | "Host setup unconfirmed" | "Only members can join" | "Members cannot have a crew" | "Invalid admission request" | undefined;
   refusal?: "Unsafe protected path" | "Protected ancestor unreadable" | "Unsafe protected ancestor" | "Protected directory unreadable" | "Unsafe protected directory" | "Protected file unreadable" | "Unsafe protected file" | "Protected file changed" | "Protected read failed" | "Invalid protected JSON" | "Invalid host config" | "Host config missing" | "Install record changed" | "Host service unavailable" | "Host registry unavailable" | "Host registry rejected admission" | "Host install or admission busy" | "Host repair required" | "Member credential conflict" | "Member credential missing" | "Node already in use" | undefined;
 };
 
@@ -1241,7 +1243,7 @@ export type ErrorMessage = {
   type: "error";
   requestId?: string | undefined;
   operationId?: string | undefined;
-  code: "validation-failed" | "unauthorized" | "forbidden-origin" | "not-found" | "machine-not-connected" | "already-owned" | "stale-owner" | "no-lease" | "input-overloaded" | "question-stale" | "answer-conflict" | "feed-unavailable" | "spawn-failed" | "agent-name-taken" | "target-not-found" | "target-has-no-session" | "kill-refused-by-daemon" | "kill-not-sent" | "resync-required" | "delivery-unconfirmed" | "version-mismatch" | "unknown-message-type" | "access-assertion-invalid" | "not-implemented" | "path-outside-root" | "machine-not-local" | "corpus-unavailable" | "no-corpus" | "corpus-write-refused" | "operation-conflict" | "operation-capacity-exhausted" | "not-canonical-machine" | "canonical-unreachable" | "corpus-inbox-refused" | "operator-session-required" | "too-soon" | "reply-over-cap" | "transcript-refused" | "file-refused" | "not-configured" | "not-sent" | "internal";
+  code: "validation-failed" | "unauthorized" | "forbidden-origin" | "not-found" | "machine-not-connected" | "already-owned" | "stale-owner" | "no-lease" | "input-overloaded" | "question-stale" | "answer-conflict" | "feed-unavailable" | "spawn-failed" | "agent-name-taken" | "target-not-found" | "target-has-no-session" | "kill-refused-by-daemon" | "kill-not-sent" | "resync-required" | "delivery-unconfirmed" | "version-mismatch" | "unknown-message-type" | "access-assertion-invalid" | "not-implemented" | "path-outside-root" | "machine-not-local" | "corpus-unavailable" | "no-corpus" | "corpus-write-refused" | "knowledge-record-upgrade-required" | "operation-conflict" | "operation-capacity-exhausted" | "not-canonical-machine" | "canonical-unreachable" | "corpus-inbox-refused" | "operator-session-required" | "too-soon" | "reply-over-cap" | "transcript-refused" | "file-refused" | "not-configured" | "not-sent" | "internal";
   message: string;
   fieldPath?: string | undefined;
   configKey?: string | undefined;

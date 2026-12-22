@@ -82,7 +82,7 @@ function bridgeFixture(sidecarCapabilities: readonly string[], sidecarProtocolVe
   bridge.callbacks.onOpen({} as Event, () => true, () => undefined);
   const hello = JSON.parse(sentPayloads.at(-1) ?? "null") as { type: string; requestId: string; capabilities: string[] };
   assert.equal(hello.type, "hello");
-  assert.deepEqual(hello.capabilities, [PROMPT_ATTACHMENTS_CAPABILITY, JOIN_REQUESTS_CAPABILITY, "fleet.join.answer", "agent.kind.gemini", "lease.renew"]);
+  assert.deepEqual(hello.capabilities, [PROMPT_ATTACHMENTS_CAPABILITY, JOIN_REQUESTS_CAPABILITY, "fleet.join.answer", "fleet.join.answer.role", "agent.kind.gemini", "lease.renew"]);
   deliver(fixture, {
     type: "hello.ack",
     requestId: hello.requestId,
