@@ -31,7 +31,8 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [ ] 2.17 On windows-latest, the corpus-core "sees an external edit" case passes whatever the clock tick
 - [x] 2.18 On a slow `windows-latest` runner, the critic-harness review admission test stays within its PowerShell start allowance
   Landed in #255, merged as `71d28275b`.
-- [ ] 2.19 Do not count a PowerShell start that ran out of its time limit
+- [x] 2.19 Do not count a PowerShell start that ran out of its time limit
+  Landed in #264, merged as `a0351f399`.
   A slow boot probe on a Windows runner is retried, and the test guard counts the retry as an unexpected start. Five more test files can turn a fleet update's check red that way. One fix in the guard covers them all; no allowance is raised. Tests: a boot probe that runs out of time once does not fail its file; a second start for any other reason does.
 - [x] 2.20 Scan docs-only pull requests for secrets too
   Landed in #265, merged as `f0d1d31ba`.
