@@ -68,7 +68,7 @@ import {
 } from "@cairn/connector";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
-import { ArchitectureStore, startSightings } from "./architecture-store.ts";
+import { ArchitectureStore, seedRepositories, startSightings } from "./architecture-store.ts";
 import { composeFleetModelGateway, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
 import {
   AppliedPaneGeometry,
@@ -879,7 +879,7 @@ async function composeStartedSidecar(
     const reading = uplink?.laneCalibrationFor(nodeId, generation);
     return reading?.kind === "current" ? reading.record.maxVerifiedLanes : undefined;
   });
-  const { reservations, onStartReply, close: closeFleetState } = composeLaneReservations({
+  const { reservations, repositories, onStartReply, close: closeFleetState } = composeLaneReservations({
     config, statePath, diagnostics, policy: lanePolicyFor(config), closeLock: closeRevocationStore,
     uplinkConfigured: configuredUplink !== undefined, injectedStore, fleetStateReadable,
     inventory: () => composedConsumer.current?.occupancyInventory() ?? [],
@@ -1594,6 +1594,7 @@ async function composeStartedSidecar(
   const stampsTickets = stampCheck({ hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) });
   const trackedWork = await startTrackedWork({ config, statePath, diagnostics, ownerAccess: ownerAccessFor(githubVault), readyOwners: readyOwnersFor(githubVault), quota: linearQuota, linearVault,
     keelNotices: { reports: reportPrompts, fleet: () => readFleet(consumer, stampsTickets, machineNameFor), director: () => directorNoticeTarget(consumer, readDesignatedDirector()) } });
+  seedRepositories(repositories, trackedWork.access?.store());
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox),
@@ -1637,6 +1638,7 @@ async function composeStartedSidecar(
         freeLanes: () => reservations?.freeLanes(admissionGate.availability() !== "available" ? undefined : {
           admitted: machineRegistry.snapshot.admitted.map((member) => member.nodeId), connected: new Set(uplink?.controlNodeIds() ?? []),
         }) ?? { kind: "unknown" },
+        onKeelSource: repository => repositories?.record(repository, new Date().toISOString()),
       }),
     },
     acceptingUsage: () => acceptingUsage,
@@ -1707,7 +1709,8 @@ async function composeStartedSidecar(
       ...(uplink?.pushCheckReadings() ?? []).filter(([nodeId]) => nodeId !== hostNodeId),
     ];
   };
-  const actionsActivity = new GitHubActionsActivity(config.sidecar.githubActions);
+  const actionsActivity = new GitHubActionsActivity(config.sidecar.githubActions, undefined, undefined,
+    (repository, at) => repositories?.record(repository, at, "github-actions"));
   const readOccupancy = (maxLoadAgeMs = loadFreshness): FleetOccupancyReport => {
     const occupancy = readFleetOccupancy(
       consumer.occupancyInventory(),
@@ -1748,6 +1751,7 @@ async function composeStartedSidecar(
         reservations === undefined ? [] : readRecentClosedLanes(reservations.closedLaneCandidates(), consumer)
       ),
       readTeamKeys: trackedWork.teamKeys,
+      readRepositories: async () => await repositories?.list() ?? { kind: "unavailable" },
       onConnection: (connection) => router.onConnection(connection),
       resolveIdentity: (presentedResumeToken) => controller.resolveIdentity(presentedResumeToken),
       ...(options.accessKeySet === undefined ? {} : { accessKeySet: options.accessKeySet }),
@@ -2139,6 +2143,7 @@ function composeLaneReservations(options: Readonly<{
   const store = reservations === undefined ? undefined : new ArchitectureStore(resolveArchitectureStorePath(statePath), options.diagnostics);
   return {
     reservations,
+    repositories: store,
     onStartReply: store === undefined ? undefined : startSightings({
       store, diagnostics: options.diagnostics, startedAt: id => reservations?.startedAt(id),
     }),

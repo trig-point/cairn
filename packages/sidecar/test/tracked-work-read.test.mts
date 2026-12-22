@@ -44,7 +44,7 @@ const registration = (overrides: Record<string, unknown> = {}) =>
 /** Seeded cases commit thousands of reads, and each durable commit spends tens of milliseconds flushing on Windows (CAI-6129).
  * They check what the store reads back, not durability, so they skip macOS's full flush and keep the database in memory. */
 const SEEDED = { platform: process.platform === "darwin" ? "linux" : process.platform, databaseFactory: () => new DatabaseSync(":memory:") };
-function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes } = {}) {
+function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "tracked-work-read-"));
   const path = join(directory, "state.tracked-work");
   const opened = TrackedWorkStore.open(path, options);
@@ -67,7 +67,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
   const evaluatedAt = Date.parse("2026-12-06T10:00:00.000Z");
   // Each store pass reads the evaluation time once, so stepping the clock there stands for the pass's cost.
   const now = clock === undefined ? () => evaluatedAt : () => { clock.at += clock.cost; clock.reads += 1; return evaluatedAt; };
-  const routes = createTrackedWorkDispositions(access, { now, ...(clock === undefined ? {} : { monotonicNow: () => clock.at }), diagnostics: (message) => diagnostics.push(message), ...(options.fleet === undefined ? {} : { fleet: options.fleet }), ...(options.asks === undefined ? {} : { asks: options.asks }), ...(options.freeLanes === undefined ? {} : { freeLanes: options.freeLanes }) });
+  const routes = createTrackedWorkDispositions(access, { now, ...(clock === undefined ? {} : { monotonicNow: () => clock.at }), diagnostics: (message) => diagnostics.push(message), ...(options.fleet === undefined ? {} : { fleet: options.fleet }), ...(options.asks === undefined ? {} : { asks: options.asks }), ...(options.freeLanes === undefined ? {} : { freeLanes: options.freeLanes }), ...(options.onKeelSource === undefined ? {} : { onKeelSource: options.onKeelSource }) });
   type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove";
   const call = (type: Route, body: string, connection: object = operator, requestId = "r1"): Reply => {
     const sent: Reply[] = [];
@@ -121,6 +121,17 @@ void test("CAI-5625: a repeat registration with a keel source sets it, by either
   assert.deepEqual(register(registration({ projectRef: { externalId: "project-1" }, keelSource: other })), { ...first, created: false });
   assert.deepEqual(store.listItems().map((item) => item.keelSource), [other]);
   assert.deepEqual(refreshed, [first.itemId], "a repeat starts no read");
+});
+
+void test("tracking a keel source reports its repository, and a refused or sourceless registration reports none", (t) => {
+  const tracked: string[] = [];
+  const { register } = harness(t, { onKeelSource: (repository) => tracked.push(repository) });
+  register(registration());
+  register(registration({ keelSource: { repository: "trig-point/cairn", changeId: "../secrets" } }));
+  assert.deepEqual(tracked, []);
+  register(registration({ keelSource: source }));
+  register(registration({ projectRef: { connectionId: "linear", externalId: "project-2" }, keelSource: source }));
+  assert.deepEqual(tracked, [source.repository, source.repository]);
 });
 
 void test("CAI-5625: a repeat registration without a keel source changes nothing, and null clears it", (t) => {

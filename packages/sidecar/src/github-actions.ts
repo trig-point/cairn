@@ -193,6 +193,7 @@ export class GitHubActionsActivity {
   private readonly config: ActionsConfig | undefined;
   private readonly fetchPage: FetchPage;
   private readonly now: () => number;
+  private readonly onRead: (repository: string, at: string) => void;
   private readonly shutdown = new AbortController();
   private sample: Sample | undefined;
   private pending: Promise<void> | undefined;
@@ -202,10 +203,12 @@ export class GitHubActionsActivity {
     config: ActionsConfig | undefined,
     fetchPage: FetchPage = fetch,
     now = () => performance.now(),
+    onRead: (repository: string, at: string) => void = () => {},
   ) {
     this.config = config;
     this.fetchPage = fetchPage;
     this.now = now;
+    this.onRead = onRead;
   }
 
   start(): () => void {
@@ -253,13 +256,20 @@ export class GitHubActionsActivity {
   private async poll(config: ActionsConfig): Promise<void> {
     const at = this.now();
     const observedAt = new Date().toISOString();
+    let answered = false;
     const runners = await readRunners(this.pageReader(config, RUNNER_REQUEST_LIMIT), config.runnerToNode)
+      .then((reading) => { answered = true; return reading; })
       .catch((error: unknown) => unknown(failureReason(error)));
-    const jobs = await readJobs(this.pageReader(config, JOB_REQUEST_LIMIT), config.runnerToNode).catch((error: unknown) => {
+    const jobs = await readJobs(this.pageReader(config, JOB_REQUEST_LIMIT), config.runnerToNode).then((reading) => {
+      answered = true;
+      return reading;
+    }).catch((error: unknown) => {
       const unavailable = unknown(failureReason(error));
       return { nodes: unavailable, fleet: unavailable };
     });
-    if (!this.shutdown.signal.aborted) this.sample = { at, observedAt, runners, jobs };
+    if (this.shutdown.signal.aborted) return;
+    this.sample = { at, observedAt, runners, jobs };
+    if (answered) this.onRead(config.repository, observedAt);
   }
 
   read(nodeIds: readonly string[]) {

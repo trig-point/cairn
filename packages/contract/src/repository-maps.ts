@@ -2,6 +2,8 @@ import { z } from "zod";
 import { architectureModelSchema } from "./architecture/model-check.ts";
 import { normalizeRepositoryKey } from "./repository-key.ts";
 
+export const REPOSITORY_LIST_PATH = "/api/architecture/repositories";
+
 const repositoryKeySchema = z.string().refine((value) => normalizeRepositoryKey(value) === value);
 
 const onboardingStatusSchema = z.discriminatedUnion("state", [
@@ -39,3 +41,12 @@ export const repositoryMapResponseSchema = z.union([
 
 export type RepositoryRow = z.infer<typeof repositoryRowSchema>;
 export type RepositoryMapResponse = z.infer<typeof repositoryMapResponseSchema>;
+
+export async function requestRepositoryList({ accessToken, signal }: Readonly<{
+  accessToken: string | undefined; signal?: AbortSignal;
+}>): Promise<RepositoryRow[]> {
+  const headers = new Headers(accessToken === undefined ? undefined : { authorization: `Bearer ${accessToken}` });
+  const response = await fetch(REPOSITORY_LIST_PATH, { headers, cache: "no-store", mode: "same-origin", redirect: "error", signal: signal ?? null });
+  if (!response.ok) throw new Error(`Repository list request failed (${response.status})`);
+  return repositoryListResponseSchema.parse(await response.json()).repositories;
+}

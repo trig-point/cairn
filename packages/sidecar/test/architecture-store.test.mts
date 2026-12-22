@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { resolveArchitectureStorePath } from "@cairn/contract/config";
+import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { CONNECTOR_PROTOCOL_VERSION_MIN, type StartAttemptActionResult } from "@cairn/contract/fleet";
-import { ArchitectureStore, startSightings } from "../src/architecture-store.ts";
+import type { RefreshScope } from "@cairn/contract/tracked-work";
+import { ArchitectureStore, seedRepositories, startSightings } from "../src/architecture-store.ts";
 import type { StartReply } from "../src/connector-uplink/machine-authority.ts";
 import { LaneReservations } from "../src/spawn/reservations.ts";
+import { TrackedWorkStore } from "../src/tracked-work-store.ts";
 import { SPAWN_NODE_ID, spawnHarness } from "./fleet-spawn-harness.mts";
 
 const REPOSITORY = "trig-point/cairn";
@@ -159,4 +162,55 @@ void test("a sighting that cannot be written is reported and never thrown", asyn
   store.record(unwritten, latest);
   await store.written();
   assert.deepEqual(await repositories(file), { ...seen(EARLY), [unwritten]: { firstSeenAt: LATE, lastSeenAt: latest } });
+});
+
+/** A real tracked-work store whose reads are committed as the refresher commits them. */
+async function trackedWork(context: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-architecture-tracked-"));
+  const opened = TrackedWorkStore.open(join(directory, "tracked-work"));
+  assert.equal(opened.kind, "opened");
+  const { store } = opened;
+  // One hook: the store must close before Windows lets its folder go.
+  context.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
+  const commit = (externalId: string, scope: RefreshScope, snapshot: object, readAt: string) => {
+    const begun = store.beginRefresh({ connectionId: "c", externalId }, scope, EARLY);
+    assert.equal(begun.kind, "begun");
+    assert.equal(store.commitRefresh(begun.ticket, { outcome: "read", snapshot, readAt, sourceChangedAt: "2026-01-01T00:00:00.000Z" } as never).kind, "accepted");
+  };
+  return { store, commit };
+}
+
+const completion = { sourceChangedAt: EARLY, sequence: 1, startedAt: EARLY };
+const link = (externalId: string) => ({ prRef: { connectionId: "github", externalId } });
+
+void test("the seed adds tracked-work repositories at the time each row was read, and a rerun adds nothing", async context => {
+  const { path, store } = await scratch(context);
+  const tracked = await trackedWork(context);
+  tracked.commit("project", { role: "project" }, { name: "Board", url: `${GITHUB_WEB_ORIGIN}/board`,
+    keelSource: { repository: "Octo/Keel", changeId: "board" } }, EARLY);
+  tracked.commit("issue", { role: "links", completion }, { links: [link("octo/linked#7")] }, LATE);
+  tracked.commit("octo/linked#7", { role: "merge", memberRef: { connectionId: "c", externalId: "issue" }, completion, linkGeneration: 1 },
+    { repositoryRef: { connectionId: "github", externalId: "octo/merged" }, state: "open" }, LATE);
+  seedRepositories(store, tracked.store);
+  await store.written();
+  const at = (time: string) => ({ firstSeenAt: time, lastSeenAt: time });
+  const seeded = { "octo/keel": at(EARLY), "octo/linked": at(LATE), "octo/merged": at(LATE) };
+  assert.deepEqual(await repositories(path), seeded);
+  tracked.commit("later", { role: "links", completion }, { links: [link("octo/added-after#1")] }, LATE);
+  const rerun = new ArchitectureStore(path, message => assert.fail(message));
+  seedRepositories(rerun, tracked.store);
+  await rerun.written();
+  assert.deepEqual(await repositories(path), seeded);
+});
+
+void test("a tracked-work store that cannot open or be read leaves no marker, so the next start seeds", async context => {
+  const { path, store, diagnostics } = await scratch(context);
+  seedRepositories(store, undefined);
+  seedRepositories(store, { repositoryReads: () => { throw new Error("Tracked work row unreadable"); } });
+  await store.written();
+  await assert.rejects(readFile(path), { code: "ENOENT" });
+  assert.equal(diagnostics.length, 3);
+  seedRepositories(store, { repositoryReads: source => source === "links" ? [{ repository: REPOSITORY, at: EARLY }] : [] });
+  await store.written();
+  assert.deepEqual(await repositories(path), seen(EARLY));
 });
