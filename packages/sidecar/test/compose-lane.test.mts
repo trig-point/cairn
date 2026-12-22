@@ -16,6 +16,7 @@ import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, decodeSocketT
 import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
+import { TerminalRecord } from "../src/terminal-record.ts";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar } from "../src/compose.ts";
 import { fleetGatewayCaPath } from "../src/fleet-model-gateway.ts";
@@ -133,6 +134,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     diagnostics?: string[];
     parentSet?: true;
     autoCloseConfig?: unknown;
+    terminalPane?: true;
     savedLanes?: readonly (object | undefined)[];
     killTiming?: Partial<CairnConfig["kill"]>;
     minimumActionBudgetMs?: number;
@@ -161,6 +163,13 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   if (report?.autoCloseConfig !== undefined) Object.assign(config.sidecar, { laneAutoClose: report.autoCloseConfig });
   if (report?.killTiming !== undefined) Object.assign(config.kill, report.killTiming);
   if (report?.minimumActionBudgetMs !== undefined) config.sidecar.uplink.minimumActionBudgetMs = report.minimumActionBudgetMs;
+  if (report?.terminalPane) {
+    const record = new TerminalRecord({ path: `${config.sidecar.fleet!.statePath}.terminals.sqlite`, diagnostics: () => undefined });
+    record.insertPending({ id: "seeded", nodeId: LANE_NODE_ID, folder: "/repo", label: "shell", openDeadline: 0 });
+    record.markOpen("seeded", { workspaceId: "lane-target-workspace", paneId: PANE_ID, terminalId: "lane-target-terminal" });
+    record.insertPending({ id: "removed", nodeId: "removed-member", folder: "/repo", label: "shell", openDeadline: 0 });
+    record.close();
+  }
   const savedLanes = (report?.savedLanes ?? []).filter(row => row !== undefined);
   if (savedLanes.length > 0) {
     await mkdir(join(root, "state"));
@@ -403,6 +412,26 @@ void test("privileged routes refuse a different Access user, a token and an expi
       requests.map(({ type, refusal }) => [type, refusal ?? "unauthorized"]).sort());
   }
 }));
+
+void test("a composed sidecar keeps a recorded terminal's pane for the operator", async (context) => {
+  const diagnostics: string[] = [];
+  const world = await startWorld(context, { usage: true }, { terminalPane: true, diagnostics });
+  const lane = await openLane(world);
+  const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  const claim = { type: "lease.claim", requestId: "claim", nodeId: LANE_NODE_ID, sessionId: SESSION_ID };
+  lane.socket.send(JSON.stringify(claim));
+  await waitFor(() => lane.messages.some(message => "requestId" in message && message.requestId === "claim"), "the lane's reply");
+  assert.partialDeepStrictEqual(lane.messages.find(message => "requestId" in message && message.requestId === "claim"),
+    { type: "error", code: "unauthorized", message: "Operator sign-in required" });
+  assert.ok(diagnostics.some(line => line.includes("is a plain terminal")));
+  browser.socket.send(JSON.stringify(claim));
+  await waitFor(() => replyTo(browser.messages, "claim", "lease.granted") !== undefined, "the operator's lease");
+  // Removed from the fleet and perhaps added again: its shells keep running, so the row stays.
+  const database = new DatabaseSync(`${world.config.sidecar.fleet!.statePath}.terminals.sqlite`, { readOnly: true });
+  const kept = database.prepare("SELECT node_id FROM terminals ORDER BY node_id").all().map(row => row.node_id);
+  database.close();
+  assert.deepEqual(kept, [LANE_NODE_ID, "removed-member"]);
+});
 
 function replyTo(messages: readonly ServerMessage[], requestId: string, type: string): ServerMessage | undefined {
   return messages.find((message) => message.type === type && "requestId" in message && message.requestId === requestId);

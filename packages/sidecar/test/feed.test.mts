@@ -116,6 +116,28 @@ void test("metadata cannot keep an empty Fleet roster fresh", (context) => {
   assert.deepEqual(consumer.liveFleetInventory(source.nodeId), { agents: [], panes: new Set() });
 });
 
+void test("a feed status says whether the roster has arrived and is published again when it does", context => {
+  const source = new ScriptedFeedSource("fixture");
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 100 });
+  context.after(() => consumer.close());
+  const seen: unknown[] = [];
+  consumer.subscribe(({ message }) => {
+    if (message.type === "agent.feed.status") seen.push([message.status, message.rosterComplete]);
+    else if (message.type === "agent.state") seen.push(message.type);
+  });
+  const list = { event: "agent.list", agents: [rawAgent("listed")] } as const;
+  source.open();
+  source.emit(list);
+  source.emit(list);
+  source.close("connector gone");
+  source.open();
+  source.emit({ event: "agent.list", agents: [] });
+  assert.deepEqual(seen, [
+    ["feed-unavailable", undefined], ["feed-available", false], "agent.state", ["feed-available", true],
+    ["feed-unavailable", undefined], ["feed-available", false], ["feed-available", true],
+  ]);
+});
+
 void test("fresh Fleet inventory retains an unclassified pane until it disappears", context => {
   const source = new ScriptedFeedSource("fixture");
   const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 100 });

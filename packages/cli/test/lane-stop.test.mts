@@ -207,6 +207,15 @@ void test("an offline machine exits 5 and is named, from its feed or from the pl
   const unnamed = await run(["build-1"], { feeds: [feed(HERE, "feed-available"), feed(THERE, "feed-unavailable")], roster });
   assert.deepEqual([unnamed.code, unnamed.warned, kills(unnamed.fake)], [5, ["cairn: machine-b is offline; add --machine to stop a lane elsewhere"], []]);
   assert.equal((await run(["build-1", "--machine", HERE], { feeds: [feed(HERE, "feed-available"), feed(THERE, "feed-unavailable")], roster })).code, 0);
+  const pending = { ...feed(THERE, "feed-available"), rosterComplete: false };
+  const listless = "cairn: machine-b's agent list has not arrived; retry";
+  for (const [args, feeds, line] of [[["review-1", "--machine", THERE], [feed(HERE, "feed-available"), pending], listless],
+    [["build-1"], [feed(HERE, "feed-available"), pending], listless],
+    [["build-1"], [{ ...feed(HERE, "feed-available"), rosterComplete: false }, feed(THERE, "feed-unavailable")],
+      "cairn: machine-b is offline; add --machine to stop a lane elsewhere"]] as const) {
+    const waiting = await run(args, { feeds, roster });
+    assert.deepEqual([waiting.code, waiting.warned, kills(waiting.fake)], [5, [line], []], line);
+  }
   for (const code of ["machine-not-connected", "feed-unavailable"] as const) {
     const refused = await run(["review-1"], { kill: kill => [{ type: "error", requestId: kill.requestId, code, message: "Node machine-b is gone" }] });
     assert.deepEqual([refused.code, refused.warned], [5, [`cairn: machine-b is offline (${code})`]], code);

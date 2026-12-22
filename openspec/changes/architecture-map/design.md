@@ -71,13 +71,13 @@ The page links each pointer to the file on GitHub's main branch.
 
 ### 5. The check: one validator, a runner, and two places it runs
 
-The model's shape is defined once, as a TypeScript type and a small hand-written validator in the web feature folder. The validator imports no Node built-ins, so the page can use it. A runner under `apps/web/test/support/` reads the model and the pointed-at files from a checkout and calls the validator. The tests live in `apps/web/test/`. None of these paths names "fixture", so a change to them selects only the web package and its dependents.
+The model's shape is defined once, as a TypeScript type and a small hand-written validator in the browser-safe `@cairn/contract/architecture` subpath. The validator imports no Node built-ins, so the page can use it, and the host runs the same one on other repositories' maps. A runner under `apps/web/test/support/` reads the model and the pointed-at files from a checkout and calls the validator. The check's tests live in `packages/contract/test/`.
 
 The check fails, naming each problem, on: a repeated or non-kebab-case id; a kind outside its closed set; a parent of the wrong kind (the table in decision 2); a missing parent or connection end; a connection end that has parts; a connection label over 60 characters; a description over 120 characters; a library list on a box that is not a program; a box or connection with no pointer; an empty symbol; a pointer to a missing file; a pointer whose symbol does not appear in its file. It reads files with explicit line-ending handling, so a file with CRLF line endings gives the same result as the same file with LF.
 
 It runs in two places:
 
-- On pull requests, its in-memory cases run with the web package's tests: one model it accepts and one it rejects for each rule, read through an in-memory file reader.
+- On pull requests, its in-memory cases run with the contract package's tests: one model it accepts and one it rejects for each rule, read through an in-memory file reader.
 - Nightly, the runner checks the real model against the real code on main. The operator chose nightly.
 
 This departs from the AGENTS.md rule that a guard check which cannot run in memory also runs "when its inputs change". The real check's inputs are the model and every file it points at, which is nearly every PR; running it there would fail unrelated PRs whenever a rename anywhere broke a pointer. The operator's nightly choice is the recorded waiver, and the AGENTS.md rule in task 1.2 tells an author who edits the model to run the runner locally.

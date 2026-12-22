@@ -42,11 +42,11 @@ void test("a sessionless Codex needs its empty prompt before input is ready", as
         harness.source.emit(agentList([waitingAgent("working", {
           agent: "codex", agent_session: null, interactive_ready: true, state_change_seq: sequence,
         })]));
-        const pending = harness.messages.at(-1)?.message;
+        const pending = harness.stateFrames().at(-1)?.message;
         assert.ok(pending?.type === "agent.state");
         if (sequence > 0) assert.equal(pending.inputReady, false, `read ${sequence} has no current prompt evidence`);
         await clock.flush();
-        const observed = harness.messages.at(-1)?.message;
+        const observed = harness.stateFrames().at(-1)?.message;
         assert.ok(observed?.type === "agent.state");
         assert.equal(observed.state, "starting");
         assert.equal(observed.sessionId, null);
@@ -59,7 +59,7 @@ void test("a sessionless Codex needs its empty prompt before input is ready", as
       harness.source.emit(agentList([waitingAgent("working",
         { agent: "codex", agent_session: null, interactive_ready: true, state_change_seq: screens.length - 1 })]));
       await clock.advance(QUESTION_TRACKING_INTERVAL_MS);
-      const recovered = harness.messages.at(-1)?.message;
+      const recovered = harness.stateFrames().at(-1)?.message;
       assert.ok(recovered?.type === "agent.state" && recovered.inputReady === true, "a dismissed dialog is noticed after discovery expires without a status or sequence change");
     } finally {
       harness.close();

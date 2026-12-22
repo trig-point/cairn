@@ -89,14 +89,48 @@ function permittedClaudeTools(event: Json, tools: readonly string[]): boolean {
     ["plugins", "skills"].every(key => Array.isArray(event[key]) && event[key].length === 0);
 }
 
-function claudeToolEvent(event: Json, tools: readonly string[]): boolean {
-  if (event.type === "system" && typeof event.subtype === "string" && event.subtype.startsWith("hook_")) return true;
+// Names come from the CLI's own event and end up in a seat's reason, so they are cleaned and capped.
+function surprise(kind: string, name: unknown): string {
+  return `${kind} ${Array.from(String(name).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "")).slice(0, 64).join("")}`;
+}
+
+function listed(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+/** Says why a start event that permittedClaudeTools rejected was rejected. */
+function claudeInitSurprises(event: Json, tools: readonly string[]): string[] {
+  const offered = listed(event.tools);
+  const servers = listed(event.mcp_servers).map(record);
+  const found = [
+    ...listed(event.plugins).map(item => surprise("plugin", record(item)?.source ?? record(item)?.name ?? item)),
+    ...listed(event.skills).map(item => surprise("skill", record(item)?.name ?? item)),
+    ...offered.filter(tool => !tools.includes(String(tool))).map(tool => surprise("tool", tool)),
+    ...servers.filter(server => tools.length === 0 || server?.name !== committedServerName || server.status !== "connected")
+      .map(server => surprise("MCP server", server?.name)),
+    ...tools.filter(tool => !offered.includes(tool)).map(tool => surprise("missing tool", tool)),
+  ];
+  return found.length > 0 ? found : ["start event shape"];
+}
+
+function claudeEventSurprises(event: Json, tools: readonly string[]): string[] {
+  if (event.type === "system" && typeof event.subtype === "string" && event.subtype.startsWith("hook_")) return [surprise("hook event", event.subtype)];
   const content = record(event.message)?.content;
-  return event.type === "assistant" && Array.isArray(content) && content.some((item) => {
-    const event = record(item);
-    if (event?.type === "tool_use" || event?.type === "mcp_tool_use") return !tools.includes(String(event.name));
-    return event?.type === "server_tool_use";
+  if (event.type !== "assistant" || !Array.isArray(content)) return [];
+  return content.flatMap((item) => {
+    const use = record(item);
+    const called = use?.type === "server_tool_use" ||
+      (use?.type === "tool_use" || use?.type === "mcp_tool_use") && !tools.includes(String(use.name));
+    return called ? [surprise("tool", use.name)] : [];
   });
+}
+
+function unqualifiedReason(found: ReadonlySet<string>, startMissing: boolean): string {
+  const surprises = startMissing ? new Set([...found, "missing start event"]) : found;
+  const base = "CLI tool configuration is unqualified";
+  if (surprises.size === 0) return base;
+  const more = surprises.size > 5 ? `, and ${surprises.size - 5} more` : "";
+  return `${base}: ${[...surprises].slice(0, 5).join(", ")}${more}`;
 }
 
 function codexToolEvent(event: Json, tools: readonly string[]): boolean {
@@ -186,14 +220,20 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   let toolFailureCount = 0;
   let unexpectedTools = false;
   let claudeInit = false;
+  const surprises = new Set<string>();
   function validateToolSurface(event: Json): void {
     if (cli === "codex") unexpectedTools ||= codexToolEvent(event, tools);
     if (cli !== "claude") return;
     if (event.type === "system" && event.subtype === "init") {
-      unexpectedTools ||= claudeInit || !permittedClaudeTools(event, tools);
+      if (claudeInit) surprises.add("second start event");
+      if (!permittedClaudeTools(event, tools)) for (const found of claudeInitSurprises(event, tools)) surprises.add(found);
       claudeInit = true;
     }
-    unexpectedTools ||= claudeToolEvent(event, tools);
+    for (const found of claudeEventSurprises(event, tools)) surprises.add(found);
+    unexpectedTools ||= surprises.size > 0;
+  }
+  function startMissing(code: number | null): boolean {
+    return cli === "claude" && !claudeInit && code === 0;
   }
   function readMuse(event: Json): void {
     const kind = event.payload_type;
@@ -255,8 +295,8 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
       }
     },
     finish(exit): SeatOutcome {
-      if (unexpectedTools || (toolFree && (exit.droppedRow || (cli === "claude" && !claudeInit && exit.code === 0)))) {
-        return { status: "unavailable", reason: "CLI tool configuration is unqualified" };
+      if (unexpectedTools || (toolFree && (exit.droppedRow || startMissing(exit.code)))) {
+        return { status: "unavailable", reason: unqualifiedReason(surprises, startMissing(exit.code)) };
       }
       if (failed || exit.code !== 0) {
         const blocked = subscriptionFailure(exit.code, exit.diagnostic);

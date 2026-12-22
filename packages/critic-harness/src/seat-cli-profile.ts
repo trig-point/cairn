@@ -94,6 +94,8 @@ export const claudeSettings = JSON.stringify({ disableAllHooks: true, enableAllP
   "cc-plugin-privacy@builtin": false,
   "cc-plugin-plugin-authoring@builtin": false,
   "cc-plugin-verbs@builtin": false,
+  "cc-plugin-flag-gate@builtin": false,
+  "cc-plugin-flag@builtin": false,
 } });
 
 function absent(path: string): boolean {

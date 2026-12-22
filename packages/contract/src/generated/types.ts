@@ -1313,6 +1313,7 @@ export type AgentFeedStatusMessage = {
   machineName?: string | undefined;
   nodeId?: string | undefined;
   status: "feed-available" | "feed-unavailable";
+  rosterComplete?: boolean | undefined;
   reason?: string | undefined;
   unavailable?: "never-connected" | "offline" | "revoked" | "version-mismatch" | undefined;
   versionMismatch?: {

@@ -262,7 +262,11 @@ void test("composeSidecar wires an injected pane source and releases it on conne
   const temporaryDirectory = await mkdtemp(join(tmpdir(), "cairn-compose-injected-pane-test-"));
   const socketAddress = socketFixtureAddress(process.platform);
   const socketPath = socketAddress.socketPath;
-  const feedServer = new CompositionFeedServer(socketPath);
+  // A connection that is not the operator attaches by session only where the roster lists it.
+  const feedServer = new CompositionFeedServer(socketPath, { agents: [{
+    terminal_id: "compose-terminal", agent_status: "idle", agent: "claude", name: "compose", pane_id: "compose-pane",
+    workspace_id: "compose-workspace", agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "compose-session" },
+  }] });
   const provider = new CompositionPaneSourceProvider();
   await feedServer.ready();
   let sidecar: Awaited<ReturnType<typeof composeSidecar>> | undefined;
@@ -303,6 +307,11 @@ void test("composeSidecar wires an injected pane source and releases it on conne
       }
       messageWaiter(parsedMessage);
     });
+    socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "compose-injected-feed" }));
+    for (let listed = false; !listed;) {
+      const message = await readMessage();
+      listed = message.type === "agent.state" && message.sessionId === "compose-session";
+    }
     socket.send(JSON.stringify({
       type: "pane.attach",
       requestId: "compose-injected-attach",
@@ -310,7 +319,8 @@ void test("composeSidecar wires an injected pane source and releases it on conne
       sessionId: "compose-session",
       paneId: "compose-pane",
     }));
-    const attached = await readMessage();
+    let attached = await readMessage();
+    while (!attached.type.startsWith("pane.") && attached.type !== "error") attached = await readMessage();
     const snapshot = await readMessage();
     assert.equal(attached.type, "pane.attached");
     assert.equal(snapshot.type, "pane.snapshot");

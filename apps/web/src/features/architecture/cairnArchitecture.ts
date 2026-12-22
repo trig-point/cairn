@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import type { GroupedArchitectureModel } from "./model.ts";
+import type { GroupedArchitectureModel } from "@cairn/contract/architecture";
 
 // The web tsconfig cannot type a JSON import, so Vite inlines the file as text at build time.
 const files = import.meta.glob<string>("./cairn-architecture.json", { eager: true, query: "?raw", import: "default" });

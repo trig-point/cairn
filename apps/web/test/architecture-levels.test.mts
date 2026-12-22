@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { crumbSearch, drawLevel, layoutLevel, openParts, searchOf, sectionGaps, selectBox, trail, viewOf } from "../src/features/architecture/levels.ts";
-import type { ArchitectureModel, GroupedArchitectureModel } from "../src/features/architecture/model.ts";
+import { drawLevel, type ArchitectureModel, type GroupedArchitectureModel } from "@cairn/contract/architecture";
+import { crumbSearch, layoutLevel, openParts, searchOf, sectionGaps, selectBox, trail, viewOf } from "../src/features/architecture/levels.ts";
 
 const pointers = [{ path: "packages/sidecar/src/server.ts", symbol: "export async function handleUpgrade(" }];
 const box = (id: string, kind: ArchitectureModel["boxes"][number]["kind"], parent: string | null) => ({ id, kind, name: id, technology: "TypeScript", description: id, parent, pointers });

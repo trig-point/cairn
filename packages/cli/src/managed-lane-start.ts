@@ -92,16 +92,19 @@ function liveAgents(messages: readonly ServerMessage[]): FleetAgent[] {
   return [...agents.values()];
 }
 
-type FleetFeed = "available" | "down" | "unknown";
+type FleetFeed = "available" | "pending" | "down" | "unknown";
 export type FleetRoster = Readonly<{ agents: FleetAgent[]; feed(node: string): FleetFeed }>;
 
 export function readFleetRoster(history: readonly ServerMessage[], localNode: string): FleetRoster {
-  const latest = new Map<string, string>();
-  for (const message of history) if (message.type === "agent.feed.status" && message.nodeId !== undefined) latest.set(message.nodeId, message.status);
+  const latest = new Map<string, "available" | "pending" | "down">();
+  for (const message of history) {
+    if (message.type !== "agent.feed.status" || message.nodeId === undefined) continue;
+    // Only an explicit false: an older sidecar sends no flag, and every named parent would be refused.
+    latest.set(message.nodeId, message.status !== "feed-available" ? "down" : message.rosterComplete === false ? "pending" : "available");
+  }
   // The plane sends a status for every machine it holds, so any other machine without one is unknown to it.
   // This machine, or an empty status stream, proves nothing and counts as down.
-  const feed = (node: string): FleetFeed => latest.get(node) === "feed-available" ? "available"
-    : latest.has(node) || node === localNode || latest.size === 0 ? "down" : "unknown";
+  const feed = (node: string): FleetFeed => latest.get(node) ?? (node === localNode || latest.size === 0 ? "down" : "unknown");
   return { agents: liveAgents(history), feed };
 }
 
@@ -117,7 +120,7 @@ export function findNamedParent({ agents, feed }: FleetRoster, name: string, ord
       return parent === undefined ? { outcome: "ambiguous", node } : { outcome: "found", parent };
     }
     const status = feed(node);
-    if (status === "down") return { outcome: "feed-unavailable", node };
+    if (status === "down" || status === "pending") return { outcome: "feed-unavailable", node };
     if (status === "unknown") return { outcome: "unknown-machine", node };
   }
   return { outcome: "not-found" };

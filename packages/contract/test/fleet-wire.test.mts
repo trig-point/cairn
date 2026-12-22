@@ -853,7 +853,12 @@ const agentStartResultArbitrary: fc.Arbitrary<AgentStartActionResult> = fc.tuple
     { identity: "unrecorded" as const, identityReason: "session-already-listed" as const },
     { identity: "unrecorded" as const, identityReason: "no-store" as const },
   ),
-).map(([result, identity]) => ({ ...result, ...identity }));
+  fc.oneof(
+    fc.constant({}),
+    fc.tuple(fc.stringMatching(/^[a-z0-9]([a-z0-9-]{0,10}[a-z0-9])?$/), fc.stringMatching(/^[a-z0-9_-]{1,20}$/))
+      .map(([owner, name]) => ({ repository: `${owner}/${name}` })),
+  ),
+).map(([result, identity, repository]) => ({ ...result, ...identity, ...repository }));
 const paneOccupancyResultArbitrary: fc.Arbitrary<PaneOccupancyActionResult> = fc.record({
   status: fc.constantFrom("empty" as const, "occupied" as const, "unknown" as const),
 });

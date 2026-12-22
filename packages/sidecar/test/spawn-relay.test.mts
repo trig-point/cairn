@@ -311,6 +311,15 @@ void test("the relay prefers the source parent, falls back to the target and nam
   assert.equal((await relay.relay("source", { ...frame, parentName: "unnamed agent (pane)" }, new AbortController().signal)).outcome, "refused");
   assert.equal((await relay.relay("source", { ...frame, parentName: "display label" }, new AbortController().signal)).outcome, "refused");
 });
+void test("a relayed parent name never attaches a lane to a plain terminal's agent", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options, state, calls } = harness();
+  options.feed.getRoster = () => [{ nodeId: "source", message: { ...state("parent-source", "waiting"), agentName: "parent" } }];
+  const relay = new SpawnRelay({ ...options, parentAllowed: () => false });
+  assert.deepEqual(await relay.relay("source", { ...frame, parentName: "parent" }, new AbortController().signal),
+    { relay: 1, outcome: "refused", code: "parent-not-found", message: "Searched machines source and target (not dispatched)" });
+  assert.equal(calls.length, 0);
+});
+
 void test("a named parent search ends with a retry line at a searched machine whose feed is down", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
   const { options, state, calls } = harness(undefined, "session", { ...spawned, parentAgentId: "target-parent" });
   const parent = (nodeId: string, agentId: string) => ({ nodeId, message: { ...state(agentId, "waiting"), agentName: "parent", agentId } });

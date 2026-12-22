@@ -1421,6 +1421,7 @@ export const agentFeedStatusSchema = zod.object({
   "machineName": zod.string().regex(new RegExp("^(?=.{1,64}$)[A-Za-z0-9._-](?:[A-Za-z0-9 ._-]*[A-Za-z0-9._-])?$", "u")).optional(),
   "nodeId": zod.string().min(1).optional(),
   "status": zod.enum(["feed-available", "feed-unavailable"]),
+  "rosterComplete": zod.boolean().optional(),
   "reason": zod.string().min(1).optional(),
   "unavailable": zod.enum(["never-connected", "offline", "revoked", "version-mismatch"]).optional(),
   "versionMismatch": zod.object({

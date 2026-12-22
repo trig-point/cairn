@@ -135,15 +135,16 @@ void test("a daemon feed flap recovers without cycling the control connection", 
         "the agent list forwarded after recovery to reach the consumer",
       );
       // The consumer announces a machine absent before it has ever been heard from, so the flap is
-      // the last three transitions rather than the whole list.
+      // the last four statuses rather than the whole list.
       assert.deepEqual(
-        seen.filter((entry) => entry.startsWith("agent.feed.status")).slice(-3),
+        seen.filter((entry) => entry.startsWith("agent.feed.status")).slice(-4),
         [
           "agent.feed.status:feed-available",
           "agent.feed.status:feed-unavailable",
           "agent.feed.status:feed-available",
+          "agent.feed.status:feed-available",
         ],
-        "the machine reports available, unavailable, available",
+        "the machine reports available, unavailable, then available before and after its list",
       );
       assert.equal(
         seen.lastIndexOf("agent.state") > seen.lastIndexOf("agent.feed.status:feed-unavailable"),

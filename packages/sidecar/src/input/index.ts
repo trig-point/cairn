@@ -41,6 +41,7 @@ import {
   type SessionInputMessage,
   type SessionPromptMessage,
 } from "@cairn/contract";
+import { codexPasteMarker, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
 import { readComposer } from "@cairn/connector";
 import { PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
@@ -470,12 +471,20 @@ function normalizePaneText(text: string): string {
     .trim();
 }
 
+const CODEX_PLACEHOLDER = "Ask Codex to do anything";
+
 /** The active input box's text, or undefined when the box cannot be found on the screen. */
 function paneInputText(paneText: string): string | undefined {
   const lines = paneText
     .replace(ANSI_ESCAPE_SEQUENCE_PATTERN, "")
     .replace(C1_CSI_SEQUENCE_PATTERN, "")
     .split(/\r?\n/u);
+  const codexRows = codexRuledDraftRows(lines);
+  if (codexRows !== undefined) {
+    const draft = normalizePaneText(codexRows.map((row) => row.trimStart()).join(""));
+    // Pane reads are plain text, so the dim suggestion is known only by its words.
+    return draft === CODEX_PLACEHOLDER ? "" : draft;
+  }
   const footerIndex = lines.findLastIndex((line) => /\bContext\s+\d+%\s+used\b/u.test(line));
   if (footerIndex === -1 || lines.some((line) => /^\s*Select\b/iu.test(line))) {
     return undefined;
@@ -509,7 +518,10 @@ function paneInputText(paneText: string): string | undefined {
 /** Rows wrap at any column and a brief's own line breaks render as rows, so whitespace is dropped on both sides. */
 function inputHoldsPrompt(inputText: string, promptText: string): boolean {
   const compactPrompt = normalizePaneText(promptText).replace(/\s/gu, "");
-  return compactPrompt.length > 0 && inputText.replace(/\s/gu, "") === compactPrompt;
+  const compactInput = inputText.replace(/\s/gu, "");
+  const unescaped = promptText.replace(ANSI_ESCAPE_SEQUENCE_PATTERN, "").replace(C1_CSI_SEQUENCE_PATTERN, "");
+  return compactPrompt.length > 0
+    && (compactInput === compactPrompt || compactInput === codexPasteMarker(unescaped).replace(/\s/gu, ""));
 }
 
 /**

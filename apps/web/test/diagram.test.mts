@@ -92,7 +92,7 @@ void test("an older layout that succeeds late settles as superseded", async () =
   const [first, second] = started[0]?.requests ?? [];
   assert.ok(first !== undefined && second !== undefined);
   second.resolve(placed(second));
-  assert.deepEqual(await newer, { status: "ready", positions: new Map([["a", { x: 0, y: 0 }], ["b", { x: 300, y: 0 }], ["c", { x: 600, y: 0 }]]) });
+  assert.deepEqual(await newer, { status: "ready", positions: new Map([["a", { x: 0, y: 0 }], ["b", { x: 300, y: 0 }], ["c", { x: 600, y: 0 }]]), routes: new Map() });
   first.resolve(placed(first));
   assert.deepEqual(await older, { status: "superseded" });
 });
@@ -199,6 +199,30 @@ void test("Enter on a focused node opens it and Escape returns focus to the canv
   assert.deepEqual([opened, focusedCanvas], [["b"], 0]);
   press("Escape", focusedNode);
   assert.deepEqual([opened, focusedCanvas, prevented], [["b"], 1, 2]);
+});
+
+const bent = { startPoint: { x: 220, y: 20 }, bendPoints: [{ x: 250, y: 20 }, { x: 250, y: 90 }], endPoint: { x: 300, y: 90 } };
+
+void test("a layout carries each edge's route, and an edge whose route is missing or unreadable is left out of a ready layout", async () => {
+  const { started, layouts } = fakeEngines();
+  const pending = layouts.layout(nodes, [...edges, { id: "b-c", source: "b", target: "c" }, { id: "c-a", source: "c", target: "a" }], model.columnsPreset);
+  const request = started[0]?.requests[0];
+  assert.ok(request !== undefined);
+  const unreadable = { startPoint: { x: Number.NaN, y: 0 }, endPoint: { x: 300, y: 0 } };
+  const sections = [[{ id: "s1", ...bent }], [{ id: "s2", ...unreadable }], undefined, [{ id: "s4", ...bent }, { id: "s5", ...bent }]];
+  request.resolve({ ...placed(request), edges: (request.graph.edges ?? []).map((edge, index) => ({ ...edge, ...(sections[index] === undefined ? {} : { sections: sections[index] }) })) });
+  const outcome = await pending;
+  assert.ok(outcome.status === "ready");
+  assert.deepEqual([...outcome.routes], [["a-b", [bent.startPoint, ...bent.bendPoints, bent.endPoint]]]);
+});
+
+void test("an edge with a route is drawn along it, and one without is drawn as a marked direct curve", () => {
+  const markup = view({ status: "ready", nodes, edges, preset: model.columnsPreset, positions: new Map([["a", { x: 0, y: 0 }], ["b", { x: 300, y: 0 }], ["c", { x: 300, y: 100 }]]), routes: new Map([["a-b", [bent.startPoint, ...bent.bendPoints, bent.endPoint]]]) });
+  const drawn = [...markup.matchAll(/<g[^>]*class="react-flow__edge (?<classes>[^"]*)"[^>]*>(?:<path[^>]*?\sd="(?<path>[^"]*)")/gu)].map((match) => match.groups);
+  assert.deepEqual(drawn.map((edge) => edge?.classes?.includes("diagram-edge-direct")).sort(), [false, true]);
+  const routed = drawn.find((edge) => !edge?.classes?.includes("diagram-edge-direct"));
+  assert.equal(routed?.path, "M220,20 L250,20 L250,90 L300,90");
+  assert.match(drawn.find((edge) => edge !== routed)?.path ?? "", /C/u);
 });
 
 void test("the notice page carries each bundled license, its source and its notices", async () => {

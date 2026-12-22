@@ -8,6 +8,8 @@ import "../../src/styles.css";
 import { ArchitecturePage } from "../../src/app/pages/ArchitecturePage.tsx";
 import { validateArchitectureSearch } from "../../src/features/architecture/levels.ts";
 import { applyStoredUiZoom, followUiZoomAcrossTabs } from "../../src/features/settings/index.ts";
+import { MapView } from "../../src/features/tracked-work/map/MapView.tsx";
+import type { MapInput } from "../../src/shared/keel-map/keelMap.ts";
 
 const rootRoute = createRootRoute();
 const authenticatedRoute = createRoute({ getParentRoute: () => rootRoute, id: "_authenticated" });
@@ -18,4 +20,11 @@ export function mountArchitecture(container: HTMLElement): void {
   followUiZoomAcrossTabs();
   const router = createRouter({ routeTree: rootRoute.addChildren([authenticatedRoute.addChildren([pageRoute])]), history: createBrowserHistory() });
   createRoot(container).render(createElement(RouterProvider, { router } as never));
+}
+
+/** The Tracked Work map filling the window, inside one section so the line checks read it like an architecture section. */
+export function mountMap(container: HTMLElement, input: MapInput): void {
+  const frame = createElement("section", { "data-section": "", style: { display: "flex", flexDirection: "column", height: "100vh" } },
+    createElement(MapView, { input, notInKeel: 0, onOpenTask: () => undefined }));
+  createRoot(container).render(frame);
 }
