@@ -28,6 +28,7 @@ import {
   sendActionOnLeg,
   uplinkLegFromWebSocket,
   type ConnectorUplinkServer,
+  observeFrameForLeg,
 } from "../src/connector-uplink/server.ts";
 import {
   fakeObservations, scriptedFeedSource, startUplink, uplinkUrlFor,
@@ -996,4 +997,47 @@ void test("the connector answers a checkpoint over the admitted uplink", async (
       console.log(JSON.stringify(result));
     }
   }, "checkpoint connector round trip");
+});
+
+void test("an old connector is never sent a terminal action or an expected terminal id", async () => {
+  await withBoundedUplinkFixture(
+    (register) => buildActionRig(register),
+    async ({ server, control }) => {
+      const oldConnector = control(["pane.input"]);
+      const options = { deadline: Deadline.after(10_000, Date.now), fence: 3, daemonGeneration: 7, mutation: true };
+      for (const settlement of [
+        server.actionDispatcher.dispatch(CREDENTIAL.nodeId, "terminal.open", { id: "one", workingDirectory: "/work" }, options),
+        server.actionDispatcher.dispatch(CREDENTIAL.nodeId, "pane.input", { paneId: "pane-a", text: "ls", expectedTerminalId: "term-a" }, options),
+      ]) {
+        const refused = await awaitUplinkOperation(settlement, "old connector");
+        assert.equal(refused.outcome, "unsupported");
+        assert.equal(refused.outcome === "unsupported" ? refused.message : undefined, `Update Cairn on ${CREDENTIAL.nodeId}`);
+      }
+      assert.equal(actionRequests(oldConnector).length, 0);
+      const observe = { type: "connector.observe.open", observationId: "o", sessionId: "s", paneId: "p" } as const;
+      assert.equal(observeFrameForLeg({}, { ...observe, expectedTerminalId: "term-a" }), undefined);
+      assert.deepEqual(observeFrameForLeg({}, observe), observe);
+    },
+    "terminal support absent",
+  );
+});
+
+void test("a hello's terminals flag offers the terminal actions on that machine", async () => {
+  await withBoundedUplinkFixture(
+    (register) => buildActionRig(register),
+    async ({ server, memory }) => {
+      const socket = memory.dialRawLeg(CREDENTIAL.secret, "none");
+      assert.ok(socket !== undefined);
+      socket.send(serializeFrame({
+        type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf",
+        daemonProtocolVersion: 20, capabilities: ["pane.input"], terminals: true,
+      }));
+      socket.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+      while (server.offeredCapabilitiesFor(CREDENTIAL.nodeId).length === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      assert.deepEqual(server.offeredCapabilitiesFor(CREDENTIAL.nodeId), ["pane.input", "terminal.open", "terminal.list"]);
+    },
+    "terminals flag offered",
+  );
 });

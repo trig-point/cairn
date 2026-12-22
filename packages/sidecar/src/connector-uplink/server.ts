@@ -296,6 +296,7 @@ function acceptsCorpusWrite(leg: AdmittedLeg, frame: ConnectorCorpusWriteFrame):
 
 function applyPromptAndPlacementFlags(leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.hello" }>): void {
   if (frame.boundPrompt === true) leg.boundPrompt = true;
+  if (frame.terminals === true) leg.terminals = true;
   if (frame.managedPlacement === 1) leg.managedPlacement = 1;
 }
 
@@ -314,6 +315,7 @@ function actionCapabilitiesOf(frame: ConnectorHelloFrame): UplinkActionName[] {
     name !== "review-round.checkpoint" && name !== "bulk-move.hold" && name !== "review-round.write" && name !== "corpus.approval.read" && name !== "corpus.approval.save");
   const admitted: UplinkActionName[] = [...capabilities];
   if (frame.agentRename === true) admitted.push("agent.rename");
+  if (frame.terminals === true) admitted.push("terminal.open", "terminal.list");
   if (frame.reviewRoundWrite === true) admitted.push("review-round.write");
   if (frame.reviewRoundCheckpoint === REVIEW_ROUND_CHECKPOINT_VERSION) admitted.push("review-round.checkpoint");
   return admitted;
@@ -414,6 +416,7 @@ type AdmittedLeg = {
   managedRoutes?: ManagedRoutes | undefined;
   managedRouteCheck?: 1;
   boundPrompt?: true;
+  terminals?: true;
   managedPlacement?: 1;
   bulkMoveHold?: string | null;
   launchEnvironment: LaunchEnvironment | undefined;
@@ -2603,7 +2606,9 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       nodeId,
       leg,
       send: (frame) => {
-        this.sendOn(leg, frame);
+        const sendable = observeFrameForLeg(leg, frame);
+        if (sendable === undefined) this.onDiagnostic(`Update Cairn on ${nodeId}`);
+        else this.sendOn(leg, sendable);
       },
     });
     this.providerUsage?.controlOpened(leg);
@@ -2694,6 +2699,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ...(frame.epochReason === undefined ? {} : { epochReason: frame.epochReason }),
     });
   }
+}
+
+/** An older connector ignores an expected terminal and would stream whatever holds the pane, so it is not asked. */
+export function observeFrameForLeg(leg: Readonly<{ terminals?: true }>, frame: SidecarToConnectorFrame): SidecarToConnectorFrame | undefined {
+  return frame.type === "connector.observe.open" && frame.expectedTerminalId !== undefined && leg.terminals !== true ? undefined : frame;
 }
 
 export function sendActionOnLeg(

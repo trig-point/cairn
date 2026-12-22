@@ -17,10 +17,15 @@ export type PaneResizeRequest = Readonly<{
   rows: number;
   /** The agent this size is for; a pane that holds another agent at flush time is not written. */
   occupant?: PaneOccupant;
+  /** The terminal a plain pane must still hold; it replaces the occupant check. */
+  expectedTerminalId?: string;
 }>;
 
 /** The pane's current agent as herdr lists it, or undefined when the pane holds none. */
 export type PaneOccupantReader = (paneId: string) => Promise<PaneOccupant | undefined>;
+
+/** The terminal herdr reports in a pane, or undefined when the pane is gone. */
+export type PaneTerminalReader = (paneId: string) => Promise<string | undefined>;
 
 export type PaneResizeApply = (request: PaneResizeRequest) => Promise<PaneResizeSettlement>;
 
@@ -46,6 +51,7 @@ export class PaneResizeNotAdmittedError extends Error {
 export type PaneResizeDebouncerOptions = Readonly<{
   apply: PaneResizeApply;
   readOccupant?: PaneOccupantReader;
+  readTerminalId?: PaneTerminalReader;
   debounceMs?: number;
   timer?: PaneResizeTimer;
 }>;
@@ -101,6 +107,7 @@ function defaultTimer(callback: () => void, delayMs: number): () => void {
 export class PaneResizeDebouncer {
   private readonly apply: PaneResizeApply;
   private readonly readOccupant: PaneOccupantReader | undefined;
+  private readonly readTerminalId: PaneTerminalReader | undefined;
   private readonly debounceMs: number;
   private readonly timer: PaneResizeTimer;
   private readonly pending = new Map<string, PendingResize>();
@@ -111,6 +118,7 @@ export class PaneResizeDebouncer {
   public constructor(options: PaneResizeDebouncerOptions) {
     this.apply = options.apply;
     this.readOccupant = options.readOccupant;
+    this.readTerminalId = options.readTerminalId;
     this.debounceMs = options.debounceMs ?? PANE_RESIZE_DEBOUNCE_MS;
     this.timer = options.timer ?? defaultTimer;
   }
@@ -174,6 +182,20 @@ export class PaneResizeDebouncer {
     }
   }
 
+  private async terminalRefusals(entry: PendingResize): Promise<ReadonlyMap<ResizeWaiter, string>> {
+    const checked = entry.waiters.filter((waiter) => waiter.request.expectedTerminalId !== undefined);
+    const paneId = checked[0]?.request.paneId;
+    if (paneId === undefined) return new Map();
+    let current: string | undefined;
+    try {
+      if (this.readTerminalId === undefined) return new Map(checked.map((waiter) => [waiter, "transport-failed"]));
+      current = await this.readTerminalId(paneId);
+    } catch {
+      return new Map(checked.map((waiter) => [waiter, "transport-failed"]));
+    }
+    return new Map(checked.filter((waiter) => waiter.request.expectedTerminalId !== current).map((waiter) => [waiter, "not-found"]));
+  }
+
   private async runFlush(
     entry: PendingResize,
     previous: Promise<void> | undefined,
@@ -184,11 +206,12 @@ export class PaneResizeDebouncer {
     // Read once the window has closed: a size queued for one agent must not reach a new agent
     // that took the pane meanwhile. herdr resizes by pane id alone, so the read-to-write gap remains.
     const occupancy = await this.readOccupancy(entry);
+    const replaced = await this.terminalRefusals(entry);
     // Admission is read here, after the window and with nothing awaited before the connection
     // opens, so a cancel or a fence raise during the wait turns its caller away unsent.
     const admitted: ResizeWaiter[] = [];
     for (const waiter of entry.waiters) {
-      const occupantVerdict = occupantRefusal(waiter.request, occupancy);
+      const occupantVerdict = replaced.get(waiter) ?? occupantRefusal(waiter.request, occupancy);
       if (occupantVerdict !== undefined) {
         waiter.reject(new PaneResizeNotAdmittedError(occupantVerdict));
         continue;

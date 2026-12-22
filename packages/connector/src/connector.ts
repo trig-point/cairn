@@ -666,7 +666,10 @@ export class FleetConnector {
             ? {}
             : { socketFactory: options.resizeSocketFactory }),
         });
-        const outcome = await (options.appliedPaneGeometry?.track(request.paneId, request, resize) ?? resize);
+        // A plain terminal has no viewer geometry to restore, so it keeps no applied record.
+        const tracked = request.expectedTerminalId === undefined
+          ? options.appliedPaneGeometry?.track(request.paneId, request, resize) : undefined;
+        const outcome = await (tracked ?? resize);
         return {
           kind: outcome.kind,
           ...(outcome.geometry === undefined
@@ -687,6 +690,7 @@ export class FleetConnector {
         const listing = await daemonClient.request(options.credential.nodeId, "agent.list", {}, "agent_list");
         return paneOccupantFromAgentList(listing, paneId);
       },
+      readTerminalId: async (paneId) => await this.readTerminalId(paneId),
       ...(options.resizeDebounceMs === undefined ? {} : { debounceMs: options.resizeDebounceMs }),
       ...(options.resizeTimer === undefined ? {} : { timer: options.resizeTimer }),
     });
@@ -1863,6 +1867,7 @@ export class FleetConnector {
     const managedStartAttempts = { ...reviewRound, ...receiptLookup, ...this.managedStartHello(control, supportsManagedStarts) };
     const corpusPublishApproval = corpusApprovalHello(control, this.options);
     const agentRename = this.actionExecutor?.servesAgentRename() === true ? { agentRename: true as const } : {};
+    const terminals = this.actionExecutor?.servesTerminals() === true ? { terminals: true as const } : {};
     // Offering this flag promises both a durable write and a fresh feed.
     const agentParentSet = this.options.daemonClient !== undefined && this.options.parentLinks !== undefined
       && this.options.feedSource.refresh !== undefined
@@ -1880,7 +1885,7 @@ export class FleetConnector {
     this.options.harness?.refresh();
     if (capabilities.length === 0) {
       return {
-        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...agentParentSet, ...bypass, ...resume, ...launchModels, ...launchStatus,
+        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...bypass, ...resume, ...launchModels, ...launchStatus,
         ...attachments, ...gatewayKey, ...gatewayCa, ...sessionStatus, ...harness,
       };
     }
@@ -1893,6 +1898,7 @@ export class FleetConnector {
       ...grouping,
       ...corpusPublishApproval,
       ...agentRename,
+      ...terminals,
       ...agentParentSet,
       ...bypass,
       ...resume,
@@ -2051,6 +2057,7 @@ export class FleetConnector {
     });
     this.feedUnsubscribe = this.options.feedSource.subscribe(
       (event: RawFeedEvent) => {
+        if (event.event === "pane.closed" || event.event === "pane.exited") this.actionExecutor?.paneEnded(event.data.pane_id);
         if (this.controlLink === link) {
           if (event.event === "agent.list") {
             this.latestAgentList = event;
@@ -2070,6 +2077,7 @@ export class FleetConnector {
       },
       {
         open: (generation) => {
+          this.actionExecutor?.forgetCheckedTerminals();
           if (this.controlLink === link) {
             this.options.daemonClient?.setFeedGeneration?.(generation);
           }
@@ -2271,7 +2279,7 @@ export class FleetConnector {
       return;
     }
     if (frame.type === "connector.observe.open") {
-      void this.openObservation(frame.observationId, frame.paneId, frame.geometry);
+      void this.openObservation(frame.observationId, frame.paneId, frame.geometry, frame.expectedTerminalId);
       return;
     }
     if (frame.type === "connector.observe.refresh") {
@@ -2378,6 +2386,7 @@ export class FleetConnector {
     observationId: string,
     paneId: string,
     geometry: ObserverGeometry | undefined,
+    expectedTerminalId: string | undefined,
   ): Promise<void> {
     const superseded = this.book.get(observationId);
     if (superseded !== undefined) {
@@ -2499,6 +2508,21 @@ export class FleetConnector {
       if (leg.state !== "failed") this.book.move(leg, "closed", "the leg never opened");
       return;
     }
+    if (expectedTerminalId !== undefined) {
+      let current: string | undefined;
+      try {
+        current = await this.readTerminalId(paneId);
+      } catch (error: unknown) {
+        this.failLeg(leg, error instanceof Error ? error.message : String(error));
+        return;
+      }
+      // The read yields, so a close or a newer open may have ended this leg meanwhile.
+      if (leg.state !== "open") return;
+      if (current !== expectedTerminalId) {
+        this.failLeg(leg, "Another terminal holds this pane");
+        return;
+      }
+    }
     try {
       const geometryAtOpen = this.dialingGeometry.get(leg);
       this.dialingGeometry.delete(leg);
@@ -2512,6 +2536,19 @@ export class FleetConnector {
       // A resize can supersede the first baseline exactly as it supersedes a later one, and the
       // newer attempt holds the baseline: closing the leg here would kill a healthy session.
       this.reportReobserveOutcome(leg, error);
+    }
+  }
+
+  private async readTerminalId(paneId: string): Promise<string | undefined> {
+    const { daemonClient, credential } = this.options;
+    if (daemonClient === undefined) throw new Error("This connector has no daemon client to read a pane's terminal with");
+    try {
+      const { pane } = await daemonClient.request(credential.nodeId, "pane.get", { pane_id: paneId }, "pane_info");
+      const terminalId = (pane as Readonly<{ terminal_id?: unknown }> | undefined)?.terminal_id;
+      return typeof terminalId === "string" ? terminalId : undefined;
+    } catch (error: unknown) {
+      if (error instanceof HerdrDaemonResponseError && error.daemonError.code === "pane_not_found") return undefined;
+      throw error;
     }
   }
 

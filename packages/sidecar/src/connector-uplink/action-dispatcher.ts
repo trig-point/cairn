@@ -25,11 +25,18 @@ export type UplinkActionLeg = Readonly<{
   credentialGeneration: number;
   conditionalPaneClose?: true | undefined;
   boundPrompt?: true;
+  terminals?: true;
 }>;
 
 function supportsBoundPrompt(leg: UplinkActionLeg, action: UplinkActionName, payload: UplinkActionPayload<UplinkActionName>): boolean {
   return action !== "agent.prompt" || !("expectedAgent" in payload) || payload.expectedAgent === undefined
     || leg.boundPrompt === true;
+}
+
+/** An older connector drops an expected terminal ID while parsing and would write unchecked. */
+function needsTerminalSupport(action: UplinkActionName, payload: UplinkActionPayload<UplinkActionName>): boolean {
+  return action === "terminal.open" || action === "terminal.list"
+    || ("expectedTerminalId" in payload && payload.expectedTerminalId !== undefined);
 }
 
 type ActionBudgetRefusal = "deadline" | "budget-exhausted";
@@ -81,6 +88,8 @@ export type UplinkActionSettlement<TAction extends UplinkActionName> =
       outcome: "refused" | "unsupported";
       cause: UplinkActionSettlementCause;
       reason: UplinkRefusalReason | UplinkActionSettlementCause;
+      /** What the caller shows the operator, when the machine itself has to change. */
+      message?: string;
     }>
   | Readonly<{
       requestId: string;
@@ -292,6 +301,10 @@ export class UplinkActionDispatcher {
     const leg = this.resolveControlLeg(nodeId);
     if (leg === undefined) {
       return this.localSettlement(requestId, action, "refused", "no-control-connection", correlationId, startedAt);
+    }
+    if (needsTerminalSupport(action, payload) && leg.terminals !== true) {
+      return this.localSettlement(requestId, action, "unsupported", "unsupported", correlationId, startedAt)
+        .then((settlement) => ({ ...settlement, message: `Update Cairn on ${nodeId}` }));
     }
     const published = this.capabilities.get(nodeId);
     // Older connectors drop the close condition while parsing the request.

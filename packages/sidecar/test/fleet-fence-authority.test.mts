@@ -64,6 +64,8 @@ const EXPECTED_ROWS: ReadonlyArray<
   { action: "process.status", mutation: false, scope: "read", evidence: "none" },
   { action: "transcript.read", mutation: false, scope: "read", evidence: "none" },
   { action: "transcript.item.read", mutation: false, scope: "read", evidence: "none" },
+  { action: "terminal.open", mutation: true, scope: "spawn", evidence: "none" },
+  { action: "terminal.list", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.rename", mutation: true, scope: "lease", evidence: "none" },
   { action: "agent.parent.set", mutation: true, scope: "lease", evidence: "none" },
   { action: "agent.sessions.list", mutation: false, scope: "read", evidence: "none" },

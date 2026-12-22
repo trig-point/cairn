@@ -264,6 +264,8 @@ export const UPLINK_ACTION_NAMES = [
   "gateway.key.issue",
   "gateway.key.store",
   "gateway.keys.reconcile",
+  "terminal.open",
+  "terminal.list",
 ] as const;
 
 export type UplinkActionName = (typeof UPLINK_ACTION_NAMES)[number];
@@ -624,7 +626,7 @@ export type PaneReadActionPayload = Readonly<{
   paneId: string;
   source: PaneReadSource;
   lines: number;
-}>;
+}> & ExpectedTerminal;
 
 /**
  * The agent a resize was sized for, in herdr's terms: its terminal id and its usable session, or
@@ -639,8 +641,7 @@ export type PaneResizeActionPayload = Readonly<{
   paneId: string;
   columns: number;
   rows: number;
-  occupant: PaneOccupant;
-}>;
+}> & (Readonly<{ occupant: PaneOccupant; expectedTerminalId?: never }> | Readonly<{ expectedTerminalId: string; occupant?: never }>);
 
 /**
  * Sets herdr's agent name for the agent in this pane; the feed carries the new name back. The
@@ -1019,7 +1020,7 @@ export type CorpusDiscardActionResult =
 export type TextInputActionPayload = Readonly<{
   paneId: string;
   text: string;
-}>;
+}> & ExpectedTerminal;
 
 /**
  * An operator prompt. With attachments, the connector writes each image under its state root,
@@ -1040,7 +1041,22 @@ export type PromptInputActionPayload = Readonly<{
 export type KeysInputActionPayload = Readonly<{
   paneId: string;
   keys: readonly string[];
+}> & ExpectedTerminal;
+
+/** When set, the pane is used only while Herdr still reports this terminal in it. */
+export type ExpectedTerminal = Readonly<{ expectedTerminalId?: string }>;
+
+export type TerminalOpenActionPayload = Readonly<{ id: string; workingDirectory: string }>;
+export type TerminalOpenActionResult = Readonly<{ workspaceId: string; paneId: string; terminalId: string }>;
+export type TerminalPaneRef = Readonly<{ paneId: string; terminalId: string }>;
+export type TerminalListActionPayload = Readonly<{ panes: readonly TerminalPaneRef[] }>;
+export type TerminalListActionResult = Readonly<{
+  terminals: readonly (TerminalOpenActionResult & Readonly<{ id: string }>)[];
+  /** One entry per asked pane: "replaced" means another terminal now holds the pane ID. */
+  panes: readonly Readonly<{ paneId: string; state: (typeof TERMINAL_PANE_STATES)[number] }>[];
 }>;
+const TERMINAL_PANE_STATES = ["live", "replaced", "gone"] as const;
+const TERMINAL_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/u;
 
 export type DirectoryListActionPayload = Readonly<{
   relativePath: string;
@@ -1189,7 +1205,7 @@ type UplinkActionRequest =
   | Readonly<{ action: "pane.keys"; payload: KeysInputActionPayload }>
   | Readonly<{
     action: "pane.close";
-    payload: PaneTargetActionPayload & Readonly<{
+    payload: PaneTargetActionPayload & ExpectedTerminal & Readonly<{
       requireEmpty?: boolean;
       processCapture?: Omit<PaneProcessesActionPayload, "paneId">;
     }>;
@@ -1200,6 +1216,8 @@ type UplinkActionRequest =
   | Readonly<{ action: "gateway.key.issue"; payload: GatewayKeyIssueActionPayload }>
   | Readonly<{ action: "gateway.key.store"; payload: GatewayKeyStoreActionPayload }>
   | Readonly<{ action: "gateway.keys.reconcile"; payload: GatewayKeysReconcileActionPayload }>
+  | Readonly<{ action: "terminal.open"; payload: TerminalOpenActionPayload }>
+  | Readonly<{ action: "terminal.list"; payload: TerminalListActionPayload }>
   | Readonly<{ action: "corpus.write"; payload: CorpusWriteActionPayload }>
   | Readonly<{ action: "review-round.write"; payload: ReviewRoundWrite }>
   | Readonly<{ action: "review-round.checkpoint"; payload: ReviewRoundCheckpointRequest | Readonly<{ invalid: true }> }>
@@ -1487,6 +1505,8 @@ type UplinkSuccessfulActionReply =
       outcome: "ok";
       result: GatewayKeysReconcileActionResult;
     }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "terminal.open"; outcome: "ok"; result: TerminalOpenActionResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "terminal.list"; outcome: "ok"; result: TerminalListActionResult }>)
   | (UplinkActionReplyBase & Readonly<{
       action: "workspace.create";
       outcome: "ok";
@@ -1681,6 +1701,8 @@ export type ConnectorHelloFrame = Readonly<{
    * would refuse the unknown action name and drop the whole hello.
    */
   agentRename?: true;
+  /** Present when terminal actions and expected terminal IDs are honored; kept out of capabilities like agentRename. */
+  terminals?: true;
   boundPrompt?: true;
   corpusPublishApprovalAccess?: true;
   /** Older sidecars reject new names in the capabilities array. */
@@ -1882,7 +1904,7 @@ type ObserveOpenFrame = Readonly<{
   sessionId: string;
   paneId: string;
   geometry?: UplinkGeometry;
-}>;
+}> & ExpectedTerminal;
 
 type ObserveRefreshFrame = Readonly<{
   type: "connector.observe.refresh";
@@ -2301,6 +2323,57 @@ function optionalAgentRenameOf(record: Record<string, unknown>): true | undefine
   return value;
 }
 
+function optionalTerminalsOf(record: Record<string, unknown>): true | undefined {
+  const value = record.terminals;
+  if (value === undefined) return undefined;
+  if (value !== true) throw new UplinkWireError("Uplink frame field terminals must be true when present");
+  return value;
+}
+
+function expectedTerminalOf(record: Record<string, unknown>): ExpectedTerminal {
+  return record.expectedTerminalId === undefined ? {} : { expectedTerminalId: requiredString(record, "expectedTerminalId") };
+}
+
+function terminalIdOf(record: Record<string, unknown>): string {
+  const id = requiredString(record, "id");
+  if (!TERMINAL_ID_PATTERN.test(id)) throw new UplinkWireError("Uplink terminal id must be letters, digits or hyphens");
+  return id;
+}
+
+function terminalRefOf(value: unknown): TerminalOpenActionResult {
+  const record = asRecord(value, "Uplink terminal");
+  return { workspaceId: requiredString(record, "workspaceId"), paneId: requiredString(record, "paneId"), terminalId: requiredString(record, "terminalId") };
+}
+
+function listOf(value: unknown): readonly unknown[] {
+  if (!Array.isArray(value)) throw new UplinkWireError("Uplink terminal list must be an array");
+  return value;
+}
+
+function parseTerminalOpenPayload(value: unknown): TerminalOpenActionPayload {
+  const payload = asRecord(value, "Uplink terminal.open payload");
+  return { id: terminalIdOf(payload), workingDirectory: requiredString(payload, "workingDirectory") };
+}
+
+function parseTerminalListPayload(value: unknown): TerminalListActionPayload {
+  const payload = asRecord(value, "Uplink terminal.list payload");
+  return { panes: listOf(payload.panes).map((entry) => {
+    const pane = asRecord(entry, "Uplink terminal.list pane");
+    return { paneId: requiredString(pane, "paneId"), terminalId: requiredString(pane, "terminalId") };
+  }) };
+}
+
+function parseTerminalListResult(value: unknown): TerminalListActionResult {
+  const result = asRecord(value, "Uplink terminal.list result");
+  return {
+    terminals: listOf(result.terminals).map((entry) => ({ id: terminalIdOf(asRecord(entry, "Uplink terminal")), ...terminalRefOf(entry) })),
+    panes: listOf(result.panes).map((entry) => {
+      const pane = asRecord(entry, "Uplink terminal.list pane");
+      return { paneId: requiredString(pane, "paneId"), state: oneOf(pane, "state", TERMINAL_PANE_STATES, "Uplink terminal.list pane") };
+    }),
+  };
+}
+
 function optionalBypassOf(record: Record<string, unknown>): HelloBypass | undefined {
   const value = record.bypass;
   if (value === undefined) {
@@ -2701,6 +2774,7 @@ function parsePaneReadPayload(value: unknown): PaneReadActionPayload {
   }
   return {
     paneId: requiredString(payload, "paneId"),
+    ...expectedTerminalOf(payload),
     source,
     lines: requiredPositiveIntegerAtMost(
       payload,
@@ -2713,12 +2787,15 @@ function parsePaneReadPayload(value: unknown): PaneReadActionPayload {
 
 function parsePaneResizePayload(value: unknown): PaneResizeActionPayload {
   const payload = asRecord(value, "Uplink pane.resize payload");
-  return {
+  const size = {
     paneId: requiredString(payload, "paneId"),
     columns: requiredPaneResizeDimension(payload, "columns", "Uplink pane.resize payload"),
     rows: requiredPaneResizeDimension(payload, "rows", "Uplink pane.resize payload"),
-    occupant: parsePaneOccupant(payload.occupant),
   };
+  // A pane with an expected terminal is checked by that alone, so it names no agent.
+  return payload.expectedTerminalId === undefined
+    ? { ...size, occupant: parsePaneOccupant(payload.occupant) }
+    : { ...size, expectedTerminalId: requiredString(payload, "expectedTerminalId") };
 }
 
 function parsePaneOccupant(value: unknown): PaneOccupant {
@@ -2753,6 +2830,7 @@ function parseTextInputPayload(value: unknown): TextInputActionPayload {
   return {
     paneId: requiredString(payload, "paneId"),
     text: requiredText(payload, "text"),
+    ...expectedTerminalOf(payload),
   };
 }
 
@@ -2799,6 +2877,7 @@ function parseKeysInputPayload(value: unknown): KeysInputActionPayload {
   return {
     paneId: requiredString(payload, "paneId"),
     keys: requiredStringArray(payload, "keys"),
+    ...expectedTerminalOf(payload),
   };
 }
 
@@ -3195,7 +3274,7 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       const context = "Uplink pane.close processCapture";
       const payload = asRecord(record.payload, "Uplink pane.close payload");
       const requireEmpty = optionalBoolean(payload, "requireEmpty");
-      const target = { ...parsePaneTargetPayload(payload), ...(requireEmpty === undefined ? {} : { requireEmpty }) };
+      const target = { ...parsePaneTargetPayload(payload), ...expectedTerminalOf(payload), ...(requireEmpty === undefined ? {} : { requireEmpty }) };
       if (payload.processCapture === undefined) return { ...base, action, payload: target };
       const capture = asRecord(payload.processCapture, context);
       return { ...base, action, payload: { ...target, processCapture: {
@@ -3237,6 +3316,10 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseCorpusPromotePayload(record.payload) };
     case "corpus.discard":
       return { ...base, action, payload: parseCorpusDiscardPayload(record.payload) };
+    case "terminal.open":
+      return { ...base, action, payload: parseTerminalOpenPayload(record.payload) };
+    case "terminal.list":
+      return { ...base, action, payload: parseTerminalListPayload(record.payload) };
     case "pane.input":
       return { ...base, action, payload: parseTextInputPayload(record.payload) };
     case "agent.prompt":
@@ -4528,6 +4611,10 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
     }
     case "agent.start.attempt":
       return { type: "connector.action.reply", requestId, action, outcome, result: parseStartAttemptResult(record.result), ...replyTiming };
+    case "terminal.open":
+      return { type: "connector.action.reply", requestId, action, outcome, result: terminalRefOf(record.result), ...replyTiming };
+    case "terminal.list":
+      return { type: "connector.action.reply", requestId, action, outcome, result: parseTerminalListResult(record.result), ...replyTiming };
     case "workspace.create":
       return {
         type: "connector.action.reply",
@@ -4942,6 +5029,7 @@ function parseHelloFrame(
   const capabilities = optionalCapabilitiesOf(record);
   const grouping = optionalGroupingOf(record);
   const agentRename = optionalAgentRenameOf(record);
+  const terminals = optionalTerminalsOf(record);
   const bypass = optionalBypassOf(record);
   const resume = optionalResumeOf(record);
   const gatewayKey = optionalGatewayKeyReportOf(record);
@@ -4962,6 +5050,7 @@ function parseHelloFrame(
     ...(capabilities === undefined ? {} : { capabilities }),
     ...(grouping === undefined ? {} : { grouping }),
     ...(agentRename === undefined ? {} : { agentRename }),
+    ...(terminals === undefined ? {} : { terminals }),
     ...corpusHelloFlags(record),
     ...managedPlacementFlags(record),
     ...startLaunchProofField(record),
@@ -5355,6 +5444,7 @@ export function parseSidecarFrame(text: string, options: ParseSidecarFrameOption
       observationId: requiredString(record, "observationId"),
       sessionId: requiredString(record, "sessionId"),
       paneId: requiredString(record, "paneId"),
+      ...expectedTerminalOf(record),
     } as const;
     return record.geometry === undefined
       ? frame

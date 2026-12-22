@@ -108,7 +108,8 @@ void test("a resize before the first baseline keeps the session and its replacem
   }
 });
 
-function supersedeConnector(dialled: FakeSocket[], world: ReturnType<typeof fakeObservations>): FleetConnector {
+function supersedeConnector(dialled: FakeSocket[], world: ReturnType<typeof fakeObservations>,
+  extra: Partial<ConstructorParameters<typeof FleetConnector>[0]> = {}): FleetConnector {
   return new FleetConnector({
     uplinkUrl: "ws://127.0.0.1:1/connector",
     credential: CREDENTIAL,
@@ -130,10 +131,11 @@ function supersedeConnector(dialled: FakeSocket[], world: ReturnType<typeof fake
       return socket;
     },
     observationFactory: world.factory,
+    ...extra,
   });
 }
 
-function openControl(dialled: FakeSocket[]): FakeSocket {
+function openControl(dialled: FakeSocket[], open: { expectedTerminalId?: string } = {}): FakeSocket {
   const control = dialled[0];
   assert.ok(control !== undefined);
   control.open();
@@ -141,7 +143,7 @@ function openControl(dialled: FakeSocket[]): FakeSocket {
     type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0,
   }));
   control.receive(serializeFrame({
-    type: "connector.observe.open", observationId: OBSERVATION_ID, sessionId: "session-a", paneId: "w0P:p1",
+    type: "connector.observe.open", observationId: OBSERVATION_ID, sessionId: "session-a", paneId: "w0P:p1", ...open,
   }));
   return control;
 }
@@ -237,6 +239,29 @@ void test("a legacy observation id keeps its epoch across single-use closes, and
     // Reopening the marked ID makes any mistakenly retained epoch visible on the wire.
     open(singleUse);
     assert.equal(await baselineEpoch(), 1, "a closed single-use id left no epoch behind");
+  } finally {
+    await connector.stop();
+  }
+});
+
+void test("observe.open for a pane whose terminal_id changed fails without observing, and hello flags terminal support", async () => {
+  const dialled: FakeSocket[] = [];
+  const world = fakeObservations();
+  const connector = supersedeConnector(dialled, world, {
+    daemonClient: { request: async () => ({ pane: { terminal_id: "term-b" } }) },
+  });
+  try {
+    connector.start();
+    const control = openControl(dialled, { expectedTerminalId: "term-a" });
+    const hello = JSON.parse(control.sent[0]!) as { terminals?: true; capabilities?: string[] };
+    assert.equal(hello.terminals, true);
+    assert.deepEqual(hello.capabilities?.filter((name) => name.startsWith("terminal.")), []);
+    const session = dialled[1];
+    assert.ok(session !== undefined);
+    session.open();
+    await settle();
+    assert.equal(world.observations.length, 0);
+    assert.equal(control.sent.filter((text) => text.includes("connector.observation.failed")).length, 1);
   } finally {
     await connector.stop();
   }

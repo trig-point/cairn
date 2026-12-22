@@ -303,6 +303,7 @@ function actionWorld(
     startProcessReader?: ActionExecutorOptions["startProcessReader"];
     sessionLister?: ActionExecutorOptions["sessionLister"];
     platform?: NodeJS.Platform;
+    environment?: ActionExecutorOptions["environment"];
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
     reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
   }> = {},
@@ -358,6 +359,7 @@ function actionWorld(
     ...(options.refreshProfileEpoch === undefined ? {} : { refreshProfileEpoch: options.refreshProfileEpoch }),
     ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
     ...(options.platform === undefined ? {} : { platform: options.platform }),
+    ...(options.environment === undefined ? {} : { environment: options.environment }),
   });
   return {
     client,
@@ -4528,5 +4530,113 @@ void test("a disposable launch preserves the reserved roster entry and identity 
     const database = new DatabaseSync(startAttemptsPath(root, NODE_ID));
     try { assert.deepEqual(database.prepare("SELECT * FROM start_attempts").all(), []); }
     finally { database.close(); }
+  }
+});
+
+const terminalPane = { pane_id: "pane-t", terminal_id: "term-a", workspace_id: "ws-t" };
+const createdTerminal = { result: { type: "workspace_created", workspace: { workspace_id: "ws-t" }, root_pane: terminalPane } };
+
+void test("terminal.open succeeds with the relay down and starts held, while an agent workspace is still refused", async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-terminal-hold-"));
+  const store = new StartAttempts(root, NODE_ID);
+  context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  assert.equal(store.holdSource("move"), true);
+  const client = new FakeDaemonClient();
+  client.enqueue("workspace.create", createdTerminal);
+  const world = actionWorld(client, { startAttempts: store, githubLane: { githubLaneReady: () => false } });
+  world.executor.receive(actionRequest("terminal.open", { id: "one", workingDirectory: "/work" }, "open"), world.link);
+  await flushActionWork();
+  assert.deepEqual(successfulResult(world.link), { workspaceId: "ws-t", paneId: "pane-t", terminalId: "term-a" });
+  assert.deepEqual(client.calls[0]?.params, { cwd: "/work", label: "cairn-terminal-one", focus: false });
+  world.executor.receive(actionRequest("workspace.create", { workingDirectory: "/work", label: "lane" }, "agent"), world.link);
+  await flushActionWork();
+  assert.equal(replies(world.link)[1]?.outcome, "refused");
+  assert.equal(client.calls.length, 1);
+});
+
+const changedPaneWrites = [
+  ["pane.input", { paneId: "pane-t", text: "ls" }, "pane.send_text"],
+  ["pane.keys", { paneId: "pane-t", keys: ["enter"] }, "pane.send_keys"],
+  ["pane.read", { paneId: "pane-t", source: "visible", lines: 10 }, "pane.read"],
+  ["pane.close", { paneId: "pane-t" }, "pane.close"],
+  ["pane.resize", { paneId: "pane-t", columns: 100, rows: 30 }, "pane.resize"],
+] as const;
+
+void test("a pane whose terminal_id changed is never written to", async () => {
+  for (const [action, payload, write] of changedPaneWrites) {
+    const client = new FakeDaemonClient();
+    client.enqueue("pane.get", { result: { pane: { ...terminalPane, terminal_id: "term-b" } } });
+    client.enqueue(write, { result: { type: "ok", read: { text: "", truncated: false } } });
+    let applied = 0;
+    let flush = (): void => undefined;
+    const resize = new PaneResizeDebouncer({
+      apply: async () => { applied += 1; return { kind: "applied" }; },
+      readTerminalId: async () => "term-b",
+      timer: (callback) => { flush = callback; return () => undefined; },
+    });
+    const world = actionWorld(client, { resizePane: (request, admission) => resize.resize(request, admission) });
+    world.executor.receive(actionRequest(action, { ...payload, expectedTerminalId: "term-a" }, action), world.link);
+    await flushActionWork();
+    if (action === "pane.resize") { flush(); await flushActionWork(); }
+    assert.deepEqual(refusalReason(world.link), { code: "not-found" }, action);
+    assert.deepEqual(client.calls.filter(call => call.written && call.method !== "pane.get"), [], action);
+    assert.equal(applied, 0, action);
+  }
+});
+
+void test("input and keys read a pane's terminal once until the pane ends", async () => {
+  const client = new FakeDaemonClient();
+  for (let index = 0; index < 2; index += 1) client.enqueue("pane.get", { result: { pane: terminalPane } });
+  for (let index = 0; index < 2; index += 1) client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  const world = actionWorld(client);
+  const expected = { paneId: "pane-t", expectedTerminalId: "term-a" };
+  const send = async (action: "pane.input" | "pane.keys", requestId: string): Promise<void> => {
+    world.executor.receive(actionRequest(action, action === "pane.input" ? { ...expected, text: "a" } : { ...expected, keys: ["enter"] }, requestId), world.link);
+    await flushActionWork();
+  };
+  await send("pane.input", "first");
+  await send("pane.keys", "cached");
+  world.executor.paneEnded("pane-t");
+  await send("pane.input", "reread");
+  assert.deepEqual(client.calls.map(call => call.method), ["pane.send_text", "pane.get", "pane.send_keys", "pane.send_text", "pane.get"]);
+});
+
+void test("terminal.list joins marked workspaces with their panes and reports each asked pane", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("workspace.list", { result: { workspaces: [{ workspace_id: "ws-t", label: "cairn-terminal-one" }, { workspace_id: "ws-l", label: "lane" }] } });
+  client.enqueue("pane.list", { result: { panes: [terminalPane, { pane_id: "pane-l", terminal_id: "term-l", workspace_id: "ws-l" }] } });
+  const world = actionWorld(client);
+  world.executor.receive(actionRequest("terminal.list", { panes: [
+    { paneId: "pane-t", terminalId: "term-a" }, { paneId: "pane-l", terminalId: "term-old" }, { paneId: "pane-x", terminalId: "term-x" },
+  ] }, "list"), world.link);
+  await flushActionWork();
+  assert.deepEqual(successfulResult(world.link), {
+    terminals: [{ id: "one", workspaceId: "ws-t", paneId: "pane-t", terminalId: "term-a" }],
+    panes: [{ paneId: "pane-t", state: "live" }, { paneId: "pane-l", state: "replaced" }, { paneId: "pane-x", state: "gone" }],
+  });
+});
+
+void test("GH_CONFIG_DIR is set only when the pane would miss the Windows login", async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-terminal-gh-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const [bare, ownGh, appData, noLogin] = ["bare", "own", "appdata", "empty"].map(name => join(root, name)) as [string, string, string, string];
+  for (const directory of [bare, join(ownGh, "gh"), join(appData, "GitHub CLI"), noLogin]) mkdirSync(directory, { recursive: true });
+  const login = join(appData, "GitHub CLI");
+  const rows: [string, NodeJS.Platform, NodeJS.ProcessEnv, Record<string, string> | undefined][] = [
+    ["missing", "win32", { XDG_CONFIG_HOME: bare, APPDATA: appData }, { GH_CONFIG_DIR: login }],
+    ["own gh folder", "win32", { XDG_CONFIG_HOME: ownGh, APPDATA: appData }, undefined],
+    ["already set", "win32", { XDG_CONFIG_HOME: bare, APPDATA: appData, GH_CONFIG_DIR: "/mine" }, undefined],
+    ["no login", "win32", { XDG_CONFIG_HOME: bare, APPDATA: noLogin }, undefined],
+    ["no XDG", "win32", { APPDATA: appData }, undefined],
+    ["macOS", "darwin", { XDG_CONFIG_HOME: bare, APPDATA: appData }, undefined],
+  ];
+  for (const [name, platform, environment, expected] of rows) {
+    const client = new FakeDaemonClient();
+    client.enqueue("workspace.create", createdTerminal);
+    const world = actionWorld(client, { platform, environment });
+    world.executor.receive(actionRequest("terminal.open", { id: "one", workingDirectory: "/work" }, name), world.link);
+    await flushActionWork();
+    assert.deepEqual(client.calls[0]?.params.env, expected, name);
   }
 });
