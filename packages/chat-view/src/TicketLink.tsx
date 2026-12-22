@@ -4,7 +4,7 @@ import { createContext, useContext, useRef, useState, type ComponentProps, type 
 import { commitSubject } from "./commitHover.tsx";
 import { CompactHoverBox, DetailedHoverBox, type HoverView } from "./HoverBox.tsx";
 import { POPOVER_MOTION_CLASSES, useHoverPopover, usePopoverContainer } from "./hoverPopover.ts";
-import { ageText } from "./hoverParts.tsx";
+import { ageText } from "./ageText.ts";
 import type { HoverAnswer, HoverSubject } from "./hoverSubject.ts";
 import { pullRequestSubject } from "./pullRequestHover.tsx";
 import type { Reference } from "./references.ts";

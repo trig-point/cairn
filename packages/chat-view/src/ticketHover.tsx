@@ -2,7 +2,7 @@ import type { LinearTicket, LinearTicketRefusal } from "@cairn/contract";
 import { CircleDot, Ticket } from "lucide-react";
 
 import type { HoverContent, HoverKind } from "./HoverBox.tsx";
-import { ageText } from "./hoverParts.tsx";
+import { ageText } from "./ageText.ts";
 import type { HoverSubject } from "./hoverSubject.ts";
 import type { TicketFactsSource } from "./ticketFactsSource.ts";
 

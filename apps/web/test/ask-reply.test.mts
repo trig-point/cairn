@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { after, before } from "node:test";
 import { Children, isValidElement, type FormEvent, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, GITHUB_WEB_ORIGIN, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, glossaryDefinitionSchema, type DirectorSnapshot, type OperatorAnswer, type OperatorAsk } from "@cairn/contract";
+import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, GITHUB_PULL_REQUEST_PATH, GITHUB_WEB_ORIGIN, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, glossaryDefinitionSchema, type DirectorSnapshot, type OperatorAnswer, type OperatorAsk } from "@cairn/contract";
 import { chromium, type Browser, type Page } from "playwright";
 import type { AskReply, DirectorRow } from "../src/app/pages/OperatorAsksPage.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
@@ -310,5 +310,21 @@ void test("an ask and an answer without a repository keep bare numbers and hashe
   });
   await withPage({ route: "/operator-answers/answer_HOVER", answers: [{ ...storedAnswer, body: REFERENCES }] }, async (page) => {
     assert.deepEqual(await textLinks(page), [NAMED]);
+  });
+});
+
+void test("a pull request link in an ask shows the same hover", () => {
+  const ask: OperatorAsk = { ...storedAsk, body: "See #157.", githubRepo: "Owner/Name" };
+  return withPage({ route: "/operator-asks/ask_HOVER", askDetails: [ask] }, async (page) => {
+    await page.context().route(`**${GITHUB_PULL_REQUEST_PATH}`, (route) => route.fulfill({
+      json: {
+        outcome: "read", readAt: WHEN,
+        pullRequest: { title: TITLE, state: "open", checks: { state: "passed", counts: { passed: 3, failed: 0, skipped: 0, running: 0 } }, reviewDecision: "approved" },
+      },
+    }));
+    await page.locator('a[data-pull-request-link="Owner/Name#157"]').hover();
+    await advance(page, 250);
+    const box = page.locator("[data-pull-request-popover][data-state=open]");
+    await box.filter({ hasText: TITLE }).filter({ hasText: "Approved" }).filter({ hasText: "3 passed" }).waitFor();
   });
 });

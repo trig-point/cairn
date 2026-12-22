@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test, { after, before } from "node:test";
-import { LINEAR_TICKET_PATH, LINEAR_WEB_ORIGIN, type LinearTicketRefusal } from "@cairn/contract";
+import {
+  GITHUB_COMMIT_PATH, GITHUB_PULL_REQUEST_PATH, GITHUB_WEB_ORIGIN, LINEAR_TICKET_PATH, LINEAR_WEB_ORIGIN,
+  type GitHubCommit, type GitHubLookupRefusal, type GitHubPullRequest, type LinearTicketRefusal,
+} from "@cairn/contract";
 import type { ReactNode } from "react";
 import { chromium, type Browser, type Page, type Route } from "playwright";
 
@@ -18,7 +21,7 @@ interface HarnessModules {
 }
 
 interface TicketHarness {
-  /** The ticket keys the page has asked for, recorded as each lookup starts. */
+  /** The ticket keys, pull requests and commits the page has asked for, recorded as each lookup starts. */
   readonly reads: string[];
   advance(milliseconds: number): Promise<void>;
   /** Renders the same message again without the agent's repository, as a new session does. */
@@ -64,10 +67,13 @@ async function mount(body: (page: Page, host: Host) => Promise<void>, text = MES
     const page = await context.newPage();
     const held: Route[] = [];
     let arrived: () => void = () => undefined;
-    await context.route(`**${LINEAR_TICKET_PATH}`, (route) => {
-      held.push(route);
-      arrived();
-    });
+    for (const path of [LINEAR_TICKET_PATH, GITHUB_PULL_REQUEST_PATH, GITHUB_COMMIT_PATH]) {
+      await context.route(`**${path}`, (route) => {
+        held.push(route);
+        arrived();
+      });
+    }
+    await context.route(`${GITHUB_WEB_ORIGIN}/**`, (route) => route.fulfill({ status: 200, contentType: "text/plain", body: "github" }));
     await context.route(`${LINEAR_WEB_ORIGIN}/**`, (route) => route.fulfill({ status: 200, contentType: "text/plain", body: "ticket" }));
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
     await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
@@ -88,7 +94,12 @@ async function mount(body: (page: Page, host: Host) => Promise<void>, text = MES
         },
       });
       const reads: string[] = [];
-      const recorded = { ...source, read: (key: string) => { reads.push(key); return source.read(key); } };
+      const recorded: typeof source = {
+        ...source,
+        read: (key) => { reads.push(key); return source.read(key); },
+        readPullRequest: (name, number) => { reads.push(`${name}#${String(number)}`); return source.readPullRequest(name, number); },
+        readCommit: (name, hash) => { reads.push(`${name}@${hash}`); return source.readCommit(name, hash); },
+      };
       const control = (name: string): HTMLButtonElement => {
         const button = document.createElement("button");
         button.dataset["testControl"] = name;
@@ -120,14 +131,14 @@ async function mount(body: (page: Page, host: Host) => Promise<void>, text = MES
         },
       };
     }, { origin: sharedWebTestServerUrl(), messageText: text, start: NOW, repository: githubRepo });
-    await page.locator("a[data-ticket-link]").first().waitFor();
+    await page.locator("a[aria-haspopup=dialog]").first().waitFor();
     await body(page, {
       async answer(reply, status = 200) {
         if (held.length === 0) {
           const ceiling = AbortSignal.timeout(WEB_TEST_HANG_CEILING_MS);
           await new Promise<void>((resolve, reject) => {
             arrived = resolve;
-            ceiling.addEventListener("abort", () => reject(new Error("no ticket lookup request reached the host")), { once: true });
+            ceiling.addEventListener("abort", () => reject(new Error("no lookup request reached the host")), { once: true });
           });
         }
         await held.shift()?.fulfill({ status, contentType: "application/json", body: JSON.stringify(reply) });
@@ -354,3 +365,157 @@ void test("on a touch screen a tap opens the compact box, sends one lookup and l
   await tab.waitForURL(ticketAddress("CAI-6476"));
   await tab.close();
 }));
+
+const GITHUB_MESSAGE = "Opened #157 with commit f373c26.\n\n[agent's own link](https://github.com/example/repo/pull/158) is not looked up.";
+const PULL_REQUEST_TITLE = "Show definitions only on terms, and make web addresses in code links";
+const pullRequest = (facts: Partial<GitHubPullRequest> = {}): GitHubPullRequest => ({
+  title: PULL_REQUEST_TITLE,
+  state: "open",
+  checks: { state: "running", counts: { passed: 11, failed: 0, skipped: 0, running: 1 } },
+  reviewDecision: "changes-requested",
+  ...facts,
+});
+const pullRequestReply = (facts?: Partial<GitHubPullRequest>) => ({ outcome: "read", pullRequest: pullRequest(facts), readAt: new Date(NOW - 20_000).toISOString() });
+const commitReply = (facts: Partial<GitHubCommit> = {}) => ({
+  outcome: "read",
+  commit: { firstLine: "Leave a short hash without a definition", author: "Sam Rivera", authoredAt: "2026-12-22T04:14:00Z", ...facts },
+  readAt: new Date(NOW - 20_000).toISOString(),
+});
+
+const pullRequestLink = (page: Page) => page.locator('a[data-pull-request-link="example/repo#157"]');
+const commitLink = (page: Page) => page.locator('a[data-commit-link="f373c26"]');
+const openBox = (page: Page) => page.locator("[role=dialog][data-state=open] [data-hover-box]");
+const openState = (page: Page, state: string) => page.locator(`[role=dialog][data-state=open] [data-hover-state="${state}"]`).waitFor();
+const openSize = (page: Page) => openBox(page).evaluate((element: HTMLElement) => [element.offsetWidth, element.offsetHeight]);
+
+async function rest(page: Page, target: ReturnType<typeof pullRequestLink>): Promise<void> {
+  await target.hover();
+  await advance(page, 250);
+}
+
+async function leave(page: Page): Promise<void> {
+  await page.mouse.move(990, 690);
+  await advance(page, 150);
+  await page.locator("[role=dialog]").waitFor({ state: "detached" });
+}
+
+void test("an open pull request shows its title, state, checks and reviews in both boxes", () => mount(async (page, host) => {
+  await rest(page, pullRequestLink(page));
+  assert.deepEqual(await reads(page), ["example/repo#157"]);
+  assert.deepEqual(await openSize(page), [348, 208]);
+  await host.answer(pullRequestReply());
+  await openState(page, "fresh");
+  const detailed = await openBox(page).innerText();
+  for (const expected of ["example/repo#157", "Open", "Changes requested", PULL_REQUEST_TITLE, "11 passed", "1 running", "0 failed", "20 sec ago"]) assert.ok(detailed.includes(expected), expected);
+  assert.equal(detailed.includes("skipped"), false);
+  assert.deepEqual(await openBox(page).locator("[data-check]").evaluateAll((pieces) => pieces.map((piece) => piece.getAttribute("data-check"))), [...Array<string>(11).fill("passed"), "running"]);
+  assert.deepEqual(await openSize(page), [348, 208]);
+  await leave(page);
+  await pullRequestLink(page).tap();
+  await host.answer(pullRequestReply());
+  await openState(page, "fresh");
+  assert.equal(await openBox(page).getAttribute("data-hover-box"), "compact");
+  const compact = await openBox(page).innerText();
+  for (const expected of [PULL_REQUEST_TITLE, "Changes requested", "11 checks passed, 1 running · Open", "example/repo#157", "Fetched 20 sec ago"]) assert.ok(compact.includes(expected), expected);
+  assert.deepEqual(await openSize(page), [320, 142]);
+}, GITHUB_MESSAGE, "example/repo"));
+
+void test("what leads for a pull request follows its checks, then its review, and a closed or merged one leads with that", () => mount(async (page, host) => {
+  const counts = (passed: number, failed: number, running: number, skipped = 0) => ({ passed, failed, skipped, running });
+  const rows: ReadonlyArray<readonly [Partial<GitHubPullRequest>, string, string, number]> = [
+    [{ checks: { state: "failed", counts: counts(4, 2, 1) } }, "2 checks failed", "failure", 7],
+    [{ checks: { state: "failed" } }, "Checks failed", "failure", 0],
+    [{}, "Changes requested", "changes", 12],
+    [{ reviewDecision: "approved" }, "1 check running", "plain", 12],
+    [{ reviewDecision: "review-required", checks: { state: "running" } }, "Checks running", "plain", 0],
+    [{ reviewDecision: "review-required", checks: { state: "passed", counts: counts(3, 0, 0, 1) } }, "Review required", "plain", 4],
+    [{ reviewDecision: "approved", checks: { state: "passed" } }, "Approved", "plain", 0],
+    [{ reviewDecision: "none", checks: { state: "passed", counts: counts(200, 0, 0, 1) } }, "Checks passed", "plain", 60],
+    [{ reviewDecision: "none", checks: { state: "none" } }, "No checks", "plain", 0],
+    [{ reviewDecision: "none", checks: { state: "unknown" } }, "Checks not readable", "plain", 0],
+    [{ state: "merged", checks: { state: "failed", counts: counts(0, 100, 0) } }, "Merged", "plain", 60],
+    [{ state: "closed" }, "Closed", "plain", 12],
+  ];
+  for (const [facts, lead, tone, pieces] of rows) {
+    await rest(page, pullRequestLink(page));
+    await host.answer(pullRequestReply(facts));
+    await openState(page, "fresh");
+    const heading = openBox(page).locator("[data-hover-lead]");
+    assert.deepEqual([await heading.innerText(), await heading.getAttribute("data-hover-lead"), await openBox(page).locator("[data-check]").count()], [lead, tone, pieces]);
+    assert.deepEqual(await openSize(page), [348, 208], lead);
+    if (pieces === 60) assert.equal(await openBox(page).locator('[data-check="skipped"]').count(), lead === "Merged" ? 0 : 1, "a kind with any check keeps a piece");
+    await leave(page);
+  }
+}, GITHUB_MESSAGE, "example/repo"));
+
+void test("a commit shows the first line of its message, its author and date, in both boxes", () => mount(async (page, host) => {
+  await rest(page, commitLink(page));
+  assert.deepEqual(await reads(page), ["example/repo@f373c26"]);
+  await host.answer(commitReply());
+  await openState(page, "fresh");
+  const detailed = await openBox(page).innerText();
+  for (const expected of ["f373c26", "Leave a short hash without a definition", "Author", "Sam Rivera", "Dec 21, 11:14 PM ET", "20 sec ago"]) assert.ok(detailed.includes(expected), expected);
+  assert.deepEqual(await openSize(page), [348, 167]);
+  await leave(page);
+  await rest(page, commitLink(page));
+  await host.answer(commitReply({ firstLine: "", author: null }));
+  await openBox(page).getByText("No message").waitFor();
+  assert.equal((await openBox(page).innerText()).includes("Author"), false);
+  assert.deepEqual(await openSize(page), [348, 167]);
+  await leave(page);
+  await commitLink(page).tap();
+  await host.answer(commitReply());
+  await openState(page, "fresh");
+  const compact = await openBox(page).innerText();
+  for (const expected of ["Leave a short hash without a definition", "Sam Rivera", "Dec 21, 11:14 PM ET", "f373c26"]) assert.ok(compact.includes(expected), expected);
+  assert.deepEqual(await openSize(page), [320, 142]);
+}, GITHUB_MESSAGE, "example/repo"));
+
+void test("a refused GitHub lookup says why, and only one that leaves nothing to read drops the earlier facts", () => mount(async (page, host) => {
+  const words: ReadonlyArray<readonly [GitHubLookupRefusal, string, boolean]> = [
+    ["unavailable", "GitHub lookup is not available", false],
+    ["quota", "The GitHub limit is used up", false],
+    ["failed", "GitHub did not answer", false],
+    ["not-connected", "Cairn does not know this repository", true],
+    ["no-access", "No access to this repository", true],
+    ["not-found", "GitHub does not have this pull request", true],
+  ];
+  for (const [reason, expected, drops] of words) {
+    await rest(page, pullRequestLink(page));
+    await host.answer(pullRequestReply());
+    await openState(page, "fresh");
+    await leave(page);
+    await rest(page, pullRequestLink(page));
+    await host.answer({ outcome: "refused", reason });
+    await openState(page, drops ? "refused" : "stale");
+    assert.equal((await openBox(page).innerText()).includes(PULL_REQUEST_TITLE), !drops, reason);
+    await leave(page);
+    if (!drops) continue;
+    await rest(page, pullRequestLink(page));
+    await host.answer({ outcome: "refused", reason });
+    await openState(page, "refused");
+    assert.equal((await openBox(page).getByRole("status").innerText()).trim(), expected);
+    await leave(page);
+  }
+  await rest(page, commitLink(page));
+  await host.answer({ outcome: "refused", reason: "not-found" });
+  await openState(page, "refused");
+  assert.equal((await openBox(page).getByRole("status").innerText()).trim(), "GitHub does not have this commit");
+}, GITHUB_MESSAGE, "example/repo"));
+
+void test("an offline pull request or commit lookup says so and both links still open", () => mount(async (page, host) => {
+  const own = page.locator('a[href="https://github.com/example/repo/pull/158"]');
+  assert.equal(await own.getAttribute("aria-haspopup"), null);
+  for (const [target, address] of [[pullRequestLink(page), "example/repo/pull/157"], [commitLink(page), "example/repo/commit/f373c26"]] as const) {
+    await rest(page, target);
+    await host.answer({}, 503);
+    await openState(page, "offline");
+    assert.equal((await openBox(page).getByRole("status").innerText()).trim(), "The lookup failed");
+    const opened = page.context().waitForEvent("page");
+    await target.click();
+    const tab = await opened;
+    await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/${address}`);
+    await tab.close();
+    await leave(page);
+  }
+}, GITHUB_MESSAGE, "example/repo"));
