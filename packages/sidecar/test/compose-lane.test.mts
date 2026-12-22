@@ -167,6 +167,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     const record = new TerminalRecord({ path: `${config.sidecar.fleet!.statePath}.terminals.sqlite`, diagnostics: () => undefined });
     record.insertPending({ id: "seeded", nodeId: LANE_NODE_ID, folder: "/repo", label: "shell", openDeadline: 0 });
     record.markOpen("seeded", { workspaceId: "lane-target-workspace", paneId: PANE_ID, terminalId: "lane-target-terminal" });
+    record.insertPending({ id: "removed", nodeId: "removed-member", folder: "/repo", label: "shell", openDeadline: 0 });
     record.close();
   }
   const savedLanes = (report?.savedLanes ?? []).filter(row => row !== undefined);
@@ -425,6 +426,11 @@ void test("a composed sidecar keeps a recorded terminal's pane for the operator"
   assert.ok(diagnostics.some(line => line.includes("is a plain terminal")));
   browser.socket.send(JSON.stringify(claim));
   await waitFor(() => replyTo(browser.messages, "claim", "lease.granted") !== undefined, "the operator's lease");
+  // Removed from the fleet and perhaps added again: its shells keep running, so the row stays.
+  const database = new DatabaseSync(`${world.config.sidecar.fleet!.statePath}.terminals.sqlite`, { readOnly: true });
+  const kept = database.prepare("SELECT node_id FROM terminals ORDER BY node_id").all().map(row => row.node_id);
+  database.close();
+  assert.deepEqual(kept, [LANE_NODE_ID, "removed-member"]);
 });
 
 function replyTo(messages: readonly ServerMessage[], requestId: string, type: string): ServerMessage | undefined {

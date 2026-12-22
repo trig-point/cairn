@@ -3,32 +3,44 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import type { ClientMessage } from "@cairn/contract";
+import { wireMessageTable, type ClientMessage } from "@cairn/contract";
 import type { TerminalListActionResult } from "@cairn/contract/fleet";
 import type { RouterHandlerContext } from "../src/router/router.ts";
-import { ASK_ANSWER_OWNER_PREFIX, TerminalProtection, TerminalRecord } from "../src/terminal-record.ts";
+import { MachineAuthorityRegistry, type AuthorityDispatcherPort } from "../src/connector-uplink/machine-authority.ts";
+import { TerminalProtection, TerminalRecord } from "../src/terminal-record.ts";
 
 const NODE = "member-a";
 const pane = { workspaceId: "w1", paneId: "p1", terminalId: "t1" };
 const listed = { id: "one", ...pane };
 type Options = ConstructorParameters<typeof TerminalProtection>[0];
 
-function world(context: TestContext, path?: string) {
+function world(context: TestContext, blocked = false) {
   const root = mkdtempSync(join(tmpdir(), "terminal-record-"));
-  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const records: TerminalRecord[] = [];
+  // One hook, records first: Windows cannot delete a folder that holds an open store.
+  context.after(() => {
+    for (const each of records) each.close();
+    rmSync(root, { recursive: true, force: true });
+  });
   const diagnostics: string[] = [];
-  const file = join(root, path ?? "terminals.sqlite");
-  const record = new TerminalRecord({ path: file, diagnostics: (line) => diagnostics.push(line), nowMs: () => 0 });
-  context.after(() => record.close());
+  const file = join(root, "terminals.sqlite");
+  if (blocked) mkdirSync(file);
+  const openRecord = () => {
+    const opened = new TerminalRecord({ path: file, diagnostics: (line) => diagnostics.push(line), nowMs: () => 0 });
+    records.push(opened);
+    return opened;
+  };
+  const record = openRecord();
   let answer: TerminalListActionResult | undefined;
   let now = 100;
   const feed = {
-    getRoster: () => [{ nodeId: NODE, message: { paneId: "p1", agentId: "t1", cairnAgentId: "cairn-1", agentKind: "claude", sessionId: "s1", name: "shell" } }],
+    // A handler reads the unfiltered roster, so the completed one is left empty here.
+    getRoster: (options?: { completedOnly?: boolean }) => options?.completedOnly === true ? [] : [{ nodeId: NODE, message: { paneId: "p1", agentId: "t1", cairnAgentId: "cairn-1", agentKind: "claude", sessionId: "s1", name: "shell" } }],
     locateSession: (_node: string, id: string) => id === "s1" ? { paneId: "p1" } : undefined,
     locateOccurrence: (_node: string, id: string) => id === "o1" ? { paneId: "p1" } : undefined,
     lookupKillTarget: (_node: string, id: string) => id === "t1" ? { paneId: "p1" } : undefined,
   } as unknown as Options["feed"];
-  const authority = { dispatch: () => answer === undefined ? { kind: "refused", reason: "not-connected" }
+  const authority = { onFenceAcknowledged: () => () => undefined, dispatch: () => answer === undefined ? { kind: "refused", reason: "not-connected" }
     : { kind: "dispatched", settled: Promise.resolve({ settlement: { outcome: "ok", result: answer } }) } } as unknown as Options["authority"];
   const protection = new TerminalProtection({ record, feed, authority, listDeadlineMs: 1_000, nowMs: () => now,
     holdsLiveOperator: (ownerId) => ownerId === "operator", diagnostics: (line) => diagnostics.push(line) });
@@ -42,7 +54,7 @@ function world(context: TestContext, path?: string) {
     await protection.reconcile(NODE);
     return record.rows()?.map((row) => [row.state, row.terminalId]);
   };
-  return { file, record, protection, diagnostics, open, list };
+  return { file, record, openRecord, feed, protection, diagnostics, open, list };
 }
 
 const connection = (authority: Partial<RouterHandlerContext>) => ({ nodeIdDefault: "host", ...authority }) as RouterHandlerContext;
@@ -56,7 +68,11 @@ const names = {
   "ask target": { operation: { pane: "p1" } }, "pane sender": { senderRef: { kind: "pane", value: "p1" } },
   "session sender": { senderRef: { kind: "session", value: JSON.stringify(["claude", "s1"]) } },
   parent: { parentAgentId: "cairn-1", parentNodeId: NODE },
+  "ask target by agent name": { operation: { pane: "shell" } },
+  "occurrence lease key": { sessionId: "occurrence/o1" },
+  "director occurrence": { operation: { occurrenceId: "o1", ref: { node: NODE } } },
 };
+const signIn = { code: "unauthorized", message: "Operator sign-in required" };
 const request = (fields: object) => ({ type: "session.prompt", requestId: "r", nodeId: NODE, ...fields }) as unknown as ClientMessage;
 
 void test("only a live operator reaches a terminal's pane, by any name a message can use", (context) => {
@@ -64,7 +80,7 @@ void test("only a live operator reaches a terminal's pane, by any name a message
   open();
   for (const [caller, who] of Object.entries(callers)) {
     for (const [name, fields] of Object.entries(names)) {
-      assert.equal(protection.requestRefusal(request(fields), who), "Operator sign-in required", `${caller} by ${name}`);
+      assert.deepEqual(protection.requestRefusal(request(fields), who), signIn, `${caller} by ${name}`);
     }
     assert.equal(protection.requestRefusal(request({ paneId: "p2" }), who), undefined, `${caller} on another pane`);
   }
@@ -76,15 +92,48 @@ void test("a non-operator attaches by session only to the pane the roster lists 
   const attach = (sessionId: string, paneId: string) =>
     protection.requestRefusal({ type: "pane.attach", requestId: "r", nodeId: NODE, sessionId, paneId }, callers.automation);
   assert.equal(attach("s1", "p1"), undefined);
-  assert.equal(attach("s1", "p2"), "Operator sign-in required");
+  assert.deepEqual(attach("s1", "p2"), { code: "not-found", message: "Session s1 is not present in pane p2" });
 });
 
-void test("a queued write to a terminal's pane is refused as it is sent, except the operator's", (context) => {
+void test("a queued write or ask answer to a terminal's pane is refused as it is sent", (context) => {
   const { protection, open } = world(context);
   open();
-  assert.deepEqual(["attempt-id", "operator", `${ASK_ANSWER_OWNER_PREFIX}1`].map((owner) => protection.writeAllowed(NODE, "p1", owner)),
-    [false, true, true]);
+  assert.deepEqual(["attempt-id", "ask-answer:1", "operator"].map((owner) => protection.writeAllowed(NODE, "p1", owner)),
+    [false, false, true]);
   assert.equal(protection.writeAllowed(NODE, "p2", "attempt-id"), true);
+});
+
+void test("the list goes out once the machine acknowledges its fence", async (context) => {
+  const { record, feed, diagnostics } = world(context);
+  const replies = [{ outcome: "unsupported" }, { outcome: "ok", result: { terminals: [listed], panes: [] } }];
+  const settled: Promise<unknown>[] = [];
+  const dispatcher = {
+    dispatch: (_node: string, action: string) => {
+      const reply = Promise.resolve({ requestId: "r", action, ...replies.shift() });
+      settled.push(reply);
+      return reply;
+    },
+    resolveMutations: () => undefined,
+    unresolvedMutations: () => [],
+  } as unknown as AuthorityDispatcherPort;
+  const authority = new MachineAuthorityRegistry({ dispatcher, sendOnControlLeg: () => true });
+  const protection = new TerminalProtection({ record, feed, authority, listDeadlineMs: 1_000,
+    holdsLiveOperator: () => false, diagnostics: (line) => diagnostics.push(line) });
+  record.insertPending({ id: "one", nodeId: NODE, folder: "/repo", label: "shell", openDeadline: 50 });
+  const leg = {};
+  authority.controlAdmitted(NODE, leg);
+  await protection.reconcile(NODE);
+  assert.deepEqual(diagnostics, [`Terminal list on ${NODE} failed: stale-fence`]);
+  const acknowledge = () => authority.fenceAcknowledged(NODE, leg,
+    { type: "connector.fence.ack", fence: authority.inspect(NODE).fence, legId: "leg", daemonGeneration: 3 });
+  const passed = () => new Promise((resolve) => setImmediate(resolve));
+  acknowledge();
+  await passed();
+  assert.equal(diagnostics.at(-1), `Terminal list on ${NODE} failed: Update Cairn on ${NODE}`);
+  acknowledge();
+  await passed();
+  assert.equal(settled.length, 2);
+  assert.deepEqual(record.rows()?.map((row) => row.state), ["open"]);
 });
 
 void test("only a successful list changes rows, and a live shell never loses its row", async (context) => {
@@ -104,7 +153,7 @@ void test("a renamed terminal keeps its row and protection after a Herdr restart
   open();
   // Measured on a restart: the pane ID stays, the terminal ID changes and a renamed label loses the marker.
   assert.deepEqual(await list({ terminals: [], panes: [{ paneId: "p1", state: "replaced" }] }), [["open", "t1"]]);
-  assert.equal(protection.requestRefusal(request(names.pane), callers.lane), "Operator sign-in required");
+  assert.deepEqual(protection.requestRefusal(request(names.pane), callers.lane), signIn);
   assert.equal(protection.writeAllowed(NODE, "p1", "attempt-id"), false);
 });
 
@@ -120,32 +169,52 @@ void test("a pending row goes only after a list that began once its open could n
 });
 
 void test("an unreadable record refuses all but the operator, then recovers without a restart", (context) => {
-  const { file, record, diagnostics } = world(context);
-  record.close();
-  rmSync(file);
-  mkdirSync(file);
-  const broken = new TerminalRecord({ path: file, diagnostics: (line) => diagnostics.push(line) });
-  context.after(() => broken.close());
-  assert.equal(broken.rows(), undefined);
-  assert.equal(broken.rows(), undefined);
-  assert.throws(() => broken.insertPending({ id: "one", nodeId: NODE, folder: "/", label: "", openDeadline: 0 }), /unreadable/u);
+  const { file, record, protection, diagnostics } = world(context, true);
+  const unreadable = { code: "unauthorized", message: "Terminal record unreadable" };
+  for (const fields of [...Object.values(names), { sessionId: "gone" }, { occurrenceId: "gone" }, { agentId: "gone" },
+    { parentAgentId: "gone" }, { senderRef: { kind: "cairn", value: "gone" } }]) {
+    assert.deepEqual(protection.requestRefusal(request(fields), callers.lane), unreadable, JSON.stringify(fields));
+  }
+  assert.equal(protection.requestRefusal(request({}), callers.lane), undefined, "a message that names no pane");
+  assert.equal(protection.writeAllowed(NODE, "p2", "attempt-id"), false);
+  assert.throws(() => record.insertPending({ id: "one", nodeId: NODE, folder: "/", label: "", openDeadline: 0 }), /unreadable/u);
   assert.equal(diagnostics.filter((line) => line.includes(file)).length, 1, "said once, naming the file");
   rmSync(file, { recursive: true });
-  assert.deepEqual(broken.rows(), []);
+  assert.deepEqual(record.rows(), []);
 });
 
-void test("rows survive a restart and leave with their machine", (context) => {
-  const { file, record, open } = world(context);
+void test("rows and their protection survive a restart", (context) => {
+  const { record, openRecord, open } = world(context);
   open();
   record.close();
-  const restarted = new TerminalRecord({ path: file, diagnostics: () => undefined });
-  context.after(() => restarted.close());
-  assert.deepEqual(restarted.rows(NODE)?.map((row) => row.paneId), ["p1"]);
-  restarted.keepMachines(new Set([NODE]));
-  assert.equal(restarted.rows()?.length, 1);
-  restarted.keepMachines(new Set());
-  assert.deepEqual(restarted.rows(), []);
-  restarted.insertPending({ id: "two", nodeId: NODE, folder: "/repo", label: "shell", openDeadline: 0 });
-  restarted.removeMachine(NODE);
-  assert.deepEqual(restarted.rows(), []);
+  assert.deepEqual(openRecord().rows(NODE)?.map((row) => row.paneId), ["p1"]);
+});
+
+void test("every identifier a client message can carry has a decision about panes", () => {
+  const found = new Set<string>();
+  const walk = (node: unknown): void => {
+    if (typeof node !== "object" || node === null) return;
+    const { fields, variants } = node as { fields?: object; variants?: Record<string, object> };
+    for (const group of [fields ?? {}, ...Object.values(variants ?? {})]) {
+      for (const name of Object.keys(group)) {
+        if (/(?:Id|Ids|Ref|Key|Token)$|^(?:id|pane|parent|target|sender|agent|session|ref|value|name|node)$/u.test(name)) found.add(name);
+      }
+    }
+    for (const child of Object.values(node)) walk(child);
+  };
+  for (const definition of Object.values(wireMessageTable)) if (definition.direction === "client-to-server") walk(definition);
+  // Written out by hand: a new name fails here until someone says whether it can name a pane.
+  const decisions: Readonly<Record<string, string>> = {
+    paneId: "checked as the pane", pane: "checked as a pane ID or agent name", sessionId: "checked through the feed, or as an occurrence lease key",
+    occurrenceId: "checked through the feed", agentId: "checked through the feed", parentAgentId: "checked against the roster",
+    parentNodeId: "narrows the parent's machine", senderRef: "checked against the roster", value: "the sender reference's value",
+    nodeId: "the machine of the other names", node: "the machine inside a reference", ref: "an agent sent beside its occurrenceId",
+    session: "a kind of reference, no pane", name: "a new or configured name; a relayed parent name is checked in the relay",
+    resumeSessionId: "starts a new pane from a closed conversation", requestId: "the request itself", resumeToken: "the caller's own connection",
+    joinRequestId: "a machine join", confirmationToken: "a placement offer", startId: "a new start", startAttemptId: "a reservation, never a terminal",
+    questionId: "a question of the agent the sessionId names", id: "an ask or inbox entry", itemId: "a transcript item of the named session",
+    reportId: "an inbox report", saveId: "a corpus save", storeId: "a corpus store", rootId: "a directory root",
+    canonicalNodeId: "the corpus machine", memberIds: "rail group members, no pane action",
+  };
+  assert.deepEqual([...found].sort(), Object.keys(decisions).sort());
 });

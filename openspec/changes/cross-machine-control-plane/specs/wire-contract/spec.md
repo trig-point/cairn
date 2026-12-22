@@ -145,16 +145,21 @@ action or an `expectedTerminalId` to a connector without the flag.
 
 The sidecar SHALL record each terminal in SQLite before it asks for it, and SHALL refuse everyone
 but a live operator every message that resolves to a recorded pane, by pane, session, occurrence,
-agent, sender or parent name, and again as a write is sent. Operator ask answers pass. A non-operator
-attaches by `sessionId` only to the pane the feed lists for it. An unreadable record refuses every
-non-operator pane request. Only a successful `terminal.list` changes rows: a row goes when the marker
-is absent and the pane is `gone`, never when it is `replaced`, because a restarted Herdr keeps the
-pane ID under a new `terminalId`. A pending row goes only after a list that began once its open could
-no longer be running. Removing a machine removes its rows.
+agent, sender or parent name (a relayed parent name too), and again as a write is sent, an ask answer
+included. A non-operator attaches by `sessionId` only to the pane the feed lists for it. An
+unreadable record refuses every non-operator request that names a pane, by any of those names. Only a
+successful `terminal.list` changes rows: a row goes when the marker is absent and the pane is `gone`,
+never when it is `replaced`, because a restarted Herdr keeps the pane ID under a new `terminalId`. A
+pending row goes only after a list that began once its open could no longer be running. Removing a
+machine keeps its rows: its shells keep running, so the protection SHALL hold when it is added again.
 
 #### Scenario: A renamed terminal survives a Herdr restart
 - **WHEN** a list omits a recorded terminal's marker and reports its pane `replaced`
 - **THEN** the row and its protection stay
+
+#### Scenario: A removed machine is added again
+- **WHEN** a machine with a recorded terminal is removed and later added
+- **THEN** the row and its protection are still there
 
 #### Scenario: A terminal opens while the GitHub relay is down
 - **WHEN** the relay is unavailable and a terminal is asked for

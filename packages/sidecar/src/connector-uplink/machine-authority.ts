@@ -588,17 +588,17 @@ export class MachineAuthorityRegistry {
     return { accepted: true, fence: frame.fence, remoteGeneration: frame.daemonGeneration };
   }
 
-  /**
-   * Authorizes and enqueues in one synchronous turn: nothing may be awaited between the check and
-   * the dispatcher's send, or a fence raise could slip between them and the write would go out
-   * under an authority that no longer holds.
-   */
   private paneWriteAllowed: ((nodeId: string, paneId: string, ownerId: string) => boolean) | undefined;
 
   public usePaneWriteCheck(check: (nodeId: string, paneId: string, ownerId: string) => boolean): void {
     this.paneWriteAllowed = check;
   }
 
+  /**
+   * Authorizes and enqueues in one synchronous turn: nothing may be awaited between the check and
+   * the dispatcher's send, or a fence raise could slip between them and the write would go out
+   * under an authority that no longer holds.
+   */
   public dispatch<TAction extends UplinkActionName>(
     nodeId: string,
     caller: AuthorityCaller,

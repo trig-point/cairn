@@ -8,10 +8,9 @@ import { isLiveOperator } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { FeedConsumer } from "./feed/consumer.ts";
 import type { RouterHandlerContext } from "./router/router.ts";
+import { OCCURRENCE_LEASE_KEY_PREFIX } from "./lease/index.ts";
+import { namesAgent } from "./operator-ask-delivery.ts";
 import { resolveSenderOnNode } from "./sender-identity.ts";
-
-/** Ask-answer delivery mints its lease owner with this; no caller can choose an owner ID. */
-export const ASK_ANSWER_OWNER_PREFIX = "ask-answer:";
 
 export type TerminalRow = Readonly<{
   id: string; nodeId: string; folder: string; label: string; openedAt: number; openDeadline: number;
@@ -26,7 +25,10 @@ export type TerminalRecordOptions = Readonly<{
 
 const causeOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
-/** Open plain terminals, held in memory and written through to SQLite; the rows protect their panes. */
+/**
+ * Open plain terminals, held in memory and written through to SQLite; the rows protect their panes.
+ * Only a list that proves a pane gone removes a row, whatever happened to its machine.
+ */
 export class TerminalRecord {
   readonly #options: TerminalRecordOptions;
   #db: DatabaseSync | undefined;
@@ -129,15 +131,6 @@ export class TerminalRecord {
     }
   }
 
-  public removeMachine(nodeId: string): void {
-    for (const row of this.rows(nodeId) ?? []) this.#delete(row.id);
-  }
-
-  /** A removal that failed before a restart is not remembered, so it is repeated at startup. */
-  public keepMachines(fleet: ReadonlySet<string>): void {
-    for (const row of this.rows() ?? []) if (!fleet.has(row.nodeId)) this.#delete(row.id);
-  }
-
   public close(): void {
     this.#closed = true;
     this.#db?.close();
@@ -150,7 +143,7 @@ type Feed = Pick<FeedConsumer, "getRoster" | "locateSession" | "locateOccurrence
 export type TerminalProtectionOptions = Readonly<{
   record: TerminalRecord;
   feed: Feed;
-  authority: Pick<MachineAuthorityRegistry, "dispatch">;
+  authority: Pick<MachineAuthorityRegistry, "dispatch" | "onFenceAcknowledged">;
   holdsLiveOperator: (ownerId: string) => boolean;
   diagnostics: (message: string) => void;
   listDeadlineMs: number;
@@ -162,45 +155,48 @@ type PaneNames = Readonly<{
   nodeId?: string; paneId?: string; sessionId?: string; occurrenceId?: string; agentId?: string;
   parentAgentId?: string | null; parentNodeId?: string | null;
   senderRef?: Readonly<{ kind: "pane" | "cairn" | "session"; value: string }>;
-  operation?: Readonly<{ pane?: string }>;
+  operation?: Readonly<{ pane?: string; occurrenceId?: string; ref?: Readonly<{ node: string }> }>;
 }>;
+
+export type PaneRefusal = Readonly<{ code: "unauthorized" | "not-found"; message: string }>;
 
 export class TerminalProtection {
   readonly #options: TerminalProtectionOptions;
   /** Machines with a list in flight; true when another trigger arrived meanwhile. */
   readonly #listing = new Map<string, boolean>();
-  #listedForOperator = false;
 
   public constructor(options: TerminalProtectionOptions) {
     this.#options = options;
+    // A machine's feed opens before its fence is acknowledged, and a list sent in between is refused.
+    options.authority.onFenceAcknowledged((nodeId) => { void this.reconcile(nodeId); });
   }
 
   /** The one check for a request: the refusal to send, or undefined to let it through. */
-  public requestRefusal(message: ClientMessage, context: RouterHandlerContext): string | undefined {
+  public requestRefusal(message: ClientMessage, context: RouterHandlerContext): PaneRefusal | undefined {
     if (isLiveOperator(context)) {
-      // Rows left from before a restart are reconciled once someone is there to see them.
-      if (message.type === "agent.feed.subscribe" && !this.#listedForOperator) {
-        this.#listedForOperator = true;
+      if (message.type === "agent.feed.subscribe") {
         for (const row of this.#options.record.rows() ?? []) void this.reconcile(row.nodeId);
       }
       return undefined;
     }
-    const targets = this.#targets(message as PaneNames & ClientMessage, context);
+    const names = message as PaneNames & ClientMessage;
     const rows = this.#options.record.rows();
-    const refused = (reason: string): string => {
+    const refused = (reason: string, refusal?: PaneRefusal): PaneRefusal => {
       this.#options.diagnostics(`Refused ${message.type} from a non-operator: ${reason}`);
-      return rows === undefined ? "Terminal record unreadable" : "Operator sign-in required";
+      return refusal ?? { code: "unauthorized", message: rows === undefined ? "Terminal record unreadable" : "Operator sign-in required" };
     };
-    if (targets.length === 0) return undefined;
-    if (rows === undefined) return refused("terminal record unreadable");
-    const hit = targets.find((target) => rows.some((row) => row.nodeId === target.nodeId && row.paneId === target.paneId));
+    // A name that resolves to nothing is unknown, not clear, while the record cannot be read.
+    if (rows === undefined) return namesAPane(names) ? refused("terminal record unreadable") : undefined;
+    const hit = this.#targets(names, context)
+      .find((target) => rows.some((row) => row.nodeId === target.nodeId && row.paneId === target.paneId));
     if (hit !== undefined) {
       void this.reconcile(hit.nodeId);
       return refused(`pane ${hit.paneId} on ${hit.nodeId} is a plain terminal`);
     }
     if (message.type === "pane.attach" && "sessionId" in message
       && this.#options.feed.locateSession(message.nodeId, message.sessionId)?.paneId !== message.paneId) {
-      return refused(`session is not listed in pane ${message.paneId}`);
+      return refused(`session is not listed in pane ${message.paneId}`,
+        { code: "not-found", message: `Session ${message.sessionId} is not present in pane ${message.paneId}` });
     }
     return undefined;
   }
@@ -208,40 +204,51 @@ export class TerminalProtection {
   #targets(message: PaneNames, context: RouterHandlerContext): { nodeId: string; paneId: string }[] {
     const { feed } = this.#options;
     const nodeId = message.nodeId ?? context.laneNodeId ?? context.nodeIdDefault;
+    const { sessionId, senderRef, parentAgentId, operation } = message;
+    const occurrence = (node: string, id: string | undefined) => id === undefined ? undefined
+      : { nodeId: node, paneId: feed.locateOccurrence(node, id)?.paneId };
     const found = [
-      message.paneId,
-      message.operation?.pane,
-      message.sessionId === undefined ? undefined : feed.locateSession(nodeId, message.sessionId)?.paneId,
-      message.occurrenceId === undefined ? undefined : feed.locateOccurrence(nodeId, message.occurrenceId)?.paneId,
-      message.agentId === undefined ? undefined : feed.lookupKillTarget(nodeId, message.agentId)?.paneId,
-    ].flatMap((paneId) => paneId === undefined ? [] : [{ nodeId, paneId }]);
-    const { senderRef, parentAgentId } = message;
-    if (senderRef === undefined && parentAgentId == null) return found;
-    const roster = feed.getRoster({ completedOnly: true });
+      { nodeId, paneId: message.paneId },
+      { nodeId, paneId: sessionId === undefined ? undefined : feed.locateSession(nodeId, sessionId)?.paneId },
+      occurrence(nodeId, message.occurrenceId),
+      // A lease is also claimed by the key an agent without a session is held on.
+      occurrence(nodeId, sessionId?.startsWith(OCCURRENCE_LEASE_KEY_PREFIX) === true
+        ? sessionId.slice(OCCURRENCE_LEASE_KEY_PREFIX.length) : undefined),
+      occurrence(operation?.ref?.node ?? nodeId, operation?.occurrenceId),
+      { nodeId, paneId: message.agentId === undefined ? undefined : feed.lookupKillTarget(nodeId, message.agentId)?.paneId },
+      { nodeId, paneId: operation?.pane },
+    ].flatMap((target) => target?.paneId === undefined ? [] : [{ nodeId: target.nodeId, paneId: target.paneId }]);
+    if (senderRef === undefined && parentAgentId == null && operation?.pane === undefined) return found;
+    const roster = feed.getRoster();
+    const add = (entry: (typeof roster)[number]) => found.push({ nodeId: entry.nodeId, paneId: entry.message.paneId });
     if (senderRef !== undefined) {
       const senderNode = context.laneNodeId ?? nodeId;
       const paneId = senderRef.kind === "pane" ? senderRef.value
         : resolveSenderOnNode(roster, senderNode, senderRef)?.entry.message.paneId;
       if (paneId !== undefined) found.push({ nodeId: senderNode, paneId });
     }
-    if (parentAgentId != null) {
-      for (const entry of roster) {
-        if (message.parentNodeId != null && entry.nodeId !== message.parentNodeId) continue;
-        if (entry.message.cairnAgentId === parentAgentId || entry.message.agentId === parentAgentId) {
-          found.push({ nodeId: entry.nodeId, paneId: entry.message.paneId });
-        }
-      }
+    for (const entry of roster) {
+      // An ask names its pane by ID or by agent name, as the ask store resolves it.
+      if (operation?.pane !== undefined && entry.nodeId === nodeId && namesAgent(entry.message, operation.pane)) add(entry);
+      if (parentAgentId == null || (message.parentNodeId != null && entry.nodeId !== message.parentNodeId)) continue;
+      if (entry.message.cairnAgentId === parentAgentId || entry.message.agentId === parentAgentId) add(entry);
     }
     return found;
   }
 
   /** The same rule again as a write is sent, for work queued or delayed past the request check. */
   public writeAllowed(nodeId: string, paneId: string, ownerId: string): boolean {
-    if (ownerId.startsWith(ASK_ANSWER_OWNER_PREFIX) || this.#options.holdsLiveOperator(ownerId)) return true;
+    return this.#options.holdsLiveOperator(ownerId) || this.paneOpenToOthers(nodeId, paneId, "a write");
+  }
+
+  /** Whether someone who is not an operator may act on a pane; an unreadable record says no. */
+  public paneOpenToOthers(nodeId: string, paneId: string, use: string): boolean {
     const rows = this.#options.record.rows(nodeId);
     if (rows !== undefined && !rows.some((row) => row.paneId === paneId)) return true;
-    this.#options.diagnostics(`Refused a write to pane ${paneId} on ${nodeId}: `
+    this.#options.diagnostics(`Refused ${use} to pane ${paneId} on ${nodeId}: `
       + (rows === undefined ? "terminal record unreadable" : "it is a plain terminal"));
+    // Deferred: a write is checked from inside dispatch, which the list goes through too.
+    queueMicrotask(() => { void this.reconcile(nodeId); });
     return false;
   }
 
@@ -251,10 +258,11 @@ export class TerminalProtection {
       this.#listing.set(nodeId, true);
       return;
     }
-    const { record, authority, listDeadlineMs, nowMs = Date.now } = this.#options;
+    const { record, authority, diagnostics, listDeadlineMs, nowMs = Date.now } = this.#options;
     const asked = record.rows(nodeId) ?? [];
     if (asked.length === 0) return;
     this.#listing.set(nodeId, false);
+    const failed = (reason: string) => diagnostics(`Terminal list on ${nodeId} failed: ${reason}`);
     try {
       const startedAt = nowMs();
       const panes: TerminalPaneRef[] = asked.flatMap((row) => row.state === "open"
@@ -262,15 +270,24 @@ export class TerminalProtection {
       const outcome = authority.dispatch(nodeId,
         { sessionKey: { nodeId, sessionId: "terminal.list" }, ownerId: "terminal.list", epoch: 0 },
         "terminal.list", { panes }, { deadline: Deadline.after(listDeadlineMs, monotonicNowMs), mutation: false });
-      if (outcome.kind === "dispatched") {
+      if (outcome.kind === "refused") failed(outcome.reason);
+      else {
         const { settlement } = await outcome.settled;
         if (settlement.outcome === "ok") record.applyList(asked, startedAt, settlement.result);
+        else if (settlement.outcome === "unsupported") failed(`Update Cairn on ${nodeId}`);
+        else failed(settlement.outcome === "unknown" ? settlement.cause : String(settlement.reason));
       }
     } catch (error: unknown) {
-      this.#options.diagnostics(`Terminal list on ${nodeId} failed: ${causeOf(error)}`);
+      failed(causeOf(error));
     }
     const again = this.#listing.get(nodeId) === true;
     this.#listing.delete(nodeId);
     if (again) await this.reconcile(nodeId);
   }
+}
+
+/** Whether a message names a pane at all, whether or not the name resolves. */
+function namesAPane({ paneId, sessionId, occurrenceId, agentId, parentAgentId, senderRef, operation }: PaneNames): boolean {
+  return [paneId, sessionId, occurrenceId, agentId, parentAgentId, senderRef, operation?.pane, operation?.occurrenceId]
+    .some((name) => name != null);
 }

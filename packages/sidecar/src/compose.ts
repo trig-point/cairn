@@ -1132,7 +1132,6 @@ async function composeStartedSidecar(
   const fleetReloadEffects: FleetReloadEffects = {
     reconcileLaunches: reconcileRegistryLaunches,
     removeMachine: (nodeId) => {
-      terminalRecord.removeMachine(nodeId);
       if (!locallyRegisteredMachines.delete(nodeId)) {
         // Revoked before this process registered it: only its saved turn state is left to delete. The local
         // daemon's feed is never registered here and keeps its turns.
@@ -1260,6 +1259,7 @@ async function composeStartedSidecar(
       fleetDefaultsSource?.close();
       consumer.close();
       turnCheckpoint.close();
+      terminalRecord.close();
       throw new FleetCompositionError(`the fleet registry could not be loaded: ${initialLoad.reason}`);
     }
     // The store remembers admissions across a restart, so a machine carried unchanged or rotated
@@ -1269,10 +1269,8 @@ async function composeStartedSidecar(
       diagnostics(failure);
     }
     // A delete that failed before a restart is not remembered, so saved turns for any machine outside the fleet are deleted now.
-    const fleet = new Set([config.daemon.nodeId, source.nodeId, ...(options.feedSources ?? []).map(feed => feed.nodeId),
-      ...machineRegistry.admittedGenerations().keys()]);
-    consumer.forgetTurnsExcept(fleet);
-    terminalRecord.keepMachines(fleet);
+    consumer.forgetTurnsExcept(new Set([config.daemon.nodeId, source.nodeId, ...(options.feedSources ?? []).map(feed => feed.nodeId),
+      ...machineRegistry.admittedGenerations().keys()]));
     admissionGate.openAfterReconciliation();
   }
   const leases = new LeaseRegistry({
@@ -1455,6 +1453,7 @@ async function composeStartedSidecar(
     fenceReadinessClock: options.fenceReadinessClock,
   });
   uplink?.useSpawnRelay(new SpawnRelay({ spawn: spawnHandler, input: inputHandler, feed: consumer, leases, onDiagnostic: diagnostics,
+    parentAllowed: (nodeId, paneId) => terminals.current?.paneOpenToOthers(nodeId, paneId, "a named parent") === true,
     canarySpawnRoot: config.connector?.paths.spawnRoot,
     readSpawnProfile,
     observer: composedInputObserver({ config, daemonClient, uplink, machineAuthority }),

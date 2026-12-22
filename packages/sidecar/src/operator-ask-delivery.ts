@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { fleetParentRefFromWire, resolveFleetParentRef, stableAgentRef, type AgentStateMessage } from "@cairn/contract";
 import { hasEmptyPromptRecognizer } from "./answer/index.ts";
 import type { FeedConsumer } from "./feed/index.ts";
-import { ASK_ANSWER_OWNER_PREFIX } from "./terminal-record.ts";
 import type { SessionInputHandler } from "./input/index.ts";
 import type { LeaseRegistry } from "./lease/index.ts";
 import type { AskDelivery, AskTarget, DeliveryResult, DirectorDesignation } from "./operator-asks.ts";
@@ -11,6 +10,10 @@ type AskFeed = Pick<FeedConsumer, "getRoster" | "locateSession" | "subscribe" | 
 
 const agentName = (agent: AgentStateMessage) => agent.agentName ?? agent.restoredName;
 const boundAgentId = (agent: AgentStateMessage) => agent.cairnAgentIdStatus === "bound" ? agent.cairnAgentId ?? undefined : undefined;
+
+/** How an ask's pane string names an agent: by its name or its pane ID. */
+export const namesAgent = (agent: AgentStateMessage, pane: string): boolean =>
+  agent.name === pane || agentName(agent) === pane || agent.paneId === pane;
 
 function activeTarget(feed: AskFeed, nodeId: string, target: AskTarget, occurrenceId?: string) {
   const completedOnly = occurrenceId !== undefined && feed.rosterGenerationFor(nodeId) !== undefined;
@@ -136,7 +139,7 @@ export function askAnswerDelivery(
     const destination = { deliveryPane: paneId, deliveryAgent: agentName(target) ?? ask.recipientTarget.name };
     const key = { nodeId, sessionId };
     const requestId = randomUUID();
-    const ownerId = `${ASK_ANSWER_OWNER_PREFIX}${randomUUID()}`;
+    const ownerId = randomUUID();
     let epoch: number | undefined;
     let mayHaveTyped = false;
     const releaseLease = () => {
@@ -206,8 +209,7 @@ export function askAnswerDelivery(
       return candidate?.occurrenceId === occurrenceId ? { ref: candidate.ref, label: candidate.name } : undefined;
     },
     resolve(nodeId, pane) {
-      const matches = feed.getRoster().filter(({ nodeId: node, message }) =>
-        node === nodeId && (message.name === pane || agentName(message) === pane || message.paneId === pane));
+      const matches = feed.getRoster().filter(({ nodeId: node, message }) => node === nodeId && namesAgent(message, pane));
       const target = matches.length === 1 ? matches[0]?.message : undefined;
       if (target === undefined) return undefined;
       if (target.sessionId == null) return "starting";

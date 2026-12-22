@@ -26,6 +26,7 @@ type Options = Readonly<{
   timeoutSignal?: (milliseconds: number) => AbortSignal;
   schedule?: (callback: () => void, milliseconds: number) => () => void;
   onDiagnostic?: (error: Error) => void;
+  parentAllowed?: (nodeId: string, paneId: string) => boolean;
 }>;
 const STARTUP_READ_BUDGET_MS = 4_000;
 const STARTUP_GATE_POLL_MS = 2_000;
@@ -178,6 +179,8 @@ export class SpawnRelay {
     const available = this.#options.feed.availability();
     for (const nodeId of nodes) {
       const parent = roster.findLast(value => value.nodeId === nodeId && value.message.agentName === name);
+      // Refused in the words of a miss, so a lane cannot tell a terminal's agent from no agent.
+      if (parent !== undefined && this.#options.parentAllowed?.(nodeId, parent.message.paneId) === false) break;
       if (parent !== undefined) return parent;
       // The first completed-roster match wins. A miss on a known machine can hide a parent until absence is proven.
       if (available.has(nodeId) && !this.#options.feed.absenceProvenFor(nodeId)) return `${nodeId} feed unavailable; retry`;
