@@ -1,4 +1,4 @@
-import {lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile} from "node:fs/promises";
+import {appendFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
@@ -48,6 +48,12 @@ function stores() {
 async function identity(...events: IdentityEvent[]) {
 	await mkdir(directory, {recursive: true});
 	for (const event of events) await stores().identityStore.append(event);
+}
+
+// The store refuses some lines an older log may hold, so those are written directly.
+async function appendIdentityLine(line: string) {
+	await mkdir(directory, {recursive: true});
+	await appendFile(join(directory, "identity.jsonl"), `${line}\n`);
 }
 
 function topicCreated(displayName: string, corpusSlug: string | null = null) {
@@ -117,7 +123,8 @@ it("returns a term's estimate and its familiarity as separate fields", async () 
 it("names an ambiguous topic with its candidates and a slug that disagrees with the name", async () => {
 	const first = topicCreated("Consensus", "consensus");
 	const second = topicCreated("Consensus");
-	await identity(first, second);
+	await identity(first);
+	await appendIdentityLine(JSON.stringify(second));
 	expect(await read({topic: {name: "consensus"}})).toEqual({status: "ambiguous-topic", candidateTopicIds: [first.topicId, second.topicId]});
 	expect(await read({topic: {topic_id: second.topicId, corpus_slug: "consensus"}}))
 		.toEqual({status: "conflicting-topic-identity", candidateTopicIds: [second.topicId, first.topicId]});
