@@ -1282,3 +1282,56 @@ void test("CAI-6450: an existing ask store opens while another connection holds 
     writer.close();
   }
 });
+
+void test("CAI-6545: an ask stores one command as posted, and a command it could not run is refused", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "operator-asks-command-"));
+  const disposition = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true, undefined, undefined,
+    nodeId => nodeId === "m5");
+  context.after(() => { disposition.close(); return rm(directory, { recursive: true, force: true }); });
+  const lane = { version: PROTOCOL_VERSION_MAX, laneNodeId: "m5", laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
+  const send = async (operation: AskOperation) => {
+    const sent: ServerMessage[] = [];
+    await disposition.handle({ type: operatorAskRequestSchema.shape.type.value, requestId: "r", operation },
+      { ...lane, send: (message: ServerMessage) => sent.push(message) } as unknown as RouterHandlerContext);
+    const [reply] = sent.map(message => parseServerMessage(JSON.parse(JSON.stringify(message))));
+    return reply?.type === "operator.ask.result" && reply.result.kind === "detail" ? reply.result.ask.command ?? "no command"
+      : reply?.type === "error" ? reply.message : assert.fail();
+  };
+  const command = { nodeId: "m5", folder: "/repo/work tree", text: "  git  push -u origin 'agent/x y'  " };
+  const post = (id: string, extra: object = {}) => ({ action: "post" as const, id, crew: "build", title: "Push?", body: "Run it.", options: [], ...extra });
+  const [id, plain] = [randomUUID(), randomUUID()];
+  assert.deepEqual(await send(post(id, { command })), command);
+  assert.deepEqual(await send({ action: "get", id }), command);
+  assert.deepEqual(await send(post(id, { command })), command, "the same post replays");
+  for (const changed of [{ nodeId: "m1" }, { folder: "/repo" }, { text: "git push" }]) {
+    assert.equal(await send(post(id, { command: { ...command, ...changed } })), "Ask ID already used");
+  }
+  assert.equal(await send(post(id)), "Ask ID already used");
+  assert.equal(await send(post(plain)), "no command");
+  for (const folder of ["C:\\repo", "D:/repo", "\\\\server\\share"]) {
+    assert.deepEqual(await send(post(randomUUID(), { command: { ...command, folder } })), { ...command, folder });
+  }
+  const longest = "x".repeat(4_000);
+  assert.deepEqual(await send(post(randomUUID(), { command: { ...command, text: longest } })), { ...command, text: longest });
+
+  const refused: readonly [object, string][] = [
+    [{ command: { ...command, nodeId: "m9" } }, "Command machine is not known"],
+    [{ command: { ...command, folder: "repo" } }, "Command folder must be an absolute path"],
+    [{ command: { ...command, folder: "C:repo" } }, "Command folder must be an absolute path"],
+    [{ command: { ...command, text: `${longest}x` } }, "Command must be at most 4,000 characters"],
+    // 2001 characters to a reader, 4002 as the connector counts them.
+    [{ command: { ...command, text: "😀".repeat(2_001) } }, "Command must be at most 4,000 characters"],
+    [{ command, reviewRound: { repository: "a/b", pr: 1, round: 1 }, reviewAnswers: ["a", "b", "c"] }, "A review round ask cannot hold a command"],
+  ];
+  const fresh = randomUUID();
+  for (const [extra, message] of refused) assert.equal(await send(post(fresh, extra)), message);
+  assert.equal(await send({ action: "get", id: fresh }), "Ask not found", "a refused post stores nothing");
+
+  const parses = (extra: object) => operatorAskRequestSchema.safeParse({ type: "operator.ask.request", requestId: "r", operation: post(id, extra) }).success;
+  assert.equal(parses({ command }), true);
+  for (const field of ["nodeId", "folder", "text"] as const) {
+    for (const bad of ["", "   ", "/a\nb", "/a\u0007b", "/a\u202eb", "/a\u200bb", "/a\u2028b", "/a\u2029b"]) {
+      assert.equal(parses({ command: { ...command, [field]: bad } }), false, `${field} ${JSON.stringify(bad)}`);
+    }
+  }
+});

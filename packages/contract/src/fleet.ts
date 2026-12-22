@@ -217,6 +217,7 @@ export {
   type TerminalListActionResult,
   type TerminalCloseActionPayload,
   type TerminalCloseActionResult,
+  TERMINAL_RUN_COMMAND_CHARACTERS,
   TERMINAL_RUN_OUTPUT_BYTES,
   type TerminalRunActionPayload,
   type TerminalRunActionResult,

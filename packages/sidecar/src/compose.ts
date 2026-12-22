@@ -1617,7 +1617,8 @@ async function composeStartedSidecar(
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
       diagnostics, directorCopyCrews),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
-      REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")));
+      REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")),
+    nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId));
   const rulings = operatorRulingDisposition(statePath, uplink !== undefined);
   const inbox = directorInboxDisposition({
     path: `${statePath}.director-inbox.sqlite`,

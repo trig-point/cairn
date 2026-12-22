@@ -162,6 +162,11 @@ const rulingOriginField = { kind: "object", fields: {
 export const OPERATOR_ASKS_PATH = "/operator-asks";
 const askIdField = { kind: "string", pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" } as const;
 const askTextField = { kind: "string", pattern: "^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$" } as const;
+const askCommandLineField = { kind: "string", pattern: "^(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+$" } as const;
+/** The one command an ask offers the operator to run. */
+const askCommandField = { kind: "object", optional: true, fields: {
+  nodeId: askCommandLineField, folder: askCommandLineField, text: askCommandLineField,
+} } as const;
 const askOptionsField = { kind: "array", maxItems: 12, items: askLabelField } as const;
 /** The Linear key an ask is about, uppercased; the tracked work page joins it to its ticket. */
 const askTicketField = { kind: "string", pattern: `^(?=.{1,64}$)${KEEL_TICKET_KEY.source.slice(1)}`, optional: true } as const;
@@ -1227,7 +1232,7 @@ export const wireMessageTable = {
           pane: { ...askLabelField, optional: true }, ticket: askTicketField,
           reviewRound: { kind: "object", optional: true, fields: {
             ...reviewRoundFields, checkpoint: { ...reviewRoundFields.checkpoint, optional: true },
-          } }, reviewAnswers: reviewAnswersField },
+          } }, reviewAnswers: reviewAnswersField, command: askCommandField },
         update: { id: askIdField, body: askTextField },
         withdraw: { id: askIdField },
         get: { id: askIdField },
@@ -1260,7 +1265,7 @@ export const wireMessageTable = {
             ...askSummaryFields, body: askTextField, options: askOptionsField, updatedAt: nonEmptyStringField,
             answer: { ...askTextField, nullable: true }, ticket: askTicketField,
             reviewRound: { kind: "object", optional: true, fields: reviewRoundFields },
-            reviewAnswers: reviewAnswersField,
+            reviewAnswers: reviewAnswersField, command: askCommandField,
             reviewReceipt: { kind: "enum", optional: true, values: ["pending", "saved", "unavailable", "already-approved"] },
             ...askDeliveryFields,
             directorDelivery: { kind: "object", optional: true, fields: {

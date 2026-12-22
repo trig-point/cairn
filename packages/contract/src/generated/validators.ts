@@ -493,6 +493,11 @@ export const operatorAskRequestSchema = zod.object({
       "checkpoint": zod.number().int().min(0).max(8640000000000000).optional(),
     }).strip().optional(),
     "reviewAnswers": zod.array(zod.string().regex(new RegExp("^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$", "u"))).min(3).max(3).optional(),
+    "command": zod.object({
+      "nodeId": zod.string().regex(new RegExp("^(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+$", "u")),
+      "folder": zod.string().regex(new RegExp("^(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+$", "u")),
+      "text": zod.string().regex(new RegExp("^(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+$", "u")),
+    }).strip().optional(),
   }).strict(), zod.object({
     "action": zod.literal("update"),
     "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
@@ -582,6 +587,11 @@ export const operatorAskResultSchema = zod.object({
         "checkpoint": zod.number().int().min(0).max(8640000000000000),
       }).strip().optional(),
       "reviewAnswers": zod.array(zod.string().regex(new RegExp("^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$", "u"))).min(3).max(3).optional(),
+      "command": zod.object({
+        "nodeId": zod.string().regex(new RegExp("^(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+$", "u")),
+        "folder": zod.string().regex(new RegExp("^(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+$", "u")),
+        "text": zod.string().regex(new RegExp("^(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+$", "u")),
+      }).strip().optional(),
       "reviewReceipt": zod.enum(["pending", "saved", "unavailable", "already-approved"]).optional(),
       "delivery": zod.enum(["sending", "delivered", "not-delivered", "unconfirmed"]).optional(),
       "deliveryPane": zod.string().min(1).optional(),
