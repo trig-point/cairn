@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/require-await -- stubs return promises to match the async dependencies they replace */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync, readdirSync, rmSync} from 'node:fs';
+import {mkdtempSync, readdirSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {installationPlan, installSweepJob, loadAgent} from '../src/bot-round-sweep/install.ts';
@@ -36,15 +36,37 @@ void test('installer unloads before reinstalling and verifies the actual label',
     ['print', 'gui/501/dev.cairn.bot-round-sweep'],
   ]).flat());
 });
-void test('a machine that is not the review history data host refuses the install and writes nothing', async () => {
+const installOn = async (platform: NodeJS.Platform, reviewHistory: {dataHostNodeId?: string} | undefined) => {
   const home = mkdtempSync(join(tmpdir(), 'sweep-install-'));
   const loads: string[] = [];
+  const run = async () => installSweepJob(['--operator', 'sweep-operator'], () => {}, {
+    config: async () => ({daemon: {nodeId: 'member-node'}, reviewHistory}),
+    home, load: async target => {loads.push(target);},
+    platform, timezone: 'America/New_York', uid: 501,
+    run: async () => ({stdout: '/opt/homebrew/bin/gh\n', stderr: ''}),
+  });
+  return {home, loads, run, remove: () => rmSync(home, {recursive: true, force: true})};
+};
+void test('a Mac that is not the review history data host installs the sweep', async () => {
+  const {home, loads, run, remove} = await installOn('darwin', {dataHostNodeId: 'data-host-node'});
   try {
-    await assert.rejects(installSweepJob(['--operator', 'sweep-operator'], () => {}, {
-      config: async () => ({daemon: {nodeId: 'member-node'}, reviewHistory: {dataHostNodeId: 'data-host-node'}}),
-      home, load: async target => {loads.push(target);},
-    }), /data host/);
+    await run();
+    const installed = join(home, 'Library/LaunchAgents/dev.cairn.bot-round-sweep.plist');
+    assert.match(readFileSync(installed, 'utf8'), /dev.cairn.bot-round-sweep/);
+    assert.deepEqual(loads, [installed]);
+  } finally { remove(); }
+});
+const refuses = async (platform: NodeJS.Platform, reviewHistory: {dataHostNodeId?: string} | undefined, refusal: RegExp) => {
+  const {home, loads, run, remove} = await installOn(platform, reviewHistory);
+  try {
+    await assert.rejects(run(), refusal);
     assert.deepEqual(readdirSync(home), []);
     assert.deepEqual(loads, []);
-  } finally { rmSync(home, {recursive: true, force: true}); }
+  } finally { remove(); }
+};
+void test('a machine with no reviewHistory setting is refused and writes nothing', async () => {
+  await refuses('darwin', undefined, /reviewHistory\.dataHostNodeId/);
+});
+void test('a machine that is not a Mac is refused and writes nothing', async () => {
+  await refuses('win32', {dataHostNodeId: 'data-host-node'}, /requires macOS/);
 });

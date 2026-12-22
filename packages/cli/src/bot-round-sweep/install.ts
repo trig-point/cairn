@@ -51,30 +51,35 @@ export async function loadAgent(target: string, uid: number, executor: Executor 
   await executor('/bin/launchctl', ['print', `${domain}/${label}`]);
 }
 interface InstallDependencies {
-  config: () => Promise<{daemon: {nodeId: string}; reviewHistory?: {dataHostNodeId?: string | undefined} | undefined}>;
+  config: () => Promise<{reviewHistory?: {dataHostNodeId?: string | undefined} | undefined}>;
   home: string;
   load: (target: string, uid: number) => Promise<void>;
+  platform: NodeJS.Platform;
+  timezone: string;
+  uid: number | undefined;
+  run: Executor;
 }
-const installDependencies: InstallDependencies = {config: () => loadConfig(), home: homedir(), load: (target, uid) => loadAgent(target, uid)};
-/** Prints the plan with `--preview`, otherwise writes the plist and loads it into launchd. Only the review history data host may install. */
+const installDependencies: InstallDependencies = {config: () => loadConfig(), home: homedir(), load: (target, uid) => loadAgent(target, uid),
+  platform: process.platform, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, uid: process.getuid?.(), run: launch};
+/** Prints the plan with `--preview`, otherwise writes the plist and loads it into launchd. Any Mac whose config names a review history data host may install, because the sweep reaches it through the connector. */
 export async function installSweepJob(args: string[], print: (line: string) => void, dependencies: InstallDependencies = installDependencies): Promise<void> {
   const usage = 'Usage: cairn bot-round-sweep install --operator <login> [--preview]';
   const operatorAt = args.indexOf('--operator');
   const operator = operatorAt >= 0 ? args[operatorAt + 1] : undefined;
   if (!operator || args.some((arg, index) => arg !== '--preview' && index !== operatorAt && index !== operatorAt + 1)) throw new Error(usage);
   const config = await dependencies.config();
-  if (config.reviewHistory?.dataHostNodeId !== config.daemon.nodeId) throw new Error('Install the sweep on the review history data host');
-  if (process.platform !== 'darwin') throw new Error('LaunchAgent installation requires macOS');
+  if (!config.reviewHistory?.dataHostNodeId) throw new Error('Set reviewHistory.dataHostNodeId in the Cairn config first');
+  if (dependencies.platform !== 'darwin') throw new Error('LaunchAgent installation requires macOS');
   const cairnBin = process.argv[1];
   if (!cairnBin) throw new Error('Cannot resolve the cairn binary');
-  const {stdout} = await execute('/usr/bin/which', ['gh'], {windowsHide: true});
-  const plan = installationPlan(dependencies.home, process.execPath, cairnBin, stdout.trim(), Intl.DateTimeFormat().resolvedOptions().timeZone, operator);
+  const {stdout} = await dependencies.run('/usr/bin/which', ['gh']);
+  const plan = installationPlan(dependencies.home, process.execPath, cairnBin, stdout.trim(), dependencies.timezone, operator);
   if (args.includes('--preview')) {print(JSON.stringify(plan, null, 2)); return;}
   mkdirSync(plan.logs, {recursive: true});
   mkdirSync(dirname(plan.target), {recursive: true});
   writeFileSync(plan.target, plan.plist);
-  await execute('/usr/bin/plutil', ['-lint', plan.target], {windowsHide: true});
-  const uid = process.getuid?.();
+  await dependencies.run('/usr/bin/plutil', ['-lint', plan.target]);
+  const {uid} = dependencies;
   if (uid === undefined) throw new Error('Cannot resolve launch agent user');
   await installWait({progress: bindInstallProgress(), elapsed: true}, 'Loading the sweep job into launchd', installProgressClock, () => dependencies.load(plan.target, uid));
   print('Installed daily sweep at 6 AM ET');
