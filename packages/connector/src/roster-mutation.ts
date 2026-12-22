@@ -115,12 +115,14 @@ export async function clearDispatchRosterParent(
 
 export async function restoreDispatchRosterParent(
   options: DispatchRosterMutationOptions,
-  entry: Readonly<{ agentName: string; pane: string; cairnAgentId?: string }>,
+  entry: Readonly<{ agentName: string; pane: string; cairnAgentId?: string; recordedCairnAgentId?: string }>,
 ): Promise<boolean> {
   let kept = false;
   await mutateDispatchRoster(options, (roster) => {
     const current = roster.agents[entry.agentName];
     if (current === undefined) return;
+    // A namesake's entry is another agent's, judged by the ID the identity store recorded, never one minted for this start.
+    if (current.cairnAgentId !== undefined && entry.recordedCairnAgentId !== undefined && current.cairnAgentId !== entry.recordedCairnAgentId) return;
     // Deploy restore can give the same lane a new pane ID.
     roster.agents[entry.agentName] = {
       ...current,

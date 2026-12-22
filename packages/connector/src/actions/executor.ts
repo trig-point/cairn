@@ -15,7 +15,7 @@ import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, ty
 import { prepareWindowsLaneEnvironment } from "../windows-lane-environment.ts";
 import { GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, githubLaneLaunchSetup, posixAgentStartEnvironment, prepareWindowsGitHubShell, probeGitHubWorktree, skipGitHubLaneSetup, type AgentStartEnvironment, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
 import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
-import { ParentLinksWriteError } from "../agent-parent-links.ts";
+import { ParentLinksWriteError, type RestoredParent } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
 import { LOCAL_RESUME_BUDGET_MS, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "../local-resume.ts";
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
@@ -137,7 +137,7 @@ import type {
   RelaunchIdentityRequest,
   SavedLaunchSettings,
 } from "../agent-identities.ts";
-import { placementFields, resolveResumePlacement, type ResumePlacement, type SavedPlacement } from "../resume-placement.ts";
+import { placementFields, recordedCairnAgentId, resolveResumePlacement, type ResumePlacement, type SavedPlacement } from "../resume-placement.ts";
 import { CodexThreadError, type OpenCodexThread } from "../codex-thread.ts";
 import { MuseSessionError, type OpenMuseSession } from "../muse-session.ts";
 import {
@@ -243,7 +243,9 @@ export interface ActionRosterMutation {
     parentAgentId?: string;
   }>): Promise<void>;
   clearParent(entry: Readonly<{ agentName: string; pane: string }>): Promise<void>;
-  restoreParent?(entry: Readonly<{ agentName: string; pane: string; cairnAgentId?: string }>): Promise<boolean>;
+  restoreParent?(entry: Readonly<{ agentName: string; pane: string; cairnAgentId?: string; recordedCairnAgentId?: string }>): Promise<boolean>;
+  /** A restore with no sidecar behind it reads its parent here, from the parent assignments and the roster. */
+  restoredParent?(agent: Readonly<{ name: string; snapshot: RawAgentSnapshot; cairnAgentId: string | undefined }>): RestoredParent;
   /** Resolves true when an entry was removed, which is what record_dropped reports. */
   forgetAgent(entry: Readonly<{ agentName?: string; pane: string }>): Promise<boolean>;
 }
@@ -478,6 +480,8 @@ type PendingAction = {
   failureCause: string | undefined;
   /** An agent.start's role and parent, resolved once before the launch; every consumer reads only this. */
   placement?: ResumePlacement;
+  /** The Cairn ID the identity store recorded for a resumed conversation, which a kept roster entry must carry. */
+  recordedCairnAgentId?: string | undefined;
   startFailureDetail?: string;
   startInternalFailure?: string;
   /** What a guarded agent.prompt saw before typing; undefined until the guard reads. */
@@ -3380,7 +3384,7 @@ export class ActionExecutor {
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
       : { kind: "claude" as const, sessionId: held.sessionId };
-    entry.placement = this.reportPlacement(resolveResumePlacement(request.payload.name, request.payload, await this.savedPlacementOf(resume)));
+    await this.placeStart(entry, request.payload, resume, local !== undefined);
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     if (held !== undefined) {
       this.onDiagnostic(noHookTrustBypass("Claude launch").message);
@@ -3519,8 +3523,27 @@ export class ActionExecutor {
     const [record, ...others] = sessionRecords(stored.records, resume);
     if (record === undefined) return { kind: "unknown", reason: "unrecorded" };
     if (others.length > 0) return { kind: "unknown", reason: "ambiguous record" };
-    return record.launchSettings === undefined ? { kind: "unknown", reason: "no settings" }
-      : { kind: "saved", fields: placementFields(record.launchSettings) };
+    const { cairnAgentId } = record;
+    return record.launchSettings === undefined ? { kind: "unknown", reason: "no settings", cairnAgentId }
+      : { kind: "saved", fields: placementFields(record.launchSettings), cairnAgentId };
+  }
+
+  private async placeStart(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
+    resume: ResumeTarget | undefined, localRestore: boolean): Promise<void> {
+    const saved = await this.savedPlacementOf(resume);
+    const restored = localRestore && resume !== undefined ? this.restoredParentOf(payload.name, resume, saved) : undefined;
+    entry.placement = this.reportPlacement(resolveResumePlacement(payload.name, payload, saved, restored));
+    entry.recordedCairnAgentId = recordedCairnAgentId(saved);
+  }
+
+  /** A restore with no sidecar behind it has no wire parent, so it asks the two owners as this conversation's record knows it. */
+  private restoredParentOf(name: string, resume: ResumeTarget, saved: SavedPlacement): RestoredParent {
+    const cairnAgentId = recordedCairnAgentId(saved);
+    return this.rosterMutation?.restoredParent?.({ name, cairnAgentId, snapshot: {
+      agent: herdrAgentKindFor(resume.kind), agent_session: { agent: herdrAgentKindFor(resume.kind), source: herdrSessionSourceFor(resume.kind),
+        kind: "id", value: resume.sessionId },
+      ...(cairnAgentId === undefined ? {} : { cairn_agent_id: cairnAgentId, cairn_agent_id_status: "bound" }),
+    } as RawAgentSnapshot }) ?? { kind: "unknown", reason: "no parent owners to read" };
   }
 
   private reportPlacement(resolved: ReturnType<typeof resolveResumePlacement>): ResumePlacement {
@@ -5038,10 +5061,12 @@ export class ActionExecutor {
         await this.rosterMutation.clearParent({ agentName: request.payload.name, pane: paneId });
         return { groupingStatus: "standalone" };
       }
-      // An unknown parent keeps the entry the roster has, as a deploy restore does.
-      if (restoring || roster === "keep" || typeof parentName !== "string") {
+      // An unknown parent keeps the entry the roster has, as a deploy restore does, unless it is another agent's.
+      if (restoring || roster === "keep" || parentName === undefined) {
+        const recorded = entry.recordedCairnAgentId;
         const kept = await this.rosterMutation.restoreParent?.({
           agentName: request.payload.name, pane: paneId, ...(cairnAgentId === undefined ? {} : { cairnAgentId }),
+          ...(recorded === undefined ? {} : { recordedCairnAgentId: recorded }),
         });
         return kept === undefined ? {} : { groupingStatus: kept ? "grouped" : "standalone" };
       }

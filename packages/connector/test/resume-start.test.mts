@@ -37,6 +37,9 @@ import { claudeProjectKey } from "../src/sessions/claude.ts";
 import { createSessionLister, SessionListRefusal, type SessionLister } from "../src/sessions/index.ts";
 import { clearDispatchRosterParent, forgetDispatchRosterAgent, readWritableDispatchRoster, restoreDispatchRosterParent, setDispatchRosterParent } from "../src/roster-mutation.ts";
 import { mergeDispatchRoster, parseDispatchRoster } from "../src/dispatch-roster.ts";
+import { AgentParentLinks, resolveAgentParentLinksPath, restoredParent } from "../src/agent-parent-links.ts";
+
+const parentLinksAt = (rosterPath: string) => new AgentParentLinks({ path: resolveAgentParentLinksPath(rosterPath), nodeId: NODE_ID, onDiagnostic: () => undefined });
 import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSocket } from "./support/fake-socket.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
@@ -295,6 +298,7 @@ async function world(t: test.TestContext, options: Readonly<{
       setParent: async (entry) => await setDispatchRosterParent({ rosterPath }, entry),
       clearParent: async (entry) => await clearDispatchRosterParent({ rosterPath }, entry),
       restoreParent: async (entry) => await restoreDispatchRosterParent({ rosterPath }, entry),
+      restoredParent: (agent) => restoredParent(parentLinksAt(rosterPath), rosterPath, agent),
       forgetAgent: async (entry) => await forgetDispatchRosterAgent({ rosterPath }, entry),
     } } : {}),
     ...(options.lister === "absent" ? {} : { sessionLister }),
@@ -705,39 +709,26 @@ type ResumeRow = Readonly<{
 }>;
 const keptRoster = { parentName: "kept-orch" } as const;
 // Written by hand from the CAI-6301 placement table; "kept-orch" is the roster entry seeded before every start.
+const unknownId = /^Parent ID of resume-claude unknown on this start;/u;
 const resumeRows: ReadonlyArray<readonly [string, ResumeRow]> = [
-  ["a record without settings keeps the wire's role and parent", { saved: "no settings",
+  ["a resume reassigned to a session-only parent exports no parent, not the old one", {
+    saved: { agentRole: "lane", parentName: "old-orch", parentNode: null, parentAgentId: SAVED_PARENT }, wire: {},
+    env: ["lane", ""], roster: keptRoster, record: { agentRole: "lane" }, diagnostic: unknownId }],
+  ["a record without settings exports the wire's role and parent", { saved: "no settings",
     wire: { agentRole: "director", parentName: "new-orch", parentAgentId: WIRE_PARENT }, env: ["director", WIRE_PARENT],
-    roster: { parentName: "new-orch", parentAgentId: WIRE_PARENT },
-    record: { agentRole: "director", parentName: "new-orch", parentNode: null, parentAgentId: WIRE_PARENT } }],
-  ["an unrecorded conversation records the wire's role and parent", { saved: "unrecorded",
+    roster: { parentName: "new-orch", parentAgentId: WIRE_PARENT }, record: { agentRole: "director" } }],
+  ["an unrecorded conversation exports the wire's role and parent", { saved: "unrecorded",
     wire: { agentRole: "director", parentName: "new-orch", parentAgentId: WIRE_PARENT }, env: ["director", WIRE_PARENT],
-    roster: { parentName: "new-orch", parentAgentId: WIRE_PARENT },
-    record: { agentRole: "director", parentName: "new-orch", parentNode: null, parentAgentId: WIRE_PARENT } }],
-  ["a changed parent with no ID stores the new name without the old ID", {
-    saved: { agentRole: "orchestrator", parentName: "old-orch", parentNode: null, parentAgentId: SAVED_PARENT },
-    wire: { parentName: "new-orch" }, env: ["orchestrator", ""], roster: { parentName: "new-orch" },
-    record: { agentRole: "orchestrator", parentName: "new-orch", parentNode: null }, diagnostic: /^Parent of resume-claude changed to new-orch;/u }],
-  ["a namesake parent on another node is a different parent", {
-    saved: { agentRole: "orchestrator", parentName: "orch", parentNode: null, parentAgentId: SAVED_PARENT },
-    wire: { parentName: "orch", parentNode: "node-b" }, env: ["orchestrator", ""], roster: { parentName: "orch", parentNode: "node-b" },
-    record: { agentRole: "orchestrator", parentName: "orch", parentNode: "node-b" }, diagnostic: /changed to orch on node-b;/u }],
-  ["the same parent with no ID keeps the saved ID", {
-    saved: { agentRole: "orchestrator", parentName: "orch", parentNode: null, parentAgentId: SAVED_PARENT },
-    wire: { parentName: "orch" }, env: ["orchestrator", SAVED_PARENT], roster: { parentName: "orch", parentAgentId: SAVED_PARENT },
-    record: { agentRole: "orchestrator", parentName: "orch", parentNode: null, parentAgentId: SAVED_PARENT } }],
-  ["no parent name with a null ID is standalone", { saved: { parentName: "orch", parentNode: null, parentAgentId: SAVED_PARENT },
-    wire: { parentAgentId: null }, env: ["lane", ""], roster: "cleared", record: { parentName: null, parentNode: null, parentAgentId: null },
-    diagnostic: /^Saved role unavailable for resume-claude \(not saved\)/u }],
-  ["no parent name with an ID keeps the roster entry and saves the ID alone", { saved: { agentRole: "lane" },
-    wire: { parentAgentId: WIRE_PARENT }, env: ["lane", WIRE_PARENT], roster: keptRoster, record: { agentRole: "lane", parentAgentId: WIRE_PARENT } }],
-  ["no parent name and no ID uses the saved parent and keeps the roster entry", {
-    saved: { agentRole: "lane", parentName: "orch", parentNode: null, parentAgentId: SAVED_PARENT }, wire: {},
-    env: ["lane", SAVED_PARENT], roster: keptRoster, record: { agentRole: "lane", parentName: "orch", parentNode: null, parentAgentId: SAVED_PARENT } }],
-  ["no parent name and nothing saved keeps the roster entry and says so", { saved: "no settings", wire: { agentRole: "lane" },
-    env: ["lane", ""], roster: keptRoster, record: { agentRole: "lane" }, diagnostic: /^Parent of resume-claude unknown \(no settings\)/u }],
-  ["a saved none role uses the name rule without a diagnostic", { saved: { agentRole: null, parentName: null, parentNode: null, parentAgentId: null },
-    wire: { parentAgentId: null }, env: ["lane", ""], roster: "cleared", record: { agentRole: null, parentName: null, parentNode: null, parentAgentId: null } }],
+    roster: { parentName: "new-orch", parentAgentId: WIRE_PARENT }, record: { agentRole: "director" } }],
+  ["a resume naming a parent with no ID exports no parent and says so", { saved: { agentRole: "orchestrator" },
+    wire: { parentName: "new-orch" }, env: ["orchestrator", ""], roster: { parentName: "new-orch" }, record: { agentRole: "orchestrator" },
+    diagnostic: unknownId }],
+  ["no parent name with a null ID is standalone", { saved: { agentRole: "lane" }, wire: { parentAgentId: null },
+    env: ["lane", ""], roster: "cleared", record: { agentRole: "lane" } }],
+  ["no parent name with an ID exports it and keeps the roster entry", { saved: { agentRole: "lane" },
+    wire: { parentAgentId: WIRE_PARENT }, env: ["lane", WIRE_PARENT], roster: keptRoster, record: { agentRole: "lane" } }],
+  ["a saved none role uses the name rule without a diagnostic", { saved: { agentRole: null }, wire: { parentAgentId: null },
+    env: ["lane", ""], roster: "cleared", record: { agentRole: null } }],
 ];
 
 void test("a new agent that reuses a name is not grouped under the older agent's parent", async (context) => {
@@ -775,12 +766,76 @@ for (const [title, row] of resumeRows) {
       ...(parentAgentId === undefined ? {} : { parentAgentId }) }, row.roster);
     const [record] = await harness.records();
     assert.deepEqual(record?.launchSettings, { permissionMode: "default", ...MODEL, ...row.record });
-    const placementLines = harness.diagnostics.filter(line => /^(Saved|Parent of)/u.test(line));
+    const placementLines = harness.diagnostics.filter(line => /^(Saved|Parent)/u.test(line));
     const pattern = row.diagnostic;
     assert.ok(pattern === undefined ? placementLines.length === 0 : placementLines.length === 1 && pattern.test(placementLines[0] ?? ""),
       harness.diagnostics.join("\n"));
   });
 }
+
+const LINKED_PARENT = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+const OTHER_AGENT = "0f1e2d3c-4b5a-4968-8776-655443322110";
+const linkedParent = { ref: { kind: "cairn", node: NODE_ID, value: LINKED_PARENT }, label: "new-orch" } as const;
+const sessionParent = { ref: { kind: "session", node: NODE_ID, value: '["claude","parent-session"]' }, label: "session-orch" } as const;
+type RestoreRow = Readonly<{ assigned?: typeof linkedParent | typeof sessionParent | null | "unreadable";
+  roster: Readonly<Record<string, unknown>>; upgrade?: true; env: string; rosterAfter: Readonly<Record<string, unknown>>; diagnostic?: RegExp }>;
+// Written by hand from the CAI-6301 restore table: a restore with no sidecar asks the assignments, then its own roster entry.
+const restoreRows: ReadonlyArray<readonly [string, RestoreRow]> = [
+  ["an assignment newer than the roster gives the parent", { assigned: linkedParent,
+    roster: { cairnAgentId: KEPT_ID, parentAgentId: SAVED_PARENT }, env: LINKED_PARENT, rosterAfter: { pane: "w1:p1", parentAgentId: SAVED_PARENT } }],
+  ["an upgrade resume exports the assigned parent", { assigned: linkedParent, upgrade: true,
+    roster: { cairnAgentId: KEPT_ID, parentAgentId: SAVED_PARENT }, env: LINKED_PARENT, rosterAfter: { pane: "w1:p1", parentAgentId: SAVED_PARENT } }],
+  ["a null assignment exports no parent", { assigned: null, roster: { cairnAgentId: KEPT_ID, parentAgentId: SAVED_PARENT },
+    env: "", rosterAfter: { pane: "w1:p1", parentAgentId: SAVED_PARENT } }],
+  ["an assignment by session alone exports no parent and says so", { assigned: sessionParent,
+    roster: { cairnAgentId: KEPT_ID, parentAgentId: SAVED_PARENT }, env: "", rosterAfter: { pane: "w1:p1", parentAgentId: SAVED_PARENT },
+    diagnostic: /^Parent of resume-claude unknown \(its parent is assigned by session/u }],
+  ["unreadable assignments export no parent and say so", { assigned: "unreadable", roster: { cairnAgentId: KEPT_ID, parentAgentId: SAVED_PARENT },
+    env: "", rosterAfter: { pane: "w1:p1", parentAgentId: SAVED_PARENT }, diagnostic: /^Parent of resume-claude unknown \(parent assignments unreadable/u }],
+  ["with no assignment, this agent's roster entry gives the parent", { roster: { cairnAgentId: KEPT_ID, parentAgentId: SAVED_PARENT },
+    env: SAVED_PARENT, rosterAfter: { pane: "w1:p1", parentAgentId: SAVED_PARENT } }],
+  ["a namesake's roster entry is left alone and gives no parent", { roster: { cairnAgentId: OTHER_AGENT, parentAgentId: SAVED_PARENT },
+    env: "", rosterAfter: { pane: "w0:p1", parentAgentId: SAVED_PARENT }, diagnostic: /roster entry is not this agent's/u }],
+];
+const restoredSnapshot = { agent: "claude", agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: SESSION },
+  cairn_agent_id: KEPT_ID, cairn_agent_id_status: "bound" } as const;
+
+for (const [title, row] of restoreRows) {
+  void test(`restore placement: ${title}`, async (context) => {
+    const harness = await world(context, { gatewayMember: "configured", recordRoster: true, githubLane: true, trustWorkspace: true });
+    assert.equal((await recordAgentIdentity(harness.path, keptIdentity("claude", { launchPaneId: "w1:p1", launchId: KEPT_ID,
+      launchTerminalId: "term-before", launchSettings: { permissionMode: "default", agentRole: "lane" } }), [])).kind, "recorded");
+    const linksPath = resolveAgentParentLinksPath(harness.rosterPath);
+    if (row.assigned === "unreadable") await writeFile(linksPath, "{");
+    else if (row.assigned !== undefined) await parentLinksAt(harness.rosterPath).set(restoredSnapshot as never, row.assigned, () => undefined);
+    await writeFile(harness.rosterPath, JSON.stringify({ version: 2, agents: { "resume-claude": { parentName: "old-orch", pane: "w0:p1", ...row.roster } } }));
+    harness.daemon.cwd = harness.directory;
+    harness.daemon.terminalId = "term-w1:p1";
+    await harness.resume({ type: "session.resume", kind: "claude", name: "resume-claude", cwd: harness.directory, paneId: "w1:p1",
+      terminalId: "term-w1:p1", sessionId: SESSION, ...(row.upgrade === true ? { duringUpgrade: true, priorTerminalId: "term-before" } : {}) }, 0);
+    const setup = harness.daemon.shellInputs.join("\n");
+    assert.equal(new RegExp("export CAIRN_PARENT_AGENT_ID='?([\\w-]*)'?;", "u").exec(setup)?.[1], row.env, harness.diagnostics.join("\n"));
+    const entry = (await readWritableDispatchRoster(harness.rosterPath)).agents["resume-claude"];
+    assert.deepEqual({ pane: entry?.pane, parentAgentId: entry?.parentAgentId }, row.rosterAfter);
+    const placementLines = harness.diagnostics.filter(line => /^(Saved|Parent)/u.test(line));
+    const pattern = row.diagnostic;
+    assert.ok(pattern === undefined ? placementLines.length === 0 : placementLines.length === 1 && pattern.test(placementLines[0] ?? ""),
+      harness.diagnostics.join("\n"));
+  });
+}
+
+void test("a resume with an unreadable identity store keeps the roster entry it has", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", recordRoster: true, githubLane: true });
+  await writeFile(harness.path, "{");
+  await writeFile(harness.rosterPath, JSON.stringify({ version: 2, agents: { "resume-claude": {
+    parentName: "kept-orch", pane: "w1:p1", cairnAgentId: OTHER_AGENT, parentAgentId: SAVED_PARENT } } }));
+  harness.receive(startPayload("claude", { workingDirectory: harness.directory, resumeSessionId: SESSION, ...MODEL }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  const entry = (await readWritableDispatchRoster(harness.rosterPath)).agents["resume-claude"];
+  assert.deepEqual({ grouping: harness.reply().result?.groupingStatus, parentName: entry?.parentName, parentAgentId: entry?.parentAgentId },
+    { grouping: "grouped", parentName: "kept-orch", parentAgentId: SAVED_PARENT });
+});
 
 void test("a legacy Claude upgrade restores model and effort with default permissions", async (context) => {
   for (const [executable, startedInBypass] of [["claude", true], ["/install/claude/versions/2.1.287", false]] as const) {

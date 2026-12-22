@@ -499,15 +499,11 @@ export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLau
   };
 }
 
-/** Each field is a value, null for a proven none, or absent for unknown; anything else rejects the settings. */
+/** The role is a value, null for a proven none, or absent for unknown; anything else rejects the settings. */
 function parseSavedPlacement(value: Record<string, unknown>): PlacementFields | undefined {
-  const { agentRole, parentName, parentNode, parentAgentId } = value;
-  if (agentRole !== undefined && agentRole !== null && !isAgentRole(agentRole)) return undefined;
-  if (parentName !== undefined && parentName !== null && !isText(parentName)) return undefined;
-  if (parentNode !== undefined && parentNode !== null && !isText(parentNode)) return undefined;
-  if (parentAgentId !== undefined && parentAgentId !== null
-    && (typeof parentAgentId !== "string" || !CAIRN_AGENT_ID_PATTERN.test(parentAgentId))) return undefined;
-  return { agentRole, parentName, parentNode, parentAgentId } as PlacementFields;
+  const { agentRole } = value;
+  if (agentRole === undefined) return {};
+  return agentRole === null || isAgentRole(agentRole) ? { agentRole } : undefined;
 }
 
 function storedLaunchSettings(value: Record<string, unknown>, kind: string): Pick<AgentIdentityRecord, "launchSettings"> {

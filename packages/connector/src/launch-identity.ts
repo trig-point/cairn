@@ -438,8 +438,8 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
     throw request.refuse("id-already-recorded", `Cairn agent ID ${cairnAgentId} is already recorded`);
   }
   const launchTerminalId = await resumeTerminal(request);
-  // A relaunch replaces every launch field, so a resume carries its settings forward or a later restore loses them.
-  const resumeSettings = request.resumeSettings ?? priorLaunch?.launchSettings ?? held?.launchSettings;
+  // A relaunch replaces every launch field, so a resume writes its own settings or a later restore loses them.
+  const resumeSettings = request.resumeSettings;
   const launch = {
     herdrSession: identities.herdrSession,
     launchPaneId: request.paneId,
