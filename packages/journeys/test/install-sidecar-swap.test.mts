@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { ServerMessage } from "@cairn/contract";
+import { serviceLogCommand } from "@cairn/host-service";
 import { SWAP_RECORD, afterRecord, configDrift, copyArguments, readSwapLane, forbiddenOutput, launchdDefinition, launchdJobGone, lineCollector, streamLines, matchingProcesses, recoverSwap, recoverSwapAtStageEntry, rejoinedReply, restoreProblems, sidecarProcessNeedles, swapConfig, windowsLauncherDefinition, withStageRecovery, writeSwapRecord, type SwapHost, type SwapRecord } from "../support/install-sidecar-swap.mts";
 
 type Machine = { running: boolean; enabled: boolean; fixture: number[]; markerVisible: boolean; lanes: string[]; rejoinFailures?: number; stopFails?: boolean; startFails?: boolean; processes?: number };
@@ -178,9 +179,22 @@ void test("the Windows launcher yields its program, folder and variables over th
   assert.throws(() => windowsLauncherDefinition(launcher.replace(/^\$program = .*$/mu, ""), {}), /no readable program/u);
 });
 
+const launchdPlist = (words: readonly unknown[]) => ({ ProgramArguments: words, WorkingDirectory: "/srv/cairn-home", EnvironmentVariables: { HOME: "/srv/cairn-home" } });
+const NODE = "/opt/cairn/node/bin/node", ENTRY = "/opt/cairn/release/packages/sidecar/dist/bin.js";
+const logged = (entry: string) => serviceLogCommand(NODE, "/srv/cairn-home/logs/sidecar.log", [NODE, entry]);
+
+void test("a launchd definition is read as the sidecar's program and entry, with or without the log writer", () => {
+  for (const [name, words] of [["plain", [NODE, ENTRY]], ["logged", logged(ENTRY)]] as const) {
+    const { program, arguments: entries } = launchdDefinition(launchdPlist(words));
+    assert.deepEqual({ program, entries }, { program: NODE, entries: [ENTRY] }, name);
+  }
+});
+
 void test("a launchd definition that runs another entry is refused", () => {
-  const plist = { ProgramArguments: ["/opt/cairn/node/bin/node", "/opt/cairn/release/other.js"], WorkingDirectory: "/srv/cairn-home", EnvironmentVariables: { HOME: "/srv/cairn-home" } };
-  assert.throws(() => launchdDefinition(plist), /no readable program/u);
+  const other = "/opt/cairn/release/other.js", command = logged(ENTRY);
+  for (const [name, words] of [["plain", [NODE, other]], ["logged", logged(other)], ["altered log writer", command.with(3, `${command[3]} `)], ["a word that is not a string", [7, ...command.slice(1)]]] as const) {
+    assert.throws(() => launchdDefinition(launchdPlist(words)), /no readable program/u, name);
+  }
 });
 
 void test("copy output split across chunks is checked whole, and reload, revoke and join lines are reported", () => {
