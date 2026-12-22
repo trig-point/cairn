@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -35,7 +36,7 @@ void test("the channel relays the worker's messages in order and closes when the
   assert.deepEqual(received, [{ kind: "hello" }, { kind: "step", step: "inbox" }, { kind: "completed", code: 0 }]);
 });
 
-void test("the channel takes one connection: nothing a second connection sends is relayed", options, async () => {
+void test("the channel takes one connection: nothing a second connection sends is relayed", options, async (context) => {
   const path = await channelPath();
   const channel = await openWorkerChannel(path);
   if ("failure" in channel) assert.fail(channel.failure);
@@ -43,18 +44,29 @@ void test("the channel takes one connection: nothing a second connection sends i
   channel.onMessage((message) => received.push(message));
   // Both connect before the channel can accept either, so the second takes a spare pipe instance on Windows.
   // Connecting after the channel has its one connection waits 30 s for a busy pipe instead.
-  const [first, second] = await Promise.all([connectToSupervisor(path), connectToSupervisor(path)]);
+  const firstConnecting = connectToSupervisor(path);
+  // The second client reads and never ends its side, so only the channel closes it. On Windows a client's own
+  // end completes before the channel has read what it sent.
+  let secondConnected = false;
+  const second = connect(path, () => {
+    secondConnected = true;
+    second.write(`${JSON.stringify({ kind: "escalate", step: "not-the-worker" })}\n`);
+  });
+  const secondClosed = new Promise<void>((settle) => second.on("error", () => undefined).once("close", () => settle()));
+  second.resume();
+  context.after(() => second.destroy());
+  const first = await firstConnecting;
   if ("failure" in first) assert.fail(first.failure);
   first.send({ kind: "hello" });
-  if (process.platform === "win32") assert.ok(!("failure" in second), "the second client did not connect");
-  if (!("failure" in second)) second.send({ kind: "escalate", step: "not-the-worker" });
-  // Not awaited before the check: a channel that wrongly kept this connection would never close it.
-  const secondEnded = "failure" in second ? undefined : second.end();
 
   await first.end();
   await channel.closed;
+  // Checked before the second connection closes, since a channel that kept it may never close it,
+  // and again after, since such a channel may relay the message late.
   assert.deepEqual(received, [{ kind: "hello" }]);
-  await secondEnded;
+  await secondClosed;
+  if (process.platform === "win32") assert.ok(secondConnected, "the second client did not connect");
+  assert.deepEqual(received, [{ kind: "hello" }]);
 });
 
 void test("a worker whose supervisor is not listening gets a failure, not a silent run", options, async () => {
