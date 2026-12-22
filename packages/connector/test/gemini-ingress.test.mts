@@ -486,6 +486,11 @@ void test("Gemini closes on an early 401 or a missing-key refusal only after the
 });
 
 void test("Gemini stops waiting for a refused upload at the body limit", OPTIONS, async context => {
+  // Node warns when listeners pile up, as they would if every chunk past the limit closed the socket again.
+  const warnings: string[] = [];
+  const observeWarning = (warning: Error): void => { warnings.push(warning.name); };
+  process.on("warning", observeWarning);
+  context.after(() => { process.off("warning", observeWarning); });
   const atOnce: RequestListener = (_incoming, response) => {
     response.writeHead(401, { connection: "close" });
     response.end("revoked key");
@@ -532,13 +537,14 @@ void test("Gemini stops waiting for a refused upload at the body limit", OPTIONS
   lane.on("error", () => undefined).resume();
   lane.write(chunked);
   lane.write(chunk(GEMINI_BODY_LIMIT + 1));
-  await once(lane, "close");
+  await new Promise<void>(resolve => { lane.once("close", () => resolve()); });
   // A declared length over the limit is not waited for at all, whatever it was refused for.
   const ingress = await openLaneIngress({ protocol: "gemini", upstreamPort: await listen(context, atOnce), readKey: () => "test-placeholder" });
   context.after(ingress.close);
   const declared = await uploadPastReply(context, ingress.port, head("POST", "/v1/unknown", `Content-Length: ${64 * MIB}\r\n`),
     Buffer.alloc(1024), () => Buffer.alloc(24 * MIB));
   assert.deepEqual([declared.reply.slice(9, 12), declared.bytesRead < 8 * MIB], ["403", true]);
+  assert.deepEqual(warnings, []);
 });
 
 void test("Gemini delivers the whole slow reply to a valid upload just under the body limit", OPTIONS, async context => {

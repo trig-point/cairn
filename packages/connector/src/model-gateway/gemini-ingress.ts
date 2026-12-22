@@ -42,7 +42,9 @@ function closeAfterUpload(incoming: IncomingMessage, body: Readonly<{ read: numb
   socket.destroySoon = () => {
     if (body.read > GEMINI_BODY_LIMIT) return close();
     finished(incoming, close);
-    incoming.on("data", () => { if (body.read > GEMINI_BODY_LIMIT) close(); });
+    incoming.on("data", function stopAtLimit() {
+      if (body.read > GEMINI_BODY_LIMIT) { incoming.off("data", stopAtLimit); close(); }
+    });
   };
 }
 
