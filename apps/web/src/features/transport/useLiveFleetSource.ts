@@ -910,7 +910,7 @@ export function createLiveFleetSocketBridge(
   };
 
   // The operator's own input takes control in the same request, so it needs no hold here. Anything
-  // else, and all input to a sidecar older than that, needs this tab to hold the agent.
+  // else needs this tab to hold the agent.
   const inputPermitted = (key: LeaseKey, epoch: number, takeover: boolean): boolean => {
     if (takeover) {
       return true;
@@ -1251,7 +1251,7 @@ export function createLiveFleetSocketBridge(
     const requestId = createClientRequestId("sessions");
     pastConversationsStore.begin(requestId, nodeId, kind, workingDirectory);
     if (negotiatedProtocolVersion === undefined) {
-      pastConversationsStore.markNotSent(requestId, "Update Cairn on the plane to see past conversations");
+      pastConversationsStore.markNotSent(requestId, "Not connected yet");
       return requestId;
     }
     const message: AgentSessionsListMessage = { type: "agent.sessions.list", requestId, nodeId, kind, workingDirectory };
@@ -1429,7 +1429,7 @@ export function createLiveFleetSocketBridge(
 
   const sendRestart = (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode): boolean => {
     if (!restartAvailable()) {
-      restartStore.fail(target, "sidecar-too-old");
+      restartStore.fail(target, "not-connected");
       return false;
     }
     const requestId = createClientRequestId("restart");
@@ -1957,7 +1957,7 @@ function advertisesCorpusInbox(message: AgentFeedStatusMessage): boolean {
   return message.status === "feed-available" && message.actionCapabilities?.includes("corpus.inbox") === true;
 }
 
-const OCCURRENCE_TARGET_REFUSAL = "Update the sidecar to send to this pane";
+const OCCURRENCE_TARGET_REFUSAL = "This pane is not connected yet";
 
 function takeoverInputAvailable(negotiatedVersion: number | undefined): boolean {
   return negotiatedVersion !== undefined;

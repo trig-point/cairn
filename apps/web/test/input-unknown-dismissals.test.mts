@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 
-import type { AgentStateMessage } from "@cairn/contract";
+import { PROTOCOL_VERSION_MIN, type AgentStateMessage } from "@cairn/contract";
 
 import { needsYouItems } from "../src/shared/fleet/derive.ts";
 import { statusWord } from "../src/shared/fleet/statusWord.ts";
@@ -144,7 +144,7 @@ void test("dismissals are kept per browser and survive a reload", () => {
 
 void test("a dropped socket keeps every dismissal: the page's inference-unavailable downgrade is not a new reading", () => {
   const source = new LiveFleetSource({ requireInputInference: true, now: () => "2026-10-12T06:01:00.000Z" });
-  source.setNegotiatedVersion(26);
+  source.setNegotiatedVersion(PROTOCOL_VERSION_MIN);
   source.receive({ type: "agent.feed.status", nodeId: "orbit", status: "feed-available" });
   source.receive(stateFrame("idle-codex", "unknown", "prompt-unrecognized"));
   const store = createInputUnknownDismissalStore(() => memoryStorage());
@@ -157,7 +157,7 @@ void test("a dropped socket keeps every dismissal: the page's inference-unavaila
   store.prune(source.snapshot());
   assert.equal(store.read().length, 1, "the reconnect downgrade left the dismissal in place");
 
-  source.setNegotiatedVersion(26);
+  source.setNegotiatedVersion(PROTOCOL_VERSION_MIN);
   const applied = applyInputUnknownDismissals(source.snapshot(), store.read());
   assert.equal(applied.agents[0]?.inputUnknownDismissed, true);
 });

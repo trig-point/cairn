@@ -199,7 +199,7 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
     }
     if (!restartTransport.restartAvailable()) {
       store.begin(target, permissionMode, agentKind, agentName);
-      store.fail(target, "sidecar-too-old");
+      store.fail(target, "not-connected");
       return;
     }
     store.begin(target, permissionMode, agentKind, agentName, leaseKey);
