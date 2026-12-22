@@ -95,7 +95,8 @@ async function readAnswerOperation(args: readonly string[]): Promise<LaneOperati
   } });
   const { "body-file": bodyFile, crew, title, question, id } = values;
   if (positionals.length > 0 || !bodyFile || !crew || !title || !question) return undefined;
-  return { action: "post-answer", id: id ?? randomUUID(), crew, title, question, body: await readBody(bodyFile) };
+  const pane = process.env.HERDR_PANE_ID?.trim();
+  return { action: "post-answer", id: id ?? randomUUID(), crew, title, question, body: await readBody(bodyFile), ...(pane ? { pane } : {}) };
 }
 
 function replyLine(action: AskOperation["action"], reply: Extract<AskResult, { kind: "detail" | "answer" }>, deliveryOnly: boolean): string {
@@ -208,14 +209,18 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
         try { progress?.write(`${line}\n`); } catch { /* Progress is advisory. */ }
       } });
       try {
-        const history = connection.history();
         const { operation } = request.data;
         if (operation.action === "post" || operation.action === "post-answer") retryId = operation.id;
-        connection.send(request.data);
         const replySignal = reviewPost ? AbortSignal.timeout(REVIEW_ROUND_DEADLINE_MS) : signal;
-        return await connection.waitFor(message => {
-          if (!("requestId" in message) || message.requestId !== request.data.requestId) return undefined;
+        const exchange = (frame: typeof request.data) => {
+          const history = connection.history();
+          connection.send(frame);
+          return connection.waitFor(message => {
+          if (!("requestId" in message) || message.requestId !== frame.requestId) return undefined;
           if (message.type === "error") {
+            // A host from an older release refuses the whole answer for its pane, and saves nothing.
+            if (operation.action === "post-answer" && "pane" in frame.operation && message.code === "validation-failed" &&
+                message.message === 'Unrecognized key: "pane"') return "older-host" as const;
             if (message.code !== "internal") retryId = undefined;
             if (request.data.operation.action === "post" && request.data.operation.pane === undefined &&
                 message.code === "validation-failed" && message.message === "Posting pane required") {
@@ -225,7 +230,16 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
           }
           if (message.type === "operator.ask.result" && (message.result.kind === "detail" || message.result.kind === "answer")) return message.result;
           return undefined;
-        }, replySignal, history.length);
+          }, replySignal, history.length);
+        };
+        let reply = await exchange(request.data);
+        if (reply === "older-host" && operation.action === "post-answer") {
+          const { pane, ...paneless } = operation;
+          void pane;
+          reply = await exchange({ ...request.data, operation: paneless });
+        }
+        if (reply === "older-host") throw new Error("Unrecognized key: \"pane\"");
+        return reply;
       } finally { connection.close("terminate"); }
     });
     console.log(replyLine(request.data.operation.action, reply, deliveryOnly));

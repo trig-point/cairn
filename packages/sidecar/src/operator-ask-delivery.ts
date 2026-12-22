@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { fleetParentRefFromWire, resolveFleetParentRef, stableAgentRef, type AgentStateMessage } from "@cairn/contract";
+import { fleetParentRefFromWire, normalizeRepositoryKey, resolveFleetParentRef, stableAgentRef, type AgentStateMessage } from "@cairn/contract";
 import { hasEmptyPromptRecognizer } from "./answer/index.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import type { SessionInputHandler } from "./input/index.ts";
@@ -10,6 +10,10 @@ type AskFeed = Pick<FeedConsumer, "getRoster" | "locateSession" | "subscribe" | 
 
 const agentName = (agent: AgentStateMessage) => agent.agentName ?? agent.restoredName;
 const boundAgentId = (agent: AgentStateMessage) => agent.cairnAgentIdStatus === "bound" ? agent.cairnAgentId ?? undefined : undefined;
+
+/** The feed's own spelling, kept only when it names an owner/repo a link can be built from. */
+const checkedRepository = (githubRepo: string | undefined) =>
+  githubRepo !== undefined && normalizeRepositoryKey(githubRepo) === githubRepo.toLowerCase() ? githubRepo : undefined;
 
 /** How an ask's pane string names an agent: by its name or its pane ID. */
 export const namesAgent = (agent: AgentStateMessage, pane: string): boolean =>
@@ -213,7 +217,8 @@ export function askAnswerDelivery(
       const target = matches.length === 1 ? matches[0]?.message : undefined;
       if (target === undefined) return undefined;
       if (target.sessionId == null) return "starting";
-      return bindTarget(feed, nodeId, target);
+      const bound = bindTarget(feed, nodeId, target);
+      return bound && { target: bound, githubRepo: checkedRepository(target.githubRepo) };
     },
     async send(ask, lifetime, _manualRetry, saveRetryState, onLateDelivery, rebind) {
       const { recipientMachine: machine, recipientTarget: recipient, director } = ask;

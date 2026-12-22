@@ -274,8 +274,41 @@ void test("an open hover stays through the delivery poll and sends no second loo
     await ticketLink(page).hover();
     await advance(page, 250);
     await ticketBox(page).filter({ hasText: TITLE }).waitFor();
-    await page.evaluate((ask) => window.storyAsks!.replace(ask), { ...answeredAsk, deliveryReason: "Still waiting" });
-    await page.getByText("Still waiting").waitFor();
+    await page.evaluate((ask) => window.storyAsks!.replace(ask), { ...answeredAsk, delivery: "not-delivered", deliveryReason: "No posting agent" });
+    await page.getByText("No posting agent").waitFor();
     assert.equal(await ticketBox(page).filter({ hasText: TITLE }).count(), 1);
     assert.deepEqual(await lookups(page), [[], ["CAI-6476"]]);
   }));
+
+const REFERENCES = "See #157, octo/other#9 and commit a1b2c3d4.";
+const NAMED = "https://github.com/octo/other/pull/9";
+const LINKED = ["https://github.com/Owner/Name/pull/157", NAMED, "https://github.com/Owner/Name/commit/a1b2c3d4"];
+
+async function textLinks(page: Page): Promise<(string | null)[]> {
+  const text = page.locator("[data-chat-markdown]", { hasText: "See #157" });
+  await text.waitFor();
+  return text.locator("a").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
+}
+
+void test("an ask's bare number and commit hash link to the repository it was posted from, open or answered", async () => {
+  for (const stored of [storedAsk, { ...answeredAsk, delivery: "delivered" as const }]) {
+    const ask: OperatorAsk = { ...stored, body: REFERENCES, githubRepo: "Owner/Name" };
+    await withPage({ route: "/operator-asks/ask_HOVER", askDetails: [ask] }, async (page) => {
+      assert.deepEqual(await textLinks(page), LINKED, ask.status);
+    });
+  }
+});
+
+void test("an answer's bare number and commit hash link to the repository it was posted from", () =>
+  withPage({ route: "/operator-answers/answer_HOVER", answers: [{ ...storedAnswer, body: REFERENCES, githubRepo: "Owner/Name" }] }, async (page) => {
+    assert.deepEqual(await textLinks(page), LINKED);
+  }));
+
+void test("an ask and an answer without a repository keep bare numbers and hashes plain", async () => {
+  await withPage({ route: "/operator-asks/ask_HOVER", askDetails: [{ ...storedAsk, body: REFERENCES }] }, async (page) => {
+    assert.deepEqual(await textLinks(page), [NAMED]);
+  });
+  await withPage({ route: "/operator-answers/answer_HOVER", answers: [{ ...storedAnswer, body: REFERENCES }] }, async (page) => {
+    assert.deepEqual(await textLinks(page), [NAMED]);
+  });
+});

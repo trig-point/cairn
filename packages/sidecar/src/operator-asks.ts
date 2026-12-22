@@ -49,7 +49,7 @@ export type AskDelivery = {
   directorCandidates(): DirectorSnapshot["candidates"];
   selectDirector(ref: DirectorDesignation["ref"], occurrenceId: string): Omit<DirectorDesignation, "updatedAt"> | undefined;
   /** "starting" names a pane whose agent has no session yet. */
-  resolve: (machine: string, pane: string) => AskTarget | "starting" | undefined;
+  resolve: (machine: string, pane: string) => { target: AskTarget; githubRepo?: string | undefined } | "starting" | undefined;
   send(ask: StoredAsk & { recipientTarget: AskTarget; answer: string; recipientMachine: string; director: boolean }, signal: AbortSignal, manualRetry: boolean,
     saveRetryState: (phase: "sending" | "not-delivered" | "unconfirmed") => boolean,
     onLateDelivery: (result: DeliveryResult) => void, rebind: (owner: string | undefined) => boolean): Promise<DeliveryResult>;
@@ -193,7 +193,7 @@ function listAnswers(db: DatabaseSync, offset: number): OperatorAskResultMessage
 const isAnswerOperation = (operation: AskOperation): operation is AnswerOperation =>
   operation.action === "post-answer" || operation.action === "get-answer" || operation.action === "open-answer" || operation.action === "list-answers";
 
-function answerOperation(db: DatabaseSync, operation: Exclude<AnswerOperation, { action: "list-answers" }>, { operator, machine, owner, link }: Omit<AskAccess, "delivery">):
+function answerOperation(db: DatabaseSync, operation: Exclude<AnswerOperation, { action: "list-answers" }>, { operator, machine, owner, link, delivery }: AskAccess):
   OperatorAskResultMessage["result"] | Pick<ErrorMessage, "code" | "message"> {
   const existing = db.prepare("SELECT record FROM answers WHERE id = ?").get(operation.id)?.record;
   const answer = existing === undefined ? undefined : readAnswer(existing);
@@ -217,7 +217,10 @@ function answerOperation(db: DatabaseSync, operation: Exclude<AnswerOperation, {
       return detail(answer);
     }
     if (unreadCount(db) >= maxUnread) return { code: "validation-failed", message: "Too many unread answers" };
-    const posted: StoredAnswer = { id, machine, owner, postHash, crew, title, question, body, createdAt: new Date().toISOString(), readAt: null };
+    // The pane only finds the repository, so one that names no live agent never refuses the answer.
+    const resolved = operation.pane === undefined ? undefined : delivery?.resolve(machine, operation.pane);
+    const posted: StoredAnswer = { id, machine, owner, postHash, crew, title, question, body, createdAt: new Date().toISOString(), readAt: null,
+      ...repositoryField(resolved === "starting" ? undefined : resolved?.githubRepo) };
     db.prepare("INSERT INTO answers SELECT ?, coalesce(max(position), 0) + 1, 1, ? FROM answers").run(id, JSON.stringify(posted));
     return detail(posted);
   }
@@ -229,7 +232,7 @@ function answerOperation(db: DatabaseSync, operation: Exclude<AnswerOperation, {
   return detail(read);
 }
 
-type AnswerAccess = Pick<AskAccess, "operator" | "machine" | "owner"> & { origin: URL | undefined; current: boolean };
+type AnswerAccess = Pick<AskAccess, "operator" | "machine" | "owner" | "delivery"> & { origin: URL | undefined; current: boolean };
 
 function answerRequest(open: () => DatabaseSync, operation: AnswerOperation, { origin, current, ...access }: AnswerAccess):
   OperatorAskResultMessage["result"] | Pick<ErrorMessage, "code" | "message"> {
@@ -469,7 +472,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     if (operation.action === "get-director" || operation.action === "set-director") return handleDirector(request.requestId, operation, context);
     if (!isAnswerOperation(operation)) return handleAsk({ ...request, operation }, context);
     const machine = context.laneNodeId;
-    context.send(answerReply(request.requestId, store, operation, { operator: isLiveOperator(context), machine, owner: context.laneAskOwner, origin,
+    context.send(answerReply(request.requestId, store, operation, { operator: isLiveOperator(context), machine, owner: context.laneAskOwner, origin, delivery,
       current: !closed && (machine === undefined || isCurrentLane(context)) }));
   } };
 }
@@ -593,6 +596,8 @@ function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation
   return { ask, changed: true };
 }
 
+const repositoryField = (githubRepo: string | undefined) => githubRepo === undefined ? {} : { githubRepo };
+
 function postAsk(db: DatabaseSync, { id, crew, title, body, options, pane, ticket, reviewRound, reviewAnswers }: Extract<AskOperation, { action: "post" }>,
   { machine, owner, link, delivery, verified, inboxPane }: AskAccess, existing: StoredAsk | undefined): AskOutcome {
   if (machine === undefined || owner === undefined) return { code: "unauthorized", message: "Ask access denied" };
@@ -606,12 +611,13 @@ function postAsk(db: DatabaseSync, { id, crew, title, body, options, pane, ticke
   const requestedPane = pane ?? inboxPane;
   const resolved = requestedPane === undefined ? undefined : delivery?.resolve(machine, requestedPane);
   if (pane !== undefined && resolved === "starting") return { code: "not-found", message: "Agent not started yet. Post again once it starts." };
-  const target = resolved === "starting" ? undefined : resolved;
+  const bound = resolved === "starting" ? undefined : resolved;
+  const target = bound?.target;
   if (pane !== undefined && target === undefined) return { code: "not-found", message: "Posting pane unavailable" };
   const choices = verified === undefined ? options : [...new Set([APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, ...options])];
   if (!askSchema.shape.options.safeParse(choices).success) return { code: "validation-failed", message: "Too many review options" };
   const now = new Date().toISOString();
-  const ask: StoredAsk = { id, machine, owner, postHash, crew, title, body, options: choices, ...(ticket === undefined ? {} : { ticket }),
+  const ask: StoredAsk = { id, machine, owner, postHash, crew, title, body, options: choices, ...(ticket === undefined ? {} : { ticket }), ...repositoryField(bound?.githubRepo),
     ...(verified === undefined ? {} : { reviewRound: verified.reviewRound, reviewAnswers, reviewDestination: verified.destinationDigest }),
     status: "open", createdAt: now, updatedAt: now, answer: null, target,
     deliveryPane: target?.paneId, deliveryAgent: target?.name };
