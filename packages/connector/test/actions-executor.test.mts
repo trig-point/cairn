@@ -4708,6 +4708,96 @@ void test("terminal.list joins marked workspaces with their panes and reports ea
   });
 });
 
+const closeTerminal = { id: "one", paneId: "pane-t", expectedTerminalId: "term-a" };
+const splitPane = { pane_id: "pane-s", terminal_id: "term-s", workspace_id: "ws-t" };
+const otherPane = { pane_id: "pane-o", terminal_id: "term-o", workspace_id: "ws-o" };
+const markedWorkspaces = [{ workspace_id: "ws-t", label: "cairn-terminal-one" }, { workspace_id: "ws-o", label: "cairn-terminal-two" }];
+
+function listedClient(workspaces: readonly unknown[], panes: readonly unknown[], client = new FakeDaemonClient()): FakeDaemonClient {
+  client.enqueue("pane.list", { result: { panes } });
+  client.enqueue("workspace.list", { result: { workspaces } });
+  return client;
+}
+
+void test("terminal.close ends a split terminal's workspace and drops each pane's typing check", async () => {
+  const client = listedClient(markedWorkspaces, [terminalPane, splitPane, otherPane]);
+  listedClient(markedWorkspaces, [terminalPane, splitPane, otherPane], client);
+  client.enqueue("workspace.close", { result: { type: "ok" } });
+  const checkedTerminals = new Map([["pane-t", "a"], ["pane-s", "b"], ["pane-o", "c"]]);
+  const world = actionWorld(client, { terminals: { checkedTerminals } });
+  world.executor.receive(actionRequest("terminal.close", closeTerminal, "close"), world.link);
+  await flushActionWork();
+  assert.deepEqual(successfulResult(world.link), { alreadyGone: false });
+  assert.deepEqual(client.calls.filter(call => call.method === "workspace.close").map(call => call.params), [{ workspace_id: "ws-t" }]);
+  assert.deepEqual([...checkedTerminals.keys()], ["pane-o"]);
+});
+
+void test("terminal.close closes nothing when the pane or its terminal does not match", async () => {
+  const lane = [{ workspace_id: "ws-t", label: "lane" }];
+  const rows: [string, readonly unknown[], readonly unknown[]][] = [
+    ["another terminal holds the pane", markedWorkspaces, [{ ...terminalPane, terminal_id: "term-b" }]],
+    ["moved to an unmarked workspace", lane, [terminalPane]],
+    ["moved into another terminal's workspace", markedWorkspaces, [{ ...terminalPane, workspace_id: "ws-o" }]],
+    ["moved and renumbered", markedWorkspaces, [{ ...terminalPane, pane_id: "pane-new", workspace_id: "ws-o" }]],
+    ["first pane gone, split still running", markedWorkspaces, [splitPane]],
+  ];
+  for (const [name, workspaces, panes] of rows) {
+    const client = listedClient(workspaces, panes);
+    const world = actionWorld(client);
+    world.executor.receive(actionRequest("terminal.close", closeTerminal, name), world.link);
+    await flushActionWork();
+    assert.deepEqual(refusalReason(world.link), { code: "not-found" }, name);
+    assert.deepEqual(client.calls.map(call => call.method), ["pane.list", "workspace.list"], name);
+  }
+});
+
+void test("terminal.close rechecks the pane's workspace as it writes", async () => {
+  const listed = [terminalPane, splitPane];
+  const rows: [string, readonly unknown[], readonly unknown[]][] = [
+    ["the named pane moved", markedWorkspaces, [{ ...terminalPane, workspace_id: "ws-o" }, splitPane]],
+    ["a sibling moved away", markedWorkspaces, [terminalPane, { ...splitPane, pane_id: "pane-new", workspace_id: "ws-o" }]],
+    ["a pane was split in", markedWorkspaces, [...listed, { ...splitPane, pane_id: "pane-n", terminal_id: "term-n" }]],
+    ["the workspace was renamed", [{ workspace_id: "ws-t", label: "notes" }], listed],
+  ];
+  for (const [name, workspaces, panes] of rows) {
+    const client = listedClient(workspaces, panes, listedClient(markedWorkspaces, listed));
+    client.enqueue("pane.get", { result: { pane: terminalPane } });
+    client.enqueue("workspace.close", { result: { type: "ok" } });
+    const world = actionWorld(client);
+    world.executor.receive(actionRequest("terminal.close", closeTerminal, name), world.link);
+    await flushActionWork();
+    assert.deepEqual(refusalReason(world.link), { code: "not-found" }, name);
+    assert.equal(client.calls.some(call => call.method === "workspace.close" && call.written), false, name);
+  }
+});
+
+void test("terminal.close answers a pane that vanishes before the write as a first look would", async () => {
+  const vanished = async (name: string, left: readonly unknown[]): Promise<ActionWorld> => {
+    const client = listedClient(markedWorkspaces, left, listedClient(markedWorkspaces, [terminalPane]));
+    client.enqueue("pane.get", { error: new HerdrDaemonResponseError("pane_not_found", "gone") });
+    client.enqueue("workspace.close", { result: { type: "ok" } });
+    const world = actionWorld(client);
+    world.executor.receive(actionRequest("terminal.close", closeTerminal, name), world.link);
+    await flushActionWork();
+    return world;
+  };
+  assert.deepEqual(successfulResult((await vanished("nothing left", [otherPane])).link), { alreadyGone: true });
+  assert.deepEqual(refusalReason((await vanished("a split still runs", [splitPane])).link), { code: "not-found" });
+});
+
+void test("terminal.close of a terminal that is already gone succeeds and says so", async () => {
+  const gone = listedClient([markedWorkspaces[1]], [otherPane]);
+  const raced = listedClient(markedWorkspaces, [terminalPane]);
+  listedClient(markedWorkspaces, [terminalPane], raced);
+  raced.enqueue("workspace.close", { error: new HerdrDaemonResponseError("workspace_not_found", "gone") });
+  for (const [name, client] of [["closed earlier", gone], ["closed as it was written", raced]] as const) {
+    const world = actionWorld(client);
+    world.executor.receive(actionRequest("terminal.close", closeTerminal, name), world.link);
+    await flushActionWork();
+    assert.deepEqual(successfulResult(world.link), { alreadyGone: true }, name);
+  }
+});
+
 void test("GH_CONFIG_DIR is set only when the pane would miss the Windows login", async context => {
   const root = mkdtempSync(join(tmpdir(), "cairn-terminal-gh-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));

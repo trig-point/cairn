@@ -1856,11 +1856,11 @@ export class FleetConnector {
       build: this.releaseBuild(),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
-    const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals: servesTerminals } = this.actionExecutor === undefined
+    const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals } = this.actionExecutor === undefined
       ? {
         reviewRoundWrite: false,
         reviewRoundCheckpoint: false,
-        terminals: false,
+        terminals: {},
         capabilities: hasConfiguredRoot ? ["directory.list", "directory.resolve"] as const : [],
         supportsManagedStarts: false,
         sourceHold: {},
@@ -1880,7 +1880,6 @@ export class FleetConnector {
     const managedStartAttempts = { ...reviewRound, ...receiptLookup, ...this.managedStartHello(control, supportsManagedStarts) };
     const corpusPublishApproval = corpusApprovalHello(control, this.options);
     const agentRename = this.actionExecutor?.servesAgentRename() === true ? { agentRename: true as const } : {};
-    const terminals = servesTerminals ? { terminals: true as const } : {};
     // Offering this flag promises both a durable write and a fresh feed.
     const agentParentSet = this.options.daemonClient !== undefined && this.options.parentLinks !== undefined
       && this.options.feedSource.refresh !== undefined

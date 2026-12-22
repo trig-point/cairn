@@ -3,8 +3,8 @@ import type { AgentRole, ReviewRoundCheckpointResult } from "@cairn/contract";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
 import { GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
-import type { TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult } from "@cairn/contract/fleet";
-import { listTerminals, terminalEnvironment, terminalLabel } from "../terminals.ts";
+import type { TerminalCloseActionPayload, TerminalCloseActionResult, TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult } from "@cairn/contract/fleet";
+import { listTerminals, terminalEnvironment, terminalLabel, terminalToClose } from "../terminals.ts";
 import { AGY_PATH_KEY } from "@cairn/host-service";
 import { GeminiGatewayAcpRefusal, hasGeminiChildEnvironment } from "../gemini-launch-env.ts";
 import type { UnroutedGemini } from "./unrouted-gemini.ts";
@@ -518,7 +518,8 @@ type ActionResult =
   | DirectoryResolveActionResult
   | AgentSessionsListActionResult
   | TerminalOpenActionResult
-  | TerminalListActionResult;
+  | TerminalListActionResult
+  | TerminalCloseActionResult;
 
 type FailureDisposition =
   | Readonly<{ kind: "expiry" }>
@@ -695,6 +696,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "gateway.keys.reconcile": new Map(),
   "terminal.open": new Map(),
   "terminal.list": new Map(),
+  "terminal.close": new Map(),
 };
 const INBOX_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["corpus.inbox", "corpus.promote", "corpus.discard"]);
 const TRANSCRIPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["transcript.read", "transcript.item.read"]);
@@ -922,7 +924,7 @@ export class ActionExecutor {
       this.onDiagnostic("directory.list not advertised: connector.paths.spawnRoot is unset");
     }
     return [...this.supportedActions].filter(
-      (actionName) => actionName !== "terminal.open" && actionName !== "terminal.list"
+      (actionName) => actionName !== "terminal.open" && actionName !== "terminal.list" && actionName !== "terminal.close"
         && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.start.attempt"
         && actionName !== "bulk-move.hold" && actionName !== "review-round.write" && actionName !== "review-round.checkpoint"
         && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save"
@@ -968,7 +970,10 @@ export class ActionExecutor {
     const bulkMoveHold = control ? this.bulkMoveHold() : undefined;
     return {
       capabilities: this.advertisedActions(),
-      terminals: this.supportedActions.has("terminal.open"),
+      terminals: {
+        ...(this.supportedActions.has("terminal.open") ? { terminals: true as const } : {}),
+        ...(this.supportedActions.has("terminal.close") ? { terminalClose: true as const } : {}),
+      },
       reviewRoundCheckpoint: control && this.supportedActions.has("review-round.checkpoint"),
       reviewRoundWrite: control && this.supportedActions.has("review-round.write") && (this.reviewRoundWrite?.available?.() ?? true),
       supportsManagedStarts: this.supportedActions.has("agent.start.attempt"),
@@ -1235,6 +1240,8 @@ export class ActionExecutor {
         return await this.executeTerminalOpen(entry, entry.request.payload);
       case "terminal.list":
         return await this.executeTerminalList(entry, entry.request.payload);
+      case "terminal.close":
+        return await this.executeTerminalClose(entry, entry.request.payload);
       case "pane.input":
         await this.requestDaemon(
           entry,
@@ -1612,6 +1619,58 @@ export class ActionExecutor {
     return listTerminals(workspaces, listed.panes, panes);
   }
 
+  private async executeTerminalClose(entry: PendingAction, payload: TerminalCloseActionPayload): Promise<TerminalCloseActionResult> {
+    const look = async () => {
+      // Panes first, so a terminal that opens between the two reads is never taken for one with no mark.
+      const listed = await this.requestDaemon(entry, "pane.list", {}, "pane_list", undefined, { readOnly: true });
+      const { workspaces } = await this.requestDaemon(entry, "workspace.list", {}, "workspace_list", undefined, { readOnly: true });
+      const found = terminalToClose(workspaces, listed.panes, payload);
+      if (found !== "gone" && "refusal" in found) throw new ActionRefusalError("not-found", found.refusal);
+      return found;
+    };
+    const found = await look();
+    if (found === "gone") return { alreadyGone: true };
+    const { workspaceId, paneIds } = found;
+    const processTable = this.processTable;
+    // Ending a workspace leaves the same surviving Windows processes as a pane close.
+    // One read for every pane: a read per pane would queue behind the others inside its own time limit.
+    let table: Promise<ProcessTableRead> | undefined;
+    const trees = processTable?.platform === "windows"
+      ? await Promise.all(paneIds.map(async (id) => ({ id, tree: (await this.paneTreeBeforeClose(entry, id, processTable, undefined,
+        (boundMs) => table ??= this.readTable(entry, processTable, boundMs)))?.tree })))
+      : [];
+    const gone = new Error("The terminal is already gone");
+    try {
+      await this.requestDaemon(entry, "workspace.close", { workspace_id: workspaceId }, "ok", undefined, { beforeWrite: async () => {
+        const again = await look();
+        if (again === "gone") throw gone;
+        if (again.workspaceId !== workspaceId || again.paneIds.length !== paneIds.length || !again.paneIds.every((id) => paneIds.includes(id))) {
+          throw new ActionRefusalError("not-found", "The terminal's panes changed; ask again");
+        }
+      } });
+    } catch (error: unknown) {
+      if (error !== gone && !(error instanceof HerdrDaemonResponseError && error.daemonError.code === "workspace_not_found")) throw error;
+      this.forgetClosedPanes(entry, paneIds);
+      return { alreadyGone: true };
+    }
+    this.forgetClosedPanes(entry, paneIds);
+    if (processTable !== undefined) {
+      await Promise.all(trees.map(async ({ id, tree }) => {
+        if (tree !== undefined) await this.endPaneTree(entry, id, processTable, tree);
+      }));
+    }
+    return { alreadyGone: false };
+  }
+
+  private forgetClosedPanes(entry: PendingAction, paneIds: readonly string[]): void {
+    for (const paneId of paneIds) {
+      this.codexLaunches.delete(paneId);
+      this.checkedTerminals.delete(paneId);
+    }
+    try { this.profileBindings(entry)?.forgetProfiles([...paneIds]); }
+    catch (error: unknown) { this.onDiagnostic("Could not retire the closed pane's profile receipt.", error); }
+  }
+
   private async requireExpectedTerminal(entry: PendingAction, paneId: string, expected: string): Promise<void> {
     let current: string;
     try {
@@ -1660,10 +1719,7 @@ export class ActionExecutor {
       },
     } : undefined;
     await this.requestDaemon(entry, "pane.close", { pane_id: paneId }, "ok", undefined, hooks);
-    this.codexLaunches.delete(paneId);
-    this.checkedTerminals.delete(paneId);
-    try { this.profileBindings(entry)?.forgetProfiles([paneId]); }
-    catch (error: unknown) { this.onDiagnostic("Could not retire the closed pane's profile receipt.", error); }
+    this.forgetClosedPanes(entry, [paneId]);
     if (processTable !== undefined && tree !== undefined) {
       await this.endPaneTree(entry, paneId, processTable, tree);
     }
@@ -1674,6 +1730,7 @@ export class ActionExecutor {
   private async paneTreeBeforeClose(
     entry: PendingAction, paneId: string, processTable: ProcessTablePort,
     report: Extract<ConnectorActionRequestFrame, { action: "pane.close" }>["payload"]["processCapture"],
+    tableRead = (boundMs: number) => this.readTable(entry, processTable, boundMs),
   ): Promise<Readonly<{ tree?: Extract<ProcessCapture, { status: "observed" }>; processCapture?: PaneProcessesActionResult }> | undefined> {
     const availableMs = entry.deadline.remainingMs() - CLOSE_REPLY_RESERVE_MS;
     const sharedBoundMs = Math.min(
@@ -1702,7 +1759,7 @@ export class ActionExecutor {
       const [info, table] = await Promise.allSettled([
         this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info",
           Deadline.after(boundMs, this.clock), { readOnly: true }),
-        this.readTable(entry, processTable, boundMs),
+        tableRead(boundMs),
       ]);
       if (table.status === "rejected") throw table.reason;
       const { queueWaitMs, queryMs, queryElapsedMs } = table.value;
