@@ -28,7 +28,7 @@ export { releaseLinkLines } from "./windows-task-startup.ts";
 export { sweepTunnelStrays, type TunnelCommand, type TunnelProcess, type TunnelStrayInput, type TunnelStraySweep } from "./windows-tunnel-strays.ts";
 export { gracefulStopNote, jobWaitUntilGoneLines, stopTaskJobLines, readTaskJobProcesses, stopTaskJob, taskProgramProcessId, windowsCommandLineArguments, WINDOWS_GRACEFUL_STOP_SECONDS, type GracefulStop, type TaskJobProcess, type TaskJobReading, type TaskProgram } from "./windows-job.ts";
 export { listenForWindowsStop, windowsStopPipePath, WINDOWS_STOP_REQUEST, type WindowsStopListener } from "./windows-stop-pipe.ts";
-export type { AgentCliLookup, AgentCliResolution, AgentCliResolver } from "./agent-cli-lookup.ts";
+export type { AgentCliLookup, AgentCliResolution, AgentCliResolver, SharedLookupCaller } from "./agent-cli-lookup.ts";
 export { createAgentCliResolver, createWindowsAgentCliResolver, resolveAgentCliInLoginShell, resolveServiceAgentCli, runResolvedAgentCli, WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, windowsAgentPowerShell, withWindowsAgentPath } from "./agent-cli-lookup.ts";
 export { MANAGED_HERDR_DIRECTORY, MANAGED_HERDR_RELEASE, isWindowsDrivePath, windowsPathRefreshSource } from "./windows-path.ts";
 export { darwinProcessProbeArguments, parseDarwinProcessProbe } from "./darwin-process-evidence.ts";

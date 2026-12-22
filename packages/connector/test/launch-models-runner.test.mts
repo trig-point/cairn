@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 
 import {
@@ -12,6 +13,7 @@ import {
   CODEX_CATALOG_KILL_GRACE_MS,
   codexCatalogRunner,
   readAgentSignIn,
+  readAgentVersion,
   type CodexCatalogRunnerOptions,
 } from "../src/launch-models.ts";
 import {
@@ -205,4 +207,54 @@ void test("no codex on PATH is reported missing, not failed", async () => {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+/** Windows version reads that share one environment, so their lookups share a cache. */
+function sharedWindowsReads() {
+  const environment = { SystemRoot: "C:\\Windows", PATH: "C:\\cairn-shared" };
+  const spawned: Array<EventEmitter & { stdout: PassThrough }> = [];
+  const timer = new ManualTimer();
+  const read = (deadlineMs: number) => readAgentVersion("claude", {
+    platform: "win32", env: environment, timer, deadlineMs, now: () => 0,
+    spawnProbe: () => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: undefined, exitCode: null, signalCode: null, stdout: new PassThrough(), stderr: new PassThrough(),
+      });
+      spawned.push(child);
+      return child;
+    },
+  });
+  const answerAbsent = (index: number): void => {
+    const child = spawned[index];
+    assert.ok(child);
+    child.stdout.end(`cairn-task-result:${JSON.stringify({ status: "resolved", path: "C:\\cairn-shared", source: null })}\n`);
+    child.stdout.once("end", () => { child.emit("close", 0); });
+  };
+  return { spawned, timer, read, answerAbsent };
+}
+
+void test("a version read joining a lookup reads its own timeout as timed out and starts no process", async () => {
+  const shared = sharedWindowsReads();
+  const starter = shared.read(100);
+  const joiner = shared.read(5);
+  await setImmediate();
+  shared.timer.runDelay(5);
+  assert.deepEqual(await awaitWithDeadline(joiner, "joiner deadline"), { status: "unknown", reason: "timed-out" });
+  assert.equal(shared.spawned.length, 1);
+  shared.answerAbsent(0);
+  assert.deepEqual(await awaitWithDeadline(starter, "starter answer"), { status: "unknown", reason: "not-installed" });
+});
+
+void test("a version read with time left does not inherit the timeout of the lookup it joined", async () => {
+  const shared = sharedWindowsReads();
+  const starter = shared.read(10);
+  const joiner = shared.read(100);
+  await setImmediate();
+  assert.equal(shared.spawned.length, 1);
+  shared.timer.runDelay(10);
+  assert.deepEqual(await awaitWithDeadline(starter, "starter deadline"), { status: "unknown", reason: "timed-out" });
+  await setImmediate();
+  assert.equal(shared.spawned.length, 2);
+  shared.answerAbsent(1);
+  assert.deepEqual(await awaitWithDeadline(joiner, "joiner answer"), { status: "unknown", reason: "not-installed" });
 });

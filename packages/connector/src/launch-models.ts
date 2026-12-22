@@ -15,7 +15,7 @@ import {
 import { harnessVersionIn, type HarnessReading, type HarnessVersion } from "@cairn/contract/fleet";
 
 import { parseAgentSignIn, type AgentSignIn } from "./agent-sign-in.ts";
-import { AGY_PATH_KEY, createAgentCliResolver, runResolvedAgentCli, withWindowsAgentPath, type AgentCliResolution } from "@cairn/host-service";
+import { AGY_PATH_KEY, createAgentCliResolver, runResolvedAgentCli, withWindowsAgentPath, type AgentCliResolution, type SharedLookupCaller } from "@cairn/host-service";
 import type { UplinkTimer } from "./uplink/socket.ts";
 
 /**
@@ -308,6 +308,31 @@ function agentRunContext(
   };
 }
 
+/** One probe's limit on a lookup it shares: its deadline and its abort, on the runner's timer. */
+function sharedLookupCaller(context: RunContext, remaining: () => number, failure: () => BoundedRun | undefined,
+  record: (failure: BoundedRun) => void): SharedLookupCaller {
+  return {
+    ending: () => {
+      const run = failure();
+      return run === undefined ? { ownLimit: false } : { ownLimit: run.kind === "expired", failure: run };
+    },
+    adopt: (run) => { if (run !== undefined) record(run as BoundedRun); },
+    wait: <Value>(running: Promise<Value>) => new Promise<Value | undefined>((resolve, reject) => {
+      const giveUp = (): void => { record({ kind: "expired" }); settle(); resolve(undefined); };
+      const milliseconds = remaining();
+      if (milliseconds <= 0 || context.signal?.aborted === true) { record({ kind: "expired" }); resolve(undefined); return; }
+      const timer = context.timer.setTimeout(giveUp, milliseconds);
+      const settle = (): void => {
+        context.timer.clearTimeout(timer);
+        context.signal?.removeEventListener("abort", giveUp);
+      };
+      context.signal?.addEventListener("abort", giveUp, { once: true });
+      running.then((value) => { settle(); resolve(value); },
+        (cause: unknown) => { settle(); reject(new Error("shared lookup failed", { cause })); });
+    }),
+  };
+}
+
 function agentCommandRunner(
   kind: SupportedAgentKind,
   subcommand: readonly string[],
@@ -334,7 +359,8 @@ function agentCommandRunner(
       if (result.kind === "exited") return { exitCode: result.code ?? 2, stdout: result.stdout, stderr: result.stderr ?? "" };
       lookupFailure = result.kind === "spawn-error" ? { ...result, code: undefined } : result;
       return { exitCode: 2, stdout: "", stderr: "" };
-    }, context.env, "login", windowsCacheEnvironment);
+    }, context.env, "login", windowsCacheEnvironment, undefined,
+    sharedLookupCaller(context, () => Math.ceil(deadline - now()), () => lookupFailure, (run) => { lookupFailure = run; }));
     try {
       const lookup = await resolveCli(kind);
       if (!lookup.found) return lookupFailure ?? { kind: "spawn-error", code: lookup.absent ? "ENOENT" : undefined, message: lookup.detail };

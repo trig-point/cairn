@@ -494,3 +494,74 @@ void test("Windows agent lookup cache shares successes and retries stale entries
     });
   }
 });
+
+const lookupReply = (source: string | null, exitCode = 0) => ({ exitCode, stderr: "",
+  stdout: exitCode === 0 ? `cairn-task-result:${JSON.stringify({ status: "resolved", path: "C:\\cairn-lookup", source })}` : "" });
+
+/** A caller of a shared lookup: what ended its own process, and whether it still has time to wait. */
+function sharedCaller(own: boolean, expired = false) {
+  const adopted: unknown[] = [];
+  return { adopted, ending: () => ({ ownLimit: own, failure: "starter failure" }), adopt: (failure: unknown) => { adopted.push(failure); },
+    wait: <Value,>(running: Promise<Value>) => expired ? Promise.resolve(undefined) : running };
+}
+
+function sharedLookups() {
+  const environment = { PATH: "C:\\cairn-lookup" };
+  const replies: PromiseWithResolvers<ReturnType<typeof lookupReply>>[] = [];
+  const ask = (caller: ReturnType<typeof sharedCaller>) => createWindowsAgentCliResolver(() => {
+    const reply = Promise.withResolvers<ReturnType<typeof lookupReply>>();
+    replies.push(reply);
+    return reply.promise;
+  }, environment, "login", environment, caller)(CLI);
+  return { replies, ask };
+}
+
+const WINDOWS_CLI = `C:\\cairn-lookup\\${CLI}.exe`;
+
+void test("two Windows lookups at the same time start one process", async () => {
+  const { replies, ask } = sharedLookups();
+  const asked = [ask(sharedCaller(false)), ask(sharedCaller(false))];
+  assert.equal(replies.length, 1);
+  replies[0]?.resolve(lookupReply(WINDOWS_CLI));
+  assert.deepEqual((await Promise.all(asked)).map(lookup => lookup.found && lookup.executable), [WINDOWS_CLI, WINDOWS_CLI]);
+});
+
+void test("a failed shared Windows lookup is shared, then asked again and counted", async () => {
+  const { replies, ask } = sharedLookups();
+  const joiner = sharedCaller(false);
+  const asked = [ask(sharedCaller(false)), ask(joiner)];
+  assert.equal(replies.length, 1);
+  replies[0]?.resolve(lookupReply(null, 1));
+  const [first, second] = await Promise.all(asked);
+  assert.equal(first?.found, false);
+  assert.deepEqual(second, first);
+  assert.deepEqual(joiner.adopted, ["starter failure"]);
+  const again = ask(sharedCaller(false));
+  assert.equal(replies.length, 2);
+  replies[1]?.resolve(lookupReply(null));
+  await again;
+});
+
+void test("joiners of a lookup that hit its starter's own limit share one new lookup", async () => {
+  const { replies, ask } = sharedLookups();
+  const joiners = [sharedCaller(false), sharedCaller(false)];
+  const starter = ask(sharedCaller(true));
+  const joined = joiners.map(ask);
+  replies[0]?.resolve(lookupReply(null, 1));
+  assert.equal((await starter).found, false);
+  await setImmediate();
+  assert.equal(replies.length, 2);
+  replies[1]?.resolve(lookupReply(WINDOWS_CLI));
+  assert.deepEqual((await Promise.all(joined)).map(lookup => lookup.found), [true, true]);
+});
+
+void test("a joiner out of time reads a shared Windows lookup as timed out", async () => {
+  const { replies, ask } = sharedLookups();
+  const starter = ask(sharedCaller(false));
+  const joined = ask(sharedCaller(false, true));
+  assert.equal(replies.length, 1);
+  const late = await joined;
+  assert.equal(!late.found && late.timedOut, true);
+  replies[0]?.resolve(lookupReply(WINDOWS_CLI));
+  assert.equal((await starter).found, true);
+});
