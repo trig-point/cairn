@@ -155,6 +155,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
   - Standard. Seen on jetragon on Dec 21, when no other machine could review.
 - [ ] 10.19 Cairn's Claude review seats return their review on Claude Code 2.1.354, instead of being refused as "CLI tool configuration is unqualified" (CAI-6487)
 - [ ] 10.20 The daily bot-round sweep installs on a Mac that is not the review data host, so bot review rounds reach the live store again (CAI-6488)
+- [ ] 10.21 Cairn's review panel reviews a repository that has committed symlinks, instead of failing every CLI seat with "CLI review checkout or inputs could not be prepared" (CAI-6501)
 
 Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 blocks CAI-6191). Blockers outside this keel: CAI-4171 blocks 10.1, and so do CAI-6190 and CAI-6182, both Done (CAI-6182 is in Web V1 fast follows). Task 10.4 (CAI-6211) is a container with no PR of its own; its children 10.5 to 10.7 are each one PR or OPS item, and 10.6 waits on 10.5 and 10.7 on 10.6 as their Linear blocks relations say. Task 10.3 (CAI-6221) blocks CAI-5066 in Linear, so 7.5 now waits on 10.3. Task 10.12 waits on 10.6 (CAI-6227 blocks CAI-6245 in Linear).
 
@@ -265,7 +266,8 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.17", "ticket": "CAI-6478", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.18", "ticket": "CAI-6479", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.19", "ticket": "CAI-6487", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "10.20", "ticket": "CAI-6488", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
+    {"task": "10.20", "ticket": "CAI-6488", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.21", "ticket": "CAI-6501", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
   ]
 }
 ```
