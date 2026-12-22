@@ -47,6 +47,8 @@ type ChipTone = "neutral" | "info" | "success" | "warning" | "critical";
 export type DiagramNode = {
   readonly id: string;
   readonly label: string;
+  /** Drawn under the title and clamped to four lines, so a preset that shows it needs a taller nodeHeight. */
+  readonly description?: string;
   readonly ariaLabel: string;
   readonly column?: number;
   readonly kind?: "card" | "group";
@@ -69,6 +71,12 @@ export type DiagramProps = {
   readonly onOpen: (id: string) => void;
   /** Centers this node on first layout instead of fitting the whole diagram. */
   readonly focusId?: string;
+  /**
+   * Fits the diagram again when its pane changes size or a new layout arrives. Each finished fit sets data-fit on the
+   * canvas to "<fit number> <width>x<height>"; the number never repeats for that canvas, and the attribute is
+   * cleared while a fit is pending. Only the newest request marks it. Off by default.
+   */
+  readonly refit?: boolean;
 };
 
 export type Point = { readonly x: number; readonly y: number };
