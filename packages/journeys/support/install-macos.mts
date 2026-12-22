@@ -603,7 +603,7 @@ const INSTALLED_BROWSER_CEILING_MS = 9 * 60_000;
  * reached through a loopback proxy; the real tunnel and service-token Access check stay in the access stage.
  */
 export async function runInstalledBrowserJourney(directory: string, replica: "macos" | "windows", configFile: string, answersFile: string, spawnDirectory: string, workspace: string, swap: SwapOptions, onBrowserRoot?: (pid: number) => void): Promise<void> {
-  await configureInstalledFixtureOperator(swap);
+  await configureInstalledFixtureOperator(swap, answersFile);
   const answers = JSON.parse(await readFile(answersFile, "utf8")) as { answers: { nodeId: string } };
   const nodeId = answers.answers.nodeId;
   if (!nodeId) throw new Error("The setup answers have no node ID");
@@ -803,7 +803,7 @@ async function checkMacHealth(state: State, confirmed: () => Promise<void>): Pro
     const service = await command("/bin/launchctl", ["print", `gui/${state.uid}/${label}`], undefined, undefined, 60_000);
     if (service.code !== 0 || !/^\s*state = running\s*$/mu.test(service.stdout)) throw new Error(`Installed service is not running: ${label}`);
   }
-  await configureInstalledFixtureOperator(swapOptions());
+  await configureInstalledFixtureOperator(swapOptions(), state.inputs.answersFile);
   await probeInstalledAccessHealth(stateDirectory, "macos", state.run, state.inputs.cloudflareTokenFile!, join(required("XDG_CONFIG_HOME"), "cairn/config.json"), confirmed);
 }
 

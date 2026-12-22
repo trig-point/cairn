@@ -716,7 +716,7 @@ async function windowsHealth(state: State): Promise<void> {
     const launcher = windowsInstalledLauncher(required("LOCALAPPDATA"), new WindowsReceiptFailure("WINDOWS_HEALTH_LAUNCHER"));
     return runInstalledCairn(quote(launcher), "--version", HANG_CEILING_MS);
   }, () => windowsScheduledTasks(command, true), async () => {
-    await configureInstalledFixtureOperator(swapOptions());
+    await configureInstalledFixtureOperator(swapOptions(), state.inputs.answersFile);
     await probeInstalledAccessHealth(ownedRun(state), "windows", state.run, state.inputs.cloudflareTokenFile, join(home, ".config/cairn/config.json"), confirmed);
   }));
 }

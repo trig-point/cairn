@@ -400,7 +400,7 @@ async function swapInHost(options: SwapOptions): Promise<{ host: SwapHost; insta
   return { host: machineHost(installed), installed, recordPath: join(options.stateDirectory, SWAP_RECORD) };
 }
 
-export async function configureInstalledFixtureOperator(options: SwapOptions): Promise<void> {
+export async function configureInstalledFixtureOperator(options: SwapOptions, answersFile: string): Promise<void> {
   const configPath = resolve(options.configPath);
   if (configPath !== resolve(resolveConfigFilePath(options.environment))) throw new Error("Fixture config path differs from the run's path");
   const { host, installed, recordPath } = await swapInHost(options);
@@ -408,11 +408,12 @@ export async function configureInstalledFixtureOperator(options: SwapOptions): P
   const { lockPath } = resolveHostInstallPaths(options.environment, installed.config.daemon.nodeId);
   const attempt = await tryTakeRunLock(lockPath, "configure install fixture operator");
   if (attempt.kind !== "held") throw new Error(describeLockRefusal(attempt));
-  try { await applyFixtureOperator(options.stateDirectory, host, installed, recordPath); }
+  try { await applyFixtureOperator(options.stateDirectory, host, installed, recordPath, answersFile); }
   finally { attempt.lock.release(); }
 }
 
-async function applyFixtureOperator(stateDirectory: string, host: SwapHost, installed: Installed, recordPath: string): Promise<void> {
+/** Replaces only an operator this run's setup answers name, so a person's own install is never edited. */
+export async function applyFixtureOperator(stateDirectory: string, host: SwapHost, installed: Pick<Installed, "config" | "text" | "configPath">, recordPath: string, answersFile: string): Promise<void> {
   const { sidecar } = installed.config;
   await recoverSwap(recordPath, host, sidecar.port);
   const current = await privateAccessFile(installed.configPath);
@@ -420,7 +421,9 @@ async function applyFixtureOperator(stateDirectory: string, host: SwapHost, inst
   const access = sidecar.access;
   if (access === undefined) throw new Error("Installed fixture has no Access configuration");
   if (access.operatorEmail === FIXTURE_EMAIL) return;
-  if (access.operatorEmail !== undefined && (typeof access.operatorEmail !== "string" || access.operatorEmail.trim() !== "")) {
+  const { answers } = JSON.parse(await readFile(answersFile, "utf8")) as { answers: { cloudflare?: { allowedEmail?: string } } };
+  // Setup trims the allowed email before it writes the operator.
+  if (access.operatorEmail !== undefined && (typeof access.operatorEmail !== "string" || !["", answers.cloudflare?.allowedEmail?.trim()].includes(access.operatorEmail.trim()))) {
     throw new Error("Installed fixture has a different operator configured");
   }
   const updated = { ...installed.config, sidecar: { ...sidecar, access: { ...access, operatorEmail: FIXTURE_EMAIL } } };
