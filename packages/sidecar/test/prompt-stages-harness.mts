@@ -5,7 +5,6 @@ import { LeaseRegistry, occurrenceLeaseKey, type LeaseKey } from "../src/lease/i
 import { SteppedClock, drainMicrotasks } from "./spawn-stages-harness.mts";
 
 export const PROMPT_START_TIMEOUT_MS = 1_000;
-const CONFIRMATION_WINDOW_MS = 20_000;
 export const PROMPT_POLL_INTERVAL_MS = 100;
 export const PROMPT_TEXT = "summarize the open review threads";
 export const PROMPT_REQUEST_ID = "prompt-stage-request";
@@ -341,8 +340,7 @@ export async function runOccurrenceToDeadline(
   run: Readonly<{ clock: SteppedClock }>,
   sent: Readonly<{ settlement: () => ServerMessage | undefined }>,
 ): Promise<void> {
-  // The submission check may spend its whole window before the wait for a start begins.
-  const until = run.clock.nowMs + CONFIRMATION_WINDOW_MS + PROMPT_START_TIMEOUT_MS * 2;
+  const until = run.clock.nowMs + PROMPT_START_TIMEOUT_MS * 2;
   while (sent.settlement() === undefined && run.clock.nowMs < until) {
     run.clock.advance(PROMPT_POLL_INTERVAL_MS);
     await drainMicrotasks();

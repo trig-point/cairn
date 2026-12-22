@@ -78,8 +78,9 @@ const BRACKETED_PASTE_START = `${ANSI_ESCAPE_CHARACTER}[200~`;
 const BRACKETED_PASTE_END = `${ANSI_ESCAPE_CHARACTER}[201~`;
 export const MAX_SESSION_KEYS_BYTES = 64 * 1024;
 const OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS = 1_000;
-// Codex on Windows takes about 14 s to draw a 9,000 character brief.
 const OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS = 20_000;
+// Codex on Windows drew 3,500 characters in 6.7 s and 9,000 in 13.8 s, about 1.3 ms each.
+const OCCURRENCE_PROMPT_DRAW_MS_PER_CHARACTER = 2;
 export const MAX_IN_FLIGHT_FRAMES_PER_SESSION = 64;
 
 export interface SessionLocator {
@@ -1617,10 +1618,14 @@ export class SessionInputHandler {
     admissionValidator: InputAdmissionValidator,
     startWatch: PromptStartWatch | undefined,
   ): Promise<void> {
-    let deadline = this.#now() + OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS;
+    let deadline = this.#now() + Math.min(
+      OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS,
+      this.#deliveryTimeoutMs + OCCURRENCE_PROMPT_DRAW_MS_PER_CHARACTER * promptText.length,
+    );
     let nudgeSent = false;
-    const watchSettled = (): boolean => startWatch?.settled === true;
-    while (this.#now() < deadline && !watchSettled()) {
+    // A cancelled watch is not a start: a closed page must not drop the Enter its person pressed.
+    const startSeen = (): boolean => startWatch?.started === true;
+    while (this.#now() < deadline && !startSeen()) {
       const currentOccurrence = this.#occurrenceLocator?.locateOccurrence(
         message.nodeId,
         message.occurrenceId,
@@ -1644,7 +1649,7 @@ export class SessionInputHandler {
       if (
         !canConfirmOccurrencePrompt(occurrenceAfterRead, message, paneId)
         || admissionValidator.admit().kind !== "ok"
-        || watchSettled()
+        || startSeen()
       ) {
         return;
       }
