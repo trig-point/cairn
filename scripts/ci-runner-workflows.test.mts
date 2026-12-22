@@ -1239,7 +1239,13 @@ void test("config and install guide checks run once and remain required on docs-
   assert.ok(workflow.jobs["ci-result"]!.needs?.includes("checks"));
   assert.equal(checks.steps.find((step) => step.run === "node --test scripts/install-guide-commands.test.mts")?.if, "needs.route.outputs.docs_only == 'true'");
   const heavySteps = checks.steps.slice(checks.steps.findIndex((step) => step.run === "node --test scripts/install-guide-commands.test.mts") + 1);
-  assert.ok(heavySteps.length > 0 && heavySteps.every((step) => step.if?.startsWith("needs.route.outputs.docs_only == 'false'")));
+  const isSecretScan = (step: Step) => step.name?.toLowerCase().includes("gitleaks") === true;
+  assert.ok(heavySteps.some((step) => !isSecretScan(step)));
+  assert.ok(heavySteps.filter((step) => !isSecretScan(step)).every((step) => step.if?.startsWith("needs.route.outputs.docs_only == 'false'")));
+  // A document can hold a secret too, and no later run scans it.
+  for (const steps of [checks.steps, (await readWorkflow("fast-ci.yml")).workflow.jobs["fast-ci"]!.steps]) {
+    assert.deepEqual(steps.filter(isSecretScan).map((step) => step.if), Array(2).fill("github.event_name == 'pull_request'"));
+  }
   assert.deepEqual(checks.steps.filter((step) => step.env?.DOCS_ONLY).map((step) => [step.env?.DOCS_ONLY, step.run]), [["${{ needs.route.outputs.docs_only }}", 'echo "$SELECTION_MODE"\ncase "$DOCS_ONLY" in\n  true|false) ;;\n  *) echo \'Docs-only selection is missing.\' >&2; exit 1 ;;\nesac\n']]);
   const names = await readdir(workflowRoot);
   assert.ok(!names.includes("config-guard.yml"));
