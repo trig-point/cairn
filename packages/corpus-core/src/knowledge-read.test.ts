@@ -69,7 +69,7 @@ async function attest(evidence = "I work with Raft.") {
 }
 
 async function folderBytes() {
-	// reads.jsonl is the one file a read does append to.
+	// reads.jsonl is the only file a read appends to.
 	const names = (await readdir(directory)).filter((name) => name !== "reads.jsonl").sort();
 	return Promise.all(names.map(async (name) => [name, await readFile(join(directory, name), "utf8")]));
 }

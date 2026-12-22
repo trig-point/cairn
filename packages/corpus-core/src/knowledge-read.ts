@@ -151,7 +151,7 @@ function listing(state: IdentityState, input: KnowledgeReadInput): object {
 	};
 }
 
-/** The ids a read matched, or else what it asked for. */
+/** The ids a read matched, or what it asked for. */
 function readSubject(state: IdentityState, {topic, written_form}: KnowledgeReadInput): object {
 	const writtenForm = written_form === undefined ? {} : {writtenForm: redactText(written_form)};
 	const match = matchTopic(state, topic);

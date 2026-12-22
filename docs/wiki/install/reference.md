@@ -349,7 +349,7 @@ cairn knowledge reads --days 7
 
 It prints the number of reads by status. Leave out `--days` to count every recorded read, and
 add `--json` for machine-readable output. Nothing records how many explanations happened, so
-the number is a floor and not a rate. A host without a knowledge log records nothing.
+the number is a floor, not a rate. A host without a knowledge log records nothing.
 
 ## Prerequisite versions
 
