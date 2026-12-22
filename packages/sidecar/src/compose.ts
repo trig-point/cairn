@@ -70,7 +70,7 @@ import {
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
 import { githubMapSource } from "./architecture-map-source.ts";
-import { RepositoryMaps, type RepositoryMapSource } from "./architecture-maps.ts";
+import { RepositoryMaps } from "./architecture-maps.ts";
 import { ArchitectureStore, seedRepositories, startSightings } from "./architecture-store.ts";
 import { composeFleetModelGateway, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
 import {
@@ -777,6 +777,8 @@ function githubReaderFor(vault: CredentialVault | undefined): GitHubMergeReader 
     : new GitHubMergeReader({ access, readyOwners, refreshIntervalMs: SETTINGS_REFRESH_INTERVAL_SECONDS * 1000 });
 }
 
+const mapSourceFor = (github: GitHubMergeReader | undefined) => (github === undefined ? undefined : githubMapSource(github));
+
 function createGitHubAccessRoutes(config: CairnConfig, vault: CredentialVault | undefined, uplink: ConnectorUplinkServer | undefined,
   admittedGeneration: (nodeId: string) => number | undefined): GitHubAccessRoutes | undefined {
   if (vault === undefined) return undefined;
@@ -895,8 +897,7 @@ async function composeStartedSidecar(
   const githubVault = githubAccessVault(cairnStateDirectory);
   const github = githubReaderFor(githubVault);
   const { reservations, repositories, repositoryMaps, onStartReply, close: closeFleetState } = composeLaneReservations({
-    mapSource: github === undefined ? undefined : githubMapSource(github),
-    config, statePath, diagnostics, policy: lanePolicyFor(config), closeLock: closeRevocationStore,
+    github, config, statePath, diagnostics, policy: lanePolicyFor(config), closeLock: closeRevocationStore,
     uplinkConfigured: configuredUplink !== undefined, injectedStore, fleetStateReadable,
     inventory: () => composedConsumer.current?.occupancyInventory() ?? [],
   });
@@ -2161,7 +2162,8 @@ function composeLaneReservations(options: Readonly<{
   uplinkConfigured: boolean;
   injectedStore: RevocationStore | undefined;
   fleetStateReadable: boolean;
-  mapSource: RepositoryMapSource | undefined;
+  /** Reads the repository maps. */
+  github: GitHubMergeReader | undefined;
   inventory(): Parameters<typeof readFleetOccupancy>[0];
 }>) {
   const { config, policy, statePath, closeLock } = options;
@@ -2172,7 +2174,7 @@ function composeLaneReservations(options: Readonly<{
   } else if (policy !== undefined) throw new Error("Lane admission requires the fleet-state lock");
   // Only the holder of the fleet-state lock may write the store beside it.
   const store = reservations === undefined ? undefined : new ArchitectureStore(resolveArchitectureStorePath(statePath), options.diagnostics);
-  const maps = store === undefined ? undefined : new RepositoryMaps({ store, source: options.mapSource, diagnostics: options.diagnostics });
+  const maps = store === undefined ? undefined : new RepositoryMaps({ store, source: mapSourceFor(options.github), diagnostics: options.diagnostics });
   return {
     reservations,
     repositories: store,
