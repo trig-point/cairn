@@ -308,6 +308,19 @@ void test("Codex resume dispatches its session and receipt only through a suppor
   assert.deepEqual(start?.profileHandoff, { marker: "cairn-spawn test-marker", receipt: sessionId });
 });
 
+void test("a remote agent.start carries the start's role and parent as a value or null, and leaves an unknown one off", async () => {
+  const parentAgentId = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
+  for (const placement of [{ agentRole: "director", parentAgentId }, { agentRole: null, parentAgentId: null }, {}] as const) {
+    const harness = spawnHarness(SPAWN_NODE_ID);
+    const pane = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, SPAWN_REQUESTER);
+    harness.dispatcher.onDispatch = () => harness.records.emit(harness.observation({}, "placed"));
+    await harness.port.startAgent(SPAWN_NODE_ID, pane, { ...START_OPTIONS, ...placement }, SPAWN_REQUESTER);
+    const start = harness.dispatcher.payloads.at(-1) as Record<string, unknown>;
+    assert.deepEqual({ ...("agentRole" in start ? { agentRole: start.agentRole } : {}),
+      ...("parentAgentId" in start ? { parentAgentId: start.parentAgentId } : {}) }, placement);
+  }
+});
+
 void test("a ticket from another team reaches agent.start only at protocol 59, and an older member refuses it before creating a pane", async () => {
   const sent: unknown[] = [];
   for (const [version, ticket] of [[ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION - 1, "CAI-5425"], [ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, "WAR-205"]] as const) {
