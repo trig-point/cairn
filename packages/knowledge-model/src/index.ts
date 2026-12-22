@@ -43,6 +43,7 @@ export {
   MAX_IDENTITY_EVENT_BYTES,
   parseIdentityEvent,
   planIdentityEvents,
+  TopicNameHeldError,
   type IdentityEvent,
   type IdentityStore,
   type TermCreatedEvent,
@@ -50,6 +51,7 @@ export {
   type TermInTopicTombstonedEvent,
   type TopicCreatedEvent,
   type TopicJoinedEvent,
+  type TopicNamedEvent,
 } from "./store.ts";
 
 export {
@@ -125,6 +127,7 @@ export {
 export {
   KnowledgeRecorderError,
   recordKnowledgeStatement,
+  recordTopicName,
   type CalibrationOutcome,
   type KnowledgeRecorderDependencies,
   type KnowledgeRecorderErrorCode,
@@ -133,6 +136,7 @@ export {
   type RecordedStatement,
   type RecordedSubject,
   type RecordedTopic,
+  type RecordedTopicName,
   type SelfReportStatement,
 } from "./recorder.ts";
 
