@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { harnessVersionIn } from "@cairn/contract/fleet";
+import { HARNESS_CLIS, harnessVersionIn } from "@cairn/contract/fleet";
 import * as scripts from "../dist/windows-powershell.js";
 import { withServiceCommandPolicy } from "../src/command-policy.ts";
 import * as powershell from "../src/windows-powershell.ts";
@@ -29,13 +29,13 @@ void test("the exact Windows script reads with EOF and is refused under a restri
 
 void test("the version reader takes every harness CLI name and no other", async context => {
   const options = { path: "", signal: context.signal, budgetMs: ceiling };
-  const reasons = await Promise.all(["claude", "codex", "muse", "agy", "grok"].map(async name => {
+  const reasons = await Promise.all([...HARNESS_CLIS, "grok"].map(async name => {
     const reading = await powershell.readWindowsCliVersion(`C:\\missing\\${name}.exe`, options, process.env, harnessVersionIn);
     return [name, reading.status === "unknown" ? reading.reason : "read"];
   }));
   // An accepted name gets as far as the file lookup; a refused one never does.
   assert.deepEqual(Object.fromEntries(reasons),
-    { claude: "not-installed", codex: "not-installed", muse: "not-installed", agy: "not-installed", grok: "command-failed" });
+    { ...Object.fromEntries(HARNESS_CLIS.map(cli => [cli, "not-installed"])), grok: "command-failed" });
 });
 
 void test("an agy copy is run for its version, and a name that is no harness CLI is not run", {
