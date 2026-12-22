@@ -6,7 +6,7 @@
  * it gives the run its own LOCALAPPDATA, HOME and USERPROFILE (the XDG folders unset), keeps an inherited PowerShell
  * module cache path (else uses the one under the original LOCALAPPDATA), and puts the lane's native Git first on PATH
  * for local fixtures. There it also counts each test file's powershell.exe starts against its allowance (docs/TESTING.md),
- * leaving out a synchronous start that ran out of its time limit.
+ * excluding any synchronous start that timed out.
  */
 import { randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -164,8 +164,8 @@ export function countingSpawn(real: Launch, record: RecordStart): Launch {
 const ranOutOfTime = (error: unknown): boolean => (error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
 
 /**
- * Wraps a synchronous launcher. With a shell, the program started is the shell and not the first argument. A start that
- * ran out of its time limit is not counted: a slow runner causes it, and the product runs such a probe again.
+ * Wraps a synchronous launcher. With a shell, the program started is the shell, not the first argument. Timed-out starts
+ * are not counted: slow runners cause them, and the product reruns those probes.
  */
 export function countingSync(real: Launch, record: RecordStart, shellByDefault = false): Launch {
   return function counted(this: unknown, ...launchArguments) {

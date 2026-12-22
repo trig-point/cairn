@@ -209,7 +209,7 @@ void test("CAI-6454: a counted synchronous launch gets the caller's arguments an
   assert.deepEqual(recorded, ["powershell.exe", "started-7", "returned-output", "powershell.exe", "cmd.exe"]);
 });
 
-// The shapes Node gives: execFileSync and execSync throw this, and spawnSync returns it as its error.
+// Node's error shapes: execFileSync and execSync throw this, and spawnSync returns it as its error.
 const failedStart = (code: string) => Object.assign(new Error(code), { code, pid: 7 });
 
 void test("CAI-6567: a synchronous start that ran out of its time limit is not counted, so only its retry is", () => {
