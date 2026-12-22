@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { scanSourceTexts } from "./check-config-guard.mts";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { listSourcePaths, scanSourceTexts } from "./check-config-guard.mts";
 
 const host = ["relay", "example", "com"].join(".");
 const workflow = ".github/workflows/install-windows.yml";
@@ -44,4 +48,36 @@ void test("owner identity sentinel tokens produce owner identity hits", () => {
     ["owner-domain.txt", `net.${surname}`],
     ["owner-domain.txt", `com.${handle}`],
   ]);
+});
+
+function createRepository(context: TestContext): { root: string; git: (argumentsList: string[], input?: string) => string } {
+  const root = mkdtempSync(join(tmpdir(), "config-guard-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (argumentsList: string[], input?: string) => execFileSync("git", argumentsList, { cwd: root, encoding: "utf8", input, windowsHide: true }).trim();
+  git(["init", "--quiet"]);
+  return { root, git };
+}
+
+void test("a new untracked file is listed and an ignored file is not", context => {
+  const { root } = createRepository(context);
+  writeFileSync(join(root, ".gitignore"), "ignored.txt\n");
+  writeFileSync(join(root, "new.txt"), host);
+  writeFileSync(join(root, "ignored.txt"), host);
+  assert.deepEqual(listSourcePaths(root), [".gitignore", "new.txt"]);
+});
+
+void test("the listing for the baseline leaves out untracked files", context => {
+  const { root, git } = createRepository(context);
+  writeFileSync(join(root, "added.txt"), host);
+  git(["add", "added.txt"]);
+  writeFileSync(join(root, "scratch.txt"), host);
+  assert.deepEqual(listSourcePaths(root, false), ["added.txt"]);
+});
+
+void test("a path in a merge conflict is listed once", context => {
+  const { root, git } = createRepository(context);
+  writeFileSync(join(root, "conflict.txt"), host);
+  const blob = git(["hash-object", "-w", "conflict.txt"]);
+  git(["update-index", "--index-info"], [1, 2, 3].map(stage => `100644 ${blob} ${stage}\tconflict.txt\n`).join(""));
+  assert.deepEqual(listSourcePaths(root), ["conflict.txt"]);
 });
