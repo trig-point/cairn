@@ -283,7 +283,7 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
 }
 
 // A stopped Herdr leaves both sockets behind, and the next install's socket check reads them.
-// An unrecorded container still holds its volume, so it goes before the recorded balancers do.
+// An unrecorded container still holds its volume, so it goes before the recorded balancers.
 async function removeBalancers(plan: UninstallPlan, context: UninstallContext, reportedDockerLeftovers: Set<string> | undefined): Promise<void> {
   if (plan.gateway?.resources.some((resource) => resource.created)) {
     const loaded = await loadReceipt(context.environment, context.platform, plan.record.receiptPath, plan.record.retainedReplayComplete);

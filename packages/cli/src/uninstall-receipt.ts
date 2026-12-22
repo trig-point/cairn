@@ -154,7 +154,7 @@ async function planDocker(entries: readonly ReceiptEntry[], context: ReplayConte
   return docker;
 }
 
-/** The receipt names a container before Docker creates it, so it can prove one the install record never got an ID for. */
+/** The receipt names a container before Docker creates it, so it can prove one without an ID in the install record. */
 export async function removeReceiptContainers(loaded: LoadedReceipt, recorded: ReadonlySet<string>, docker: ReplayContext["docker"],
   print: (line: string) => void, left: (line: string) => void): Promise<void> {
   const owned: (Entry<"docker"> & Readonly<{ target: string }>)[] = [];

@@ -201,10 +201,10 @@ const absentResources: DockerAnswer = (args) => args[0] === "info" ? { exitCode:
   : args[0] === "image" ? { exitCode: 1, stdout: "", stderr: "Error: No such image" }
   : args[1] === "ls" ? { exitCode: 0, stdout: "" } : { exitCode: 1, stdout: "" };
 
-/** A host whose gateway runs one kind, as its record shows it, without running the balancer install here. */
+/** A host whose gateway runs one kind, as its record shows, without running the balancer install here. */
 async function codexGatewayHost(host: HostSandbox): Promise<InstallRequest> {
   const own = { modelGatewayMachine: "host-node", relayHostname: RELAY_HOSTNAME } as const;
-  // The balancer install itself fails on these fakes, after the config and record a running gateway has are written.
+  // The balancer install fails on these fakes after the config and record of a running gateway are written.
   await runInstall(hostRequest({ ...own, modelGatewayKinds: ["codex"] }),
     { ...host.context, docker: dockerSpy(absentResources).adapter, modelGatewayRuntime: { portProblem: () => Promise.resolve(undefined) } });
   assert.deepEqual((await json<CairnConfigInput>(host.configPath)).modelRelay?.balancers, ["codex"]);

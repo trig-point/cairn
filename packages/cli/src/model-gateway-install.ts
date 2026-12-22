@@ -375,7 +375,7 @@ export async function installModelGateway(inputs: Readonly<{
   }
 }
 
-// The host announces Gemini in its config before this install runs, so a stop short of its container has to be said.
+// The host announces Gemini in its config before this install runs, so stopping short of its container must be stated.
 async function reportGeminiNotRunning(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record" | "balancers" | "planOverride" | "sidecarPort" | "stateDirectory" | "rerunCommand" | "print">): Promise<void> {
   const balancers = inputs.balancers ?? inputs.record.modelGateway?.balancers;
   const plan = balancers?.includes("gemini") ? buildPlan(inputs.stateDirectory, inputs.planOverride, balancers, inputs.sidecarPort) : undefined;
