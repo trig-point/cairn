@@ -179,12 +179,12 @@ const TITLE = "Show the hovers on every page";
 const DEFINITION = "The file is still open.";
 const WHEN = "2026-12-22T12:00:00.000Z";
 const storedAsk: OperatorAsk = {
-  id: "ask_HOVER", machine: "mac", pane: "pane", crew: "web", title: "Rename failed", body: TEXT, options: ["Retry"],
+  id: "ask_HOVER", machine: "mac", crew: "web", title: "Rename failed", body: TEXT, options: ["Retry"],
   createdAt: WHEN, updatedAt: WHEN, status: "open",
 };
 const answeredAsk: OperatorAsk = { ...storedAsk, status: "answered", answer: "Retry", delivery: "sending" };
 const storedAnswer: OperatorAnswer = {
-  id: "answer_HOVER", machine: "mac", pane: "pane", crew: "web", title: "Why the rename failed", question: "Why?", body: TEXT,
+  id: "answer_HOVER", machine: "mac", crew: "web", title: "Why the rename failed", question: "Why?", body: TEXT,
   createdAt: WHEN, updatedAt: WHEN, readAt: null,
 };
 
