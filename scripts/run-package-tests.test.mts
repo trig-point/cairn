@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import test from "node:test";
+import { join, resolve } from "node:path";
+import test, { type TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
+import { parse } from "yaml";
 
-import { ciTestBudget, defaultTestConcurrency, main, packageTestOptions, readTestConcurrency } from "./run-package-tests.mts";
+import { ciTestBudget, defaultTestConcurrency, main, packageTestOptions, readTestConcurrency, vitestShard } from "./run-package-tests.mts";
 
 const webVariables = ["CAIRN_WEB_TEST_CONCURRENCY", "CAIRN_TEST_CONCURRENCY"];
 
@@ -96,4 +98,124 @@ void test("a shard runs only its share of the package's files, and a shard with 
   assert.deepEqual([empty.exit, empty.ran], [0, []]);
   assert.match(empty.printed, /^CAIRN_TEST_SHARD_EMPTY 3\/3$/mu);
   assert.doesNotMatch(first.printed + second.printed, /CAIRN_TEST_SHARD_EMPTY/u);
+});
+
+function vitestSuite(context: TestContext, names: readonly string[]): string {
+  const root = mkdtempSync(join(tmpdir(), "run-package-tests-vitest-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "src"));
+  for (const name of names) writeFileSync(join(root, "src", `${name}.test.ts`), "");
+  return root;
+}
+
+void test("six Vitest shards together run each file once, and an unsharded run keeps the suite's patterns", (context) => {
+  const names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+  const root = vitestSuite(context, names);
+  const include = ["src/**/*.test.ts"];
+  const shards = [1, 2, 3, 4, 5, 6].flatMap((index) => vitestShard(include, { CAIRN_TEST_SHARD: `${String(index)}/6` }, root).include);
+  assert.deepEqual(shards.sort(), names.map((name) => `src/${name}.test.ts`));
+  assert.deepEqual(vitestShard(include, {}, root), { include });
+  assert.deepEqual(vitestShard(include, { CAIRN_TEST_SHARD: "" }, root), { include });
+});
+
+void test("a Vitest shard with none of the suite's files says so and may pass", (context) => {
+  const root = vitestSuite(context, ["only"]);
+  const written: string[] = [];
+  context.mock.method(process.stdout, "write", (chunk: string | Uint8Array) => { written.push(String(chunk)); return true; });
+  const shard = vitestShard(["src/**/*.test.ts"], { CAIRN_TEST_SHARD: "2/6" }, root);
+  context.mock.restoreAll();
+  assert.deepEqual(shard, { include: [], passWithNoTests: true });
+  assert.deepEqual(written, ["CAIRN_TEST_SHARD_EMPTY 2/6\n"]);
+});
+
+void test("a Vitest suite with no files at all is not allowed to pass, sharded or not, and a malformed shard refuses", (context) => {
+  const root = vitestSuite(context, []);
+  const include = ["src/**/*.test.ts"];
+  assert.deepEqual(vitestShard(include, {}, root), { include });
+  assert.deepEqual(vitestShard(include, { CAIRN_TEST_SHARD: "2/6" }, root), { include });
+  assert.throws(() => vitestShard(include, { CAIRN_TEST_SHARD: "7/6" }, root), /CAIRN_TEST_SHARD must be index\/total/u);
+});
+
+type Scripts = Readonly<Record<string, string>>;
+
+/** Which parts of a package's test script ignore CAIRN_TEST_SHARD, and which Vitest configs it runs. */
+function readTestScript(scripts: Scripts, name = "test", seen = new Set<string>()): { unsharded: string[]; configs: string[] } {
+  const found = { unsharded: [] as string[], configs: [] as string[] };
+  for (const part of (scripts[name] ?? "").split("&&").map((text) => text.trim())) {
+    const vitest = /^vitest run(?: --config (\S+))?$/u.exec(part);
+    const nested = /^pnpm (\S+)$/u.exec(part)?.[1];
+    if (vitest) found.configs.push(vitest[1] ?? "vitest.config.ts");
+    else if (nested !== undefined && scripts[nested] !== undefined && !seen.has(nested)) {
+      const inner = readTestScript(scripts, nested, seen.add(nested));
+      found.unsharded.push(...inner.unsharded);
+      found.configs.push(...inner.configs);
+    } else if (!/^node (?:\S*scripts\/run-package-tests\.mts(?: .*)?|\S+\.smoke\.mts)$/u.test(part)) found.unsharded.push(part);
+  }
+  return found;
+}
+
+/** Loads the config once per shard and returns what is wrong with the split, if anything. */
+async function shardSplitProblem(context: TestContext, directory: string, config: string): Promise<string | undefined> {
+  const url = pathToFileURL(resolve(directory, config)).href;
+  const home = process.cwd();
+  const includes: string[][] = [];
+  try {
+    for (const shard of ["", "1/2", "2/2"]) {
+      context.mock.property(process, "env", { ...process.env, CAIRN_TEST_SHARD: shard });
+      process.chdir(directory);
+      const loaded = await import(`${url}?shard=${shard}`) as { default: { test?: { include?: string[] } } };
+      includes.push(globSync(loaded.default.test?.include ?? []).map((file) => file.replaceAll("\\", "/")).sort());
+      process.chdir(home);
+      context.mock.restoreAll();
+    }
+  } finally {
+    process.chdir(home);
+    context.mock.restoreAll();
+  }
+  const [all, first, second] = includes as [string[], string[], string[]];
+  if (all.length === 0) return "names no test files in test.include";
+  return [...first, ...second].sort().join() === all.join() ? undefined : "does not split its files with vitestShard";
+}
+
+/** Packages the sharded Windows PR job leaves out; only these may use a runner of their own. */
+function unshardedPackages(workflow: string): string[] {
+  const line = workflow.split("\n").find((text) => text.includes("package-task-report.mts --task test") && text.includes("--budget-minutes"));
+  assert.ok(line, "ci.yml no longer has the sharded Windows test line");
+  return [...line.matchAll(/--exclude '([^']+)'/gu)].map((match) => match[1]!);
+}
+
+void test("every package test runner obeys CAIRN_TEST_SHARD", async (context) => {
+  const exempt = unshardedPackages(readFileSync(".github/workflows/ci.yml", "utf8"));
+  const { packages: folders } = parse(readFileSync("pnpm-workspace.yaml", "utf8")) as { packages: string[] };
+  const problems: string[] = [];
+  const suites: string[] = [];
+  for (const manifest of folders.flatMap((folder) => globSync(`${folder}/package.json`))) {
+    const directory = resolve(manifest, "..");
+    const { name, scripts = {} } = JSON.parse(readFileSync(manifest, "utf8")) as { name: string; scripts?: Scripts };
+    const script = scripts.test === undefined ? { unsharded: [], configs: [] } : readTestScript(scripts);
+    if (!exempt.includes(name)) problems.push(...script.unsharded.map((part) => `${name}: "${part}" runs without the shard helpers`));
+    const onDisk = globSync("{,*/}vitest*.config.{ts,mts,js,mjs}", { cwd: directory, exclude: ["node_modules/**"] });
+    for (const config of new Set([...script.configs, ...onDisk].map((file) => file.replaceAll("\\", "/")))) {
+      const suite = `${name} ${config}`;
+      suites.push(suite);
+      const problem = existsSync(join(directory, config)) ? await shardSplitProblem(context, directory, config) : "does not exist";
+      if (problem !== undefined) problems.push(`${suite} ${problem}`);
+    }
+  }
+  assert.deepEqual(problems, []);
+  for (const known of ["@cairn/core vitest.config.ts", "@cairn/corpus-core vitest.config.ts", "@cairn/corpus-core eval/vitest.config.ts", "@cairn/mcp vitest.config.ts"]) assert.ok(suites.includes(known), `not discovered: ${known}`);
+});
+
+void test("a test script or Vitest config that skips the shard helpers is reported", async (context) => {
+  const runner = "node ../../scripts/run-package-tests.mts --test test/*.test.mts";
+  assert.deepEqual(readTestScript({ test: `vitest run && pnpm more`, more: runner }), { unsharded: [], configs: ["vitest.config.ts"] });
+  assert.deepEqual(readTestScript({ test: `node --test test/*.test.mts && ${runner}` }).unsharded, ["node --test test/*.test.mts"]);
+  assert.throws(() => unshardedPackages("run: pnpm test"), /no longer has the sharded Windows test line/u);
+  const root = vitestSuite(context, ["a", "b"]);
+  writeFileSync(join(root, "plain.config.mjs"), 'export default { test: { include: ["src/**/*.test.ts"] } };\n');
+  assert.equal(await shardSplitProblem(context, root, "plain.config.mjs"), "does not split its files with vitestShard");
+  const helpers = pathToFileURL(resolve("scripts/run-package-tests.mts")).href;
+  writeFileSync(join(root, "sharded.config.mjs"), `import { vitestShard } from "${helpers}";\nexport default { test: vitestShard(["src/**/*.test.ts"]) };\n`);
+  assert.equal(await shardSplitProblem(context, root, "sharded.config.mjs"), undefined);
+  assert.equal(process.env.CAIRN_TEST_SHARD?.includes("2/2") ?? false, false);
 });

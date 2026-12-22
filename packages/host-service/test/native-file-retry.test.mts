@@ -7,9 +7,12 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { withServiceCommandPolicy, type ToolRun } from "../src/command-policy.ts";
-import { durableReplaceFile, NativeMoveError } from "../src/native-file.ts";
-import { withWindowsScriptSignal } from "../src/windows-powershell.ts";
+import { durableReplaceFile as replaceFile, NativeMoveError } from "../src/native-file.ts";
+import { withIsolatedPowerShell, withWindowsScriptSignal } from "../src/windows-powershell.ts";
 import { nativeFilePeer, readAnswer, toolRun } from "@cairn/host-service/native-file/testing";
+
+// These cases stand in for execFile, so no call may reach the process-wide PowerShell session.
+const durableReplaceFile: typeof replaceFile = (...args) => withIsolatedPowerShell(() => replaceFile(...args));
 
 for (const scenario of ["published", "refused", "lost reply", "held readback", "short deadline"] as const) {
   void test(`Windows publication reports ${scenario} within one retry budget`, async context => {

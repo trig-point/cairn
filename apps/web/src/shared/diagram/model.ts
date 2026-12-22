@@ -47,11 +47,15 @@ type ChipTone = "neutral" | "info" | "success" | "warning" | "critical";
 export type DiagramNode = {
   readonly id: string;
   readonly label: string;
+  /** Drawn under the title and clamped to four lines, so a preset that shows it needs a taller nodeHeight. */
+  readonly description?: string;
   readonly ariaLabel: string;
   readonly column?: number;
   readonly kind?: "card" | "group";
   readonly chips?: readonly { readonly text: string; readonly tone: ChipTone; readonly title?: string }[];
   readonly muted?: boolean;
+  /** A button on the title row, drawn only when the diagram has an onAction. `label` is its accessible name. */
+  readonly action?: { readonly text: string; readonly label: string };
 };
 
 export type DiagramEdge = {
@@ -67,8 +71,16 @@ export type DiagramProps = {
   readonly preset: DiagramPreset;
   readonly label: string;
   readonly onOpen: (id: string) => void;
+  /** Runs when a node's action button is used; the node is not opened as well. */
+  readonly onAction?: (id: string) => void;
   /** Centers this node on first layout instead of fitting the whole diagram. */
   readonly focusId?: string;
+  /**
+   * Fits the diagram again when its pane changes size or a new layout arrives. Each finished fit sets data-fit on the
+   * canvas to "<fit number> <width>x<height>"; the number never repeats for that canvas, and the attribute is
+   * cleared while a fit is pending. Only the newest request marks it. Off by default.
+   */
+  readonly refit?: boolean;
 };
 
 export type Point = { readonly x: number; readonly y: number };

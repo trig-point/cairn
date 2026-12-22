@@ -92,18 +92,19 @@ jobs:
     if: ${{ !cancelled() && inputs.runner-probe == '' && (inputs.windows-only || needs.select.outputs.run == 'true') }}
     needs: [select]
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         # The rest leg is defined by exclusion, so a new package lands there by itself.
+        # Three cli files reach the 150 s file limit when three run at once, and none pass 102 s when two do.
         include:
-          - { leg: cli 1/6, shard: 1/6, packages: '--only @cairn/cli' }
-          - { leg: cli 2/6, shard: 2/6, packages: '--only @cairn/cli' }
-          - { leg: cli 3/6, shard: 3/6, packages: '--only @cairn/cli' }
-          - { leg: cli 4/6, shard: 4/6, packages: '--only @cairn/cli' }
-          - { leg: cli 5/6, shard: 5/6, packages: '--only @cairn/cli' }
-          - { leg: cli 6/6, shard: 6/6, packages: '--only @cairn/cli' }
+          - { leg: cli 1/6, shard: 1/6, files: '2', packages: '--only @cairn/cli' }
+          - { leg: cli 2/6, shard: 2/6, files: '2', packages: '--only @cairn/cli' }
+          - { leg: cli 3/6, shard: 3/6, files: '2', packages: '--only @cairn/cli' }
+          - { leg: cli 4/6, shard: 4/6, files: '2', packages: '--only @cairn/cli' }
+          - { leg: cli 5/6, shard: 5/6, files: '2', packages: '--only @cairn/cli' }
+          - { leg: cli 6/6, shard: 6/6, files: '2', packages: '--only @cairn/cli' }
           - { leg: sidecar 1/2, shard: 1/2, packages: '--only @cairn/sidecar' }
           - { leg: sidecar 2/2, shard: 2/2, packages: '--only @cairn/sidecar' }
           - { leg: connector 1/2, shard: 1/2, packages: '--only @cairn/connector' }
@@ -113,6 +114,7 @@ jobs:
     env:
       CAIRN_TEST_SELECTION: nightly
       CAIRN_TEST_SHARD: ${{ matrix.shard }}
+      CAIRN_TEST_CONCURRENCY: ${{ matrix.files }}
       TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
       TURBO_SCM_HEAD: ${{ github.sha }}
     # Use Windows PowerShell for every step.
@@ -181,7 +183,7 @@ jobs:
       - name: Test by package
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         id: tests
-        timeout-minutes: 20
+        timeout-minutes: 12
         env:
           LEG_PACKAGES: ${{ matrix.packages }}
         run: |
@@ -191,7 +193,7 @@ jobs:
       - name: Gateway supervisor fixtures
         if: ${{ !cancelled() && matrix.rest && steps.build.outcome == 'success' }}
         id: gateway
-        timeout-minutes: 20
+        timeout-minutes: 12
         run: node scripts/nightly-triage.mts --execute "Gateway supervisor fixtures" scripts/run-package-tests.mts --import ./scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/test-file-progress.mts --test-reporter-destination=stdout packages/journeys/test/gateway-supervisor.test.mts
 
       - name: Save Turbo build outputs

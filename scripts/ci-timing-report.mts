@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { GITHUB_API_ORIGIN } from "../packages/contract/src/config.ts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isCiRunnerJob, MATRIX_SHARDS } from "./ci-runner.mts";
+import { REST_PARTS } from "./ci-test-selection.mts";
 import { isMainModule } from "./main-module.mts";
 
 export type WorkflowName = "CI" | "OpenSpec";
@@ -180,6 +181,7 @@ export function isCiTestJob(name: string): boolean {
   const leg = /^(?<job>[\w-]+) \((?<shard>[1-9]\d*)\)$/u.exec(name)?.groups;
   const width = leg === undefined || !isCiRunnerJob(leg.job!) ? undefined : MATRIX_SHARDS[leg.job];
   const job = width !== undefined && Number(leg!.shard) <= width ? leg!.job! : name;
+  if (REST_PARTS.some((part) => name === `build-test-rest (${part})`)) return true;
   return ["build-test", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"].includes(job);
 }
 function selectionMode(job: WorkflowJob): "affected" | "full" | null {

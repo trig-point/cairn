@@ -14,6 +14,7 @@ import { currentWindowsScriptSignal, openScriptSession, quote, runInSharedPowerS
 import { durableReplaceFile, inspectNativeFile, WINDOWS_NATIVE_FILE_API, withNativeFileHelper } from "../src/native-file.ts";
 import { withServiceCommandPolicy } from "../src/command-policy.ts";
 import { readAnswer } from "../src/native-file.testing.ts";
+import { secureWindowsDirectories } from "../src/windows-private-publication.ts";
 
 const MARKER = "cairn-task-result:";
 
@@ -437,4 +438,32 @@ Emit @{ status = 'loaded' }`);
       },
     });
   }, { report: report => assert.equal(report.starts, 1) });
+});
+
+void test("on Windows, a platform naming the real host still uses the open helper", { skip: process.platform !== "win32" }, async () => {
+  const fake = harness(answers);
+  await withNativeFileHelper(() => inspectNativeFile("first", "file", { platform: "win32" }), fake.dependencies);
+  assert.deepEqual(fake.helpers[0]?.requests.map(request => request.path), ["first"]);
+});
+
+void test("an aborted directory change waits for the shared helper to exit", async context => {
+  const deadline = new AbortController();
+  const dispatched = Promise.withResolvers<FakeHelper<ScriptRequest>>();
+  const killed = Promise.withResolvers<void>();
+  const fake = harness<ScriptRequest>((_request, helper) => {
+    context.mock.method(helper, "kill", () => { killed.resolve(); return true; });
+    dispatched.resolve(helper);
+  });
+  await withSharedPowerShell(async () => {
+    const result = withWindowsScriptSignal(deadline.signal, () => secureWindowsDirectories(["C:\\\\scratch\\\\state"]));
+    const failed = assert.rejects(result, /private directory ACL was not secured/u);
+    const helper = await dispatched.promise;
+    try {
+      deadline.abort();
+      await killed.promise;
+      const event = new Promise(resolve => setImmediate(resolve, "helper still draining"));
+      assert.equal(await Promise.race([result.catch(() => "settled"), event]), "helper still draining");
+    } finally { helper.exit(); }
+    await failed;
+  }, { platform: "win32", startProcess: fake.dependencies.startHelper, ceiling: fake.dependencies.ceiling });
 });

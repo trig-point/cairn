@@ -92,7 +92,7 @@ Add-Type -TypeDefinition @'
 ${launcher}
 '@ -OutputAssembly ${quote(temporary)} -OutputType ConsoleApplication
 Emit @{status = 'built'}
-`);
+`, undefined, [], undefined, true);
     if (!("answer" in result) || result.answer.status !== "built") throw new Error("GitHub lane launcher unavailable");
     await link(temporary, target).catch((error: unknown) => {
       if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;

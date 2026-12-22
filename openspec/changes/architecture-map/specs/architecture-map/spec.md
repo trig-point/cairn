@@ -97,7 +97,7 @@ Opening the Cairn system SHALL show the programs and stores level, and opening a
 
 ### Requirement: Selecting a box shows its details
 
-Choosing any box SHALL select it. A details panel SHALL show the selected box, or, when nothing is selected, the box whose level is shown. A summary SHALL stay at the top of the panel: the name, kind, technology and description. Under it, a Details tab SHALL show the box's Details text, the libraries it uses and a link for each of its own code pointers, and a Connections tab SHALL show its connections in and out with their labels (including its parts' connections) and a link for each code pointer to that file on the repository's main branch. A box that has parts SHALL show its open action in the panel ("View <name> parts"), and after it is used the breadcrumb SHALL return to the level the action came from with that box selected.
+Choosing any box SHALL select it. A details panel SHALL show the selected box, or, when nothing is selected, the box whose level is shown. A summary SHALL stay at the top of the panel: the name, kind, technology and description. Under it, a Details tab SHALL show the box's Details text, the libraries it uses and a link for each of its own code pointers, and a Connections tab SHALL show its connections in and out with their labels (including its parts' connections) and a link for each code pointer to that file on the repository's main branch. A box that has parts SHALL show its open action in the panel ("View <name> parts"), and after it is used the breadcrumb SHALL return to the level the action came from with that box selected. When a program is opened from a stand-in on another program's parts level, the breadcrumb SHALL name the opened program's own coarser levels, and the browser's Back SHALL return to the level it was opened from with that box selected.
 
 #### Scenario: Selecting the connector's uplink part
 
@@ -144,12 +144,12 @@ The model SHALL give each level an ordered list of named groups, each listing th
 
 ### Requirement: No screen of a level shows more than 12 boxes
 
-A level whose drawn boxes, its own boxes plus the outside boxes they connect to, number 12 or fewer SHALL be drawn as one screen. A level with more SHALL be drawn as one canvas that scrolls, with its groups stacked as sections in order, an index that jumps to each section, and rows spaced so that no window-height stretch of the canvas shows more than 12 boxes. Each section SHALL draw its group's boxes and, as stand-ins, the outside boxes they connect to; a box may stand in within several sections, and every box drawn counts, stand-ins included. Lines follow the level rule above, and every box SHALL show its description.
+A level whose drawn boxes, its own boxes plus the outside boxes they connect to, number 12 or fewer SHALL be drawn as one screen. A level with more SHALL be drawn as one canvas that scrolls, with its groups stacked as sections in order, an index that jumps to each section, and rows spaced so that no stretch of the canvas as tall as its visible area shows more than 12 boxes. Each section SHALL draw its group's boxes and, as stand-ins, the outside boxes they connect to; a box may stand in within several sections, and every box drawn counts, stand-ins included. Lines follow the level rule above, and every box SHALL show its description.
 
 #### Scenario: The programs level
 
 - **WHEN** the operator opens the Cairn system, whose programs level has more than 12 boxes
-- **THEN** in a 1440 by 900 window the page shows its groups as sections on one scrolling canvas with a section index, and no window-height stretch of it shows more than 12 boxes
+- **THEN** in a 1440 by 900 window the page shows its groups as sections on one scrolling canvas with a section index, and no stretch of it as tall as the canvas's visible area shows more than 12 boxes
 
 ### Requirement: The page lists every repository the fleet uses or has used
 

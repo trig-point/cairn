@@ -28,6 +28,7 @@ export function spawnProfileRefusal(profile: SpawnProfile): "profile-missing" | 
 
 const identifier = schema.string().min(1).max(1024);
 const STARTUP_REASON_CODES = ["folder-trust", "custom-api-key", "hooks-review", "claude-onboarding", "claude-theme-selection", "claude-login", "claude-welcome", "agent-command-not-found", "shell-prompt", "codex-sign-in", "startup-unrecognized", "pane-read-unavailable"] as const;
+const DELIVERY_REASON_CODES = ["brief-in-composer", "start-not-observed"] as const;
 export type SpawnStartupReason = typeof STARTUP_REASON_CODES[number];
 /** Startup screens only a person can answer. A new pane shows a shell prompt before the agent draws, so shell-prompt is not one. */
 export const SPAWN_PERSON_GATE_REASONS = ["hooks-review", "folder-trust", "custom-api-key", "codex-sign-in", "claude-login", "claude-theme-selection", "claude-onboarding", "claude-welcome"] as const satisfies readonly SpawnStartupReason[];
@@ -135,9 +136,9 @@ const replySchema = schema.union([
   }).strict().refine(reply => (reply.offer === undefined || matchesRoute(reply.offer.kind, reply.offer))
     && (reply.resumeOfferProof === undefined || (reply.status === "confirm" && reply.offer !== undefined))),
   startedFacts.extend({ relay: schema.literal(1), outcome: schema.literal("started") }).strict(),
-  startedFacts.extend({ relay: schema.literal(1), outcome: schema.enum(["started-not-delivered", "delivery-unconfirmed"]),
-    reasonCode: schema.enum(STARTUP_REASON_CODES).optional(),
-  }).strict(),
+  startedFacts.extend({ relay: schema.literal(1), outcome: schema.literal("started-not-delivered"), reasonCode: schema.enum(STARTUP_REASON_CODES).optional() }).strict(),
+  startedFacts.extend({ relay: schema.literal(1), outcome: schema.literal("delivery-unconfirmed"),
+    reasonCode: schema.enum([...STARTUP_REASON_CODES, ...DELIVERY_REASON_CODES]).optional() }).strict(),
   schema.object({ relay: schema.literal(1), outcome: schema.literal("refused"), code: identifier, message: schema.string().min(1).max(4096).optional() }).strict(),
   schema.object({ relay: schema.literal(1), outcome: schema.literal("delivery-unconfirmed"), nodeId: identifier.optional(), paneId: identifier.optional(),
     code: identifier.optional(), message: schema.string().min(1).max(4096).optional() }).strict(),

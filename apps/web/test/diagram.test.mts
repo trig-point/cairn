@@ -161,6 +161,31 @@ void test("a placed diagram keeps the attribution, links the notices, and draws 
   assert.match(markup, /<span class="diagram-chip" data-tone="warning" title="Waits on 1\.1">Stalled<\/span>/u);
 });
 
+void test("a card with a description draws it under the title, and a card without one draws none", () => {
+  const described = [{ ...nodes[0]!, description: "Takes the work in." }, ...nodes.slice(1)];
+  const markup = view({ status: "ready", nodes: described, edges, preset: model.columnsPreset, positions: new Map([["a", { x: 0, y: 0 }], ["b", { x: 300, y: 0 }], ["c", { x: 300, y: 100 }]]) });
+  assert.match(markup, /<div class="diagram-card-title">Task a<\/div><p class="diagram-card-description">Takes the work in\.<\/p>/u);
+  assert.equal(markup.match(/diagram-card-description/gu)?.length, 1);
+});
+
+void test("a card with an action draws its button on the title row only when the diagram handles actions", () => {
+  const acting = [{ ...nodes[0]!, action: { text: "Parts", label: "View Task a parts" } }, ...nodes.slice(1)];
+  const state: LayoutState = { status: "ready", nodes: acting, edges, preset: model.columnsPreset, positions: new Map([["a", { x: 0, y: 0 }], ["b", { x: 300, y: 0 }], ["c", { x: 300, y: 100 }]]) };
+  const handled = renderToStaticMarkup(createElement(canvas.DiagramView, { nodes: acting, edges, preset: model.columnsPreset, label: "Keel map", onOpen: () => {}, onAction: () => {}, state, onRetry: () => {} }));
+  assert.match(handled, /<div class="diagram-card-head"><div class="diagram-card-title">Task a<\/div><button type="button"[^>]*aria-label="View Task a parts"[^>]*>Parts<\/button><\/div>/u);
+  assert.equal(handled.match(/data-card-action/gu)?.length, 1);
+  assert.doesNotMatch(view(state), /data-card-action/u);
+});
+
+void test("Enter on a card's action button is left to the button instead of opening the card", () => {
+  const opened: string[] = [];
+  let prevented = 0;
+  const onKey = canvas.diagramKeyHandler((id) => { opened.push(id); }, () => {});
+  const button = { closest: () => ({ getAttribute: (name: string) => (name === "data-id" ? "b" : "") }) };
+  onKey({ key: "Enter", target: button, preventDefault: () => { prevented += 1; } });
+  assert.deepEqual([opened, prevented], [[], 0]);
+});
+
 void test("Enter on a focused node opens it and Escape returns focus to the canvas", () => {
   const opened: string[] = [];
   let focusedCanvas = 0;

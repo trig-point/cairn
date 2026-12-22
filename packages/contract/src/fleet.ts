@@ -217,6 +217,12 @@ export {
   type DirectoryResolveActionPayload,
   type DirectoryResolveActionResult,
   type KeysInputActionPayload,
+  TERMINAL_ID_PATTERN,
+  type TerminalListActionPayload,
+  type TerminalListActionResult,
+  type TerminalOpenActionPayload,
+  type TerminalOpenActionResult,
+  type TerminalPaneRef,
   type PaneOccupancyActionResult,
   type PaneReadActionPayload,
   type PaneReadActionResult,
@@ -340,6 +346,7 @@ export type { ClaudeResumeProfileStatus } from "./fleet/claude-resume.ts";
 export { SIGN_IN_PAIR_MAX_AGE_MS, type CurrentSignInPair, type SignInPairReply, type SignInPairRequest } from "./fleet/sign-in-pair.ts";
 export { isSingleUseObservationId, singleUseObservationBase, singleUseObservationId } from "./fleet/observation-id.ts";
 export {
-  KNOWLEDGE_RECORD_TEXT_BYTES, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, KNOWLEDGE_RESUBMIT, knowledgeRecordInputSchema,
+  KNOWLEDGE_READ_UPGRADE_REQUIRED, KNOWLEDGE_RECORD_TEXT_BYTES, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, KNOWLEDGE_RESUBMIT,
+  knowledgeReadInputSchema, knowledgeRecordInputSchema, type KnowledgeReadInput,
   knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, type KnowledgeRecordInput, type KnowledgeRecordReceipt,
 } from "./knowledge-record.ts";

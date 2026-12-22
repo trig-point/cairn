@@ -76,7 +76,7 @@ const TRANSCRIPT_ACTIONS: readonly string[] = ["transcript.read", "transcript.it
 // Hello flags let older sidecars continue to parse the capability list.
 const FLAG_OFFERED_ACTIONS: readonly string[] = [
   "agent.rename", "agent.parent.set", "agent.start.attempt", "bulk-move.hold", "review-round.write",
-  "corpus.approval.read", "corpus.approval.save", "review-round.checkpoint",
+  "corpus.approval.read", "corpus.approval.save", "review-round.checkpoint", "terminal.open", "terminal.list",
 ];
 // Test contract corrected because: the past-conversation list is offered only by a connector with a
 // session lister, which these connectors are not (CAI-2459).
@@ -117,6 +117,33 @@ void test("a sidecar hello ack without knowledge capability leaves the knowledge
       message: "Upgrade the sidecar to record knowledge. Nothing was sent."}});
     assert.deepEqual(socket.sent.map(text => parseConnectorFrame(text)).filter(frame => frame.type === "connector.corpus.write"), []);
   } finally { await connector.stop(); }
+});
+
+void test("a knowledge read leaves only for a sidecar that acknowledged it", async () => {
+  for (const acknowledged of [false, true]) {
+    const socket = fakeSocket();
+    const sentReads = () => socket.sent.map(text => parseConnectorFrame(text)).filter(frame => frame.type === "connector.corpus.read");
+    const connector = connectorOn(socket, []);
+    try {
+      connector.start();
+      socket.open();
+      assert.partialDeepStrictEqual(parseConnectorFrame(socket.sent[0] ?? ""), {type: "connector.hello", knowledgeRead: true});
+      socket.receive(serializeFrame({type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+        nodeId: CREDENTIAL.nodeId, fence: 0, ...(acknowledged ? {knowledgeRead: true as const} : {})}));
+      const pending = connector.relayCorpusRead({relay: 1,
+        type: "connector.corpus.read", requestId: "read-knowledge",
+        canonicalNodeId: "canonical", tool: "knowledge_read", arguments: {topic: {name: "Consensus"}}});
+      if (acknowledged) {
+        assert.ok(await waitUntil(() => sentReads().length === 1, CONNECTOR_TEST_HANG_CEILING_MS), "the knowledge read was not sent");
+        await connector.stop();
+        await pending;
+      } else {
+        assert.partialDeepStrictEqual((await pending).result, {refusal: "knowledge-read-upgrade-required",
+          message: "Upgrade the sidecar to read knowledge. Nothing was sent."});
+        assert.deepEqual(sentReads(), []);
+      }
+    } finally { await connector.stop(); }
+  }
 });
 
 void test("start-only checks the host capability before sending the caller request ID", async () => {
@@ -303,6 +330,7 @@ void test("an installed executor advertises directory.list with a configured roo
     const hello = parseConnectorFrame(socket.sent[0] ?? "");
     assert.equal(hello.type, "connector.hello");
     if (hello.type === "connector.hello") {
+      assert.equal(hello.terminals, true);
       assert.deepEqual(
         hello.capabilities,
         UPLINK_ACTION_NAMES.filter((actionName) => !NOT_OFFERED_HERE.includes(actionName)),

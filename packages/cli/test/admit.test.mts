@@ -13,7 +13,7 @@ import { BACKUP_GITHUB_SSH_HOST, resolveFleetStatePath, resolveRegistryReloadPat
 import { nodeConfigWriteOperations, serializeConfig } from "@cairn/contract/config-writer";
 import { buildHostInstallConfig, HOST_INSTALL_BUILT_FILES, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { machineSecretHash, type RegistrySnapshot } from "@cairn/sidecar/registry-install";
-import { withSharedPowerShell, type ServiceManager } from "@cairn/host-service";
+import type { ServiceManager } from "@cairn/host-service";
 import { runAdmit } from "../src/admit.ts";
 import { revokeMachine } from "../src/revoke.ts";
 import { readAdmitInput } from "../src/admit-arguments.ts";
@@ -98,8 +98,7 @@ async function fixture() {
   };
 }
 
-const sandbox = (body: (state: Awaited<ReturnType<typeof fixture>>) => Promise<void>): Promise<void> => withSharedPowerShell(() => sandboxOnce(body));
-async function sandboxOnce(body: (state: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
+async function sandbox(body: (state: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
   const state = await fixture();
   try { await body(state); } finally { await rm(state.root, { recursive: true, force: true }); }
 }

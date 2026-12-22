@@ -7,25 +7,6 @@ import { resolveSnapshotProducerPaths } from "@cairn/contract/install-config";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { markSnapshotKey } from "../src/snapshot-key-marker.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
-// Direct imports keep these cases in the Windows PR selection when uninstall sources change.
-import "../src/uninstall-off-machine.ts";
-import "../src/herdr-signing/mac-tools.ts";
-import "../src/install-shared-types.ts";
-import "../src/model-gateway-install.ts";
-import "../src/uninstall-mcp.ts";
-import "../src/uninstall-plan.ts";
-import "../src/uninstall-mux.ts";
-import "../src/uninstall-legacy-corpus.ts";
-import "../src/uninstall-gateway.ts";
-import "../src/model-gateway-runtime.ts";
-import "../src/uninstall-bootstrap.ts";
-import "../src/host-install-materials.ts";
-import "../src/corpus-init.ts";
-import "../src/uninstall-services.ts";
-import "../src/outside-command.ts";
-import "../src/setup-command-runner.ts";
-import "../src/uninstall-command.ts";
-import "../src/uninstall-receipt.ts";
 import { domain, request, type Fixture, sandbox, uninstallContext, uninstall, put } from "./support/uninstall-fixture.mts";
 
 void test("CAI-3156: uninstall names the snapshot deploy key and the Cloudflare tunnel, DNS records and Access application, never the tunnel secret", async () => sandbox(async (fixture) => {

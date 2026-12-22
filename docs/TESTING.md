@@ -18,7 +18,7 @@ CI uses Node 22.23.4 and pnpm 11.2.2.
 | Layer | Where it runs | When it starts | What it covers |
 |---|---|---|---|
 | `ci.yml`, Linux jobs | GitHub-hosted `ubuntu-latest` | Every ready PR; every push to main (all packages) | Package tests and typecheck, web tests, story tests, lint and repository checks; changed-line coverage runs on PRs only |
-| `ci.yml`, `windows` and `macos` | GitHub-hosted `windows-latest` and `macos-latest` | Ready PRs that touch platform paths (see the trigger map); never on a push to main | Package tests and typecheck on the native OS |
+| `ci.yml`, `windows` and `macos` | GitHub-hosted `windows-latest` and `macos-latest` | Ready PRs that touch platform paths (see the trigger map); never on a push to main | Package tests on the native OS; typecheck on macOS only |
 | `ci-result` and `platform-result` | `ubuntu-latest` | Every ready PR and every push; `ci-result` also runs on a draft PR and fails there | One pass or fail answer for the Linux jobs, and one for the platform jobs |
 | `guardrails.yml` | `ubuntu-latest` | Every ready PR and every push to main; also when the PR body or labels change | Rules about the PR and about CI itself |
 | `install-route-guard.yml`, `openspec.yml`, `powershell-choke-point.yml` | `ubuntu-latest` | Install route guard: PRs that touch the install workflows or `ci/install-route-jobs.*`, and daily. OpenSpec: PRs that touch `openspec/`. PowerShell choke point: every PR and push to main | Narrow checks on their own files |
@@ -54,7 +54,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 
 `guardrails.yml` runs `scripts/run-guardrails.mts`, which runs every script in `scripts/guardrails/`. It checks out the default branch's copy of those scripts, so a PR cannot edit the rules it is judged by. Three guardrails run today:
 
-- `ci-layout.mts` checks the shape of the workflows: the job list in `ci.yml`, that `ci-result` needs exactly its result jobs, that test steps match `ci/targets.json`, that the Windows shards are exactly 1 to N, and that label events never rerun heavy CI.
+- `ci-layout.mts` checks the shape of the workflows: the job list in `ci.yml`, that `ci-result` needs exactly its result jobs, that test steps match `ci/targets.json`, that the Windows shards are exactly 1 to N, that label events never rerun heavy CI, and that each nightly Windows leg keeps its time limit (checked on a PR only when it changes `nightly.yml`, and on every push to main).
 - `pr-tests-lines.mts` requires a `Tests:` list in the PR body. Each test case the PR adds needs one line with six fields separated by semicolons: the case title; the behaviour; the defect class; the closest existing test (or `none` with a reason); why that test falls short; and the change that turned it red.
 - `sibling-tests.mts` stops a module from growing more test files than it had (`name.test.mts` next to `name-controls.test.mts`). When a PR merges or removes sibling files, each case they held must appear in the kept file or be listed under `Validity outcomes:` in the PR body.
 
@@ -88,7 +88,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 | `route` | The PR is ready | The PR is a draft |
 | `build-test-cli` | `@cairn/cli` is selected | It is not selected |
 | `build-test-sidecar` | `@cairn/sidecar` is selected | It is not selected |
-| `build-test-rest` | Any package is selected. It builds the whole workspace, checks that generated contract files have not drifted, checks the static web build, and runs the web boundary red proofs. It runs package tests only for selected packages other than `cli`, `sidecar`, `web` and `journeys` | Nothing is selected (docs-only, or only `scripts/lane-allowlist.json` changed) |
+| `build-test-rest` | Any package is selected. It runs as two legs on separate runners, each of which builds the whole workspace. The `test` leg runs package tests for selected packages other than `cli`, `sidecar`, `web` and `journeys`, and checks their coverage reports. The `typecheck` leg typechecks every package in this job's selection (`cli` and `sidecar` are typechecked in their own jobs), checks that generated contract files have not drifted, checks the static web build, and runs the web boundary red proofs | Nothing is selected (docs-only, or only `scripts/lane-allowlist.json` changed) |
 | `web-tests` | `@cairn/web` is selected (so any change to `apps/web`, or to a package it depends on, such as `contract`), or any path starts with `packages/journeys/` | Neither is true |
 | `storybook` | Every ready PR; it builds Storybook's module graph and runs only the story tests that the changed files reach. Stylesheets, assets, config and package files run every story test | `STORYBOOK_CI` is `off` |
 | `checks` | Every ready PR | `CI_PILOT` is `on` (Fast CI runs these instead). On a docs-only PR it runs only the config guard and the install guide command test |
@@ -103,13 +103,12 @@ The `checks` job runs ESLint, the dependency baselines, the cross-package import
 Any one of these paths starts it:
 
 - anything under `packages/host-service/`, `packages/sidecar/` or `packages/review-store/`;
-- anything under `packages/cli/src/setup/`;
-- anything under `src/` or `test/` in `packages/connector/`, `packages/herdr-client/` or `packages/knowledge-model/`;
+- anything under `src/` or `test/` in `packages/cli/`, `packages/connector/`, `packages/herdr-client/`, `packages/knowledge-model/`, `packages/mcp/` or `packages/movement/`;
 - a file whose name contains `windows`, at any depth under `src/` or `test/` of a package in `packages/`;
 - `.github/workflows/ci.yml`, `scripts/ci-runner.mts`, `scripts/windows-hide-allowances.json`, `ci/nightly-only.json`, `packages/cli/test/member-legacy-snapshots.test.mts` or `packages/corpus-core/eval/judge-seats.test.ts`;
 - a listed nightly-only test, or a source file it imports (see below).
 
-The job runs six shards. Each plans its packages with `turbo --affected`, unless the PR changed `ci.yml` or `ci/nightly-only.json`, which runs the full workspace. Shard 1 also runs the typecheck and any touched nightly-only tests.
+The job runs six shards. Each plans its packages with `turbo --affected`, unless the PR changed `ci.yml` or `ci/nightly-only.json`, which runs the full workspace. Each node:test and Vitest file runs in one shard; a shard with none of a suite's files passes and prints `CAIRN_TEST_SHARD_EMPTY`. Shard 1 also runs any touched nightly-only tests. The Windows PR job runs no typecheck.
 
 ### Paths that start the macOS job
 
@@ -135,7 +134,7 @@ The macOS job does not filter by package. It typechecks every package and tests 
 | | Every ready PR | Nightly only |
 |---|---|---|
 | Linux package tests | Affected packages and their dependents; all packages on a push to main | Nothing extra |
-| Windows package tests | Affected packages in six shards, only when a Windows path is touched, 12 minute step | Every package, listed nightly-only files included, in twelve parallel legs with a 20 minute test step each; one leg also runs the gateway supervisor tests |
+| Windows package tests | Affected packages in six shards, only when a Windows path is touched, 12 minute step | Every package except `web` and `journeys`, listed nightly-only files included, in twelve parallel legs with a 15 minute job limit and a 12 minute test step each; one leg also runs the gateway supervisor tests |
 | Windows connector restart | Not run | `windows-restart`, scheduled runs only, on a self-hosted Windows test machine |
 | macOS package tests | Every package, only when a macOS path is touched, 7 minutes per package | Every package, 10 minutes per package |
 | Journeys | Mocked-networking browser journeys and the supervisor and hosted-install unit tests | Real-process `@smoke`, `@regression` and gateway journeys |
@@ -145,17 +144,21 @@ The macOS job does not filter by package. It typechecks every package and tests 
 
 Nightly starts with a `select` job. A scheduled or manual run is skipped when the last completed Nightly run on that branch passed on the same commit, so an idle main is not retested. `nightly-result` fails if `windows`, `macos`, `checks` or `journeys` did not pass (and `windows-restart` on scheduled runs). Run it by hand with `windows-only` to run only the Windows legs, or with `journey-tag` set to `smoke` or `regression`.
 
-The nightly Windows tests run in the `windows-legs` matrix, listed as `windows (<leg>)`: six shards of `@cairn/cli`, two each of `@cairn/sidecar` and `@cairn/connector`, one for `@cairn/corpus-core` with `@cairn/review-store`, and `rest`. `rest` is defined by exclusion, so a new package runs there. `@cairn/web` and `@cairn/journeys` run in no leg, and nightly Windows runs no typecheck. The `windows` job runs no tests: it fails unless every leg passed, and it is the job the release deploy gate and the timing report read.
+The nightly Windows tests run in the `windows-legs` matrix, listed as `windows (<leg>)`: six shards of `@cairn/cli` (two test files at a time), two each of `@cairn/sidecar` and `@cairn/connector`, one for `@cairn/corpus-core` with `@cairn/review-store`, and `rest`. `rest` is defined by exclusion, so a new package runs there. `@cairn/web` and `@cairn/journeys` run in no leg, and nightly Windows runs no typecheck. The `windows` job runs no tests: it fails unless every leg passed, and it is the job the release deploy gate and the timing report read.
+
+The `timing-comment` job summarizes the slowest leg and the 10 slowest files. It does not run on a `windows-only` dispatch, the 150 second limit is per test for Vitest files, and Linux times cover node:test files only.
 
 ### `ci/nightly-only.json`
 
 This is the list of test files that the Windows PR job skips because they are slow there. Each entry has a `file`, a `prCheck` (the Linux job that still runs it on a PR), a `ticket` and `platform: "win32"`. All entries are `packages/*/test/*.test.mts` files.
 
+The list only shrinks. `scripts/ci-nightly-selection.test.mts` records the files on it and fails on any difference, so an added or swapped entry is refused. To remove an entry, delete it from `ci/nightly-only.json` and from that recorded list in the same PR. A file taken off the list runs in the Windows job like any other. When it fails there, the `windows` check goes red, but `ci-result` does not: it waits only for touched files still on the list. `platform-result` does not fail either while `requiredPlatforms` is empty.
+
 What the list changes depends on the platform:
 
 - On Linux and macOS, a PR runs these files like any other test, in the job named by `prCheck`.
 - On the Windows PR job, `CAIRN_TEST_SELECTION=pr` removes them from each package's run.
-- In the nightly Windows legs, each file runs with the rest of its package, at the normal concurrency.
+- In the nightly Windows legs, each file runs with the rest of its package, at the concurrency of its leg.
 
 A PR pulls them into Windows when it changes a listed file, or a source file in the same package's `src/` that the test imports by a relative path. Imports through a package name or a support file do not count. The `route` job finds these with TypeScript's import scanner and publishes them as `nightly_touched`. The Windows job then runs them in shard 1 under a 44 minute budget, and `ci-result` waits for that shard's Install, build and touched-test steps.
 
@@ -167,7 +170,7 @@ A PR pulls them into Windows when it changes a listed file, or a source file in 
 
 ## What each package tests
 
-Package tests run through `scripts/run-package-tests.mts` (node:test with a per-test timeout and a process guard) unless noted. On the Linux `build-test-*` jobs a package's `typecheck` runs in the same step as its tests; the Windows and macOS jobs run it as its own step first.
+Package tests run through `scripts/run-package-tests.mts` (node:test with a per-test timeout and a process guard) unless noted. In `build-test-cli` and `build-test-sidecar` a package's `typecheck` runs in the same step as its tests; `build-test-rest` runs it in its own leg; the macOS jobs run it as their own step first. The Windows PR job and the Windows nightly have no typecheck.
 
 | Package | Where the tests are | What they cover |
 |---|---|---|

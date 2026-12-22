@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { extractPromptSenderLine, extractPromptSenderLines } from "@cairn/contract";
+import { parsePromptSenderHeaders } from "@cairn/contract";
 
 import { echoAnchor, matchEchoes, type ChatSentPrompt } from "../src/features/chat/echo.ts";
 import type { TranscriptItem } from "../src/features/chat/merge.ts";
@@ -47,6 +47,15 @@ function youItem(itemId: string, text: string, recordedAt: string): Extract<Tran
 function sentPrompt(text: string, recordedAt: string): ChatSentPrompt {
   const sentAt = new Date(Date.parse(recordedAt) - 2_000).toISOString();
   return { sendId: "send-1", text, sentAt };
+}
+
+/** The turn without its sender lines, as the sidecar serves it when every send has one sender. */
+function withoutSenderLines(text: string): Readonly<{ deliveryIds: readonly string[]; text: string }> {
+  const parsed = parsePromptSenderHeaders(text);
+  assert.ok(parsed !== undefined);
+  const found = [parsed.leading, ...parsed.later];
+  const stripped = found.toReversed().reduce((rest, header) => rest.slice(0, header.start) + header.imagePrefix + rest.slice(header.end), text);
+  return { deliveryIds: found.map((header) => header.deliveryId), text: stripped };
 }
 
 /** The pairing after one poll: the send was anchored on an empty thread, then the record arrived. */
@@ -115,10 +124,9 @@ void test("a Claude image prefix without a space before a sender stamp clears th
   const item = youItem("image-stamp", "[Image #180][cairn-sender: operator id=0123456789abcdef]\nContinue.\nAttached image:\n[image]", at);
   const send = sentPrompt("Continue.", at);
   assert.equal(pairAfterRecord(send, item), undefined);
-  const extracted = extractPromptSenderLine(item.text);
-  const annotated = extracted?.deliveryId === "0123456789abcdef"
-    ? { ...item, text: extracted.strippedText, sender: { kind: "operator", via: "web" } as const }
-    : item;
+  const stripped = withoutSenderLines(item.text);
+  assert.deepEqual(stripped.deliveryIds, ["0123456789abcdef"]);
+  const annotated = { ...item, text: stripped.text, sender: { kind: "operator", via: "web" } as const };
   assert.equal(pairAfterRecord(send, annotated), item.itemId);
 });
 
@@ -127,9 +135,9 @@ void test("two stamped prompts combined in one Claude record clear both echoes",
   const sends = ["First.", "Second."].map((promptText, index) => ({ ...sentPrompt(promptText, at), sendId: `send-${index}` }));
   const anchors = new Map(sends.map((send) => [send.sendId, echoAnchor([])]));
   const recorded = youItem("combined", "[cairn-sender: operator id=0123456789abcdef]\nFirst.\n[cairn-sender: operator id=fedcba9876543210]\nSecond.", at);
-  const extracted = extractPromptSenderLines(recorded.text);
-  assert.deepEqual(extracted?.deliveryIds, ["0123456789abcdef", "fedcba9876543210"]);
-  const annotated = { ...recorded, text: extracted?.strippedText ?? recorded.text, sender: { kind: "operator", via: "web" } as const };
+  const stripped = withoutSenderLines(recorded.text);
+  assert.deepEqual(stripped.deliveryIds, ["0123456789abcdef", "fedcba9876543210"]);
+  const annotated = { ...recorded, text: stripped.text, sender: { kind: "operator", via: "web" } as const };
   assert.deepEqual([...matchEchoes(new Map(), sends, anchors, [annotated])], [["send-0", "combined"], ["send-1", "combined"]]);
 });
 
@@ -138,7 +146,31 @@ void test("a merged Claude record whose second send carried an image clears both
   const sends = ["First.", "Second."].map((promptText, index) => ({ ...sentPrompt(promptText, at), sendId: `send-${index}` }));
   const anchors = new Map(sends.map((send) => [send.sendId, echoAnchor([])]));
   const recorded = youItem("combined-image", "[cairn-sender: operator id=0123456789abcdef]\nFirst.\n[Image #180][cairn-sender: operator id=fedcba9876543210]\nSecond.", at);
-  const extracted = extractPromptSenderLines(recorded.text);
-  const annotated = { ...recorded, text: extracted?.strippedText ?? recorded.text, sender: { kind: "operator", via: "web" } as const };
+  const annotated = { ...recorded, text: withoutSenderLines(recorded.text).text, sender: { kind: "operator", via: "web" } as const };
   assert.deepEqual([...matchEchoes(new Map(), sends, anchors, [annotated])], [["send-0", "combined-image"], ["send-1", "combined-image"]]);
+});
+
+function splitTurn(at: string, texts: readonly [string, string, string]): TranscriptItem[] {
+  const operator = { kind: "operator", via: "web" } as const;
+  return [
+    { ...youItem("turn", texts[0], at), sender: operator },
+    { ...youItem("turn#bbbbbbbbbbbbbbbb", texts[1], at), sender: { kind: "automation" } },
+    { ...youItem("turn#cccccccccccccccc", texts[2], at), sender: operator },
+  ];
+}
+
+void test("a merged operator, automation, operator turn clears both sends", () => {
+  const at = "2026-12-21T12:00:00Z";
+  const sends = ["First.", "Second."].map((promptText, index) => ({ ...sentPrompt(promptText, at), sendId: `send-${index}` }));
+  const anchors = new Map(sends.map((send) => [send.sendId, echoAnchor([])]));
+  assert.deepEqual([...matchEchoes(new Map(), sends, anchors, splitTurn(at, ["First.", "Notice.", "Second."]))],
+    [["send-0", "turn"], ["send-1", "turn#cccccccccccccccc"]]);
+});
+
+void test("identical sends pair one to one with split pieces and a later identical one stays pending", () => {
+  const at = "2026-12-21T12:00:00Z";
+  const sends = [0, 1, 2].map((index) => ({ ...sentPrompt("go", at), sendId: `send-${index}` }));
+  const anchors = new Map(sends.map((send) => [send.sendId, echoAnchor([])]));
+  assert.deepEqual([...matchEchoes(new Map(), sends, anchors, splitTurn(at, ["go", "go", "go"]))],
+    [["send-0", "turn"], ["send-1", "turn#cccccccccccccccc"]]);
 });
