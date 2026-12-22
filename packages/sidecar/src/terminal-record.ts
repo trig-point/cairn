@@ -127,7 +127,8 @@ export class TerminalRecord {
   }
 
   /** `asked` and `startedAt` are from before the list was sent, so a newer row is left alone. */
-  public applyList(asked: readonly TerminalRow[], startedAt: number, result: TerminalListActionResult): void {
+  public applyList(asked: readonly TerminalRow[], startedAt: number, result: TerminalListActionResult,
+    occupied: (paneId: string) => boolean = () => false): void {
     for (const before of asked) {
       const row = this.#rows.get(before.id);
       if (row === undefined) continue;
@@ -140,7 +141,8 @@ export class TerminalRecord {
       const pane = result.panes.find((entry) => entry.paneId === row.paneId)?.state;
       if (marker === undefined) {
         // "replaced" is a restarted Herdr: the shell may be the same one, so only "gone" removes a row.
-        if (pane === "gone") this.#delete(row.id);
+        // A row the feed still holds would reach everyone once its pane is no longer recorded.
+        if (pane === "gone" && !occupied(row.paneId)) this.#delete(row.id);
       } else if (pane === "replaced" && marker.paneId === row.paneId && marker.workspaceId === row.workspaceId) {
         this.markOpen(row.id, marker);
       }
@@ -154,7 +156,7 @@ export class TerminalRecord {
   }
 }
 
-type Feed = Pick<FeedConsumer, "getRoster" | "getFeedStatuses" | "locateSession" | "locateOccurrence" | "lookupKillTarget">;
+type Feed = Pick<FeedConsumer, "subscribe" | "getRoster" | "getFeedStatuses" | "locateSession" | "locateOccurrence" | "lookupKillTarget">;
 
 export type TerminalProtectionOptions = Readonly<{
   record: TerminalRecord;
@@ -174,7 +176,8 @@ type PaneNames = Readonly<{
   operation?: Readonly<{ pane?: string; occurrenceId?: string; ref?: Readonly<{ node: string }> }>;
 }>;
 
-type FeedShown = Pick<AgentStateMessage, "agentId" | "sessionId" | "paneId" | "occurrenceId"> & { nodeId: string };
+type FeedShown = Pick<AgentStateMessage, "agentId" | "sessionId" | "paneId" | "occurrenceId">
+  & { nodeId: string; operatorOnly: boolean };
 
 export type FeedView = Readonly<{
   deliver: (nodeId: string, message: AgentFeedMessage["message"]) => void;
@@ -192,6 +195,12 @@ export class TerminalProtection {
     this.#options = options;
     // A machine's feed opens before its fence is acknowledged, and a list sent in between is refused.
     options.authority.onFenceAcknowledged((nodeId) => { void this.reconcile(nodeId); });
+    // The last agent leaving a recorded pane is what lets a kept record row go.
+    options.feed.subscribe(({ nodeId, message }) => {
+      if (message.type === "agent.gone" && options.record.rows(nodeId)?.some((row) => row.paneId === message.paneId)) {
+        void this.reconcile(nodeId);
+      }
+    });
   }
 
   /** The one check for a request: the refusal to send, or undefined to let it through. */
@@ -264,6 +273,10 @@ export class TerminalProtection {
     return found;
   }
 
+  #occupied(nodeId: string, paneId: string): boolean {
+    return this.#options.feed.getRoster().some((entry) => entry.nodeId === nodeId && entry.message.paneId === paneId);
+  }
+
   /** Whether what runs in a pane is kept from everyone but the operator; an unreadable record keeps all of it. */
   public hidesPane(nodeId: string, paneId: string): boolean {
     const rows = this.#options.record.rows(nodeId);
@@ -290,21 +303,37 @@ export class TerminalProtection {
     const toldUnreadable = new Map<string, boolean>();
     const unreadable = (nodeId: string) => !isLiveOperator(context) && record.rows(nodeId) === undefined;
     const hidden = (nodeId: string, paneId: string) => !isLiveOperator(context) && this.hidesPane(nodeId, paneId);
+    /** Takes back a row that was public; one sent with its pane already hidden went to an operator, and stays. */
     const takeBack = (key: string): void => {
       const row = shown.get(key);
-      if (row === undefined) return;
+      if (row === undefined || row.operatorOnly) return;
       shown.delete(key);
-      send({ type: "agent.gone", ...row, reason: "snapshot-absent" });
+      const { operatorOnly, ...gone } = row;
+      void operatorOnly;
+      send({ type: "agent.gone", ...gone, reason: "snapshot-absent" });
+    };
+    const sync = (machine: string): void => {
+      for (const { nodeId, message } of feed.getRoster()) {
+        if (nodeId !== machine) continue;
+        const sent = shown.has(JSON.stringify([nodeId, message.occurrenceId]));
+        if (sent === hidden(nodeId, message.paneId)) deliver(nodeId, message);
+      }
+    };
+    const deliverStatus = (nodeId: string, message: Extract<Parameters<FeedView["deliver"]>[1], { type: "agent.feed.status" }>): void => {
+      const closed = unreadable(nodeId);
+      const recovered = !closed && toldUnreadable.get(nodeId) === true;
+      toldUnreadable.set(nodeId, closed);
+      // Rows first, then the status, as a new subscription is answered.
+      if (recovered) sync(nodeId);
+      // A client drops a machine's rows when its feed is lost and regained, so none of them count as shown.
+      if (closed || message.status === "feed-unavailable") {
+        for (const [key, row] of shown) if (row.nodeId === nodeId) shown.delete(key);
+      }
+      send(closed ? { ...message, nodeId, status: "feed-unavailable", reason: "Terminal record unreadable" } : { ...message, nodeId });
     };
     const deliver: FeedView["deliver"] = (nodeId, message) => {
       if (message.type === "agent.feed.status") {
-        const closed = unreadable(nodeId);
-        toldUnreadable.set(nodeId, closed);
-        // The client drops a machine's rows on an unavailable feed, so none of them are shown any more.
-        if (closed || message.status === "feed-unavailable") {
-          for (const [key, row] of shown) if (row.nodeId === nodeId) shown.delete(key);
-        }
-        send(closed ? { ...message, nodeId, status: "feed-unavailable", reason: "Terminal record unreadable" } : { ...message, nodeId });
+        deliverStatus(nodeId, message);
         return;
       }
       const key = JSON.stringify([nodeId, message.occurrenceId]);
@@ -318,25 +347,19 @@ export class TerminalProtection {
         return;
       }
       const { agentId, sessionId, paneId, occurrenceId } = message;
-      shown.set(key, { nodeId, agentId, sessionId, paneId, occurrenceId });
+      shown.set(key, { nodeId, agentId, sessionId, paneId, occurrenceId, operatorOnly: this.hidesPane(nodeId, paneId) });
       send({ ...message, nodeId });
     };
     const stop = record.onChange(() => {
-      if (isLiveOperator(context)) return;
+      // An operator's shown rows are marked, so an expired sign-in does not take them back.
+      if (isLiveOperator(context)) {
+        for (const row of shown.values()) row.operatorOnly = this.hidesPane(row.nodeId, row.paneId);
+        return;
+      }
       for (const status of feed.getFeedStatuses()) {
         const { nodeId } = status;
-        const turned = toldUnreadable.has(nodeId) && toldUnreadable.get(nodeId) !== unreadable(nodeId);
-        if (turned && unreadable(nodeId)) {
-          deliver(nodeId, status.message);
-          continue;
-        }
-        for (const { nodeId: node, message } of feed.getRoster()) {
-          if (node !== nodeId) continue;
-          const sent = shown.has(JSON.stringify([nodeId, message.occurrenceId]));
-          if (sent === hidden(nodeId, message.paneId)) deliver(nodeId, message);
-        }
-        // Rows first, then the status, as a new subscription is answered.
-        if (turned) deliver(nodeId, status.message);
+        if (toldUnreadable.has(nodeId) && toldUnreadable.get(nodeId) !== unreadable(nodeId)) deliver(nodeId, status.message);
+        else if (!unreadable(nodeId)) sync(nodeId);
       }
     });
     return { deliver, close: stop };
@@ -379,7 +402,9 @@ export class TerminalProtection {
       if (outcome.kind === "refused") reportFailure(outcome.reason);
       else {
         const { settlement } = await outcome.settled;
-        if (settlement.outcome === "ok") record.applyList(asked, startedAt, settlement.result);
+        if (settlement.outcome === "ok") {
+          record.applyList(asked, startedAt, settlement.result, (paneId) => this.#occupied(nodeId, paneId));
+        }
         else if (settlement.outcome === "unsupported") reportFailure(`Update Cairn on ${nodeId}`);
         else reportFailure(settlement.outcome === "unknown" ? settlement.cause : reasonCode(settlement.reason));
       }

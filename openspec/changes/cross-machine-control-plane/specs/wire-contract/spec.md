@@ -149,13 +149,14 @@ agent, sender or parent name (a relayed parent name too), and again as a write i
 included. A non-operator attaches by `sessionId` only to the pane the feed lists for it. An
 unreadable record refuses every non-operator request that names a pane, by any of those names. Only a
 successful `terminal.list` changes rows: a row goes when the marker is absent and the pane is `gone`,
-never when it is `replaced`, because a restarted Herdr keeps the pane ID under a new `terminalId`. A
+never when it is `replaced`, because a restarted Herdr keeps the pane ID under a new `terminalId`. A row also stays while the feed still holds an agent in its pane. A
 pending row goes only after a list that began once its open could no longer be running. Removing a
 machine keeps its rows: its shells keep running, so the protection SHALL hold when it is added again.
 
 Non-operators get no feed row and no lease frame for an agent in a recorded pane; a lease frame whose
 pane cannot be found is withheld on a machine with a recorded terminal. A row already sent that
-becomes hidden is followed by `agent.gone`, and one visible again is sent. While the record is
+becomes hidden is followed by `agent.gone`, and one visible again is sent. A connection whose operator sign-in expires gets no update
+and no removal for a row sent while its pane was already hidden. While the record is
 unreadable their feed reports each machine `feed-unavailable` and sends no removals; when it can be
 read, each machine's current visible rows are sent and then its status. A transcript
 of a session that departed a recorded pane stays closed to them for the grace period, and

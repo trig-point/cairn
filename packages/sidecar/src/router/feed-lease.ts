@@ -1996,8 +1996,7 @@ export class FeedLeaseRouterController {
       // One frame to everyone, owner included: it names both keys and the owner, so each client
       // reads the whole move from it instead of stitching a release and a grant together.
       const transferFrame = { ...event.wireMessage, nodeId: event.toKey.nodeId };
-      // Both keys are asked, so each is remembered.
-      const hidden = [event.fromKey, event.toKey].map(key => this.#terminals?.hidesLease(key) === true).includes(true);
+      const hidden = [event.fromKey, event.toKey].some(key => this.#terminals?.hidesLease(key) === true);
       for (const [, ownerContexts] of this.contexts) {
         this.sendLeaseFrame(ownerContexts, transferFrame, hidden);
       }
