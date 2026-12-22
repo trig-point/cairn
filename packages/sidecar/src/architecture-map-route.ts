@@ -9,9 +9,9 @@ export type RepositoryMapRead = (repository: string) => Promise<OpenedMap | Read
 
 /** The key of the one `repo=owner/name` value, or undefined for anything else in the query. */
 function requestedRepository(url: string): string | undefined {
-  const query = new URLSearchParams(url.slice(url.indexOf("?") + 1));
-  const [value, ...rest] = query.getAll("repo");
-  if (value === undefined || rest.length > 0 || [...query.keys()].length !== 1) return undefined;
+  const [entry, ...rest] = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+  if (entry?.[0] !== "repo" || rest.length > 0) return undefined;
+  const value = entry[1];
   const key = normalizeRepositoryKey(value);
   // A web address also normalizes to a key; only the slug itself is accepted.
   return key === value.toLowerCase() ? key : undefined;
