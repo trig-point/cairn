@@ -63,6 +63,8 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5, 4.6
 - [ ] 4.7d Count resumed and adopted lanes, and starts without the GitHub lane setup, in the repository history
   Waits for a trigger (Dec 22): a repository someone works in is missing from the list, or its "Last used" does not update after a new lane start. With the recorder running on the host, every live agent's repository there was already listed. When it is built, it is the origin read at a lane's start alone; local resumes stay uncounted.
   A read-only checkout origin read on resume and unverified starts, and a connector-to-host publish of local-resume sightings, so the host record sees them; the page's line about uncounted starts goes away. Tests: a resume-only repository lists; a start on a machine without the GitHub lane setup lists when its checkout has a GitHub origin; a non-GitHub origin records nothing and the lane still starts.
+- [ ] 4.7h List a repository that moved once, under its new name
+  Found on the live page on Dec 22: a repository was listed under its address from before a move to another owner and under its new one, and the old row could not be checked. The host asks GitHub for the old name, which answers with the new one for a key that may see the repository, and remembers the move with the old entry. A failed lookup changes nothing. Tests: a moved repository is one row under its new name, with the later time; a new start with the old address adds no row; the move holds after a host restart; two repositories of one name under different owners stay two rows.
 - [x] 4.8a Check a map in any repository with `cairn architecture check`
   Landed in #248, merged as `0efc436ce`.
   The command runs the model check on the committed files at HEAD, as GitHub serves them, and refuses what the host refuses: symlinks, binaries, too large files, too many pointer files. The map's path and the read limits get one owner in contract. Tests: a valid committed map passes from another repository's checkout; a pointer at a symlink fails and names the box; an uncommitted change is refused; a map over a limit fails with the host's limit; a missing map exits non-zero.
@@ -72,7 +74,8 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5, 4.6
 - [x] 4.8c Let a lane start name the repository it expects
   Landed in #270, merged as `6021d49d4`.
   The machine compares the named repository with the folder's checkout before folder trust, identity, Git config or launch, and refuses another repository, a folder that is not a checkout and a missing GitHub lane setup. The check only reads. A start that names none is unchanged, and a member on an older version refuses with the update message. Tests: the named repository starts; another one is refused with nothing left behind; an older member refuses.
-- [ ] 4.8d Work out each repository's onboarding state from its pull request
+- [x] 4.8d Work out each repository's onboarding state from its pull request
+  Landed in #277, merged as `31ed3aa57`.
   The host looks up pull requests on the branch `agent/architecture-map` for each listed repository without an accepted map and decides the row's state in one fixed order. A failed lookup never counts as "no pull request", and a merge leads to one read of the map. The lookup runs once with a saved GitHub key before the build. Tests: each state wins over the ones after it; a failed lookup keeps the last state; a merged pull request ends "Reading map" even with an invalid map.
 - [ ] 4.8f Refuse a second onboarding start for one repository
   Split from 4.8e on Dec 22, because the claim is a concurrency change. A managed start can carry the repository it onboards and the number of the newest pull request on the map's branch; both are saved with its reservation. The host refuses a start when a reservation that is not ended has the same two. A newer pull request, a lane proven ended or a release by the operator ends the claim; a lost reply and a host restart do not. Tests: of two starts at once one is refused; the refusal holds after a restart; a start whose reply was lost still blocks; an ended lane, a released start and a newer pull request do not.
@@ -109,6 +112,7 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5, 4.6
     { "task": "4.7g", "ticket": "CAI-6522", "noPr": null, "dependsOn": ["4.7c"], "complexity": "judgment", "gate": "none" },
     { "task": "4.7", "ticket": "CAI-6418", "noPr": null, "dependsOn": ["4.6", "4.7c", "4.7g"], "complexity": "judgment", "gate": "none" },
     { "task": "4.7d", "ticket": "CAI-6431", "noPr": null, "dependsOn": ["4.7b", "4.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.7h", "ticket": "CAI-6599", "noPr": null, "dependsOn": ["4.8d"], "complexity": "standard", "gate": "none" },
     { "task": "4.8a", "ticket": "CAI-6543", "noPr": null, "dependsOn": ["4.7"], "complexity": "standard", "gate": "none" },
     { "task": "4.8b", "ticket": "CAI-6544", "noPr": null, "dependsOn": ["4.8a"], "complexity": "standard", "gate": "none" },
     { "task": "4.8c", "ticket": "CAI-6563", "noPr": null, "dependsOn": ["4.8b"], "complexity": "judgment", "gate": "none" },
