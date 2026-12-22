@@ -12,7 +12,7 @@ import { loadConfig, resolveConfigFilePath, resolveDispatchRosterPath, type Cair
 import { serializeConfig } from "@cairn/contract/config-writer";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import type { AgentStateMessage, ServerMessage } from "@cairn/contract";
-import { describeLockRefusal, normalizeWindowsFinalPath, tryTakeRunLock } from "@cairn/host-service";
+import { describeLockRefusal, normalizeWindowsFinalPath, serviceProgramArguments, tryTakeRunLock } from "@cairn/host-service";
 import { PlaneClient } from "./client.mts";
 import { taskXmlPolicy } from "./gateway-task-xml.mts";
 import { privateAccessFile, writeAccessFile } from "./install-access.mts";
@@ -137,10 +137,12 @@ export function windowsLauncherDefinition(text: string, runner: NodeJS.ProcessEn
 }
 
 export function launchdDefinition(plist: { ProgramArguments?: unknown; WorkingDirectory?: unknown; EnvironmentVariables?: unknown }): Definition {
-  const args = plist.ProgramArguments, environment = plist.EnvironmentVariables;
-  if (!Array.isArray(args) || args.length !== 2 || !args.every(part => typeof part === "string") || !(args[1] as string).endsWith("/packages/sidecar/dist/bin.js")
+  const declared: unknown = plist.ProgramArguments, environment = plist.EnvironmentVariables;
+  // A logged service declares the log writer's command, with the sidecar's program and entry inside it.
+  const args = Array.isArray(declared) && declared.every(part => typeof part === "string") ? serviceProgramArguments(declared) : undefined;
+  if (args?.length !== 2 || !args[1]!.endsWith("/packages/sidecar/dist/bin.js")
     || typeof environment !== "object" || environment === null || typeof plist.WorkingDirectory !== "string") throw new Error("Sidecar launchd definition has no readable program, folder or environment");
-  return { program: args[0] as string, arguments: [args[1] as string], workingDirectory: plist.WorkingDirectory, environment: { ...environment as Record<string, string> } };
+  return { program: args[0]!, arguments: [args[1]!], workingDirectory: plist.WorkingDirectory, environment: { ...environment as Record<string, string> } };
 }
 
 /** Splits output chunks into whole lines, so redaction and the output check never see half a line. */

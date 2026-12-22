@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
-import { ciTestBudget, defaultTestConcurrency, main, packageTestOptions, readTestConcurrency } from "./run-package-tests.mts";
+import { ciTestBudget, defaultTestConcurrency, main, packageTestOptions, readTestConcurrency, vitestShard } from "./run-package-tests.mts";
 
 const webVariables = ["CAIRN_WEB_TEST_CONCURRENCY", "CAIRN_TEST_CONCURRENCY"];
 
@@ -96,4 +96,40 @@ void test("a shard runs only its share of the package's files, and a shard with 
   assert.deepEqual([empty.exit, empty.ran], [0, []]);
   assert.match(empty.printed, /^CAIRN_TEST_SHARD_EMPTY 3\/3$/mu);
   assert.doesNotMatch(first.printed + second.printed, /CAIRN_TEST_SHARD_EMPTY/u);
+});
+
+function vitestSuite(context: TestContext, names: readonly string[]): string {
+  const root = mkdtempSync(join(tmpdir(), "run-package-tests-vitest-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "src"));
+  for (const name of names) writeFileSync(join(root, "src", `${name}.test.ts`), "");
+  return root;
+}
+
+void test("six Vitest shards together run each file once, and an unsharded run keeps the suite's patterns", (context) => {
+  const names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+  const root = vitestSuite(context, names);
+  const include = ["src/**/*.test.ts"];
+  const shards = [1, 2, 3, 4, 5, 6].flatMap((index) => vitestShard(include, { CAIRN_TEST_SHARD: `${String(index)}/6` }, root).include);
+  assert.deepEqual(shards.sort(), names.map((name) => `src/${name}.test.ts`));
+  assert.deepEqual(vitestShard(include, {}, root), { include });
+  assert.deepEqual(vitestShard(include, { CAIRN_TEST_SHARD: "" }, root), { include });
+});
+
+void test("a Vitest shard with none of the suite's files says so and may pass", (context) => {
+  const root = vitestSuite(context, ["only"]);
+  const written: string[] = [];
+  context.mock.method(process.stdout, "write", (chunk: string | Uint8Array) => { written.push(String(chunk)); return true; });
+  const shard = vitestShard(["src/**/*.test.ts"], { CAIRN_TEST_SHARD: "2/6" }, root);
+  context.mock.restoreAll();
+  assert.deepEqual(shard, { include: [], passWithNoTests: true });
+  assert.deepEqual(written, ["CAIRN_TEST_SHARD_EMPTY 2/6\n"]);
+});
+
+void test("a Vitest suite with no files at all is not allowed to pass, sharded or not, and a malformed shard refuses", (context) => {
+  const root = vitestSuite(context, []);
+  const include = ["src/**/*.test.ts"];
+  assert.deepEqual(vitestShard(include, {}, root), { include });
+  assert.deepEqual(vitestShard(include, { CAIRN_TEST_SHARD: "2/6" }, root), { include });
+  assert.throws(() => vitestShard(include, { CAIRN_TEST_SHARD: "7/6" }, root), /CAIRN_TEST_SHARD must be index\/total/u);
 });

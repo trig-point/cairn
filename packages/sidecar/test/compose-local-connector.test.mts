@@ -583,6 +583,8 @@ void test("the member socket reads bounded saved attempt pages from the composed
     const sessionId = "50000000-0000-4000-8000-000000000001";
     try {
       store.exec("CREATE TABLE lane_attempts (request_id TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
+      // One commit for every row: outside a transaction each insert waits for the disk.
+      store.exec("BEGIN");
       const insert = store.prepare("INSERT INTO lane_attempts VALUES (?, ?)");
       const row = (requestId: string, name: string) => ({
         id: requestId, digest: "digest", principal: "principal",
@@ -596,6 +598,7 @@ void test("the member socket reads bounded saved attempt pages from the composed
         live: { sessionId, confirmed: true }, replyFields: { model: "opus", effort: "high",
           parentRef: { kind: "name", value: "crew-orch", node: "parent-machine" } } }));
       insert.run("open", JSON.stringify({ ...row("open", "resuming-lane"), phase: "start", start: { resumeSessionId: sessionId } }));
+      store.exec("COMMIT");
     } finally { store.close(); }
 
     const sidecar = await composeWith(world, [world.remoteRow]);

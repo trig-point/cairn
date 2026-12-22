@@ -126,10 +126,10 @@ void test("a ticketed lane name keeps the ticket number after the first dash for
 });
 
 void test("managed approval refuses before feed or relay", () => withSharedPowerShell(async () => {
-  const { environment, plane, requests, root, runCli, tooling, args, options, warnings } = fixture();
+  const { environment, plane, requests, root, callCli, tooling, args, options, warnings } = fixture();
   const before = requests.length;
-  assert.equal((await runCli(managed.slice(0, -2))).exit, 2);
-  assert.equal((await runCli([...managed.slice(0, -1), "invalid"])).exit, 2);
+  assert.equal((await callCli(managed.slice(0, -2))).exit, 2);
+  assert.equal((await callCli([...managed.slice(0, -1), "invalid"])).exit, 2);
   for (const refused of [[...managed.slice(0, -1), "WAR-1"], ["--managed", "--ticket", "WAR-1"]]) {
     warnings.length = 0;
     assert.equal(await runLaneStartCommand([...args, ...refused], options), 2);
@@ -137,45 +137,45 @@ void test("managed approval refuses before feed or relay", () => withSharedPower
   }
   assert.equal(await runLaneStartCommand([...args, ...managed.slice(0, -1), `CAI-${"1".repeat(29)}`], options), 2);
   assert.match(warnings.at(-1) ?? "", /^cairn: invalid lane start command\n/u);
-  assert.match((await runCli(managed)).stderr, /ticket-approval-refused/u);
+  assert.match((await callCli(managed)).stderr, /ticket-approval-refused/u);
   await mkdir(tooling, { recursive: true });
   const approvalArgv = join(root, "managed-approval-argv.json");
   await writeFile(join(tooling, "run.mts"), 'import { writeFileSync } from "node:fs";\n'
     + `writeFileSync(${JSON.stringify(approvalArgv)}, JSON.stringify(process.argv.slice(2)));\n`
     + 'if (process.env.CAIRN_TEST_APPROVAL === undefined) process.exitCode = 1; else process.stdout.write(process.env.CAIRN_TEST_APPROVAL);\n');
   for (const flags of [managed, managed.slice(1)]) {
-    const missing = await runCli(flags);
+    const missing = await callCli(flags);
     assert.notEqual(missing.exit, 0);
     assert.deepEqual(missing.stderr.match(/^cairn: ticket-approval-refused: .*$/gmu),
       ["cairn: ticket-approval-refused: Update agent-config to install lane-ticket-check.mts"]);
   }
   await writeFile(join(tooling, "lane-ticket-check.mts"), "");
-  assert.match((await runCli(managed)).stderr, /lane-approval-check-failed/u);
+  assert.match((await callCli(managed)).stderr, /lane-approval-check-failed/u);
   assert.deepEqual(JSON.parse(await readFile(approvalArgv, "utf8")), ["lane-ticket-check.mts", "--ticket", "CAI-4200"]);
   environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\nextra\n";
-  assert.match((await runCli(managed)).stderr, /lane-approval-unconfirmed/u);
+  assert.match((await callCli(managed)).stderr, /lane-approval-unconfirmed/u);
   assert.deepEqual([plane.handshakeHeaders.length, requests.length], [0, before]);
 }));
 
 void test("managed starts report only observed grouping and brief delivery", () => withSharedPowerShell(async () => {
-  const { environment, root, cache, publishProfile, plane, requests, hooks, agents, parent, alternate, state, facts, clock, args, brief, runCli, placementOffer } = fixture();
+  const { environment, root, cache, publishProfile, plane, requests, hooks, agents, parent, alternate, state, facts, clock, args, brief, runCli, callCli, placementOffer } = fixture();
   const before = requests.length;
   environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\n";
-  assert.match((await runCli(managed)).stderr, /profile-missing/u);
+  assert.match((await callCli(managed)).stderr, /profile-missing/u);
   assert.deepEqual([plane.handshakeHeaders.length, requests.length], [0, before]);
   await mkdir(join(cache, "current.json"), { recursive: true });
-  assert.match((await runCli(managed)).stderr, /profile-unverified/u);
+  assert.match((await callCli(managed)).stderr, /profile-unverified/u);
   await rm(join(cache, "current.json"), { recursive: true });
   await publishProfile(identity.revision, []);
-  assert.match((await runCli(managed)).stderr, /profile-unverified/u);
+  assert.match((await callCli(managed)).stderr, /profile-unverified/u);
   assert.deepEqual([plane.handshakeHeaders.length, requests.length], [0, before]);
   await publishProfile(identity.revision);
   environment.HOME = join(root, "other-home");
   hooks.refuseFeed = true;
-  assert.match((await runCli(managed)).stderr, /managed-feed-refused/u);
+  assert.match((await callCli(managed)).stderr, /managed-feed-refused/u);
   hooks.refuseFeed = false;
   agents.push({ ...alternate, name: parent.name });
-  assert.match((await runCli(managed)).stderr, /parent-unconfirmed/u);
+  assert.match((await callCli(managed)).stderr, /parent-unconfirmed/u);
   agents.pop();
   assert.equal(requests.length, before);
   const targetParent = { ...parent, nodeId: facts.nodeId, agentId: "target-parent", occurrenceId: "target-parent-occurrence" };
@@ -209,7 +209,8 @@ void test("managed starts report only observed grouping and brief delivery", () 
           value: mode === "wrong-parent" ? alternate.name : parent.name } });
       if (groupingUnconfirmed) plane.closePeers();
     };
-    const result = await runCli(managed, mode === "delivery-unconfirmed" ? args.map(value => value === "worker" ? "unconfirmed" : value) : args);
+    // A real launch after a settled start with the same intent covers the default invocation time.
+    const result = await (mode === "grouped" ? runCli : callCli)(managed, mode === "delivery-unconfirmed" ? args.map(value => value === "worker" ? "unconfirmed" : value) : args);
     if (mode === "target-parent") agents.unshift(parent);
     if (mode !== "late-target-parent") agents.pop();
     assert.equal(result.exit, expected, mode);
@@ -218,7 +219,7 @@ void test("managed starts report only observed grouping and brief delivery", () 
     assert.equal(result.stdout.includes("brief submitted"), mode !== "delivery-unconfirmed");
     if (groupingUnconfirmed) assert.match(result.stderr, /grouping unconfirmed/u);
   }
-  assert.match((await runCli(managed.map(value => value === parent.name ? "missing-orch" : value))).stderr,
+  assert.match((await callCli(managed.map(value => value === parent.name ? "missing-orch" : value))).stderr,
     /parent-not-found: Searched machines host and member/u);
   assert.equal(requests.length, before + 24);
   const request = requests.at(-1);
@@ -229,7 +230,7 @@ void test("managed starts report only observed grouping and brief delivery", () 
 }));
 
 void test("managed start prints a down feed as one retry line and relays nothing", () => withSharedPowerShell(async () => {
-  const { agents, parent, facts, statuses, requests, runCli, environment, tooling, cache, publishProfile } = fixture();
+  const { agents, parent, facts, statuses, requests, callCli, environment, tooling, cache, publishProfile } = fixture();
   await mkdir(tooling, { recursive: true });
   await writeFile(join(tooling, "lane-ticket-check.mts"), "");
   await writeFile(join(tooling, "run.mts"), "process.stdout.write(process.env.CAIRN_TEST_APPROVAL ?? \"\");\n");
@@ -242,7 +243,7 @@ void test("managed start prints a down feed as one retry line and relays nothing
   statuses.push({ type: "agent.feed.status", nodeId: "host", status: "feed-unavailable" }, { type: "agent.feed.status", nodeId: "member", status: "feed-available" });
   agents.push({ ...parent, nodeId: facts.nodeId, agentId: "member-namesake", occurrenceId: "member-namesake-occurrence" });
   try {
-    const result = await runCli(managed);
+    const result = await callCli(managed);
     assert.equal(result.exit, 1);
     const cairnLines = result.stderr.split("\n").filter(line => line.startsWith("cairn:") && !line.startsWith("cairn: starting lane ("));
     assert.deepEqual(cairnLines, ["cairn: host feed unavailable; retry"]);
@@ -253,7 +254,7 @@ void test("managed start prints a down feed as one retry line and relays nothing
   }
 }));
 
-void test("managed CLI confirms the recorded third-machine leader and prints its name", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "grouped")));
+void test("managed CLI confirms the recorded third-machine leader and prints its name", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "grouped", "runCli")));
 void test("managed CLI confirms the recorded leader outside the preflight chain", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "unpinned")));
 void test("managed CLI refuses grouping after two rejected rereads", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "read-rejected")));
 void test("managed CLI refuses grouping after two replay messages", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "read-message")));

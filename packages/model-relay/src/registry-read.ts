@@ -12,7 +12,7 @@ const MAX_INSPECTIONS = 2;
 
 export type RegistryReadHost = Readonly<{
   platform?: NodeJS.Platform;
-  /** The default settles within its 120 s ceiling. An injected inspector must state its settlement bound. */
+  /** The default's 120 s ceiling starts when a call reaches the helper, queued time extra. An injected inspector states its own bound. */
   inspect?: typeof inspectNativeFile;
   stat?: (path: string) => Promise<BigIntStats>;
   open?: typeof open;

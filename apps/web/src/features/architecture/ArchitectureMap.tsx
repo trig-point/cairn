@@ -1,20 +1,20 @@
 import { useCallback, useMemo } from "react";
 
-import { Diagram, layeredPreset, type DiagramNode } from "../../shared/diagram/index.tsx";
+import { Diagram, type DiagramNode } from "../../shared/diagram/index.tsx";
+import { kindText, toNode, useArchitecturePreset } from "./architectureDiagram.ts";
+import { ArchitectureSections } from "./ArchitectureSections.tsx";
 import {
-  connectionsOf, drawLevel, GITHUB_MAIN, hasChildren, openBox, searchOf, trail, viewOf, type ArchitectureSearch, type ListedConnection,
+  connectionsOf, GITHUB_MAIN, layoutLevel, openBox, searchOf, trail, viewOf, type ArchitectureSearch, type ListedConnection,
 } from "./levels.ts";
-import type { ArchitectureModel } from "./model.ts";
+import type { ArchitectureModel, GroupedArchitectureModel } from "./model.ts";
 
 type Box = ArchitectureModel["boxes"][number];
 
 export interface ArchitectureMapProps {
-  readonly model: ArchitectureModel;
+  readonly model: GroupedArchitectureModel;
   readonly search: ArchitectureSearch;
   readonly onNavigate: (search: ArchitectureSearch) => void;
 }
-
-const kindText = (box: Box) => box.kind.replace("-", " ");
 
 function CodeLinks({ pointers }: { readonly pointers: Box["pointers"] }): React.JSX.Element {
   return (
@@ -64,18 +64,15 @@ function Details({ model, box }: { readonly model: ArchitectureModel; readonly b
   );
 }
 
-/** One level of the model on the shared diagram, a breadcrumb above it and the shown box's details beside it. */
+/** One level of the model on the shared diagram, as one screen or as scrolling sections, a breadcrumb above it and the shown box's details beside it. */
 export function ArchitectureMap({ model, search, onNavigate }: ArchitectureMapProps): React.JSX.Element {
   const view = useMemo(() => viewOf(model, search), [model, search]);
   const { level, selected } = view;
-  const drawn = useMemo(() => drawLevel(model, level), [model, level]);
-  const nodes = useMemo(() => drawn.boxes.map((box): DiagramNode => ({
-    id: box.id,
-    label: box.name,
-    ariaLabel: `${box.name}, ${kindText(box)}`,
-    chips: [{ text: kindText(box), tone: hasChildren(model, box.id) ? "info" : "neutral" }],
-    ...(box.parent === (level?.id ?? null) ? {} : { muted: true }),
-  })), [drawn, model, level]);
+  const preset = useArchitecturePreset();
+  const layout = useMemo(() => layoutLevel(model, level), [model, level]);
+  const nodes = useMemo((): DiagramNode[] => (layout.kind === "screen"
+    ? layout.drawn.boxes.map((box) => toNode(model, box, box.parent !== (level?.id ?? null)))
+    : []), [layout, model, level]);
   const open = useCallback((id: string) => { onNavigate(searchOf(openBox(model, view, id))); }, [model, view, onNavigate]);
   const crumbs = trail(model, level);
   const shown = selected ?? level ?? model.boxes.find((box) => box.kind === "system");
@@ -95,8 +92,10 @@ export function ArchitectureMap({ model, search, onNavigate }: ArchitectureMapPr
         </ol>
       </nav>
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_22rem]">
-        <div className="h-[70vh] min-h-80 min-w-0">
-          <Diagram key={level?.id ?? "system"} nodes={nodes} edges={drawn.lines} preset={layeredPreset} label="Architecture map" onOpen={open} />
+        <div className="h-[calc(100vh-10rem)] min-h-80 min-w-0">
+          {layout.kind === "screen"
+            ? <Diagram key={level?.id ?? "system"} nodes={nodes} edges={layout.drawn.lines} preset={preset} refit label="Architecture map" onOpen={open} />
+            : <ArchitectureSections key={level?.id} model={model} sections={layout.sections} onOpen={open} />}
         </div>
         {shown === undefined ? null : <Details model={model} box={shown} />}
       </div>

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHook } from "node:async_hooks";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
@@ -381,20 +382,18 @@ void test("gh uses only the connector executable and its own environment for all
       ["pr", "view", `https://api.${GITHUB_HOST}/repos/first/repo/pulls/1`],
       ["api", "user", `--hostname=${GITHUB_HOST}.`],
     ];
-    const outcomes = [];
-    const failures: string[] = [];
-    for (const args of destinations) {
-      const result = await run(root, args, signal);
-      outcomes.push(!result.ok && result.detail.includes(`Cairn lanes reach ${GITHUB_HOST} only.`));
-      if (!outcomes.at(-1) && failures.length === 0) failures.push(result.ok ? "destination returned success" : result.detail);
-    }
+    // One refusal crosses the real launcher; the rest are the same argument check, so they run in this process.
+    const launched = ["api", `https://${tenant}/user`];
+    const launchedResult = await run(root, launched, signal);
+    assert.ok(!launchedResult.ok && launchedResult.detail.includes(`Cairn lanes reach ${GITHUB_HOST} only.`),
+      launchedResult.ok ? "destination returned success" : launchedResult.detail);
+    await requireRefusedInProcess(destinations.filter(args => args.join(" ") !== launched.join(" ")),
+      { executable: process.execPath, stateRoot: root, credentialPath, socketPath: resolveSpawnRelaySocketPath(root) });
     const repoRefusals = await Promise.all([undefined, "bad/repo/extra"].map(repo =>
       systemGitRunner({ ...laneEnv, CAIRN_GITHUB_REPO: repo }, join(directory, tool))(root, ["pr", "view"], signal)));
     assert.ok(repoRefusals.every(result => !result.ok && result.detail.includes("Use an HTTPS GitHub or GitHub relay origin.")));
     const started = (await readFile(launches, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).length - 6;
-    assert.deepEqual({ refused: outcomes.filter(Boolean).length, started, requests },
-      { refused: destinations.length, started: 0, requests: 0 }, failures[0]);
-    console.log(`Foreign destinations refused: ${outcomes.filter(Boolean).length}; children started: ${started}; listener requests: ${requests}`);
+    assert.deepEqual({ started, requests }, { started: 0, requests: 0 });
     if (!windows) await writeFixtureLoginShell(shell);
     const diagnostics: string[] = [];
     await installGitHubLaneCommands(root, credentialPath, { ...system, PATH: directory }, true, message => diagnostics.push(message));
@@ -430,6 +429,20 @@ async function requireEmptyModuleCacheAbsent(laneEnv: NodeJS.ProcessEnv, launche
   requireOk(result, "a lane gh call with an empty module cache path failed");
   const printed = JSON.parse(result.stdout.toString().trim().split(/\r?\n/u)[0] ?? "[]") as unknown[];
   assert.equal(printed[13], "absent", "empty");
+}
+
+async function requireRefusedInProcess(destinations: readonly string[][], options: Parameters<typeof runGitHubCli>[1]): Promise<void> {
+  assert.equal(destinations.length, 15);
+  let children = 0;
+  const started = createHook({ init: (_id, type) => { if (type === "PROCESSWRAP") children++; } }).enable();
+  try {
+    for (const args of destinations) {
+      const output = { stdout: new PassThrough(), stderr: new PassThrough() };
+      const status = await runGitHubCli(args, options, { CAIRN_GITHUB_REPO: "first/repo" }, output);
+      assert.deepEqual({ status, stdout: String(output.stdout.read() ?? ""), stderr: String(output.stderr.read() ?? ""), children },
+        { status: 1, stdout: "", stderr: `Cairn lanes reach ${GITHUB_HOST} only.\n`, children: 0 }, args.join(" "));
+    }
+  } finally { started.disable(); }
 }
 
 type GitResult = Awaited<ReturnType<ReturnType<typeof systemGitRunner>>>;

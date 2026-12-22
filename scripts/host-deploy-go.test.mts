@@ -254,7 +254,7 @@ void test("a missing release or pruned target archive gives the operator a build
   const notFound = () => { throw new Error("gh api exited 1: gh: Not Found (HTTP 404)"); };
   const pruned = () => JSON.stringify({ ...release(), assets: [] });
   const valid = () => JSON.stringify(release());
-  const expected = `build-${target} has no release archive. Pick one of the newest 20 builds.`;
+  const expected = `build-${target} has no release archive. Pick a build from the last 24 hours or one of the newest 20.`;
   assert.deepEqual({
     missing: readTargetArchive(target, notFound),
     pruned: readTargetArchive(target, pruned),

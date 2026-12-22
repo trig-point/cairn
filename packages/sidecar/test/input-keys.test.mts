@@ -901,3 +901,98 @@ void test("an agent's input waits while an operation runs in that agent's order,
   assert.equal(occurrenceReply.type, "keys.accepted");
   assert.equal(port.keysCalls.length, 3);
 });
+
+async function pendingAfterComposerReads(screens: readonly (string | Error)[], brief = "Print the marker exactly."): Promise<{ response: ServerMessage; keys: readonly (readonly string[])[] }> {
+  const registry = createRegistry();
+  const port = new RecordingPort();
+  const locator = new MutableOccurrenceLocator();
+  locator.occurrence = { paneId, agentId: "agent-keys", sessionId: null, agentStatus: "idle" };
+  const clock = createManualClock();
+  let elapsedMs = 0;
+  const handler = createHandler(registry, port, new SequenceObserver(screens), {
+    occurrenceLocator: locator,
+    deliveryTimeoutMs: 3_000,
+    now: clock.now,
+    timer: (callback, delayMs) => {
+      elapsedMs += delayMs;
+      clock.advanceTo(elapsedMs);
+      queueMicrotask(callback);
+      return () => undefined;
+    },
+  });
+  const claim = registry.claim(occurrenceLeaseKey("node-keys", "occurrence-keys"), ownerId, "composer-claim");
+  if (claim.type !== "lease.granted") throw new Error("expected the occurrence lease to be granted");
+  const response = await handler.deliverOccurrenceKeys(
+    occurrenceKeysMessage(claim.epoch, { requestId: "occurrence-composer", data: `${brief}\r` }),
+    ownerId,
+    () => undefined,
+  );
+  return { response, keys: port.keysCalls.map(call => call.keys) };
+}
+
+void test("a brief still in the composer after the Enter nudge settles pending with promptInComposer", async () => {
+  const held = "\n› Print the marker exactly.\n  branch-name · Context 0% used\n";
+  const { response, keys } = await pendingAfterComposerReads([held]);
+  assert.partialDeepStrictEqual(response, { type: "prompt.pending", occurrenceId: "occurrence-keys", promptInComposer: true });
+  assert.deepEqual(keys, [["enter"]]);
+});
+
+void test("a readable input box cleared after the Enter nudge settles pending with promptInComposer false", async () => {
+  const held = "\n› Print the marker exactly.\n  branch-name · Context 0% used\n";
+  const cleared = "\n› \n  branch-name · Context 0% used\n";
+  const { response, keys } = await pendingAfterComposerReads([held, held, cleared]);
+  assert.partialDeepStrictEqual(response, { type: "prompt.pending", promptInComposer: false });
+  assert.deepEqual(keys, [["enter"]]);
+});
+
+void test("an input box the check cannot read or a failed read leaves promptInComposer off", async () => {
+  const held = "\n› Print the marker exactly.\n  branch-name · Context 0% used\n";
+  for (const after of ["\nWorking on the brief\n", new Error("pane read failed")]) {
+    const { response } = await pendingAfterComposerReads([held, held, after]);
+    assert.equal(response.type, "prompt.pending");
+    assert.equal("promptInComposer" in response, false);
+  }
+});
+
+const composerFooter = "  branch-name · Context 0% used\n";
+
+void test("a held brief is read from the box with whitespace removed on both sides", async () => {
+  const relayBrief = "Print the marker exactly.\nNo parent orchestrator";
+  const rows: Array<[string, unknown, readonly (readonly string[])[]]> = [];
+  for (const [label, screen, brief] of [
+    ["two-line relay brief", `\n› Print the marker exactly.\n  No parent orchestrator\n${composerFooter}`, relayBrief],
+    ["word-wrapped brief", `\n› Print the marker\n  exactly.\n${composerFooter}`, "Print the marker exactly."],
+  ] as const) {
+    const { response, keys } = await pendingAfterComposerReads([screen], brief);
+    rows.push([label, "promptInComposer" in response ? response.promptInComposer : "absent", keys]);
+  }
+  assert.deepEqual(rows, [["two-line relay brief", true, [["enter"]]], ["word-wrapped brief", true, [["enter"]]]]);
+});
+
+void test("only an empty readable box reads as the brief leaving it", async () => {
+  const held = `\n› Print the marker exactly.\n${composerFooter}`;
+  const rows: Array<[string, unknown]> = [];
+  for (const [label, after] of [["other text", `\n› [Pasted text #39 +19 lines]\n${composerFooter}`], ["empty box", `\n›   \n${composerFooter}`]] as const) {
+    const { response } = await pendingAfterComposerReads([held, held, after]);
+    rows.push([label, "promptInComposer" in response ? response.promptInComposer : "absent"]);
+  }
+  assert.deepEqual(rows, [["other text", "absent"], ["empty box", false]]);
+});
+
+void test("a brief that leaves the box during the settle wait leaves promptInComposer off", async () => {
+  const held = `\n› Print the marker exactly.\n${composerFooter}`;
+  const { response } = await pendingAfterComposerReads([held, held, held, held, `\n› \n${composerFooter}`]);
+  assert.equal(response.type, "prompt.pending");
+  assert.equal("promptInComposer" in response, false);
+});
+
+void test("an empty box before the brief is seen held is no evidence, and a brief that paints later gets its one nudge", async () => {
+  const empty = `\n› \n${composerFooter}`;
+  const held = `\n› Print the marker exactly.\n${composerFooter}`;
+  const rows: Array<[string, unknown, readonly (readonly string[])[]]> = [];
+  for (const [label, screens] of [["stays empty", [empty]], ["paints after an empty read", [empty, empty, held]]] as const) {
+    const { response, keys } = await pendingAfterComposerReads(screens);
+    rows.push([label, "promptInComposer" in response ? response.promptInComposer : "absent", keys]);
+  }
+  assert.deepEqual(rows, [["stays empty", "absent", []], ["paints after an empty read", true, [["enter"]]]]);
+});

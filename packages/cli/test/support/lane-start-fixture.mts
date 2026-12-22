@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { SteppedAdmissionClock } from "../member-install-fixture.mts";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import os from "node:os";
+import { syncBuiltinESMExports } from "node:module";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,6 +18,8 @@ import { startSpawnRelayListener, loadSpawnRelayKey, nodeLockPath } from "@cairn
 import { secureWindowsDirectories, withSharedPowerShell } from "@cairn/host-service";
 import { after, before } from "node:test";
 import { openLaneStartJournal } from "../../src/lane-start-journal.ts";
+import { runLaneStartCommand } from "../../src/lane-start.ts";
+import { runLaneStartsCommand } from "../../src/lane-starts.ts";
 import { startFakePlane, type FakePlaneOptions } from "./setup-plane.mts";
 
 export const pins = { model: "gpt-test", effort: "high" } as const;
@@ -105,6 +109,25 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
       const [exit] = await once(child, "close") as [number | null];
       return { exit, stdout, stderr };
     };
+    // Calls the command `cairn lane` dispatches to, with what a launch would give it: its own environment copy,
+    // the fixture's account home, the system clock and non-terminal progress on stderr.
+    const callCli = async (extra: string[], command = args) => {
+      let stdout = "", stderr = "";
+      // A launch has a start time of its own, after every earlier start settled; the next millisecond guarantees that here.
+      const invokedAt = Math.floor(performance.timeOrigin + performance.now()) + 1;
+      const commandOptions = { invokedAt, environment: { ...environment }, heartbeat: true, signal: new AbortController().signal,
+        progress: { isTerminal: false, write: (text: string) => { stderr += text; } },
+        print: (line: string) => { stdout += `${line}\n`; }, warn: (line: string) => { stderr += `${line}\n`; } };
+      const [first, ...rest] = [...command, ...extra];
+      const accountUserInfo = os.userInfo;
+      os.userInfo = (() => ({ ...accountUserInfo(), homedir: root })) as typeof os.userInfo;
+      syncBuiltinESMExports();
+      try {
+        const exit: number | null = first === "starts" ? await runLaneStartsCommand(rest, commandOptions)
+          : await runLaneStartCommand([...command, ...extra], commandOptions);
+        return { exit, stdout, stderr };
+      } finally { os.userInfo = accountUserInfo; syncBuiltinESMExports(); }
+    };
     const tooling = join(root, "Developer", "agent-config", "codex", "cairn-tooling");
     const cacheKey = createHash("sha256").update(basename(nodeLockPath(stateRoot, "host"))).digest("hex");
     const cache = join(stateRoot, "agent-profiles", cacheKey);
@@ -122,7 +145,7 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
     };
     return {
       root, environment, state, parent, alternate, agents, statuses, facts, clock, progress, hooks, plane, config, configPath, credentialPath,
-      stateRoot, brief, briefPath, args, requests, key, resumes, resumeSessionId: randomUUID(), output, warnings, options, runCli,
+      stateRoot, brief, briefPath, args, requests, key, resumes, resumeSessionId: randomUUID(), output, warnings, options, runCli, callCli,
       tooling, cache, publishProfile, placementOffer, lastPlacement, close,
     };
   } catch (error) {
@@ -169,8 +192,9 @@ export type RecordedGroupingMode = "grouped" | "unpinned" | "read-rejected" | "r
   | "assigned-leader" | "assigned-elsewhere" | "unreadable" | "child-flag-receipt" | "child-flag-legacy"
   | "retry-receipt" | "retry-legacy";
 
-export async function assertRecordedGrouping(fixture: LaneStartFixture, mode: RecordedGroupingMode) {
-  const { parent, alternate, state, facts, args, requests, agents, plane, hooks, lastPlacement, placementOffer, runCli, stateRoot, resumeSessionId } = fixture;
+export async function assertRecordedGrouping(fixture: LaneStartFixture, mode: RecordedGroupingMode, via: "runCli" | "callCli" = "callCli") {
+  const { parent, alternate, state, facts, args, requests, agents, plane, hooks, lastPlacement, placementOffer, stateRoot, resumeSessionId } = fixture;
+  const start = fixture[via];
   const leader = { ...parent, nodeId: "third", sessionId: "leader-session", agentKind: "codex" as const,
     parentRef: { kind: "name", node: alternate.nodeId, value: alternate.name } as const };
   const elsewhere = { ...alternate, sessionId: "elsewhere-session", agentKind: "codex" as const };
@@ -218,7 +242,7 @@ export async function assertRecordedGrouping(fixture: LaneStartFixture, mode: Re
       if (mode === "unpinned" || mode === "assigned-elsewhere" || mode.startsWith("child-flag-")) plane.closePeers();
     };
     const options = managed.map(value => value === "crew-orch" ? lane.name : value);
-    const result = await runCli(resumed ? [...options, "--resume", resumeSessionId] : options, candidate);
+    const result = await start(resumed ? [...options, "--resume", resumeSessionId] : options, candidate);
     assert.equal(requests.length, before + (readFailure !== undefined || retry ? 4 : 3));
     if (readFailure !== undefined || retry) assert.deepEqual(requests[before + 3], requests[before]);
     assert.deepEqual(requests[before + 2], requests[before]);

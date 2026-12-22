@@ -338,3 +338,30 @@ void test("an older page the operator asked for and refused as too soon is asked
   again?.settle(page([message(sid(1), 1, "you")], "before-1", true));
   assert.deepEqual(itemIds(harness.controller), [1, 2, 3].map(sid));
 });
+
+void test("newest, history, older and poll reads keep a split turn at both page edges whole and in order", () => {
+  // Each turn is three pieces oldest first, as a forward page carries them; a backward page reverses them.
+  const split = (turnId: string) => [turnId, `${turnId}#b`, `${turnId}#c`];
+  const forward = (...ids: readonly string[]) => ids.map((itemId) => message(itemId));
+  const backward = (...ids: readonly string[]) => forward(...ids).toReversed();
+  const harness = createHarness();
+  const linked = (expected: readonly string[]) => {
+    const { gapsAfter, unlinkedAfter } = harness.controller.getState();
+    assert.deepEqual([itemIds(harness.controller), gapsAfter, unlinkedAfter], [expected, [], []]);
+  };
+  const newest = [...split("t2"), "m", ...split("t3")];
+  harness.controller.setActive(true);
+  harness.sent.at(-1)?.settle(page(forward(...newest), "after-t3"));
+  linked(newest);
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  harness.sent.at(-1)?.settle(page(backward(...newest), "before-t2", false));
+  linked(newest);
+  harness.controller.loadOlder();
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  harness.sent.at(-1)?.settle(page(backward(...split("t0"), "n", ...split("t1")), "before-t0", true));
+  const older = [...split("t0"), "n", ...split("t1"), ...newest];
+  linked(older);
+  harness.clock.advance(1_000);
+  harness.sent.at(-1)?.settle(page(forward(...split("t3"), ...split("t4")), "after-t4"));
+  linked([...older, ...split("t4")]);
+});
