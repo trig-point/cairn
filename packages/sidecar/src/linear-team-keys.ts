@@ -1,0 +1,97 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { LINEAR_TEAM_KEYS_PATH, type LinearTeamKey, type LinearTeamKeysResponse } from "@cairn/contract";
+import type { CairnConfig } from "@cairn/contract/config";
+import type { AccessAssertionVerifier } from "./access/index.ts";
+import { verifySettingsOperator } from "./settings-http.ts";
+
+export type TeamKeysRead =
+  | Readonly<{ kind: "read"; workspace: string; teamKeys: readonly string[] }>
+  | Readonly<{ kind: "failed"; reason: string }>;
+
+export type TeamKeyReader = Readonly<{ readTeamKeys(signal: AbortSignal): Promise<TeamKeysRead> }>;
+
+export const readsTeamKeys = <Driver extends object>(driver: Driver): driver is Driver & TeamKeyReader => "readTeamKeys" in driver;
+
+type Running = Readonly<{ cancel: AbortController; done: Promise<void> }>;
+
+/** Each Linear connection's last complete read of its team keys, held in memory only. */
+export class LinearTeamKeys {
+  readonly #last = new Map<string, Extract<TeamKeysRead, { kind: "read" }>>();
+  readonly #running = new Map<string, Running>();
+  readonly #diagnostics: (message: unknown) => void;
+
+  constructor(diagnostics: (message: unknown) => void) {
+    this.#diagnostics = diagnostics;
+  }
+
+  /** Joins a read already running. A failed read keeps what the last one found. */
+  read(connectionId: string, reader: TeamKeyReader, shutdown: AbortSignal): Promise<void> {
+    const running = this.#running.get(connectionId);
+    if (running !== undefined) return running.done;
+    const cancel = new AbortController();
+    const signal = AbortSignal.any([shutdown, cancel.signal]);
+    const done = reader.readTeamKeys(signal).then((read) => {
+      if (signal.aborted) return;
+      if (read.kind === "read") this.#last.set(connectionId, read);
+      else this.#diagnostics(`Linear team keys of ${connectionId} could not be read: ${read.reason}.`);
+    }).finally(() => {
+      if (this.#running.get(connectionId)?.cancel === cancel) this.#running.delete(connectionId);
+    });
+    this.#running.set(connectionId, { cancel, done });
+    return done;
+  }
+
+  /** Drops the connection's keys at once and aborts its read; resolves when that read has ended. */
+  forget(connectionId: string): Promise<void> {
+    const running = this.#running.get(connectionId);
+    this.#running.delete(connectionId);
+    this.#last.delete(connectionId);
+    running?.cancel.abort();
+    return running?.done ?? Promise.resolve();
+  }
+
+  /** The keys of the named connections, and whether any of them has never been read. */
+  list(connectionIds: readonly string[]): Readonly<{ teams: LinearTeamKey[]; unread: boolean }> {
+    const workspaces = new Map<string, Set<string>>();
+    let unread = false;
+    for (const connectionId of connectionIds) {
+      const last = this.#last.get(connectionId);
+      if (last === undefined) unread = true;
+      for (const key of last?.teamKeys ?? []) workspaces.set(key, (workspaces.get(key) ?? new Set()).add(last!.workspace));
+    }
+    const teams = [...workspaces].sort(([left], [right]) => left.localeCompare(right))
+      .flatMap(([key, held]) => [...held].sort().map((workspace) => ({ key, workspace, shared: held.size > 1 })));
+    return { teams, unread };
+  }
+}
+
+function reply(response: ServerResponse, status: number, body: LinearTeamKeysResponse | { error: string }): void {
+  if (response.destroyed) return;
+  response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+  response.end(JSON.stringify(body));
+}
+
+export function createLinearTeamKeysHandler(
+  config: CairnConfig["sidecar"],
+  readTeamKeys: () => LinearTeamKeysResponse,
+  verifier: AccessAssertionVerifier | undefined,
+): (request: IncomingMessage, response: ServerResponse) => boolean {
+  return (request, response) => {
+    if (request.url?.split("?")[0] !== LINEAR_TEAM_KEYS_PATH) return false;
+    void serve(request, response, config, readTeamKeys, verifier).catch(() => {
+      if (!response.headersSent) reply(response, 503, { error: "Linear team keys unavailable" });
+    });
+    return true;
+  };
+}
+
+async function serve(
+  request: IncomingMessage, response: ServerResponse, config: CairnConfig["sidecar"],
+  readTeamKeys: () => LinearTeamKeysResponse, verifier: AccessAssertionVerifier | undefined,
+): Promise<void> {
+  const live = await verifySettingsOperator(request, config, verifier);
+  if (!live()) return reply(response, 403, { error: "Operator sign-in required" });
+  if (request.method !== "GET") return reply(response, 405, { error: "Method not allowed" });
+  const list = readTeamKeys();
+  return live() ? reply(response, 200, list) : reply(response, 403, { error: "Operator sign-in required" });
+}
