@@ -35,7 +35,7 @@ export const knowledgeReadInputSchema = z.strictObject({
 export type KnowledgeReadInput = z.infer<typeof knowledgeReadInputSchema>;
 
 // The levels each quiz event can record.
-const QUIZ_LEVELS = {
+export const QUIZ_LEVELS = {
   "answered-question": ["new", "encountered"],
   "prompted-elaboration": ["encountered", "follows"],
 } as const;

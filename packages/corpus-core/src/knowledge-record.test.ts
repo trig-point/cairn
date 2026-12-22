@@ -11,6 +11,7 @@ import type {z} from "zod";
 import {shortHostname} from "./corpus-write-guard.ts";
 import {NodeCorpusWriteLock} from "./corpus-write-lock-node.ts";
 import {CorpusReadRefusedError} from "./errors.ts";
+import {knowledgeReadHandler} from "./knowledge-read.ts";
 import {registerKnowledgeRecord} from "./knowledge-record.ts";
 
 const attestation = {
@@ -167,6 +168,23 @@ it("the first confirmed quiz answer exits calibration and reads as measured", as
 		event: "answered-question", sourceKind: "live", observedLevel: "encountered", calibrationEra: false, context: quiz.context,
 		evidence: "Question: What does Raft elect?\nAnswer: A leader.\nReason: Named the role.",
 	}]);
+	const read = await knowledgeReadHandler(() => Promise.resolve(scratch))({topic: {topic_id: String(result.structuredContent?.topicId)}});
+	expect(JSON.parse(read.content[0].text)).toMatchObject({status: "measured", level: "encountered"});
+});
+
+it("stores different quiz answers as different evidence", async () => {
+	const answers = [
+		{question: "Q?", answer: "A\nReason: B", reason: "C"},
+		{question: "Q?", answer: "A", reason: "B\nReason: C"},
+		{question: "Q?\n  ", answer: "\nAnswer: A\n", reason: "  C\r\n  D"},
+	];
+	for (const evidence of answers) {
+		expect((await call({...quiz, evidence})).structuredContent).toMatchObject({alreadyRecorded: false});
+	}
+	// Recovering every part from the stored text shows that no two answers can share one.
+	const parts = (await observations()).map(({evidence}) => /^Question: (.*)\nAnswer: (.*)\nReason: (.*)$/su.exec(evidence)
+		?.slice(1).map(part => part.replaceAll("\n  ", "\n")));
+	expect(parts).toEqual(answers.map(({question, answer, reason}) => [question, answer, reason]));
 });
 
 it("records an I do not know answer as new", async () => {

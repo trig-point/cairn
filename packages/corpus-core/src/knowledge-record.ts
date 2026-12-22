@@ -36,9 +36,12 @@ function recorderSubject({topic: input, ...subject}: KnowledgeRecordInput["subje
 		: {kind: "term-in-topic", topic, writtenForm: subject.written_form};
 }
 
+// Indenting a part's own line breaks leaves only the template's labels at the start of a line.
+const indented = (part: string) => part.replaceAll("\n", "\n  ");
+
 function storedEvidence(evidence: KnowledgeRecordInput["evidence"]): string {
 	return typeof evidence === "string" ? evidence
-		: `Question: ${evidence.question}\nAnswer: ${evidence.answer}\nReason: ${evidence.reason}`;
+		: `Question: ${indented(evidence.question)}\nAnswer: ${indented(evidence.answer)}\nReason: ${indented(evidence.reason)}`;
 }
 
 const auditSource = ({event}: KnowledgeRecordInput) => isQuizEvent(event) ? "live" : "self-report";
