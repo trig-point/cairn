@@ -56,6 +56,12 @@ function chunk(size: number): Buffer {
   return Buffer.concat([Buffer.from(`${size.toString(16)}\r\n`), Buffer.alloc(size), Buffer.from("\r\n")]);
 }
 
+/** A whole chunked upload in 16-byte chunks, whose framing adds over a third to what the socket reads. */
+function smallChunks(size: number): Buffer {
+  const one = Buffer.from(`10\r\n${"x".repeat(16)}\r\n`);
+  return Buffer.concat([Buffer.alloc(size / 16 * one.length, one), Buffer.from("0\r\n\r\n")]);
+}
+
 /** The body of a chunked reply, read from the whole exchange. */
 function replyBodyOf(reply: string): string {
   const status = reply.lastIndexOf("HTTP/1.1 ");
@@ -71,13 +77,15 @@ function replyBodyOf(reply: string): string {
 
 /** A bare socket that reads the whole reply and then goes on uploading, so only the ingress can stop early. */
 async function uploadPastReply(context: TestContext, port: number, wire: string, before: Buffer, after: () => Promise<Buffer> | Buffer,
-  onStatus: () => void = () => undefined): Promise<{ reply: string; readToEnd: boolean; bytesRead: number; sentAll: boolean; laneError: string | undefined }> {
+  onStatus: () => void = () => undefined, onBodyRead: () => void = () => undefined): Promise<{ reply: string; readToEnd: boolean; bytesRead: number; sentAll: boolean; laneError: string | undefined }> {
   const { promise: closed, resolve: recordClose } = Promise.withResolvers<{ readToEnd: boolean; bytesRead: number; sentAll: boolean }>();
   const started = channel("http.server.request.start");
   const observe = (message: unknown): void => {
     const { request: incoming } = message as { request: IncomingMessage };
     const { socket } = incoming;
-    if (socket.localPort === port) socket.once("close", () => recordClose({ readToEnd: incoming.complete, bytesRead: socket.bytesRead, sentAll: socket.writableFinished }));
+    if (socket.localPort !== port) return;
+    incoming.once("end", onBodyRead);
+    socket.once("close", () => recordClose({ readToEnd: incoming.complete, bytesRead: socket.bytesRead, sentAll: socket.writableFinished }));
   };
   started.subscribe(observe);
   context.after(() => { started.unsubscribe(observe); });
@@ -87,6 +95,7 @@ async function uploadPastReply(context: TestContext, port: number, wire: string,
   lane.on("error", error => { laneError = (error as NodeJS.ErrnoException).code; });
   const { promise: replied, resolve: sawReply, reject: noReply } = Promise.withResolvers<void>();
   let reply = "";
+  const laneClosed = once(lane, "close").catch(() => undefined);
   lane.once("close", () => { noReply(new Error(`lane closed before a whole chunked reply, got: ${reply}`)); });
   lane.on("data", (data: Buffer) => {
     reply += data.toString();
@@ -98,6 +107,7 @@ async function uploadPastReply(context: TestContext, port: number, wire: string,
   await replied;
   lane.write(await after());
   const seen = await closed;
+  await laneClosed;
   started.unsubscribe(observe);
   return { reply, ...seen, laneError };
 }
@@ -462,6 +472,12 @@ void test("Gemini closes on an early 401 or a missing-key refusal only after the
     rows.push([seen.reply.slice(9, 12), seen.readToEnd, seen.laneError]);
   }
   assert.deepEqual(rows, [["401", true, undefined], ["503", true, undefined]]);
+  // A valid upload is waited for however much framing it carries after the reply has ended.
+  const ingress = await openLaneIngress({ protocol: "gemini", upstreamPort, readKey: () => "test-placeholder" });
+  context.after(ingress.close);
+  const framed = await uploadPastReply(context, ingress.port, head("POST", MODEL + ":generateContent", "Transfer-Encoding: chunked\r\n"),
+    Buffer.alloc(0), () => smallChunks(15 * MIB));
+  assert.deepEqual([framed.reply.slice(9, 12), framed.readToEnd, framed.laneError], ["401", true, undefined]);
   const keyless = await openLaneIngress({ protocol: "gemini", upstreamPort, readKey: () => undefined });
   context.after(keyless.close);
   const unasked = await uploadPastReply(context, keyless.port,
@@ -511,12 +527,44 @@ void test("Gemini stops waiting for a refused upload at the body limit", OPTIONS
   // The ingress's own 413 cuts the upload off at once, though the lane has yet to end it.
   const silent = await openLaneIngress({ protocol: "gemini", upstreamPort: await listen(context, incoming => { incoming.resume(); }), readKey: () => "test-placeholder" });
   context.after(silent.close);
-  const oversized = await uploadPastReply(context, silent.port, chunked, chunk(17 * MIB), () => Buffer.from("0\r\n\r\n"));
-  assert.deepEqual([oversized.reply.slice(9, 12), oversized.readToEnd], ["413", false]);
+  const lane = connect({ host: "127.0.0.1", port: silent.port });
+  context.after(() => { lane.destroy(); });
+  lane.on("error", () => undefined).resume();
+  lane.write(chunked);
+  lane.write(chunk(GEMINI_BODY_LIMIT + 1));
+  await once(lane, "close");
   // A declared length over the limit is not waited for at all, whatever it was refused for.
   const ingress = await openLaneIngress({ protocol: "gemini", upstreamPort: await listen(context, atOnce), readKey: () => "test-placeholder" });
   context.after(ingress.close);
   const declared = await uploadPastReply(context, ingress.port, head("POST", "/v1/unknown", `Content-Length: ${64 * MIB}\r\n`),
     Buffer.alloc(1024), () => Buffer.alloc(24 * MIB));
   assert.deepEqual([declared.reply.slice(9, 12), declared.bytesRead < 8 * MIB], ["403", true]);
+});
+
+void test("Gemini delivers the whole slow reply to a valid upload just under the body limit", OPTIONS, async context => {
+  const path = MODEL + ":generateContent";
+  const rows: Array<[string, string, string, string | undefined]> = [];
+  for (const [label, status, framing, upload] of [
+    ["declared, 16 MiB less 64", "429", `Content-Length: ${GEMINI_BODY_LIMIT - 64}`, Buffer.alloc(GEMINI_BODY_LIMIT - 64)],
+    ["15 MiB in 16-byte chunks", "200", "Transfer-Encoding: chunked", smallChunks(15 * MIB)],
+  ] as const) {
+    const { promise: bodyRead, resolve: sawBody } = Promise.withResolvers<void>();
+    // The upstream answers early and finishes only once the ingress has the whole upload.
+    const upstreamPort = await listen(context, (incoming, response) => {
+      incoming.once("data", () => {
+        response.writeHead(Number(status), { "transfer-encoding": "chunked" });
+        response.write("first, ");
+        void bodyRead.then(() => { response.end("then the rest"); });
+      });
+      incoming.on("error", () => undefined);
+    });
+    const ingress = await openLaneIngress({ protocol: "gemini", upstreamPort, readKey: () => "test-placeholder" });
+    context.after(ingress.close);
+    const seen = await uploadPastReply(context, ingress.port, head("POST", path, `${framing}\r\n`), upload, () => Buffer.alloc(0), undefined, sawBody);
+    rows.push([label, seen.reply.slice(9, 12), replyBodyOf(seen.reply), seen.laneError]);
+  }
+  assert.deepEqual(rows, [
+    ["declared, 16 MiB less 64", "429", "first, then the rest", undefined],
+    ["15 MiB in 16-byte chunks", "200", "first, then the rest", undefined],
+  ]);
 });
