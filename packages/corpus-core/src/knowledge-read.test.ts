@@ -1,4 +1,4 @@
-import {lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile} from "node:fs/promises";
+import {appendFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
@@ -48,6 +48,12 @@ function stores() {
 async function identity(...events: IdentityEvent[]) {
 	await mkdir(directory, {recursive: true});
 	for (const event of events) await stores().identityStore.append(event);
+}
+
+// The store refuses some lines an older log may hold, so those are written directly.
+async function appendIdentityLine(line: string) {
+	await mkdir(directory, {recursive: true});
+	await appendFile(join(directory, "identity.jsonl"), `${line}\n`);
 }
 
 function topicCreated(displayName: string, corpusSlug: string | null = null) {
@@ -117,7 +123,8 @@ it("returns a term's estimate and its familiarity as separate fields", async () 
 it("names an ambiguous topic with its candidates and a slug that disagrees with the name", async () => {
 	const first = topicCreated("Consensus", "consensus");
 	const second = topicCreated("Consensus");
-	await identity(first, second);
+	await identity(first);
+	await appendIdentityLine(JSON.stringify(second));
 	expect(await read({topic: {name: "consensus"}})).toEqual({status: "ambiguous-topic", candidateTopicIds: [first.topicId, second.topicId]});
 	expect(await read({topic: {topic_id: second.topicId, corpus_slug: "consensus"}}))
 		.toEqual({status: "conflicting-topic-identity", candidateTopicIds: [second.topicId, first.topicId]});
@@ -255,7 +262,9 @@ it("leaves topics past the count limit out of the list and says how many", async
 
 it("leaves a topic past the byte limit out of the list and keeps the ones that fit", async () => {
 	const wide = (name: string) => ({...topicCreated(name), surfaceForms: ["a".repeat(15_000), "b".repeat(15_000)]});
-	await identity(wide("Alpha"), wide("Beta"), wide("Gamma"), topicCreated("Zeta"));
+	await identity(wide("Alpha"));
+	for (const name of ["Beta", "Gamma"]) await appendIdentityLine(JSON.stringify(wide(name)));
+	await identity(topicCreated("Zeta"));
 	const answer = await read({topic: {name: "Raft"}, list_topics: true}) as {topics: {name: string}[]; topicsLeftOut: number};
 	// Two wide topics fit under 64 KiB; the third does not, and the small one behind it still does.
 	expect([answer.topics.map((topic) => topic.name), answer.topicsLeftOut]).toEqual([["Alpha", "Beta", "Zeta"], 1]);
@@ -282,7 +291,8 @@ it("carries a term match beside a matched topic", async () => {
 it("names the topics of an ambiguous and a conflicting answer", async () => {
 	const first = topicCreated("Consensus", "consensus");
 	const second = topicCreated("Consensus");
-	await identity(first, second);
+	await identity(first);
+	await appendIdentityLine(JSON.stringify(second));
 	const both = [{topicId: first.topicId, name: "Consensus"}, {topicId: second.topicId, name: "Consensus"}];
 	expect(await read({topic: {name: "consensus"}, list_topics: true}))
 		.toMatchObject({status: "ambiguous-topic", matchedTopics: both});
