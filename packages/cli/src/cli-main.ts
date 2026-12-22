@@ -91,6 +91,8 @@ const USAGE = [
   "  cairn bot-round-sweep install --operator <login> [--preview]",
   "  cairn model-gateway login [gemini]",
   "  cairn model-gateway usage gemini",
+  "  cairn model-gateway remove gemini <fingerprint> [--yes]",
+  "  cairn model-gateway replace gemini <fingerprint>",
   "  cairn review-request < request.json",
   "  cairn review-panel --help",
   "  cairn review-panel calibrate --help",
