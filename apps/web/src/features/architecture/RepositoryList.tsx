@@ -62,7 +62,7 @@ function Row({ row }: { readonly row: ListedRepository }): React.JSX.Element {
       <td className={CELL}>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="grid gap-1">
-            {row.lastReadAt === null ? null : <span className="font-mono">Updated {formatEastern(row.lastReadAt)}</span>}
+            {row.lastReadAt === null ? null : <span className="font-mono">Read {formatEastern(row.lastReadAt)}</span>}
             {row.map.state === "could-not-check" ? <span className="text-ink-2">Could not check the map</span> : null}
             {row.map.state === "invalid" ? <details><summary>Map invalid</summary>{row.map.reason}</details> : null}
           </div>

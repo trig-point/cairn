@@ -861,7 +861,8 @@ async function onHost(host: Host, path: string, check: (page: Page, asked: strin
   try {
     if (clock) {
       await page.clock.install({ time: CLOCK_START });
-      await page.clock.pauseAt(CLOCK_START + 1_000);
+      // Real time passes until the pause lands, so the margin is the longest a case may take.
+      await page.clock.pauseAt(CLOCK_START + WEB_TEST_HANG_CEILING_MS);
     }
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
     const asked = await serveHost(page, host);
@@ -889,9 +890,9 @@ void test("the address with nothing in it lists every repository in the host's o
     await repositoryRow(page, OLD).waitFor();
     assert.deepEqual(await listedNames(page), ROWS.map((entry) => entry.repository));
     const text = async (repository: string) => await repositoryRow(page, repository).innerText();
-    assert.match(await text(OLD), /octo\s+old-tool\s+Last used Mar 4, 3:30 PM ET[\s\S]*Onboarded[\s\S]*Updated Jan 1, 10:04 PM ET[\s\S]*Could not check the map/u);
+    assert.match(await text(OLD), /octo\s+old-tool\s+Last used Mar 4, 3:30 PM ET[\s\S]*Onboarded[\s\S]*Read Jan 1, 10:04 PM ET[\s\S]*Could not check the map/u);
     assert.match(await text("octo/new-tool"), /Onboarding\s+Drafting the map #12/u);
-    assert.doesNotMatch(await text("octo/new-tool"), /Never read|Updated/u);
+    assert.doesNotMatch(await text("octo/new-tool"), /Never read|Updated|Read [A-Z]/u);
     assert.equal(await repositoryRow(page, "octo/new-tool").getByRole("link", { name: "#12" }).getAttribute("href"), PULL_REQUEST);
     assert.match(await text("octo/empty"), /Not onboarded/u);
     assert.match(await text("octo/quiet"), /Not read yet[\s\S]*Could not check the map/u);
