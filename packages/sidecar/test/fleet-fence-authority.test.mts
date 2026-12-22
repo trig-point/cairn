@@ -21,6 +21,7 @@ import {
   type DispatchedSettlement,
   type LeaseTransition,
 } from "../src/connector-uplink/machine-authority.ts";
+import type { MutationLeaseAuthority } from "../src/connector-uplink/action-dispatcher.ts";
 import {
   SPAWN_NODE_ID,
   SPAWN_REQUESTER,
@@ -34,7 +35,7 @@ const EXPECTED_ROWS: ReadonlyArray<
   Readonly<{
     action: UplinkActionName;
     mutation: boolean;
-    scope: "spawn" | "lease" | "view" | "read";
+    scope: "spawn" | "lease" | "view" | "read" | "operator";
     evidence: "workspace" | "readiness" | "none";
   }>
 > = [
@@ -66,9 +67,9 @@ const EXPECTED_ROWS: ReadonlyArray<
   { action: "process.status", mutation: false, scope: "read", evidence: "none" },
   { action: "transcript.read", mutation: false, scope: "read", evidence: "none" },
   { action: "transcript.item.read", mutation: false, scope: "read", evidence: "none" },
-  { action: "terminal.open", mutation: true, scope: "spawn", evidence: "none" },
+  { action: "terminal.open", mutation: true, scope: "operator", evidence: "none" },
   { action: "terminal.list", mutation: false, scope: "read", evidence: "none" },
-  { action: "terminal.close", mutation: true, scope: "spawn", evidence: "none" },
+  { action: "terminal.close", mutation: true, scope: "operator", evidence: "none" },
   { action: "agent.rename", mutation: true, scope: "lease", evidence: "none" },
   { action: "agent.parent.set", mutation: true, scope: "lease", evidence: "none" },
   { action: "agent.sessions.list", mutation: false, scope: "read", evidence: "none" },
@@ -808,4 +809,42 @@ void test("every mutation that names a pane passes the terminal write check befo
   }
   assert.equal(asked.length, Object.values(namesPane).filter(Boolean).length);
   assert.equal(world.dispatches.length, 0);
+});
+
+void test("a terminal open or close goes out only under its own operator grant", () => {
+  const world = acknowledgedRegistry();
+  const caller = { sessionKey: { nodeId: NODE_ID, sessionId: "terminal" }, ownerId: "owner", epoch: 0 };
+  for (const action of ["terminal.open", "terminal.close"] as const) {
+    const send = (operatorGrant?: () => boolean) => world.authority.dispatch(NODE_ID, caller, action, { id: "one" } as never,
+      { ...authorityMutationOptions(), ...(operatorGrant === undefined ? {} : { operatorGrant }) });
+    for (const refused of [send(), send(() => false)]) {
+      assert.deepEqual([action, refused.kind === "refused" && refused.reason], [action, "not-authorized"]);
+    }
+    assert.equal(send(() => true).kind, "dispatched", action);
+  }
+  assert.equal(world.dispatches.length, 2);
+});
+
+void test("a lane's lease is granted while an open is unanswered", () => {
+  const unresolved: { fence: number; leaseAuthority?: MutationLeaseAuthority }[] = [];
+  let listener: ((event: LeaseTransition) => void) | undefined;
+  const dispatcher: AuthorityDispatcherPort = {
+    dispatch: (_node, _action, _payload, options) => {
+      unresolved.push({ fence: options.fence, ...(options.leaseAuthority === undefined ? {} : { leaseAuthority: options.leaseAuthority }) });
+      return new Promise(() => undefined);
+    },
+    resolveMutations: () => undefined,
+    unresolvedMutations: () => unresolved.map((entry, index) => ({ requestId: String(index), ...entry })),
+  };
+  const authority = new MachineAuthorityRegistry({ dispatcher, sendOnControlLeg: () => true });
+  const leg = {};
+  authority.controlAdmitted(NODE_ID, leg);
+  authority.observeLeases({ onLeaseEvent: (next) => { listener = next; return () => undefined; } });
+  authority.fenceAcknowledged(NODE_ID, leg, { type: "connector.fence.ack", fence: authority.inspect(NODE_ID).fence, legId: "leg", daemonGeneration: 1 });
+  const open = authority.dispatch(NODE_ID, { sessionKey: { nodeId: NODE_ID, sessionId: "terminal" }, ownerId: "operator", epoch: 0 },
+    "terminal.open", { id: "one", workingDirectory: "/repo" }, { ...authorityMutationOptions(), operatorGrant: () => true });
+  assert.equal(open.kind, "dispatched");
+  const fence = authority.inspect(NODE_ID).fence;
+  listener!({ kind: "granted", key: { nodeId: NODE_ID, sessionId: "agent" }, ownerId: "lane", epoch: 1 });
+  assert.equal(authority.inspect(NODE_ID).fence, fence);
 });

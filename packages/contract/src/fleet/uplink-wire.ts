@@ -1,5 +1,6 @@
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "../model-balancer-ids.ts";
 import { CAIRN_AGENT_ID_PATTERN } from "./agent-id.ts";
+import { TERMINAL_ID_PATTERN } from "./terminal-id.ts";
 import { isAgentRole, type AgentRole } from "../agent-role.ts";
 import { readReviewSeatFrame, REVIEW_SEAT_REPLY, REVIEW_SEAT_REQUEST, type ReviewSeatReply, type ReviewSeatRequest } from "./review-seat-relay.ts";
 import { REVIEW_ROUND_CHECKPOINT_REFUSALS, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult } from "../review-round-checkpoint.ts";
@@ -1059,7 +1060,7 @@ export type TerminalListActionResult = Readonly<{
   panes: readonly Readonly<{ paneId: string; state: (typeof TERMINAL_PANE_STATES)[number] }>[];
 }>;
 const TERMINAL_PANE_STATES = ["live", "replaced", "gone"] as const;
-export const TERMINAL_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/u;
+export { TERMINAL_ID_PATTERN };
 
 export type DirectoryListActionPayload = Readonly<{
   relativePath: string;

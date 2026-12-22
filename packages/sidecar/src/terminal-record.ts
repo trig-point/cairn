@@ -96,6 +96,12 @@ export class TerminalRecord {
       workspaceId: null, paneId: null, terminalId: null };
     this.#save(db, row);
     this.#rows.set(row.id, row);
+    this.#changed();
+  }
+
+  /** For an open that never left the sidecar; one that was sent leaves only through a list. */
+  public discardPending(id: string): void {
+    if (this.#rows.get(id)?.state === "pending") this.#delete(id);
   }
 
   public markOpen(id: string, { workspaceId, paneId, terminalId }: TerminalOpenActionResult): void {
@@ -107,6 +113,17 @@ export class TerminalRecord {
     this.#rows.set(id, open);
     this.#changed();
     try { this.#save(db, open); }
+    catch (error: unknown) { this.#options.diagnostics(`Terminal record write failed: ${causeOf(error)}`); }
+  }
+
+  /** The connector has answered, so any list asked from now on settles the pending row. */
+  public endOpen(id: string): void {
+    const db = this.#load();
+    const row = this.#rows.get(id);
+    if (db === undefined || row?.state !== "pending") return;
+    const ended: TerminalRow = { ...row, openDeadline: 0 };
+    this.#rows.set(id, ended);
+    try { this.#save(db, ended); }
     catch (error: unknown) { this.#options.diagnostics(`Terminal record write failed: ${causeOf(error)}`); }
   }
 
@@ -135,7 +152,7 @@ export class TerminalRecord {
       const marker = result.terminals.find((terminal) => terminal.id === row.id);
       if (row.state === "pending") {
         if (marker !== undefined) this.markOpen(row.id, marker);
-        else if (startedAt > row.openDeadline) this.#delete(row.id);
+        else if (startedAt > before.openDeadline) this.#delete(row.id);
         continue;
       }
       const pane = result.panes.find((entry) => entry.paneId === row.paneId)?.state;
@@ -188,8 +205,8 @@ export type PaneRefusal = Readonly<{ code: "unauthorized" | "not-found"; message
 
 export class TerminalProtection {
   readonly #options: TerminalProtectionOptions;
-  /** Machines with a list in flight; true when another trigger arrived meanwhile. */
-  readonly #listing = new Map<string, boolean>();
+  /** Machines with a list in flight, and the one that follows it when another was asked for meanwhile. */
+  readonly #listing = new Map<string, { done: Promise<void>; next?: Promise<void> }>();
 
   public constructor(options: TerminalProtectionOptions) {
     this.#options = options;
@@ -382,15 +399,22 @@ export class TerminalProtection {
   }
 
   /** Asks the machine what became of its recorded terminals; only a successful answer changes rows. */
-  public async reconcile(nodeId: string): Promise<void> {
-    if (this.#listing.has(nodeId)) {
-      this.#listing.set(nodeId, true);
-      return;
+  public reconcile(nodeId: string): Promise<void> {
+    const running = this.#listing.get(nodeId);
+    if (running !== undefined) {
+      running.next ??= running.done.then(() => this.reconcile(nodeId));
+      return running.next;
     }
+    const listing = { done: Promise.resolve() };
+    this.#listing.set(nodeId, listing);
+    listing.done = this.#list(nodeId).finally(() => { this.#listing.delete(nodeId); });
+    return listing.done;
+  }
+
+  async #list(nodeId: string): Promise<void> {
     const { record, authority, diagnostics, listDeadlineMs, nowMs = Date.now } = this.#options;
     const asked = record.rows(nodeId) ?? [];
     if (asked.length === 0) return;
-    this.#listing.set(nodeId, false);
     const reportFailure = (reason: string) => diagnostics(`Terminal list on ${nodeId} failed: ${reason}`);
     try {
       const startedAt = nowMs();
@@ -411,9 +435,6 @@ export class TerminalProtection {
     } catch (error: unknown) {
       reportFailure(causeOf(error));
     }
-    const again = this.#listing.get(nodeId) === true;
-    this.#listing.delete(nodeId);
-    if (again) await this.reconcile(nodeId);
   }
 }
 

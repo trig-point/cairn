@@ -225,7 +225,7 @@ export type MachineAuthorityRegistryOptions = Readonly<{
   onStartReply?: ((reply: StartReply) => void) | undefined;
 }>;
 
-type ActionAuthorityScope = "spawn" | "lease" | "view" | "read";
+type ActionAuthorityScope = "spawn" | "lease" | "view" | "read" | "operator";
 type ActionEvidenceKind = "workspace" | "readiness" | "none";
 
 /**
@@ -271,9 +271,9 @@ const ACTION_AUTHORITY = {
   // The chat's reads carry no lease; the sidecar authorizes them against the machine's feed.
   "transcript.read": { mutation: false, scope: "read", evidence: "none" },
   "transcript.item.read": { mutation: false, scope: "read", evidence: "none" },
-  "terminal.open": { mutation: true, scope: "spawn", evidence: "none" },
+  "terminal.open": { mutation: true, scope: "operator", evidence: "none" },
   "terminal.list": { mutation: false, scope: "read", evidence: "none" },
-  "terminal.close": { mutation: true, scope: "spawn", evidence: "none" },
+  "terminal.close": { mutation: true, scope: "operator", evidence: "none" },
   "agent.rename": { mutation: true, scope: "lease", evidence: "none" },
   "agent.parent.set": { mutation: true, scope: "lease", evidence: "none" },
   // The spawn form's list of past conversations reads session stores and changes nothing.
@@ -637,6 +637,8 @@ export class MachineAuthorityRegistry {
       restartOperatorCurrent?: () => boolean;
       /** Every lease key the target pane can be held on; a view-scoped action needs them all. */
       holderKeys?: readonly string[];
+      /** An operator-scoped action goes out only while this holds; it is asked again at send. */
+      operatorGrant?: () => boolean;
       /** The browser request this action serves, logged with an agent.prompt outcome. */
       correlationId?: string;
     }>,
@@ -657,7 +659,7 @@ export class MachineAuthorityRegistry {
       payload,
       rule.scope,
       mutation,
-      options.holderKeys,
+      options,
     );
     if (refusal !== undefined) {
       if (action === "agent.prompt") this.promptNotDispatched(refusal.reason, 0, options.correlationId);
@@ -692,7 +694,7 @@ export class MachineAuthorityRegistry {
       beforeSend: (budgetRefusal) => {
         if (state.controlLeg !== capturedLeg || state.remoteGeneration !== remoteGeneration
           || (mutation && (state.fence !== fence || this.refuseDispatch(
-            nodeId, state, caller, action, payload, rule.scope, mutation, options.holderKeys) !== undefined))) {
+            nodeId, state, caller, action, payload, rule.scope, mutation, options) !== undefined))) {
           return "not-authorized";
         }
         return sendCheck.beforeSend === undefined ? budgetRefusal() : sendCheck.beforeSend(budgetRefusal);
@@ -841,7 +843,7 @@ export class MachineAuthorityRegistry {
     payload: unknown,
     scope: ActionAuthorityScope,
     mutation: boolean,
-    holderKeys: readonly string[] | undefined,
+    { holderKeys, operatorGrant }: Readonly<{ holderKeys?: readonly string[]; operatorGrant?: () => boolean }>,
   ): Readonly<{ reason: UplinkRefusalCode; diagnostic?: string }> | undefined {
     // The whole session key identifies the lease. A caller holding node-a's lease for a session id
     // that also exists on node-b would otherwise authorize a write to the wrong machine.
@@ -864,11 +866,8 @@ export class MachineAuthorityRegistry {
     if (state.acknowledgedFence !== state.fence) {
       return { reason: "stale-fence" };
     }
-    if (scope === "view") {
-      return refuseView(state, caller, holderKeys);
-    }
     if (scope !== "lease") {
-      return undefined;
+      return refuseUnleased(scope, state, caller, holderKeys, operatorGrant);
     }
     const sessionId = caller.sessionKey.sessionId;
     const holder = state.holders.get(sessionId);
@@ -1000,6 +999,15 @@ function mutationLeaseAuthority(
     sessionId: id || undefined, holder: state.holders.get(id),
   }));
   return { keys, holderless: keys.every(({ holder }) => holder === undefined) };
+}
+
+function refuseUnleased(
+  scope: ActionAuthorityScope, state: MachineState, caller: AuthorityCaller,
+  holderKeys: readonly string[] | undefined, operatorGrant: (() => boolean) | undefined,
+): Readonly<{ reason: UplinkRefusalCode; diagnostic?: string }> | undefined {
+  if (scope === "view") return refuseView(state, caller, holderKeys);
+  if (scope !== "operator" || operatorGrant?.() === true) return undefined;
+  return { reason: "not-authorized", diagnostic: "no operator grant" };
 }
 
 function refuseView(
