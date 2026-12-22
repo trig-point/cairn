@@ -45,12 +45,12 @@ A ticket key SHALL link to that ticket in Linear when its team belongs to exactl
 
 ### Requirement: The page knows which workspace a team key belongs to
 
-The host SHALL read the workspace name and the team keys of each connected Linear workspace, and SHALL send a live operator's page the list of team keys and their workspaces. It SHALL mark any key shared by more than one workspace. A failed read SHALL keep the last list, removing a connection SHALL remove its keys, and a connection that was never read SHALL add nothing.
+The host SHALL read the address name (`urlKey`) and the team keys of each connected Linear workspace, and SHALL send a live operator's page the list of team keys and their workspaces. It SHALL mark any key shared by more than one workspace. A failed read SHALL keep the last list, and removing a connection SHALL remove its keys. While any connection has never been read, the list SHALL say it is incomplete and no ticket key SHALL link.
 
 #### Scenario: A connection whose config names no workspace
 
 - **WHEN** the only Linear connection has no workspace in the config and its teams have been read
-- **THEN** the page links that workspace's ticket keys with the name Linear returned
+- **THEN** the page links that workspace's ticket keys with the `urlKey` Linear returned
 
 ### Requirement: An agent's verified repository reaches the page
 
@@ -63,7 +63,7 @@ The connector SHALL send the repository it verified when it started an agent as 
 
 ### Requirement: The host looks up one item only when the operator asks
 
-The host SHALL answer a request for the facts of one ticket, one pull request or one commit. The page SHALL send that request only when the operator moves the pointer onto the link and rests there, or rests on it with the keyboard. Showing a message, a link scrolling under a still pointer, tabbing past a link and a tap SHALL send nothing. The host SHALL refuse, without calling Linear or GitHub, a ticket whose team is not in exactly one connected workspace, a commit that is not 7 to 40 hex characters, and a repository unless a live agent was started in it or a tracked project names or links to it. It SHALL decide this at each request, before using a kept answer. It SHALL read a repository only with the key saved for that repository's owner. It SHALL answer only a live operator, never a lane or an automation.
+The host SHALL answer a request for the facts of one ticket, one pull request or one commit. The page SHALL send that request only when the operator moves the pointer onto the link and rests there, or rests on it with the keyboard. Showing a message, a link scrolling under a still pointer, tabbing past a link and a tap SHALL send nothing. The host SHALL refuse, without calling Linear or GitHub, a ticket whose team is not in exactly one connected workspace, a commit that is not 7 to 40 hex characters, and a repository unless a live agent was started in it, or Tracked Work stores it as a project's Keel source or as a pull request link of a completed ticket. It SHALL decide this at each request, before using a kept answer. It SHALL read a repository only with the key saved for that repository's owner. It SHALL answer only a live operator, never a lane or an automation.
 
 #### Scenario: A message full of references
 
@@ -87,12 +87,12 @@ The host SHALL answer a request for the facts of one ticket, one pull request or
 
 ### Requirement: Lookups are bounded and dated
 
-A lookup SHALL return a fixed set of short fields and the time they were read, and SHALL NOT return a description, a comment, a diff or more than the first line of a commit's message. Identical requests in flight SHALL share one read. The host SHALL keep an answer for one stated time. Lookups SHALL count against the quota shares Tracked Work uses, and the host SHALL refuse one that would leave less of a key's hourly share than one Tracked Work refresh needs. A failed read SHALL answer with a named reason and SHALL NOT be kept as an answer.
+A lookup SHALL return a fixed set of short fields and the time they were read, and SHALL NOT return a description, a comment, a diff or more than the first line of a commit's message. Identical requests in flight SHALL share one read. The host SHALL keep an answer for one stated time. Lookups SHALL come out of the quota shares Tracked Work uses. The host SHALL refuse a Linear lookup that would leave less than the one follow-up read the quota keeps back, and SHALL count GitHub lookups in the part of the share that pull request status reads may use. A failed read SHALL answer with a named reason and SHALL NOT be kept as an answer.
 
 #### Scenario: The quota share is used up
 
-- **WHEN** the operator hovers a ticket and that key's share holds only what the next refresh needs
-- **THEN** the hover says the facts are not available now, the link still opens, and the refresh still runs
+- **WHEN** the operator hovers a ticket and that key's share holds only one follow-up read
+- **THEN** the hover says the facts are not available now, the link still opens, and the follow-up read still runs
 
 ### Requirement: A hover shows live facts and never blocks the link
 
