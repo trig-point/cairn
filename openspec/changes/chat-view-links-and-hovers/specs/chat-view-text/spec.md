@@ -2,7 +2,7 @@
 
 ### Requirement: One ordered list decides what a piece of an agent's text becomes
 
-Chat View SHALL decide what each piece of an agent's message becomes from one ordered list. Each entry SHALL say what text it matches and what that text becomes. The first match SHALL win, every kind of link SHALL come before definitions, and text no entry matches SHALL stay as the agent wrote it. Text inside a link and text in a fenced code block SHALL be left alone.
+Chat View SHALL decide what each piece of an agent's message becomes from one ordered list. Each entry SHALL say what text it matches and what that text becomes. The first match SHALL win, every kind of link SHALL come before definitions, and text no entry matches SHALL stay as the agent wrote it. Text inside a link and text in a fenced code block SHALL be left alone. Steps that change a link or tag the agent wrote, and match no text, are not entries.
 
 #### Scenario: Text that two entries match
 
@@ -16,7 +16,17 @@ Chat View SHALL decide what each piece of an agent's message becomes from one or
 
 ### Requirement: Ticket keys, pull requests and commits are links
 
-A ticket key SHALL link to that ticket in Linear when the page knows which connected workspace its team belongs to. A pull request number, and a full or short commit hash, SHALL link to GitHub. A reference that names its repository, such as `owner/repo#157`, SHALL use that one; a bare number or hash SHALL use the repository the agent was started in. When the workspace or repository is not known, the text SHALL stay plain. The page SHALL NOT guess a repository from a folder name.
+A ticket key SHALL link to that ticket in Linear when its team belongs to exactly one connected workspace. A pull request number and a commit hash SHALL link to GitHub. A commit hash is 7 to 40 lowercase hex characters, and one shorter than 40 SHALL contain both a digit and a letter. A reference that names its repository, such as `owner/repo#157`, SHALL use that one; a bare number or hash SHALL use the repository the agent was started in. When the workspace or repository is not known, the text SHALL stay plain. The page SHALL NOT guess a repository from a folder name.
+
+#### Scenario: A word made of hex letters
+
+- **WHEN** an agent writes `defaced` or `1234567`
+- **THEN** the text stays plain
+
+#### Scenario: Two workspaces have a team with the same key
+
+- **WHEN** an agent writes a ticket key whose team key exists in two connected workspaces
+- **THEN** the text stays plain
 
 #### Scenario: A bare pull request number
 
@@ -33,9 +43,18 @@ A ticket key SHALL link to that ticket in Linear when the page knows which conne
 - **WHEN** an agent with no verified repository writes `#157`
 - **THEN** the text stays plain
 
+### Requirement: The page knows which workspace a team key belongs to
+
+The host SHALL read the workspace name and the team keys of each connected Linear workspace, and SHALL send a live operator's page the list of team keys and their workspaces. It SHALL mark any key shared by more than one workspace. A failed read SHALL keep the last list, removing a connection SHALL remove its keys, and a connection that was never read SHALL add nothing.
+
+#### Scenario: A connection whose config names no workspace
+
+- **WHEN** the only Linear connection has no workspace in the config and its teams have been read
+- **THEN** the page links that workspace's ticket keys with the name Linear returned
+
 ### Requirement: An agent's verified repository reaches the page
 
-The connector SHALL send the repository it verified when it started an agent as part of that agent's state, and SHALL leave it out when it verified none. An older sidecar or connector SHALL keep working without it.
+The connector SHALL send the repository it verified when it started an agent as part of that agent's state, and SHALL leave it out when it verified none or cannot match the agent to its start. An older sidecar or connector SHALL keep working without it.
 
 #### Scenario: An agent started without GitHub set up
 
@@ -44,12 +63,22 @@ The connector SHALL send the repository it verified when it started an agent as 
 
 ### Requirement: The host looks up one item only when the operator asks
 
-The host SHALL answer a request for the facts of one ticket, one pull request or one commit. The page SHALL send that request only when the operator hovers the link or focuses it with the keyboard, never because a message was shown and never for a tap, which follows the link. The host SHALL refuse, without calling Linear or GitHub, a ticket whose team is not in a connected workspace and a repository that no agent was started in and no tracked project links to. It SHALL answer only a live operator.
+The host SHALL answer a request for the facts of one ticket, one pull request or one commit. The page SHALL send that request only when the operator moves the pointer onto the link and rests there, or rests on it with the keyboard. Showing a message, a link scrolling under a still pointer, tabbing past a link and a tap SHALL send nothing. The host SHALL refuse, without calling Linear or GitHub, a ticket whose team is not in exactly one connected workspace, a commit that is not 7 to 40 hex characters, and a repository unless a live agent was started in it or a tracked project names or links to it. It SHALL decide this at each request, before using a kept answer. It SHALL read a repository only with the key saved for that repository's owner. It SHALL answer only a live operator, never a lane or an automation.
 
 #### Scenario: A message full of references
 
 - **WHEN** a message with twenty ticket keys is shown and the operator does not point at any
 - **THEN** the host receives no lookup
+
+#### Scenario: A chat that scrolls
+
+- **WHEN** a new message scrolls a ticket link under a mouse that is not moving
+- **THEN** the host receives no lookup
+
+#### Scenario: A connection is removed
+
+- **WHEN** the operator removes a Linear connection and hovers a ticket whose facts were read a moment before
+- **THEN** the host answers that it is not available
 
 #### Scenario: An agent names an unknown repository
 
@@ -58,16 +87,16 @@ The host SHALL answer a request for the facts of one ticket, one pull request or
 
 ### Requirement: Lookups are bounded and dated
 
-A lookup SHALL return a fixed set of short fields and the time they were read, and SHALL NOT return a description, comment or diff. Identical requests in flight SHALL share one read. The host SHALL keep an answer for a stated time, SHALL stay inside the quota shares Tracked Work uses, and SHALL give Tracked Work's own reads priority. A failed read SHALL answer with a named reason and SHALL NOT be kept as an answer.
+A lookup SHALL return a fixed set of short fields and the time they were read, and SHALL NOT return a description, a comment, a diff or more than the first line of a commit's message. Identical requests in flight SHALL share one read. The host SHALL keep an answer for one stated time. Lookups SHALL count against the quota shares Tracked Work uses, and the host SHALL refuse one that would leave less of a key's hourly share than one Tracked Work refresh needs. A failed read SHALL answer with a named reason and SHALL NOT be kept as an answer.
 
 #### Scenario: The quota share is used up
 
-- **WHEN** the operator hovers a ticket and the lookup share for that key is spent
-- **THEN** the hover says the facts are not available now, and the link still opens
+- **WHEN** the operator hovers a ticket and that key's share holds only what the next refresh needs
+- **THEN** the hover says the facts are not available now, the link still opens, and the refresh still runs
 
 ### Requirement: A hover shows live facts and never blocks the link
 
-Hovering or focusing a ticket link SHALL show its title and status; a pull request link its title, state, checks and reviews; a commit link its message, author and date. Each SHALL show how old the facts are. A tap SHALL follow the link. A slow, refused or failed lookup SHALL leave a link that opens.
+Hovering or focusing a ticket link SHALL show its title and status; a pull request link its title, state, checks and reviews; a commit link the first line of its message, its author and date. Each SHALL show how old the facts are. A tap SHALL follow the link. A slow, refused or failed lookup SHALL leave a link that opens.
 
 #### Scenario: The host is offline
 
@@ -83,9 +112,9 @@ An agent's name in a message SHALL link to that agent's page, and show its machi
 - **WHEN** a message names an agent that is live on two machines
 - **THEN** the name stays plain text
 
-### Requirement: Message rendering lives in its own package
+### Requirement: Message rendering and the chat panel's view live in their own package
 
-The code that turns a message into what the operator sees SHALL live in one workspace package, used by Chat View and by the Operator Asks and Answers pages. It SHALL receive definitions, live facts and the agent's repository from the page, and SHALL NOT open a connection, read settings or import from `apps/web`. The build, lint, dependency, story, style and test selection rules that cover `apps/web` SHALL cover it.
+The code that turns a message into what the operator sees, and the view of the chat panel, SHALL live in one workspace package, used by Chat View and by the Operator Asks and Answers pages. It SHALL receive everything it shows from the page, including definitions, live facts, the agent's repository, team keys, live agents and the thread, and SHALL NOT open a connection, read settings or import from `apps/web`. The transcript store, its polling and the code that connects the panel to them SHALL stay in the app. The build, lint, dependency, story, style and test selection rules that cover `apps/web` SHALL cover it.
 
 #### Scenario: A style used only in the package
 
