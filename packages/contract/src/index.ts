@@ -185,7 +185,8 @@ export {
 } from "./linear-ticket.ts";
 export { LINEAR_TEAM_KEYS_PATH, LINEAR_WEB_ORIGIN, linearTeamKeysResponseSchema, requestLinearTeamKeys, type LinearTeamKey, type LinearTeamKeysResponse } from "./linear-team-keys.ts";
 export { normalizeRepositoryKey } from "./repository-key.ts";
-export { REPOSITORY_LIST_PATH, requestRepositoryList, repositoryListResponseSchema, repositoryMapResponseSchema, type RepositoryMapResponse, type RepositoryRow } from "./repository-maps.ts";
+export { architectureModelSchema } from "./architecture/model-check.ts";
+export { REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, requestRepositoryList, repositoryListResponseSchema, repositoryMapResponseSchema, type RepositoryMapResponse, type RepositoryRow } from "./repository-maps.ts";
 export { DIRECTOR_REPORT_RULE, validateDirectorReport, validateDirectorStatus, type DirectorReport, type DirectorStatus } from "./director-report.ts";
 export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES } from "./director-inbox.ts";
 export {
