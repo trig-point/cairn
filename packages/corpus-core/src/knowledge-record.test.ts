@@ -105,11 +105,11 @@ it("refuses oversized UTF-8 evidence before creating the knowledge directory", a
 	await expect(lstat(directory)).rejects.toMatchObject({code: "ENOENT"});
 });
 
-it("only accepts self-report events at the tool boundary", () => {
+it("refuses events that no caller may send", () => {
 	expect(accepts(attestation)).toBe(true);
 	expect(accepts({...attestation, event: "level-lowered", level: "follows"})).toBe(true);
-	for (const event of ["answered-question", "corrected-model", "asked-term-meaning", "authored-artifact",
-		"unprompted-reasoning", "prompted-elaboration", "assistant-judgment", "", undefined]) {
+	for (const event of ["corrected-model", "asked-term-meaning", "authored-artifact",
+		"unprompted-reasoning", "assistant-judgment", "", undefined]) {
 		expect(accepts({...attestation, event}), String(event)).toBe(false);
 	}
 });
@@ -144,5 +144,84 @@ it("names an unavailable write lock without creating the knowledge directory", a
 	const result = await call(attestation);
 	expect(result.structuredContent?.code).toBe("knowledge-recorder-unavailable");
 	expect(result.structuredContent?.message).toContain("Nothing was written");
+	await expect(lstat(directory)).rejects.toMatchObject({code: "ENOENT"});
+});
+
+const quiz = {
+	...attestation, event: "answered-question", level: "encountered",
+	evidence: {question: "What does Raft elect?", answer: "A leader.", reason: "Named the role."},
+	context: {kind: "calibration-run", reference: "codex:confirmed-session"},
+};
+
+const observations = async () => (await new JsonLinesObservationStore(join(directory, "observations.jsonl")).load()).observations;
+
+const issuesOf = (input: unknown) => schema.safeParse(input).error?.issues.map(({message}) => message) ?? [];
+
+it("the first confirmed quiz answer exits calibration and reads as measured", async () => {
+	const result = await call(quiz);
+	expect(result.structuredContent).toMatchObject({calibration: "exited", alreadyRecorded: false});
+	const identity = await new JsonLinesIdentityStore(join(directory, "identity.jsonl")).load();
+	const calibration = await new JsonLinesCalibrationStore(join(directory, "calibration.jsonl")).load(identity);
+	expect([...calibration.values()]).toMatchObject([{exit: "placement-floor"}]);
+	expect(await observations()).toMatchObject([{
+		event: "answered-question", sourceKind: "live", observedLevel: "encountered", calibrationEra: false, context: quiz.context,
+		evidence: "Question: What does Raft elect?\nAnswer: A leader.\nReason: Named the role.",
+	}]);
+});
+
+it("records an I do not know answer as new", async () => {
+	const result = await call({...quiz, level: "new", evidence: {...quiz.evidence, answer: "I do not know."}});
+	expect(result.isError).toBeUndefined();
+	expect(await observations()).toMatchObject([{observedLevel: "new"}]);
+});
+
+it("refuses a quiz answer in a conversation and a statement in a calibration run", () => {
+	expect(accepts(quiz)).toBe(true);
+	expect(accepts({...quiz, event: "prompted-elaboration", level: "follows"})).toBe(true);
+	for (const event of ["answered-question", "prompted-elaboration"]) {
+		expect(issuesOf({...quiz, event, level: "encountered", context: attestation.context}))
+			.toEqual(["A quiz answer is accepted only in a calibration-run context."]);
+	}
+	for (const event of ["attested", "level-lowered"]) {
+		expect(issuesOf({...attestation, event, level: "follows", context: quiz.context}))
+			.toEqual(["An attestation or lowering is accepted only in a conversation-session context."]);
+	}
+});
+
+it("refuses a quiz answer above its level or on a term", () => {
+	for (const [event, levels] of [["answered-question", ["follows", "fluent"]], ["prompted-elaboration", ["new", "fluent"]]] as const) {
+		for (const level of levels) expect(accepts({...quiz, event, level}), `${event} ${level}`).toBe(false);
+		const subject = {kind: "term-in-topic", topic: {name: "Raft"}, written_form: "leader"};
+		expect(issuesOf({...quiz, event, subject})).toEqual(["A term in a topic is accepted for a lowering."]);
+	}
+});
+
+it("names each part a quiz answer leaves out", () => {
+	for (const part of ["question", "answer", "reason"] as const) {
+		const evidence = {...quiz.evidence, [part]: undefined};
+		expect(issuesOf({...quiz, evidence})).toEqual([`A quiz answer needs its ${part}.`]);
+	}
+	expect(issuesOf({...quiz, evidence: "A leader."})).toEqual(["A quiz answer needs its question, answer, reason."]);
+	expect(accepts({...attestation, evidence: quiz.evidence})).toBe(false);
+});
+
+it("refuses a caller that sends the placement floor", () => {
+	expect(accepts({...quiz, placementFloor: true})).toBe(false);
+});
+
+it("names a quiz answer's source as live in the audit line", async () => {
+	const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+	try {
+		await call(quiz);
+		expect(write.mock.calls.map(([line]) => String(line)).join("")).toContain('"tool":"knowledge_record","source":"live"');
+	} finally {
+		write.mockRestore();
+	}
+});
+
+it("refuses secret text in a quiz answer before creating the knowledge directory", async () => {
+	const fakeCredential = "password=" + "R".repeat(20);
+	const result = await call({...quiz, evidence: {...quiz.evidence, answer: fakeCredential}});
+	expect(result.structuredContent).toMatchObject({code: "knowledge-text-refused"});
 	await expect(lstat(directory)).rejects.toMatchObject({code: "ENOENT"});
 });

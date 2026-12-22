@@ -202,6 +202,35 @@ void test("start-only checks the host capability before sending the caller reque
   } finally { await connector.stop(); }
 });
 
+void test("a quiz answer leaves only for a sidecar that acknowledged it", async () => {
+  for (const acknowledged of [false, true]) {
+    const socket = fakeSocket();
+    const sentWrites = () => socket.sent.map(text => parseConnectorFrame(text)).filter(frame => frame.type === "connector.corpus.write");
+    const connector = connectorOn(socket, []);
+    try {
+      connector.start();
+      socket.open();
+      assert.partialDeepStrictEqual(parseConnectorFrame(socket.sent[0] ?? ""), {type: "connector.hello", knowledgeQuiz: true});
+      socket.receive(serializeFrame({type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+        nodeId: CREDENTIAL.nodeId, fence: 0, knowledgeRecord: true, ...(acknowledged ? {knowledgeQuiz: true as const} : {})}));
+      const pending = connector.relayCorpusWrite({relay: 1, operationId: "knowledge:quiz", canonicalNodeId: "canonical", payload: {
+        kind: "knowledge-record", statement: {subject: {kind: "topic", topic: {name: "Consensus"}}, event: "answered-question",
+          level: "new", evidence: {question: "What is a quorum?", answer: "I do not know.", reason: "No answer."},
+          context: {kind: "calibration-run", reference: "codex:session-id"}},
+      }});
+      if (acknowledged) {
+        assert.ok(await waitUntil(() => sentWrites().length === 1, CONNECTOR_TEST_HANG_CEILING_MS), "the quiz answer was not sent");
+        await connector.stop();
+        await pending;
+      } else {
+        assert.partialDeepStrictEqual(await pending, {sent: false, result: {code: "knowledge-record-upgrade-required",
+          message: "Upgrade the sidecar to record knowledge. Nothing was sent."}});
+        assert.deepEqual(sentWrites(), []);
+      }
+    } finally { await connector.stop(); }
+  }
+});
+
 void test("Muse and Gemini report missing relay support only after hello acknowledgement", async () => {
   const socket = fakeSocket();
   const connector = connectorOn(socket, []);

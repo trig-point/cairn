@@ -6,7 +6,7 @@
 import {connect, type Socket} from "node:net";
 
 import {retryConnect, type RetryClock} from "@cairn/contract/connect-retry";
-import {KNOWLEDGE_READ_UPGRADE_REQUIRED, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, MAX_CORPUS_READ_REPLY_BYTES, parseCorpusReadLocalReply, parseCorpusRelayLocalReply, type CorpusReadLocalRequest, type CorpusRelayLocalReply, type CorpusRelayLocalRequest} from "@cairn/contract/fleet";
+import {isQuizEvent, KNOWLEDGE_READ_UPGRADE_REQUIRED, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, MAX_CORPUS_READ_REPLY_BYTES, parseCorpusReadLocalReply, parseCorpusRelayLocalReply, type CorpusReadLocalRequest, type CorpusRelayLocalReply, type CorpusRelayLocalRequest} from "@cairn/contract/fleet";
 
 import type {RelayTarget} from "./route.ts";
 
@@ -129,6 +129,13 @@ function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | C
 			if (!("type" in request) && request.payload.kind === "knowledge-record" && !reply.sent && reply.operationId === undefined
 				&& reply.result.outcome === "error" && reply.result.code === "validation-failed"
 				&& reply.result.message === "Uplink corpus relay payload field kind is not one of write, update, handoff-create, topic-proposal. Nothing was sent.") {
+				finish({ok: false, sent: false, code: KNOWLEDGE_RECORD_UPGRADE_REQUIRED, message: "Upgrade this machine's connector to record knowledge. Nothing was sent."});
+				return;
+			}
+			// A connector that records knowledge but predates quiz answers rejects the statement itself.
+			if (!("type" in request) && request.payload.kind === "knowledge-record" && isQuizEvent(request.payload.statement.event)
+				&& !reply.sent && reply.operationId === undefined && reply.result.outcome === "error" && reply.result.code === "validation-failed"
+				&& reply.result.message === "Invalid knowledge statement. Nothing was sent.") {
 				finish({ok: false, sent: false, code: KNOWLEDGE_RECORD_UPGRADE_REQUIRED, message: "Upgrade this machine's connector to record knowledge. Nothing was sent."});
 				return;
 			}

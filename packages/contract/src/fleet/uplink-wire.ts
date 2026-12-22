@@ -1667,6 +1667,7 @@ export type ConnectorHelloFrame = Readonly<{
   knowledgeRecord?: true;
   knowledgeRead?: true;
   knowledgeTopicList?: true;
+  knowledgeQuiz?: true;
   reviewRoundWrite?: true;
   reviewRoundCheckpoint?: typeof REVIEW_ROUND_CHECKPOINT_VERSION;
   reviewRoundReceiptLookup?: typeof REVIEW_ROUND_RECEIPT_LOOKUP_VERSION;
@@ -1746,6 +1747,7 @@ export type ConnectorHelloAckFrame = Readonly<{
   knowledgeRecord?: true;
   knowledgeRead?: true;
   knowledgeTopicList?: true;
+  knowledgeQuiz?: true;
   directWriteReceipts?: true;
   startRefusalCause?: true;
   museRelay?: true;
@@ -3509,6 +3511,7 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     ...(record.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
     ...(record.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
     ...(record.knowledgeTopicList === true ? { knowledgeTopicList: true as const } : {}),
+    ...(record.knowledgeQuiz === true ? { knowledgeQuiz: true as const } : {}),
     ...(record.startRefusalCause === true ? { startRefusalCause: true as const } : {}),
     ...(record.museRelay === true ? { museRelay: true as const } : {}),
     ...(record.geminiRelay === true ? { geminiRelay: true as const } : {}),
@@ -4974,7 +4977,7 @@ function managedPlacementFlags(record: Record<string, unknown>): Pick<ConnectorH
   };
 }
 
-function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "knowledgeRecord" | "knowledgeRead" | "knowledgeTopicList" | "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
+function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "knowledgeRecord" | "knowledgeRead" | "knowledgeTopicList" | "knowledgeQuiz" | "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
   return {
     ...(record.reviewRoundCheckpoint === REVIEW_ROUND_CHECKPOINT_VERSION ? { reviewRoundCheckpoint: REVIEW_ROUND_CHECKPOINT_VERSION } : {}),
     ...(record.reviewRoundReceiptLookup === REVIEW_ROUND_RECEIPT_LOOKUP_VERSION ? { reviewRoundReceiptLookup: REVIEW_ROUND_RECEIPT_LOOKUP_VERSION } : {}),
@@ -4983,6 +4986,7 @@ function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloF
     ...(record.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
     ...(record.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
     ...(record.knowledgeTopicList === true ? { knowledgeTopicList: true as const } : {}),
+    ...(record.knowledgeQuiz === true ? { knowledgeQuiz: true as const } : {}),
     ...(record.corpusPublishApprovalAccess === true ? { corpusPublishApprovalAccess: true as const } : {}),
   };
 }

@@ -1,6 +1,8 @@
 import {lstat, mkdir, realpath} from "node:fs/promises";
 import {dirname, join, relative} from "node:path";
-import {KNOWLEDGE_RECORD_TEXT_BYTES, knowledgeRecordInputSchema, type KnowledgeRecordInput} from "@cairn/contract/fleet";
+import {
+	isQuizEvent, KNOWLEDGE_RECORD_TEXT_BYTES, knowledgeRecordInputSchema, type KnowledgeRecordInput,
+} from "@cairn/contract/fleet";
 import {CorpusWriteLockError, withCorpusWriteLock} from "@cairn/core";
 import {
 	JsonLinesCalibrationStore, JsonLinesIdentityStore, JsonLinesObservationStore,
@@ -34,8 +36,16 @@ function recorderSubject({topic: input, ...subject}: KnowledgeRecordInput["subje
 		: {kind: "term-in-topic", topic, writtenForm: subject.written_form};
 }
 
+function storedEvidence(evidence: KnowledgeRecordInput["evidence"]): string {
+	return typeof evidence === "string" ? evidence
+		: `Question: ${evidence.question}\nAnswer: ${evidence.answer}\nReason: ${evidence.reason}`;
+}
+
+const auditSource = ({event}: KnowledgeRecordInput) => isQuizEvent(event) ? "live" : "self-report";
+
 function containsUnsafeText(input: KnowledgeRecordInput): boolean {
-	const {subject, evidence, context, operation_id} = input;
+	const {subject, context, operation_id} = input;
+	const evidence = storedEvidence(input.evidence);
 	const {topic_id, name, corpus_slug, surface_forms = []} = subject.topic;
 	const fields = [topic_id, name, corpus_slug, ...surface_forms, evidence, context.reference, operation_id,
 		subject.kind === "term-in-topic" ? subject.written_form : undefined];
@@ -104,12 +114,14 @@ async function recordOnHost(root: string, input: KnowledgeRecordInput) {
 		if (!directory.exists) await mkdir(directory.path, {mode: 0o700});
 		// A retry may find the directory from an earlier call whose sync failed.
 		await syncPublishedDirectories(paths.identity, authorizedRoot, [directory.path]);
+		const {event, level, context} = input;
+		const fields = {subject: recorderSubject(input.subject), level, evidence: storedEvidence(input.evidence), context};
 		return recordKnowledgeStatement({
 			...stores,
 			mintTopicId, mintTermId, now: () => new Date(),
-		}, {subject: recorderSubject(input.subject), event: input.event, level: input.level, evidence: input.evidence, context: input.context});
+		}, isQuizEvent(event) ? {...fields, event, placementFloor: true} : {...fields, event});
 	}, (error, resource) => auditLog({
-		ts: new Date().toISOString(), tool: TOOL_NAME, source: "self-report", requested: resource, resolved: null,
+		ts: new Date().toISOString(), tool: TOOL_NAME, source: auditSource(input), requested: resource, resolved: null,
 		sha256: null, outcome: "lock-release-failed", error: error instanceof Error ? error.name : "unknown",
 	})));
 }
@@ -134,7 +146,7 @@ export function registerKnowledgeRecord(
 ): void {
 	server.registerTool(TOOL_NAME, {
 		title: "Record a confirmed knowledge statement",
-		description: "Record an attestation or lowering on the corpus host. Call only after the operator confirms the statement. " +
+		description: "Record an attestation, lowering or quiz answer on the corpus host. Call only after the operator confirms the statement. " +
 			"That confirmation also covers whether the subject is a topic or a term, and for a term which topic. " +
 			"Use an existing conversation session reference with its own identity.",
 		inputSchema: knowledgeRecordInputSchema,
@@ -145,7 +157,7 @@ export function registerKnowledgeRecord(
 		if (forwarded !== undefined && forwarded.outcome !== "local") return forwardedToolResult(forwarded, () => "");
 		try {
 			const receipt = await recordOnHost(await resolveHostRoot(), input);
-			const audit = {ts: new Date().toISOString(), tool: TOOL_NAME, source: "self-report", requested: KNOWLEDGE_DIRECTORY,
+			const audit = {ts: new Date().toISOString(), tool: TOOL_NAME, source: auditSource(input), requested: KNOWLEDGE_DIRECTORY,
 				resolved: null, sha256: null, outcome: "knowledge-recorded", receipt};
 			auditLog(audit);
 			return {content: [{type: "text" as const, text: JSON.stringify(receipt)}], structuredContent: {...receipt}};
@@ -170,7 +182,7 @@ export function registerKnowledgeRecord(
 			}
 			const detail = error instanceof Error ? error.message : String(error);
 			auditLog({
-				ts: new Date().toISOString(), tool: TOOL_NAME, source: "self-report", requested: `${KNOWLEDGE_DIRECTORY}/`, resolved: null,
+				ts: new Date().toISOString(), tool: TOOL_NAME, source: auditSource(input), requested: `${KNOWLEDGE_DIRECTORY}/`, resolved: null,
 				sha256: null, outcome: "knowledge-log-prepare-failed", error: redactSecrets(detail).text,
 			});
 			return knowledgeFailure("knowledge-recorder-unavailable", "The knowledge log could not be prepared. Nothing was recorded.");
