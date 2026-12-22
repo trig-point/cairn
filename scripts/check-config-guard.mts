@@ -875,18 +875,22 @@ function repositoryPathKey(filePath: string): string {
   const absolutePath = resolve(repositoryRoot, filePath);
   return relative(repositoryRoot, absolutePath).split(windowsPathSeparator).join("/");
 }
-export function listSourcePaths(root = repositoryRoot, includeUntracked = true): string[] {
-  const untrackedOptions = includeUntracked ? ["--others", "--exclude-standard"] : [];
-  const gitOutput = execFileSync("git", ["ls-files", "-z", "--cached", ...untrackedOptions], {
-    cwd: root,
+function readGitListing(listOptions: readonly string[]): string {
+  return execFileSync("git", ["ls-files", "-z", ...listOptions], {
+    cwd: repositoryRoot,
     encoding: "utf8",
     windowsHide: true,
   });
-  const sourcePaths = gitOutput
+}
+export function listSourcePaths(includeUntracked = true, gitListing = readGitListing): string[] {
+  const untrackedOptions = includeUntracked ? ["--others", "--exclude-standard"] : [];
+  const sourcePaths = gitListing(["--cached", ...untrackedOptions])
     .split("\0")
     .filter((filePath) => filePath.length > 0)
+    // Git lists an untracked nested checkout as its folder, which cannot be read as a file.
+    .filter((filePath) => !filePath.endsWith("/"))
     .filter((filePath) => !isFixturePath(filePath))
-    .filter((filePath) => existsSync(resolve(root, filePath)));
+    .filter((filePath) => existsSync(resolve(repositoryRoot, filePath)));
   // A merge conflict lists one path once per index stage.
   return [...new Set(sourcePaths)].sort();
 }
@@ -1023,7 +1027,7 @@ export function readBaseBaseline(root = repositoryRoot, explicitBaseRef?: string
 }
 function runRepositoryScan(regenerate = false): void {
   // The committed baseline must not gain a row from a file git does not track.
-  const sourcePaths = listSourcePaths(repositoryRoot, !regenerate);
+  const sourcePaths = listSourcePaths(!regenerate);
   if (sourcePaths.length === 0) throw new Error("config guard scanned zero files");
   assertAllowlistPathsAreScanned(sourcePaths);
   const scanResult = scanSourcePaths(sourcePaths, true);

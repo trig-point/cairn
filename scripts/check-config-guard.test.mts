@@ -1,9 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import { listSourcePaths, scanSourceTexts } from "./check-config-guard.mts";
 
 const host = ["relay", "example", "com"].join(".");
@@ -50,34 +46,26 @@ void test("owner identity sentinel tokens produce owner identity hits", () => {
   ]);
 });
 
-function createRepository(context: TestContext): { root: string; git: (argumentsList: string[], input?: string) => string } {
-  const root = mkdtempSync(join(tmpdir(), "config-guard-"));
-  context.after(() => rmSync(root, { recursive: true, force: true }));
-  const git = (argumentsList: string[], input?: string) => execFileSync("git", argumentsList, { cwd: root, encoding: "utf8", input, windowsHide: true }).trim();
-  git(["init", "--quiet"]);
-  return { root, git };
+// Paths here exist in the repository, because the listing drops a path with no file behind it.
+function gitListing(listOptions: readonly string[]): string {
+  const tracked = listOptions.includes("--cached") ? ["package.json"] : [];
+  const untracked = listOptions.includes("--others") ? ["AGENTS.md"] : [];
+  const ignored = listOptions.includes("--others") && !listOptions.includes("--exclude-standard") ? ["README.md"] : [];
+  return [...tracked, ...untracked, ...ignored, ""].join("\0");
 }
 
-void test("a new untracked file is listed and an ignored file is not", context => {
-  const { root } = createRepository(context);
-  writeFileSync(join(root, ".gitignore"), "ignored.txt\n");
-  writeFileSync(join(root, "new.txt"), host);
-  writeFileSync(join(root, "ignored.txt"), host);
-  assert.deepEqual(listSourcePaths(root), [".gitignore", "new.txt"]);
+void test("the check lists untracked files and asks git to leave out ignored ones", () => {
+  assert.deepEqual(listSourcePaths(true, gitListing), ["AGENTS.md", "package.json"]);
 });
 
-void test("the listing for the baseline leaves out untracked files", context => {
-  const { root, git } = createRepository(context);
-  writeFileSync(join(root, "added.txt"), host);
-  git(["add", "added.txt"]);
-  writeFileSync(join(root, "scratch.txt"), host);
-  assert.deepEqual(listSourcePaths(root, false), ["added.txt"]);
+void test("the listing for the baseline asks git for tracked files only", () => {
+  assert.deepEqual(listSourcePaths(false, gitListing), ["package.json"]);
 });
 
-void test("a path in a merge conflict is listed once", context => {
-  const { root, git } = createRepository(context);
-  writeFileSync(join(root, "conflict.txt"), host);
-  const blob = git(["hash-object", "-w", "conflict.txt"]);
-  git(["update-index", "--index-info"], [1, 2, 3].map(stage => `100644 ${blob} ${stage}\tconflict.txt\n`).join(""));
-  assert.deepEqual(listSourcePaths(root), ["conflict.txt"]);
+void test("a path git lists twice is listed once", () => {
+  assert.deepEqual(listSourcePaths(true, () => "package.json\0package.json\0"), ["package.json"]);
+});
+
+void test("an untracked nested checkout is left out", () => {
+  assert.deepEqual(listSourcePaths(true, () => "package.json\0scripts/\0"), ["package.json"]);
 });
