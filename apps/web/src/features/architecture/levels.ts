@@ -163,11 +163,16 @@ export function validateArchitectureSearch(search: Record<string, unknown>): Arc
   return { ...(level === undefined ? {} : { level }), ...(box === undefined ? {} : { box }) };
 }
 
-/** Opening a box with children shows them; opening any other box selects it. */
-export function openBox(model: ArchitectureModel, view: ArchitectureView, id: string): ArchitectureView {
+/** Choosing a box selects it on the current level, whether or not it has parts. */
+export function selectBox(model: ArchitectureModel, view: ArchitectureView, id: string): ArchitectureView {
   const box = boxById(model, id);
-  if (box === undefined) return view;
-  return hasChildren(model, id) ? { level: box, selected: null } : { level: view.level, selected: box };
+  return box === undefined ? view : { level: view.level, selected: box };
+}
+
+/** The level showing a box's children; a box without any leaves the view as it is. */
+export function openParts(model: ArchitectureModel, view: ArchitectureView, id: string): ArchitectureView {
+  const box = boxById(model, id);
+  return box === undefined || !hasChildren(model, id) ? view : { level: box, selected: null };
 }
 
 /** Every connection touching the box or anything inside it, each as stored, with the box's own side first. */
@@ -191,4 +196,11 @@ export function connectionsOf(model: ArchitectureModel, box: Box): { readonly ou
 /** The open boxes from the system level down to this level, for the breadcrumb. */
 export function trail(model: ArchitectureModel, level: Box | null): Box[] {
   return level === null ? [] : ancestry(model, level).reverse();
+}
+
+/** The coarser level at `index` of the trail (-1 is the system level), with the box that leads back down selected. */
+export function crumbSearch(crumbs: readonly Box[], index: number): ArchitectureSearch {
+  const level = crumbs[index];
+  const box = crumbs[index + 1];
+  return { ...(level === undefined ? {} : { level: level.id }), ...(box === undefined ? {} : { box: box.id }) };
 }

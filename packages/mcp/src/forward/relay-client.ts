@@ -6,7 +6,7 @@
 import {connect, type Socket} from "node:net";
 
 import {retryConnect, type RetryClock} from "@cairn/contract/connect-retry";
-import {KNOWLEDGE_RECORD_UPGRADE_REQUIRED, MAX_CORPUS_READ_REPLY_BYTES, parseCorpusReadLocalReply, parseCorpusRelayLocalReply, type CorpusReadLocalRequest, type CorpusRelayLocalReply, type CorpusRelayLocalRequest} from "@cairn/contract/fleet";
+import {KNOWLEDGE_READ_UPGRADE_REQUIRED, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, MAX_CORPUS_READ_REPLY_BYTES, parseCorpusReadLocalReply, parseCorpusRelayLocalReply, type CorpusReadLocalRequest, type CorpusRelayLocalReply, type CorpusRelayLocalRequest} from "@cairn/contract/fleet";
 
 import type {RelayTarget} from "./route.ts";
 
@@ -101,6 +101,11 @@ function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | C
 				if ("type" in request && !("type" in JSON.parse(line))) {
 					const localReply = parseCorpusRelayLocalReply(line);
 					if (localReply.sent || localReply.operationId !== undefined || localReply.result.outcome !== "error") throw new Error("Unexpected write reply to a corpus read");
+					// An older connector on this machine rejects the tool name itself.
+					if (request.tool === "knowledge_read" && localReply.result.message.startsWith("Uplink corpus read frame field tool is not one of ")) {
+						finish({ok: false, sent: false, code: KNOWLEDGE_READ_UPGRADE_REQUIRED, message: "Upgrade this machine's connector to read knowledge. Nothing was sent."});
+						return;
+					}
 					finish({ok: false, sent: false, code: localReply.result.code, message: localReply.result.message});
 					return;
 				}

@@ -41,6 +41,8 @@ export type SessionObserverOptions = Readonly<{
   queue: BoundedFrameQueue;
   budget: ReobserveBudget;
   onFailure: (reason: string) => void;
+  /** Read before every observe, overflow ones included; a reason fails the session unobserved. */
+  refusal?: () => Promise<string | undefined>;
   /** Where an overflow reports the depth it actually reached, which is otherwise unobservable. */
   onDiagnostic?: (message: string) => void;
   /** Where an observation this observer could not release is reported, so a leak stays countable. */
@@ -264,6 +266,12 @@ export class SessionObserver {
         `no full frame for ${this.options.target} within ${this.options.baselineTimeoutMs} ms after a ${reason} re-observe`,
       );
     }, this.options.baselineTimeoutMs);
+    if (this.options.refusal !== undefined) {
+      const refused = await this.options.refusal();
+      if (refused !== undefined && epochAtOpen === this.observationEpoch) this.failLoudly(refused);
+      // A newer re-observe, a close or a failure has already settled this attempt's baseline.
+      if (epochAtOpen !== this.observationEpoch || this.closed || this.failed) return await baseline;
+    }
     this.observation = this.observationFactory(
       {
         socketPath: this.options.daemonSocketPath,

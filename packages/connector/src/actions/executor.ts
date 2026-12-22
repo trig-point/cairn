@@ -3,6 +3,8 @@ import type { ReviewRoundCheckpointResult } from "@cairn/contract";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
 import { GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
+import type { TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult } from "@cairn/contract/fleet";
+import { listTerminals, terminalEnvironment, terminalLabel } from "../terminals.ts";
 import { AGY_PATH_KEY } from "@cairn/host-service";
 import { GeminiGatewayAcpRefusal, hasGeminiChildEnvironment } from "../gemini-launch-env.ts";
 import type { UnroutedGemini } from "./unrouted-gemini.ts";
@@ -342,6 +344,10 @@ export type ActionExecutorOptions = Readonly<{
   unroutedGemini?: UnroutedGemini | undefined;
   hasGeminiChildEnvironment?: typeof hasGeminiChildEnvironment;
   platform?: NodeJS.Platform;
+  /** What terminal.open reads to decide a Windows pane's gh login; tests supply their own. */
+  environment?: NodeJS.ProcessEnv;
+  /** Panes whose terminal was read for typing, valued by daemon generation and terminal; the owner drops ended panes. */
+  checkedTerminals?: Map<string, string>;
   clock?: MonotonicClock;
   /** Stamps the resize log lines; the monotonic clock above has no calendar meaning. */
   wallClock?: () => Date;
@@ -512,7 +518,9 @@ type ActionResult =
   | PromptActionResult
   | DirectoryListActionResult
   | DirectoryResolveActionResult
-  | AgentSessionsListActionResult;
+  | AgentSessionsListActionResult
+  | TerminalOpenActionResult
+  | TerminalListActionResult;
 
 type FailureDisposition =
   | Readonly<{ kind: "expiry" }>
@@ -687,6 +695,8 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "gateway.key.issue": new Map(),
   "gateway.key.store": new Map(),
   "gateway.keys.reconcile": new Map(),
+  "terminal.open": new Map(),
+  "terminal.list": new Map(),
 };
 const INBOX_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["corpus.inbox", "corpus.promote", "corpus.discard"]);
 const TRANSCRIPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["transcript.read", "transcript.item.read"]);
@@ -699,6 +709,7 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   "pane.read",
   "corpus.approval.read",
   "review-round.checkpoint",
+  "terminal.list",
 ]);
 
 /** Some relayed `internal` messages report that nothing was published, which would contradict the unconfirmed record. */
@@ -736,6 +747,7 @@ export class ActionExecutor {
   // Per pane: resizes still running and the sequence number of the latest one started. Kept after
   // the count returns to zero, so a resize that began and ended during a read is still seen.
   private readonly resizesByPane = new Map<string, PaneResizes>();
+  private readonly checkedTerminals: Map<string, string>;
   private resizeStarts = 0;
   private readonly reviewRoundCheckpoint: ActionExecutorOptions["reviewRoundCheckpoint"];
   private readonly reviewRoundWrite: ActionExecutorOptions["reviewRoundWrite"];
@@ -769,6 +781,7 @@ export class ActionExecutor {
   private fence: ActionExecutorOptions["fence"];
   private readonly supportedActions: ReadonlySet<UplinkActionName>;
   private readonly platform: NodeJS.Platform;
+  private readonly environment: NodeJS.ProcessEnv;
   private readonly clock: MonotonicClock;
   private readonly wallClock: () => Date;
   private readonly readLaunchProcessClockMs: () => Promise<number | undefined>;
@@ -864,6 +877,8 @@ export class ActionExecutor {
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)),
     );
     this.platform = options.platform ?? process.platform;
+    this.environment = options.environment ?? process.env;
+    this.checkedTerminals = options.checkedTerminals ?? new Map<string, string>();
     this.clock = options.clock ?? monotonicNowMs;
     this.wallClock = options.wallClock ?? (() => new Date());
     const resolution = START_TIME_RESOLUTION_MS.posix;
@@ -909,7 +924,8 @@ export class ActionExecutor {
       this.onDiagnostic("directory.list not advertised: connector.paths.spawnRoot is unset");
     }
     return [...this.supportedActions].filter(
-      (actionName) => actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.start.attempt"
+      (actionName) => actionName !== "terminal.open" && actionName !== "terminal.list"
+        && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.start.attempt"
         && actionName !== "bulk-move.hold" && actionName !== "review-round.write" && actionName !== "review-round.checkpoint"
         && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save"
         && (!["directory.list", "directory.resolve"].includes(actionName) || hasConfiguredRoot)
@@ -954,6 +970,7 @@ export class ActionExecutor {
     const bulkMoveHold = control ? this.bulkMoveHold() : undefined;
     return {
       capabilities: this.advertisedActions(),
+      terminals: this.supportedActions.has("terminal.open"),
       reviewRoundCheckpoint: control && this.supportedActions.has("review-round.checkpoint"),
       reviewRoundWrite: control && this.supportedActions.has("review-round.write") && (this.reviewRoundWrite?.available?.() ?? true),
       supportsManagedStarts: this.supportedActions.has("agent.start.attempt"),
@@ -1216,12 +1233,18 @@ export class ActionExecutor {
         return await this.executePaneReadiness(entry);
       case "pane.read":
         return await this.executePaneRead(entry);
+      case "terminal.open":
+        return await this.executeTerminalOpen(entry, entry.request.payload);
+      case "terminal.list":
+        return await this.executeTerminalList(entry, entry.request.payload);
       case "pane.input":
         await this.requestDaemon(
           entry,
           "pane.send_text",
           { pane_id: entry.request.payload.paneId, text: entry.request.payload.text },
           "ok",
+          undefined,
+          this.typingCheck(entry, entry.request.payload.paneId, entry.request.payload.expectedTerminalId),
         );
         return { accepted: true };
       case "agent.prompt":
@@ -1232,6 +1255,8 @@ export class ActionExecutor {
           "pane.send_keys",
           { pane_id: entry.request.payload.paneId, keys: [...entry.request.payload.keys] },
           "ok",
+          undefined,
+          this.typingCheck(entry, entry.request.payload.paneId, entry.request.payload.expectedTerminalId),
         );
         return { accepted: true };
       case "pane.close":
@@ -1571,18 +1596,65 @@ export class ActionExecutor {
     });
   }
 
+  private async executeTerminalOpen(entry: PendingAction, { id, workingDirectory }: TerminalOpenActionPayload): Promise<TerminalOpenActionResult> {
+    const env = terminalEnvironment(this.platform, this.environment);
+    const result = await this.requestDaemon(entry, "workspace.create",
+      { cwd: workingDirectory, label: terminalLabel(id), focus: false, ...(env === undefined ? {} : { env }) }, "workspace_created");
+    const rootPane = requireRecord(result.root_pane, "workspace.create root_pane");
+    return {
+      workspaceId: requireString(requireRecord(result.workspace, "workspace.create workspace"), "workspace_id", "workspace.create workspace"),
+      paneId: requireString(rootPane, "pane_id", "workspace.create root_pane"),
+      terminalId: requireString(rootPane, "terminal_id", "workspace.create root_pane"),
+    };
+  }
+
+  private async executeTerminalList(entry: PendingAction, { panes }: TerminalListActionPayload): Promise<TerminalListActionResult> {
+    const { workspaces } = await this.requestDaemon(entry, "workspace.list", {}, "workspace_list", undefined, { readOnly: true });
+    const listed = await this.requestDaemon(entry, "pane.list", {}, "pane_list", undefined, { readOnly: true });
+    return listTerminals(workspaces, listed.panes, panes);
+  }
+
+  private async requireExpectedTerminal(entry: PendingAction, paneId: string, expected: string): Promise<void> {
+    let current: string;
+    try {
+      current = await this.readPaneTerminalId(entry, paneId);
+    } catch (error: unknown) {
+      if (error instanceof HerdrDaemonResponseError && error.daemonError.code === "pane_not_found") {
+        throw new ActionRefusalError("not-found", "The terminal's pane is gone");
+      }
+      throw error;
+    }
+    if (current !== expected) throw new ActionRefusalError("not-found", "Another terminal holds this pane");
+  }
+
+  private typingCheck(entry: PendingAction, paneId: string, expected: string | undefined): Readonly<{ beforeWrite: () => Promise<void> }> | undefined {
+    const checked = `${entry.request.daemonGeneration} ${expected}`;
+    if (expected === undefined || this.checkedTerminals.get(paneId) === checked) return undefined;
+    return { beforeWrite: async () => {
+      // A pane that ends during the read drops this marker, so its result is not kept.
+      const reading = `reading ${entry.request.requestId}`;
+      this.checkedTerminals.set(paneId, reading);
+      await this.requireExpectedTerminal(entry, paneId, expected);
+      if (this.checkedTerminals.get(paneId) === reading) this.checkedTerminals.set(paneId, checked);
+    } };
+  }
+
   /**
    * Herdr's Windows close opens each pane process without terminate rights, so only the console
    * close ends them and a slow one outlives it (CAI-3851). The tree read first is ended by identity.
    */
   private async closePane(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "pane.close" }>["payload"]): Promise<AcceptedActionResult & Readonly<{ processCapture?: PaneProcessesActionResult }>> {
     const processTable = this.processTable;
-    const { paneId } = payload;
+    const { paneId, expectedTerminalId } = payload;
+    // The tree read below picks processes to end, so a replaced pane is refused before it.
+    if (processTable?.platform === "windows" && expectedTerminalId !== undefined) await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
     const { tree, processCapture } = processTable?.platform === "windows"
       ? await this.paneTreeBeforeClose(entry, paneId, processTable, payload.processCapture) ?? {}
       : {};
-    const hooks = payload.requireEmpty === true ? {
+    const hooks = payload.requireEmpty === true || expectedTerminalId !== undefined ? {
       beforeWrite: async () => {
+        if (expectedTerminalId !== undefined) await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
+        if (payload.requireEmpty !== true) return;
         const occupancy = await this.readPaneOccupancy(entry, paneId, { readOnly: true });
         if (occupancy.status !== "empty") {
           throw new ActionRefusalError("busy", "Pane is not confirmed empty.");
@@ -1591,6 +1663,7 @@ export class ActionExecutor {
     } : undefined;
     await this.requestDaemon(entry, "pane.close", { pane_id: paneId }, "ok", undefined, hooks);
     this.codexLaunches.delete(paneId);
+    this.checkedTerminals.delete(paneId);
     try { this.profileBindings(entry)?.forgetProfiles([paneId]); }
     catch (error: unknown) { this.onDiagnostic("Could not retire the closed pane's profile receipt.", error); }
     if (processTable !== undefined && tree !== undefined) {
@@ -1879,7 +1952,7 @@ export class ActionExecutor {
       );
     }
     this.assertRunnable(entry);
-    const { paneId, columns, rows, occupant } = request.payload;
+    const { paneId, columns, rows, occupant, expectedTerminalId } = request.payload;
     // The admission runs inside the debounce window's far end, so the entry is re-checked against
     // a cancel or a fence raise that arrived while the window was open.
     let outcome;
@@ -1890,7 +1963,8 @@ export class ActionExecutor {
     resizes.latestStart = start;
     resizes.running.add(start);
     try {
-      outcome = await resizePane({ paneId, columns, rows, occupant }, {
+      outcome = await resizePane({ paneId, columns, rows,
+        ...(expectedTerminalId === undefined ? { occupant } : { expectedTerminalId }) }, {
         admit: () => this.admit(entry),
         onAdmitted: () => {
           entry.sent = true;
@@ -5060,7 +5134,8 @@ export class ActionExecutor {
     if (request.action !== "pane.read") {
       throw new ActionRefusalError("internal", "pane.read received the wrong action");
     }
-    const { paneId, source, lines } = request.payload;
+    const { paneId, source, lines, expectedTerminalId } = request.payload;
+    if (expectedTerminalId !== undefined) await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
     if (source === "recent") {
       return await this.readRecentRows(entry, paneId, lines);
     }
@@ -5410,12 +5485,14 @@ export class ActionExecutor {
               && this.conflictsWithManagedLaunch(entry, params)) {
               return { kind: "busy" };
             }
-            if (method === "workspace.create" && this.startAttempts !== undefined && this.startAttempts.sourceHold() !== null) {
+            // A plain terminal runs no agent, so neither the relay nor a bulk move holds it.
+            const startsAgentPane = method === "workspace.create" && entry.request.action !== "terminal.open";
+            if (startsAgentPane && this.startAttempts !== undefined && this.startAttempts.sourceHold() !== null) {
               return { kind: "source-held" };
             }
             if (hooks?.admitProfile?.() === false) return { kind: "profile-unverified" };
             if (entry.deadline.expired()) return { kind: "budget-expired" };
-            if ((hooks?.requireGitHubLane === true || method === "workspace.create") && this.githubLaneReady?.() === false) {
+            if ((hooks?.requireGitHubLane === true || startsAgentPane) && this.githubLaneReady?.() === false) {
               return { kind: "daemon-refused" };
             }
             if (hooks?.consumeAttempt?.() === false) return { kind: "not-authorized" };

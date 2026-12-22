@@ -213,7 +213,7 @@ sequenceDiagram
   MC-->>M: result
 ```
 
-The member MCP forwards the twelve read tools listed in `CORPUS_READ_TOOL_NAMES`
+The member MCP forwards the thirteen read tools listed in `CORPUS_READ_TOOL_NAMES`
 (`packages/contract/src/corpus-mcp-tools.ts`) through `createForwardRead`
 (`packages/mcp/src/forward/forward-read.ts`). The sidecar's `CorpusReadRouter` routes them to the
 host connector (`packages/sidecar/src/corpus-read/index.ts`). The connector keeps one MCP read

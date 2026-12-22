@@ -28,6 +28,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["cockpit_handoff", ["summary"]],
 	["create_handoff", ["relative_path", "content", "scope", "summary"]],
 	["index_status", []],
+	["knowledge_read", ["topic"]],
 	["knowledge_record", ["subject", "event", "level", "evidence", "context"]],
 ];
 
@@ -59,7 +60,7 @@ try {
 		assert.equal(schema.type, "object", name);
 		assert.deepEqual([...(schema.required ?? [])].sort(), [...required].sort(), `${name}: required fields`);
 		for (const field of required) {
-			const fieldType = name === "knowledge_record" && field === "context" ? "object" : "string";
+			const fieldType = name === "knowledge_read" || name === "knowledge_record" && field === "context" ? "object" : "string";
 			if (name === "knowledge_record" && field === "subject") {
 				const subject = schema.properties?.subject;
 				assert.ok(subject && "oneOf" in subject && Array.isArray(subject.oneOf), "knowledge_record.subject distinguishes topics and terms");

@@ -55,6 +55,26 @@
   white-space: nowrap;
 }
 
+.diagram-card-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.diagram-card-head .diagram-card-title {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Stays within the title's line, so a card with an action is no taller. */
+.diagram-card-action {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: var(--step--1);
+  line-height: 1.2;
+}
+
 .diagram-card-description {
   display: -webkit-box;
   margin: 2px 0 0;
