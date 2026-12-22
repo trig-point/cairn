@@ -16,8 +16,9 @@ import {
   type ChatSessionController,
   type ChatSessionState,
 } from "./controller.ts";
-import { AgentMarkdown } from "./AgentMarkdown.tsx";
-import { useGlossarySource } from "./GlossaryPopover.tsx";
+import { AgentMarkdown } from "@cairn/chat-view/AgentMarkdown";
+import { useGlossarySource } from "@cairn/chat-view/GlossaryPopover";
+import { useTicketFactsSource } from "@cairn/chat-view/TicketLink";
 import { ChatFooter } from "./ChatFooter.tsx";
 import { chatTextSizeStyle, DEFAULT_CHAT_TEXT_SIZE, useChatTextSize, type ChatTextSize } from "./chatTextSize.ts";
 import type { ChatSentPrompt } from "./echo.ts";
@@ -358,6 +359,7 @@ const ChatItemRow = memo(function ChatItemRow({
   teamKeys: LinearTeamKeysResponse | undefined;
 }): React.JSX.Element {
   const glossary = useGlossarySource();
+  const ticketFacts = useTicketFactsSource();
   if (item.kind === "divider") {
     return <DividerRow item={item} />;
   }
@@ -381,7 +383,7 @@ const ChatItemRow = memo(function ChatItemRow({
           <span className="font-semibold text-ink">{agentName}</span>
           <time className="font-mono text-ink-2">{time}</time>
         </div>
-        <AgentMarkdown githubRepo={githubRepo} glossary={glossary} teamKeys={teamKeys} text={item.text} />
+        <AgentMarkdown githubRepo={githubRepo} glossary={glossary} teamKeys={teamKeys} text={item.text} ticketFacts={ticketFacts} />
         <ClipNote item={item} />
         {item.abandoned ? <span className="text-step--1 text-ink-2">abandoned</span> : null}
       </div>

@@ -6,6 +6,7 @@ import type { AgentStateMessage, ClientMessage, ServerMessage } from "@cairn/con
 import type { TerminalListActionResult, TerminalOpenActionResult, TerminalPaneRef } from "@cairn/contract/fleet";
 import { isLiveOperator } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
+import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import type { FeedConsumer } from "./feed/consumer.ts";
 import type { AgentFeedMessage } from "./feed/types.ts";
 import type { RouterHandlerContext } from "./router/router.ts";
@@ -145,7 +146,7 @@ export class TerminalRecord {
 
   /** `asked` and `startedAt` are from before the list was sent, so a newer row is left alone. */
   public applyList(asked: readonly TerminalRow[], startedAt: number, result: TerminalListActionResult,
-    occupied: (paneId: string) => boolean = () => false): void {
+    occupied: (paneId: string, terminalId: string) => boolean = () => false): void {
     for (const before of asked) {
       const row = this.#rows.get(before.id);
       if (row === undefined) continue;
@@ -155,11 +156,16 @@ export class TerminalRecord {
         else if (startedAt > before.openDeadline) this.#delete(row.id);
         continue;
       }
-      const pane = result.panes.find((entry) => entry.paneId === row.paneId)?.state;
+      const answer = result.panes.find((entry) => entry.paneId === row.paneId);
+      if (answer?.movedTo !== undefined) {
+        this.markOpen(row.id, { ...answer.movedTo, terminalId: row.terminalId });
+        continue;
+      }
+      const pane = answer?.state;
       if (marker === undefined) {
         // "replaced" is a restarted Herdr: the shell may be the same one, so only "gone" removes a row.
         // A row the feed still holds would reach everyone once its pane is no longer recorded.
-        if (pane === "gone" && !occupied(row.paneId)) this.#delete(row.id);
+        if (pane === "gone" && !occupied(row.paneId, row.terminalId)) this.#delete(row.id);
       } else if (pane === "replaced" && marker.paneId === row.paneId && marker.workspaceId === row.workspaceId) {
         this.markOpen(row.id, marker);
       }
@@ -181,8 +187,11 @@ export type TerminalProtectionOptions = Readonly<{
   authority: Pick<MachineAuthorityRegistry, "dispatch" | "onFenceAcknowledged">;
   holdsLiveOperator: (ownerId: string) => boolean;
   diagnostics: (message: string) => void;
+  /** The budget of one list, and the wait before a machine with a pending row is asked again. */
   listDeadlineMs: number;
   nowMs?: (() => number) | undefined;
+  /** Returns its own cancel. */
+  timer?: FenceReadinessTimer | undefined;
 }>;
 
 /** Every field by which a client message can name a pane, whatever its type. */
@@ -207,6 +216,8 @@ export class TerminalProtection {
   readonly #options: TerminalProtectionOptions;
   /** Machines with a list in flight, and the one that follows it when another was asked for meanwhile. */
   readonly #listing = new Map<string, { done: Promise<void>; next?: Promise<void> }>();
+  /** The repeat waiting for each machine that has a pending row. */
+  readonly #repeats = new Map<string, () => void>();
 
   public constructor(options: TerminalProtectionOptions) {
     this.#options = options;
@@ -214,10 +225,26 @@ export class TerminalProtection {
     options.authority.onFenceAcknowledged((nodeId) => { void this.reconcile(nodeId); });
     // The last agent leaving a recorded pane is what lets a kept record row go.
     options.feed.subscribe(({ nodeId, message }) => {
-      if (message.type === "agent.gone" && options.record.rows(nodeId)?.some((row) => row.paneId === message.paneId)) {
+      if (message.type === "agent.gone"
+        // By terminal ID too: after a move the feed can still have held the agent at the old pane.
+        && options.record.rows(nodeId)?.some((row) => row.paneId === message.paneId || row.terminalId === message.agentId)) {
+        void this.reconcile(nodeId);
+      } else if (message.type === "agent.state"
+        // A terminal shown away from its recorded pane has moved: the row follows, for the operator's own messages.
+        && options.record.rows(nodeId)?.some((row) => row.terminalId === message.agentId && row.paneId !== message.paneId)) {
         void this.reconcile(nodeId);
       }
     });
+  }
+
+  /** Nothing else is sure to ask while an open's pane is unknown, so the machine is asked until it is. */
+  #repeatWhilePending(nodeId: string, connected: boolean): void {
+    this.#repeats.get(nodeId)?.();
+    this.#repeats.delete(nodeId);
+    // A machine that is not connected is asked once its fence is acknowledged again.
+    if (!connected || this.#options.record.rows(nodeId)?.some((row) => row.state === "pending") !== true) return;
+    const timer = this.#options.timer ?? unrefTimer;
+    this.#repeats.set(nodeId, timer(() => { void this.reconcile(nodeId); }, this.#options.listDeadlineMs));
   }
 
   /** The one check for a request: the refusal to send, or undefined to let it through. */
@@ -242,7 +269,7 @@ export class TerminalProtection {
     // A name that resolves to nothing is unknown, not clear, while the record cannot be read.
     if (rows === undefined) return namesAPane(names) ? refused("terminal record unreadable") : undefined;
     const hit = this.#targets(names, context)
-      .find((target) => rows.some((row) => row.nodeId === target.nodeId && row.paneId === target.paneId));
+      .find((target) => this.#terminalPane(rows, target.nodeId, target.paneId));
     if (hit !== undefined) {
       void this.reconcile(hit.nodeId);
       return refused(`pane ${hit.paneId} on ${hit.nodeId} is a plain terminal`);
@@ -290,14 +317,27 @@ export class TerminalProtection {
     return found;
   }
 
-  #occupied(nodeId: string, paneId: string): boolean {
-    return this.#options.feed.getRoster().some((entry) => entry.nodeId === nodeId && entry.message.paneId === paneId);
+  /** Whether the feed still has an agent in a row's pane, or one with its terminal ID anywhere on the machine. */
+  #occupied(nodeId: string, paneId: string, terminalId: string): boolean {
+    return this.#options.feed.getRoster().some((entry) => entry.nodeId === nodeId
+      && (entry.message.paneId === paneId || entry.message.agentId === terminalId));
+  }
+
+  /**
+   * A row names the pane, or the agent there runs in a row's terminal: a feed row's agentId is its terminal ID.
+   * A feed message passes its own agentId, so that the answer does not wait for the roster.
+   */
+  #terminalPane(rows: readonly TerminalRow[], nodeId: string, paneId: string, agentId?: string): boolean {
+    const agents = agentId !== undefined ? [agentId] : this.#options.feed.getRoster()
+      .filter((entry) => entry.nodeId === nodeId && entry.message.paneId === paneId).map((entry) => entry.message.agentId);
+    return rows.some((row) => row.nodeId === nodeId
+      && (row.paneId === paneId || (row.terminalId !== null && agents.includes(row.terminalId))));
   }
 
   /** Whether what runs in a pane is kept from everyone but the operator; an unreadable record keeps all of it. */
-  public hidesPane(nodeId: string, paneId: string): boolean {
+  public hidesPane(nodeId: string, paneId: string, agentId?: string): boolean {
     const rows = this.#options.record.rows(nodeId);
-    return rows === undefined || rows.some((row) => row.paneId === paneId);
+    return rows === undefined || this.#terminalPane(rows, nodeId, paneId, agentId);
   }
 
   /** Whether a lease frame names an agent in a terminal. An agent that cannot be found may be one. */
@@ -319,7 +359,8 @@ export class TerminalProtection {
     const shown = new Map<string, FeedShown>();
     const toldUnreadable = new Map<string, boolean>();
     const unreadable = (nodeId: string) => !isLiveOperator(context) && record.rows(nodeId) === undefined;
-    const hidden = (nodeId: string, paneId: string) => !isLiveOperator(context) && this.hidesPane(nodeId, paneId);
+    const hidden = (nodeId: string, paneId: string, agentId: string) =>
+      !isLiveOperator(context) && this.hidesPane(nodeId, paneId, agentId);
     /** Takes back a row that was public; one sent with its pane already hidden went to an operator, and stays. */
     const takeBack = (key: string): void => {
       const row = shown.get(key);
@@ -333,7 +374,7 @@ export class TerminalProtection {
       for (const { nodeId, message } of feed.getRoster()) {
         if (nodeId !== machine) continue;
         const sent = shown.has(JSON.stringify([nodeId, message.occurrenceId]));
-        if (sent === hidden(nodeId, message.paneId)) deliver(nodeId, message);
+        if (sent === hidden(nodeId, message.paneId, message.agentId)) deliver(nodeId, message);
       }
     };
     const deliverStatus = (nodeId: string, message: Extract<Parameters<FeedView["deliver"]>[1], { type: "agent.feed.status" }>): void => {
@@ -355,22 +396,22 @@ export class TerminalProtection {
       }
       const key = JSON.stringify([nodeId, message.occurrenceId]);
       if (message.type === "agent.gone") {
-        if (shown.delete(key) || (!unreadable(nodeId) && !hidden(nodeId, message.paneId))) send({ ...message, nodeId });
+        if (shown.delete(key) || (!unreadable(nodeId) && !hidden(nodeId, message.paneId, message.agentId))) send({ ...message, nodeId });
         return;
       }
       if (unreadable(nodeId)) return;
-      if (hidden(nodeId, message.paneId)) {
+      if (hidden(nodeId, message.paneId, message.agentId)) {
         takeBack(key);
         return;
       }
       const { agentId, sessionId, paneId, occurrenceId } = message;
-      shown.set(key, { nodeId, agentId, sessionId, paneId, occurrenceId, operatorOnly: this.hidesPane(nodeId, paneId) });
+      shown.set(key, { nodeId, agentId, sessionId, paneId, occurrenceId, operatorOnly: this.hidesPane(nodeId, paneId, agentId) });
       send({ ...message, nodeId });
     };
     const stop = record.onChange(() => {
       // An operator's shown rows are marked, so an expired sign-in does not take them back.
       if (isLiveOperator(context)) {
-        for (const row of shown.values()) row.operatorOnly = this.hidesPane(row.nodeId, row.paneId);
+        for (const row of shown.values()) row.operatorOnly = this.hidesPane(row.nodeId, row.paneId, row.agentId);
         return;
       }
       for (const status of feed.getFeedStatuses()) {
@@ -390,7 +431,7 @@ export class TerminalProtection {
   /** Whether someone who is not an operator may act on a pane; an unreadable record says no. */
   public paneOpenToOthers(nodeId: string, paneId: string, use: string): boolean {
     const rows = this.#options.record.rows(nodeId);
-    if (rows !== undefined && !rows.some((row) => row.paneId === paneId)) return true;
+    if (rows !== undefined && !this.#terminalPane(rows, nodeId, paneId)) return true;
     this.#options.diagnostics(`Refused ${use} to pane ${paneId} on ${nodeId}: `
       + (rows === undefined ? "terminal record unreadable" : "it is a plain terminal"));
     // Deferred: a write is checked from inside dispatch, which the list goes through too.
@@ -416,6 +457,7 @@ export class TerminalProtection {
     const asked = record.rows(nodeId) ?? [];
     if (asked.length === 0) return;
     const reportFailure = (reason: string) => diagnostics(`Terminal list on ${nodeId} failed: ${reason}`);
+    let connected = true;
     try {
       const startedAt = nowMs();
       const panes: TerminalPaneRef[] = asked.flatMap((row) => row.state === "open"
@@ -423,11 +465,14 @@ export class TerminalProtection {
       const outcome = authority.dispatch(nodeId,
         { sessionKey: { nodeId, sessionId: "terminal.list" }, ownerId: "terminal.list", epoch: 0 },
         "terminal.list", { panes }, { deadline: Deadline.after(listDeadlineMs, monotonicNowMs), mutation: false });
-      if (outcome.kind === "refused") reportFailure(outcome.reason);
+      if (outcome.kind === "refused") {
+        connected = outcome.reason !== "not-connected";
+        reportFailure(outcome.reason);
+      }
       else {
         const { settlement } = await outcome.settled;
         if (settlement.outcome === "ok") {
-          record.applyList(asked, startedAt, settlement.result, (paneId) => this.#occupied(nodeId, paneId));
+          record.applyList(asked, startedAt, settlement.result, (paneId, terminalId) => this.#occupied(nodeId, paneId, terminalId));
         }
         else if (settlement.outcome === "unsupported") reportFailure(`Update Cairn on ${nodeId}`);
         else reportFailure(settlement.outcome === "unknown" ? settlement.cause : reasonCode(settlement.reason));
@@ -435,8 +480,15 @@ export class TerminalProtection {
     } catch (error: unknown) {
       reportFailure(causeOf(error));
     }
+    this.#repeatWhilePending(nodeId, connected);
   }
 }
+
+const unrefTimer: FenceReadinessTimer = (callback, delayMs) => {
+  const timeout = setTimeout(callback, delayMs);
+  timeout.unref();
+  return () => { clearTimeout(timeout); };
+};
 
 /** A connector's refusal reason is a code, or an object that carries one. */
 const reasonCode = (reason: unknown): string => typeof reason === "string" ? reason : (reason as { code: string }).code;

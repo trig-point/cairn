@@ -69,7 +69,7 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
     await details.getByRole("tab", { name: "Connections" }).click();
     const outLinks = await details.getByRole("region", { name: "Out" }).getByRole("link").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
     const onMain = (path: string) => `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/${path}`;
-    assert.deepEqual(outLinks, [onMain("packages/sidecar/src/auth.ts"), onMain("packages/sidecar/src/sidecar.ts")]);
+    assert.deepEqual(outLinks, [onMain("packages/sidecar/src/auth.ts"), onMain("packages/sidecar/src/sidecar.ts"), onMain("packages/sidecar/src/architecture-map-source.ts")]);
     await capture(page, "part-details");
 
     await page.reload({ waitUntil: "load" });

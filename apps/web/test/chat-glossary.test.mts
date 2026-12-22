@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { corpusDocumentHref, type LinearTeamKeysResponse } from "@cairn/contract";
 import test, { after, before, type TestContext } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ReactNode } from "react";
 import { chromium, type Browser, type Page } from "playwright";
 import rehypeSanitize from "rehype-sanitize";
 
-import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "../src/features/chat/localLinks.ts";
-import type { ReferenceFacts } from "../src/features/chat/references.ts";
-import { applyTextRules, type TextRule, type TreeNode } from "../src/features/chat/textRules.ts";
+import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "@cairn/chat-view/localLinks";
+import type { ReferenceFacts } from "@cairn/chat-view/references";
+import { applyTextRules, type TextRule, type TreeNode } from "@cairn/chat-view/textRules";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
@@ -89,15 +90,20 @@ after(async () => {
   await browser.close();
 });
 
-async function mountMessages(extra = ""): Promise<Page> {
+// The URL the dev server gives the renderer's own import of the popover, so the test shares its context.
+const POPOVER_MODULE = `/@fs${pathToFileURL(fileURLToPath(import.meta.resolve("@cairn/chat-view/GlossaryPopover"))).pathname}`;
+
+async function mountMessages(extra = "", host: "body" | "page-element" = "body"): Promise<Page> {
   const context = await browser.newContext({ viewport: { width: 1000, height: 800 }, hasTouch: true });
+  context.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   const page = await context.newPage();
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ origin, messageText }) => {
+  await page.evaluate(async ({ origin, messageText, popoverModule, host }) => {
     const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as unknown as HarnessModules;
-    const markdown = await import(`${origin}/src/features/chat/AgentMarkdown.tsx`) as typeof import("../src/features/chat/AgentMarkdown.tsx");
+    const markdown = await import(`${origin}/@id/@cairn/chat-view/AgentMarkdown`) as typeof import("@cairn/chat-view/AgentMarkdown");
     const glossary = await import(`${origin}/src/features/transport/glossary.ts`) as typeof import("../src/features/transport/glossary.ts");
+    const popover = await import(`${origin}${popoverModule}`) as typeof import("@cairn/chat-view/GlossaryPopover");
     await import(`${origin}/src/styles.css`);
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     let now = 0;
@@ -167,10 +173,18 @@ async function mountMessages(extra = ""): Promise<Page> {
     document.body.append(chat, plain, control);
     // React's StrictMode element type; the harness exports no StrictMode, and Chat View runs under it in development.
     const strictMode = Symbol.for("react.strict_mode");
-    await act(() => createRoot(chat).render(createElement(strictMode, null, createElement(markdown.AgentMarkdown, { text: messageText, glossary: client.source }))));
+    const message = createElement(markdown.AgentMarkdown, { text: messageText, glossary: client.source });
+    let chatContent = message;
+    if (host === "page-element") {
+      const element = document.createElement("div");
+      element.dataset["testPopoverHost"] = "";
+      document.body.append(element);
+      chatContent = createElement(popover.GlossaryProvider, { source: client.source, container: element }, message);
+    }
+    await act(() => createRoot(chat).render(createElement(strictMode, null, chatContent)));
     await act(() => createRoot(plain).render(createElement(markdown.AgentMarkdown, { text: "Run `pnpm test` now." })));
     window.glossaryHarness = harness;
-  }, { origin: sharedWebTestServerUrl(), messageText: `${MESSAGE}${extra}` });
+  }, { origin: sharedWebTestServerUrl(), messageText: `${MESSAGE}${extra}`, popoverModule: POPOVER_MODULE, host });
   return page;
 }
 
@@ -565,6 +579,17 @@ function testFocusRow(context: TestContext, [name, rowSteps, focused, open]: Foc
 
 void test("every way into and out of the popover leaves focus where its contract says", async (context) => {
   for (const row of FOCUS_CONTRACT) await testFocusRow(context, row);
+});
+
+void test("a definition opens in the element the page passes", async () => {
+  const page = await mountMessages("", "page-element");
+  try {
+    await term(page, 0).click();
+    await until(page, true);
+    assert.equal(await page.locator("[data-test-popover-host] [data-glossary-popover]").count(), 1);
+  } finally {
+    await page.context().close();
+  }
 });
 
 void test("a definition reply shows the definition as plain text and its https link in a new tab", () => withPage(async (page) => {

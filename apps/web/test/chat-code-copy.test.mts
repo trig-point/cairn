@@ -43,7 +43,7 @@ async function mountAgentMessage(text: string, clipboard: "works" | "refuses"): 
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
   await page.evaluate(async ({ origin, messageText, clipboardMode }) => {
     const harnessModule = await import(`${origin}/sign-out-shell-browser-harness.js`) as unknown as HarnessModules;
-    const markdownModule = await import(`${origin}/src/features/chat/AgentMarkdown.tsx`) as typeof import("../src/features/chat/AgentMarkdown.tsx");
+    const markdownModule = await import(`${origin}/@id/@cairn/chat-view/AgentMarkdown`) as typeof import("@cairn/chat-view/AgentMarkdown");
     await import(`${origin}/src/styles.css`);
     const { act, createElement, createRoot } = harnessModule;
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });

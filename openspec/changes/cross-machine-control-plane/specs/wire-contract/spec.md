@@ -159,7 +159,7 @@ agent, sender or parent name (a relayed parent name too), and again as a write i
 included. A non-operator attaches by `sessionId` only to the pane the feed lists for it. An
 unreadable record refuses every non-operator request that names a pane, by any of those names. Only a
 successful `terminal.list` changes rows: a row goes when the marker is absent and the pane is `gone`,
-never when it is `replaced`, because a restarted Herdr keeps the pane ID under a new `terminalId`. A row also stays while the feed still holds an agent in its pane. A
+never when it is `replaced`, because a restarted Herdr keeps the pane ID under a new `terminalId`. A row also stays while the feed still holds an agent in its pane or one with its terminal ID. A
 pending row goes only after a list that began once its open could no longer be running. Removing a
 machine keeps its rows: its shells keep running, so the protection SHALL hold when it is added again.
 
@@ -172,6 +172,15 @@ refusal reply ends it, so the next list without its marker removes the row. The
 sidecar sends an open or close only under a per-request operator grant, with no lease authority. A close
 names the recorded pane and terminal, and a connector's `not-found` reaches the operator as "Close this
 terminal in Herdr". A list covers every machine and is sent again when the record changes.
+
+A pane belongs to a terminal when a row names it, or when the feed's agent in it has the terminal ID of
+a row on that machine (a feed row's `agentId` is that ID). Every rule above and below that speaks of a
+recorded pane means such a pane. A pane moved to another workspace keeps its terminal ID under a new
+pane ID: `terminal.list` reports the recorded pane with `movedTo` (`paneId`, `workspaceId`) beside its
+state, and the sidecar moves the row there, never by the workspace mark. No event reports a move; the
+feed showing a row's terminal in another pane asks for a list. After a Herdr restart a moved terminal
+has a new terminal ID and no mark, so a second move of it cannot be followed. A machine with a pending
+row is asked again every list deadline until none is pending, except while it is not connected.
 
 A browser types with `terminal.keys` (`id`, `data`), answered `terminal.keys.accepted`. It needs a live
 operator, is not a lane's to send, and is capped at the size of one `session.keys` frame. `data` is what

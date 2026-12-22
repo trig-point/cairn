@@ -26,14 +26,14 @@ interface ProductionRouterModule {
 }
 
 let productionRouterModule!: ProductionRouterModule;
-let markdownModule!: typeof import("../src/features/chat/AgentMarkdown.tsx");
+let markdownModule!: typeof import("@cairn/chat-view/AgentMarkdown");
 let architectureLevels!: typeof import("../src/features/architecture/levels.ts");
 let architectureModel!: typeof import("../src/features/architecture/cairnArchitecture.ts");
 
 before(async function setupProductionRouterModule() {
   [productionRouterModule, markdownModule, architectureLevels, architectureModel] = await loadWebSsrModules([
     "/src/app/router.tsx",
-    "/src/features/chat/AgentMarkdown.tsx",
+    "@cairn/chat-view/AgentMarkdown",
     "/src/features/architecture/levels.ts",
     "/src/features/architecture/cairnArchitecture.ts",
   ]) as [ProductionRouterModule, typeof markdownModule, typeof architectureLevels, typeof architectureModel];

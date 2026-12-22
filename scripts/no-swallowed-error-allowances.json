@@ -27,10 +27,6 @@
     "count": 3,
     "reason": "browserStorage: catch without a binding; readChatTextSize: catch without a binding; saveChatTextSize: catch without a binding."
   },
-  "apps/web/src/features/chat/localLinks.ts": {
-    "count": 2,
-    "reason": "localLinkPath: catch without a binding; decodedSegments: catch without a binding."
-  },
   "apps/web/src/features/corpus/listing-transport.ts": {
     "count": 1,
     "reason": "module scope: catch without a binding."
@@ -123,10 +119,6 @@
     "count": 3,
     "reason": "parseDismissals: catch without a binding; read: catch without a binding; replace: catch without a binding."
   },
-  "apps/web/src/shared/markdownImages.ts": {
-    "count": 1,
-    "reason": "isSameOriginAddress: catch without a binding."
-  },
   "apps/web/src/shared/storedInteger.ts": {
     "count": 3,
     "reason": "readStoredInteger: catch without a binding; writeStoredInteger: catch without a binding; browserLocalStorage: catch without a binding."
@@ -138,6 +130,14 @@
   "packages/chat-view/src/CodeBlockCopy.tsx": {
     "count": 1,
     "reason": "copy: catch without a binding."
+  },
+  "packages/chat-view/src/localLinks.ts": {
+    "count": 2,
+    "reason": "localLinkPath: catch without a binding; decodedSegments: catch without a binding."
+  },
+  "packages/chat-view/src/markdownImages.ts": {
+    "count": 1,
+    "reason": "isSameOriginAddress: catch without a binding."
   },
   "packages/cli/src/admission-application.ts": {
     "count": 2,

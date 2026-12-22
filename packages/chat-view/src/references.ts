@@ -1,5 +1,4 @@
-import { LINEAR_WEB_ORIGIN, normalizeRepositoryKey, type LinearTeamKeysResponse } from "@cairn/contract";
-import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
+import { GITHUB_WEB_ORIGIN, LINEAR_WEB_ORIGIN, normalizeRepositoryKey, type LinearTeamKeysResponse } from "@cairn/contract";
 
 import type { Surroundings, TextPart, TextRule } from "./textRules.ts";
 
@@ -24,8 +23,14 @@ function standsAlone(text: string, start: number, end: number): boolean {
   return !token.includes("://");
 }
 
+/** What a link stands for; kept as node data, which neither Markdown nor HTML can write, so only these rules set it. */
+export interface Reference {
+  readonly kind: "ticket";
+  readonly key: string;
+}
+
 /** A rule that links each standalone match `address` can name. */
-function linkRule(pattern: RegExp, address: (match: RegExpExecArray, before: string) => string | undefined): TextRule {
+function linkRule(pattern: RegExp, address: (match: RegExpExecArray, before: string) => string | undefined, reference?: (match: RegExpExecArray) => Reference): TextRule {
   return {
     kind: "parts",
     in: "both",
@@ -38,7 +43,8 @@ function linkRule(pattern: RegExp, address: (match: RegExpExecArray, before: str
         if (!standsAlone(text, start, around.before.length + end)) continue;
         const href = address(match, text.slice(0, start));
         if (href === undefined) continue;
-        parts.push({ start: match.index, end, node: { type: "element", tagName: "a", properties: { href }, children: [{ type: "text", value: match[0] }] } });
+        const mark = reference === undefined ? {} : { data: { reference: reference(match) } };
+        parts.push({ start: match.index, end, node: { type: "element", tagName: "a", properties: { href }, ...mark, children: [{ type: "text", value: match[0] }] } });
       }
       return parts;
     },
@@ -61,7 +67,7 @@ function ticketKeys(list: LinearTeamKeysResponse | undefined): TextRule {
   return linkRule(/(?<![A-Z0-9])([A-Z][A-Z0-9]*)-[1-9]\d*/gu, ([ticket, key]) => {
     const workspace = workspaces.get(key ?? "");
     return workspace === undefined ? undefined : `${LINEAR_WEB_ORIGIN}/${workspace}/issue/${ticket}`;
-  });
+  }, ([ticket]) => ({ kind: "ticket", key: ticket }));
 }
 
 // A short hash needs a digit and a letter, so words such as `defaced` and plain numbers stay plain.

@@ -3,13 +3,12 @@ import type { CairnConfig } from "@cairn/contract/config";
 import { describeLockRefusal, tryTakeRunLock } from "@cairn/host-service";
 import { isDeepStrictEqual } from "node:util";
 import { isFinalMergeSnapshot, type CompletionObservation, type EvidenceRole, type ExternalRef, type KeelSource, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
-import type { OwnerAccess } from "./github-access.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
 import { LinearTeamKeys, readsTeamKeys } from "./linear-team-keys.ts";
 import { KeptReads, TICKET_ANSWER_KEPT_MS, chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
 import { TrackerDriverRegistry, TrackerReadRefusal, type LinkReads, type MembershipBaseline, type MembershipRead, type ReadCost, type TrackerDriver } from "./tracked-work-drivers.ts";
 import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-follow-ups.ts";
-import { GitHubMergeReader, type AccessDecision, type MergeReads } from "./tracked-work-github.ts";
+import type { AccessDecision, GitHubMergeReader, MergeReads } from "./tracked-work-github.ts";
 import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
 import { reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
@@ -852,10 +851,8 @@ export async function startTrackedWork(options: Readonly<{
   config: CairnConfig;
   statePath: string;
   diagnostics: (message: unknown) => void;
-  /** Settings' owner lookup; without it no GitHub read runs and merge state stays not set up. */
-  ownerAccess?: ((owner: string) => Promise<OwnerAccess>) | undefined;
-  /** The owners with a ready credential, tried for a repository that moved away from its URL owner. */
-  readyOwners?: (() => Promise<readonly string[]>) | undefined;
+  /** The host's one GitHub reader; without it no GitHub read runs and merge state stays not set up. */
+  github?: GitHubMergeReader | undefined;
   /** The one Linear ledger, built where the sidecar is composed; Linear counts the hour per user, not per connection. */
   quota: LinearQuota;
   /** The Settings vault of Linear connections, where the platform has one. */
@@ -866,7 +863,7 @@ export async function startTrackedWork(options: Readonly<{
   keelNotices?: Pick<KeelNoticeOptions, "reports" | "fleet" | "director"> | undefined;
   onKeelSource?: ((repository: string) => void) | undefined;
 }>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse; lookUpTicket: LookUpTicket; stopLookups: () => void }>> {
-  const { quota, ownerAccess, linearVault: vault, diagnostics } = options;
+  const { quota, linearVault: vault, diagnostics } = options;
   const configured = options.config.sidecar.linear?.connections;
   // Configured webhooks still report why they stay off.
   if (configured === undefined && vault === undefined) return { stop: startWebhooks({ ...options, tracked: () => undefined }), access: undefined, linear: undefined, teamKeys: () => ({ teams: [], incomplete: null }), lookUpTicket: ticketsUnavailable, stopLookups: () => {} };
@@ -892,9 +889,9 @@ export async function startTrackedWork(options: Readonly<{
     const intervals = snapshot.registry.connections().map(([, driver]) => driver.refreshIntervalMs);
     return intervals.length === 0 ? SETTINGS_REFRESH_INTERVAL_SECONDS * 1000 : Math.min(...intervals);
   };
-  // Built once: its sends per read follow the current shortest interval, or the hourly Settings interval with no connection.
-  const merges = ownerAccess === undefined || store === undefined ? undefined
-    : new GitHubMergeReader({ access: ownerAccess, ...options.readyOwners === undefined ? {} : { readyOwners: options.readyOwners }, refreshIntervalMs: intervalMs, ...(options.fetchRequest === undefined ? {} : { fetchRequest: options.fetchRequest }) });
+  // Its sends per read follow the current shortest interval, or the hourly Settings interval with no connection.
+  options.github?.followRefreshInterval(intervalMs);
+  const merges = store === undefined ? undefined : options.github;
   let open = true;
   let settled = vault === undefined;
   let discovering: Promise<void> | undefined;

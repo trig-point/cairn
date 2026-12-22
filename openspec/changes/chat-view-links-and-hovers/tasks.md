@@ -24,9 +24,11 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
 
 ## 2. The package
 
-- [ ] 2.1 Let a workspace package hold React components, and prove it with one
+- [x] 2.1 Let a workspace package hold React components, and prove it with one
+  Landed in #220, merged as `f7f6a6637`.
   A new package with the code block copy button (`CodeBlockCopy.tsx`) moved from chat. Every rule that names `apps/web` (TypeScript, ESLint, the dependency and boundary checks, the raw colour check, the touch target sweep, Storybook, style scanning, coverage, knip, the config guard and test selection) either covers the package or is listed with the reason it need not. Tests: a style class used only in the package shows in the built page; an import from `apps/web` fails the dependency check; the button has its own story and Node test in the package, because the existing ones render the whole message; its browser case runs with the web tests. While the story job is off, the story and the touch target sweep are run locally and recorded in the pull request.
-- [ ] 2.2 Move message rendering into the package
+- [x] 2.2 Move message rendering into the package
+  Landed in #222, merged as `e3379b7e2`.
   The Markdown renderer, the list, the links and the definition popover. With them move `markdownImages.ts` and `markdownSanitize.ts`, which the corpus reader then imports from the package, and the definition source's types, which the app's transport then implements. The app's `popover.tsx`, `portal-container.tsx` and `cn.ts` stay, because the agent page and the corpus tabs use them. The package gets a small popover of its own on the same library, which takes the element it opens in from the page. The page also passes in the definition source, the repository and the team keys. Chat View and the Operator Asks and Answers pages import the renderer from the package. No change for readers. Tests: the existing chat, glossary, asks, answers and corpus reader cases stay green, with browser cases still run against the built app; the agent page's and corpus tabs' popovers are unchanged; a definition opens in the element the page passes.
 - [ ] 2.3 Move the chat panel's view into the package
   The panel, footer and full output view, after the hovers. `AgentChat`, which connects them to live data, stays in the app with the transcript store, its polling and its transport. So do the part of `FullOutput.tsx` that reads through the transport, the item cap in `controller.ts`, the text size store and `formatCount`. `sender.ts` and the text size style move with the view. The view takes the thread, whether it is at its cap, the full output state and its actions, the refresh interval, the text size, the send receipt, and counts and status as ready-made text. No change for readers. Tests: the existing panel cases and stories stay green; the fleet dashboard's and overview's last output still read the app's store.
@@ -49,7 +51,8 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
 - [x] 4.1 SPIKE (no PR): Design round for the hovers, for the operator to pick
   Picked on Dec 22: the detailed design on desktop, the compact one on a touch screen (design.md, decision 12).
   Two mockups of the ticket, pull request, commit and agent hovers, with loading, stale, refused and offline states, light and dark. Done when the operator has picked.
-- [ ] 4.2 Show a ticket's live facts on its link
+- [x] 4.2 Show a ticket's live facts on its link
+  Landed in #227, merged as `3e3ee0bf9`.
   Built in the package on the picked design, with the page's side of the request from 3.1. It shares the definition popover's timing, escape and leave behaviour. Focus differs: a definition opens on Enter, while here Enter follows the link and resting on it with the keyboard opens the hover. Tests: showing a message sends no lookup and a hover sends one; a link that scrolls under a still mouse sends none; keyboard focus that stays sends one, tabbing past sends none, and Enter follows the link; the hover shows the facts and their age; a refused or slow lookup says so and the link still opens; on a touch screen a tap opens the compact box, sends one lookup and leaves the page where it is, and the box's bottom row opens the link; neither box changes size when the facts arrive.
 - [ ] 4.3 Show a pull request's and a commit's live facts on their links
   Two more bodies on the hover from 4.2, with the page's side of the requests from 3.2 and 3.3. Tests: checks and reviews show for an open pull request, in both boxes; a commit shows the first line of its message, its author and date; the offline state leaves both links working.

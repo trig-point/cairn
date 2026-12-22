@@ -13,7 +13,7 @@ import {
 	wikilinkUrlTransform,
 } from "./markdown-pipeline.ts";
 import {useReaderAlign} from "./adapters/use-reader-align.ts";
-import {isSameOriginAddress, rehypeImagesAsLinks, type ImagePolicy} from "../../shared/markdownImages.ts";
+import {isSameOriginAddress, rehypeImagesAsLinks, type ImagePolicy} from "@cairn/chat-view/markdownImages";
 import {MermaidDiagram} from "./mermaid-diagram.tsx";
 import {remarkWikilink, WIKILINK_INTERNAL_SCHEME} from "./remark-wikilink.ts";
 import type {WikiResolution} from "./core/index.ts";

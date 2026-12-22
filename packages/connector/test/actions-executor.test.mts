@@ -15,7 +15,7 @@ import {
   READINESS_STABLE_WINDOW_MS,
 } from "@cairn/contract/config";
 import type { ReviewRoundReceipt, ServerMessage } from "@cairn/contract";
-import { parseConnectorFrame, parseSidecarFrame } from "@cairn/contract/fleet";
+import { parseConnectorFrame, parseSidecarFrame, serializeFrame, type TerminalListActionResult } from "@cairn/contract/fleet";
 import { windowsGitHubLaneReadiness, windowsGitHubSetupFailure } from "../src/bin.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
 import { PROFILE_BINDING_LIMIT, StartAttempts, startAttemptsPath } from "../src/actions/start-attempts.ts";
@@ -4794,6 +4794,26 @@ void test("terminal.list joins marked workspaces with their panes and reports ea
     terminals: [{ id: "one", workspaceId: "ws-t", paneId: "pane-t", terminalId: "term-a" }],
     panes: [{ paneId: "pane-t", state: "live" }, { paneId: "pane-l", state: "replaced" }, { paneId: "pane-x", state: "gone" }],
   });
+});
+
+void test("terminal.list says where a moved terminal runs, and a close there ends nothing", async () => {
+  const moved = { pane_id: "pane-new", terminal_id: "term-a", workspace_id: "ws-l" };
+  const panes = [moved, { pane_id: "pane-s", terminal_id: "term-s", workspace_id: "ws-t" }];
+  const workspaces = [{ workspace_id: "ws-t", label: "cairn-terminal-one" }, { workspace_id: "ws-l", label: "repo" }];
+  const client = listedClient(workspaces, panes);
+  listedClient(workspaces, panes, client);
+  const world = actionWorld(client);
+  world.executor.receive(actionRequest("terminal.list", { panes: [{ paneId: "pane-t", terminalId: "term-a" }, { paneId: "pane-x", terminalId: "term-x" }] }, "list"), world.link);
+  await flushActionWork();
+  const reply = parseConnectorFrame(serializeFrame(replies(world.link)[0]!));
+  assert.deepEqual(reply.type === "connector.action.reply" && reply.outcome === "ok" && (reply.result as TerminalListActionResult).panes, [
+    { paneId: "pane-t", state: "gone", movedTo: { paneId: "pane-new", workspaceId: "ws-l" } },
+    { paneId: "pane-x", state: "gone" },
+  ]);
+  world.executor.receive(actionRequest("terminal.close", { id: "one", paneId: "pane-new", expectedTerminalId: "term-a" }, "close"), world.link);
+  await flushActionWork();
+  assert.equal(replies(world.link).at(-1)?.outcome, "refused");
+  assert.equal(client.calls.some(call => call.method === "workspace.close"), false);
 });
 
 const closeTerminal = { id: "one", paneId: "pane-t", expectedTerminalId: "term-a" };
