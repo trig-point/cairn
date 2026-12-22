@@ -2541,3 +2541,18 @@ void test("an agent.start result keeps a repository key, parses without one and 
     assert.throws(() => parse({ repository }), /field repository/u, String(repository));
   }
 });
+
+void test("the feed keeps an owner/repo, and drops any other repository value without refusing the list", () => {
+  const parsed = (extra: Record<string, unknown>) => {
+    const event = parseRawFeedEvent({ event: "agent.list", agents: [{ terminal_id: "t1", agent_status: "idle", pane_id: "p1", workspace_id: "w1", ...extra }] });
+    assert.ok(event.event === "agent.list" && event.agents[0] !== undefined);
+    return event.agents[0];
+  };
+  for (const repository of ["owner/name", "Owner-1/repo.js_2", "a--b/.github"]) {
+    assert.equal(parsed({ github_repo: repository }).github_repo, repository);
+  }
+  for (const refused of ["name", "owner/", "/name", "owner/name/more", "owner /name", "-owner/name", "owner/..", "owner/.", "owner/na me", "", 7, null]) {
+    assert.equal(Object.hasOwn(parsed({ github_repo: refused }), "github_repo"), false, JSON.stringify(refused));
+  }
+  assert.equal(Object.hasOwn(parsed({}), "github_repo"), false);
+});

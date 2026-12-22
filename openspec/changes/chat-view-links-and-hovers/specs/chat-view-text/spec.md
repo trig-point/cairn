@@ -54,7 +54,7 @@ The host SHALL read the address name (`urlKey`) and the team keys of each connec
 
 ### Requirement: An agent's verified repository reaches the page
 
-The connector SHALL send the repository it verified when it started an agent as part of that agent's state, and SHALL leave it out when it verified none or cannot match the agent to its start. An older sidecar or connector SHALL keep working without it.
+The connector SHALL send the repository it verified when it started an agent as part of that agent's state, and SHALL leave it out when it verified none or cannot match the agent to its start. A repository verified at an earlier start of the same conversation SHALL NOT be sent for a later one. An older sidecar or connector SHALL keep working without it.
 
 #### Scenario: An agent started without GitHub set up
 

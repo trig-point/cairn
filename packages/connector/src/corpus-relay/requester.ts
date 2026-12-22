@@ -27,6 +27,7 @@ export type CorpusRelayRequesterOptions = Readonly<{
   supportsDirectWriteReceipts?: (link: CorpusRelayLink) => boolean;
   knowledgeRecordUpgrade?: (link: CorpusRelayLink) => string | undefined;
   knowledgeReadUpgrade?: (link: CorpusRelayLink) => string | undefined;
+  knowledgeTopicListUpgrade?: (link: CorpusRelayLink) => string | undefined;
   /** The control link once the host has admitted it and it has carried a feed frame; otherwise undefined. */
   readyLink: () => CorpusRelayLink | undefined;
   /** The host's protocol version when its last answer was a version refusal. */
@@ -177,7 +178,12 @@ export class CorpusRelayRequester {
   #readUpgradeRefusal(request: CorpusReadLocalRequest, link: CorpusRelayLink): CorpusReadResult | undefined {
     if (request.tool !== "knowledge_read") return undefined;
     const check = this.#options.knowledgeReadUpgrade;
-    const component = check === undefined ? "the connector" : check(link);
+    const listCheck = this.#options.knowledgeTopicListUpgrade;
+    let component = check === undefined ? "the connector" : check(link);
+    // Presence, not truth: an older host refuses the key even when it is false.
+    if (component === undefined && Object.hasOwn(request.arguments, "list_topics")) {
+      component = listCheck === undefined ? "the connector" : listCheck(link);
+    }
     return component === undefined ? undefined : { outcome: "refused", refusal: KNOWLEDGE_READ_UPGRADE_REQUIRED,
       message: `Upgrade ${component} to read knowledge. Nothing was sent.` };
   }

@@ -566,6 +566,7 @@ void test("the other lists in a map are limited too", () => {
   for (const [change, problem] of [
     [{ levels: many(MAX_BOXES + 2, null) }, "the model has 202 level entries, over 201"],
     [{ levels: [{ level: null, groups: many(MAX_BOXES + 1, group) }] }, "the model has 201 groups, over 200"],
+    [{ levels: [{ level: null, groups: [{ name: "All", boxes: many(MAX_BOXES + 1, "cairn") }] }] }, "the model has 201 boxes listed in groups, over 200"],
     [{ boxes: [{ libraries: many(MAX_BOXES + 1, "zod") }] }, "the model has 201 library names, over 200"],
   ] as const) assert.deepEqual(checkJson({ boxes: [], connections: [], ...change }), [problem]);
 });

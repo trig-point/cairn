@@ -21,7 +21,7 @@ const MAX_LABEL_LENGTH = 60;
 const MAX_DESCRIPTION_LENGTH = 120;
 const MAX_DETAILS_LENGTH = 600;
 
-/** The most a map may hold, several times what Cairn's own map uses, so the check stays quick on any input. */
+/** The most of each a map may hold, several times what Cairn's own map uses. Counts are limited, text lengths are not. */
 export const MAX_BOXES = 200;
 export const MAX_CONNECTIONS = 400;
 export const MAX_POINTERS = 1000;
@@ -65,7 +65,7 @@ function quoted(value: unknown): string {
   return isFields(value) ? "(an object)" : String(value);
 }
 
-/** A loop rather than one pattern: a repeated group overflows the stack on a very long id. */
+/** Separate tests rather than one pattern: a repeated group overflows the stack on a very long id. */
 function isKebabCase(id: string): boolean {
   return /^[a-z0-9-]+$/.test(id) && !id.startsWith("-") && !id.endsWith("-") && !id.includes("--");
 }

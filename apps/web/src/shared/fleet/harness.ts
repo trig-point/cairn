@@ -159,6 +159,17 @@ function driftPhrase(field: DriftField, entry: DriftEntry, report: HarnessReport
   return `${HARNESS_FIELD_LABELS[field]} ${tooltipValue(field, report)}, ${relation}`;
 }
 
+/** A CLI whose version is shown but not compared with the host's. */
+function uncomparedRow(label: string, reading: CliReading | undefined): HarnessRow {
+  return {
+    label,
+    value: readingText(reading, (value) => value.version),
+    state: null,
+    stateLabel: null,
+    ...(reading === undefined ? {} : { cli: cliDetails(reading) }),
+  };
+}
+
 export function harnessView(feed: Readonly<{ harness?: MachineFeed["harness"] | undefined }>): HarnessView {
   const status = feed.harness;
   const report = status?.report ?? null;
@@ -175,15 +186,9 @@ export function harnessView(feed: Readonly<{ harness?: MachineFeed["harness"] | 
       ...(cli === undefined ? {} : { cli: cliDetails(cli) }),
     };
   });
-  if (report?.muse !== undefined) {
-    rows.push({
-      label: "Muse",
-      value: readingText(report.muse, (value) => value.version),
-      state: null,
-      stateLabel: null,
-      cli: cliDetails(report.muse),
-    });
-  }
+  if (report?.muse !== undefined) rows.push(uncomparedRow("Muse", report.muse));
+  // A connector that predates agy sends none, which reads as not reported rather than absent.
+  rows.push(uncomparedRow("Gemini", report?.agy));
   const routingUnknown = report === null || report.routing.claude.status === "unknown" || report.routing.codex.status === "unknown";
   rows.push({
     label: ROUTING_LABEL,

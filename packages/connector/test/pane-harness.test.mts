@@ -45,6 +45,8 @@ for (const shell of posixShells) {
     const paneCodex = await fakeCli(pane, "codex", "codex-cli 0.180.0");
     const serviceClaude = await fakeCli(service, "claude", "2.1.200 (Claude Code)");
     const serviceCodex = await fakeCli(service, "codex", "codex-cli 0.170.0");
+    const paneAgy = await fakeCli(pane, "agy", "1.6.1");
+    const serviceAgy = await fakeCli(service, "agy", "1.5.0");
     const panePath = `${pane}:/usr/bin:/bin`;
     const serviceEnvironment = { ...process.env, PATH: `${service}:/usr/bin:/bin` };
     await runShellHalf(shell.path!, probe, panePath, context.signal);
@@ -66,6 +68,8 @@ for (const shell of posixShells) {
       { status: "read", value: { version: "0.180.0" }, source: "pane", path: paneCodex,
         alternates: [{ path: serviceCodex, origin: "service", version: { status: "read", value: { version: "0.170.0" } } }] },
     ]);
+    assert.deepEqual(report?.agy, { status: "read", value: { version: "1.6.1" }, source: "pane", path: paneAgy,
+      alternates: [{ path: serviceAgy, origin: "service", version: { status: "read", value: { version: "1.5.0" } } }] });
   });
 }
 

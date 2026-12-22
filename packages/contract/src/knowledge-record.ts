@@ -28,6 +28,8 @@ const topic = z.strictObject({
 export const knowledgeReadInputSchema = z.strictObject({
   topic: z.strictObject(topicIdentity).refine(identified, UNIDENTIFIED),
   written_form: text.optional().describe("A term as written in that topic."),
+  list_topics: z.boolean().optional()
+    .describe("True also returns the log's topics by name, the terms the name matches and the names of matched topics."),
 });
 
 export type KnowledgeReadInput = z.infer<typeof knowledgeReadInputSchema>;

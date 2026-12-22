@@ -379,6 +379,7 @@ function projectGateway(gateway: GatewayChoice, geminiGateway: boolean): Gateway
 type AdmittedLeg = {
   knowledgeRecord: boolean;
   knowledgeRead: boolean;
+  knowledgeTopicList: boolean;
   directWriteReceipts?: true;
   reviewRoundReceiptLookup?: true;
   readonly id: string;
@@ -1544,6 +1545,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       helloAccepted: false,
       knowledgeRecord: false,
       knowledgeRead: false,
+      knowledgeTopicList: false,
       protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       capabilities: [],
       grouping: undefined,
@@ -1611,6 +1613,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     else delete leg.directWriteReceipts;
     leg.knowledgeRecord = frame.knowledgeRecord === true;
     leg.knowledgeRead = frame.knowledgeRead === true;
+    leg.knowledgeTopicList = frame.knowledgeTopicList === true;
     leg.helloAccepted = true;
     leg.judgeHistory = frame.judgeHistory;
     this.loggedVersionMismatches.delete(leg.nodeId);
@@ -1701,6 +1704,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ...(leg.directWriteReceipts === true ? { directWriteReceipts: true as const } : {}),
       ...(leg.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
       ...(leg.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
+      ...(leg.knowledgeTopicList === true ? { knowledgeTopicList: true as const } : {}),
       ...(leg.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
       ...(judgeHistory ? { judgeHistory: true as const } : {}),
       protocolVersion: leg.protocolVersion,
@@ -2219,13 +2223,13 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       answer({ outcome: "refused", refusal: "host-corpus-restarting", message: "This machine's link to the host is not ready" });
       return;
     }
-    void router.relay(leg.nodeId, frame, (canonicalNodeId) => this.corpusServeHost(canonicalNodeId)).then(answer);
+    void router.relay(leg.nodeId, frame, (canonicalNodeId) => this.corpusServeHost(canonicalNodeId), leg.knowledgeTopicList).then(answer);
   }
 
   private corpusServeHost(canonicalNodeId: string): CorpusReadHost | undefined {
     const host = this.connections.get(canonicalNodeId)?.leg;
     if (host === undefined) return undefined;
-    return { leg: host, readsKnowledge: host.knowledgeRead, send: (serve) => this.sendOn(host, serve) };
+    return { leg: host, readsKnowledge: host.knowledgeRead, listsKnowledgeTopics: host.knowledgeTopicList, send: (serve) => this.sendOn(host, serve) };
   }
 
   /**
