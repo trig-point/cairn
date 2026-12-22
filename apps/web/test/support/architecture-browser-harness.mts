@@ -1,10 +1,12 @@
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createBrowserHistory, createRootRoute, createRoute, createRouter, RouterProvider,
 } from "@tanstack/react-router";
 
 import "../../src/styles.css";
+import { AuthProvider } from "../../src/app/auth.ts";
 import { ArchitecturePage } from "../../src/app/pages/ArchitecturePage.tsx";
 import { validateArchitectureSearch } from "../../src/features/architecture/levels.ts";
 import { applyStoredUiZoom, followUiZoomAcrossTabs } from "../../src/features/settings/index.ts";
@@ -19,7 +21,9 @@ export function mountArchitecture(container: HTMLElement): void {
   applyStoredUiZoom();
   followUiZoomAcrossTabs();
   const router = createRouter({ routeTree: rootRoute.addChildren([authenticatedRoute.addChildren([pageRoute])]), history: createBrowserHistory() });
-  createRoot(container).render(createElement(RouterProvider, { router } as never));
+  const page = createElement(RouterProvider, { router } as never);
+  const signedIn = createElement(AuthProvider, { value: { token: "operator-token" }, children: page });
+  createRoot(container).render(createElement(QueryClientProvider, { client: new QueryClient() }, signedIn));
 }
 
 /** The Tracked Work map filling the window, inside one section so the line checks read it like an architecture section. */

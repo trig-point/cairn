@@ -1,26 +1,27 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../shared/ui/index.ts";
 import { kindText } from "./architectureDiagram.ts";
-import { connectionsOf, GITHUB_MAIN, type ListedConnection } from "./levels.ts";
+import { connectionsOf, type ListedConnection } from "./levels.ts";
 import type { GroupedArchitectureModel } from "@cairn/contract/architecture";
 
 type Box = GroupedArchitectureModel["boxes"][number];
+type FileHref = (path: string) => string;
 
 // The app's global button rule is unlayered, so dropping its border and fill takes important utilities.
 const TAB_CLASS = "flex-none rounded-none border-0! bg-transparent! px-2";
 
-function CodeLinks({ pointers }: { readonly pointers: Box["pointers"] }): React.JSX.Element {
+function CodeLinks({ pointers, fileHref }: { readonly pointers: Box["pointers"]; readonly fileHref: FileHref }): React.JSX.Element {
   return (
     <ul className="m-0 grid list-none gap-1 p-0">
       {pointers.map((pointer) => (
         <li key={`${pointer.path} ${pointer.symbol}`} className="min-w-0 break-words">
-          <a href={`${GITHUB_MAIN}${pointer.path}`} target="_blank" rel="noreferrer" title={pointer.symbol}>{pointer.path}</a>
+          <a href={fileHref(pointer.path)} target="_blank" rel="noreferrer" title={pointer.symbol}>{pointer.path}</a>
         </li>
       ))}
     </ul>
   );
 }
 
-function ConnectionList({ title, rows }: { readonly title: string; readonly rows: readonly ListedConnection[] }): React.JSX.Element | null {
+function ConnectionList({ title, rows, fileHref }: { readonly title: string; readonly rows: readonly ListedConnection[]; readonly fileHref: FileHref }): React.JSX.Element | null {
   if (rows.length === 0) return null;
   return (
     <section aria-label={title} className="grid gap-1">
@@ -30,7 +31,7 @@ function ConnectionList({ title, rows }: { readonly title: string; readonly rows
           <li key={connection.id}>
             <div>{from.name} → {to.name} <span className="text-ink-2">({connection.kind})</span></div>
             <div className="text-ink-2">{connection.label}</div>
-            <CodeLinks pointers={connection.pointers} />
+            <CodeLinks pointers={connection.pointers} fileHref={fileHref} />
           </li>
         ))}
       </ul>
@@ -39,9 +40,10 @@ function ConnectionList({ title, rows }: { readonly title: string; readonly rows
 }
 
 /** The shown box: a summary that stays put, its open action, and its details and connections as tabs. */
-export function DetailsPanel({ model, box, onViewParts }: {
+export function DetailsPanel({ model, box, fileHref, onViewParts }: {
   readonly model: GroupedArchitectureModel;
   readonly box: Box;
+  readonly fileHref: FileHref;
   /** Absent when the box has no parts to open. */
   readonly onViewParts: ((id: string) => void) | undefined;
 }): React.JSX.Element {
@@ -65,14 +67,14 @@ export function DetailsPanel({ model, box, onViewParts }: {
             {box.libraries === undefined || box.libraries.length === 0 ? null : <div>Libraries: {box.libraries.join(", ")}</div>}
             <section aria-label="Code" className="grid gap-1">
               <h3 className="m-0 text-step-0 font-semibold">Code</h3>
-              <CodeLinks pointers={box.pointers} />
+              <CodeLinks pointers={box.pointers} fileHref={fileHref} />
             </section>
           </div>
         </TabsContent>
         <TabsContent value="connections" className="min-h-0 overflow-auto">
           <div className="grid gap-3">
-            <ConnectionList title="Out" rows={outgoing} />
-            <ConnectionList title="In" rows={incoming} />
+            <ConnectionList title="Out" rows={outgoing} fileHref={fileHref} />
+            <ConnectionList title="In" rows={incoming} fileHref={fileHref} />
           </div>
         </TabsContent>
       </Tabs>

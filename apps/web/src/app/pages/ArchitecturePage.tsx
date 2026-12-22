@@ -1,25 +1,64 @@
-import { useNavigate, useSearch } from "@tanstack/react-router";
-import { useCallback } from "react";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { useCallback, useMemo } from "react";
+import { normalizeRepositoryKey } from "@cairn/contract";
 
-import { ArchitectureMap } from "../../features/architecture/ArchitectureMap.tsx";
-import { cairnArchitecture } from "../../features/architecture/cairnArchitecture.ts";
-import type { ArchitectureSearch } from "../../features/architecture/levels.ts";
+import { validateArchitectureSearch, type ArchitectureSearch } from "../../features/architecture/levels.ts";
+import { RepositoryList } from "../../features/architecture/RepositoryList.tsx";
+import { CairnMap, RepositoryMapView } from "../../features/architecture/RepositoryMapView.tsx";
+import { useRepositoryList, withCairn } from "../../features/architecture/repositoryQueries.ts";
 import { useLayoutRange } from "../../shared/layoutRange.ts";
+import { isAuthenticatedContext, useOptionalAuth } from "../auth.ts";
 import { Shell } from "../layout/Shell.tsx";
 
 export function ArchitecturePage(): React.JSX.Element {
-  const layoutRange = useLayoutRange();
-  const search = useSearch({ from: "/_authenticated/architecture" });
+  const phone = useLayoutRange() === "phone";
+  const rawSearch = useSearch({ from: "/_authenticated/architecture" });
+  // The route's search also carries the raw URL values, which may not be strings.
+  const search = useMemo(() => validateArchitectureSearch(rawSearch), [rawSearch]);
   const navigate = useNavigate({ from: "/architecture" });
-  const onNavigate = useCallback((next: ArchitectureSearch) => { void navigate({ search: next }); }, [navigate]);
+  const auth = useOptionalAuth();
+  const access = {
+    enabled: !phone && auth !== null && isAuthenticatedContext(auth),
+    accessToken: auth?.accessSession ? undefined : auth?.token,
+  };
+  // The one place `repo` joins an address a map asks for.
+  const onNavigate = useCallback((next: ArchitectureSearch) => {
+    void navigate({ search: { ...(search.repo === undefined ? {} : { repo: search.repo }), ...next } });
+  }, [search.repo, navigate]);
+  const oldLink = search.repo === undefined && (search.level !== undefined || search.box !== undefined);
+  const list = useRepositoryList({ ...access, enabled: access.enabled && !oldLink });
+  const { refetch } = list;
+  const readList = useCallback(() => { void refetch(); }, [refetch]);
+  const rows = withCairn(list.data);
+
+  const key = search.repo === undefined ? undefined : normalizeRepositoryKey(search.repo);
+  const row = rows.find((entry) => entry.repository === key);
+  const unlisted = search.repo !== undefined && row === undefined && (list.data !== undefined || key === undefined);
+  const map = (): React.JSX.Element => {
+    if (oldLink || unlisted) return <CairnMap search={search} onNavigate={onNavigate} />;
+    // Until the list says whether it has this repository, the host is not asked for its map.
+    if (key === undefined || (row === undefined && !list.isFetched)) return <p>Loading the map.</p>;
+    return <RepositoryMapView key={key} repository={key} row={row} access={access} onReply={readList} search={search} onNavigate={onNavigate} />;
+  };
+  const showsList = search.repo === undefined && !oldLink;
+
   return (
     <Shell
       backToAgents
       railless
-      headerContent={<span className="font-semibold">Architecture</span>}
-      center={<div className="p-4">{layoutRange === "phone"
-        ? <p>Open this page on a larger screen.</p>
-        : <ArchitectureMap model={cairnArchitecture} search={search} onNavigate={onNavigate} />}</div>}
+      headerContent={
+        <span className="flex min-w-0 max-w-full items-center gap-3">
+          <span className="font-semibold">Architecture</span>
+          {phone || showsList ? null : <Link className="text-accent underline underline-offset-4" to="/architecture" search={{}}>Repositories</Link>}
+          {phone || showsList || row === undefined ? null : <span className="min-w-0 truncate font-mono text-ink-2" title={row.repository}>{row.repository}</span>}
+          {!phone && unlisted ? <span role="status">Repository not listed.</span> : null}
+        </span>
+      }
+      center={<div className="p-4">
+        {phone ? <p>Open this page on a larger screen.</p>
+          : showsList ? <RepositoryList access={access} />
+          : map()}
+      </div>}
     />
   );
 }
