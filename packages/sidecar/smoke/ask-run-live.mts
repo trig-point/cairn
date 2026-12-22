@@ -165,7 +165,7 @@ try {
   check("the output is in its own file", stateFiles.includes("fleet.operator-ask-output"), stateFiles);
   await back.request({ type: "operator.ask.request", operation: { action: "answer", id: askId, updatedAt, answer: "Done" } });
   const removed = await back.request({ type: "operator.ask.output", askId });
-  check("the answer removes the output", removed.message === "No output", removed);
+  check("the answer removes the output", removed.message === "Output not kept", removed);
   back.socket.close();
   lane.socket.close();
 } catch (error: unknown) {
