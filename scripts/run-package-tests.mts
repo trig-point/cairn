@@ -86,11 +86,17 @@ function nodeCoverageReport(directory: string | undefined, name: string): string
   return report;
 }
 
+/** Windows CI keeps test temp files on the workspace drive: on the system drive the SQLite-heavy files ran many times slower (CAI-6437). */
+export function testEnvironment(environment: NodeJS.ProcessEnv = process.env, platform = process.platform): NodeJS.ProcessEnv {
+  const temporary = environment.RUNNER_TEMP;
+  return platform === "win32" && environment.CI && temporary ? { ...environment, TEMP: temporary, TMP: temporary } : environment;
+}
+
 function runBatch(options: string[], files: string[], coverageName: string): number {
   if (files.length === 0) return 0;
   const report = nodeCoverageReport(process.env.CAIRN_COVERAGE_DIR, coverageName);
   const coverage = report === undefined ? [] : ["--experimental-test-coverage", "--test-coverage-include=src/**", "--test-coverage-exclude=**/*.test.*", "--test-reporter=lcov", `--test-reporter-destination=${report}`];
-  const result = spawnSync(process.execPath, [...packageTestOptions(options), ...coverage, ...files.map((file) => resolve(repositoryRoot, file))], { stdio: "inherit", windowsHide: true });
+  const result = spawnSync(process.execPath, [...packageTestOptions(options), ...coverage, ...files.map((file) => resolve(repositoryRoot, file))], { stdio: "inherit", env: testEnvironment(), windowsHide: true });
   if (result.error) throw result.error;
   if (result.signal) throw new Error(`Package tests terminated by ${result.signal}`);
   if (result.status === 0 && report !== undefined && !existsSync(report)) throw new Error(`Package tests passed but wrote no lcov file at ${report}`);

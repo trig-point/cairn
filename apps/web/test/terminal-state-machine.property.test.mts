@@ -363,7 +363,7 @@ function eventIsMismatchedSnapshot(
   return event.type === "server-message"
     && event.message.type === "pane.snapshot"
     && (
-      event.message.paneId !== state.paneId
+      !("paneId" in event.message) || event.message.paneId !== state.paneId
       || event.message.requestId !== state.activeAttachRequestId
     );
 }
@@ -421,7 +421,7 @@ function assertResyncResult(
   if (!(event.type === "server-message" && event.message.type === "pane.resync-required")) {
     return;
   }
-  const resyncWasAllowed = event.message.paneId === previousState.paneId
+  const resyncWasAllowed = "paneId" in event.message && event.message.paneId === previousState.paneId
     && (
       previousState.connectionState === "connecting"
       || previousState.connectionState === "attached"
@@ -451,7 +451,7 @@ function assertSnapshotResult(
     return false;
   }
   assert.equal(event.message.requestId, previousState.activeAttachRequestId);
-  assert.equal(event.message.paneId, previousState.paneId);
+  assert.equal("paneId" in event.message ? event.message.paneId : undefined, previousState.paneId);
   assert.equal(result.state.connectionState, "attached");
   assert.equal(result.state.droppedOutput, false);
   return true;

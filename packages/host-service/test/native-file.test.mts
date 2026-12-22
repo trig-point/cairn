@@ -17,6 +17,7 @@ import {
 import * as nativeFile from "../src/native-file.ts";
 import { quote, runToolProcess, withIsolatedPowerShell } from "../src/windows-powershell.ts";
 import { secureWindowsDirectories } from "../src/windows-private-publication.ts";
+import { profileScratchParent } from "../../../test-support/fixture-privacy.mts";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { nativeFilePeer, readAnswer, toolRun } from "@cairn/host-service/native-file/testing";
@@ -380,7 +381,7 @@ void test("a batch inspection answers each path in order, and a malformed or sho
 });
 
 void test("a private folder is accepted under its 8.3 short spelling and its long spelling, and a different folder or a path through a junction is refused", { skip: process.platform !== "win32" }, async (context) => {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-native-short-spelling-")));
+  const root = realpathSync.native(mkdtempSync(join(profileScratchParent(), "cairn-native-short-spelling-")));
   context.after(() => rm(root, { recursive: true, force: true }));
   const parent = join(root, "parent-folder-with-a-long-name");
   const folder = join(parent, "private-folder-with-a-long-name");
@@ -395,6 +396,8 @@ void test("a private folder is accepted under its 8.3 short spelling and its lon
   assert.equal(paths.length, 2, `the short-path probe returned ${JSON.stringify(paths)}`);
   const [short = "", junctionShort = ""] = paths;
   if (short.toLowerCase() === folder.toLowerCase()) {
+    // A CI runner has short names on its system drive, so their absence there means the fixture moved.
+    assert.ok(!process.env.CI, `no 8.3 short name for ${folder}`);
     context.skip("this volume keeps no 8.3 short names, so a folder has only its long spelling");
     return;
   }

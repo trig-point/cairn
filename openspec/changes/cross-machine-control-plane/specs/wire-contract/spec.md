@@ -194,6 +194,15 @@ may have been typed, so a page does not send it again. On a stalled link a later
 unconfirmed one, as with agent input. A write has the deadline of agent input, its wait for the fence
 included. A write or close of a terminal that is still opening is answered `not-sent`.
 
+A browser watches a terminal with `pane.attach` and stops with `pane.detach`, naming only
+`operatorTerminalId`, with no size. `pane.attached`, `pane.snapshot`, `pane.output`, `pane.resync-required`
+and `pane.detached` then carry that ID in place of the pane. A stream takes no lease and never enters the
+roster. An attach to a machine that is away is answered `machine-not-connected`. When the machine ends a
+stream, the attach's `requestId` gets an error carrying the machine's reason,
+such as "The terminal's pane is gone". `terminal.recent.read` (`id`) answers `terminal.recent` with the
+pane's recent rows. Each needs a live operator, checked before dispatch and on every pushed frame. A
+stream whose access ended is released at its next frame, and nothing is sent after the access ended.
+
 Non-operators get no feed row and no lease frame for an agent in a recorded pane; a lease frame whose
 pane cannot be found is withheld on a machine with a recorded terminal. A row already sent that
 becomes hidden is followed by `agent.gone`, and one visible again is sent. After an operator's sign-in

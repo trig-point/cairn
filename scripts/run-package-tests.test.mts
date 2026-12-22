@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
 
-import { ciTestBudget, defaultTestConcurrency, main, packageTestOptions, readTestConcurrency, vitestShard } from "./run-package-tests.mts";
+import { ciTestBudget, defaultTestConcurrency, main, packageTestOptions, readTestConcurrency, testEnvironment, vitestShard } from "./run-package-tests.mts";
 
 const webVariables = ["CAIRN_WEB_TEST_CONCURRENCY", "CAIRN_TEST_CONCURRENCY"];
 
@@ -14,6 +14,13 @@ void test("package test options cap concurrency by default", () => {
   assert.deepEqual(packageTestOptions(["--test"], 150000, 4), ["--test", "--test-timeout=150000", "--test-concurrency=4"]);
   assert.equal(defaultTestConcurrency(undefined, 32), 4);
   assert.equal(readTestConcurrency({}), defaultTestConcurrency());
+});
+
+void test("only Windows CI moves test temp files to the runner's temp folder", () => {
+  const runner = { CI: "true", RUNNER_TEMP: "D:\\a\\_temp", TEMP: "C:\\temp", TMP: "C:\\temp" };
+  assert.deepEqual(testEnvironment(runner, "win32"), { ...runner, TEMP: runner.RUNNER_TEMP, TMP: runner.RUNNER_TEMP });
+  assert.equal(testEnvironment(runner, "linux").TEMP, runner.TEMP);
+  assert.equal(testEnvironment({ ...runner, CI: undefined }, "win32").TEMP, runner.TEMP);
 });
 
 void test("the default cap never exceeds one less than the CPU count", () => {

@@ -21,21 +21,21 @@ export type TerminalOperatorOptions = Readonly<{
   monotonicNow?: MonotonicClock | undefined;
 }>;
 
-type Failure = Readonly<{ code: ErrorMessage["code"]; message: string }>;
+export type Failure = Readonly<{ code: ErrorMessage["code"]; message: string }>
 type Terminal = TerminalOpenedMessage["terminal"];
 type OpenRequest = Readonly<{ id: string; nodeId: string; workingDirectory: string; requestId: string; label?: string | undefined }>;
 
-const SIGN_IN: Failure = { code: "unauthorized", message: "Operator sign-in required" };
-const UNREADABLE: Failure = { code: "internal", message: "Terminal record unreadable" };
+export const SIGN_IN: Failure = { code: "unauthorized", message: "Operator sign-in required" };
+export const UNREADABLE: Failure = { code: "internal", message: "Terminal record unreadable" };
 
 /** A connection that has closed is no operator's, however long its sign-in still runs. */
-const live = (context: RouterHandlerContext): boolean => isLiveOperator(context) && context.socketOpen?.() !== false;
+export const live = (context: RouterHandlerContext): boolean => isLiveOperator(context) && context.socketOpen?.() !== false;
 
 const callerOf = (nodeId: string, context: RouterHandlerContext) =>
   ({ sessionKey: { nodeId, sessionId: "terminal" }, ownerId: context.ownerId, epoch: 0 });
 
 /** The dispatcher adds the sentence that names an older connector. */
-const notSentText = (settlement: object): string =>
+export const notSentText = (settlement: object): string =>
   "message" in settlement && typeof settlement.message === "string" ? settlement.message : "Machine unavailable";
 
 const wireRow = ({ id, nodeId, folder, label, openedAt, state, paneId, terminalId }: TerminalRow): Terminal => ({
