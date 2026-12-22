@@ -664,7 +664,8 @@ async function followPages(generated: readonly Step[], growth: readonly number[]
   let visible = 0;
   let cursor: string | undefined;
   let snapshot = 0;
-  const visibility = [...[1, ...growth], ...Array.from({ length: generated.length + 4 }, () => generated.length)];
+  // At limit 2 finished commands come back one per read after the last new item; the reader holds 8 (MAX_PENDING_ITEMS).
+  const visibility = [...[1, ...growth], ...Array.from({ length: generated.length + 8 }, () => generated.length)];
   for (const [step, value] of visibility.entries()) {
     visible = step <= growth.length ? Math.min(generated.length, visible + value) : generated.length;
     thread.entries = generated.slice(0, visible).map((generatedStep, index) => vendorEntryFor(generatedStep, index, snapshot));
