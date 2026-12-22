@@ -3,7 +3,7 @@ import test, { after, before, type TestContext } from "node:test";
 import type { ReactNode } from "react";
 import { chromium, type Browser, type Page } from "playwright";
 
-import { isGlossaryTerm } from "../src/features/chat/codeSpans.ts";
+import { codeSpanAddress, isGlossaryTerm } from "../src/features/chat/codeSpans.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
@@ -51,10 +51,10 @@ const MESSAGE = [
   "",
   `${FILLER}then \`${LONG_TERM}\` ends ${FILLER}`,
   "",
-  "See [`gh pr view`](https://localhost/docs/gh) for details.",
+  "See [`ripgrep`](https://localhost/docs/gh) for details.",
   "",
   "```sh",
-  "echo inside a block",
+  "echo",
   "```",
 ].join("\n");
 
@@ -69,6 +69,8 @@ const ADDRESSES = [
   `\`${LOCAL}\``,
   "",
   "The `owner/repo` checkout shows `38 agents across 5 machines` and `14 active · 24 waiting` on `\\\\.\\pipe\\example-ipc-0` and `$TMPDIR/example-ipc-0`.",
+  "",
+  "Read [`https://localhost/shown`](https://localhost/target) first.",
   "",
   "Sign in at `https://someone:secret@localhost/` if asked.",
 ].join("\n");
@@ -213,11 +215,22 @@ const SHAPES: ReadonlyArray<readonly [text: string, isTerm: boolean]> = [
   ["https://localhost/docs", false], ["\\\\.\\pipe\\example-ipc-0", false], ["$TMPDIR/example-ipc-0", false],
   ["src/index.ts", false], ["index.ts", false], ["owner/repo", false], ["ABC-1234", false], ["9dc8a0ee3", false],
   ["v22.23.4", false], ["42", false], ["38 agents across 5 machines", false], ["14 active · 24 waiting", false],
-  ["View on GitHub", false], ["git worktree prune", false], ["name@localhost", false],
+  ["View on GitHub", false], ["git worktree prune", false], ["name@localhost", false], ["afa4298", false],
 ];
 
 void test("only a code span that reads like a term gets the definition hover", () => {
   assert.deepEqual(SHAPES.map(([text]) => [text, isGlossaryTerm(text)]), SHAPES);
+});
+
+const ADDRESS_SHAPES: ReadonlyArray<readonly [text: string, address: string | undefined]> = [
+  ["https://localhost/docs", "https://localhost/docs"], ["http://localhost:4000/status", "http://localhost:4000/status"],
+  ["javascript:alert(1)", undefined], ["data:text/html,x", undefined], ["ftp://localhost/x", undefined],
+  ["https://someone:secret@localhost/", undefined], ["https://l\u043ecalhost/docs", undefined],
+  [" https://localhost/docs", undefined], ["https://localhost/docs ", undefined],
+];
+
+void test("only a web address that opens as written becomes a link", () => {
+  assert.deepEqual(ADDRESS_SHAPES.map(([text]) => [text, codeSpanAddress(text)]), ADDRESS_SHAPES);
 });
 
 void test("hover opens the popover after 250 ms of continuous hover; leaving sooner opens nothing", () => withPage(async (page) => {
@@ -463,7 +476,7 @@ void test("inline code inside a fenced block or a link, or in a message with no 
     plain: document.querySelector("[data-test-surface=plain] [data-chat-markdown]")?.innerHTML,
   }));
   assert.deepEqual(marks.terms, ["EBUSY", "npm ci", LONG_TERM.slice(0, 80)], "addresses, paths, repository names and phrases are not terms");
-  assert.equal(marks.blockCode, "<code class=\"language-sh\">echo inside a block\n</code>");
+  assert.equal(marks.blockCode, "<code class=\"language-sh\">echo\n</code>");
   assert.equal(marks.plain, "<p>Run <code>pnpm test</code> now.</p>");
   const opened = page.context().waitForEvent("page");
   await page.locator("[data-test-surface=chat] a code").first().click();
@@ -475,6 +488,7 @@ void test("inline code inside a fenced block or a link, or in a message with no 
   assert.deepEqual(links, [
     [DOCS, DOCS, "_blank", "noopener noreferrer", "inline-link"],
     [LOCAL, LOCAL, "_blank", "noopener noreferrer", null],
+    ["https://localhost/shown", "https://localhost/target", "_blank", "noopener noreferrer", "inline-link"],
   ]);
   await page.context().route("https://localhost/**", (route) => route.fulfill({ status: 200, contentType: "text/plain", body: "docs" }));
   const address = page.locator(`[data-test-surface=chat] a[href="${DOCS}"] code`);
