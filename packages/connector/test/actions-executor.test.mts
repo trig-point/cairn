@@ -23,6 +23,7 @@ import { PROFILE_BINDING_LIMIT, StartAttempts, startAttemptsPath } from "../src/
 import { LaneTicketReader } from "../src/lane-tickets.ts";
 import { DatabaseSync } from "node:sqlite";
 import { writeGitRelayConfig } from "../src/github-lane-environment.ts";
+import { GIT_RELAY_PATH } from "../src/github-git-relay.ts";
 import type {
   ConnectorActionReplyFrame,
   ConnectorActionRequestFrame,
@@ -2124,12 +2125,16 @@ void test("a pinned Claude resume reports its recorded repository", {
 }, context => provePinnedClaudeStart(context, "trig-point/cairn"));
 
 void test("an agent.start reports its lane repository only for a recorded decision", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
-  for (const [name, repository] of [["recorded", "trig-point/cairn"], ["resume", "trig-point/cairn"], ["unreadable", undefined], ["none", undefined]] as const) await context.test(name, async nested => {
+  for (const [name, repository] of [["recorded", "trig-point/cairn"], ["resume", "trig-point/cairn"], ["unreadable", undefined], ["none", undefined],
+    ["named", "trig-point/cairn"], ["named in relay form", "trig-point/cairn"]] as const) await context.test(name, async nested => {
     const root = mkdtempSync(join(tmpdir(), "cairn-start-repository-"));
     const store = new StartAttempts(join(root, "state"), NODE_ID);
     nested.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
     // Outside a checkout there is no GitHub decision to report.
-    if (name !== "none") await gitHubFixture(root, nested.signal);
+    const git = name === "none" ? undefined : await gitHubFixture(root, nested.signal);
+    if (name === "named in relay form") {
+      assert.ok((await git!(root, ["remote", "set-url", "origin", `http://127.0.0.1:51927${GIT_RELAY_PATH}Trig-Point/Cairn.git`], nested.signal)).ok);
+    }
     // Windows reads the relay config one folder above the launcher folder, POSIX inside it.
     const laneBin = join(root, "bin", "lane-bin");
     mkdirSync(laneBin, { recursive: true });
@@ -2176,6 +2181,7 @@ void test("an agent.start reports its lane repository only for a recorded decisi
     });
     world.executor.receive(actionRequest("agent.start", { paneId: pane.paneId, name: agent.name, kind: "claude", args: [],
       workingDirectory: root, attempt, cairnAgentId: TICKETED_AGENT_ID,
+      ...(name.startsWith("named") ? { expectedRepository: "trig-point/cairn" } : {}),
       ...(name === "resume" || name === "unreadable" ? { resumeSessionId: sessionId } : {}),
     }, name), world.link);
     await until(() => replies(world.link).length > 0, nested.signal);
@@ -2188,6 +2194,84 @@ void test("an agent.start reports its lane repository only for a recorded decisi
       assert.equal(read.receipt.result.repository, repository);
     }
   });
+});
+
+void test("an agent.start that names another repository than its folder holds is refused before anything changes", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-expected-repository-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const checkout = join(root, "checkout");
+  const plain = join(root, "plain");
+  const laneBin = join(root, "bin", "lane-bin");
+  for (const directory of [checkout, plain, laneBin]) mkdirSync(directory, { recursive: true });
+  const git = await gitHubFixture(checkout, context.signal);
+  for (const directory of [laneBin, dirname(laneBin)]) await writeGitRelayConfig(directory, 51927);
+  // The lane setup's own probe would remove this include from the primary checkout.
+  const include = join(process.platform === "win32" ? dirname(laneBin) : laneBin, "gitconfig");
+  assert.ok((await git(checkout, ["config", "--local", "extensions.worktreeConfig", "true"], context.signal)).ok);
+  assert.ok((await git(checkout, ["config", "--worktree", "include.path", include], context.signal)).ok);
+  const setUp = { githubLaneCommands: laneBin };
+  const other = "This folder holds another repository.";
+  const noAddress = "This checkout has no GitHub address.";
+  const notCheckout = "This folder is not a Git checkout.";
+  const own = `https://${GITHUB_HOST}/trig-point/cairn.git`;
+  const secret = "fixture-token";
+  for (const { name, url = own, cwd = checkout, githubLane = setUp, expected = "trig-point/cairn", cause } of [
+    { name: "another repository", expected: "example/other", cause: other },
+    { name: "a plain folder", cwd: plain, cause: notCheckout },
+    { name: "no folder", cwd: "", cause: notCheckout },
+    { name: "an SSH address", url: `git@${GITHUB_HOST}:trig-point/cairn.git`, cause: noAddress },
+    { name: "an address with a token", url: `https://${secret}@${GITHUB_HOST}/trig-point/cairn.git`, cause: noAddress },
+    { name: "no lane setup", githubLane: {}, cause: "GitHub lanes are not set up on this machine." },
+  ]) await context.test(name, async nested => {
+    assert.ok((await git(checkout, ["remote", "set-url", "origin", url], nested.signal)).ok);
+    const configs = () => ["config", "config.worktree"].map(file => readFileSync(join(checkout, ".git", file), "utf8"));
+    const before = configs();
+    const client = new FakeDaemonClient();
+    const diagnostics: string[] = [];
+    const unexpected = () => assert.fail("A refused start went past the repository check");
+    const world = actionWorld(client, { diagnostics, githubLane: { ...githubLane, supportsStartRefusalCause: () => true },
+      workspaceTrust: { seedTrust: unexpected }, launchRoute: unexpected, corpusMcpFlags: unexpected,
+      identities: { herdrSession: "default", read: unexpected, record: unexpected, relaunch: unexpected, forget: unexpected,
+        newClaudeSessionId: unexpected, openCodexThread: unexpected, openMuseSession: unexpected, archiveCodexThread: unexpected },
+    });
+    world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "claude", args: [],
+      expectedRepository: expected, ...(cwd === "" ? {} : { workingDirectory: cwd }),
+    }, name), world.link);
+    await until(() => replies(world.link).length > 0, nested.signal);
+    assert.deepEqual(refusalReason(world.link), { code: "launch-precondition-failed", cause }, diagnostics.join("\n"));
+    assert.deepEqual(client.calls, []);
+    assert.deepEqual(configs(), before);
+    assert.equal(diagnostics.join("\n").includes(secret), false);
+  });
+});
+
+void test("an agent.start that names a repository is refused when the lane setup then finds none", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-expected-resume-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  await gitHubFixture(root, context.signal);
+  const laneBin = join(root, "bin", "lane-bin");
+  mkdirSync(laneBin, { recursive: true });
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.list", { result: { agents: [] } });
+  const unexpected = () => assert.fail("A refused start went on to launch");
+  // A resumed session with no recorded repository gets no GitHub access.
+  const world = actionWorld(client, { githubLane: { githubLaneCommands: laneBin, supportsStartRefusalCause: () => true },
+    sessionLister: { list: unexpected, find: () => Promise.resolve(true) },
+    identities: { herdrSession: "default", read: () => Promise.resolve({ kind: "ok", records: [] }), record: unexpected,
+      relaunch: unexpected, forget: unexpected, newClaudeSessionId: unexpected, openCodexThread: unexpected,
+      openMuseSession: unexpected, archiveCodexThread: unexpected },
+  });
+  world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "claude", args: [],
+    workingDirectory: root, resumeSessionId: sessionId, expectedRepository: "trig-point/cairn",
+  }, "resume"), world.link);
+  await until(() => replies(world.link).length > 0, context.signal);
+  assert.deepEqual(refusalReason(world.link), { code: "launch-precondition-failed", cause: "This folder holds another repository." });
+  assert.deepEqual(client.calls.map(call => call.method).filter(method => method !== "agent.list"), []);
 });
 
 void test("pinned Claude resume seeds workspace trust only inside the spawn root", async (context) => {

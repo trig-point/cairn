@@ -3,7 +3,7 @@ import type { AgentRole, ReviewRoundCheckpointResult } from "@cairn/contract";
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
-import { GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
+import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
 import type { TerminalCloseActionPayload, TerminalCloseActionResult, TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult } from "@cairn/contract/fleet";
 import type { TerminalRunActionPayload, TerminalRunActionResult, TerminalRunReadActionPayload, TerminalRunReadActionResult } from "@cairn/contract/fleet";
 import { readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type TerminalRunShell } from "./terminal-run.ts";
@@ -16,7 +16,7 @@ import { managedStartForeground, sameManagedRoute, type ManagedStartForeground, 
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
 import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, type LaunchProofTarget, type ProfileLaunchSource, type ReadyProof, type StartAttempts } from "./start-attempts.ts";
 import { prepareWindowsLaneEnvironment } from "../windows-lane-environment.ts";
-import { GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, githubLaneLaunchSetup, posixAgentStartEnvironment, prepareWindowsGitHubShell, probeGitHubWorktree, skipGitHubLaneSetup, type AgentStartEnvironment, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
+import { GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, githubLaneLaunchSetup, posixAgentStartEnvironment, prepareWindowsGitHubShell, probeGitHubWorktree, requireExpectedRepository, skipGitHubLaneSetup, type AgentStartEnvironment, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
 import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
@@ -3504,6 +3504,12 @@ export class ActionExecutor {
     if (attempt !== undefined && await this.readPaneTerminalId(entry, paneId) !== attempt.terminalId) {
       throw new ActionRefusalError("not-authorized", "Attempt pane changed");
     }
+    const { expectedRepository, workingDirectory } = request.payload;
+    // Ahead of every step that can leave a file, an identity or Git config behind.
+    if (expectedRepository !== undefined) {
+      await this.githubWorktreeStep(() => requireExpectedRepository(workingDirectory, this.githubLaneCommands,
+        expectedRepository, entry.abort.signal));
+    }
     const kind = request.payload.kind;
     const resolveRoute = () => this.resolveStartRoute(entry, request.payload, local !== undefined);
     const gemini = await this.checkStartRoute(entry, request.payload, local !== undefined, resolveRoute);
@@ -3527,6 +3533,10 @@ export class ActionExecutor {
       : { kind: "claude" as const, sessionId: held.sessionId };
     await this.placeRole(entry, request.payload, resume);
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
+    if (expectedRepository !== undefined && normalizeRepositoryKey(github.worktree?.repo ?? "") !== expectedRepository) {
+      const cause = EXPECTED_REPOSITORY_REFUSALS.otherRepository;
+      throw new ActionRefusalError("launch-precondition-failed", cause, cause);
+    }
     if (held !== undefined) {
       this.onDiagnostic(noHookTrustBypass("Claude launch").message);
       return await this.startPinnedClaude(entry, request, github, {

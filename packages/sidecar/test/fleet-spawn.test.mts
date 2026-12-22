@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { after, type TestContext } from "node:test";
 import { PROTOCOL_VERSION_MAX, parseServerMessage, type AgentSpawnMessage, type ServerMessage } from "@cairn/contract";
-import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN,
+import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, EXPECTED_REPOSITORY_PROTOCOL_VERSION,
   type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
@@ -338,6 +338,20 @@ void test("a ticket from another team reaches agent.start only at protocol 59, a
       { name: "SpawnAdapterFailure", message: `Upgrade Cairn on ${SPAWN_NODE_ID} to start a lane for WAR-205 (not dispatched)` });
     assert.deepEqual(stale.dispatcher.actions, []);
   }
+});
+
+void test("an expected repository reaches agent.start at protocol 61, and an older member refuses it before creating a pane", async () => {
+  const repository = "trig-point/cairn";
+  const requester = { ...SPAWN_REQUESTER, expectedRepository: repository };
+  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => EXPECTED_REPOSITORY_PROTOCOL_VERSION });
+  const pane = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
+  harness.dispatcher.onDispatch = () => harness.records.emit(harness.observation({}, "named"));
+  await harness.port.startAgent(SPAWN_NODE_ID, pane, startOptions(), requester);
+  assert.equal((harness.dispatcher.payloads.at(-1) as Record<string, unknown>).expectedRepository, repository);
+  const stale = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => EXPECTED_REPOSITORY_PROTOCOL_VERSION - 1 });
+  await assert.rejects(stale.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester),
+    { name: "SpawnAdapterFailure", message: `Upgrade Cairn on ${SPAWN_NODE_ID} to start a lane for ${repository} (not dispatched)` });
+  assert.deepEqual(stale.dispatcher.actions, []);
 });
 
 void test("subscribe happens before start and both reply-feed orders use observation identity; red: subscribe after dispatch", async () => {

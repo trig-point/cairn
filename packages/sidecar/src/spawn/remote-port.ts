@@ -1,5 +1,5 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor } from "@cairn/contract";
-import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, codexVersionRefusalLine, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
+import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, EXPECTED_REPOSITORY_PROTOCOL_VERSION, codexVersionRefusalLine, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
 import type { LaunchKey, LaunchTarget } from "./launches.ts";
 import { AGENT_CLI_START_REFUSAL_CODES } from "./start-refusal-codes.ts";
@@ -242,6 +242,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
               throw new SpawnProfileFailure("profile-unsupported");
             }
             laneTicketField(requester, nodeId, version ?? 0);
+            expectedRepositoryField(requester, nodeId, version ?? 0);
             const marker = this.#markerFactory();
             const caller = spawnCaller(nodeId, requester);
             const feedGeneration = this.#feedGenerationFor(nodeId);
@@ -488,6 +489,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
           ...agentStartPayload(entry, options),
           ...laneTicketField(requester, nodeId, this.#protocolFor?.(nodeId) ?? 0),
           ...expectedRouteField(requester.expectedRoute?.route),
+          ...expectedRepositoryField(requester, nodeId, this.#protocolFor?.(nodeId) ?? 0),
           ...(requester.reservation === undefined ? {} : { attempt: { id: requester.reservation.id, terminalId: entry.terminalId } }),
         },
         // The far machine's agent.start runs the agent's own setup before the herdr call, so it gets
@@ -1290,6 +1292,16 @@ function laneTicketField(requester: SpawnRequester, nodeId: string, version: num
     throw new SpawnAdapterFailure(`Upgrade Cairn on ${nodeId} to start a lane for ${ticket}`, { dispatch: "not dispatched" });
   }
   return { ticket };
+}
+
+// A member below 61 would drop the field and start in whatever the folder holds.
+function expectedRepositoryField(requester: SpawnRequester, nodeId: string, version: number): { expectedRepository?: string } {
+  const { expectedRepository } = requester;
+  if (expectedRepository === undefined) return {};
+  if (version < EXPECTED_REPOSITORY_PROTOCOL_VERSION) {
+    throw new SpawnAdapterFailure(`Upgrade Cairn on ${nodeId} to start a lane for ${expectedRepository}`, { dispatch: "not dispatched" });
+  }
+  return { expectedRepository };
 }
 
 function agentStartPayload(entry: RemoteEntry, options: StartAgentOptions) {

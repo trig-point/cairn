@@ -166,7 +166,9 @@ import type {
 export const ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION = 59;
 // Version 60 adds the review seat relay.
 const REVIEW_SEAT_PROTOCOL_VERSION = 60;
-export const CONNECTOR_PROTOCOL_VERSION = REVIEW_SEAT_PROTOCOL_VERSION;
+// Version 61 lets agent.start name the repository its folder must hold.
+export const EXPECTED_REPOSITORY_PROTOCOL_VERSION = 61;
+export const CONNECTOR_PROTOCOL_VERSION = EXPECTED_REPOSITORY_PROTOCOL_VERSION;
 export function supportsReviewSeatProtocol(version: number): boolean { return version >= REVIEW_SEAT_PROTOCOL_VERSION; }
 export const CONNECTOR_PROTOCOL_VERSION_MIN = 58;
 /**
@@ -471,6 +473,14 @@ export const GIT_IDENTITY_UNSET_CAUSE = 'Git identity unset. Run git config --gl
 export const GIT_LONG_PATHS_OFF_CAUSE = "Git long paths off. Run git config --global core.longpaths true.";
 export const GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE = "Gemini gateway needs a managed start attempt";
 
+export const EXPECTED_REPOSITORY_REFUSALS = {
+  otherRepository: "This folder holds another repository.",
+  notCheckout: "This folder is not a Git checkout.",
+  noAddress: "This checkout has no GitHub address.",
+  noLaneSetup: "GitHub lanes are not set up on this machine.",
+  unreadable: "Git could not read this folder.",
+} as const;
+
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
 export const START_REFUSAL_CAUSES = Object.freeze([
   // Connectors on #2988 still send this cause, and the sidecar parses the list strictly.
@@ -513,6 +523,7 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "Model gateway unreachable.",
   "Gateway route missing.",
   "Gateway route does not match fleet mode.",
+  ...Object.values(EXPECTED_REPOSITORY_REFUSALS),
 ] as const);
 
 export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number];
@@ -578,6 +589,8 @@ export type AgentStartActionPayload = Readonly<{
   paneId: string;
   profileHandoff?: Readonly<{ marker: string; receipt: string }>;
   expectedRoute?: ManagedRoute;
+  /** `owner/name` the working directory's checkout must hold. */
+  expectedRepository?: string;
   attempt?: Readonly<{ id: string; terminalId: string }>;
   name: string;
   kind: string;
@@ -2760,6 +2773,12 @@ function parseWorkspaceProfile(value: unknown): NonNullable<WorkspaceCreateActio
   return { harness, ...parseSpawnProfile(profile) };
 }
 
+function requiredRepositoryKey(payload: Record<string, unknown>): string {
+  const key = normalizeRepositoryKey(requiredString(payload, "expectedRepository"));
+  if (key === undefined) throw new UplinkWireError("Expected repository must name a GitHub repository");
+  return key;
+}
+
 function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
   const payload = asRecord(value, "Uplink agent.start payload");
   const attempt = payload.attempt === undefined ? undefined : asRecord(payload.attempt, "Managed start attempt");
@@ -2772,6 +2791,7 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
       id: requiredStartAttemptId(attempt, "id"), terminalId: requiredString(attempt, "terminalId"),
     } }),
     ...(expectedRoute === undefined ? {} : { expectedRoute }),
+    ...(payload.expectedRepository === undefined ? {} : { expectedRepository: requiredRepositoryKey(payload) }),
     paneId: requiredString(payload, "paneId"),
     name: requiredString(payload, "name"),
     kind: requiredString(payload, "kind"),

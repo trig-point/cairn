@@ -135,6 +135,8 @@ export type SpawnRequester = Readonly<{
   kickoffBytes?: (parent: ReadyParent) => number;
   admissionClaim?: ReturnType<SpawnHandler["claimReservation"]>;
   expectedRoute?: { kind: string; route: ManagedRoute };
+  /** `owner/name` the lane's folder must hold; the machine refuses another one. */
+  expectedRepository?: string;
   checkPlacement?: () => void;
   recheckWorkspace?: () => Promise<void>;
   reservation?: LaneReservation;

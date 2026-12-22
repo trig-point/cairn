@@ -9,6 +9,8 @@ import { promisify } from "node:util";
 import { resolveAgentCliInLoginShell, securePrivateDirectory, type AgentCliResolution } from "@cairn/host-service";
 import { quote } from "@cairn/host-service/windows-powershell";
 import { GITHUB_HOST, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
+import { normalizeRepositoryKey } from "@cairn/contract";
+import { EXPECTED_REPOSITORY_REFUSALS as REFUSALS } from "@cairn/contract/fleet";
 import { requireLaneGitIdentity, requireWindowsGitLongPaths } from "./lane-git-prerequisites.ts";
 import { quoteForPosixShell } from "./environment-probe.ts";
 import { isGroupLeader, type AgentRole } from "@cairn/contract";
@@ -96,21 +98,59 @@ function recordedRepoMismatch(repo: string): GitHubWorktreeRefusal {
   return new GitHubWorktreeRefusal(`Git checkout does not match recorded GitHub repo ${repo}.`);
 }
 
+function gitProbeEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const windows = process.platform === "win32";
+  return Object.fromEntries(Object.entries(environment).filter(([key]) =>
+    !githubLaneGitOverride.test(windows ? key.toUpperCase() : key) && !/^GIT_(?:CONFIG|DIR|WORK_TREE|COMMON_DIR|TRACE.*)$/iu.test(key)));
+}
+
+function isNotGitRepository(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === 128 && "stderr" in error
+    && typeof error.stderr === "string" && /^fatal: not a git repository\b/u.test(error.stderr);
+}
+
+/** Reads the checkout's origin and writes nothing. Refusals carry no Git text, because an address can hold a token. */
+export async function requireExpectedRepository(cwd: string | undefined, directory: string | undefined, expected: string,
+  signal: AbortSignal, environment = process.env): Promise<void> {
+  if (directory === undefined) throw new GitHubWorktreeRefusal(REFUSALS.noLaneSetup);
+  if (cwd === undefined || !isAbsolute(cwd)) throw new GitHubWorktreeRefusal(REFUSALS.notCheckout);
+  const laneBin = process.platform === "win32" ? dirname(directory) : directory;
+  const program = await findNativeGit(laneBin, environment);
+  if (program === undefined) throw new GitHubWorktreeRefusal(REFUSALS.unreadable);
+  const env = { ...gitProbeEnvironment(environment), LC_ALL: "C" };
+  const read = async (args: readonly string[], refusal: (error: unknown) => string) => {
+    try {
+      return (await execute(program, args, { cwd, env, signal, windowsHide: true })).stdout.trim();
+    } catch (error) {
+      signal.throwIfAborted();
+      throw new GitHubWorktreeRefusal(refusal(error));
+    }
+  };
+  await read(["rev-parse", "--show-toplevel"], error => isNotGitRepository(error) ? REFUSALS.notCheckout : REFUSALS.unreadable);
+  const url = await read(["config", "--includes", "--get", originUrlKey],
+    error => error instanceof Error && "code" in error && error.code === 1 ? REFUSALS.noAddress : REFUSALS.unreadable);
+  // An unreadable relay file leaves only the https form to accept.
+  const port = await readGitRelayRoute(join(laneBin, "gitconfig")).catch(() => undefined);
+  const relay = typeof port === "number" ? `http://127.0.0.1:${port}${GIT_RELAY_PATH}` : undefined;
+  const relayPath = relay !== undefined && url.startsWith(relay) ? url.slice(relay.length) : undefined;
+  const repo = githubRepositoryFromOrigin(URL.parse(url), relayPath);
+  if (repo === undefined) throw new GitHubWorktreeRefusal(REFUSALS.noAddress);
+  if (normalizeRepositoryKey(repo) !== expected) throw new GitHubWorktreeRefusal(REFUSALS.otherRepository);
+}
+
 export async function probeGitHubWorktree(cwd: string, directory: string, signal: AbortSignal,
   savedRepo?: string, environment = process.env): Promise<GitHubWorktree | undefined> {
   if (!isAbsolute(cwd)) throw new Error("GitHub worktree path unavailable.");
   const windows = process.platform === "win32";
   const laneBin = windows ? dirname(directory) : directory;
-  const env = Object.fromEntries(Object.entries(environment).filter(([key]) =>
-    !githubLaneGitOverride.test(windows ? key.toUpperCase() : key) && !/^GIT_(?:CONFIG|DIR|WORK_TREE|COMMON_DIR|TRACE.*)$/iu.test(key)));
+  const env = gitProbeEnvironment(environment);
   const program = await findNativeGit(laneBin, environment);
   if (program === undefined) throw new Error("Git unavailable");
   const git = (args: readonly string[], activeSignal?: AbortSignal) =>
     execute(program, args, { cwd, env: { ...env, LC_ALL: "C" }, signal: activeSignal, windowsHide: true });
   const top = await git(["rev-parse", "--show-toplevel"], signal)
     .then(result => result.stdout.trim(), (error: unknown) => {
-      if (error instanceof Error && "code" in error && error.code === 128 && "stderr" in error
-        && typeof error.stderr === "string" && /^fatal: not a git repository\b/u.test(error.stderr)) return "";
+      if (isNotGitRepository(error)) return "";
       throw error;
     });
   if (top === "") {
