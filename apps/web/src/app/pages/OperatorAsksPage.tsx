@@ -7,6 +7,7 @@ import { AgentMarkdown } from "../../features/chat/AgentMarkdown.tsx";
 import { Shell } from "../layout/Shell.tsx";
 import { easternTime } from "../../shared/easternTime.ts";
 import { ASK_POLL_MILLISECONDS, askQueryKey, useAskList, useAskSession } from "../operator-asks.tsx";
+import { useLinearTeamKeys } from "../linear-team-keys.ts";
 import type { OperatorAskClient } from "../../features/transport/index.ts";
 
 const lateReceiptPollWindowMs = 30_000;
@@ -103,12 +104,13 @@ function AskContent({ ask }: { ask: OperatorAsk }): React.JSX.Element {
   // A refused retry's alert is stale once the refetch shows how delivery actually settled.
   useEffect(() => { reset(); }, [ask.delivery, ask.directorDelivery?.delivery, reset]);
   const director = ask.directorDelivery;
+  const teamKeys = useLinearTeamKeys();
   const canRetry = (ask.delivery === "not-delivered" && ask.retryableDelivery !== false)
     || (director?.delivery === "not-delivered" && director.retryableDelivery !== false);
   const sending = ask.delivery === "sending" || director?.delivery === "sending";
   return <>
     <ReviewRoundDetails ask={ask} />
-    <AgentMarkdown text={ask.body} />
+    <AgentMarkdown teamKeys={teamKeys} text={ask.body} />
     <p className="whitespace-pre-wrap break-words"><strong>Answer</strong><br />{ask.answer ?? "No answer"}</p>
     {ask.status === "answered" && <p role="status">
       {director !== undefined && <strong>Posting agent · </strong>}{deliveryStatus(ask.delivery)}
@@ -273,6 +275,7 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
   const [reviewed, setReviewed] = useState<string>();
   const detail = useAskDetail(askId);
   const answer = useAskWrite();
+  const teamKeys = useLinearTeamKeys();
   const ask = detail.data?.ask;
   if (ask !== undefined && reviewed === undefined) setReviewed(ask.updatedAt);
   const changed = ask !== undefined && reviewed !== ask.updatedAt;
@@ -281,7 +284,7 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
     {connection === 0 ? <p role="status">Operator asks unavailable</p> : detail.isError ? <p role="alert">{detail.error.message}</p>
       : ask === undefined ? <p role="status">Loading ask</p> : <>
         <AskMetadata ask={ask} />
-        {ask.status === "open" ? <><ReviewRoundDetails ask={ask} /><AgentMarkdown text={ask.body} /></> : <AskContent ask={ask} />}
+        {ask.status === "open" ? <><ReviewRoundDetails ask={ask} /><AgentMarkdown teamKeys={teamKeys} text={ask.body} /></> : <AskContent ask={ask} />}
         {ask.status === "open" && <>
           {changed && <Button variant="outline" onClick={() => { setReviewed(ask.updatedAt); answer.reset(); }}>Review updated ask</Button>}
           <AskReply ask={ask} reply={reply} setReply={setReply} selectedOption={selectedOption}

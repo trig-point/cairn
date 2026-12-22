@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 export const LINEAR_TEAM_KEYS_PATH = "/api/linear/team-keys";
+/** Where a workspace's tickets and projects open in the browser; the workspace name follows it. */
+export const LINEAR_WEB_ORIGIN = "https://linear.app";
 
 const linearTeamKeySchema = z.strictObject({
   key: z.string().min(1),

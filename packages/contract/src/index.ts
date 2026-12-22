@@ -183,7 +183,7 @@ export {
   LINEAR_TICKET_PATH, linearTicketResponseSchema, requestLinearTicket,
   type LinearTicket, type LinearTicketRefusal, type LinearTicketResponse,
 } from "./linear-ticket.ts";
-export { LINEAR_TEAM_KEYS_PATH, linearTeamKeysResponseSchema, requestLinearTeamKeys, type LinearTeamKey, type LinearTeamKeysResponse } from "./linear-team-keys.ts";
+export { LINEAR_TEAM_KEYS_PATH, LINEAR_WEB_ORIGIN, linearTeamKeysResponseSchema, requestLinearTeamKeys, type LinearTeamKey, type LinearTeamKeysResponse } from "./linear-team-keys.ts";
 export { normalizeRepositoryKey } from "./repository-key.ts";
 export { REPOSITORY_LIST_PATH, requestRepositoryList, repositoryListResponseSchema, repositoryMapResponseSchema, type RepositoryMapResponse, type RepositoryRow } from "./repository-maps.ts";
 export { DIRECTOR_REPORT_RULE, validateDirectorReport, validateDirectorStatus, type DirectorReport, type DirectorStatus } from "./director-report.ts";
