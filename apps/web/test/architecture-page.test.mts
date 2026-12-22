@@ -75,3 +75,17 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
     await context.close();
   }
 });
+
+
+void test("the Architecture URL asks for a larger screen below 640 pixels", async () => {
+  const page = await browser.newPage({ viewport: { width: 639, height: 900 } });
+  try {
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/architecture`, { waitUntil: "load" });
+    await mount(page);
+    const mainText = await page.getByRole("main").textContent({ timeout: WEB_TEST_HANG_CEILING_MS });
+    assert.ok(mainText === "Open this page on a larger screen.", "Expected only the larger-screen line");
+  } finally {
+    await page.context().close();
+  }
+});

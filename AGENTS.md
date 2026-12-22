@@ -65,7 +65,7 @@ A CLI wait that can pass two seconds shows its step and elapsed time.
 
 ## Architecture model
 
-A change that adds, removes or renames a program, store or runtime connection, or changes what one does, updates `apps/web/src/features/architecture/cairn-architecture.json` in the same PR, including its description and label text. Before pushing, run `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json` from the repository root. It checks the model's shape and verifies that every code pointer still resolves, not that the text is true, so read each changed box and connection against its code.
+A change that adds, removes or renames a program, store or runtime connection, or changes what one does, updates `apps/web/src/features/architecture/cairn-architecture.json` in the same PR, including its description and label text. Before pushing, run `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json` from the repository root. The check imports `@cairn/contract`, so on a fresh checkout run `pnpm install` and `pnpm turbo run build --filter=@cairn/contract` first. It checks the model's shape and verifies that every code pointer still resolves, not that the text is true, so read each changed box and connection against its code.
 
 ## CI runners
 

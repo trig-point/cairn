@@ -11,6 +11,7 @@ export type PublisherToolCall = Readonly<{
   serverVersion: string;
   isError: boolean;
   text: string;
+  structuredContent?: Readonly<Record<string, unknown>>;
   stderr: string;
 }>;
 
@@ -68,7 +69,7 @@ function serverVersionOf(result: unknown): string {
   return version;
 }
 
-function toolReplyOf(result: unknown): Readonly<{ isError: boolean; text: string }> {
+function toolReplyOf(result: unknown): Pick<PublisherToolCall, "isError" | "text" | "structuredContent"> {
   const record = asRecord(result);
   const content = record?.content;
   if (!Array.isArray(content) || content.length !== 1) {
@@ -78,7 +79,8 @@ function toolReplyOf(result: unknown): Readonly<{ isError: boolean; text: string
   if (block?.type !== "text" || typeof block.text !== "string") {
     throw new PublisherTransportError("the publisher's tool reply is not text");
   }
-  return { isError: record?.isError === true, text: block.text };
+  const structuredContent = asRecord(record?.structuredContent);
+  return { isError: record?.isError === true, text: block.text, ...(structuredContent === undefined ? {} : { structuredContent }) };
 }
 
 /**

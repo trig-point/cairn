@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   laneStatus,
   overviewCards,
+  overviewCardAnchor,
 } from "../src/features/fleet/overview/overviewModel.ts";
 import { overviewStorySnapshot } from "../src/features/fleet/overview/overviewStoryFleet.ts";
 import { NO_ORCHESTRATOR_LABEL } from "../src/features/fleet/rowReadings.ts";
@@ -93,4 +94,23 @@ void test("a lane waits on you exactly when the Needs you strip lists it", () =>
     rows.map((agent) => waiting.has(laneStatus(agent))),
     rows.map((agent) => needsYouItems(liveFleet([agent])).length === 1),
   );
+});
+
+void test("the overview nests lanes under the director's orchestrator", () => {
+  const rows = [
+    row("cairn-director", { role: "director" }),
+    row("v1-fleet-orch", { role: "orchestrator", parentRef: { kind: "name", node: "mac", name: "cairn-director" } }),
+    row("build-lane", { role: "lane", parentRef: { kind: "name", node: "mac", name: "v1-fleet-orch" } }),
+  ];
+  const cards = overviewCards(rows);
+  assert.deepEqual(cards.map((card) => card.head?.name), ["cairn-director"]);
+  const director = cards[0];
+  assert.deepEqual(director?.lanes, []);
+  assert.deepEqual(
+    [overviewCardAnchor(rows, row("cairn-director"), { asHead: true }), director?.descendantLanes?.map((lane) => lane.name), director?.rollup],
+    [director?.anchor, ["build-lane"], { question: 0, blocked: 0, unknown: 0, working: 0, idle: 1 }],
+  );
+  assert.deepEqual(director?.childGroups?.map((group) => [group.head?.name, group.lanes.map((lane) => lane.name)]),
+    [["v1-fleet-orch", ["build-lane"]]]);
+  assert.equal(overviewCardAnchor(rows, row("build-lane")), director?.childGroups?.[0]?.anchor);
 });

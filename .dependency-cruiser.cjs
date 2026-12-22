@@ -60,6 +60,8 @@ const serverAuthorityPackagePaths = webBoundaryInventory.serverAuthorityPackages
 const serverAuthoritySourcePaths = webBoundaryInventory.serverAuthoritySourcePaths.map(
   (sourcePath) => `^${regexAlternatives([sourcePath])}(/|$)`,
 );
+const sidecarPaths = [...resolvedPackagePaths("@cairn/sidecar", "@cairn\\+sidecar"), "^packages/sidecar(/|$)"];
+const knowledgeModelPaths = [...resolvedPackagePaths("@cairn/knowledge-model", "@cairn\\+knowledge-model"), "^packages/knowledge-model(/|$)"];
 
 const routeTreeAndRouterPaths = [
   "(^|/)routeTree\\.gen\\.[cm]?[jt]sx?$",
@@ -163,7 +165,13 @@ module.exports = {
       comment:
         "no-mcp-sidecar-imports: the MCP host reaches the sidecar only over its socket, through @cairn/contract frames, and cannot import the server authority.",
       from: { path: "^packages/mcp/" },
-      to: { path: [...serverAuthorityPackagePaths, ...serverAuthoritySourcePaths] },
+      to: { path: sidecarPaths },
+    },
+    {
+      name: "no-mcp-knowledge-store-imports",
+      severity: "error",
+      from: { path: "^packages/mcp/", pathNot: "^packages/mcp/scripts/knowledge-record\\.smoke\\.mts$" },
+      to: { path: knowledgeModelPaths },
     },
     {
       name: "no-cross-package-source-imports",

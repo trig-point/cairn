@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { CONNECTOR_SUPERVISOR_EXECUTABLES, resolveConfigFilePath } from "@cairn/contract/config";
-import { deliverChildInput, enabledTaskDefinitions, legacyWindowsTaskDefinitions, windowsTaskAssetHealthy, stopTaskJobLines, jobWaitUntilGoneLines, parseWindowsTaskName, readTaskJobProcesses, serviceName, serviceProgramArguments, taskProgramProcessId, windowsCommandLineArguments, type ServiceDefinition, type ServiceManager, type ServiceSpec, type ServiceTarget, type TaskJobReading } from "@cairn/host-service";
+import { deliverChildInput, enabledTaskDefinitions, systemPowerShell, legacyWindowsTaskDefinitions, windowsTaskAssetHealthy, stopTaskJobLines, jobWaitUntilGoneLines, parseWindowsTaskName, readTaskJobProcesses, serviceName, serviceProgramArguments, taskProgramProcessId, windowsCommandLineArguments, type ServiceDefinition, type ServiceManager, type ServiceSpec, type ServiceTarget, type TaskJobReading } from "@cairn/host-service";
 
 export type AdmissionCommand = (program: string, args: readonly string[], input?: string) => Promise<{ code: number; stdout: string; stderr?: string }>;
 /** Reads the processes in a Windows task's job. */
@@ -22,7 +22,7 @@ export type OwnedSidecar = Readonly<{
 }>;
 
 export const runAdmissionCommand: AdmissionCommand = (program, args, input) => new Promise((settle, reject) => {
-  const child = spawn(program, [...args], { stdio: ["pipe", "pipe", "pipe"], timeout: 60_000, windowsHide: true });
+  const child = spawn(program === "powershell.exe" ? systemPowerShell() : program, [...args], { stdio: ["pipe", "pipe", "pipe"], timeout: 60_000, windowsHide: true });
   let stdout = "";
   let stderr = "";
   child.stderr.setEncoding("utf8");

@@ -23,7 +23,7 @@ export { isProfileSpawnRefusal, spawnProfileRefusal, spawnRelayReplyForLegacyPee
 export { LANE_ATTEMPTS_PAGE_ROWS, MAX_LANE_ATTEMPTS_REPLY_BYTES, laneAttemptsResultSchema, localLaneAttemptsRequestSchema,
   type AttemptRow, type OpenAttempt, type LaneAttemptsResult, type LaneAttemptsRequestFrame, type LaneAttemptsReplyFrame } from "./fleet/lane-attempts.ts";
 export { isAgentRole } from "./agent-role.ts";
-export { effectiveFleetRole, fleetCrewIdSchema, fleetNodeRoleSchema, fleetRoleMatchesCrew, type FleetNodeRole } from "./fleet/registry-role.ts";
+export { effectiveFleetRole, fleetCrewIdSchema, fleetNodeRoleSchema, fleetRoleMatchesCrew, memberAdmissionRefusal, sameFleetAssignment, type FleetNodeRole } from "./fleet/registry-role.ts";
 export { isLaneTicketKey } from "./fleet/lane-ticket.ts";
 export { readCompletionReport, type CompletionReport } from "./fleet/completion-report.ts";
 export type { MachineSlashCommands } from "./slash-commands.ts";
@@ -326,7 +326,7 @@ export {
   reviewHistoryToolRoute, reviewHistoryOperationId, requiresJudgeWriter, parseReviewHistoryConnectorFrame, parseReviewHistorySidecarFrame,
   parseLocalReviewHistoryOperation, parseLocalReviewHistoryResult, localReviewHistoryResultLimit, parseReviewRequest,
   MAX_LOCAL_JUDGE_REQUEST_BYTES, MAX_LOCAL_JUDGE_REPLY_BYTES, parseLocalReviewJudgeRequest, parseLocalReviewJudgeReply,
-  type LocalReviewJudgeRequest, type LocalReviewJudgeReply,
+  type LocalReviewJudgeRequest, type LocalReviewJudgeReply, type LocalReviewJudgeTier,
   encodeReviewHistoryFrame, encodeReviewHistoryReply, prepareReviewHistoryRelay, authorizeReviewHistoryServe,
   acceptReviewHistoryReply, reviewHistoryDeliveryFailure,
   type ReviewHistoryRequest, type ReviewHistoryServe, type ReviewHistoryReply, type ReviewHistoryServeReply,
@@ -339,3 +339,7 @@ export {
 export type { ClaudeResumeProfileStatus } from "./fleet/claude-resume.ts";
 export { SIGN_IN_PAIR_MAX_AGE_MS, type CurrentSignInPair, type SignInPairReply, type SignInPairRequest } from "./fleet/sign-in-pair.ts";
 export { isSingleUseObservationId, singleUseObservationBase, singleUseObservationId } from "./fleet/observation-id.ts";
+export {
+  KNOWLEDGE_RECORD_TEXT_BYTES, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, KNOWLEDGE_RESUBMIT, knowledgeRecordInputSchema,
+  knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, type KnowledgeRecordInput, type KnowledgeRecordReceipt,
+} from "./knowledge-record.ts";

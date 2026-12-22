@@ -133,6 +133,15 @@ function handoffEndingWith(lastLine: string): string {
 }
 
 describe("createHandoff", () => {
+	it("refuses handoffs in the reserved knowledge folder in any case", async () => {
+		for (const directory of ["_knowledge", "_Knowledge", "_KNOWLEDGE"]) {
+			await expect(createHandoff({
+				relativePath: `${directory}/${HANDOFF_DIR}/2026-07-02-example-handoff.md`, content: makeHandoff(),
+				scope: "topic:example", summary: "Example", source: "mcp:test", aidbRoot: root, now: NOW,
+			})).rejects.toMatchObject({code: "INVALID_PATH", message: "_knowledge/ is reserved for the knowledge log"});
+		}
+	});
+
 	it("refuses a header whose last line opens a quote it never closes, with nothing written", async () => {
 		const rel = `${HANDOFF_DIR}/2026-07-02-unclosed-handoff.md`;
 		const content = handoffEndingWith('SupersededBy:      "none\\"');

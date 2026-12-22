@@ -609,10 +609,13 @@ the form `<harness>:<session id>` using a closed set of harness identifiers. Top
 include optional nullable `corpus_slug` and `surface_forms`. The host stamps the `follow` axis,
 `self-report` source and UTC date. The tool accepts only operator-confirmed statements and
 describes the confirmation and reference preconditions. The internal placement exit uses the same
-recorder with `placement-floor`. It records the confirmed quiz answer with source `live`. A
-recognition answer that demonstrates `new` records `answered-question` with a measured `new`
-floor and exits calibration. Ordinary answers outside placement do not exit calibration. The producer
-for `known` term familiarity remains open until task 2.5.
+recorder with `placementFloor: true` and a `calibration-run` context. It records the confirmed quiz
+answer with source `live`. The recorder MUST refuse a placement floor outside that context or a
+topic-level `answered-question` or `prompted-elaboration` in that context without
+`placementFloor: true`, leaving all three logs unchanged. A recognition answer that demonstrates
+`new` records `answered-question` with a measured `new` floor and exits calibration. Ordinary
+answers outside placement do not exit calibration. The producer for `known` term familiarity
+remains open until task 2.5.
 
 The recorder SHALL acquire the corpus write lock once under the fixed resource name `_knowledge/`
 before loading any of the three logs and hold it through validation and all appends. The stores
@@ -635,6 +638,7 @@ Before appending, compare the resolved subject, event, level, evidence and conte
 non-tombstoned observation for that subject. Exclude the date from the comparison. A match
 returns the existing `SourceId` after confirming the matching line is synced, syncing it first
 if durability is uncertain. It appends nothing, even if a later observation lowered the subject.
+For an exit statement, the matching observation must also witness the calibration exit.
 
 For a new observation, the recorder SHALL persist these steps in order:
 

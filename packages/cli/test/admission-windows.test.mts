@@ -8,6 +8,7 @@ import { resolveConfigFilePath } from "@cairn/contract/config";
 import type { NativeFileReading, ServiceDefinition, ServiceInspection, ServiceManager, ServiceRendering, ServiceSpec, ServiceTarget, TaskJobReading } from "@cairn/host-service";
 import { readAdmissionSnapshot, readProtectedText, type ProtectedFilePlatform } from "../src/admission-files.ts";
 import { inspectOwnedSidecar, ownedSidecarCommands, runAdmissionCommand } from "../src/admission-service.ts";
+import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import { legacyTaskText } from "./support/windows-task-definitions.mts";
 
 const TASK = { kind: "windows-task" as const, taskName: "cairn.sidecar" };
@@ -226,4 +227,10 @@ finally { [Console]::Out.WriteLine((ConvertTo-Json -Compress @{ enabled = $scrip
 
 void test("a service command that exits 0 without reading its input fails", async () => {
   await assert.rejects(runAdmissionCommand(process.execPath, ["-e", ""], "x".repeat(4 * 1024 * 1024)), /service command failed/u);
+});
+
+void test("a service command named powershell.exe runs the System32 Windows PowerShell even when PATH names no folder that holds it", { skip: process.platform !== "win32" }, async (context) => {
+  await withEmptyPath(context);
+  const result = await runAdmissionCommand("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write('ran')"]);
+  assert.deepEqual([result.code, result.stdout], [0, "ran"]);
 });

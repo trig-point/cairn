@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { CONNECTOR_SUPERVISOR_EXECUTABLES } from "@cairn/contract/config";
 import { runWindowsServiceTool, withPowerShellScript } from "@cairn/host-service";
+import { inheritedModuleCachePath } from "@cairn/host-service/windows-child-environment";
 import { runInstallRunnerWatchdog, watchInstallRunners } from "../support/install-runner-watchdog.mts";
 import { driverInputChecks, harnessChecks, machinesChoice, preflight, roles, routeMachines } from "../support/install-preflight.mts";
 import { parseWindowsReplicaInputs } from "../support/install-windows.mts";
@@ -153,7 +154,7 @@ void test("Windows preflight leaves Claude sign-in to the save stage after stand
   `;
   const run = (stage: string, overrides: Record<string, string> = {}) => {
     const result = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, driver, stage], {
-      encoding: "utf8", windowsHide: true, env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, FIXTURE_HOME: directory,
+      encoding: "utf8", windowsHide: true, env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, ...inheritedModuleCachePath(process.env), FIXTURE_HOME: directory,
         LOCALAPPDATA: directory, RUNNER_WORKSPACE: directory, RUNNER_NAME: "fixture", GITHUB_RUN_ID: "1", GITHUB_RUN_ATTEMPT: "1",
         GITHUB_STEP_SUMMARY: join(directory, "summary"), GITHUB_OUTPUT: join(directory, "output"), CAIRN_WINDOWS_REPLICA_INPUT: inputs,
         CAIRN_REPLICA_ACCESS_FILE: join(directory, ".config/cairn-replica-access/fixture"), CAIRN_REPLICA_ACCESS_TOKEN_ID: tokenId,

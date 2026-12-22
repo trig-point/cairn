@@ -32,6 +32,11 @@ function writerArguments(name: string, label: string): Record<string, unknown> {
 	if (name === "aidb_update") return {relative_path: `_global/personal/fixture/2026-10-14-${label}-update-notes.md`, mode: "replace", content: `${SEED_BODY}\n${label} update.\n`};
 	if (name === "aidb_propose_topic") return {slug: `cai2731-${label}`, title: `Owned ${label} topic`};
 	if (name === "create_handoff") return {relative_path: `_global/personal/fixture/handoffs/2026-10-14-${label}-handoff.md`, content: handoffContent(), scope: "repo", summary: label};
+	if (name === "knowledge_record") return {
+		subject: {kind: "topic", topic: {name: `Consensus ${label}`, new_topic_confirmed: true}},
+		event: "attested", level: "follows", evidence: "I can follow a consensus protocol.",
+		context: {kind: "conversation-session", reference: "codex:staleness-test-session"},
+	};
 	throw new Error(`unexpected writer: ${name}`);
 }
 
@@ -223,7 +228,7 @@ void test("the connector reader receives one text block even with a configured b
 });
 
 for (const publication of process.platform === "win32" ? ["hardlink"] as const : ["symlink", "hardlink"] as const) {
-	for (const name of ["aidb_write", "aidb_update", "aidb_propose_topic", "create_handoff"]) {
+	for (const name of ["aidb_write", "aidb_update", "aidb_propose_topic", "create_handoff", "knowledge_record"]) {
 		void test(`${publication}: ${name} refuses its first and later stale local calls without changing the canonical corpus`, async context => {
 			const host = await fixture(context, publication);
 			try {

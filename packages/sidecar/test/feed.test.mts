@@ -197,6 +197,26 @@ void test("only the current inventory session can replace a known empty list in 
   assert.equal(consumer.laneCountInventory()[0]?.sequence, 3);
 });
 
+void test("a metadata tick sets and clears the dispatch roster flag on the agent's retained record", (context) => {
+  const source = new ScriptedFeedSource("node-roster");
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 200 });
+  context.after(() => consumer.close());
+  source.open();
+  const listed = { event: "agent.list" as const, agents: [rawAgent("roster-lane")] };
+  source.emit(listed);
+  const [agent] = listed.agents;
+  assert.ok(agent);
+  const flag = () => {
+    let value: boolean | undefined;
+    consumer.observeRawRecords(source.nodeId, ({ record }) => { value = record.dispatch_roster_unavailable; })();
+    return value;
+  };
+  source.emit({ ...listed, fresh: false, agents: [{ ...agent, dispatch_roster_unavailable: true }] }, null);
+  assert.equal(flag(), true);
+  source.emit({ ...listed, fresh: false, agents: [agent] }, null);
+  assert.equal(flag(), undefined);
+});
+
 function managedTarget(agent: RawAgentSnapshot) {
   return { paneId: agent.pane_id, terminalId: agent.terminal_id, agentName: agent.name!, agentKind: agent.agent! };
 }
@@ -1131,4 +1151,59 @@ void test("machine commands reach each subscriber once per revision, and reset w
     assert.equal(cleared.slashCommands, null);
     unsubscribe();
   } finally { consumer.close(); }
+});
+
+void test("starting and live frames use the stored Director role", () => {
+  const mappingContext = {
+    nodeId: "node-director",
+    nameForTerminalId: () => undefined,
+    roleForRef: (ref: { node: string; value: string }) =>
+      ref.node === "node-director" && ref.value === "0d64dda8-17ab-4b62-85d7-726fb7ad7261" ? "director" as const : undefined,
+  };
+  const director = rawAgent("director", {
+    name: "cairn-director", role: "lane", cairn_agent_id: "0d64dda8-17ab-4b62-85d7-726fb7ad7261", cairn_agent_id_status: "bound",
+  });
+  const starting = { ...director };
+  delete starting.agent_session;
+  assert.deepEqual([starting, director].map((snapshot) =>
+    mapRawAgentSnapshot(snapshot, MAPPED_OCCURRENCE_ID, undefined, undefined, undefined, mappingContext)?.role),
+    ["director", "director"]);
+  const sessionDesignation = {
+    ...mappingContext,
+    roleForRef: (ref: { kind: string; value: string }) =>
+      ref.kind === "session" && ref.value === '["claude","session-director"]' ? "director" as const : undefined,
+  };
+  const beforeResume = { ...director };
+  delete beforeResume.cairn_agent_id;
+  delete beforeResume.cairn_agent_id_status;
+  assert.deepEqual([beforeResume, director].map((snapshot) => mapRawAgentSnapshot(
+    snapshot, MAPPED_OCCURRENCE_ID, undefined, undefined, undefined, sessionDesignation,
+  )?.role), ["director", "director"]);
+  const source = new ScriptedFeedSource(mappingContext.nodeId);
+  let cairnRole: "director" | undefined;
+  const consumer = new FeedConsumer([source], {
+    heartbeatSilenceMs: 200,
+    roleForRef: (ref) => sessionDesignation.roleForRef(ref) ?? (ref.kind === "cairn" ? cairnRole : undefined),
+  });
+  const duplicate = rawAgent("duplicate", { agent_session: director.agent_session ?? null, role: "lane" });
+  const rolesFor = (...agents: RawAgentSnapshot[]) => {
+    source.emit({ event: "agent.list", agents });
+    return consumer.getRoster().map(({ message }) => message.role);
+  };
+  try {
+    source.open();
+    assert.deepEqual(rolesFor(beforeResume), ["director"]);
+    assert.deepEqual(rolesFor(director, duplicate), ["lane", "lane"]);
+    assert.deepEqual(rolesFor(director), ["director"]);
+    cairnRole = "director";
+    assert.deepEqual(rolesFor(director, duplicate), ["director", "lane"]);
+  } finally { consumer.close(); }
+  const unmatched = [
+    rawAgent("orch", { name: "lanes-and-reviews-orch", role: "orchestrator" }),
+    rawAgent("lane", { name: "build-lane", role: "lane" }),
+    rawAgent("missing-role"),
+  ];
+  assert.deepEqual(unmatched.map((snapshot) =>
+    mapRawAgentSnapshot(snapshot, MAPPED_OCCURRENCE_ID, undefined, undefined, undefined, mappingContext)?.role),
+    ["orchestrator", "lane", undefined]);
 });

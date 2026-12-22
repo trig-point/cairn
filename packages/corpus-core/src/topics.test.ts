@@ -57,6 +57,15 @@ afterEach(async () => {
 });
 
 describe("formatTopics", () => {
+	it("omits reserved knowledge references from the topic roster and inspection", async () => {
+		await writeDocument("docs/public.md");
+		await writeTopic("example", "Example", ["docs/public.md", "/_Knowledge/record.md"], [], "Example topic.");
+		expect(await formatTopics(options())).toContain("example: Example (1 doc)");
+		const inspection = await formatTopics({slug: "example", ...options()});
+		expect(inspection).toContain("Member docs (1; newest modified first):\ndocs/public.md");
+		expect(inspection).not.toContain("/_Knowledge/record.md");
+	});
+
 	it("inspects a real topic with prose, members, tickets, and newest-first members", async () => {
 		const olderPath = "_global/personal/cairn/2026-08-10-older.md";
 		const newerPath = "_global/personal/cairn/2026-08-12-newer.md";

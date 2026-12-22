@@ -1,5 +1,6 @@
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "../model-balancer-ids.ts";
 import { CAIRN_AGENT_ID_PATTERN } from "./agent-id.ts";
+import { isAgentRole, type AgentRole } from "../agent-role.ts";
 import { readReviewSeatFrame, REVIEW_SEAT_REPLY, REVIEW_SEAT_REQUEST, type ReviewSeatReply, type ReviewSeatRequest } from "./review-seat-relay.ts";
 import { REVIEW_ROUND_CHECKPOINT_REFUSALS, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult } from "../review-round-checkpoint.ts";
 import { parseReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "../review-round-receipt.ts";
@@ -72,6 +73,10 @@ import {
 } from "../pane-geometry.ts";
 import { MAX_PROCESS_OBSERVATION_PIDS } from "../process-observation.ts";
 import { isCorpusOperationId } from "../corpus-operation-id.ts";
+import {
+  KNOWLEDGE_RECORD_UPGRADE_REQUIRED, knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, knowledgeStatementSchema,
+  type KnowledgeRecordReceipt, type KnowledgeRecordRefusal, type KnowledgeStatement,
+} from "../knowledge-record.ts";
 import { CORPUS_READ_TOOL_NAMES, typedCorpusDocumentSchema, type CorpusReadToolName, type TypedCorpusDocument } from "../corpus-mcp-tools.ts";
 import { isPaneReadCoverage, type PaneReadCoverage } from "../pane-read-coverage.ts";
 import type { EncodedPromptAttachment } from "../prompt-attachments.ts";
@@ -281,7 +286,8 @@ const AGENT_FORGET_OUTCOMES = [
 
 export type AgentForgetOutcome = (typeof AGENT_FORGET_OUTCOMES)[number];
 
-const CORPUS_WRITE_KINDS = ["write", "update", "handoff-create", "topic-proposal"] as const;
+const CORPUS_DOCUMENT_WRITE_KINDS = ["write", "update", "handoff-create", "topic-proposal"] as const;
+const CORPUS_WRITE_KINDS = [...CORPUS_DOCUMENT_WRITE_KINDS, "knowledge-record"] as const;
 
 export type CorpusWriteKind = (typeof CORPUS_WRITE_KINDS)[number];
 
@@ -342,6 +348,8 @@ const CORPUS_INBOX_REFUSED_OUTCOMES = ["guard-refused", "inbox-refused"] as cons
 
 const CORPUS_WRITE_OUTCOMES = [
   "written",
+  "knowledge-recorded",
+  "knowledge-refused",
   "guard-refused",
   "publisher-rejected",
   "unreadable",
@@ -591,6 +599,10 @@ export type AgentStartActionPayload = Readonly<{
   resumeSessionId?: string;
   /** The managed lane's ticket, recorded on the start's attempt after the launch is written. */
   ticket?: string;
+  /** The started agent's stored role; null means it has none, absent means the sidecar could not find out. */
+  agentRole?: AgentRole | null;
+  /** The grouping parent's Cairn agent ID; null means the start proved there is no parent, absent covers any other case. */
+  parentAgentId?: string | null;
 }>;
 
 /**
@@ -692,6 +704,11 @@ export type CorpusWriteActionPayload = (
       description?: string;
       seedDocs?: readonly string[];
       source: string;
+    }>
+  | Readonly<{
+      kind: "knowledge-record";
+      statement: KnowledgeStatement;
+      source: string;
     }>) & Readonly<{
       operationId?: string;
       /** The authenticated member node a relayed write came from; source is only its display stamp. */
@@ -701,7 +718,7 @@ export type CorpusWriteActionPayload = (
 
 export type CorpusWrittenFacts = Readonly<{
   operationId?: string | undefined;
-  kind: CorpusWriteKind;
+  kind: (typeof CORPUS_DOCUMENT_WRITE_KINDS)[number];
   stagedRelativePath: string;
   promotesTo: string;
   bytesWritten: number;
@@ -712,7 +729,12 @@ export type CorpusWrittenFacts = Readonly<{
 }>;
 
 /** A publisher refusal is the write's answer, not a transport failure, so it rides an ok reply. */
+type KnowledgeWriteResult =
+  | Readonly<{ outcome: "knowledge-recorded"; receipt: KnowledgeRecordReceipt }>
+  | Readonly<{ outcome: "knowledge-refused"; refusal: KnowledgeRecordRefusal }>;
+
 export type CorpusWriteActionResult = (
+  | KnowledgeWriteResult
   | Readonly<{ outcome: "written"; written: CorpusWrittenFacts }>
   | Readonly<{ outcome: "guard-refused"; refusal: CorpusWriteRefusalReason }>
   | Readonly<{ outcome: "publisher-rejected"; code: string; message: string }>
@@ -740,6 +762,7 @@ const CORPUS_RELAY_ERROR_CODES = [
   "not-implemented",
   "corpus-write-refused",
   "delivery-unconfirmed",
+  KNOWLEDGE_RECORD_UPGRADE_REQUIRED,
   "operation-conflict",
   "operation-capacity-exhausted",
   "internal",
@@ -775,14 +798,8 @@ export type CorpusRelayLocalRequest = Readonly<{
   payload: CorpusRelayPayload;
 }>;
 
-type CorpusRelayLocalResult =
-  | Readonly<{ outcome: "written"; written: CorpusWrittenFacts }>
-  | Readonly<{
-      outcome: "error";
-      code: CorpusRelayLocalErrorCode;
-      message: string;
-      corpusWriteRefusal?: CorpusWriteRefusalReason;
-    }>;
+type CorpusRelayLocalResult = CorpusRelayResult
+  | Readonly<{ outcome: "error"; code: "version-mismatch"; message: string; corpusWriteRefusal?: never }>;
 
 /** `sent` is true once the request reached the host; a reply from the host says what happened to it. */
 export type CorpusRelayLocalReply = Readonly<{
@@ -793,6 +810,7 @@ export type CorpusRelayLocalReply = Readonly<{
 }>;
 
 export type CorpusRelayResult =
+  | KnowledgeWriteResult
   | Readonly<{ outcome: "written"; written: CorpusWrittenFacts }>
   | Readonly<{
       outcome: "error";
@@ -1621,6 +1639,7 @@ export type UplinkGeometry = Readonly<{
 }>;
 
 export type ConnectorHelloFrame = Readonly<{
+  knowledgeRecord?: true;
   reviewRoundWrite?: true;
   reviewRoundCheckpoint?: typeof REVIEW_ROUND_CHECKPOINT_VERSION;
   reviewRoundReceiptLookup?: typeof REVIEW_ROUND_RECEIPT_LOOKUP_VERSION;
@@ -1695,6 +1714,7 @@ const HELLO_BYPASS_VALUES = ["allowed", "not-allowed"] as const;
 export type HelloBypass = (typeof HELLO_BYPASS_VALUES)[number];
 
 export type ConnectorHelloAckFrame = Readonly<{
+  knowledgeRecord?: true;
   directWriteReceipts?: true;
   startRefusalCause?: true;
   museRelay?: true;
@@ -1702,6 +1722,7 @@ export type ConnectorHelloAckFrame = Readonly<{
   claudeResumeRelay?: true;
   resumeParentMachine?: true;
   laneAttemptsRead?: true;
+  startOnlyRelay?: true;
   type: "connector.hello.ack";
   geminiKind?: true;
   directorRole?: true;
@@ -2609,7 +2630,25 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
     ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: requiredResumeSessionId(payload) }),
     ...(isLaneTicketKey(payload.ticket) ? { ticket: payload.ticket } : {}),
+    ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
+    ...(payload.parentAgentId === undefined ? {} : { parentAgentId: nullableParentAgentId(payload) }),
   };
+}
+
+function nullableAgentRole(record: Readonly<Record<string, unknown>>): AgentRole | null {
+  const value = record.agentRole;
+  if (value === null) return null;
+  if (!isAgentRole(value)) throw new UplinkWireError("Uplink agent.start payload field agentRole is not a known role");
+  return value;
+}
+
+function nullableParentAgentId(record: Readonly<Record<string, unknown>>): string | null {
+  if (record.parentAgentId === null) return null;
+  const value = requiredString(record, "parentAgentId");
+  if (!CAIRN_AGENT_ID_PATTERN.test(value)) {
+    throw new UplinkWireError("Uplink agent.start payload field parentAgentId is not a lowercase UUID v4");
+  }
+  return value;
 }
 
 function requiredResumeSessionId(record: Readonly<Record<string, unknown>>): string {
@@ -3375,12 +3414,14 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     ...geminiKindField(record),
     ...directorRoleField(record),
     ...(record.directWriteReceipts === true ? { directWriteReceipts: true as const } : {}),
+    ...(record.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
     ...(record.startRefusalCause === true ? { startRefusalCause: true as const } : {}),
     ...(record.museRelay === true ? { museRelay: true as const } : {}),
     ...(record.geminiRelay === true ? { geminiRelay: true as const } : {}),
     ...(record.claudeResumeRelay === true ? { claudeResumeRelay: true as const } : {}),
     ...(record.resumeParentMachine === true ? { resumeParentMachine: true as const } : {}),
     ...(record.laneAttemptsRead === true ? { laneAttemptsRead: true as const } : {}),
+    ...(record.startOnlyRelay === true ? { startOnlyRelay: true as const } : {}),
     ...(record.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
     ...(record.judgeHistory === true ? { judgeHistory: true as const } : {}),
     protocolVersion,
@@ -3805,6 +3846,11 @@ function parseCorpusWritePayload(value: unknown): CorpusWriteActionPayload {
   const source = requiredString(payload, "source");
   const operationFields = parseOperationFields(payload);
   switch (kind) {
+    case "knowledge-record": {
+      const statement = knowledgeStatementSchema.safeParse(payload.statement);
+      if (!statement.success) throw new UplinkWireError("Invalid knowledge statement");
+      return { kind, source, ...operationFields, statement: statement.data };
+    }
     case "write":
       return {
         kind,
@@ -3870,6 +3916,7 @@ const CORPUS_RELAY_PAYLOAD_FIELDS: Readonly<Record<CorpusWriteKind, readonly str
   update: ["kind", "relativePath", "mode", "content", "section", "topics", "create", "status", "clearStatus"],
   "handoff-create": ["kind", "relativePath", "content", "scope", "summary", "status"],
   "topic-proposal": ["kind", "slug", "title", "description", "seedDocs"],
+  "knowledge-record": ["kind", "statement"],
 };
 const CORPUS_RELAY_FRAME_FIELDS = ["type", "requestId", "operationId", "canonicalNodeId", "payload", "directWriteReceipts"];
 const CORPUS_RELAY_REPLY_FIELDS = ["type", "requestId", "operationId", "result"];
@@ -3913,9 +3960,24 @@ function parseCorpusRelayFrame(record: Record<string, unknown>): ConnectorCorpus
   };
 }
 
+function parseKnowledgeWriteResult(outcome: KnowledgeWriteResult["outcome"], result: Record<string, unknown>): KnowledgeWriteResult {
+  if (outcome === "knowledge-recorded") {
+    const receipt = knowledgeRecordReceiptSchema.safeParse(result.receipt);
+    if (!receipt.success) throw new UplinkWireError("Invalid knowledge record receipt");
+    return { outcome, receipt: receipt.data };
+  }
+  const refusal = knowledgeRecordRefusalSchema.safeParse(result.refusal);
+  if (!refusal.success) throw new UplinkWireError("Invalid knowledge record refusal");
+  return { outcome, refusal: refusal.data };
+}
+
 function parseCorpusRelayResult(value: unknown): CorpusRelayResult {
   const result = asRecord(value, "Uplink corpus relay result");
-  const outcome = requiredMember(result, "outcome", ["written", "error"], "Uplink corpus relay result");
+  const outcome = requiredMember(result, "outcome", ["written", "error", "knowledge-recorded", "knowledge-refused"], "Uplink corpus relay result");
+  if (outcome === "knowledge-recorded" || outcome === "knowledge-refused") {
+    refuseUnknownFields(result, ["outcome", outcome === "knowledge-recorded" ? "receipt" : "refusal"], "Uplink corpus relay result");
+    return parseKnowledgeWriteResult(outcome, result);
+  }
   if (outcome === "written") {
     refuseUnknownFields(result, ["outcome", "written"], "Uplink corpus relay result");
     return { outcome, written: parseCorpusWrittenFacts(result.written) };
@@ -4088,7 +4150,7 @@ function kindResult(
 
 function parseCorpusWrittenFacts(value: unknown): CorpusWrittenFacts {
   const written = asRecord(value, "Uplink corpus.write written facts");
-  const kind = requiredMember(written, "kind", CORPUS_WRITE_KINDS, "Uplink corpus.write result");
+  const kind = requiredMember(written, "kind", CORPUS_DOCUMENT_WRITE_KINDS, "Uplink corpus.write result");
   const writeResult = kindResult(written, "writeResult", "write", kind);
   const updateResult = kindResult(written, "updateResult", "update", kind);
   const handoffResult = kindResult(written, "handoffResult", "handoff-create", kind);
@@ -4123,6 +4185,9 @@ function parseCorpusWriteResult(value: unknown): CorpusWriteActionResult {
   const outcome = requiredMember(result, "outcome", CORPUS_WRITE_OUTCOMES, "Uplink corpus.write result");
   const operationFields = parseOperationFields(result);
   switch (outcome) {
+    case "knowledge-recorded":
+    case "knowledge-refused":
+      return { ...parseKnowledgeWriteResult(outcome, result), ...operationFields };
     case "written":
       return { outcome, ...operationFields, written: parseCorpusWrittenFacts(result.written) };
     case "guard-refused":
@@ -4801,12 +4866,13 @@ function managedPlacementFlags(record: Record<string, unknown>): Pick<ConnectorH
   };
 }
 
-function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
+function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "knowledgeRecord" | "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
   return {
     ...(record.reviewRoundCheckpoint === REVIEW_ROUND_CHECKPOINT_VERSION ? { reviewRoundCheckpoint: REVIEW_ROUND_CHECKPOINT_VERSION } : {}),
     ...(record.reviewRoundReceiptLookup === REVIEW_ROUND_RECEIPT_LOOKUP_VERSION ? { reviewRoundReceiptLookup: REVIEW_ROUND_RECEIPT_LOOKUP_VERSION } : {}),
     ...(record.reviewRoundWrite === true ? { reviewRoundWrite: true as const } : {}),
     ...(record.directWriteReceipts === true ? { directWriteReceipts: true as const } : {}),
+    ...(record.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
     ...(record.corpusPublishApprovalAccess === true ? { corpusPublishApprovalAccess: true as const } : {}),
   };
 }

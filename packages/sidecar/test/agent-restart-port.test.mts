@@ -14,6 +14,8 @@ import {
 import { sendActionOnLeg } from "../src/connector-uplink/server.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { RemoteRestartPort } from "../src/restart/remote-port.ts";
+import { Launches } from "../src/spawn/launches.ts";
+import { composeRestartLaunches } from "../src/compose.ts";
 
 const NODE_ID = "office-mac";
 const OPERATOR = "operator-browser";
@@ -121,6 +123,27 @@ void test("a restart write waiting for the connector fence loses expired approva
   if ("action" in result) target.reply(result, { outcome: "ok", result: { accepted: true } });
   assert.deepEqual(await pending, { kind: "refused", code: "operator-session-required" });
   assert.deepEqual(target.sentFrames, []);
+});
+
+void test("restart writes the launch before sending the action frame", async (context) => {
+  const target = world();
+  const database = new DatabaseSync(":memory:");
+  context.after(() => database.close());
+  const launches = new Launches(database);
+  const started = target.port.start(NODE_ID, CALLER, { paneId: PANE, name: "lane", kind: "claude", args: [] }, undefined,
+    () => launches.transaction(() => launches.insert("restart-launch", { nodeId: NODE_ID, generation: 1, management: false },
+      { agentName: "lane", harness: "claude" })));
+  const frame = await nextFrame(target, 1);
+  const saved = launches.read("restart-launch");
+  target.reply(frame, { outcome: "ok", result: { agentId: "terminal", sessionId: SESSION_ID, paneId: PANE } });
+  assert.equal((await started).kind, "done");
+  assert.partialDeepStrictEqual(saved, { nodeId: NODE_ID, generation: 1, phase: "pending" });
+  const member = composeRestartLaunches(undefined, () => undefined);
+  const payload = { paneId: PANE, name: "lane", kind: "claude" as const, args: [] };
+  member.requireLaunchSlot?.(NODE_ID);
+  const untracked = target.port.start(NODE_ID, CALLER, payload, undefined, () => { member.trackLaunch?.(NODE_ID, payload, "terminal", "old"); });
+  target.reply(await nextFrame(target, 2), { outcome: "ok", result: { agentId: "terminal", sessionId: SESSION_ID, paneId: PANE } });
+  assert.equal((await untracked).kind, "done");
 });
 
 void test("expiry while preparing a connector frame leaves its journal effect unsent", async (context) => {

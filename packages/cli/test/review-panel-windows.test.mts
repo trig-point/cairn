@@ -69,7 +69,7 @@ void test("Windows seat transport refusal settles only the seat and admission fa
 
 void test("Windows panel names missing owner handoff and the deferred gateway route", windows, async context => {
   const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "fixture-round",
-    "--include", "gemini-4-neon,ergo-1.0"]);
+    "--include", "gemini-4-neon,qwen3.8"]);
   assert.ok(options !== "help");
   const seatContext = { repo: process.cwd(), head: "", baseRef: "", prompt: "", timeoutMs: 1, signal: context.signal,
     processGate: () => assert.fail("Unavailable API seat entered admission") };

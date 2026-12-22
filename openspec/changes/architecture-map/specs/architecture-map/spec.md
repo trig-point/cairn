@@ -69,7 +69,12 @@ The check's cases SHALL run on pull requests with the web package's tests, using
 
 ### Requirement: The architecture page starts at the system level
 
-Cairn Web SHALL have an Architecture page, reached from the main navigation, that draws the system level first: the operator, the Cairn system, and the outside services Cairn talks to, with the connections between them.
+Cairn Web SHALL have an Architecture page, reached from the main navigation, that draws the system level first: the operator, the Cairn system, and the outside services Cairn talks to, with the connections between them. On a phone-width screen (narrower than 640 pixels, the app shell's phone range) the navigation SHALL not offer the page, and opening its URL SHALL show one line asking for a larger screen instead of the map.
+
+#### Scenario: Opening the page on a phone
+
+- **WHEN** the operator opens the Architecture page URL on a phone-width screen
+- **THEN** the page shows one line asking for a larger screen, and the navigation has no Architecture entry
 
 #### Scenario: Opening the page
 
@@ -78,7 +83,7 @@ Cairn Web SHALL have an Architecture page, reached from the main navigation, tha
 
 ### Requirement: The operator can move between levels
 
-Opening the Cairn system SHALL show the programs and stores level, and opening a program that has parts SHALL show that program's parts level. On every level, each end of a connection SHALL be drawn at its nearest ancestor visible on that level; a connection whose two ends land on the same box SHALL not be drawn; connections that land on the same pair of boxes SHALL be drawn as one line. A level SHALL draw only the connections with at least one end on one of its own boxes; a connection between two outside boxes is not drawn. A breadcrumb SHALL return to any coarser level.
+Opening the Cairn system SHALL show the programs and stores level, and opening a program that has parts SHALL show that program's parts level. A box is opened through its open action (on the box and in the details panel); choosing a box selects it. On every level, each end of a connection SHALL be drawn at its nearest ancestor visible on that level; a connection whose two ends land on the same box SHALL not be drawn; connections that land on the same pair of boxes, in either direction, SHALL be drawn as one line, and each connection's label stays listed in the details panel. A level SHALL draw only the connections with at least one end on one of its own boxes; a connection between two outside boxes is not drawn. A breadcrumb SHALL return to any coarser level.
 
 #### Scenario: Opening the sidecar's parts
 
@@ -92,12 +97,17 @@ Opening the Cairn system SHALL show the programs and stores level, and opening a
 
 ### Requirement: Selecting a box shows its details
 
-Opening a box that has no children SHALL select it. A details panel SHALL show the selected box, or, when nothing is selected, the box whose level is shown: its name, kind, technology, description, the libraries it uses, its connections in and out with their labels (including its parts' connections), and a link for each code pointer to that file on the repository's main branch.
+Choosing any box SHALL select it. A details panel SHALL show the selected box, or, when nothing is selected, the box whose level is shown. A summary SHALL stay at the top of the panel: the name, kind, technology and description. Under it, a Details tab SHALL show the box's Details text, the libraries it uses and a link for each of its own code pointers, and a Connections tab SHALL show its connections in and out with their labels (including its parts' connections) and a link for each code pointer to that file on the repository's main branch. A box that has parts SHALL show its open action in the panel ("View <name> parts"), and after it is used the breadcrumb SHALL return to the level the action came from with that box selected.
 
 #### Scenario: Selecting the connector's uplink part
 
-- **WHEN** the operator opens a part of the connector that has no children
-- **THEN** the details panel lists that part's connections with labels and links each code pointer to the file on GitHub
+- **WHEN** the operator selects a part of the connector that has no children
+- **THEN** the panel's Connections tab lists that part's connections with labels and links each code pointer to the file on GitHub, and the summary stays above the tabs
+
+#### Scenario: Opening the sidecar's parts from the panel
+
+- **WHEN** the operator selects the sidecar on the programs level and uses "View Sidecar parts" in the panel
+- **THEN** the page shows the sidecar's parts, and the breadcrumb returns to the programs level with the sidecar selected
 
 #### Scenario: The sidecar's own details
 
@@ -106,7 +116,7 @@ Opening a box that has no children SHALL select it. A details panel SHALL show t
 
 ### Requirement: The URL keeps the level and the selection
 
-The current level and the selected box SHALL be kept in the page URL, so a copied link, a refresh, and back and forward each restore the same view. An unknown id in the URL SHALL fall back to the system level with nothing selected.
+The repository, the current level and the selected box SHALL be kept in the page URL, so a copied link, a refresh, and back and forward each restore the same view. An unknown box id in the URL SHALL fall back to the system level with nothing selected, and an unknown repository SHALL fall back to Cairn's map.
 
 #### Scenario: Refreshing a parts level
 
@@ -117,6 +127,56 @@ The current level and the selected box SHALL be kept in the page URL, so a copie
 
 - **WHEN** the URL names a box id the model no longer has
 - **THEN** the page shows the system level with nothing selected
+
+### Requirement: Each level is split into named groups of at most 12 boxes
+
+The model SHALL give each level an ordered list of named groups, each listing the ids of its boxes, and each box a Details text of three to five sentences. Every level SHALL be grouped, the system level and each program's parts level included. A group's size is its own boxes plus the distinct boxes outside the group they connect to, including boxes in other groups on the same level, which the page draws in that group as stand-ins. A level SHALL have as many groups as it needs to keep each at 12 or fewer. The model check SHALL reject a group whose size is more than 12, a box in no group or in two groups on one level, a group naming a box that is not one of that level's own boxes, and a Details text that is empty or longer than 600 characters.
+
+#### Scenario: A group grows past 12
+
+- **WHEN** a model's group on the programs level lists 13 boxes
+- **THEN** the model check rejects it and names the group
+
+#### Scenario: A box with no group
+
+- **WHEN** a program on the programs level appears in no group
+- **THEN** the model check rejects the model and names the box
+
+### Requirement: No screen of a level shows more than 12 boxes
+
+A level whose drawn boxes, its own boxes plus the outside boxes they connect to, number 12 or fewer SHALL be drawn as one screen. A level with more SHALL be drawn as one canvas that scrolls, with its groups stacked as sections in order, an index that jumps to each section, and rows spaced so that no window-height stretch of the canvas shows more than 12 boxes. Each section SHALL draw its group's boxes and, as stand-ins, the outside boxes they connect to; a box may stand in within several sections, and every box drawn counts, stand-ins included. Lines follow the level rule above, and every box SHALL show its description.
+
+#### Scenario: The programs level
+
+- **WHEN** the operator opens the Cairn system, whose programs level has more than 12 boxes
+- **THEN** in a 1440 by 900 window the page shows its groups as sections on one scrolling canvas with a section index, and no window-height stretch of it shows more than 12 boxes
+
+### Requirement: The page lists every repository the fleet uses or has used
+
+The Architecture page SHALL list every repository the fleet is plugged into now or has been plugged into before, each marked onboarded, onboarding (with its step and pull request) or not onboarded, with the time its map was last read. A repository's map SHALL live in that repository at a fixed path, and the host SHALL keep the last copy it read, so a repository the fleet no longer uses still shows its map and how old it is. Choosing a repository SHALL show its map.
+
+#### Scenario: A repository from last week
+
+- **WHEN** the fleet worked in a repository last week and is not plugged into it today
+- **THEN** the list still shows it with its stored map and the time that map was last read
+
+### Requirement: The operator can onboard a repository from the page
+
+A repository that is not onboarded SHALL offer an Onboard action. Onboard SHALL start a lane that drafts the repository's map and opens a pull request in that repository, and the list SHALL show the onboarding step and the pull request link until the pull request merges. If the pull request closes without merging, the list SHALL say so and offer Onboard again.
+
+#### Scenario: Onboarding a repository
+
+- **WHEN** the operator chooses Onboard on a repository that has no map
+- **THEN** a lane starts, the list marks the repository onboarding with its step, and once the lane opens its pull request the list links it
+
+### Requirement: Each repository has its own layout setting
+
+Each repository SHALL have one layout setting, Layered or Force, defaulting to Layered, applied to each section of its programs and parts levels, or to the whole level when it is one screen. Changing it SHALL keep the same boxes, groups and connections.
+
+#### Scenario: Switching a repository to Force
+
+- **WHEN** the operator sets a repository's layout to Force
+- **THEN** the same boxes and connections are laid out by their connections inside each section, and the setting is kept for that repository
 
 ### Requirement: Changes to programs, stores or connections update the model
 

@@ -58,7 +58,10 @@ export class McpStdioCorpusPublisher implements CorpusPublisherPort {
       },
       {
         // A refusal needs no audit line; a success is decided once its own audit line has arrived.
-        isConclusive: (soFar) => soFar.isError || interpretPublisherReply(payload.kind, soFar).outcome === "written",
+        isConclusive: (soFar) => {
+          const result = interpretPublisherReply(payload.kind, soFar);
+          return soFar.isError || result.outcome === "written" || result.outcome === "knowledge-recorded";
+        },
         ...(this.#scheduleKill === undefined ? {} : { scheduleKill: this.#scheduleKill }),
       },
     );

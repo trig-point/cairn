@@ -45,6 +45,7 @@ export { approachAnswerLimit, approachBriefLimit, approachLauncher, approachSeat
 export type { ApproachAnswer, ApproachRound, ApproachSeat } from "./approach-seat.ts";
 export { COMMITTED_VIEW_DIRECTORY, createApproachView, OPERATOR_RULES_PATH, setViewDirectories, type ApproachRepository, type ApproachView } from "./approach-view.ts";
 export { acquireFileLineEvidence } from "./judge-evidence.ts";
+export { verifyJudgeCredentialHandoff } from "./judge-credential.ts";
 export type { EvidenceAcquisitionResult, EvidenceAnchor, EvidenceCheck, EvidenceFinding, EvidenceRecord, EvidenceRequest } from "./judge-evidence.ts";
 export { JudgeBudgetExhaustedError, JudgeTransportError, resolveJudgeScorer } from "./judge-scorer.ts";
 export type { JudgeRoundCost, JudgeScorerOptions, ResolvedJudgeScorer } from "./judge-scorer.ts";

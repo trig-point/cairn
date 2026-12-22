@@ -56,6 +56,8 @@ export type RawActiveRun = Readonly<{ label: string; started_at: string }>;
 export type RawAgentSnapshot = Readonly<{
   parent_link?: import("./parent-ref.ts").AgentParentLink | null;
   parent_links_unavailable?: boolean;
+  /** Set when the dispatch roster could not be read whole, so missing parent fields prove nothing. */
+  dispatch_roster_unavailable?: boolean;
   terminal_id: string;
   agent_status: DaemonAgentStatus;
   agent?: string;

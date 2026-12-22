@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { validateMachineRegistry, type MachineRegistryCredentialRow, type ValidatedMachineRegistryRow } from "./registry-validation.ts";
 import { INDETERMINATE_COMMIT_MARKER } from "./revocation-store.ts";
-import { parseMachineCredential, type FleetNodeRole, type MachineCredential } from "@cairn/contract/fleet";
+import { parseMachineCredential, sameFleetAssignment, type FleetNodeRole, type MachineCredential } from "@cairn/contract/fleet";
 import {
   type AdmittedCredential,
   type RegistrySnapshot,
@@ -25,6 +25,7 @@ export type RecordStep<TStep> = (step: TStep, milliseconds: number) => void;
  * commit, so an implementation may assume the committed snapshot is already the admitting one.
  */
 export interface FleetReloadEffects {
+  reconcileLaunches?(): void;
   /** Publishes the machine's absence, unsubscribes its feed, cancels its timers and pending reads. */
   removeMachine(nodeId: string, reason: string): void;
   /** Terminates every leg whose credential is not the generation its node is now admitted under. */
@@ -226,6 +227,8 @@ export class MachineRegistryReloader {
     }
     // A redial may see the revoked snapshot as soon as publication yields.
     published?.(next.generation);
+    const failures: string[] = [];
+    this.runEffect(failures, "launch reconciliation", () => this.options.effects.reconcileLaunches?.());
     await this.options.onPublished?.();
     const change = describeChange(previous, next);
     const applied = {
@@ -235,7 +238,7 @@ export class MachineRegistryReloader {
       rotated: change.rotated,
     } as const;
     await settled({ kind: "applied", ...applied });
-    const failures = this.applyEffects(change);
+    this.applyEffects(change, failures);
     if (failures.length === 0) {
       return { kind: "applied", ...applied };
     }
@@ -290,8 +293,7 @@ export class MachineRegistryReloader {
    * Every effect is isolated: one machine's feed refusing to let go must not leave the machines
    * after it holding a credential the store has already revoked.
    */
-  private applyEffects(change: RegistryChange): readonly string[] {
-    const failures: string[] = [];
+  private applyEffects(change: RegistryChange, failures: string[]): void {
     for (const nodeId of change.removed) {
       this.runEffect(failures, `the removal of machine ${nodeId}`, () => {
         this.options.effects.removeMachine(nodeId, "the machine was removed from the registry");
@@ -305,7 +307,6 @@ export class MachineRegistryReloader {
         this.options.effects.addMachine(nodeId);
       });
     }
-    return failures;
   }
 
   private runEffect(failures: string[], description: string, effect: () => void): void {
@@ -348,13 +349,13 @@ function describeCredentialFailure(error: unknown, credentialPath: string): stri
   return `could not use the credential file at ${credentialPath}`;
 }
 
-/** A role or crew is bound to the secret it was admitted with, so changing either takes a new secret. */
+/** Rotating a live credential must preserve its role and crew until that node is revoked. */
 function bindingRefusal(rows: readonly ValidatedMachineRegistryRow[], previous: RegistrySnapshot): string | undefined {
-  const previousByHash = new Map(previous.admitted.map((credential) => [credential.secretHash, credential]));
+  const previousByNode = new Map(previous.admitted.map((credential) => [credential.nodeId, credential]));
   for (const row of rows) {
-    const admitted = previousByHash.get(row.secretHash);
-    if (admitted !== undefined && ((admitted.role ?? "member") !== (row.role ?? "member") || admitted.crew !== row.crew)) {
-      return `fleet row ${row.nodeId} changes role or crew without a new secret`;
+    const admitted = previousByNode.get(row.nodeId);
+    if (admitted !== undefined && !sameFleetAssignment(admitted, row)) {
+      return `fleet row ${row.nodeId} must be revoked before changing role or crew`;
     }
   }
   return undefined;

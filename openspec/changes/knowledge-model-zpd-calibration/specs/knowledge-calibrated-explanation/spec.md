@@ -81,20 +81,25 @@ support any reading is guessing, not calibration: register and depth follow the 
 instead. The optimism bias applies to subject depth and register only; a conflicted term-familiarity
 read is still glossed under the gloss precedence.
 
-Below the floor only the consumer's register and depth fall back. The read itself is unchanged: it
-still returns its derived level, confidence and any conflict, and it is distinct from `NO_DATA`.
+A conflicted subject read carries its competing readings and no level. Choosing a register from those
+readings is the consumer's action, not a level the estimate selected.
+
+Below the floor only the consumer's register and depth fall back. The read itself is unchanged: a
+measured read still returns its derived level and confidence, a conflicted read still returns its
+readings and confidence, and both are distinct from `NO_DATA`.
 
 #### Scenario: Conflicted but measured
 - **WHEN** the estimate reports conflict on a subject with strong evidence on both sides, at or above
   the floor
-- **THEN** the explanation is written at the higher register
-- **AND** the derived estimate still reports the conflict on the next read
+- **THEN** the explanation is written at the register of the highest competing reading
+- **AND** the next read still returns every competing reading, without a level
 
 #### Scenario: Below the floor
 - **WHEN** the subject-level read's confidence is below the floor
 - **THEN** the consumer does not apply the optimism bias, and writes register and depth as it would at
   `NO_DATA`
-- **AND** the read still returns its level, confidence and conflict, and is not `NO_DATA`
+- **AND** the read still returns its confidence with its level or its competing readings, and is not
+  `NO_DATA`
 
 #### Scenario: Subject below the floor, word known above it
 - **WHEN** the subject reads `fluent` below the floor and the term's pair reads `known` at or above the

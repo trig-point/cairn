@@ -14,6 +14,7 @@ import {
   runLaunch,
   runPackages,
   reportPackages,
+  parseArguments,
   type Ceiling,
   type RunOutput,
   type Launch,
@@ -34,6 +35,16 @@ void test("the selection yields packages with a real command for the task, minus
   assert.deepEqual(packagesFromSelection(selection, "test", new Set(["@cairn/web"])), ["@cairn/cli", "@cairn/contract"]);
   assert.deepEqual(packagesFromSelection(selection, "typecheck", new Set()), ["@cairn/sidecar"]);
   assert.deepEqual(packagesFromSelection(JSON.stringify({ tasks: [] }), "test", new Set()), []);
+});
+
+void test("--only keeps the named packages and refuses a name the selection does not run", () => {
+  assert.deepEqual(packagesFromSelection(selection, "test", new Set(), new Set(["@cairn/cli"])), ["@cairn/cli"]);
+  for (const name of ["@cairn/absent", "@cairn/no-tests"]) {
+    assert.throws(() => packagesFromSelection(selection, "test", new Set(), new Set(["@cairn/cli", name])), /--only names no test task/u);
+  }
+  const base = ["--task", "test", "--selection", "selection.json", "--ceiling-minutes", "10", "--only", "@cairn/cli"];
+  assert.doesNotThrow(() => parseArguments(base));
+  assert.throws(() => parseArguments([...base, "--exclude", "@cairn/web"]), /cannot be combined/u);
 });
 
 void test("the report counts both the regular and serial Node test batches", () => {

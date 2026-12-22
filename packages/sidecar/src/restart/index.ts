@@ -9,7 +9,8 @@ import {
   type ErrorMessage,
   type ServerMessage,
 } from "@cairn/contract";
-import type { AgentStartActionPayload, LaunchRoutes, RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { AgentStartActionPayload, AgentStartActionResult, LaunchRoutes, RawAgentSnapshot } from "@cairn/contract/fleet";
+import { parentPlacement, placementField, rolePlacement, rowIdentity, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 
 import {
   claudeFooterShowing, geminiTaskStripShowing, promptPermissionMode, recognizeClaudeDraft, recognizeEmptyPrompt,
@@ -46,7 +47,7 @@ export type RestartCaller = AuthorityCaller & Readonly<{ operatorCurrent?: () =>
 
 /** What one machine write did: done, refused with the machine's code, or sent with no answer. */
 export type RestartStep =
-  | Readonly<{ kind: "done"; replacement?: Readonly<{ agentId: string; paneId: string; sessionId: string | null }> }>
+  | Readonly<{ kind: "done"; replacement?: AgentStartActionResult }>
   | Readonly<{ kind: "refused"; code: string }>
   | Readonly<{ kind: "unknown" }>;
 
@@ -66,7 +67,8 @@ export interface RestartPort {
   submitPrompt(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep>;
   sendKeys(nodeId: string, caller: RestartCaller, paneId: string, keys: readonly string[], effect?: RestartEffect): Promise<RestartStep>;
   sendText(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep>;
-  start(nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect): Promise<RestartStep>;
+  start(nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
+    beforeDispatch?: () => void): Promise<RestartStep>;
 }
 
 export interface RestartFeedView {
@@ -92,6 +94,8 @@ export type RestartHandlerOptions = Readonly<{
   admitRestart?: (nodeId: string, target: Readonly<{ paneId: string; terminalId: string; sessionId: string }>, caller: AuthorityCaller) => RestartAdmission | undefined;
   feed: RestartFeedView;
   onDiagnostic?: (error: unknown) => void;
+  /** The role stored for the restarted agent, under its Cairn ref or its session ref. */
+  storedRoleFor?: (nodeId: string, kind: string, sessionId: string, identity: IdentityRead) => StoredRoleRead;
   port: RestartPort;
   leases: Pick<LeaseRegistry, "authorizeSessionMutation">;
   isConnectedFor: (nodeId: string) => boolean;
@@ -99,7 +103,10 @@ export type RestartHandlerOptions = Readonly<{
   bypassFor: (nodeId: string) => "allowed" | "not-allowed" | undefined;
   geminiRouteFor?: (nodeId: string) => LaunchRoutes["gemini"];
   holdManagedRestart?: (nodeId: string, occurrenceId: string) => (() => void) | undefined;
-  launchRecordFor?: (nodeId: string, paneId: string, agentName: string) => AgentLaunchRecord | undefined;
+  launchRecordFor?: (nodeId: string, terminalId: string, agentIdentity: string | null | undefined) => AgentLaunchRecord | undefined;
+  requireLaunchSlot?: (nodeId: string) => void;
+  trackLaunch?: (nodeId: string, payload: AgentStartActionPayload, terminalId: string, priorOccurrence: string) =>
+    ((confirmedIdentity: string | null | undefined) => void) | undefined;
   /** How long a working agent has to finish its step before the switch gives up, stopping nothing. */
   wrapUpWaitMs: number;
   stopWaitMs: number;
@@ -360,7 +367,7 @@ export class AgentRestartHandler {
         sessionId,
         workingDirectory,
         name,
-        launch: this.#options.launchRecordFor?.(message.nodeId, record.paneId, name),
+        launch: this.#options.launchRecordFor?.(message.nodeId, snapshot.terminal_id, snapshot.cairn_agent_id),
       },
     };
   }
@@ -376,6 +383,7 @@ export class AgentRestartHandler {
     let releaseHold: (() => void) | undefined;
     let prior: RestartProcess | undefined;
     try {
+      this.#options.requireLaunchSlot?.(message.nodeId);
       if (target.kind === "gemini") {
         const beforeRead = this.#geminiRouteRefusal(message.nodeId, target.kind);
         if (beforeRead !== undefined) return this.#unavailable(message, beforeRead);
@@ -699,11 +707,16 @@ export class AgentRestartHandler {
       && usableSessionId(snapshot) === sessionId
       && (target.kind === "gemini" || (snapshot.permission_mode === "bypass") === bypass);
     const watch = new AgentWatch(this.#options.feed, message.nodeId, back);
+    let finishLaunch: ReturnType<NonNullable<RestartHandlerOptions["trackLaunch"]>>;
+    let confirmedIdentity: string | null | undefined;
     try {
       watch.arm(this.#schedule, this.#options.startWaitMs);
       const effect = admission?.effect("relaunch");
       if (admission !== undefined && effect === undefined) return this.#unavailable(message);
-      const started = await this.#options.port.start(message.nodeId, target.caller, this.#startPayload(target), effect);
+      const payload = this.#startPayload(target);
+      const started = await this.#options.port.start(message.nodeId, target.caller, payload, effect, () => {
+        finishLaunch = this.#options.trackLaunch?.(message.nodeId, payload, message.agentId, message.occurrenceId);
+      });
       const stopped = { sessionId };
       if (started.kind === "refused") {
         return this.#result(message, "start-failed", { ...stopped, startCode: started.code });
@@ -711,40 +724,44 @@ export class AgentRestartHandler {
       if (started.kind !== "done" || (admission !== undefined && (
         started.replacement?.agentId !== message.agentId || started.replacement.paneId !== record.paneId
         || (started.replacement.sessionId !== null && started.replacement.sessionId !== sessionId)))) return this.#result(message, "start-unconfirmed", stopped);
-      if (await this.#confirmRelaunch(target, watch, back, admission, effect, prior)) {
+      const confirmed = await this.#confirmRelaunch(target, watch, back, admission, effect, prior);
+      if (confirmed !== null) {
+        confirmedIdentity = started.replacement?.cairnAgentId
+          ?? (confirmed.cairn_agent_id_status === "bound" ? confirmed.cairn_agent_id : undefined) ?? null;
         return this.#result(message, "restarted", { ...stopped, ...this.#droppedFlags(target) });
       }
       return this.#result(message, "start-unconfirmed", stopped);
     } finally {
       watch.close();
+      finishLaunch?.(confirmedIdentity);
     }
   }
 
   async #confirmRelaunch(target: Switch, watch: AgentWatch, back: (record: RawAgentSnapshot) => boolean,
-    admission: RestartAdmission | undefined, effect: RestartEffect | undefined, prior: RestartProcess | undefined): Promise<boolean> {
+    admission: RestartAdmission | undefined, effect: RestartEffect | undefined, prior: RestartProcess | undefined): Promise<RawAgentSnapshot | null> {
     const { nodeId, agentId } = target.message;
     for (;;) {
       const latest = this.#snapshotOf(nodeId, agentId);
       if (watch.latest !== undefined && latest !== undefined && back(latest) && await this.#replacementPromptReady(target)) {
-        const confirmed = await this.#confirmReplacementProcess(target, back, admission, effect, prior);
+        const confirmed = await this.#confirmReplacementProcess(target, latest, back, admission, effect, prior);
         if (confirmed !== undefined) return confirmed;
       }
-      if (await watch.next() === "expired") return false;
+      if (await watch.next() === "expired") return null;
     }
   }
 
-  async #confirmReplacementProcess(target: Switch, back: (record: RawAgentSnapshot) => boolean,
-    admission: RestartAdmission | undefined, effect: RestartEffect | undefined, prior: RestartProcess | undefined): Promise<boolean | undefined> {
-    if (admission === undefined && target.kind === "claude") return true;
-    if ((admission !== undefined && effect === undefined) || prior === undefined) return false;
+  async #confirmReplacementProcess(target: Switch, latest: RawAgentSnapshot, back: (record: RawAgentSnapshot) => boolean,
+    admission: RestartAdmission | undefined, effect: RestartEffect | undefined, prior: RestartProcess | undefined): Promise<RawAgentSnapshot | null | undefined> {
+    if (admission === undefined && target.kind === "claude") return latest;
+    if ((admission !== undefined && effect === undefined) || prior === undefined) return null;
     const { nodeId, agentId } = target.message;
     const process = await this.#options.port.readProcess?.(nodeId, target.record.paneId, target.kind);
     const current = this.#snapshotOf(nodeId, agentId);
-    if (admission?.canWrite() === false || (process !== undefined && !differentProcess(prior, process))) return false;
+    if (admission?.canWrite() === false || (process !== undefined && !differentProcess(prior, process))) return null;
     if (process === undefined || current === undefined || !back(current)
       || (target.kind === "gemini" && process.permissionMode !== target.message.permissionMode)) return undefined;
     if (effect !== undefined) admission?.complete(effect, process);
-    return true;
+    return current;
   }
 
   async #replacementPromptReady(target: Switch): Promise<boolean> {
@@ -759,6 +776,9 @@ export class AgentRestartHandler {
     const effort = launch?.effort ?? snapshot.observed_launch?.effort;
     const parentName = snapshot.parent_name ?? undefined;
     const parentNode = snapshot.parent_node ?? undefined;
+    const self = rowIdentity(snapshot);
+    const stored = this.#options.storedRoleFor?.(message.nodeId, target.kind, target.sessionId, self);
+    const namedRows = parentName === undefined ? [] : this.#rowsNamed(parentName, parentNode ?? message.nodeId);
     return {
       paneId: record.paneId,
       name: target.name,
@@ -767,6 +787,8 @@ export class AgentRestartHandler {
       workingDirectory: target.workingDirectory,
       ...(parentName === undefined ? {} : { parentName }),
       ...(parentNode === undefined ? {} : { parentNode }),
+      ...placementField("parentAgentId", parentPlacement({ source: "relaunch", row: snapshot, namedRows })),
+      ...placementField("agentRole", rolePlacement({ newConversation: false, self, stored })),
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       // Bypass needs a recorded launch, so an agent Cairn never recorded gets a new ID.
@@ -823,6 +845,20 @@ export class AgentRestartHandler {
       return undefined;
     }
     return this.#snapshotOf(target.message.nodeId, target.message.agentId);
+  }
+
+  #rowsNamed(name: string, node: string): readonly IdentityRead[] | "unreadable" {
+    const named: IdentityRead[] = [];
+    try {
+      this.#options.feed.observeRawRecords(node, ({ record }) => {
+        if (record.name === name) named.push(rowIdentity(record));
+      })();
+    } catch (error: unknown) {
+      // A machine the registry removed has no rows to resolve the name against.
+      this.#options.onDiagnostic?.(error);
+      return "unreadable";
+    }
+    return named;
   }
 
   #snapshotOf(nodeId: string, agentId: string): RawAgentSnapshot | undefined {
