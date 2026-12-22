@@ -435,6 +435,10 @@
     "count": 6,
     "reason": "submitBrief: silent rejection handler; promptSetupPlaneAgent: silent rejection handler; reportManagedStart: silent rejection handler; report: catch without a binding; runLocalResume: catch without a binding; runLaneStartCommand: silent rejection handler."
   },
+  "packages/cli/src/lane-stop.ts": {
+    "count": 1,
+    "reason": "parseRequest: catch without a binding."
+  },
   "packages/cli/src/launcher-source.ts": {
     "count": 1,
     "reason": "declaredPath: catch without a binding."
@@ -748,8 +752,8 @@
     "reason": "readText: catch without a binding; parseCodexMcpList: catch without a binding; parseCodexMcpGet: catch without a binding."
   },
   "packages/connector/src/actions/pane-resize.ts": {
-    "count": 1,
-    "reason": "readOccupancy: catch without a binding."
+    "count": 2,
+    "reason": "readOccupancy: catch without a binding; terminalRefusals: catch without a binding."
   },
   "packages/connector/src/actions/prompt-attachment-store.ts": {
     "count": 1,
@@ -1688,8 +1692,8 @@
     "reason": "stop: silent rejection handler; startWindowsJobTool: silent rejection handler."
   },
   "packages/host-service/src/windows-powershell.ts": {
-    "count": 6,
-    "reason": "close: catch without a binding; readWindowsBootIdentity: catch without a binding; reportTransport: catch without a binding; startWindowsScriptTiming: catch without a binding; readScriptResult: catch without a binding; settleAnswer: catch without a binding."
+    "count": 7,
+    "reason": "close: catch without a binding; readWindowsBootIdentity: catch without a binding; reportTransport: catch without a binding; startWindowsScriptTiming: catch without a binding; readScriptResult: catch without a binding; start: catch without a binding; settleAnswer: catch without a binding."
   },
   "packages/host-service/src/windows-private-publication.ts": {
     "count": 5,
@@ -1944,8 +1948,8 @@
     "reason": "parseJsonFrame: catch without a binding."
   },
   "packages/sidecar/src/input/index.ts": {
-    "count": 4,
-    "reason": "runInAgentOrder: silent rejection handler; module scope: silent rejection handler; module scope: catch without a binding (x2)."
+    "count": 5,
+    "reason": "runInAgentOrder: silent rejection handler; module scope: silent rejection handler; module scope: catch without a binding (x3)."
   },
   "packages/sidecar/src/input/remote-port.ts": {
     "count": 1,
@@ -2120,16 +2124,16 @@
     "reason": "readSpawnEvidence: catch without a binding."
   },
   "scripts/test-durations.mts": {
-    "count": 1,
-    "reason": "durationsCommand: caught error not rethrown, returned or recorded."
+    "count": 3,
+    "reason": "durationsCommand: caught error not rethrown, returned or recorded; log: silent rejection handler; writeNightlySummary: caught error not rethrown, returned or recorded."
   },
   "scripts/test-file-progress.mts": {
     "count": 3,
     "reason": "reportTestFileProgress: caught error not rethrown, returned or recorded; readRecord: catch without a binding; main: caught error not rethrown, returned or recorded."
   },
   "scripts/test-file-telemetry.mts": {
-    "count": 3,
-    "reason": "readEntry: catch without a binding; readTestFileDurations: catch without a binding; module scope: catch without a binding."
+    "count": 4,
+    "reason": "readEntry: catch without a binding; readTestFileDurations: catch without a binding; module scope: caught error not rethrown, returned or recorded; module scope: catch without a binding."
   },
   "scripts/verify-corpus-manifest.mts": {
     "count": 1,
