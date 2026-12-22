@@ -875,18 +875,24 @@ function repositoryPathKey(filePath: string): string {
   const absolutePath = resolve(repositoryRoot, filePath);
   return relative(repositoryRoot, absolutePath).split(windowsPathSeparator).join("/");
 }
-function listTrackedSourcePaths(): string[] {
-  const gitOutput = execFileSync("git", ["ls-files", "-z"], {
+function readGitListing(listOptions: readonly string[]): string {
+  return execFileSync("git", ["ls-files", "-z", ...listOptions], {
     cwd: repositoryRoot,
     encoding: "utf8",
     windowsHide: true,
   });
-  const trackedPaths = gitOutput
+}
+export function listSourcePaths(includeUntracked = true, gitListing = readGitListing): string[] {
+  const untrackedOptions = includeUntracked ? ["--others", "--exclude-standard"] : [];
+  const sourcePaths = gitListing(["--cached", ...untrackedOptions])
     .split("\0")
     .filter((filePath) => filePath.length > 0)
+    // Git lists an untracked nested checkout as its folder, which cannot be read as a file.
+    .filter((filePath) => !filePath.endsWith("/"))
     .filter((filePath) => !isFixturePath(filePath))
     .filter((filePath) => existsSync(resolve(repositoryRoot, filePath)));
-  return trackedPaths.sort();
+  // A merge conflict lists one path once per index stage.
+  return [...new Set(sourcePaths)].sort();
 }
 function assertAllowlistPathsAreScanned(scannedPaths: readonly string[]): void {
   const scannedPathSet = new Set(scannedPaths);
@@ -1019,8 +1025,9 @@ export function readBaseBaseline(root = repositoryRoot, explicitBaseRef?: string
     windowsHide: true,
   }));
 }
-function runTrackedScan(regenerate = false): void {
-  const sourcePaths = listTrackedSourcePaths();
+function runRepositoryScan(regenerate = false): void {
+  // The committed baseline must not gain a row from a file git does not track.
+  const sourcePaths = listSourcePaths(!regenerate);
   if (sourcePaths.length === 0) throw new Error("config guard scanned zero files");
   assertAllowlistPathsAreScanned(sourcePaths);
   const scanResult = scanSourcePaths(sourcePaths, true);
@@ -1141,7 +1148,7 @@ function parseArguments(argumentsList: readonly string[]): string | undefined {
 function main(): void {
   const proveRedFixtureDirectory = parseArguments(process.argv.slice(2));
   if (proveRedFixtureDirectory === undefined || proveRedFixtureDirectory === "--write-baseline") {
-    runTrackedScan(proveRedFixtureDirectory === "--write-baseline");
+    runRepositoryScan(proveRedFixtureDirectory === "--write-baseline");
   }
   else {
     runRedProof(proveRedFixtureDirectory);

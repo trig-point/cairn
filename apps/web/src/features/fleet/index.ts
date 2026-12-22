@@ -33,3 +33,4 @@ export {
 export { preSessionNavigator } from "./preSessionTarget.js";
 export { GroupBox, GroupLanes } from "./components/GroupBox.tsx";
 export { Badge } from "./overview/Badge.tsx";
+export { TerminalGroup } from "./components/TerminalGroup.tsx";

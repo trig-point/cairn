@@ -1043,6 +1043,12 @@ void test("a connector with terminals but no terminalClose refuses terminal.clos
         { deadline: Deadline.after(10_000, Date.now), fence: 3, daemonGeneration: 7, mutation: true }), "close on a connector without it");
       assert.equal(refused.outcome, "unsupported");
       assert.equal(refused.outcome === "unsupported" ? refused.message : undefined, `Update Cairn on ${CREDENTIAL.nodeId}`);
+      for (const action of ["terminal.run", "terminal.run.read"] as const) {
+        const run = await awaitUplinkOperation(dispatcher.dispatch(CREDENTIAL.nodeId, action,
+          { paneId: "pane-a", expectedTerminalId: "term-a", folder: "/w", command: "true", nonce: "abc123def456" },
+          { deadline: Deadline.after(10_000, Date.now), fence: 3, daemonGeneration: 7, mutation: action === "terminal.run" }), action);
+        assert.equal(run.outcome === "unsupported" ? run.message : run.outcome, `Update Cairn on ${CREDENTIAL.nodeId}`, action);
+      }
     },
     "terminal close absent",
   );
@@ -1056,14 +1062,14 @@ void test("a hello's terminals flag offers the terminal actions on that machine"
       assert.ok(socket !== undefined);
       socket.send(serializeFrame({
         type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf",
-        daemonProtocolVersion: 20, capabilities: ["pane.input"], terminals: true, terminalClose: true,
+        daemonProtocolVersion: 20, capabilities: ["pane.input"], terminals: true, terminalClose: true, terminalRun: true,
       }));
       socket.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
       while (server.offeredCapabilitiesFor(CREDENTIAL.nodeId).length === 0) {
         await new Promise((resolve) => setImmediate(resolve));
       }
       const offered = server.offeredCapabilitiesFor(CREDENTIAL.nodeId);
-      assert.deepEqual(offered, ["pane.input", "terminal.open", "terminal.list", "terminal.close"]);
+      assert.deepEqual(offered, ["pane.input", "terminal.open", "terminal.list", "terminal.close", "terminal.run", "terminal.run.read"]);
     },
     "terminals flag offered",
   );

@@ -263,6 +263,8 @@ export const UPLINK_ACTION_NAMES = [
   "terminal.open",
   "terminal.list",
   "terminal.close",
+  "terminal.run",
+  "terminal.run.read",
 ] as const;
 
 export type UplinkActionName = (typeof UPLINK_ACTION_NAMES)[number];
@@ -1054,6 +1056,14 @@ export type TerminalListActionPayload = Readonly<{ panes: readonly TerminalPaneR
 /** `id` names the terminal's workspace mark; the workspace itself is always read from the pane. */
 export type TerminalCloseActionPayload = Readonly<{ id: string; paneId: string; expectedTerminalId: string }>;
 export type TerminalCloseActionResult = Readonly<{ alreadyGone: boolean }>;
+export type TerminalRunReadActionPayload = Readonly<{ paneId: string; expectedTerminalId: string; nonce: string }>;
+export type TerminalRunActionPayload = TerminalRunReadActionPayload & Readonly<{ folder: string; command: string }>;
+/** `sent: false` names a shell that has no line; nothing was typed. */
+export type TerminalRunActionResult = Readonly<{ sent: true }> | Readonly<{ sent: false; shell: string }>;
+export type TerminalRunReadActionResult = Readonly<{ ended: false }> | Readonly<{ ended: true; exitCode: number; output: string }>;
+/** The longest command: the longest line measured to arrive whole. */
+const TERMINAL_RUN_COMMAND_CHARACTERS = 4_000;
+export const TERMINAL_RUN_OUTPUT_BYTES = 4_096;
 export type TerminalListActionResult = Readonly<{
   terminals: readonly (TerminalOpenActionResult & Readonly<{ id: string }>)[];
   /** One entry per asked pane: "replaced" means another terminal now holds the pane ID. */
@@ -1225,6 +1235,8 @@ type UplinkActionRequest =
   | Readonly<{ action: "terminal.open"; payload: TerminalOpenActionPayload }>
   | Readonly<{ action: "terminal.list"; payload: TerminalListActionPayload }>
   | Readonly<{ action: "terminal.close"; payload: TerminalCloseActionPayload }>
+  | Readonly<{ action: "terminal.run"; payload: TerminalRunActionPayload }>
+  | Readonly<{ action: "terminal.run.read"; payload: TerminalRunReadActionPayload }>
   | Readonly<{ action: "corpus.write"; payload: CorpusWriteActionPayload }>
   | Readonly<{ action: "review-round.write"; payload: ReviewRoundWrite }>
   | Readonly<{ action: "review-round.checkpoint"; payload: ReviewRoundCheckpointRequest | Readonly<{ invalid: true }> }>
@@ -1517,6 +1529,8 @@ type UplinkSuccessfulActionReply =
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.open"; outcome: "ok"; result: TerminalOpenActionResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.list"; outcome: "ok"; result: TerminalListActionResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.close"; outcome: "ok"; result: TerminalCloseActionResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "terminal.run"; outcome: "ok"; result: TerminalRunActionResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "terminal.run.read"; outcome: "ok"; result: TerminalRunReadActionResult }>)
   | (UplinkActionReplyBase & Readonly<{
       action: "workspace.create";
       outcome: "ok";
@@ -1719,6 +1733,8 @@ export type ConnectorHelloFrame = Readonly<{
   terminals?: true;
   /** Present when terminal.close is served; a connector can have `terminals` without it. */
   terminalClose?: true;
+  /** Present when terminal.run and terminal.run.read are served. */
+  terminalRun?: true;
   boundPrompt?: true;
   corpusPublishApprovalAccess?: true;
   /** Older sidecars reject new names in the capabilities array. */
@@ -2343,9 +2359,9 @@ function optionalAgentRenameOf(record: Record<string, unknown>): true | undefine
   return value;
 }
 
-function terminalFlagsOf(record: Record<string, unknown>): { terminals?: true; terminalClose?: true } {
-  const flags: { terminals?: true; terminalClose?: true } = {};
-  for (const field of ["terminals", "terminalClose"] as const) {
+function terminalFlagsOf(record: Record<string, unknown>): { terminals?: true; terminalClose?: true; terminalRun?: true } {
+  const flags: { terminals?: true; terminalClose?: true; terminalRun?: true } = {};
+  for (const field of ["terminals", "terminalClose", "terminalRun"] as const) {
     const value = record[field];
     if (value === undefined) continue;
     if (value !== true) throw new UplinkWireError(`Uplink frame field ${field} must be true when present`);
@@ -2357,6 +2373,43 @@ function terminalFlagsOf(record: Record<string, unknown>): { terminals?: true; t
 function parseTerminalClosePayload(value: unknown): TerminalCloseActionPayload {
   const payload = asRecord(value, "Uplink terminal.close payload");
   return { id: terminalIdOf(payload), paneId: requiredString(payload, "paneId"), expectedTerminalId: requiredString(payload, "expectedTerminalId") };
+}
+
+function parseTerminalRunReadPayload(value: unknown): TerminalRunReadActionPayload {
+  const payload = asRecord(value, "Uplink terminal.run payload");
+  const nonce = requiredString(payload, "nonce");
+  if (!/^[A-Za-z0-9]{8,64}$/u.test(nonce)) throw new UplinkWireError("Uplink terminal.run nonce must be 8 to 64 letters or digits");
+  return { paneId: requiredString(payload, "paneId"), expectedTerminalId: requiredString(payload, "expectedTerminalId"), nonce };
+}
+
+/** A control character typed into a shell acts as a key press, so none is ever typed. */
+function typedTextOf(record: Record<string, unknown>, field: string): string {
+  const text = requiredString(record, field);
+  if (/[\p{Cc}\p{Zl}\p{Zp}]/u.test(text)) throw new UplinkWireError(`Uplink terminal.run ${field} must be one line without control characters`);
+  return text;
+}
+
+function parseTerminalRunPayload(value: unknown): TerminalRunActionPayload {
+  const payload = asRecord(value, "Uplink terminal.run payload");
+  const command = typedTextOf(payload, "command");
+  if (command.length > TERMINAL_RUN_COMMAND_CHARACTERS) throw new UplinkWireError("Uplink terminal.run command is too long");
+  return { ...parseTerminalRunReadPayload(payload), folder: typedTextOf(payload, "folder"), command };
+}
+
+function parseTerminalRunResult(value: unknown): TerminalRunActionResult {
+  const result = asRecord(value, "Uplink terminal.run result");
+  return requiredBoolean(result, "sent") ? { sent: true } : { sent: false, shell: requiredString(result, "shell") };
+}
+
+function parseTerminalRunReadResult(value: unknown): TerminalRunReadActionResult {
+  const result = asRecord(value, "Uplink terminal.run.read result");
+  if (!requiredBoolean(result, "ended")) return { ended: false };
+  const { exitCode, output } = result;
+  if (typeof exitCode !== "number" || exitCode !== (exitCode | 0)) throw new UplinkWireError("Uplink terminal.run.read exitCode must be a 32-bit integer");
+  if (typeof output !== "string" || new TextEncoder().encode(output).length > TERMINAL_RUN_OUTPUT_BYTES) {
+    throw new UplinkWireError("Uplink terminal.run.read output must be a bounded string");
+  }
+  return { ended: true, exitCode, output };
 }
 
 function expectedTerminalOf(record: Record<string, unknown>): ExpectedTerminal {
@@ -3357,6 +3410,10 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseTerminalListPayload(record.payload) };
     case "terminal.close":
       return { ...base, action, payload: parseTerminalClosePayload(record.payload) };
+    case "terminal.run":
+      return { ...base, action, payload: parseTerminalRunPayload(record.payload) };
+    case "terminal.run.read":
+      return { ...base, action, payload: parseTerminalRunReadPayload(record.payload) };
     case "pane.input":
       return { ...base, action, payload: parseTextInputPayload(record.payload) };
     case "agent.prompt":
@@ -4675,6 +4732,10 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
     case "terminal.close":
       return { type: "connector.action.reply", requestId, action, outcome,
         result: { alreadyGone: requiredBoolean(asRecord(record.result, "Uplink terminal.close result"), "alreadyGone") }, ...replyTiming };
+    case "terminal.run":
+      return { type: "connector.action.reply", requestId, action, outcome, result: parseTerminalRunResult(record.result), ...replyTiming };
+    case "terminal.run.read":
+      return { type: "connector.action.reply", requestId, action, outcome, result: parseTerminalRunReadResult(record.result), ...replyTiming };
     case "workspace.create":
       return {
         type: "connector.action.reply",
