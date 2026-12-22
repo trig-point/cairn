@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { resolveArchitectureStorePath } from "@cairn/contract/config";
+import { CONNECTOR_PROTOCOL_VERSION_MIN, type StartAttemptActionResult } from "@cairn/contract/fleet";
+import { ArchitectureStore, startSightings } from "../src/architecture-store.ts";
+import type { StartReply } from "../src/connector-uplink/machine-authority.ts";
+import { LaneReservations } from "../src/spawn/reservations.ts";
+import { SPAWN_NODE_ID, spawnHarness } from "./fleet-spawn-harness.mts";
+
+const REPOSITORY = "trig-point/cairn";
+const PANE = { workspaceId: "workspace", paneId: "pane", terminalId: "terminal" };
+const EARLY = "2026-12-01T00:00:00.000Z";
+const LATE = "2026-12-02T00:00:00.000Z";
+
+async function scratch(context: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-architecture-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const statePath = join(directory, "fleet.json");
+  const path = resolveArchitectureStorePath(statePath);
+  const diagnostics: string[] = [];
+  const report = (message: string) => { diagnostics.push(message); };
+  return { statePath, path, diagnostics, report, store: new ArchitectureStore(path, report) };
+}
+
+async function repositories(path: string): Promise<unknown> {
+  return (JSON.parse(await readFile(path, "utf8")) as { repositories: unknown }).repositories;
+}
+
+function seen(at: string) { return { [REPOSITORY]: { firstSeenAt: at, lastSeenAt: at } }; }
+
+function bound(start: "consumed" | "revoked", repository: string | undefined = REPOSITORY): StartAttemptActionResult {
+  return { kind: "bound", pane: PANE, start, receipt: { result: { agentId: PANE.terminalId, paneId: PANE.paneId, sessionId: null,
+    ...(repository === undefined ? {} : { repository }) } } };
+}
+
+function attemptRead(result: StartAttemptActionResult, attemptId = "attempt"): StartReply {
+  return { action: "agent.start.attempt", payload: { attemptId, revoke: true }, result };
+}
+
+void test("a consumed start read with revoke after a host restart records one sighting at the original time", async context => {
+  const { statePath, path, store, report } = await scratch(context);
+  const open = () => LaneReservations.open(`${statePath}.lane-attempts.sqlite`, undefined, () => assert.fail("Unexpected occupancy read"));
+  const first = open();
+  const claim = first.claim({ requestId: "spawn", nodeId: SPAWN_NODE_ID, name: "lane", kind: "codex" }, { admissionOwner: "owner", ticket: "CAI-1" });
+  assert.ok(claim !== undefined && "reserve" in claim);
+  const reservation = claim.reserve();
+  reservation.beforeCreate();
+  reservation.bind(PANE);
+  reservation.beforeStart({});
+  const startedAt = first.startedAt(reservation.id);
+  assert.ok(startedAt);
+  // The reply is lost: nothing is delivered before the host goes down.
+  first.close();
+
+  const restarted = open();
+  const harness = spawnHarness(SPAWN_NODE_ID, {
+    protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
+    onStartReply: startSightings({ store, startedAt: id => restarted.startedAt(id), diagnostics: report, now: () => new Date(LATE) }),
+  });
+  for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
+  harness.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: bound("consumed") });
+  assert.ok(await harness.port.recoverAttempt(SPAWN_NODE_ID, reservation.id));
+  await store.written();
+  assert.deepEqual(harness.dispatcher.payloads.at(-1), { attemptId: reservation.id, revoke: true });
+  restarted.close();
+  assert.deepEqual(await repositories(path), seen(startedAt));
+});
+
+void test("repeated reads of one attempt keep the first sighting", async context => {
+  const { path, store, report } = await scratch(context);
+  const times = [EARLY, LATE];
+  const observe = startSightings({ store, startedAt: () => times.shift() ?? LATE, diagnostics: report });
+  for (let read = 0; read < 10; read += 1) observe(attemptRead(bound("consumed")));
+  await store.written();
+  assert.deepEqual(await repositories(path), seen(EARLY));
+});
+
+void test("a revoked reply or one without a repository records nothing", async context => {
+  const { path, store, report } = await scratch(context);
+  const observe = startSightings({ store, startedAt: () => EARLY, diagnostics: report });
+  observe(attemptRead(bound("revoked")));
+  observe(attemptRead({ kind: "revoked" }, "other"));
+  observe({ action: "agent.start", payload: { paneId: PANE.paneId, name: "lane", kind: "codex", args: [] },
+    result: { agentId: PANE.terminalId, paneId: PANE.paneId, sessionId: null } });
+  await store.written();
+  await assert.rejects(readFile(path), { code: "ENOENT" });
+});
+
+void test("a recovered start with no saved time records nothing and says so once", async context => {
+  const { path, store, diagnostics, report } = await scratch(context);
+  const observe = startSightings({ store, startedAt: () => undefined, diagnostics: report });
+  observe(attemptRead(bound("consumed")));
+  observe(attemptRead(bound("consumed")));
+  await store.written();
+  await assert.rejects(readFile(path), { code: "ENOENT" });
+  assert.deepEqual(diagnostics, ["Repository sighting dropped: start attempt has no saved time"]);
+});
+
+void test("a live start reply with no reservation is dated now", async context => {
+  const { path, store, report } = await scratch(context);
+  const observe = startSightings({ store, startedAt: () => assert.fail("Unexpected lookup"), diagnostics: report, now: () => new Date(LATE) });
+  observe({ action: "agent.start", payload: { paneId: PANE.paneId, name: "lane", kind: "codex", args: [] },
+    result: { agentId: PANE.terminalId, paneId: PANE.paneId, sessionId: null, repository: REPOSITORY } });
+  await store.written();
+  assert.deepEqual(await repositories(path), seen(LATE));
+});
+
+void test("a later start moves only the last sighting and an earlier one only the first", async context => {
+  const { path, store } = await scratch(context);
+  store.record(REPOSITORY, EARLY);
+  store.record(REPOSITORY, LATE);
+  await store.written();
+  assert.deepEqual(await repositories(path), { [REPOSITORY]: { firstSeenAt: EARLY, lastSeenAt: LATE } });
+  const earliest = "2026-11-01T00:00:00.000Z";
+  store.record(REPOSITORY, earliest);
+  await store.written();
+  assert.deepEqual(await repositories(path), { [REPOSITORY]: { firstSeenAt: earliest, lastSeenAt: LATE } });
+});
+
+void test("a sighting write carries the stored keys it does not own", async context => {
+  const { path, store } = await scratch(context);
+  const maps = { [REPOSITORY]: { commit: "kept" } };
+  await writeFile(path, JSON.stringify({ version: 1, repositories: {}, maps }));
+  store.record(REPOSITORY, EARLY);
+  await store.written();
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { version: 1, repositories: seen(EARLY), maps });
+});
+
+void test("a store file this version cannot read is left unchanged", async context => {
+  for (const [name, text] of [["corrupt", "{"], ["newer", JSON.stringify({ version: 2, repositories: {} })]] as const) await context.test(name, async nested => {
+    const { path, store, diagnostics } = await scratch(nested);
+    await writeFile(path, text);
+    store.record(REPOSITORY, EARLY);
+    await store.written();
+    assert.equal(await readFile(path, "utf8"), text);
+    assert.equal(diagnostics.length, 1);
+  });
+});
+
+void test("a sighting that cannot be written is reported and never thrown", async context => {
+  const { path, diagnostics, report } = await scratch(context);
+  const folder = join(dirname(path), "store");
+  const file = join(folder, "store.json");
+  const store = new ArchitectureStore(file, report);
+  store.record(REPOSITORY, EARLY);
+  await store.written();
+  await rm(folder, { recursive: true });
+  await writeFile(folder, "a file, so nothing can be made under it");
+  const unwritten = "trig-point/unwritten";
+  store.record(unwritten, LATE);
+  await store.written();
+  assert.equal(diagnostics.length, 1);
+  await rm(folder);
+  await mkdir(folder);
+  const latest = "2026-12-03T00:00:00.000Z";
+  store.record(unwritten, latest);
+  await store.written();
+  assert.deepEqual(await repositories(file), { ...seen(EARLY), [unwritten]: { firstSeenAt: LATE, lastSeenAt: latest } });
+});

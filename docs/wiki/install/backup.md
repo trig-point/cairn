@@ -18,6 +18,8 @@ On Windows, `~` means the home folder of the user who installed Cairn. Read corp
 | Cloudflare tunnel credentials | The file named by `tunnel.credentialsFile` in the machine config. |
 | herdr sessions and history you want to keep | `~/.config/herdr/`, or `XDG_CONFIG_HOME/herdr` if set. |
 
+The list of repositories your agents have worked in is the `.architecture.json` file beside the fleet state file, so the Cairn state row above covers it unless you set `sidecar.fleet.statePath`.
+
 Also keep any files you changed outside these folders. Gateway sign-ins can be done again too, but to keep them, save the Docker volumes `teamclaude-data` and `codex-lb-data`. If you attached a SQLite enrichment database, back up the file named by `corpus.databasePath` in the machine config.
 
 These backups hold secrets, so keep them private. Stop Cairn and anything writing through the MCP server before copying files. Otherwise, use a backup tool that takes a consistent snapshot of files and SQLite databases.

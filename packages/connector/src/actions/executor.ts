@@ -1,5 +1,6 @@
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
 import type { AgentRole, ReviewRoundCheckpointResult } from "@cairn/contract";
+import { normalizeRepositoryKey } from "@cairn/contract";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
 import { GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
@@ -3657,13 +3658,13 @@ export class ActionExecutor {
     try {
       identity = await this.prepareResumeIdentity(entry, { kind: "claude", sessionId: held.sessionId }, github);
       const cairnAgentId = verifiedCairnAgentId(request.payload, identity);
-      const baseResult = { agentId: held.terminalId, paneId, ...identity.result };
+      const repo = githubRepoForLaunch(github);
+      const baseResult = { agentId: held.terminalId, paneId, ...identity.result, ...repositoryField(repo) };
       let trustSeeded: TrustSeedOutcome | undefined;
       const result = (sessionId: string | null) => ({
         ...baseResult, sessionId, ...(trustSeeded === undefined ? {} : { trustSeeded }),
       });
       const verifiedResult = () => ({ ...result(held.sessionId), verifiedClaudeResume: true as const });
-      const repo = githubRepoForLaunch(github);
       finishGit = await this.githubWorktreeStep(async () => await github.worktree?.install());
       await this.prepareGitHubLaneShell(entry, paneId, repo, held.terminalId);
       await launch.launch({ ...held, paneId, signal: entry.abort.signal,
@@ -3917,6 +3918,7 @@ export class ActionExecutor {
       sessionId: optionalSessionId(agent, result) ?? managedSessionId(request.payload, agent, restoring),
       ...(trustSeeded === undefined ? {} : { trustSeeded }),
       ...identity.result,
+      ...repositoryField(repo),
     };
     if (request.payload.attempt !== undefined) {
       this.startAttempts!.settleStart(request.payload.attempt.id, startResult);
@@ -3957,7 +3959,7 @@ export class ActionExecutor {
     const startEnvironment = this.startEnvironment(entry, request.payload);
     const announce = resumeSessionId === undefined;
     const localTerminal = route.childEnv === undefined ? undefined : this.localResumes.get(request.requestId)?.target.terminalId;
-    const receipt = managedStartReceipt(request.payload, identity, resumeSessionId, trustSeeded, localTerminal);
+    const receipt = managedStartReceipt(request.payload, identity, resumeSessionId, trustSeeded, repo, localTerminal);
     if (route.childEnv !== undefined) {
       return { result: await this.writeGeminiStart(entry, request, launch, args, this.gatewayReceipt(receipt), route, repo, announce), unmarked: false };
     }
@@ -6338,7 +6340,7 @@ function museTrustFlags(kind: string, trustSeeded: AgentStartActionResult["trust
 
 function managedStartReceipt(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
   identity: LaunchIdentity, resumeSessionId: string | undefined, trustSeeded: AgentStartActionResult["trustSeeded"],
-  localTerminal?: string): AttemptReceipt | undefined {
+  repo: string | undefined, localTerminal?: string): AttemptReceipt | undefined {
   const { paneId } = payload;
   const terminalId = payload.attempt?.terminalId ?? localTerminal;
   if (terminalId === undefined) return undefined;
@@ -6346,10 +6348,16 @@ function managedStartReceipt(payload: Extract<ConnectorActionRequestFrame, { act
   const cairnAgentId = verifiedCairnAgentId(payload, identity);
   return {
     result: { agentId: terminalId, paneId, sessionId: null, ...identity.result,
-      ...(trustSeeded === undefined ? {} : { trustSeeded }) },
+      ...(trustSeeded === undefined ? {} : { trustSeeded }), ...repositoryField(repo) },
     ...(expectedSessionId === undefined ? {} : { expectedSessionId }),
     ...(cairnAgentId === undefined ? {} : { cairnAgentId }),
   };
+}
+
+// The unreadable decision's empty repo does not normalize, so only a recorded one reaches the wire.
+function repositoryField(repo: string | undefined): Pick<AgentStartActionResult, "repository"> {
+  const repository = repo === undefined ? undefined : normalizeRepositoryKey(repo);
+  return repository === undefined ? {} : { repository };
 }
 
 function githubRepoForLaunch(decision: GitHubLaneDecision): string | undefined {

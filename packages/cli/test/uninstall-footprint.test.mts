@@ -16,7 +16,7 @@ import { treeBytes } from "./host-install-fixture.mts";
 import { type UninstallContext } from "../src/uninstall-plan.ts";
 import { markSnapshotKey } from "../src/snapshot-key-marker.ts";
 import { finishTests, test as sharedTest } from "./support/shared-test-powershell.mts";
-import { request, type Fixture, sandbox, uninstallContext, put, windowsServices, rootedPath, remainingFiles, knownLeftovers, plantInventory, entryAt, assertSurvivors, ed25519PublicKey, fakeSigningTools, plantRollbackRecord } from "./support/uninstall-fixture.mts";
+import { request, type Fixture, sandbox, uninstallContext, put, windowsServices, rootedPath, remainingFiles, knownLeftovers, plantInventory, entryAt, assertSurvivors, ed25519PublicKey, fakeSigningTools, plantRollbackRecord, uninstall } from "./support/uninstall-fixture.mts";
 
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
 const environment = { HOME: resolve("/fixture/home"), XDG_CONFIG_HOME: resolve("/fixture/config"), XDG_STATE_HOME: resolve("/fixture/state") };
@@ -231,6 +231,21 @@ for (const platform of ["darwin", "win32"] as const) void sharedTest(`CAI-3197 $
     const credential = JSON.parse(await readFile(fixture.paths.credentialPath, "utf8")) as { nodeId: string };
     assert.equal(credential.nodeId, request.nodeId);
   }
+}));
+
+void sharedTest("uninstall removes the architecture store beside a configured state file and leaves its neighbours", async () => sandbox(async (fixture) => {
+  const hostConfig = JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { sidecar?: { fleet?: { statePath?: string } } };
+  const statePath = join(fixture.root, "elsewhere", "fleet.json");
+  assert.ok(hostConfig.sidecar?.fleet, "the host config names a fleet");
+  hostConfig.sidecar.fleet.statePath = statePath;
+  await put(fixture.paths.configPath, JSON.stringify(hostConfig));
+  const store = config.resolveArchitectureStorePath(statePath);
+  const owned = [store, `${store}.123.00000000-0000-4000-8000-000000000000.tmp`];
+  const neighbour = `${store}.backup`;
+  for (const path of [...owned, neighbour]) await put(path, "{}");
+  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+  for (const path of owned) await assert.rejects(lstat(path), { code: "ENOENT" }, path);
+  assert.equal(await readFile(neighbour, "utf8"), "{}");
 }));
 
 for (const platform of ["darwin", "win32"] as const) void sharedTest(`archive uninstall ${platform} removes the installed tree and a killed bootstrap's partial stage`, async () => sandbox(async (fixture) => {
