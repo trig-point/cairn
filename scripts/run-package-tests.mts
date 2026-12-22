@@ -86,8 +86,8 @@ function nodeCoverageReport(directory: string | undefined, name: string): string
   return report;
 }
 
-/** Windows CI keeps test temp files on the workspace drive, to spare SQLite tests the system drive's slower disk flushes. */
-function testEnvironment(environment: NodeJS.ProcessEnv = process.env, platform = process.platform): NodeJS.ProcessEnv {
+/** Windows CI keeps test temp files on the workspace drive: on the system drive the SQLite-heavy files ran many times slower (CAI-6437). */
+export function testEnvironment(environment: NodeJS.ProcessEnv = process.env, platform = process.platform): NodeJS.ProcessEnv {
   const temporary = environment.RUNNER_TEMP;
   return platform === "win32" && environment.CI && temporary ? { ...environment, TEMP: temporary, TMP: temporary } : environment;
 }
