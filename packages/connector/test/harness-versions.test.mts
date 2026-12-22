@@ -232,10 +232,10 @@ void test("a checkout that moves is re-read on the file tick, without a new conn
   intervals[0]?.callback();
   await probe.refreshFiles();
   assert.deepEqual(probe.sample()?.claudeConfig, { status: "read", value: { commit: second, generation: 2, dirty: false } });
-  assert.deepEqual(versionReads, ["claude", "codex", "muse"]);
+  assert.deepEqual(versionReads, ["claude", "codex", "muse", "gemini"]);
   intervals[1]?.callback();
   await probe.refreshVersions();
-  assert.deepEqual(versionReads, ["claude", "codex", "muse", "claude", "codex", "muse"]);
+  assert.deepEqual(versionReads, ["claude", "codex", "muse", "gemini", "claude", "codex", "muse", "gemini"]);
 });
 
 void test("the Codex route is the provider's host and port, read without the rest of config.toml", async () => {
@@ -528,6 +528,7 @@ const paneHarness: PaneHarness = { path: "/pane/bin:/usr/bin", clis: {
     alternates: { copies: [], total: 0 } },
   codex: { primary: { kind: "absent" } },
   muse: { primary: { kind: "non-file" } },
+  agy: { primary: { kind: "absent" } },
 } };
 
 void test("the last pane reading is kept by its age, not the Herdr generation, and its path is re-read in the pane's PATH until it expires", async () => {

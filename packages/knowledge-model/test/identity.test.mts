@@ -23,7 +23,9 @@ import {
   parseIdentityEvent,
   parseTermId,
   parseTopicId,
+  planIdentityEvents,
   resolveSurfaceForm,
+  TopicNameHeldError,
   type IdentityEvent,
   type TermId,
   type TopicId,
@@ -460,4 +462,63 @@ void test("reports an append failure instead of claiming a missing-parent write 
     IdentityStoreAppendError,
   );
   await assert.rejects(() => readFile(filePath), {code: "ENOENT"});
+});
+
+void test("planning refuses a new topic or name that another topic answers to", async (context) => {
+  const holderId = mintTopicId();
+  const otherId = mintTopicId();
+  const state = foldIdentityEvents([topicCreated(holderId, "Raft", null, ["Raft consensus"])]);
+  const other = topicCreated(otherId, "Paxos");
+  const refused: readonly {readonly name: string; readonly events: readonly IdentityEvent[]}[] = [
+    {name: "a display name", events: [topicCreated(otherId, "RAFT")]},
+    {name: "a surface form", events: [topicCreated(otherId, "Paxos", null, ["raft  consensus"])]},
+    {name: "a new name", events: [other, {type: "topic-named", topicId: otherId, surfaceForm: "raft"}]},
+  ];
+
+  for (const refusal of refused) {
+    await context.test(refusal.name, () => {
+      assert.throws(() => planIdentityEvents(state, refusal.events), (error: unknown) => {
+        assert.ok(error instanceof TopicNameHeldError);
+        assert.deepEqual([error.topicId, error.displayName], [holderId, "Raft"]);
+        return true;
+      });
+    });
+  }
+  await context.test("a new topic may repeat its own display name", () => {
+    assert.equal(planIdentityEvents(state, [topicCreated(otherId, "Paxos", null, ["paxos"])]).topics.size, 2);
+  });
+});
+
+void test("a log that already holds a shared name loads and reads as ambiguous", async () => {
+  const firstId = mintTopicId();
+  const secondId = mintTopicId();
+  const {filePath, store} = await createStore();
+  const events: readonly IdentityEvent[] = [
+    topicCreated(firstId, "Raft"),
+    topicCreated(secondId, "RAFT"),
+    {type: "topic-named", topicId: secondId, surfaceForm: "raft"},
+  ];
+  await writeFile(filePath, events.map((event) => `${JSON.stringify(event)}\n`).join(""));
+
+  assert.equal(resolveSurfaceForm(await store.load(), "raft").status, "ambiguous");
+});
+
+void test("a topic may take a name that a term holds", async () => {
+  const topicId = mintTopicId();
+  const termId = mintTermId();
+  const {store} = await createStore();
+  await store.append(topicCreated(topicId, "Raft"));
+  await store.append(termCreated(termId, "Leader lease", [topicId]));
+
+  await store.append({type: "topic-named", topicId, surfaceForm: "Leader lease"});
+
+  assert.deepEqual((await store.load()).topics.get(topicId)?.surfaceForms, ["Leader lease"]);
+});
+
+void test("a topic name event needs an existing topic and a form that is not empty", () => {
+  const topicId = mintTopicId();
+  const state = foldIdentityEvents([]);
+
+  assertValidationCode(() => planIdentityEvents(state, [{type: "topic-named", topicId, surfaceForm: "Raft"}]), "unknown-topic");
+  assertValidationCode(() => parseIdentityEvent({type: "topic-named", topicId, surfaceForm: "  "}), "empty-surface-form");
 });

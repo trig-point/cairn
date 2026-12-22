@@ -116,6 +116,7 @@ function dialLeg(memory: MemoryUplink, credential: MachineCredential, options: R
   capabilities?: readonly string[];
   knowledgeRecord?: true;
   knowledgeRead?: true;
+  knowledgeTopicList?: true;
   onFrame?: (frame: SidecarToConnectorFrame, leg: RawLeg) => void;
 }> = {}): RawLeg {
   const socket = memory.dialRawLeg(credential.secret);
@@ -172,6 +173,7 @@ function dialLeg(memory: MemoryUplink, credential: MachineCredential, options: R
     ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
     ...(options.knowledgeRecord === true ? {knowledgeRecord: true} : {}),
     ...(options.knowledgeRead === true ? {knowledgeRead: true} : {}),
+    ...(options.knowledgeTopicList === true ? {knowledgeTopicList: true} : {}),
   }));
   return leg;
 }
@@ -210,11 +212,13 @@ class CanonicalConnector {
     });
   }
 
-  public dial(memory: MemoryUplink, protocolVersion?: number, advertisesKnowledge: boolean | "record-only" = true): RawLeg {
+  public dial(memory: MemoryUplink, protocolVersion?: number, advertisesKnowledge: boolean | "record-only" = true,
+    listsTopics = false): RawLeg {
     const leg = dialLeg(memory, CANONICAL, {
       capabilities: ["corpus.write"],
       ...(advertisesKnowledge === false ? {} : {knowledgeRecord: true}),
       ...(advertisesKnowledge === true ? {knowledgeRead: true} : {}),
+      ...(listsTopics ? {knowledgeTopicList: true} : {}),
       ...(protocolVersion === undefined ? {} : { protocolVersion }),
       onFrame: (frame, owner) => {
         if (frame.type === "connector.corpus.serve") {
@@ -535,6 +539,34 @@ void test("a knowledge read reaches only a canonical connector that offered to r
       }
       assert.ok(member.received.some((frame) => frame.type === "connector.hello.ack" && frame.knowledgeRead === true));
     }, "knowledge read capability");
+  }
+});
+
+void test("a topic list crosses only when the member and the canonical leg both offered it", async () => {
+  for (const [hostLists, memberLists, upgrade] of [
+    [true, false, "this machine's connector"], [false, true, `the connector on corpus host ${CANONICAL.nodeId}`], [true, true, undefined],
+  ] as const) {
+    await withBoundedUplinkFixture((register) => world(register, {}, null), async ({ memory, canonical }) => {
+      canonical.dial(memory, undefined, true, hostLists);
+      const member = dialLeg(memory, MEMBER, {knowledgeRead: true, ...(memberLists ? {knowledgeTopicList: true as const} : {})});
+      becomeControl(member);
+      const args = {topic: {name: "Consensus"}, list_topics: false};
+      member.send(readFrame("topics", { tool: "knowledge_read", arguments: args }));
+      if (upgrade === undefined) {
+        const [serve] = await canonical.served(1);
+        assert.deepEqual(serve!.arguments, args);
+        canonical.answer(0, ANSWERED);
+        assert.deepEqual(await readOutcome(member, "topics"), ANSWERED);
+        assert.ok(member.received.some((frame) => frame.type === "connector.hello.ack" && frame.knowledgeTopicList === true));
+      } else {
+        assert.deepEqual(await readOutcome(member, "topics"), { outcome: "refused", refusal: "knowledge-read-upgrade-required",
+          message: `Upgrade ${upgrade} to read knowledge. Nothing was sent.` });
+        member.send(readFrame("plain", { tool: "knowledge_read", arguments: { topic: { name: "Consensus" } } }));
+        await canonical.served(1);
+        canonical.answer(0, ANSWERED);
+        assert.deepEqual(await readOutcome(member, "plain"), ANSWERED);
+      }
+    }, "topic list capability");
   }
 });
 

@@ -13,6 +13,7 @@ import {
   mintTermId,
   mintTopicId,
   recordKnowledgeStatement,
+  recordTopicName,
   type CalibrationStore,
   type IdentityStore,
   type KnowledgeRecorderDependencies,
@@ -128,6 +129,12 @@ async function readExitWitness(logs: Logs, topicId: TopicId) {
   const {observations, tombstones} = await observationStore.load();
   const tombstoned = new Set(tombstones.map((tombstone) => tombstone.sourceId));
   return observations.find((observation) => isCalibrationExitWitness(observation, topicId, calibration, tombstoned));
+}
+
+// The store refuses a shared name, so a log that already holds one is written directly.
+async function seedSharedName(logs: Logs, displayName: string, surfaceForms: readonly string[]): Promise<void> {
+  const event = {type: "topic-created", topicId: mintTopicId(), displayName, surfaceForms, corpusSlug: null};
+  await appendFile(logs.identityPath, `${JSON.stringify(event)}\n`);
 }
 
 async function seedTopic(logs: Logs, displayName: string, surfaceForms: readonly string[], corpusSlug: string | null): Promise<TopicId> {
@@ -439,7 +446,7 @@ void test("a term statement resolves its written form within the topic and creat
 void test("the recorder refuses an unresolvable subject or an uncalibrated self-report and writes nothing", async (context) => {
   const logs = await createLogs();
   const raftId = await seedTopic(logs, "Raft", [], "distributed-systems");
-  await seedTopic(logs, "Replicated logs", ["raft"], null);
+  await seedSharedName(logs, "Replicated logs", ["raft"]);
   const before = await logs.read();
   const raftTerm: RecordedSubject = {kind: "term-in-topic", topic: {topicId: raftId}, writtenForm: "Leader lease"};
   const refusals: readonly {readonly name: string; readonly statement: KnowledgeStatement; readonly code: string}[] = [
@@ -573,7 +580,7 @@ void test("a term does not block a topic matched by one of its other names", asy
 void test("a topic id does not settle a name that two topics hold", async () => {
   const logs = await createLogs();
   const raftId = await seedTopic(logs, "Raft", [], null);
-  await seedTopic(logs, "Replicated logs", ["raft"], null);
+  await seedSharedName(logs, "Replicated logs", ["raft"]);
 
   await assert.rejects(
     () => recordKnowledgeStatement(logs.dependencies, statement({subject: named("Raft", {topicId: raftId})})),
@@ -611,4 +618,96 @@ void test("a name whose only term is tombstoned takes the ordinary create path w
   );
   const created = await recordKnowledgeStatement(logs.dependencies, statement({subject: named("lease", {newTopicConfirmed: true})}));
   assert.notEqual(created.topicId, raftId);
+});
+
+void test("a new name is stored as written and records later statements against its topic", async () => {
+  const logs = await createLogs();
+  const topicId = await seedTopic(logs, "Raft", [], null);
+
+  const named = await recordTopicName(logs.dependencies, topicId, "Raft Consensus");
+  const recorded = await recordKnowledgeStatement(logs.dependencies, statement({subject: {kind: "topic", topic: {name: "raft consensus"}}}));
+
+  assert.deepEqual([named, recorded.topicId], [{topicId, alreadyRecorded: false}, topicId]);
+  assert.deepEqual(lines((await logs.read()).identity).at(-1), {type: "topic-named", topicId, surfaceForm: "Raft Consensus"});
+});
+
+void test("a name the topic already holds is synced, reported as recorded and not appended", async (context) => {
+  const logs = await createLogs();
+  const topicId = await seedTopic(logs, "Raft", ["Raft consensus"], null);
+  const before = await logs.read();
+
+  for (const held of ["RAFT", "raft  consensus"]) {
+    await context.test(held, async () => {
+      let syncs = 0;
+      const identityStore: IdentityStore = {
+        load: () => logs.identityStore.load(),
+        append: (event) => logs.identityStore.append(event),
+        sync: async () => {
+          syncs += 1;
+          await logs.identityStore.sync();
+        },
+      };
+
+      const named = await recordTopicName({identityStore}, topicId, held);
+
+      assert.deepEqual([named, syncs, await logs.read()], [{topicId, alreadyRecorded: true}, 1, before]);
+    });
+  }
+});
+
+void test("a held name whose line cannot be synced returns delivery-unconfirmed", async () => {
+  const logs = await createLogs();
+  const topicId = await seedTopic(logs, "Raft", [], null);
+  const identityStore: IdentityStore = {
+    load: () => logs.identityStore.load(),
+    append: (event) => logs.identityStore.append(event),
+    sync: diskError,
+  };
+
+  await assert.rejects(() => recordTopicName({identityStore}, topicId, "Raft"), rejectsWith("delivery-unconfirmed", topicId));
+});
+
+void test("a failed name write reports whether the line landed", async (context) => {
+  const logs = await createLogs();
+  const topicId = await seedTopic(logs, "Raft", [], null);
+  const real = logs.identityStore;
+  const failures: readonly {readonly name: string; readonly append: IdentityStore["append"]; readonly code: string}[] = [
+    {name: "nothing written", append: diskError, code: "knowledge-append-failed"},
+    {name: "written before the failure", append: (event) => real.append(event).then(diskError), code: "delivery-unconfirmed"},
+  ];
+
+  for (const failure of failures) {
+    await context.test(failure.name, async () => {
+      const identityStore: IdentityStore = {load: () => real.load(), sync: () => real.sync(), append: failure.append};
+
+      await assert.rejects(() => recordTopicName({identityStore}, topicId, "Consensus"), rejectsWith(failure.code, topicId));
+    });
+  }
+});
+
+void test("a name another topic holds is refused with that topic, on naming and on creation", async (context) => {
+  const logs = await createLogs();
+  const raftId = await seedTopic(logs, "Raft", [], null);
+  const gossipId = await seedTopic(logs, "Gossip", [], null);
+  const before = await logs.read();
+  const creation: RecordedSubject = {kind: "topic", topic: {name: "Paxos", surfaceForms: ["raft"], newTopicConfirmed: true}};
+  const attempts: readonly {readonly name: string; readonly write: () => Promise<unknown>}[] = [
+    {name: "naming", write: () => recordTopicName(logs.dependencies, gossipId, "raft")},
+    {name: "creating a topic", write: () => recordKnowledgeStatement(logs.dependencies, statement({subject: creation}))},
+    {
+      name: "creating a topic for a term",
+      write: () => recordKnowledgeStatement(logs.dependencies, statement({subject: {...creation, kind: "term-in-topic", writtenForm: "Ballot"}})),
+    },
+  ];
+
+  for (const attempt of attempts) {
+    await context.test(attempt.name, async () => {
+      await assert.rejects(attempt.write, (error: unknown) => {
+        rejectsWith("topic-name-held", raftId)(error);
+        assert.match((error as Error).message, /topic Raft \(/u);
+        return true;
+      });
+      assert.deepEqual(await logs.read(), before);
+    });
+  }
 });

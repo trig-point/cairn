@@ -562,8 +562,9 @@ function windowsWorld(context: TestContext, overrides: Partial<WindowsHarnessPor
   const serviceCodex = join(pane, "codex.cmd");
   const paneClaude = join(pane, "claude.exe");
   const paneMuse = join(pane, "muse.exe");
+  const paneAgy = join(pane, "agy.exe");
   const olderCodex = join(service, "codex.exe");
-  for (const path of [paneClaude, paneCodex, serviceCodex, paneMuse, olderCodex]) writeFileSync(path, "");
+  for (const path of [paneClaude, paneCodex, serviceCodex, paneMuse, paneAgy, olderCodex]) writeFileSync(path, "");
   target.herdr.overrides.set("pane.send_input", params => {
     const text = String(params.text);
     target.herdr.typedLines.push(text);
@@ -573,7 +574,7 @@ function windowsWorld(context: TestContext, overrides: Partial<WindowsHarnessPor
       writeFileSync(join(runDirectory, cli), ["file", path, pane, directory, "", pane, "", "", "", ""].join("\0"), "utf8");
     }
     const metadata = join(runDirectory, "pane.tmp");
-    writeFileSync(metadata, [pane, pane, ".EXE;.CMD", "C:\\fake\\shell.exe", "Restricted", "Application", paneMuse].join("\0"), "utf8");
+    writeFileSync(metadata, [pane, pane, ".EXE;.CMD", "C:\\fake\\shell.exe", "Restricted", "Application", paneMuse, "Application", paneAgy].join("\0"), "utf8");
     renameSync(metadata, join(runDirectory, "pane.txt"));
     return { type: "ok" };
   });
@@ -599,13 +600,37 @@ void test("Windows hourly reading uses a private nonce directory and never reads
   await started(target);
   await target.probe.settled();
   assert.deepEqual(target.protectedDirectories, [target.privateDirectory]);
-  assert.deepEqual(Object.keys(target.readings[0]?.clis ?? {}), ["claude", "codex", "muse"]);
+  assert.deepEqual(Object.keys(target.readings[0]?.clis ?? {}), ["claude", "codex", "muse", "agy"]);
   const codex = target.readings[0]?.clis.codex.primary;
   assert.equal(codex?.kind === "file" ? codex.path : undefined, target.paneCodex);
   assert.equal(target.readings[0]?.clis.muse.primary.kind, "file");
+  assert.equal(target.readings[0]?.clis.agy.primary.kind, "file");
   assert.equal(target.probe.codexContext(), undefined);
   assert.deepEqual(target.probe.current().anthropicApiKey, { status: "could-not-check", reason: "not-qualified" });
   assert.equal(existsSync(target.privateDirectory), false);
+});
+
+void test("Windows hourly cmd record keeps the muse and agy macros in their own fields", windowsOnly, async context => {
+  for (const [museMacro, agyMacro, expected] of [["1", "", ["non-file", "file"]], ["", "1", ["file", "non-file"]]] as const) {
+    const target = windowsWorld(context);
+    const runDirectory = target.privateDirectory;
+    await target.observer.observe({
+      root: dirname(runDirectory), nonce: nonceFor(1), work: Deadline.at(target.observer.workMs, target.time.clock),
+      signal: new AbortController().signal, clock: target.time.clock, timer: target.time.timer,
+      foregroundShell: () => Promise.resolve("cmd.exe"), read: () => Promise.resolve(""), pause: () => Promise.resolve(),
+      send: () => {
+        const pane = dirname(target.paneClaude);
+        for (const [cli, path] of [["claude", target.paneClaude], ["codex", target.paneCodex]] as const) {
+          writeFileSync(join(runDirectory, cli), ["file", path, pane, pane, "", pane, "", "", "END", ""].join("\r\n"), "utf16le");
+        }
+        writeFileSync(join(runDirectory, "pane.txt"),
+          [pane, pane, ".EXE;.CMD", "C:\\fake\\cmd.exe", museMacro, "", agyMacro, "END", ""].join("\r\n"), "utf16le");
+        return Promise.resolve();
+      },
+    });
+    const clis = target.readings[0]?.clis;
+    assert.deepEqual([clis?.muse.primary.kind, clis?.agy.primary.kind], expected);
+  }
 });
 
 void test("Windows hourly probe removes the nonce directory when protection fails", windowsOnly, async context => {

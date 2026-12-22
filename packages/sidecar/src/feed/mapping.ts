@@ -243,6 +243,7 @@ function startingStateMessage(
     ...permissionModeField(snapshot),
     ticket: laneTicket(snapshot),
     ...cwdField(snapshot),
+    ...githubRepoField(snapshot),
     ...(snapshot.slash_commands === undefined ? {} : { slashCommands: [...snapshot.slash_commands] }),
     state: "starting",
   };
@@ -286,6 +287,7 @@ function liveStateMessage(
     ...permissionModeField(snapshot),
     ticket: laneTicket(snapshot),
     ...cwdField(snapshot),
+    ...githubRepoField(snapshot),
     ...(snapshot.slash_commands === undefined ? {} : { slashCommands: [...snapshot.slash_commands] }),
   } as const;
   if (state === "running") {
@@ -337,6 +339,10 @@ function laneTicket(snapshot: RawAgentSnapshot): NonNullable<AgentStateMessage["
 // The page resolves a relative path in the chat against it; an empty one says nothing.
 function cwdField(snapshot: RawAgentSnapshot): Pick<AgentStateMessage, "cwd"> {
   return typeof snapshot.cwd === "string" && snapshot.cwd.length > 0 ? { cwd: snapshot.cwd } : {};
+}
+
+function githubRepoField(snapshot: RawAgentSnapshot): Pick<AgentStateMessage, "githubRepo"> {
+  return snapshot.github_repo === undefined ? {} : { githubRepo: snapshot.github_repo };
 }
 
 function permissionModeField(snapshot: RawAgentSnapshot): Pick<AgentStateMessage, "permissionMode" | "livePermissionMode"> {

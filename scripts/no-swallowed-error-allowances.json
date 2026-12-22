@@ -1237,7 +1237,7 @@
   },
   "packages/connector/src/windows-pane-harness.ts": {
     "count": 4,
-    "reason": "lookupMuse: silent rejection handler; scanCopies: silent rejection handler; readWindowsCopy: catch without a binding; readWindowsHarnessResult: catch without a binding."
+    "reason": "lookupOnPath: silent rejection handler; scanCopies: silent rejection handler; readWindowsCopy: catch without a binding; readWindowsHarnessResult: catch without a binding."
   },
   "packages/connector/src/windows-private-pipe.ts": {
     "count": 1,

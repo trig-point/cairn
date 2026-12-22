@@ -171,7 +171,7 @@ export function findTopicByCorpusSlug(
   return undefined;
 }
 
-function topicMatches(record: TopicRecord, normalizedSurfaceForm: string): boolean {
+export function topicMatches(record: TopicRecord, normalizedSurfaceForm: string): boolean {
   return [record.displayName, ...record.surfaceForms]
     .some((surfaceForm) => normalizeSurfaceForm(surfaceForm) === normalizedSurfaceForm);
 }

@@ -52,7 +52,7 @@ class FakeLink implements CorpusRelayLink {
   }
 }
 
-function rig(options: Readonly<{ ready?: boolean; refusedVersion?: number; upgrade?: string; readUpgrade?: string }> = {}) {
+function rig(options: Readonly<{ ready?: boolean; refusedVersion?: number; upgrade?: string; readUpgrade?: string; listUpgrade?: string }> = {}) {
   const timer = new ManualTimer();
   const link = new FakeLink();
   const diagnostics: string[] = [];
@@ -63,6 +63,7 @@ function rig(options: Readonly<{ ready?: boolean; refusedVersion?: number; upgra
     refusedPlaneVersion: () => state.refusedVersion,
     knowledgeRecordUpgrade: () => options.upgrade,
     knowledgeReadUpgrade: () => options.readUpgrade,
+    knowledgeTopicListUpgrade: () => options.listUpgrade,
     timer,
     replyTimeoutMs: REPLY_TIMEOUT_MS,
     readinessWaitMs: READINESS_WAIT_MS,
@@ -107,6 +108,25 @@ void test("a missing member or sidecar capability refuses a knowledge read befor
     const result = await pending;
     assert.deepEqual(result.result, {outcome: "refused", refusal: "knowledge-read-upgrade-required",
       message: `Upgrade ${upgrade} to read knowledge. Nothing was sent.`});
+  }
+});
+
+void test("a topic list is refused without its capability while a plain knowledge read is sent", async () => {
+  for (const listTopics of [true, false, undefined]) {
+    const {requester, link} = rig({listUpgrade: "the sidecar"});
+    const controller = new AbortController();
+    const pending = requester.relayRead({relay: 1,
+      type: "connector.corpus.read", requestId: "local-read", canonicalNodeId: "canonical-node", tool: "knowledge_read",
+      arguments: {topic: {name: "Consensus"}, ...(listTopics === undefined ? {} : {list_topics: listTopics})}}, controller.signal);
+    await settle();
+    assert.equal(link.reads.length, listTopics === undefined ? 1 : 0);
+    if (listTopics !== undefined) {
+      assert.deepEqual((await pending).result, {outcome: "refused", refusal: "knowledge-read-upgrade-required",
+        message: "Upgrade the sidecar to read knowledge. Nothing was sent."});
+    } else {
+      controller.abort();
+      await pending.catch(() => undefined);
+    }
   }
 });
 

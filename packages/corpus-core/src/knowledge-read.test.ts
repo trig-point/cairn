@@ -1,4 +1,4 @@
-import {lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile} from "node:fs/promises";
+import {appendFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
@@ -48,6 +48,12 @@ function stores() {
 async function identity(...events: IdentityEvent[]) {
 	await mkdir(directory, {recursive: true});
 	for (const event of events) await stores().identityStore.append(event);
+}
+
+// The store refuses some lines an older log may hold, so those are written directly.
+async function appendIdentityLine(line: string) {
+	await mkdir(directory, {recursive: true});
+	await appendFile(join(directory, "identity.jsonl"), `${line}\n`);
 }
 
 function topicCreated(displayName: string, corpusSlug: string | null = null) {
@@ -117,7 +123,8 @@ it("returns a term's estimate and its familiarity as separate fields", async () 
 it("names an ambiguous topic with its candidates and a slug that disagrees with the name", async () => {
 	const first = topicCreated("Consensus", "consensus");
 	const second = topicCreated("Consensus");
-	await identity(first, second);
+	await identity(first);
+	await appendIdentityLine(JSON.stringify(second));
 	expect(await read({topic: {name: "consensus"}})).toEqual({status: "ambiguous-topic", candidateTopicIds: [first.topicId, second.topicId]});
 	expect(await read({topic: {topic_id: second.topicId, corpus_slug: "consensus"}}))
 		.toEqual({status: "conflicting-topic-identity", candidateTopicIds: [second.topicId, first.topicId]});
@@ -232,4 +239,73 @@ it("reads a name only a term holds as an unknown topic and says which topic hold
 	await assertedTerm("ballot", paxos.topicId);
 	expect(await read({topic: {name: "Ballot"}}))
 		.toEqual({status: "no-data", reason: "unknown-topic", message: "Ballot is a term in topic Paxos"});
+});
+
+it("lists the topics by name for an unknown subject, and nothing extra without list_topics", async () => {
+	const zookeeper = topicCreated("Zookeeper");
+	const paxos = {...topicCreated("Paxos", "paxos"), surfaceForms: ["Synod"]};
+	await identity(zookeeper, paxos);
+	expect(await read({topic: {name: "Raft"}, list_topics: true})).toEqual({
+		status: "no-data", reason: "unknown-topic", topicsLeftOut: 0, termMatches: [], matchedTopics: [], topics: [
+			{topicId: paxos.topicId, name: "Paxos", corpusSlug: "paxos", otherNames: ["Synod"]},
+			{topicId: zookeeper.topicId, name: "Zookeeper", corpusSlug: null, otherNames: []},
+		],
+	});
+	expect(await read({topic: {name: "Raft"}, list_topics: false})).toEqual({status: "no-data", reason: "unknown-topic"});
+});
+
+it("leaves topics past the count limit out of the list and says how many", async () => {
+	await identity(...Array.from({length: 203}, (_, index) => topicCreated(`Topic ${String(index).padStart(3, "0")}`)));
+	const answer = await read({topic: {name: "Raft"}, list_topics: true}) as {topics: {name: string}[]; topicsLeftOut: number};
+	expect([answer.topics.length, answer.topics.at(-1)?.name, answer.topicsLeftOut]).toEqual([200, "Topic 199", 3]);
+});
+
+it("leaves a topic past the byte limit out of the list and keeps the ones that fit", async () => {
+	const wide = (name: string) => ({...topicCreated(name), surfaceForms: ["a".repeat(15_000), "b".repeat(15_000)]});
+	await identity(wide("Alpha"));
+	for (const name of ["Beta", "Gamma"]) await appendIdentityLine(JSON.stringify(wide(name)));
+	await identity(topicCreated("Zeta"));
+	const answer = await read({topic: {name: "Raft"}, list_topics: true}) as {topics: {name: string}[]; topicsLeftOut: number};
+	// Two wide topics fit under 64 KiB; the third does not, and the small one behind it still does.
+	expect([answer.topics.map((topic) => topic.name), answer.topicsLeftOut]).toEqual([["Alpha", "Beta", "Zeta"], 1]);
+});
+
+it("answers a list request with an empty list when there is no knowledge log", async () => {
+	const empty = {status: "no-data", reason: "no-knowledge-log", topics: [], topicsLeftOut: 0, termMatches: [], matchedTopics: []};
+	expect(await read({topic: {name: "Raft"}, list_topics: true})).toEqual(empty);
+	await mkdir(directory);
+	expect(await read({topic: {name: "Raft"}, list_topics: true})).toEqual(empty);
+});
+
+it("carries a term match beside a matched topic", async () => {
+	const {topicId} = await attest();
+	const paxos = topicCreated("Paxos");
+	await identity(paxos);
+	const termId = await assertedTerm("Raft", paxos.topicId);
+	expect(await read({topic: {name: "raft"}, list_topics: true})).toMatchObject({
+		status: "measured", matchedTopics: [{topicId, name: "Raft"}],
+		termMatches: [{termId, writtenForm: "Raft", topics: [{topicId: paxos.topicId, name: "Paxos"}]}],
+	});
+});
+
+it("names the topics of an ambiguous and a conflicting answer", async () => {
+	const first = topicCreated("Consensus", "consensus");
+	const second = topicCreated("Consensus");
+	await identity(first);
+	await appendIdentityLine(JSON.stringify(second));
+	const both = [{topicId: first.topicId, name: "Consensus"}, {topicId: second.topicId, name: "Consensus"}];
+	expect(await read({topic: {name: "consensus"}, list_topics: true}))
+		.toMatchObject({status: "ambiguous-topic", matchedTopics: both});
+	expect(await read({topic: {topic_id: second.topicId, corpus_slug: "consensus"}, list_topics: true}))
+		.toMatchObject({status: "conflicting-topic-identity", matchedTopics: [both[1], both[0]]});
+});
+
+it("redacts a secret in a listed name, other name and term", async () => {
+	const secret = "password=" + "R".repeat(20);
+	const topic = {...topicCreated(`Vault ${secret}`), surfaceForms: [secret]};
+	await identity(topic);
+	await assertedTerm(secret, topic.topicId);
+	const answer = await read({topic: {name: secret}, list_topics: true});
+	expect(answer).toMatchObject({topicsLeftOut: 0, termMatches: [{topics: [{topicId: topic.topicId}]}]});
+	expect(JSON.stringify(answer)).not.toContain("R".repeat(20));
 });
