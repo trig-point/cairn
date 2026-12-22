@@ -632,6 +632,7 @@ export type OperatorAskResultMessage = {
         state: "opening" | "sending" | "running" | "exited" | "ended" | "not-started";
         exitCode?: number | undefined;
         note?: string | undefined;
+        terminalId?: string | undefined;
       } | undefined;
       reviewReceipt?: "pending" | "saved" | "unavailable" | "already-approved" | undefined;
       delivery?: "sending" | "delivered" | "not-delivered" | "unconfirmed" | undefined;
@@ -708,6 +709,7 @@ export type OperatorAskResultMessage = {
       state: "opening" | "sending" | "running" | "exited" | "ended" | "not-started";
       exitCode?: number | undefined;
       note?: string | undefined;
+      terminalId?: string | undefined;
     };
   } | {
     kind: "output";

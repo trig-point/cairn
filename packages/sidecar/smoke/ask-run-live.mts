@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
  * One ask's command, end to end against this machine's real Herdr and login shell: a sidecar composed
- * here, the built cairn-connector as its own process, a lane that posts and an operator who clicks Run
- * and leaves. State lives in a temporary folder; only the terminal the run opens is touched.
+ * here, the built cairn-connector as its own process, the built CLI that posts and reads the ask, and
+ * an operator who clicks Run and leaves. State lives in a temporary folder; only the terminal the run opens is touched.
  *
  *   pnpm install --frozen-lockfile
- *   pnpm turbo run build --filter=@cairn/sidecar... --filter=@cairn/connector...
+ *   pnpm turbo run build --filter=@cairn/sidecar... --filter=@cairn/connector... --filter=@cairn/cli...
  *   node packages/sidecar/smoke/ask-run-live.mts
  */
 import { spawn } from "node:child_process";
@@ -49,6 +49,20 @@ async function waitFor<Value>(name: string, read: () => Value | undefined | Prom
     if (Date.now() >= end) throw new Error(`Timed out waiting for ${name}`);
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
+}
+
+/** The built CLI as a lane of the sidecar composed here, with no telemetry and no Herdr pane. */
+async function cairn(args: readonly string[]): Promise<{ code: number | null; out: string; err: string }> {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(HERDR_|OTEL_|CAIRN_)/u.test(name)));
+  const child = spawn(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "..", "..", "cli", "dist", "bin.js"), ...args], {
+    env: { ...env, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "cli-state") },
+    stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+  });
+  let out = "", err = "";
+  child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString("utf8"); });
+  child.stderr.on("data", (chunk: Buffer) => { err += chunk.toString("utf8"); });
+  const code = await new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
+  return { code, out: out.trim(), err: err.trim() };
 }
 
 async function freePort(): Promise<number> {
@@ -130,10 +144,15 @@ try {
   };
   // The connector's leg takes a moment, and a machine that is not connected yet gives a run that did not start.
   await waitFor("the connector", () => sidecar.connectorUplink!.hasControlLeg(credential.nodeId) ? true : undefined);
-  const posted = await lane.request({ type: "operator.ask.request", operation: { action: "post", id: askId, crew: "live",
-    title: "Run it?", body: "A live check.", options: [], command: { nodeId: credential.nodeId, folder, text } } });
-  const updatedAt = (posted.result?.ask as { updatedAt?: string } | undefined)?.updatedAt;
-  check("the ask holds the command", updatedAt !== undefined, posted);
+  writeFileSync(join(root, "body.md"), "A live check.");
+  writeFileSync(join(root, "command.txt"), `${text}\n`);
+  const posted = await cairn(["ask", "post", "--id", askId, "--crew", "live", "--title", "Run it?",
+    "--body-file", join(root, "body.md"), "--command-file", join(root, "command.txt"), "--machine", credential.nodeId, "--folder", folder]);
+  check("the CLI posts the command", posted.code === 0, posted);
+  const held = (await lane.request({ type: "operator.ask.request", operation: { action: "get", id: askId } })).result?.ask as
+    { updatedAt?: string; command?: { text: string } } | undefined;
+  const updatedAt = held?.updatedAt;
+  check("the ask holds the command", held?.command?.text === text, held);
 
   const clicker = await operator();
   const clicked = await clicker.request({ type: "operator.ask.run", askId, runId: randomUUID(), updatedAt });
@@ -149,6 +168,9 @@ try {
     return run?.state === "running" ? undefined : run;
   });
   check("exit code 7 is stored", ended.state === "exited" && ended.exitCode === 7, ended);
+
+  const read = await cairn(["ask", "get", askId]);
+  check("cairn ask get prints the state and exit code", read.code === 0 && read.out.includes('"run":{"state":"exited","exitCode":7}'), read);
 
   const back = await operator();
   const output = await back.request({ type: "operator.ask.output", askId });

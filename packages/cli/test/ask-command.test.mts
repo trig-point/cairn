@@ -362,3 +362,68 @@ void test("CAI-6083: ask receipt reads only the local disk and exits 0 found, 10
     otherCase: [10, "none", [], 0], absent: [10, "none", [], 0], human: [0, undefined, undefined, 0], usage: [2, 2, 2, 2, 2],
     corrupt: [11, "cannot-read", [], 0], folder: "pane-773156533a7031", sentDuringReads: 0 });
 });
+void test("CAI-6597: ask post sends the command file's one line, refuses a host that dropped it, and ask get shows its run", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  let host: "current" | "refuses the field" | "drops the command" | "changes the command" = "current";
+  let ask: OperatorAsk | undefined;
+  const { plane, root } = await lanePlane(context, { askReplies: ({ requestId, operation }) => {
+    if (operation.action === "post") {
+      if (host === "refuses the field") return [{ type: "error", requestId, code: "validation-failed", message: 'Unrecognized key: "command"', fieldPath: "operation" }];
+      const { command, reviewRound, ...post } = operation;
+      void reviewRound;
+      const stored = host === "changes the command" ? { ...command!, folder: "/elsewhere" } : command;
+      ask = { ...post, ...(host === "drops the command" ? {} : { command: stored }), machine: REMOTE_NODE, createdAt: new Date(0).toISOString(),
+        updatedAt: new Date(0).toISOString(), status: "open", answer: null, deliveryPane: "pane-asking" };
+    }
+    if (ask === undefined) return [{ type: "error", requestId, code: "not-found", message: "Ask not found" }];
+    const run = operation.action === "get" ? { id: operation.id, state: "exited", exitCode: 7 } as const : undefined;
+    return [{ type: "operator.ask.result", requestId, result: { kind: "detail", link: `https://host/operator-asks/${ask.id}`, ask: { ...ask, ...(run && { run }) } } }];
+  } });
+  const body = join(root, "body.md");
+  const file = join(root, "command.txt");
+  await writeFile(body, "Push it?");
+  const output = context.mock.method(console, "log", () => undefined);
+  const errors = context.mock.method(console, "error", () => undefined);
+  const post = ["post", "--crew", "build", "--title", "Push?", "--body-file", body, "--pane", "pane-asking"];
+  const where = ["--machine", "member-a", "--folder", "/work/repo"];
+  const attempt = async (text: string, extra: string[] = where) => {
+    await writeFile(file, text);
+    errors.mock.resetCalls();
+    output.mock.resetCalls();
+    const code = await runAskCommand([...post, "--command-file", file, ...extra], undefined);
+    return [code, errors.mock.calls.map(call => call.arguments[0] as unknown), output.mock.calls.length];
+  };
+
+  assert.deepEqual(await attempt("git push origin main\n"), [0, [], 1]);
+  assert.deepEqual(ask!.command, { nodeId: "member-a", folder: "/work/repo", text: "git push origin main" });
+  const sent = plane.received.length;
+  const refused: [text: string, extra: string[], line: string][] = [
+    ["one\ntwo\n", where, "The command file must hold one line"],
+    ["one\n\n", where, "The command file must hold one line"],
+    ["one\r\n", where, "Save the command file with LF line endings"],
+    ["\n", where, "The command file is empty"],
+    ["git\tpush", where, "Remove tabs and invisible characters from the command"],
+    ["git push", ["--machine", "member-a"], "--command-file, --machine and --folder go together"],
+    ["git push", [...where, "--review-round", "a/b#1:2", "--review-answer", "1", "--review-answer", "2", "--review-answer", "3"], "A review ask cannot hold a command"],
+  ];
+  for (const [text, extra, line] of refused) {
+    const [code, lines] = await attempt(text, extra);
+    assert.deepEqual([code === 0, lines, plane.received.length], [false, [line.startsWith("Remove") ? line : `cairn ask: ${line}`], sent], JSON.stringify(text));
+  }
+  for (const old of ["refuses the field", "drops the command"] as const) {
+    host = old;
+    assert.deepEqual(await attempt("git push"), [1, ["cairn ask: Upgrade the plane host"], 0], old);
+  }
+  host = "changes the command";
+  assert.deepEqual(await attempt("git push"), [1, ["cairn ask: The host stored a different command"], 0]);
+  host = "current";
+  await attempt("git push");
+  output.mock.resetCalls();
+  assert.equal(await runAskCommand(["get", ask!.id], undefined), 0);
+  assert.equal(output.mock.calls[0]?.arguments[0], JSON.stringify({ status: "open", answer: null, run: { state: "exited", exitCode: 7 } }));
+  output.mock.resetCalls();
+  assert.equal(await runAskCommand(["--help"], undefined), 0);
+  const help = String(output.mock.calls[0]?.arguments[0]);
+  for (const stated of [/--command-file <path> --machine <node> --folder <path>/u, /primary checkout/u, /can change after the post/u, /exit in PowerShell/u, /end with the terminal/u, /MSYS_NO_PATHCONV=1/u]) {
+    assert.match(help, stated);
+  }
+});
