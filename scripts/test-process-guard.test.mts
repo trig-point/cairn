@@ -4,7 +4,6 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { countingSpawn, countingSync, isolatedLocalAppData, isolatedWindowsVariables, isolateWindowsHome, isPowerShell, judgeStarts, readStartAllowances, staleStartAllowances, startsKey } from "./test-process-guard.mts";
 
 const guard = new URL("./test-process-guard.mts", import.meta.url).href;
@@ -137,10 +136,15 @@ void test("CAI-6454: an entry above the real count passes with one line asking t
   for (const count of [0, 1]) assert.match(judgeStarts(file, starts(count), allows(3), false).notice ?? "", new RegExp(`${count} times; remove its entry from`, "u"));
 });
 
-void test("CAI-6454: a test file under scripts/ is not judged, and any other file is", () => {
-  const root = fileURLToPath(new URL("..", import.meta.url));
-  assert.equal(startsKey(root, fileURLToPath(import.meta.url)), undefined);
-  assert.equal(startsKey(root, join(root, "packages", "host-service", "test", "windows-powershell.test.mts")), "packages/host-service/test/windows-powershell.test.mts");
+void test("CAI-6454: in a suite no Windows CI job runs, only a file with an entry is judged", () => {
+  const listed = (path: string) => () => JSON.stringify({ [path]: { count: 2, reason: "measured by the one job that runs it" } });
+  for (const path of ["scripts/a.test.mts", "apps/web/test/a.test.mts", "packages/journeys/test/a.test.mts"]) {
+    assert.deepEqual(judgeStarts(path, starts(9), noAllowances, false), {}, path);
+    assert.match(judgeStarts(path, starts(3), listed(path), false).failure ?? "", /3 times; its allowance is 2\./u);
+  }
+  for (const path of ["packages/journeys-kit/test/a.test.mts", "packages/x/scripts/a.test.mts", "apps/other/a.test.mts"]) {
+    assert.match(judgeStarts(path, starts(2), noAllowances, false).failure ?? "", /its allowance is 1\./u, path);
+  }
 });
 
 void test("CAI-6454: a test file reached through a junction or symlink has the same allowance key", () => {

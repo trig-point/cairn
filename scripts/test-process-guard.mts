@@ -28,6 +28,8 @@ const STARTS_VARIABLE = "CAIRN_TEST_PROCESS_GUARD_STARTS";
 const STARTS_ALLOWANCES = "scripts/powershell-start-allowances.json";
 const POWERSHELL_PROGRAMS = new Set(["powershell", "powershell.exe"]);
 const TEST_FILE = /\.test\.[cm]?[jt]sx?$/u;
+// The package suites that ci.yml and nightly.yml leave out on Windows, plus the root scripts suite.
+const UNMEASURED_SUITES = /^(?:scripts|apps\/web|packages\/journeys)\//u;
 const TEST_FILTERS = ["--test-name-pattern", "--test-skip-pattern", "--test-only"];
 
 function shellQuote(text: string): string {
@@ -202,26 +204,24 @@ export function staleStartAllowances(allowances: StartAllowances, exists: (file:
 /** A log or allowance that cannot be read is a failure, never a count of zero. */
 export function judgeStarts(file: string, readLog: () => string, readAllowances: () => string, filtered: boolean): { failure?: string; notice?: string } {
   let count: number;
-  let limit: number;
-  let listed: boolean;
+  let entry: StartAllowances[string] | undefined;
   try {
     count = readLog().split("\n").filter((line) => line !== "").length;
-    const entry = readStartAllowances(readAllowances)[file];
-    listed = entry !== undefined;
-    limit = entry?.count ?? 1;
+    entry = readStartAllowances(readAllowances)[file];
   } catch (error) {
     return { failure: `${file}: its powershell.exe starts could not be checked: ${String(error)}` };
   }
+  // Nobody can measure or keep a count for a suite that no Windows CI job runs.
+  if (entry === undefined && UNMEASURED_SUITES.test(file)) return {};
+  const limit = entry?.count ?? 1;
   if (count > limit) return { failure: `${file} started powershell.exe ${count} times; its allowance is ${limit}. Share one PowerShell session between the cases, or use withIsolatedPowerShell and add an entry to ${STARTS_ALLOWANCES}.` };
-  if (listed && count < limit && !filtered) return { notice: `${file} started powershell.exe ${count} times; ${count < 2 ? "remove its entry from" : `lower its entry of ${limit} in`} ${STARTS_ALLOWANCES}.` };
+  if (entry !== undefined && count < limit && !filtered) return { notice: `${file} started powershell.exe ${count} times; ${count < 2 ? "remove its entry from" : `lower its entry of ${limit} in`} ${STARTS_ALLOWANCES}.` };
   return {};
 }
 
-/** The allowance key of a test file, or undefined for one that is not judged. Both sides are resolved, as in main-module.mts. */
-export function startsKey(root: string, owner: string): string | undefined {
-  const file = relative(realpathSync.native(root), realpathSync.native(owner)).replaceAll("\\", "/");
-  // No Windows CI job runs the scripts/ suite, so its counts could not be measured or kept.
-  return file.startsWith("scripts/") ? undefined : file;
+/** The allowance key of a test file. Both sides are resolved, as in main-module.mts. */
+export function startsKey(root: string, owner: string): string {
+  return relative(realpathSync.native(root), realpathSync.native(owner)).replaceAll("\\", "/");
 }
 
 /** Records this process's powershell.exe starts in a log that worker threads share and nothing truncates. */

@@ -347,10 +347,6 @@
     "count": 29,
     "reason": "measured when this guard was added; not reduced yet"
   },
-  "packages/journeys/test/install-macos-host-guest.test.mts": {
-    "count": 2,
-    "reason": "read from the code when this guard was added, not measured; not reduced yet"
-  },
   "packages/sidecar/test/compose-lane.test.mts": {
     "count": 9,
     "reason": "measured when this guard was added; not reduced yet"
