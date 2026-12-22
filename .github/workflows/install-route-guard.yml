@@ -5,11 +5,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/build-archive.yml
-      - .github/workflows/install-runs.yml
-      - .github/workflows/install-stage-result.yml
-      - .github/workflows/install-windows.yml
-      - .github/workflows/install-windows-member.yml
-      - .github/workflows/installed-product.yml
+      - .github/workflows/install-hosted.yml
       - .github/workflows/install-route-guard.yml
       - .github/actionlint.yaml
       - ci/install-route-jobs.*
@@ -34,6 +30,5 @@ jobs:
       - uses: actions/setup-node@v4
         with: {node-version: 22.23.4}
       - run: pnpm --filter cairn install --frozen-lockfile --ignore-scripts
-      - run: node ci/install-route-jobs.mts
       - name: Lint Install workflow definitions
         run: node ci/install-route-jobs.mts --lint
