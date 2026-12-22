@@ -91,7 +91,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 | `build-test-rest` | Any package is selected. It runs as two legs on separate runners, each of which builds the whole workspace. The `test` leg runs package tests for selected packages other than `cli`, `sidecar`, `web` and `journeys`, and checks their coverage reports. The `typecheck` leg typechecks every package in this job's selection (`cli` and `sidecar` are typechecked in their own jobs), checks that generated contract files have not drifted, checks the static web build, and runs the web boundary red proofs | Nothing is selected (docs-only, or only `scripts/lane-allowlist.json` changed) |
 | `web-tests` | `@cairn/web` is selected (so any change to `apps/web`, or to a package it depends on, such as `contract`), or any path starts with `packages/journeys/` | Neither is true |
 | `storybook` | Every ready PR; it builds Storybook's module graph and runs only the story tests that the changed files reach. Stylesheets, assets, config and package files run every story test | `STORYBOOK_CI` is `off` |
-| `checks` | Every ready PR | `CI_PILOT` is `on` (Fast CI runs these instead). On a docs-only PR it runs only the config guard and the install guide command test |
+| `checks` | Every ready PR | `CI_PILOT` is `on` (Fast CI runs these instead). On a docs-only PR it runs only the config guard, the install guide command test and the secret scan |
 | `coverage` | A ready PR whose `route` passed | The PR is a draft |
 | `windows` | The PR changes a Windows path (below) or a listed nightly-only test | No Windows path is touched |
 | `macos` | The PR changes a macOS path (below) | No macOS path is touched |
@@ -125,7 +125,7 @@ The macOS job does not filter by package. It typechecks every package and tests 
 
 | Change | Result |
 |---|---|
-| Only markdown outside `packages/` and `apps/` | `build-test-*` and `web-tests` skip with `docs-only`; `windows` and `macos` skip with `platform-not-touched`. `checks` runs the config guard and the install guide command test. `storybook`, `coverage`, Guardrails and the PowerShell choke point still run |
+| Only markdown outside `packages/` and `apps/` | `build-test-*` and `web-tests` skip with `docs-only`; `windows` and `macos` skip with `platform-not-touched`. `checks` runs the config guard, the install guide command test and the secret scan. `storybook`, `coverage`, Guardrails and the PowerShell choke point still run |
 | Only `scripts/lane-allowlist.json` | Every `build-test-*` job and `web-tests` skip with `not-affected`. `checks` still runs |
 | Markdown under `packages/` or `apps/` | Counts as code: it selects the owning package and its dependents |
 

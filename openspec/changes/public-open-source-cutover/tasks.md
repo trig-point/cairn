@@ -33,8 +33,11 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
   Landed in #255, merged as `71d28275b`.
 - [ ] 2.19 Do not count a PowerShell start that ran out of its time limit
   A slow boot probe on a Windows runner is retried, and the test guard counts the retry as an unexpected start. Five more test files can turn a fleet update's check red that way. One fix in the guard covers them all; no allowance is raised. Tests: a boot probe that runs out of time once does not fail its file; a second start for any other reason does.
-- [ ] 2.20 Scan docs-only pull requests for secrets too
+- [x] 2.20 Scan docs-only pull requests for secrets too
+  Landed in #265, merged as `f0d1d31ba`.
   The secret scan in `ci.yml` and `fast-ci.yml` skips docs-only pull requests, and nothing scans them later. The two steps run on every pull request. Done when a docs-only pull request shows the scan with "commits scanned" in its log.
+- [ ] 2.21 Read what merge commits add in the secret scan, and fail when it read nothing
+  The scan skips text that only a merge commit adds, and passes when no commit was in its range. `pnpm secrets` runs a small script that reads merges too and fails on an empty range; no workflow file changes. Tests: a token added only in a merge fails; an empty range fails; a clean range passes with its count.
 
 ## 3. Private replica install-ops migration
 
@@ -92,6 +95,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
     { "task": "2.18", "ticket": "CAI-6551", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.19", "ticket": "CAI-6567", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.20", "ticket": "CAI-6566", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.21", "ticket": "CAI-6574", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-6328", "noPr": "OPS", "dependsOn": ["3.9", "3.10"], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6341", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-6342", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": "none" },
