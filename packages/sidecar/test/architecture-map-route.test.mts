@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { REPOSITORY_MAP_PATH, repositoryMapResponseSchema } from "@cairn/contract";
+import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import type { RepositoryMapRead } from "../src/architecture-map-route.ts";
 import { closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
 
@@ -20,7 +21,7 @@ void test("the map route answers only an operator's GET for one recorded reposit
   const url = `http://${handle.address.host}:${handle.address.port}${REPOSITORY_MAP_PATH}`;
   assert.equal((await fetch(`${url}?repo=owner/name`)).status, 403);
   assert.equal((await fetch(`${url}?repo=owner/name`, { method: "POST", headers })).status, 405);
-  for (const query of ["", "?repo=name", "?repo=a/b&repo=c/d", "?repo=a/b&other=1", "?repo=https://github.com/a/b", "?repo=a/b.git"]) {
+  for (const query of ["", "?repo=name", "?repo=a/b&repo=c/d", "?repo=a/b&other=1", `?repo=${GITHUB_WEB_ORIGIN}/a/b`, "?repo=a/b.git"]) {
     assert.equal((await fetch(`${url}${query}`, { headers })).status, 400, query);
   }
   assert.deepEqual(asked, []);
