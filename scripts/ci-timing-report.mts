@@ -345,7 +345,7 @@ export async function readEveryPage<TValue>(fetchPage: (page: number) => Promise
 export async function ghApiJson<TValue>(endpoint: string, args: readonly string[] = []): Promise<TValue> {
   const stdout = await ghApiText(endpoint, args);
   try { return JSON.parse(stdout) as TValue; }
-  catch (error) { throw new Error(`Actions ${endpoint} returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`); }
+  catch (error) { throw new Error(`Actions ${endpoint} returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
 }
 
 export async function ghApiText(endpoint: string, args: readonly string[] = [], options: { allowEscapeSequences?: boolean } = {}): Promise<string> {

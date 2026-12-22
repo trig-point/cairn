@@ -50,7 +50,7 @@ async function readEvidence<Value>(path: string, label: string, parse: (text: st
   const text = await readProtectedText(path);
   if (text === undefined) throw new Error(`${label} file missing`);
   try { return parse(text); }
-  catch (error) { throw new Error(`${label} invalid: ${error instanceof Error ? error.message : String(error)}`); }
+  catch (error) { throw new Error(`${label} invalid: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
 }
 
 function unconfirmedKeys(status: GatewayCleanupStatus, nodeId: string): string[] {

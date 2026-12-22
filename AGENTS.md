@@ -40,6 +40,25 @@ New PowerShell starts belong in `packages/host-service/src/windows-powershell.ts
 
 If a child exits before reading its stdin, Node fails the pending write; without an `error` listener on that stdin, the whole process crashes. The `cairn/child-stdin-error-listener` ESLint rule runs on non-test source under `packages/*/src` and the `.mts` files directly in `scripts/`. It reports a `write`, `end` or `pipe` into a child's stdin (`x.stdin`, `x.stdio[0]`, or a variable taken from one) unless the same child has an `error` listener in a block that encloses the write, or anywhere in the class for a `this` field. In the same function, the listener must come before the write. It follows `const local = this.field` and `this.field = local`, but not stdin passed as a parameter. A write whose child is reassigned, or is neither a variable nor a `this` field, is reported as unanalyzable. A reviewed exception takes an `eslint-disable-next-line` comment whose reason says where the listener is attached. CAI-4897.
 
+## Keep caught errors
+
+The `cairn/no-swallowed-error` ESLint rule runs on non-test source under `packages/*/src` and `apps/*/src`, and on the `.mts` files directly in `scripts/`. It rejects three things:
+
+- a `catch` with no binding;
+- a rejection handler (the only argument of `.catch`, or the second argument of `.then`) that ignores its parameters and returns nothing or only a literal, such as `() => undefined`, `() => null`, `() => false` or `() => {}`;
+- a caught error that is not thrown, returned, kept in a variable or property, or passed to an approved sink.
+
+A throw or return keeps the error only when the thrown or returned value carries it, so a refusal built without it is rejected. A throw or return inside a nested function does not count; a sink call inside one does. Using the error only in a test (an `if`, ternary or `switch` test, a comparison, `instanceof`, `in`, `!`, `typeof`, or the left side of `&&`) does not keep it. A local built from the error counts only when that value reaches one of these exits. The approved sinks are listed in `APPROVED_SINKS` in `eslint-rules/no-swallowed-error.mjs`. A prefix entry such as `log*` matches the name itself or the name followed by a capital, so `logStoreFailure` matches and `logout` does not. `on+` requires the capital (`onError` matches, not a bare `on`). An optional callback sink such as `request.onResult?.(error)` counts even when a caller omits the callback. `preserve-caught-error` runs on the same files, so a new built-in error thrown from a catch carries the caught error as its `cause`.
+
+Known limits:
+
+- `*.push`, `*.set` and assignments keep the error even when nothing reads the target.
+- A destructured catch parameter, or a destructured local built from the error, is always reported.
+- A handler passed by name, such as `.catch(noop)`, is not checked.
+- Counts are per file, so swapping one site for another in the same file passes, and a hand-edited count bypasses `--raise`. `scripts/windows-hide-allowances.json` makes the same trade-off.
+
+Existing violations are counted per file in `scripts/no-swallowed-error-allowances.json`, and any count above or below the entry fails lint. A site under an `eslint-disable-line` or `eslint-disable-next-line` directive for this rule is not counted. `node scripts/no-swallowed-error-allowances.mts --write` regenerates the file, with each reason naming the functions and shapes found. Updates that only lower counts or remove entries need no review. Raising a count or adding an entry needs review, and the generator refuses either unless run with `--raise`. CAI-6265.
+
 ## CLI progress
 
 A CLI wait that can pass two seconds shows its step and elapsed time.

@@ -259,10 +259,10 @@ export async function applyMemberHandoff(path: string, plan: HandoffPlan, checkp
   } catch (error) {
     try {
       const current = await readMemberHandoffJournal(path);
-      if (current === undefined || current.id !== journal.id) throw Error(`Handoff journal ${journal.id} changed.`);
+      if (current === undefined || current.id !== journal.id) throw Error(`Handoff journal ${journal.id} changed.`, { cause: error });
       await recover(path, current, plan);
     } catch (failure) {
-      throw new AggregateError([error, failure], `${message(error)} Recovery stopped: ${message(failure)}`);
+      throw new AggregateError([error, failure], `${message(error)} Recovery stopped: ${message(failure)}`, { cause: failure });
     }
     throw error;
   }

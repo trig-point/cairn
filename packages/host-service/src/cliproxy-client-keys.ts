@@ -142,7 +142,7 @@ async function writeList(manage: CliproxyManagement, ifMatch: string, body: read
   } catch (error) {
     if (error instanceof CliproxyInvalidWriteReceipt) return "invalid";
     if (error instanceof Error && error.message === CLIPROXY_HELPER_FAILURE) return "lost";
-    throw new Error("CLIProxyAPI client list write failed.");
+    throw new Error("CLIProxyAPI client list write failed.", { cause: error });
   }
   if (result.status === 409 || result.status === 412) return result.status;
   if (result.status !== 200) throw new Error("CLIProxyAPI refused the client list write.");
