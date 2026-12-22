@@ -12,6 +12,7 @@ import { ReviewHistoryError, type JudgeClock } from "./history-path.ts";
 import { checkJudgeOwner, judgeLeaseMilliseconds, judgeRefusal, ownerDefinition, ownerTable, ownerTableExists } from "./judge-owner.ts";
 import { verifyJudgeSchema } from "./judge-schema.ts";
 import { queryJudgeRoutingCounts, queryJudgeRuns } from "./query-judge.ts";
+import { holdsSkipLabels } from "./query-review.ts";
 import { operationDigest, readOperationReceipt, recordOperationReceipt } from "./receipts.ts";
 import { changeOneReviewRow } from "./write-round.ts";
 
@@ -128,7 +129,7 @@ export function judgeGrantMatchesRound(database: DatabaseSync, round: JudgeRecor
 function untaggedClaimDetails(database: DatabaseSync, judgeRunId: string) {
   const row = database.prepare("SELECT model, effort FROM main.review_judge_run WHERE judge_run_id = ?").get(judgeRunId);
   if (typeof row?.model !== "string" || typeof row.effort !== "string") return undefined;
-  return row.model === "operator-skip" && row.effort === "none"
+  return holdsSkipLabels(row.model, row.effort)
     ? { skip: true as const, model: "operator-skip" as const, effort: "none" as const }
     : { skip: false as const, model: row.model, effort: row.effort };
 }
