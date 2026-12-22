@@ -1,12 +1,10 @@
 import { createServer, request, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { finished, Transform, type Duplex } from "node:stream";
+import { GEMINI_GATEWAY_MODELS } from "@cairn/contract/fleet";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { GEMINI_CATALOG_PATH } from "./acceptance.ts";
 
-const MODELS = new Set([
-  "gemini-4-neon", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
-  "gemini-3.1-flash-lite-preview", "gemini-4-hydrogen", "gemini-3.8-flash",
-]);
+const MODELS = new Set<string>(GEMINI_GATEWAY_MODELS);
 const METHODS = {
   catalog: "GET",
   model: "GET",

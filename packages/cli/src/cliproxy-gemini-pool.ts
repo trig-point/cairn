@@ -1,18 +1,9 @@
-import { isGatewayKeyFingerprint } from "@cairn/contract/fleet";
+import { GEMINI_GATEWAY_MODELS, isGatewayKeyFingerprint } from "@cairn/contract/fleet";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { CLIPROXY_GEMINI_POOL_PATH, cliproxyHttpReadFailure, CliproxyReadError, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { readCliproxyGeminiUsage } from "./cliproxy-usage.ts";
 
-const GEMINI_MODELS: readonly Readonly<{ name: string }>[] = [
-  { name: "gemini-4-neon" },
-  { name: "gemini-4-neon-low" },
-  { name: "gemini-4-neon-medium" },
-  { name: "gemini-4-neon-high" },
-  { name: "gemini-4-neon-xhigh" },
-  { name: "gemini-3.1-flash-lite-preview" },
-  { name: "gemini-4-hydrogen" },
-  { name: "gemini-3.8-flash" },
-];
+const GEMINI_MODELS = GEMINI_GATEWAY_MODELS.map(name => ({ name }));
 
 type PoolChange =
   | Readonly<{ action: "add"; key: string }>
@@ -96,11 +87,17 @@ function readPoolEntry(group: unknown): string {
   const { models } = group;
   if (!fieldsMatch(group, poolOptions(machineSecretHash(key)), ["keys", "models"])
     || !fieldsMatch(credential, { "api-key": key }, ["auth-index", "auth_index"])
-    || !Array.isArray(models) || models.length !== GEMINI_MODELS.length
-    || !GEMINI_MODELS.every(model => models.some((value: unknown) => isObject(value) && fieldsMatch(value, model)))) {
+    || !listedModels(models)) {
     throw new CliproxyReadError(invalid, "malformed-response");
   }
   return key;
+}
+
+// A pool written before a model was added holds a shorter list; the next write sends the current one.
+function listedModels(models: unknown): boolean {
+  if (!Array.isArray(models) || models.length === 0) return false;
+  const unused = new Set<unknown>(GEMINI_GATEWAY_MODELS);
+  return models.every((model: unknown) => isObject(model) && Object.keys(model).length === 1 && unused.delete(model.name));
 }
 
 function fieldsMatch(actual: Record<string, unknown>, expected: Record<string, unknown>, ignored: readonly string[] = []): boolean {

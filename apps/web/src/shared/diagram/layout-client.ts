@@ -27,6 +27,10 @@ function describe(error: unknown): string {
   return String(error);
 }
 
+function withPositions(graph: ElkNode, positions: ReadonlyMap<string, Point>, layoutOptions: Readonly<Record<string, string>>): ElkNode {
+  return { ...graph, layoutOptions: { ...layoutOptions }, children: (graph.children ?? []).map((child) => ({ ...child, ...positions.get(child.id) })) };
+}
+
 /**
  * Owns one worker for one mounted canvas. Only the latest request settles as ready or failed;
  * older ones settle as superseded. A failure or dispose ends the worker, and the next request
@@ -51,12 +55,19 @@ export function createLayoutClient(startEngine: StartEngine): LayoutClient {
     return started;
   }
 
-  async function settle(graph: ElkNode): Promise<LayoutOutcome> {
+  async function settle(graph: ElkNode, secondPass: DiagramPreset["secondPass"], ticket: number): Promise<LayoutOutcome> {
     let fail: (reason: string) => void = () => undefined;
     const crashed = new Promise<LayoutOutcome>((resolve) => { fail = (reason) => { resolve({ status: "failed", reason }); }; });
     waiting.add(fail);
     try {
-      const placed = running().layout(graph).then((result): LayoutOutcome => ({ status: "ready", positions: fromElkResult(result, graph), routes: routesFromElkResult(result) }));
+      const used = running();
+      const ready = (result: ElkNode): LayoutOutcome => ({ status: "ready", positions: fromElkResult(result, graph), routes: routesFromElkResult(result) });
+      const placed = used.layout(graph).then(async (result): Promise<LayoutOutcome> => {
+        if (secondPass === undefined) return ready(result);
+        // A request made or a dispose since the first run must not start a second one, here or on a new worker.
+        if (ticket !== latest || engine !== used) return { status: "superseded" };
+        return ready(await used.layout(withPositions(graph, fromElkResult(result, graph), secondPass)));
+      });
       return await Promise.race([placed, crashed]);
     } catch (error: unknown) {
       return { status: "failed", reason: describe(error) };
@@ -70,7 +81,7 @@ export function createLayoutClient(startEngine: StartEngine): LayoutClient {
       latest += 1;
       const ticket = latest;
       const request = toElkGraph(nodes, edges, preset);
-      const outcome: LayoutOutcome = request.ok ? await settle(request.graph) : { status: "failed", reason: request.reason };
+      const outcome: LayoutOutcome = request.ok ? await settle(request.graph, preset.secondPass, ticket) : { status: "failed", reason: request.reason };
       if (ticket !== latest) return { status: "superseded" };
       if (outcome.status === "failed") stop(outcome.reason);
       return outcome;

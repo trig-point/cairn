@@ -6,7 +6,7 @@ import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/conf
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import {
-  askSentinel, atSearch, capture, fitMarks, levelCrumbs, mount, NO_COPY, node, OLD, openPrograms, panel, search, SENTINEL, serveHost, settled, WINDOW,
+  askSentinel, atSearch, capture, fitMarks, type Host, layoutSelect, levelCrumbs, mount, NO_COPY, node, OLD, openPrograms, panel, search, SENTINEL, serveHost, settled, WINDOW,
 } from "./support/architecture-page.mts";
 
 let browser: Browser;
@@ -64,6 +64,38 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
   }
 });
 
+
+void test("the layout select saves a repository's choice, and a save that fails puts the old one back and says so", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    const host: Host = { rows: [], maps: { [CAIRN_SOURCE_REPOSITORY]: NO_COPY }, layouts: {} };
+    await serveHost(page, host);
+    const open = async () => {
+      await mount(page);
+      await node(page, "cairn").waitFor();
+    };
+    await page.goto(`${sharedWebTestServerUrl()}/architecture?box=cairn`, { waitUntil: "load" });
+    await open();
+    const saved = page.waitForResponse((response) => response.request().method() === "POST");
+    await layoutSelect(page).selectOption("force");
+    await saved;
+    assert.deepEqual(host.layouts, { [CAIRN_SOURCE_REPOSITORY]: "force" });
+    assert.deepEqual(search(page), { box: "cairn" });
+    await page.reload({ waitUntil: "load" });
+    await open();
+    assert.equal(await layoutSelect(page).inputValue(), "force");
+    host.refusesSaves = true;
+    await layoutSelect(page).selectOption("layered");
+    await page.getByRole("status").filter({ hasText: "Layout not saved" }).waitFor();
+    assert.equal(await layoutSelect(page).inputValue(), "force");
+    await capture(page, "layout-not-saved");
+  } finally {
+    await context.close();
+  }
+});
 
 void test("the Architecture URL asks for a larger screen below 640 pixels", async () => {
   const page = await browser.newPage({ viewport: { width: 639, height: 900 } });

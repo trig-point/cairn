@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import test, { before } from "node:test";
 import { createElement } from "react";
@@ -7,7 +8,7 @@ import ElkBundled, { type ElkNode } from "elkjs/lib/elk.bundled.js";
 import type { DiagramView, diagramKeyHandler, KeyTarget, LayoutState } from "../src/shared/diagram/DiagramView.tsx";
 import type { fromElkResult, toElkGraph } from "../src/shared/diagram/elk-graph.ts";
 import type { createLayoutClient, StartEngine } from "../src/shared/diagram/layout-client.ts";
-import type { columnsPreset, DiagramPreset } from "../src/shared/diagram/model.ts";
+import type { columnsPreset, DiagramPreset, layeredPreset } from "../src/shared/diagram/model.ts";
 import { columnsHold } from "./support/diagram-columns.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
@@ -15,7 +16,7 @@ type Loaded = [
   { DiagramView: typeof DiagramView; diagramKeyHandler: typeof diagramKeyHandler },
   { toElkGraph: typeof toElkGraph; fromElkResult: typeof fromElkResult },
   { createLayoutClient: typeof createLayoutClient },
-  { columnsPreset: typeof columnsPreset },
+  { columnsPreset: typeof columnsPreset; layeredPreset: typeof layeredPreset },
 ];
 let canvas: Loaded[0];
 let graph: Loaded[1];
@@ -214,6 +215,29 @@ void test("a layout carries each edge's route, and an edge whose route is missin
   const outcome = await pending;
   assert.ok(outcome.status === "ready");
   assert.deepEqual([...outcome.routes], [["a-b", [bent.startPoint, ...bent.bendPoints, bent.endPoint]]]);
+});
+
+void test("a preset with a second pass lays out again from the first positions, and a dropped request starts none", async () => {
+  const { started, layouts } = fakeEngines();
+  const twice: DiagramPreset = { ...model.layeredPreset, elkOptions: { "elk.algorithm": "stress" }, secondPass: { "elk.algorithm": "sporeOverlap" } };
+  const pending = layouts.layout(nodes, edges, twice);
+  const requests = started[0]!.requests;
+  requests[0]!.resolve(placed(requests[0]!));
+  // The first result is handled in microtasks, so the second request is there by the next turn.
+  await setImmediate();
+  const second = requests[1]!.graph;
+  assert.deepEqual([second.layoutOptions, second.children?.map((child) => [child.x, child.y]), second.edges?.length],
+    [{ "elk.algorithm": "sporeOverlap" }, [[0, 0], [300, 0], [600, 0]], edges.length]);
+  requests[1]!.resolve({ ...second, children: (second.children ?? []).map((child) => ({ ...child, y: 500 })) });
+  const outcome = await pending;
+  assert.ok(outcome.status === "ready");
+  assert.deepEqual(outcome.positions.get("b"), { x: 300, y: 500 });
+  const dropped = layouts.layout(nodes, edges, twice);
+  layouts.dispose();
+  requests[2]!.resolve(placed(requests[2]!));
+  assert.deepEqual(await dropped, { status: "superseded" });
+  await setImmediate();
+  assert.deepEqual([requests.length, started.length], [3, 1]);
 });
 
 void test("an edge with a route is drawn along it, and one without is drawn as a marked direct curve", () => {
