@@ -4,7 +4,7 @@ import { useState } from "react";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
 import { formatEastern } from "../../shared/easternTime.ts";
-import type { ListedRepository } from "./repositoryQueries.ts";
+import { useRepositoryList, withCairn, type HostAccess, type ListedRepository } from "./repositoryQueries.ts";
 
 type State = ListedRepository["onboarding"]["state"];
 
@@ -75,18 +75,17 @@ function Row({ row }: { readonly row: ListedRepository }): React.JSX.Element {
 }
 
 /** Every repository the host has on record, in the host's order. */
-export function RepositoryList({ rows, pending, failed }: {
-  readonly rows: readonly ListedRepository[];
-  readonly pending: boolean;
-  readonly failed: boolean;
-}): React.JSX.Element {
+export function RepositoryList({ access }: { readonly access: HostAccess }): React.JSX.Element {
+  // Its own reader of the list, so coming back from a map reads the list again.
+  const { data, isPending, isError } = useRepositoryList(access);
+  const rows = withCairn(data);
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>("all");
   const matching = (wanted: (typeof FILTERS)[number]) => rows.filter((row) => wanted === "all" || row.onboarding.state === wanted);
   return (
     <div className="grid gap-3">
       <h1 className="m-0 text-step-2 font-semibold">Repository maps <span className="font-normal text-ink-2">{rows.length}</span></h1>
-      {pending ? <p className="m-0">Loading repositories.</p> : null}
-      {failed ? <p className="m-0" role="status">Repository list unavailable.</p> : null}
+      {isPending ? <p className="m-0">Loading repositories.</p> : null}
+      {isError ? <p className="m-0" role="status">Repository list unavailable.</p> : null}
       <div role="group" aria-label="Status" className="flex flex-wrap gap-2">
         {FILTERS.map((wanted) => (
           <button key={wanted} type="button" aria-pressed={filter === wanted} className={filter === wanted ? "border-accent!" : ""} onClick={() => { setFilter(wanted); }}>

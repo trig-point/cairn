@@ -921,7 +921,9 @@ void test("a refresh, back and forward restore the chosen repository and level, 
     await openMap(page, "octo/new-tool");
     await node(page, "widget").waitFor();
     assert.deepEqual(search(page), { repo: "octo/new-tool" });
+    const reread = page.waitForRequest((request) => new URL(request.url()).pathname === REPOSITORY_LIST_PATH);
     await page.goBack();
+    await reread;
     await repositoryRow(page, OLD).waitFor();
     await page.goBack();
     await panel(page).getByRole("heading", { level: 2, name: "Server" }).waitFor();
@@ -955,27 +957,30 @@ void test("a repository with no map to draw says why in one line and draws nothi
   });
 });
 
-for (const trigger of ["the delay", "window focus"] as const) {
-  void test(`a map still being read is asked for once more after ${trigger}, and not again`, async () => {
-    const reading: RepositoryMapResponse = { model: null, commit: null, refreshing: true };
-    await onHost({ rows: ROWS, maps: { "octo/new-tool": [reading, { ...DRAWABLE, refreshing: true }] } }, "/architecture?repo=octo/new-tool", async (page, asked) => {
-      await page.getByText("Reading the map.").waitFor();
-      await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 100);
-      assert.deepEqual(asked, [REPOSITORY_LIST_PATH, mapAsk("octo/new-tool")]);
-      const second = page.waitForResponse((response) => response.url().includes(REPOSITORY_MAP_PATH));
-      if (trigger === "the delay") await page.clock.runFor(REFRESH_RECHECK_MS);
-      else await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await second;
-      await page.clock.resume();
-      await node(page, "widget").waitFor();
-      await page.clock.runFor(REFRESH_RECHECK_MS * 3);
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await askSentinel(page);
-      assert.equal(asked.filter((entry) => entry === mapAsk("octo/new-tool")).length, 2);
-      assert.equal(asked.filter((entry) => entry === REPOSITORY_LIST_PATH).length, 2);
-    }, true);
-  });
+async function askedOnceMore(trigger: (page: Page) => Promise<unknown>): Promise<void> {
+  const reading: RepositoryMapResponse = { model: null, commit: null, refreshing: true };
+  await onHost({ rows: ROWS, maps: { "octo/new-tool": [reading, { ...DRAWABLE, refreshing: true }] } }, "/architecture?repo=octo/new-tool", async (page, asked) => {
+    await page.getByText("Reading the map.").waitFor();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 100);
+    assert.deepEqual(asked, [REPOSITORY_LIST_PATH, mapAsk("octo/new-tool")]);
+    const second = page.waitForResponse((response) => response.url().includes(REPOSITORY_MAP_PATH));
+    await trigger(page);
+    await second;
+    await page.clock.resume();
+    await node(page, "widget").waitFor();
+    await page.clock.runFor(REFRESH_RECHECK_MS * 3);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await askSentinel(page);
+    assert.equal(asked.filter((entry) => entry === mapAsk("octo/new-tool")).length, 2);
+    assert.equal(asked.filter((entry) => entry === REPOSITORY_LIST_PATH).length, 2);
+  }, true);
 }
+
+void test("a map still being read is asked for once more after the delay, and not again", () =>
+  askedOnceMore((page) => page.clock.runFor(REFRESH_RECHECK_MS)));
+
+void test("a map still being read is asked for once more after window focus, and not again", () =>
+  askedOnceMore((page) => page.evaluate(() => window.dispatchEvent(new Event("focus")))));
 
 void test("Cairn is listed and draws its bundled map when the host's list cannot be read", async () => {
   await onHost({ rows: undefined, maps: {} }, "/architecture", async (page) => {

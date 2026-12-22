@@ -69,7 +69,7 @@ void test("the architecture route keeps the repository from the address", () => 
   const history = createMemoryHistory({ initialEntries: ["/architecture?repo=owner%2Fname"] });
   const router = productionRouterModule.createAppRouter(history);
   const search = router.matchRoutes(router.parseLocation(history.location)).at(-1)!.search;
-  assert.deepEqual(architectureLevels.validateArchitectureSearch(search as Record<string, unknown>), { repo: "owner/name" });
+  assert.deepEqual(architectureLevels.validateArchitectureSearch(search), { repo: "owner/name" });
 });
 
 void test("a starting occurrence resolves through its pinned pre-session route", () => {

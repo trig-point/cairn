@@ -56,7 +56,7 @@ export function ArchitecturePage(): React.JSX.Element {
       }
       center={<div className="p-4">
         {phone ? <p>Open this page on a larger screen.</p>
-          : showsList ? <RepositoryList rows={rows} pending={list.isPending} failed={list.isError} />
+          : showsList ? <RepositoryList access={access} />
           : map()}
       </div>}
     />
