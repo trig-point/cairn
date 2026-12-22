@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { readWindowsProcessTable } from "../src/windows-process-end.ts";
 import { startHarness, waitFor, type Frame } from "./plain-terminal-harness.mts";
 
 const windows = process.platform === "win32";
@@ -199,12 +200,22 @@ function running(pid: number): boolean {
   }
 }
 
-/** The shell and foreground pids of a pane, once its long-running command is in the foreground. */
+const TABLE_READ_MILLISECONDS = 10_000;
+
+async function children(harness: Harness, parentPid: number): Promise<{ pid: number; name: string }[]> {
+  const table = await readWindowsProcessTable(TABLE_READ_MILLISECONDS, harness.processTableMaxBufferBytes, new AbortController().signal);
+  return table.kind === "failed" ? [] : table.rows.flatMap((row) =>
+    row.parentPid === parentPid && row.pid !== undefined && row.basename !== undefined ? [{ pid: row.pid, name: row.basename }] : []);
+}
+
+/** The shell and command pids of a pane, once its long-running command runs. */
 async function longRunning(harness: Harness, paneId: string): Promise<number[] | undefined> {
   return await waitFor(async () => {
     const reply = await harness.daemonClient.request(harness.nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info");
     const info = reply.process_info as { shell_pid: number; foreground_processes: { pid: number; name: string }[] };
-    const command = info.foreground_processes.filter((entry) => /^(?:sleep|ping)(?:\.exe)?$/iu.test(entry.name));
+    // Windows lists only the shell as foreground, so the command is found as the shell's child.
+    const candidates = windows ? await children(harness, info.shell_pid) : info.foreground_processes;
+    const command = candidates.filter((entry) => /^(?:sleep|ping)(?:\.exe)?$/iu.test(entry.name));
     return command.length === 0 ? undefined : [info.shell_pid, ...command.map((entry) => entry.pid)];
   });
 }
@@ -232,18 +243,20 @@ async function closeChecks(harness: Harness, opened: string[], check: Check): Pr
     await harness.action("pane.input", { paneId, expectedTerminalId, text: LONG_COMMAND });
     pids.push(...await longRunning(harness, paneId) ?? []);
   }
-  check("both panes of the split terminal run a process", pids.length >= 4, `pids ${pids.join(" ")}`);
+  // Two shells and two commands; a check over fewer would pass without looking at them.
+  const found = pids.length >= 4;
+  check("both panes of the split terminal run a process", found, `pids ${pids.join(" ")}`);
   const payload = { id: terminal.id, paneId: terminal.paneId, expectedTerminalId: terminal.terminalId };
   const wrong = await harness.action("terminal.close", { ...payload, expectedTerminalId: "not-this-terminal" });
   check("terminal.close with a wrong terminal ID is refused", wrong.outcome === "refused", JSON.stringify(wrong.reason));
-  check("the refused close left the workspace and its processes", (await workspaces()).includes(terminal.workspaceId) && pids.every(running));
+  check("the refused close left the workspace and its processes", found && (await workspaces()).includes(terminal.workspaceId) && pids.every(running));
   const before = await workspaces();
   const closed = await harness.action("terminal.close", payload);
   check("terminal.close ends the split terminal", closed.outcome === "ok" && closed.result?.alreadyGone === false,
     JSON.stringify(closed.result ?? closed.reason));
   const after = await workspaces();
   check("its workspace is gone", !after.includes(terminal.workspaceId));
-  const ended = await waitFor(() => pids.some(running) ? undefined : true) === true;
+  const ended = found && await waitFor(() => pids.some(running) ? undefined : true) === true;
   check("its processes ended", ended, ended ? "" : `still running ${pids.filter(running).join(" ")}`);
   const missing = before.filter((id) => id !== terminal.workspaceId && !after.includes(id));
   check("every other workspace survives", after.includes(other.workspaceId) && missing.length === 0, missing.join(" "));

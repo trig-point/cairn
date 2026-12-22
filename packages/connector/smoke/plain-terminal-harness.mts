@@ -103,6 +103,6 @@ export async function startHarness() {
     };
   }
 
-  return { action, observe, daemonClient, nodeId: NODE_ID, feed: () => frames(control).filter((frame) => frame.type === "connector.feed"),
+  return { action, observe, daemonClient, nodeId: NODE_ID, processTableMaxBufferBytes: connector.uplink.processTableMaxBufferBytes, feed: () => frames(control).filter((frame) => frame.type === "connector.feed"),
     stop: async () => { await fleet.stop(); } };
 }
