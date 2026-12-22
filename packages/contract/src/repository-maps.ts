@@ -9,7 +9,7 @@ export const REPOSITORY_MAP_PATH = "/api/architecture/map";
 /** Takes a repository and its layout as a JSON body. */
 export const REPOSITORY_LAYOUT_PATH = "/api/architecture/layout";
 
-export const repositoryLayoutSchema = z.enum(["layered", "force"]);
+const repositoryLayoutSchema = z.enum(["layered", "force"]);
 
 const repositoryKeySchema = z.string().refine((value) => normalizeRepositoryKey(value) === value);
 
