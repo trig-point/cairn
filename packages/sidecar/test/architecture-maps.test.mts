@@ -57,12 +57,20 @@ async function setup(context: TestContext, options: { text?: string; bundled?: s
     gate: Promise.resolve(),
     pulls: { kind: "read", open: undefined, merged: undefined, closed: undefined } as PullRequestLookup,
     lookups: [] as string[][],
+    /** What a lookup of one name answers, where it differs from `pulls`. */
+    answers: new Map<string, PullRequestLookup>(),
+    names: new Map<string, string>(),
+    asked: [] as string[],
     reported: [] as string[],
   };
   const source: RepositoryMapSource = {
     pulls(_owner, repositories) {
       remote.lookups.push([...repositories]);
-      return Promise.resolve(repositories.map(() => remote.pulls));
+      return Promise.resolve(repositories.map(each => remote.answers.get(each) ?? remote.pulls));
+    },
+    movedName(name) {
+      remote.asked.push(name);
+      return Promise.resolve(remote.names.get(name));
     },
     async head() {
       remote.heads += 1;
@@ -111,7 +119,7 @@ async function setup(context: TestContext, options: { text?: string; bundled?: s
     return row();
   };
   const advance = (wait: number) => { now += wait; };
-  return { maps, store, source, remote, open, row, refreshed, reply, looked, advance, diagnostics, at: (elapsed: number) => new Date(START + elapsed).toISOString() };
+  return { path, maps, store, source, remote, open, row, refreshed, reply, looked, advance, diagnostics, at: (elapsed: number) => new Date(START + elapsed).toISOString() };
 }
 
 void test("an accepted map is served with its commit and read time, behind an answer that did not wait", async context => {
@@ -575,4 +583,68 @@ void test("the first failure of a run is reported, and again after a success", a
   say("missing");
   await looked();
   assert.deepEqual(remote.reported, [first, `${could}missing`]);
+});
+
+const MOVED = "new-owner/repo";
+const UNSEEN = { kind: "could-not-check", reason: "read-error: Could not resolve to a Repository", unseen: true } as const;
+
+/** Lists, lets the lookup finish, then lists what it left. */
+async function rows(maps: RepositoryMaps) {
+  await maps.list();
+  await maps.settled();
+  const listed = await maps.list();
+  assert.ok(listed.kind === "read");
+  await maps.settled();
+  return listed.repositories.map(each => [each.repository, each.lastSeenAt]);
+}
+
+void test("a moved repository is one row under its new name, with the later time and the new name's map", async context => {
+  const { maps, store, remote, at } = await setup(context);
+  store.record(MOVED, at(-1000));
+  store.record("other/repo", at(-2000));
+  remote.answers.set(REPOSITORY, UNSEEN);
+  remote.names.set(REPOSITORY, MOVED);
+  assert.deepEqual(await rows(maps), [[MOVED, at(0)], ["other/repo", at(-2000)]]);
+  await maps.open(MOVED);
+  await maps.settled();
+  assert.deepEqual(await maps.open(REPOSITORY), await maps.open(MOVED));
+  assert.equal(await maps.setLayout(REPOSITORY, "force"), "saved");
+  assert.deepEqual([...(await store.layouts())!], [[MOVED, "force"]]);
+});
+
+void test("a new start with the old address adds no row, and the move holds after a host restart", async context => {
+  const { path, maps, store, source, remote, at } = await setup(context);
+  remote.answers.set(REPOSITORY, { kind: "moved", repository: MOVED });
+  await rows(maps);
+  store.record(REPOSITORY, at(5000));
+  await store.written();
+  const restarted = new RepositoryMaps({ store: new ArchitectureStore(path, message => assert.fail(message)), source: { ...source, pulls: () => Promise.reject(new Error("offline")) }, diagnostics: () => {} });
+  assert.deepEqual(await rows(restarted), [[MOVED, at(5000)]]);
+});
+
+void test("a failed lookup, or a name that no key can see, moves and removes nothing", async context => {
+  const { maps, remote, advance, at } = await setup(context);
+  remote.pulls = { kind: "could-not-check", reason: "rate-limited" };
+  assert.deepEqual(await rows(maps), [[REPOSITORY, at(0)]]);
+  assert.deepEqual(remote.asked, []);
+  remote.pulls = UNSEEN;
+  advance(MAP_STALE_MS);
+  assert.deepEqual(await rows(maps), [[REPOSITORY, at(0)]]);
+  assert.deepEqual(remote.asked, [REPOSITORY]);
+  remote.names.set(REPOSITORY, MOVED);
+  advance(MAP_STALE_MS);
+  await rows(maps);
+  remote.asked.length = 0;
+  advance(MAP_STALE_MS);
+  assert.deepEqual(await rows(maps), [[MOVED, at(0)]]);
+  assert.ok(!remote.asked.includes(REPOSITORY), "a known move is asked about again");
+});
+
+void test("a repository of the old name that exists again is listed beside the moved one", async context => {
+  const { maps, remote, advance, at } = await setup(context);
+  remote.answers.set(REPOSITORY, { kind: "moved", repository: MOVED });
+  assert.deepEqual(await rows(maps), [[MOVED, at(0)]]);
+  remote.answers.delete(REPOSITORY);
+  advance(MAP_STALE_MS);
+  assert.deepEqual(await rows(maps), [[REPOSITORY, at(0)]]);
 });

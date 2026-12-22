@@ -215,3 +215,32 @@ void test("a fork's pull request, another base or an unread older page is never 
   assert.deepEqual((await pullsOf(context, { ...reply([]), errors: [{ message: "timeout" }] }, [PUBLIC])).read,
     [{ kind: "could-not-check", reason: "read-error: timeout" }]);
 });
+
+void test("only an owner's key that GitHub answers with no repository leaves it unseen, and another name is a move", async context => {
+  const notFound = { ...CAPTURED.errors.find(error => error.type === "NOT_FOUND"), path: ["repo0"] };
+  const reply = { data: { repo0: null, repo1: { nameWithOwner: "New-Owner/Cairn" }, repo2: null }, errors: [notFound, { message: "timeout", path: ["repo2"] }] };
+  const { read } = await pullsOf(context, reply, [PUBLIC, "trig-point/moved", "trig-point/slow"]);
+  assert.deepEqual(read.map(each => each.kind === "could-not-check" ? each.unseen === true : each), [true, { kind: "moved", repository: "new-owner/cairn" }, false]);
+});
+
+void test("the other owners' keys are asked for the name alone, once each, until one answers", async () => {
+  const calls: Call[] = [];
+  const source = githubMapSource(new GitHubMergeReader({
+    access: owner => Promise.resolve({ kind: "ready", token: `token-${owner}`, generation: "1" }),
+    readyOwners: () => Promise.resolve(["owner", "blind", "sees", "later"]),
+    refreshIntervalMs: 3_600_000,
+    fetchRequest: (_input, init) => {
+      const authorization = new Headers(init!.headers).get("authorization");
+      calls.push({ ...JSON.parse(init!.body as string) as Omit<Call, "authorization">, authorization });
+      return Promise.resolve(Response.json(authorization === "Bearer token-sees"
+        ? { data: { repository: { nameWithOwner: "New-Owner/Repo" } } }
+        : { data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve" }] }));
+    },
+  }));
+  assert.equal(await source.movedName(REPOSITORY, new AbortController().signal), "new-owner/repo");
+  assert.deepEqual(calls.map(call => call.authorization), ["Bearer token-blind", "Bearer token-sees"]);
+  for (const call of calls) {
+    assert.deepEqual(call.variables, { owner: "owner", name: "repo" });
+    assert.match(call.query, /repository\(owner: \$owner, name: \$name\) \{ nameWithOwner \}\s*\}$/u);
+  }
+});

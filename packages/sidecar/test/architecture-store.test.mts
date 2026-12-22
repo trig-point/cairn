@@ -248,3 +248,16 @@ void test("a sighting write leaves a stored map as it was, and a map of unknown 
   const reread = new ArchitectureStore(path, () => {});
   assert.deepEqual([...await reread.maps() ?? []], [[REPOSITORY, map]]);
 });
+
+void test("a chain of two moves ends at the last name, and a loop or a move to itself is no move", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-architecture-moves-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const store = new ArchitectureStore(join(directory, "architecture.json"), message => assert.fail(message));
+  const names = ["first/repo", "second/repo", "third/repo", "loop/one", "loop/two", "self/repo"];
+  for (const name of names) store.record(name, "2026-12-01T00:00:00.000Z");
+  for (const [from, to] of [["first/repo", "second/repo"], ["second/repo", "third/repo"], ["loop/one", "loop/two"], ["loop/two", "loop/one"], ["self/repo", "self/repo"]]) store.saveMove(from!, to);
+  const listed = await store.list();
+  assert.ok(listed.kind === "read");
+  assert.deepEqual(listed.repositories.map(each => each.repository), ["third/repo", "loop/one", "loop/two", "self/repo"]);
+  assert.deepEqual([...listed.moved], [["first/repo", "third/repo"], ["second/repo", "third/repo"]]);
+});
