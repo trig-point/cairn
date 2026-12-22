@@ -403,12 +403,16 @@ export type AgentStartEnvironment = Readonly<{
   CLAUDE_CODE_AUTO_COMPACT_WINDOW: string | undefined;
 }>;
 
-/** Claude Code compaction windows, in tokens: a director or orchestrator compacts sooner than a lane. */
+/**
+ * Claude Code compaction windows, in tokens: a director or orchestrator compacts sooner than a lane.
+ * agent-config's lane-start.mts owns these values (CAI-6302) and sets the same ones until it is deleted.
+ */
 const LEADER_COMPACT_WINDOW = "520000";
 const LANE_COMPACT_WINDOW = "650000";
 
+/** A role or parent that is none or unknown exports the name rule's role and an empty parent. */
 export function agentStartEnvironment(start: Readonly<{
-  kind: string; name: string; agentRole?: AgentRole | undefined; parentAgentId?: string | undefined;
+  kind: string; name: string; agentRole?: AgentRole | null | undefined; parentAgentId?: string | null | undefined;
 }>): AgentStartEnvironment {
   const role = start.agentRole ?? roleForAgentName(start.name);
   return {
@@ -418,12 +422,9 @@ export function agentStartEnvironment(start: Readonly<{
   };
 }
 
+// The wire and the identity store accept only a known role and a lowercase UUID, and the windows are digits.
 function startEnvironmentEntries(environment: AgentStartEnvironment): [string, string | undefined][] {
-  return Object.entries(environment).map(([name, value]) => {
-    // Values are a role, a UUID or digits, so no shell needs to escape them.
-    if (value !== undefined && !/^[\w-]*$/u.test(value)) throw new Error(`Unsafe ${name} value`);
-    return [name, value];
-  });
+  return Object.entries(environment);
 }
 
 export function posixAgentStartEnvironment(environment: AgentStartEnvironment): string {

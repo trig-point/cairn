@@ -67,15 +67,17 @@ void test("Windows shell setup sets the Claude env file only for Claude launches
 
 const START_PARENT = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
 const printStartEnvironment = "console.log([process.env.CAIRN_AGENT_KIND, process.env.CAIRN_PARENT_AGENT_ID, "
-  + "process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW].map(value => value || 'unset').join(' '))";
+  + "process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW].map(value => value === undefined ? 'unset' : value === '' ? 'empty' : value).join(' '))";
 // One pane shell runs every start in order, so a later start must clear what an earlier one exported.
+// NO_PARENT is the empty parent: POSIX exports it empty, and PowerShell and cmd drop an empty variable.
 const startsInOnePane = [
   [{ kind: "claude", name: "night-orch", agentRole: "orchestrator", parentAgentId: START_PARENT }, `orchestrator ${START_PARENT} 520000`],
   [{ kind: "codex", name: "lane-a", agentRole: "lane", parentAgentId: START_PARENT }, `lane ${START_PARENT} unset`],
-  [{ kind: "claude", name: "boss", agentRole: "director" }, "director unset 520000"],
-  [{ kind: "claude", name: "lane-b" }, "lane unset 650000"],
-  [{ kind: "gemini", name: "team-orch" }, "orchestrator unset unset"],
+  [{ kind: "claude", name: "boss", agentRole: "director" }, "director NO_PARENT 520000"],
+  [{ kind: "claude", name: "lane-b" }, "lane NO_PARENT 650000"],
+  [{ kind: "gemini", name: "team-orch" }, "orchestrator NO_PARENT unset"],
 ] as const;
+const expectedLines = (emptyParent: "empty" | "unset") => startsInOnePane.map(([, line]) => line.replace("NO_PARENT", emptyParent));
 
 void test("a start's role, parent and Claude compaction window reach the agent's environment and replace an earlier start's", () => {
   assert.deepEqual(startsInOnePane.map(([start]) => agentStartEnvironment(start)), [
@@ -95,7 +97,7 @@ void test("POSIX start environment text sets and clears the start's values in on
     `${quoteForPosixShell(process.execPath)} -e ${quoteForPosixShell(printStartEnvironment)}`]).join("\n");
   const result = await systemGitRunner({ PATH: "/usr/bin:/bin" }, "/bin/sh")(process.cwd(), ["-c", script], context.signal);
   assert.ok(result.ok, result.ok ? undefined : result.detail);
-  assert.deepEqual(result.stdout.toString().trim().split("\n"), startsInOnePane.map(([, expected]) => expected));
+  assert.deepEqual(result.stdout.toString().trim().split("\n"), expectedLines("empty"));
 });
 
 void test("Windows start environment reaches PowerShell and cmd through lane setup with and without a repository", {
@@ -132,7 +134,7 @@ void test("Windows start environment reaches PowerShell and cmd through lane set
     assert.ok(result.ok, result.ok ? undefined : result.detail);
     return result.stdout.toString().trim().split(/\r?\n/u).filter(line => line !== "GitHub lane setup skipped");
   }));
-  const expected = startsInOnePane.map(([, line]) => line);
+  const expected = expectedLines("unset");
   assert.deepEqual(outcomes, [expected, expected]);
   for (const ready of readyMarkers) assert.equal(await readFile(ready, "utf8"), "", ready);
 });

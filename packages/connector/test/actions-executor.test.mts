@@ -669,12 +669,14 @@ for (const scenario of ["clock unavailable", "terminal unread"] as const) {
     client.enqueue("pane.get", { error: new Error("pane read failed") });
     client.enqueue("agent.list", { result: { agents: [] } });
     client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
-      const path = /'([^']+[\\/]path)'/u.exec(String(client.calls.at(-1)?.params.text))?.[1] ?? assert.fail("Missing executable probe");
+      const sent = client.calls.findLast(call => call.method === "pane.send_input");
+      const path = /'([^']+[\\/]path)'/u.exec(String(sent?.params.text))?.[1] ?? assert.fail("Missing executable probe");
       writeFileSync(path, paneProbeFields(process.execPath, root).join("\0"));
     } });
     let launcher = "";
     client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
-      const path = /'([^']+\/launch)'$/u.exec(String(client.calls.at(-1)?.params.text))?.[1] ?? assert.fail("missing launcher script");
+      const sent = client.calls.findLast(call => call.method === "pane.send_input");
+      const path = /'([^']+\/launch)'$/u.exec(String(sent?.params.text))?.[1] ?? assert.fail("missing launcher script");
       launcher = readFileSync(path, "utf8");
     } });
     const diagnostics: string[] = [];
@@ -685,7 +687,7 @@ for (const scenario of ["clock unavailable", "terminal unread"] as const) {
       startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined), readStartedAtMs: () => Promise.resolve(1) }) });
     world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "lane", kind: "claude",
       args: [], workingDirectory: root, attempt }, "marked-start"), world.link);
-    await until(() => replies(world.link).length > 0);
+    await until(() => replies(world.link).length > 0, context.signal);
     const writes = client.calls.filter(call => call.written && ["pane.send_input", "agent.start"].includes(call.method));
     if (scenario === "clock unavailable") {
       assert.deepEqual(writes.map(call => call.method), ["pane.send_input"]);
@@ -1932,7 +1934,7 @@ void test("a parentless agent.start clears a same-pane roster link after start",
 
   world.executor.receive(actionRequest(
     "agent.start",
-    { paneId: "pane-a", name: "lane-a", kind: "codex", args: [] },
+    { paneId: "pane-a", name: "lane-a", kind: "codex", args: [], parentAgentId: null },
     "agent-start-standalone",
   ), world.link);
   await flushActionWork();

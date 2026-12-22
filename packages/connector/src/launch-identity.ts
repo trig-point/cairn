@@ -14,6 +14,7 @@ import type {
 import { listedTuple } from "./agent-identity-binder.ts";
 import { CodexThreadError, type OpenCodexThread } from "./codex-thread.ts";
 import type { OpenMuseSession } from "./muse-session.ts";
+import { placementFields } from "./resume-placement.ts";
 
 /** How a launch carries its recorded provider session, and what the reply says about the ID. */
 export type LaunchIdentity = Readonly<{
@@ -334,7 +335,7 @@ export type ResumeIdentityRequest = Readonly<{
   expectedCodexProfileDigest?: string;
   storeUnreadable?: true;
   priorLaunch?: AgentIdentityRecord;
-  /** The resume's model and effort and its resolved role and parent (placedStart); the record takes them as they are. */
+  /** The resume's model and effort and its resolved placement (resolveResumePlacement); the record takes them as they are. */
   resumeSettings?: Omit<SavedLaunchSettings, "permissionMode">;
   bypass: boolean;
   identities: ResumeIdentityStore | undefined;
@@ -373,8 +374,7 @@ function resumedLaunchSettings(settings: Omit<SavedLaunchSettings, "permissionMo
   return {
     ...(settings?.model === undefined ? {} : { model: settings.model }),
     ...(settings?.effort === undefined ? {} : { effort: settings.effort }),
-    ...(settings?.agentRole === undefined ? {} : { agentRole: settings.agentRole }),
-    ...(settings?.parentAgentId === undefined ? {} : { parentAgentId: settings.parentAgentId }),
+    ...placementFields(settings ?? {}),
     permissionMode: bypass ? "bypass" : "default",
   };
 }
@@ -438,15 +438,14 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
     throw request.refuse("id-already-recorded", `Cairn agent ID ${cairnAgentId} is already recorded`);
   }
   const launchTerminalId = await resumeTerminal(request);
-  // A relaunch replaces every launch field, so a resume carries the saved settings forward or a later restore loses them.
-  const savedSettings = priorLaunch?.launchSettings ?? held?.launchSettings;
-  const resumeSettings = request.resumeSettings ?? savedSettings;
+  // A relaunch replaces every launch field, so a resume carries its settings forward or a later restore loses them.
+  const resumeSettings = request.resumeSettings ?? priorLaunch?.launchSettings ?? held?.launchSettings;
   const launch = {
     herdrSession: identities.herdrSession,
     launchPaneId: request.paneId,
     launchTerminalId,
     launchId: randomUUID(),
-    ...(savedSettings === undefined ? {} : {
+    ...(resumeSettings === undefined ? {} : {
       launchSettings: resumedLaunchSettings(resumeSettings, request.bypass),
     }),
     ...(request.bypass ? { permissionMode: "bypass" as const } : {}),
