@@ -3,7 +3,7 @@ export type ProcessRow = { pid: number; birth: string; parent: string; group: nu
 
 export type ProcessCensus = { before: ProcessRow[]; after: ProcessRow[]; stable: ProcessRow[]; changed: ProcessRow[] };
 
-export function learnProcessDescendants(rows: readonly ProcessRow[], owned: Set<string>): void {
+function learnProcessDescendants(rows: readonly ProcessRow[], owned: Set<string>): void {
   const children = new Map<string, string[]>();
   for (const { parent, birth, vanished } of rows) {
     if (vanished || !parent) continue;
