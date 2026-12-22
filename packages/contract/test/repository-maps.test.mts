@@ -54,7 +54,7 @@ void test("the repository list response takes every status and refuses a row out
   for (const change of [
     { extra: true },
     { repository: "Owner/Repo" },
-    { onboarding: { state: "onboarding", step: "Drafting", pullRequest: "http://forge.invalid/owner/repo/pull/1" } },
+    { onboarding: { state: "onboarding", step: "Drafting", pullRequest: `${GITHUB_WEB_ORIGIN.replace("https:", "http:")}/owner/repo/pull/1` } },
     { onboarding: { state: "onboarded", step: "Drafting" } },
     { onboarding: { state: "onboarding" } },
     { map: { state: "invalid" } },
