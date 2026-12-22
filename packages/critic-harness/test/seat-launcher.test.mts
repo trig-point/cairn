@@ -35,7 +35,7 @@ import { HANDOFF_LIFETIME_MS, HEADER_NAME, SeatRouteUnavailable } from "../src/s
 import { captureSeatOutput } from "../src/seat-cli-output.ts";
 import { prepareCli, qualifyCli, qualifyCodexGateway, reviewCliQualification, reviewCodexStore, SeatUnavailable } from "../src/seat-cli-profile.ts";
 import { assembleEvidence, PROMPT_LIMIT, requireLeftOutRead, type EvidenceRequest } from "../src/seat-evidence.ts";
-import { PAGE_BYTES, readPage, RepoReadFailure } from "../src/seat-repo-tools.ts";
+import { pageablePath, PAGE_BYTES, readPage, safeResolve, RepoReadFailure } from "../src/seat-repo-tools.ts";
 import type { SnapshotFile } from "../src/seat-snapshot.ts";
 import { createReviewSnapshot, ReviewContextOverflow, reviewDigest, snapshotGitEnvironment, splitReviewPatch } from "../src/seat-snapshot.ts";
 import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRequestNotSent } from "../src/seat-transport.ts";
@@ -43,7 +43,7 @@ import { discoverSeatTools, patchReceipt, seatToolDependencies, trustedSeatPath,
 
 import { retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
 import { subscriptionJudgeIdentity } from "../src/judge-identity-node.ts";
-import { signedInReviewSeatPins } from "../src/seat-signed-in.ts";
+import { evidenceAroundProbe, signedInReviewSeatPins } from "../src/seat-signed-in.ts";
 
 // Written by hand: a pin changed by mistake must fail here, not follow the table it is read from.
 void test("the Claude seats and the subscription judge are pinned to the 5.6 models", () => {
@@ -2942,13 +2942,18 @@ function pager(context: TestContext, content: string | Buffer) {
 }
 
 void test("pages of a CRLF UTF-8 file join back to the file and name the next start_line", context => {
-  const content = Array.from({ length: 3000 }, (_, index) => `界面 ${index + 1} some text\r\n`).join("") + "no final newline";
+  const rows = Array.from({ length: 3000 }, (_, index) => `界面 ${index + 1} some text\r\n`).join("") + "no final newline";
+  // The first line is sized so that one 界 has a byte on each side of the 64 KiB read edge.
+  const edge = 64 * 1024;
+  const wide = Buffer.from(rows).lastIndexOf("界", edge - 40);
+  const content = "p".repeat(edge - 1 - wide - 2) + "\r\n" + rows;
+  assert.equal(Buffer.from(content).indexOf("界", edge - 1), edge - 1);
   const read = pager(context, content);
   let joined = "";
   for (let start: number | undefined = 1; start !== undefined;) {
     const page = read({ start_line: start });
     assert.ok(Buffer.byteLength(page) <= PAGE_BYTES);
-    const closing = /\[lines (\d+)-(\d+) of 3001; (?:next start_line=(\d+)|end of file)\]$/u.exec(page)!;
+    const closing = /\[lines (\d+)-(\d+) of 3002; (?:next start_line=(\d+)|end of file)\]$/u.exec(page)!;
     assert.equal(Number(closing[1]), start);
     const body = page.slice(0, closing.index);
     start = closing[3] === undefined ? undefined : Number(closing[3]);
@@ -3094,4 +3099,128 @@ else if (args[0] === "exec") process.stdin.resume().on("end", () => {
   const unread = await review(true);
   assert.equal(unread.status, "no_output", JSON.stringify(unread));
   assert.equal((unread as { reason: string }).reason, "Read none of the 1 files left out of its prompt");
+});
+
+void test("a local review seat's committed view is bounded by the seat's deadline, not 30 seconds", async context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-view-budget-")));
+  const repo = join(scratch, "repo");
+  const seats = ["local", "approach", "stopped"];
+  context.after(() => {
+    for (const seat of seats) setViewDirectories(join(scratch, seat, "committed-view"), 0o700);
+    rmSync(scratch, { recursive: true, force: true });
+  });
+  for (const seat of seats) mkdirSync(join(scratch, seat));
+  const head = checkout(repo, [["a.ts", "export {};\n", "100644"]]);
+  const gate = Object.assign(((start) => Promise.resolve(start(() => {}))) satisfies SeatProcessGate,
+    { windowsPreparation: { deadline: Date.now() + 30_000, unverifiedDrain: () => assert.fail("Git drain unverified") } });
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  // Thirty seconds have already passed for anyone who asks for that limit.
+  context.mock.method(AbortSignal, "timeout", (ms: number) => ms === 30_000 ? AbortSignal.abort(new Error("30 seconds passed")) : timeout(ms));
+  const copy = (seat: string, everyFile: boolean, signal = new AbortController().signal) =>
+    createApproachView({ path: repo, commit: head }, join(scratch, seat), signal, gate,
+      () => assert.fail("Git drain unverified"), repo, undefined, undefined, { everyFile });
+  assert.equal((await copy("local", true)).commit, head);
+  await assert.rejects(() => copy("approach", false));
+  await assert.rejects(() => copy("stopped", true, AbortSignal.abort(new Error("seat deadline"))));
+});
+
+void test("a small file that shortens the notice is included before the patch is refused", () => {
+  const files = [committed("CLAUDE.md", 11, true), committed("asset.bin", 200_000, false, false)];
+  const spare = PROMPT_LIMIT - Buffer.byteLength(evidence(files, { patch: "" }).prompt);
+  const { prompt, leftOut } = evidence(files, { patch: "+".repeat(spare) });
+  assert.equal(Buffer.byteLength(prompt), PROMPT_LIMIT);
+  assert.deepEqual(leftOut.map(file => file.path), ["asset.bin"]);
+});
+
+void test("a path the pager denies as metadata is not listed as readable", async context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-denied-path-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const repo = join(scratch, "repo");
+  const base = checkout(repo);
+  const head = checkout(repo, [[".git./notes", "text\n", "100644"], ["plain", "text\n", "100644"]], base);
+  const snapshot = await createReviewSnapshot(repo, scratch, head, base, snapshotGitEnvironment(process.env),
+    Date.now() + 30_000, new AbortController().signal, "git");
+  assert.deepEqual(Object.fromEntries(snapshot.files.map(({ path, readable }) => [path, readable])), { ".git./notes": false, plain: true });
+  assert.equal(pageablePath("a/../b"), false);
+  assert.throws(() => safeResolve(repo, ".git./notes"), { message: "path is denied to the critic" });
+});
+
+void test("Muse is refused before its CLI is probed", async () => {
+  const steps: string[] = [];
+  const assemble = () => { steps.push("assemble"); return Promise.reject(new ReviewContextOverflow("too large")); };
+  const probe = () => { steps.push("probe"); return Promise.resolve(); };
+  await assert.rejects(() => evidenceAroundProbe("muse", assemble, probe), ReviewContextOverflow);
+  assert.deepEqual(steps.splice(0), ["assemble"]);
+  await assert.rejects(() => evidenceAroundProbe("codex", assemble, probe), ReviewContextOverflow);
+  assert.deepEqual(steps, ["probe", "assemble"]);
+});
+
+/** A signed-in Codex seat whose fake CLI calls the committed-view server it was given, then reviews with the answers. */
+async function servedSeat(context: TestContext, files: Parameters<typeof checkout>[1], calls: readonly object[], operatorRules?: string) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-served-seat-")));
+  const original = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
+  context.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const repo = join(root, "repo");
+  const base = checkout(repo, files);
+  const head = checkout(repo, [...files!, ["small.ts", "export {};\n", "100644"]], base);
+  const bin = join(root, "bin");
+  const authority = join(root, "authority");
+  for (const directory of [bin, authority]) mkdirSync(directory);
+  writeFileSync(join(authority, "auth.json"), "fixture", { mode: 0o600 });
+  const executable = join(bin, "codex");
+  writeFileSync(executable, `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const calls = ${JSON.stringify(calls)};
+if (args[0] === "--version") console.log("codex-cli 0.172.0");
+else if (args.includes("login")) console.log("Logged in using ChatGPT");
+else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+else if (args[0] === "exec") process.stdin.resume().on("end", () => {
+  const spec = args.find(arg => arg.startsWith("mcp_servers={committed_view="));
+  const [program, ...argv] = JSON.parse(spec.match(/args=(\\[.*\\]),required=true/)[1]);
+  const server = new (require("node:worker_threads").Worker)(program, { argv, stdin: true, stdout: true });
+  const answers = [];
+  const send = message => server.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+  require("node:readline").createInterface({ input: server.stdout }).on("line", line => {
+    const { id, result } = JSON.parse(line);
+    if (id === 0) return;
+    const call = calls[id - 1];
+    answers[id - 1] = result.content[0].text;
+    console.log(JSON.stringify({ type: "item.completed", item: { type: "mcp_tool_call", id: String(id), server: "committed_view",
+      tool: "read_file", status: result.isError ? "failed" : "completed", error: null, arguments: call } }));
+    if (Object.keys(answers).length < calls.length) return;
+    void server.terminate();
+    fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "The fixture read the left-out files.\\n" + answers.join("\\n") + "\\nAPPROVE" }));
+    console.log(JSON.stringify({ type: "turn.completed" }));
+  });
+  send({ id: 0, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fixture", version: "1" } } });
+  send({ method: "notifications/initialized" });
+  calls.forEach((input, index) => send({ id: index + 1, method: "tools/call", params: { name: "read_file", arguments: input } }));
+});
+`, { mode: 0o700 });
+  symlinkSync("/usr/bin/git", join(bin, "git"));
+  symlinkSync(process.execPath, join(bin, "node"));
+  Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
+  return (await launchSignedInReviewSeat({ repo, head, baseRef: base, kind: "codex", prompt: "Review fixture", ...(operatorRules !== undefined && { operatorRules }),
+    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree())).outcome;
+}
+
+void test("a signed-in seat pages the files left out of its prompt, metadata files included", { skip: process.platform === "win32" }, async context => {
+  const outcome = await servedSeat(context, [["AGENTS.md", "rules\n".repeat(30_000), "100644"], [".claude/notes.md", "kept note\n", "100644"]],
+    [{ path: "AGENTS.md", start_line: 30_000 }, { path: ".claude/notes.md" }]);
+  assert.equal(outcome.status, "reviewed", JSON.stringify(outcome));
+  const { text } = outcome as { text: string };
+  assert.match(text, /^\[lines 30000-30000 of 30000; end of file\]$/mu);
+  assert.match(text, /^kept note$/mu);
+});
+
+void test("a signed-in seat given operator rules is refused when a committed file holds their path", { skip: process.platform === "win32" }, async context => {
+  const outcome = await servedSeat(context, [[OPERATOR_RULES_PATH, "committed, not the operator's\n", "100644"]],
+    [{ path: OPERATOR_RULES_PATH }], "the operator's rules\n");
+  assert.deepEqual(outcome, { status: "unavailable", reason: "Operator rules unavailable" });
 });

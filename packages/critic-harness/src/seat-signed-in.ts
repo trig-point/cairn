@@ -97,9 +97,11 @@ function evidenceMode(binary: Binary, gateway: boolean): EvidenceRequest["mode"]
   return binary === "muse" ? "inline" : "select";
 }
 
-// Muse cannot open files, so its refusal comes before its CLI is probed.
-async function refuseBeforeProbe<Evidence>(binary: Binary, assemble: () => Promise<Evidence>): Promise<Evidence | undefined> {
-  return binary === "muse" ? assemble() : undefined;
+// Muse cannot open files, so its evidence is assembled, and refused, before its CLI is probed.
+export async function evidenceAroundProbe<Evidence>(binary: Binary, assemble: () => Promise<Evidence>, probe: () => Promise<void>): Promise<Evidence> {
+  const early = binary === "muse" ? { evidence: await assemble() } : undefined;
+  await probe();
+  return early ? early.evidence : assemble();
 }
 
 function result(outcome: SeatOutcome, timedOut = false): SignedInReviewResult {
@@ -250,7 +252,8 @@ async function seatView(discovery: SeatToolDiscovery | undefined, input: SignedI
   scratch: string, signal: AbortSignal, unverified: () => void, gate: SeatProcessGate | undefined, chunks?: readonly PatchChunk[]) {
   const view = discovery && await createApproachView({ path: repo, commit: input.head }, scratch, signal,
     gate ?? ungated, unverified, repo, input.operatorRules, chunks, { everyFile: !input.gateway });
-  if (input.gateway && !view?.operatorRules) throw new SeatUnavailable("Operator rules unavailable");
+  const rulesGiven = view !== undefined && input.operatorRules !== undefined;
+  if ((input.gateway || rulesGiven) && !view?.operatorRules) throw new SeatUnavailable("Operator rules unavailable");
   return view;
 }
 
@@ -363,16 +366,17 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
     const mode = evidenceMode(pin.command, gateway !== undefined);
     const compose = (snapshot: Awaited<ReturnType<typeof createReviewSnapshot>>) =>
       reviewPrompt(input, snapshot, toolNotice(profile.toolSurface, discovery, rulesOffered), rulesOffered, mode, gateway?.chunks);
-    step = "read the committed snapshot";
-    const early = await refuseBeforeProbe(pin.command, async () => compose(await loadSnapshot()));
-    step = "prepare and qualify the CLI";
     let cliVersion: string | undefined;
-    await qualifyCli(profile, pin.model, deadline, signal, input.qualificationGate ?? preparationGate, unverified, launcher.check,
-      reading => { cliVersion = reading.cliVersion; evidence.record(reading); });
-    if (gateway) await qualifyCodexGateway(profile, pin.model, pin.effort, signal, gateway.preparation, unverified);
-    evidence.publish();
-    step = "read the committed snapshot";
-    const { prompt, leftOut } = early ?? compose(gateway?.snapshot ?? await loadSnapshot());
+    const { prompt, leftOut } = await evidenceAroundProbe(pin.command, async () => {
+      step = "read the committed snapshot";
+      return compose(gateway?.snapshot ?? await loadSnapshot());
+    }, async () => {
+      step = "prepare and qualify the CLI";
+      await qualifyCli(profile, pin.model, deadline, signal, input.qualificationGate ?? preparationGate, unverified, launcher.check,
+        reading => { cliVersion = reading.cliVersion; evidence.record(reading); });
+      if (gateway) await qualifyCodexGateway(profile, pin.model, pin.effort, signal, gateway.preparation, unverified);
+      evidence.publish();
+    });
     step = "run the review";
     const launch = profile.review(pin.model, pin.effort, prompt);
     signal.throwIfAborted();

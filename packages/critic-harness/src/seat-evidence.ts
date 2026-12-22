@@ -93,16 +93,25 @@ function selectFiles(request: EvidenceRequest, ranked: readonly Candidate[], bou
     return { prompt: render(ranked.filter(file => included.has(file)), leftOut), boundary, leftOut };
   };
   let accepted = attempt();
-  if (request.patchOver !== undefined || Buffer.byteLength(accepted.prompt) > PROMPT_LIMIT) {
+  const empty = accepted;
+  const fits = () => Buffer.byteLength(accepted.prompt) <= PROMPT_LIMIT;
+  let used = Buffer.byteLength(request.patch);
+  // A small file can cost less than its line in the notice, so the smallest are tried before the patch is refused.
+  for (const file of [...ranked].sort((first, second) => first.size - second.size)) {
+    if (request.patchOver !== undefined || fits() || used + file.size > PROMPT_LIMIT) break;
+    included.add(file);
+    used += file.size;
+    accepted = attempt();
+  }
+  if (request.patchOver !== undefined || !fits()) {
     const patchBytes = Buffer.byteLength(request.patch);
-    const framing = request.patchOver === undefined ? Buffer.byteLength(accepted.prompt) - patchBytes
-      : Buffer.byteLength(render([], accepted.leftOut, "Committed patch:\n"));
+    const framing = request.patchOver === undefined ? Buffer.byteLength(empty.prompt) - patchBytes
+      : Buffer.byteLength(render([], empty.leftOut, "Committed patch:\n"));
     const size = request.patchOver === undefined ? `${patchBytes}` : `over ${request.patchOver}`;
     throw new ReviewContextOverflow(`Committed patch is ${size} bytes and the prompt has room for ${Math.max(0, PROMPT_LIMIT - framing)}`);
   }
-  let used = Buffer.byteLength(request.patch);
   for (const file of ranked) {
-    if (used + file.size > PROMPT_LIMIT) continue;
+    if (included.has(file) || used + file.size > PROMPT_LIMIT) continue;
     included.add(file);
     const next = attempt();
     if (Buffer.byteLength(next.prompt) > PROMPT_LIMIT) included.delete(file);

@@ -13,9 +13,17 @@ const CUT_MARK = " [line cut]\n";
 /** A read that failed; the committed-view server returns it as a tool error. */
 export class RepoReadFailure extends Error {}
 
+// Why the path is refused before the filesystem is asked, or undefined.
+function pathRefusal(path: string): string | undefined {
+  if (!path || path.length > 1_024 || path.includes("\0") || isAbsolute(path) || /^[a-z]:/iu.test(path)) return "invalid repo path";
+  const segments = path.split(/[\\/]/u);
+  if (segments.some(isMetadata)) return "path is denied to the critic";
+  return segments.includes("..") ? "path escapes the repo root" : undefined;
+}
+
 /** The path test the pager applies, shared with the list of files a seat is told it can read. */
 export function pageablePath(path: string): boolean {
-  return path !== "" && path.length <= 1_024 && !path.includes("\0") && !isAbsolute(path) && !/^[a-z]:/iu.test(path);
+  return pathRefusal(path) === undefined;
 }
 
 export function within(root: string, target: string): boolean {
@@ -29,12 +37,8 @@ function isMetadata(segment: string): boolean {
 }
 
 export function safeResolve(root: string, path: string): string {
-  if (!pageablePath(path)) {
-    throw new Error("invalid repo path");
-  }
-  const segments = path.split(/[\\/]/u);
-  if (segments.some(isMetadata)) throw new Error("path is denied to the critic");
-  if (segments.includes("..")) throw new Error("path escapes the repo root");
+  const refusal = pathRefusal(path);
+  if (refusal !== undefined) throw new Error(refusal);
   const candidate = resolve(root, path);
   if (!within(root, candidate)) throw new Error("path escapes the repo root");
   const canonical = realpathSync.native(candidate);
