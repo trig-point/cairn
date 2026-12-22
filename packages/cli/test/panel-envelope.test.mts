@@ -79,24 +79,19 @@ void test("fails an all-CLI panel without a reviewed majority", () => {
   }
 });
 
-void test("the full roster replaces Carbon with Neon and includes the Ergo observer", () => {
+void test("the full roster replaces Carbon with Neon and drops the Ergo seat", () => {
   const neon = defaultReviewPanelSeats.find(seat => seat.id === "gemini-4-neon");
-  const ergo = defaultReviewPanelSeats.find(seat => seat.id === "ergo-1.0-gw");
   assert.deepEqual(neon, {
     id: "gemini-4-neon", callerId: "gemini-4-neon", displayName: "Gemini 4 Neon",
     kind: "direct", provider: "gemini", model: "gemini-4-neon", effort: "xhigh", tokens: 65_536,
     transport: "agentic-harness", metered: true, pool: "dollars",
   });
-  assert.deepEqual(ergo, {
-    id: "ergo-1.0-gw", callerId: "ergo-1.0", displayName: "Ergo 1.0 (gateway)",
-    kind: "gateway", provider: "ergo", model: "ergo-1.0", effort: "default", tokens: 131_072, temperature: "omit",
-    transport: "agentic-harness", metered: true, pool: "gateway-budget", voteWeight: 0,
-  });
   assert.ok(reviewPanelRoster.every(seat => seat.id !== "gemini-4-carbon"));
+  assert.ok(reviewPanelRoster.every(seat => seat.id !== "ergo-1.0-gw"));
 });
 
-void test("the Ergo observer cannot give the panel a reviewed majority", () => {
-  const selectedSeatIds = ["codex-gpt-6.2-sol", "sonnet", "ergo-1.0-gw"];
+void test("an observer seat cannot give the panel a reviewed majority", () => {
+  const selectedSeatIds = ["codex-gpt-6.2-sol", "sonnet", "qwen3.8-gw"];
   const input = {
     targetBranch: "main", baseRef: "refs/remotes/origin/main", snapshot: null,
     selectedSeatIds, expectedSeats: selectedSeatIds.length,
