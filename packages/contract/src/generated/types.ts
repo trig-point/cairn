@@ -574,6 +574,7 @@ export type OperatorAskRunMessage = {
   askId: string;
   runId: string;
   updatedAt: string;
+  endedRunId?: string | undefined;
 };
 
 export type OperatorAskResultMessage = {

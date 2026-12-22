@@ -1265,6 +1265,8 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "operator.ask.run" },
       requestId: requestIdField, askId: askIdField, runId: askIdField, updatedAt: nonEmptyStringField,
+      // The run whose end the page showed. Only a click that names the latest run can start another.
+      endedRunId: { ...askIdField, optional: true },
     },
   },
   "operator.ask.result": {

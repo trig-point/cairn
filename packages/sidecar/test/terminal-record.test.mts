@@ -412,7 +412,7 @@ void test("every identifier a client message can carry has a decision about pane
     canonicalNodeId: "the corpus machine", memberIds: "rail group members, no pane action",
     agentName: "confirms the agent the agentId and paneId name", checkPane: "a yes or no, names no pane",
     operatorTerminalId: "a recorded terminal; terminal-view.ts checks the live operator itself",
-    askId: "an operator ask, names no pane", runId: "one click on an ask's Run; the sidecar makes the terminal ID",
+    askId: "an operator ask, names no pane", runId: "one click on an ask's Run; the sidecar makes the terminal ID", endedRunId: "an earlier click on the same ask",
   };
   assert.deepEqual([...found].sort(), Object.keys(decisions).sort());
 });

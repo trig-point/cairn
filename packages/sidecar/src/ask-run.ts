@@ -23,7 +23,6 @@ export type AskRunOptions = Readonly<{
   deadlineMs: number;
   diagnostics: (message: string) => void;
   timer?: FenceReadinessTimer | undefined;
-  nowMs?: (() => number) | undefined;
   monotonicNow?: MonotonicClock | undefined;
 }>;
 
@@ -33,6 +32,7 @@ const SLOW_AFTER_MS = 60_000;
 /** A run goes on without its page, so it acts under no page's owner ID. */
 const RUNNER = "ask-run";
 const CLOSE_BY_HAND = "Close this terminal in Herdr";
+const SIGNED_OUT = "Page closed or signed out";
 
 const unrefTimer: FenceReadinessTimer = (callback, delayMs) => {
   const timeout = setTimeout(callback, delayMs);
@@ -45,10 +45,10 @@ const reasonOf = (settlement: object): unknown => {
   return typeof reason === "object" && reason !== null && "code" in reason ? reason.code : reason;
 };
 
-type Click = Readonly<{ askId: string; runId: string; updatedAt: string }>;
+type Click = Readonly<{ askId: string; runId: string; updatedAt: string; endedRunId?: string | undefined }>;
 
 /** `command` is present only for a run this click created. */
-function beginRun(db: DatabaseSync, { askId, runId, updatedAt }: Click): Failure | { run: AskRun; command?: Command } {
+function beginRun(db: DatabaseSync, { askId, runId, updatedAt, endedRunId }: Click): Failure | { run: AskRun; command?: Command } {
   return askTransaction(db, () => {
     const repeated = findRun(db, askId, runId);
     if (repeated !== undefined) return { run: repeated };
@@ -61,7 +61,8 @@ function beginRun(db: DatabaseSync, { askId, runId, updatedAt }: Click): Failure
     const { command } = ask;
     if (command === undefined) return refuse("Ask has no command");
     const current = latestRun(db, askId);
-    if (current !== undefined && !runEnded(current)) return { run: current };
+    // A command runs again only for a click made after its page showed how the latest run ended.
+    if (current !== undefined && (current.runId !== endedRunId || !runEnded(current))) return { run: current };
     const run: AskRun = { askId, runId, terminalId: randomUUID(), nodeId: command.nodeId, state: "opening", close: "later" };
     saveRun(db, run);
     return { run, command };
@@ -76,6 +77,8 @@ export function createAskRuns(options: AskRunOptions) {
   const { record, protection, authority, terminal, diagnostics, timer = unrefTimer, monotonicNow = monotonicNowMs } = options;
   const timers = new Map<string, () => void>();
   const watchedSince = new Map<string, number>();
+  /** Why a run has to end as not started, kept until that is saved. */
+  const givingUp = new Map<string, string>();
   let closed = false;
 
   const database = (): DatabaseSync | undefined => closed ? undefined : options.database();
@@ -102,9 +105,15 @@ export function createAskRuns(options: AskRunOptions) {
     timers.get(terminalId)?.();
     timers.set(terminalId, timer(() => {
       timers.delete(terminalId);
-      void step(terminalId).catch((error: unknown) => { report(error); later(terminalId, SLOW_MS); });
+      void attempt(terminalId);
     }, delayMs));
   };
+
+  /** Never rejects: what fails, a full disk included, is tried again on the timer. */
+  const attempt = (terminalId: string): Promise<void> => step(terminalId).catch((error: unknown) => {
+    report(error);
+    later(terminalId, SLOW_MS);
+  });
 
   const watch = (terminalId: string) => {
     const since = watchedSince.get(terminalId) ?? monotonicNow();
@@ -131,6 +140,11 @@ export function createAskRuns(options: AskRunOptions) {
 
   /** The terminal is left alone: it is gone, or no close would reach it. */
   const end = (run: AskRun, note?: string) => { change(run, { state: "ended", close: "done", note }); };
+
+  async function notStarted(run: AskRun, note: string): Promise<void> {
+    givingUp.set(run.terminalId, note);
+    await finish(run, { state: "not-started", note });
+  }
 
   async function finish(run: AskRun, patch: Partial<AskRun>): Promise<void> {
     const next = change(run, { ...patch, close: "due" });
@@ -165,15 +179,18 @@ export function createAskRuns(options: AskRunOptions) {
     const run = db === undefined ? undefined : terminalRun(db, terminalId);
     if (run === undefined) return;
     if (run.close === "due") return closeTerminal(run);
+    // No timer runs while a launch works, so an "opening" row here is one whose launch gave up.
+    const note = givingUp.get(terminalId) ?? (run.state === "opening" ? "Terminal open failed" : undefined);
+    if (note !== undefined && !runEnded(run)) return notStarted(run, note);
     if (run.state === "sending" || run.state === "running") return read(run);
   }
 
   async function launch(run: AskRun, command: Command, requestId: string, context: RouterHandlerContext): Promise<void> {
-    const notStarted = (from: AskRun, note: string) => finish(from, { state: "not-started", note });
+    const unsent = (from: AskRun, note: string) => notStarted(from, live(context) ? note : SIGNED_OUT);
     const opened = await terminal.open({ id: run.terminalId, nodeId: run.nodeId, workingDirectory: command.folder, requestId }, context);
-    if ("code" in opened) return notStarted(run, opened.message);
+    if ("code" in opened) return unsent(run, opened.message);
     const { paneId, terminalId } = opened;
-    if (paneId === undefined || terminalId === undefined) return notStarted(run, "Terminal open not confirmed");
+    if (paneId === undefined || terminalId === undefined) return unsent(run, "Terminal open not confirmed");
     const nonce = randomUUID().replaceAll("-", "");
     // Written before the text goes out, so that no restart can type it a second time.
     const sending = change(run, { state: "sending", nonce });
@@ -184,24 +201,16 @@ export function createAskRuns(options: AskRunOptions) {
         const current = rowOf(run.terminalId);
         return live(context) && current?.paneId === paneId && current.terminalId === terminalId;
       } });
-    if (outcome.kind === "refused") return notStarted(sending, "Machine unavailable");
+    if (outcome.kind === "refused") return unsent(sending, "Machine unavailable");
     const { settlement } = await outcome.settled;
     if (settlement.outcome === "ok") {
-      if (!settlement.result.sent) return notStarted(sending, `No command line for ${settlement.result.shell}`);
+      if (!settlement.result.sent) return unsent(sending, `No command line for ${settlement.result.shell}`);
       change(sending, { state: "running" });
     } else if (settlement.outcome !== "unknown") {
       // A refusal proves the line unsent; "unknown" does not, and is watched.
-      return notStarted(sending, reasonOf(settlement) === "busy" ? "The shell was busy" : notSentText(settlement));
+      return unsent(sending, reasonOf(settlement) === "busy" ? "The shell was busy" : notSentText(settlement));
     }
     watch(run.terminalId);
-  }
-
-  /** A run that threw must still end: nothing else would look at it again. */
-  async function recover(terminalId: string, error: unknown): Promise<void> {
-    report(error);
-    const found = runOf(terminalId);
-    if (found?.state === "opening") return finish(found, { state: "not-started", note: "Terminal open failed" });
-    if (found !== undefined) later(terminalId, SLOW_MS);
   }
 
   const run: Extract<RouterDispositionTable["operator.ask.run"], { kind: "handler" }> = { kind: "handler", handle(message, context) {
@@ -217,7 +226,10 @@ export function createAskRuns(options: AskRunOptions) {
     const { command } = begun;
     if (command !== undefined) {
       // Not awaited: the page's later messages must not wait for a terminal to open.
-      void launch(begun.run, command, requestId, context).catch(error => recover(begun.run.terminalId, error));
+      void launch(begun.run, command, requestId, context).catch((error: unknown) => {
+        report(error);
+        return attempt(begun.run.terminalId);
+      });
     }
   } };
 
@@ -231,11 +243,16 @@ export function createAskRuns(options: AskRunOptions) {
     mayClose: (terminalId: string): boolean => runOf(terminalId)?.close === "due",
     /** Picks up what a stopped sidecar left. Nothing here types. */
     resume(): void {
-      const db = database();
-      if (db === undefined) return;
-      for (const found of unfinishedRuns(db)) {
-        if (found.state === "opening") change(found, { state: "not-started", close: "due", note: "Cairn restarted" });
-        later(found.terminalId, WATCH_MS);
+      // The sidecar starts even when its ask database cannot be opened.
+      try {
+        const db = database();
+        if (db === undefined) return;
+        for (const found of unfinishedRuns(db)) {
+          if (found.state === "opening") givingUp.set(found.terminalId, "Cairn restarted");
+          later(found.terminalId, WATCH_MS);
+        }
+      } catch (error: unknown) {
+        report(error);
       }
     },
     close(): void {

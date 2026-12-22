@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -72,7 +72,7 @@ function world(context: TestContext) {
     const asks = operatorAskDisposition(join(root, "asks.sqlite"), "https://127.0.0.1", true, undefined, undefined, () => true);
     const timers = new Map<() => void, number>();
     const runs = createAskRuns({ database: asks.openDatabase, record, protection, authority, terminal, deadlineMs: 50,
-      nowMs: () => clock.now, monotonicNow: () => clock.now, diagnostics: (message) => logs.push(message),
+      monotonicNow: () => clock.now, diagnostics: (message) => logs.push(message),
       timer: (expire, delayMs) => {
         const fire = () => { timers.delete(fire); expire(); };
         timers.set(fire, delayMs);
@@ -104,8 +104,9 @@ function world(context: TestContext) {
       const reply = await ask({ action: "post", id, crew: "build", title: "Push?", body: "Run it.", options: [], ...extra }, lane);
       return { id, updatedAt: String(reply.result!.ask!.updatedAt) };
     };
-    const run = (posted: { id: string; updatedAt: string }, runId: string, caller: object = operatorCaller) =>
-      call(runs.dispositions["operator.ask.run"], { type: "operator.ask.run", askId: posted.id, runId, updatedAt: posted.updatedAt }, caller);
+    const run = (posted: { id: string; updatedAt: string }, runId: string, caller: object = operatorCaller, endedRunId?: string) =>
+      call(runs.dispositions["operator.ask.run"], { type: "operator.ask.run", askId: posted.id, runId, updatedAt: posted.updatedAt,
+        ...(endedRunId === undefined ? {} : { endedRunId }) }, caller);
     const state = async (id: string, caller: object = lane) => (await ask({ action: "get", id }, caller)).result!.ask!.run as Reply | undefined;
     const type = async (recordId: string) => call(terminal.dispositions["terminal.keys"], { type: "terminal.keys", id: recordId, data: "ls" }, operatorCaller);
     /** Fires every armed timer once and lets the work it starts finish. */
@@ -122,7 +123,8 @@ function world(context: TestContext) {
   const signedIn = { value: true };
   const actions = () => sent.map(({ action }) => action);
   const count = (action: string) => actions().filter((name) => name === action).length;
-  return { start, sent, actions, count, answer, clock, logs, signedIn };
+  const breakDatabase = () => writeFileSync(join(root, "asks.sqlite"), "not a database ".repeat(100));
+  return { start, sent, actions, count, answer, clock, logs, signedIn, breakDatabase };
 }
 
 /** A clicked run whose terminal opened and whose line was answered by `line`. */
@@ -208,7 +210,7 @@ void test("CAI-6526: a second click joins the run, and a new run starts only aft
   state.answer("terminal.open", ok({ ...pane, paneId: "p2", terminalId: "t2" }));
   state.answer("terminal.run", sentLine);
   const next = randomUUID();
-  assert.equal((await sidecar.run(posted, next)).result!.run!.state, "opening");
+  assert.equal((await sidecar.run(posted, next, sidecar.operatorCaller, runId)).result!.run!.state, "opening");
   await settle();
   assert.deepEqual([state.count("terminal.open"), state.count("terminal.run"), (await sidecar.state(posted.id))!.id], [2, 2, next]);
 });
@@ -378,17 +380,23 @@ void test("CAI-6526: a replaced pane and a refused close say to close the termin
 });
 
 void test("CAI-6526: an answer or a withdrawal during a run leaves it to end and close", async (context) => {
-  const line = Promise.withResolvers<Reply>();
-  const state = await clicked(context, line.promise);
-  const { sidecar, posted } = state;
-  await sidecar.ask({ action: "answer", id: posted.id, updatedAt: posted.updatedAt, answer: "Yes" });
-  line.resolve(sentLine);
-  await settle();
-  state.answer("terminal.run.read", exitedWith(0));
-  state.answer("terminal.close", closedOk);
-  state.answer("terminal.list", gone);
-  await sidecar.tick();
-  assert.deepEqual([(await sidecar.state(posted.id))!.state, state.count("terminal.close")], ["exited", 1]);
+  const lane = { operatorAuthenticated: false, laneNodeId: NODE, laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
+  for (const name of ["answer", "withdraw"] as const) {
+    const line = Promise.withResolvers<Reply>();
+    const state = await clicked(context, line.promise);
+    const { sidecar, posted } = state;
+    const reply = name === "answer"
+      ? await sidecar.ask({ action: "answer", id: posted.id, updatedAt: posted.updatedAt, answer: "Yes" })
+      : await sidecar.ask({ action: "withdraw", id: posted.id }, lane);
+    assert.equal(reply.result?.ask?.status, name === "answer" ? "answered" : "withdrawn");
+    line.resolve(sentLine);
+    await settle();
+    state.answer("terminal.run.read", exitedWith(0));
+    state.answer("terminal.close", closedOk);
+    state.answer("terminal.list", gone);
+    await sidecar.tick();
+    assert.deepEqual([(await sidecar.state(posted.id))!.state, state.count("terminal.close")], ["exited", 1], name);
+  }
 });
 
 void test("CAI-6526: a sign-in that ends while the terminal opens types nothing", async (context) => {
@@ -405,6 +413,8 @@ void test("CAI-6526: a sign-in that ends while the terminal opens types nothing"
   open.resolve(ok(pane));
   await settle();
   assert.deepEqual([(await sidecar.state(posted.id))!.state, state.count("terminal.run"), state.count("terminal.close")], ["not-started", 0, 1]);
+  state.signedIn.value = true;
+  assert.equal((await sidecar.state(posted.id, sidecar.operatorCaller))!.note, "Page closed or signed out");
 });
 
 void test("CAI-6526: a launch that fails unexpectedly still ends the run", async (context) => {
@@ -416,4 +426,76 @@ void test("CAI-6526: a launch that fails unexpectedly still ends the run", async
   assert.equal((await sidecar.state(posted.id))!.state, "not-started");
   assert.equal(state.count("terminal.run"), 0);
   assert.deepEqual(sidecar.delays(), []);
+});
+
+/** Ends the run of a clicked state with exit code 0 and closes its terminal. */
+async function finishRun(state: Awaited<ReturnType<typeof clicked>>) {
+  state.answer("terminal.run.read", exitedWith(0));
+  state.answer("terminal.close", closedOk);
+  state.answer("terminal.list", gone);
+  await state.sidecar.tick();
+}
+
+void test("CAI-6526: a command runs again only for a click that names the run it saw end", async (context) => {
+  const state = await clicked(context);
+  const { sidecar, posted, runId } = state;
+  const joined = randomUUID();
+  assert.equal((await sidecar.run(posted, joined)).result!.run!.id, runId);
+  await finishRun(state);
+  for (const [name, click] of [["a second page's late click", randomUUID()], ["a late retry of a joined click", joined]] as const) {
+    assert.deepEqual((await sidecar.run(posted, click)).result!.run, { id: runId, state: "exited", exitCode: 0 }, name);
+  }
+  assert.equal(state.count("terminal.open"), 1);
+  state.answer("terminal.open", ok({ ...pane, paneId: "p2", terminalId: "t2" }));
+  state.answer("terminal.run", sentLine);
+  const next = randomUUID();
+  assert.equal((await sidecar.run(posted, next, sidecar.operatorCaller, runId)).result!.run!.state, "opening");
+  await settle();
+  await finishRun(state);
+  assert.equal((await sidecar.run(posted, randomUUID(), sidecar.operatorCaller, runId)).result!.run!.id, next, "a click that saw an older run");
+  assert.equal(state.count("terminal.run"), 2);
+});
+
+/** Writes to the ask database fail, as with a full disk, until it is turned off again. */
+const readOnly = (sidecar: Awaited<ReturnType<typeof clicked>>["sidecar"], on: boolean) =>
+  sidecar.asks.openDatabase()!.exec(`PRAGMA query_only = ${on ? "ON" : "OFF"}`);
+
+void test("CAI-6526: a run whose state cannot be saved is tried again and never typed again", async (context) => {
+  for (const [name, stuck, typed] of [["before the line", "opening", 0], ["after a refused line", "sending", 1]] as const) {
+    const state = world(context);
+    const sidecar = state.start();
+    const open = Promise.withResolvers<Reply>();
+    const line = Promise.withResolvers<Reply>();
+    state.answer("terminal.open", open.promise);
+    state.answer("terminal.run", line.promise);
+    const posted = await sidecar.post();
+    await sidecar.run(posted, randomUUID());
+    await settle();
+    if (typed === 1) {
+      open.resolve(ok(pane));
+      await settle();
+    }
+    readOnly(sidecar, true);
+    if (typed === 1) line.resolve(refused("busy"));
+    else open.resolve(ok(pane));
+    await settle();
+    await sidecar.tick();
+    // Read from the row: reading an ask takes a write transaction, which the read-only database refuses.
+    const saved = sidecar.asks.openDatabase()!.prepare("SELECT json_extract(record, '$.state') AS state FROM ask_runs").get();
+    assert.equal(saved?.state, stuck, name);
+    assert.deepEqual(sidecar.delays(), [5_000], name);
+    readOnly(sidecar, false);
+    state.answer("terminal.close", closedOk);
+    state.answer("terminal.list", gone);
+    await sidecar.tick();
+    assert.deepEqual([(await sidecar.state(posted.id))!.state, state.count("terminal.run"), state.count("terminal.close")], ["not-started", typed, 1], name);
+  }
+});
+
+void test("CAI-6526: a start with an ask database that cannot be opened reports it and goes on", (context) => {
+  const state = world(context);
+  state.breakDatabase();
+  const sidecar = state.start();
+  assert.doesNotThrow(() => sidecar.runs.resume());
+  assert.match(state.logs.join("\n"), /Ask run failed/u);
 });
