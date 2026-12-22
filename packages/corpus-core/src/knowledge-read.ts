@@ -3,7 +3,7 @@ import {knowledgeReadInputSchema, type KnowledgeReadInput} from "@cairn/contract
 import {CorpusWriteLockError, withCorpusWriteLock} from "@cairn/core";
 import {
 	deriveSubjectEstimate, describeTermMatch, findTopicByCorpusSlug, isTopicId, readTermFamiliarity, resolveSurfaceFormAs,
-	type IdentityState, type KnowledgeLogs, type TopicId,
+	type IdentityState, type KnowledgeLogs, type TermId, type TopicId,
 } from "@cairn/knowledge-model";
 
 import {shortHostname} from "./corpus-write-guard.ts";
@@ -16,6 +16,9 @@ import {auditLog} from "./stage.ts";
 
 // The wait blocks the server's event loop, so it stays far below the writers' wait.
 const LOCK_WAIT_MS = 1_000;
+const TOPIC_LIST_LIMIT = 200;
+// Far under the relay's reply cap, which also has to carry the answer itself.
+const TOPIC_LIST_BYTES = 64 * 1024;
 
 export const knowledgeReadConfig = {
 	title: "Read what the knowledge log says about a subject",
@@ -23,6 +26,7 @@ export const knowledgeReadConfig = {
 		"Returns level, confidence and retrievability as separate fields, with the operator's words as evidence; " +
 		"disagreeing readings return status \"conflict\" with each of them. " +
 		"A term also returns its familiarity. A no-data status means the log does not know: it is not a low level. " +
+		"list_topics adds the log's topics by name, to check whether an unknown subject is one of them. " +
 		"Writes nothing.",
 	// The whole schema, not its shape: the shape alone drops an unknown key instead of refusing it.
 	inputSchema: knowledgeReadInputSchema,
@@ -94,18 +98,78 @@ function answer(logs: KnowledgeLogs, input: KnowledgeReadInput, now: Date): obje
 	};
 }
 
+const redactText = (value: string) => redactSecrets(value).text;
+
+function namedTopic(state: IdentityState, topicId: TopicId) {
+	return {topicId, name: redactText(state.topics.get(topicId)!.displayName)};
+}
+
+function listTopics(state: IdentityState) {
+	const sorted = [...state.topics.values()]
+		.map(({id, displayName, corpusSlug, surfaceForms}) => ({
+			topicId: id, name: redactText(displayName), corpusSlug: corpusSlug === null ? null : redactText(corpusSlug),
+			otherNames: surfaceForms.map(redactText),
+		}))
+		.sort((left, right) => left.name.localeCompare(right.name, "en"));
+	const topics: typeof sorted = [];
+	let bytes = 0;
+	// A topic too large to fit is passed over, so it cannot empty the list behind it.
+	for (const topic of sorted) {
+		const size = Buffer.byteLength(JSON.stringify(topic), "utf8");
+		if (topics.length === TOPIC_LIST_LIMIT || bytes + size > TOPIC_LIST_BYTES) continue;
+		topics.push(topic);
+		bytes += size;
+	}
+	return {topics, topicsLeftOut: sorted.length - topics.length};
+}
+
+function matchTerms(state: IdentityState, name: string | undefined) {
+	if (name === undefined) return [];
+	const resolution = resolveSurfaceFormAs(state, name, "term");
+	const candidates = resolution.status === "match" ? [resolution.candidate]
+		: resolution.status === "ambiguous" ? resolution.candidates : [];
+	const byTerm = new Map<TermId, TopicId[]>();
+	for (const {id, termInTopic} of candidates) byTerm.set(id, [...byTerm.get(id) ?? [], termInTopic.topicId]);
+	return [...byTerm].map(([termId, topicIds]) => ({
+		termId, writtenForm: redactText(state.terms.get(termId)!.writtenForm),
+		topics: topicIds.map((topicId) => namedTopic(state, topicId)),
+	}));
+}
+
+function matchedTopicIds(state: IdentityState, input: KnowledgeReadInput): readonly TopicId[] {
+	const topic = matchTopic(state, input.topic);
+	if ("topicId" in topic) return [topic.topicId];
+	return "candidateTopicIds" in topic ? topic.candidateTopicIds : [];
+}
+
+function listing(state: IdentityState, input: KnowledgeReadInput): object {
+	return {
+		...listTopics(state),
+		termMatches: matchTerms(state, input.topic.name),
+		matchedTopics: matchedTopicIds(state, input).map((topicId) => namedTopic(state, topicId)),
+	};
+}
+
+function noKnowledgeLog(input: KnowledgeReadInput): object {
+	return {
+		status: "no-data", reason: "no-knowledge-log",
+		...(input.list_topics === true ? {topics: [], topicsLeftOut: 0, termMatches: [], matchedTopics: []} : {}),
+	};
+}
+
 /** Creates nothing: a missing folder or identity log is the normal state before the first statement. */
 async function readOnHost(root: string, input: KnowledgeReadInput): Promise<object> {
 	// The lock refuses a second holder in one process at once, so this process's own users queue for it.
 	return runInboxPromotion(() => withCorpusWriteLock(new NodeCorpusWriteLock({busyTimeoutMs: LOCK_WAIT_MS}), `${KNOWLEDGE_DIRECTORY}/`, async () => {
 		const directory = await assertKnowledgeDirectory(root);
-		if (!directory.exists) return {status: "no-data", reason: "no-knowledge-log"};
+		if (!directory.exists) return noKnowledgeLog(input);
 		const {paths, identityStore, calibrationStore, observationStore} = await knowledgeStores(directory.path);
-		if (await isMissing(paths.identity)) return {status: "no-data", reason: "no-knowledge-log"};
+		if (await isMissing(paths.identity)) return noKnowledgeLog(input);
 		const identityState = await identityStore.load();
 		const calibrationState = await calibrationStore.load(identityState);
 		const observationState = await observationStore.load();
-		return answer({identityState, calibrationState, observationState}, input, new Date());
+		const result = answer({identityState, calibrationState, observationState}, input, new Date());
+		return input.list_topics === true ? {...result, ...listing(identityState, input)} : result;
 	}, (error, resource) => auditLog({
 		ts: new Date().toISOString(), tool: "knowledge_read", source: "self-report", requested: resource, resolved: null,
 		sha256: null, outcome: "lock-release-failed", error: error instanceof Error ? error.name : "unknown",
