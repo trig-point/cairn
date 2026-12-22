@@ -7,6 +7,7 @@ import remarkGfm from "remark-gfm";
 import { rehypeImagesAsLinks, type ImagePolicy } from "../../shared/markdownImages.ts";
 import type { GlossarySource } from "../transport/index.ts";
 import { CodeBlockWithCopy } from "./CodeBlockCopy.tsx";
+import { codeSpanAddress, isGlossaryTerm } from "./codeSpans.ts";
 import { GlossaryTerm } from "./GlossaryPopover.tsx";
 import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "./localLinks.ts";
 import { markdownBudgetExceeded } from "./markdownBudget.ts";
@@ -45,6 +46,25 @@ function markInlineLinks(node: TreeNode): void {
     }
     markInlineLinks(child);
   }
+}
+
+function linkCodeAddresses(node: TreeNode): void {
+  if (node.children === undefined) return;
+  node.children = node.children.map((child) => {
+    // A fenced block stays as written, and a span inside a link already opens something.
+    if (child.type !== "element" || child.tagName === "pre" || child.tagName === "a") return child;
+    if (child.tagName !== "code") {
+      linkCodeAddresses(child);
+      return child;
+    }
+    const href = codeSpanAddress(textOf(child));
+    return href === undefined ? child : { type: "element", tagName: "a", properties: { href }, children: [child] };
+  });
+}
+
+// Runs after sanitize, so the only hrefs it adds are the ones codeSpanAddress allows.
+function rehypeCodeAddresses(): (tree: TreeNode) => void {
+  return linkCodeAddresses;
 }
 
 // A link inside running text keeps the line's height (WCAG 2.5.8's inline exception); a link alone on its line gets the 44 px touch floor.
@@ -94,7 +114,7 @@ function markGlossaryTerms(node: TreeNode, block: TreeNode | undefined): void {
     if (child.tagName === "pre" || child.tagName === "a") continue;
     if (child.tagName === "code") {
       const term = clipTerm(textOf(child).trim());
-      if (term.length > 0) {
+      if (isGlossaryTerm(textOf(child).trim())) {
         const context = block === undefined ? term : glossaryContext(textOf(block), term, textBefore(block, child) ?? "");
         child.properties = { ...child.properties, dataGlossaryTerm: term, dataGlossaryContext: context };
       }
@@ -133,6 +153,7 @@ const REHYPE_PLUGINS: Options["rehypePlugins"] = [
   rehypeLocalLinksAsText,
   rehypeAgentText,
   [rehypeSanitize, CHAT_SANITIZE_SCHEMA],
+  rehypeCodeAddresses,
   rehypeInlineLinks,
   rehypeGlossaryTerms,
 ];
@@ -215,7 +236,7 @@ function MarkdownBody({ text, render }: { text: string; render: (text: string) =
 
 export interface AgentMarkdownProps {
   readonly text: string;
-  /** Inline code becomes a glossary term only when this is given; Chat View passes it. */
+  /** Inline code that reads like a term gets a definition hover only when this is given; Chat View passes it. */
   readonly glossary?: GlossarySource | null | undefined;
   /** Replaces the markdown renderer; tests use it to make a render fail. */
   readonly renderMarkdown?: ((text: string) => ReactNode) | undefined;

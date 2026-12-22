@@ -4,19 +4,33 @@ import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
 
 export const KNOWLEDGE_RECORD_TEXT_BYTES = 16 * 1024;
 export const KNOWLEDGE_RECORD_UPGRADE_REQUIRED = "knowledge-record-upgrade-required";
+export const KNOWLEDGE_READ_UPGRADE_REQUIRED = "knowledge-read-upgrade-required";
 export const KNOWLEDGE_RESUBMIT = "Re-submit the same statement with a new operation_id.";
 
 const text = z.string().max(KNOWLEDGE_RECORD_TEXT_BYTES).refine(value => value.trim().length > 0);
 const knowledgeId = z.uuid().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu);
-const topic = z.strictObject({
+const identified = (value: {topic_id?: string | undefined; corpus_slug?: string | null | undefined; name?: string | undefined}) =>
+  value.topic_id !== undefined || value.corpus_slug != null || value.name !== undefined;
+const UNIDENTIFIED = {message: "Supply a topic ID, corpus slug, or name."};
+
+const topicIdentity = {
   topic_id: knowledgeId.optional().describe("The topic ID returned by an earlier write."),
   corpus_slug: z.string().max(256).regex(/^[a-z0-9][a-z0-9-]*$/u).nullable().optional(),
   name: text.optional(),
+};
+
+const topic = z.strictObject({
+  ...topicIdentity,
   surface_forms: z.array(text).max(32).optional(),
   new_topic_confirmed: z.boolean().optional().describe("True only if the operator also confirmed creating the topic."),
-}).refine(value => value.topic_id !== undefined || value.corpus_slug != null || value.name !== undefined, {
-  message: "Supply a topic ID, corpus slug, or name.",
+}).refine(identified, UNIDENTIFIED);
+
+export const knowledgeReadInputSchema = z.strictObject({
+  topic: z.strictObject(topicIdentity).refine(identified, UNIDENTIFIED),
+  written_form: text.optional().describe("A term as written in that topic."),
 });
+
+export type KnowledgeReadInput = z.infer<typeof knowledgeReadInputSchema>;
 
 const statement = z.strictObject({
   subject: z.discriminatedUnion("kind", [

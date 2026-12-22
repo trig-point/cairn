@@ -296,6 +296,7 @@ function acceptsCorpusWrite(leg: AdmittedLeg, frame: ConnectorCorpusWriteFrame):
 
 function applyPromptAndPlacementFlags(leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.hello" }>): void {
   if (frame.boundPrompt === true) leg.boundPrompt = true;
+  if (frame.terminals === true) leg.terminals = true;
   if (frame.managedPlacement === 1) leg.managedPlacement = 1;
 }
 
@@ -314,6 +315,7 @@ function actionCapabilitiesOf(frame: ConnectorHelloFrame): UplinkActionName[] {
     name !== "review-round.checkpoint" && name !== "bulk-move.hold" && name !== "review-round.write" && name !== "corpus.approval.read" && name !== "corpus.approval.save");
   const admitted: UplinkActionName[] = [...capabilities];
   if (frame.agentRename === true) admitted.push("agent.rename");
+  if (frame.terminals === true) admitted.push("terminal.open", "terminal.list");
   if (frame.reviewRoundWrite === true) admitted.push("review-round.write");
   if (frame.reviewRoundCheckpoint === REVIEW_ROUND_CHECKPOINT_VERSION) admitted.push("review-round.checkpoint");
   return admitted;
@@ -376,6 +378,7 @@ function projectGateway(gateway: GatewayChoice, geminiGateway: boolean): Gateway
 
 type AdmittedLeg = {
   knowledgeRecord: boolean;
+  knowledgeRead: boolean;
   directWriteReceipts?: true;
   reviewRoundReceiptLookup?: true;
   readonly id: string;
@@ -414,6 +417,7 @@ type AdmittedLeg = {
   managedRoutes?: ManagedRoutes | undefined;
   managedRouteCheck?: 1;
   boundPrompt?: true;
+  terminals?: true;
   managedPlacement?: 1;
   bulkMoveHold?: string | null;
   launchEnvironment: LaunchEnvironment | undefined;
@@ -692,6 +696,7 @@ class ObservationBridge implements PaneFrameSource {
         observationId: this.observationId,
         sessionId: this.target.sessionId,
         paneId: this.target.paneId,
+        ...(this.target.expectedTerminalId === undefined ? {} : { expectedTerminalId: this.target.expectedTerminalId }),
         ...(geometry === undefined ? {} : { geometry }),
       });
     }
@@ -748,7 +753,14 @@ class ObservationBridge implements PaneFrameSource {
     this.binding = undefined;
   }
 
+  /** The connector was never sent this open, so nothing may follow it there. */
+  public withhold(reason: string): void {
+    this.opened = false;
+    this.fail("observation-failed", reason);
+  }
+
   public resize(geometry: UplinkGeometry): void {
+    if (!this.opened) return;
     this.resolveConnection()?.send({
       type: "connector.observe.resize",
       observationId: this.observationId,
@@ -1357,7 +1369,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   }
 
   public open(target: PaneSourceTarget, maxFrameRingBytes: number): PaneSourceOpenResult {
-    const targetKey = `${target.nodeId} ${target.sessionId} ${target.paneId}`;
+    const targetKey = targetKeyOf(target);
     const existing = this.targets.get(targetKey);
     if (existing !== undefined) {
       return { kind: "opened", source: existing.bridge, ring: existing.ring };
@@ -1381,7 +1393,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
    * Re-observes an open target at a new geometry without replacing its stable source and ring.
    */
   public resizeObservation(target: PaneSourceTarget, geometry: UplinkGeometry): boolean {
-    const entry = this.targets.get(`${target.nodeId} ${target.sessionId} ${target.paneId}`);
+    const entry = this.targets.get(targetKeyOf(target));
     if (entry === undefined) {
       return false;
     }
@@ -1531,6 +1543,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       role: "unassigned",
       helloAccepted: false,
       knowledgeRecord: false,
+      knowledgeRead: false,
       protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       capabilities: [],
       grouping: undefined,
@@ -1597,6 +1610,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     if (frame.directWriteReceipts === true) leg.directWriteReceipts = true;
     else delete leg.directWriteReceipts;
     leg.knowledgeRecord = frame.knowledgeRecord === true;
+    leg.knowledgeRead = frame.knowledgeRead === true;
     leg.helloAccepted = true;
     leg.judgeHistory = frame.judgeHistory;
     this.loggedVersionMismatches.delete(leg.nodeId);
@@ -1686,6 +1700,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ...(leg.startLaunchProof === true ? { startLaunchProof: true as const } : {}),
       ...(leg.directWriteReceipts === true ? { directWriteReceipts: true as const } : {}),
       ...(leg.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
+      ...(leg.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
       ...(leg.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
       ...(judgeHistory ? { judgeHistory: true as const } : {}),
       protocolVersion: leg.protocolVersion,
@@ -2210,7 +2225,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private corpusServeHost(canonicalNodeId: string): CorpusReadHost | undefined {
     const host = this.connections.get(canonicalNodeId)?.leg;
     if (host === undefined) return undefined;
-    return { leg: host, send: (serve) => this.sendOn(host, serve) };
+    return { leg: host, readsKnowledge: host.knowledgeRead, send: (serve) => this.sendOn(host, serve) };
   }
 
   /**
@@ -2603,7 +2618,13 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       nodeId,
       leg,
       send: (frame) => {
-        this.sendOn(leg, frame);
+        const sendable = observeFrameForLeg(leg, frame);
+        if (sendable !== undefined) this.sendOn(leg, sendable);
+        // Only an observe.open is withheld; failing it now spares the viewer the baseline timeout.
+        else if (frame.type === "connector.observe.open") {
+          this.targetsByObservationId.get(singleUseObservationBase(frame.observationId) ?? frame.observationId)
+            ?.bridge.withhold(`Update Cairn on ${nodeId}`);
+        }
       },
     });
     this.providerUsage?.controlOpened(leg);
@@ -2694,6 +2715,16 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ...(frame.epochReason === undefined ? {} : { epochReason: frame.epochReason }),
     });
   }
+}
+
+/** Viewers that expect different terminals never share a stream. */
+function targetKeyOf({ nodeId, sessionId, paneId, expectedTerminalId }: PaneSourceTarget): string {
+  return `${nodeId} ${sessionId} ${paneId} ${expectedTerminalId ?? ""}`;
+}
+
+/** An older connector ignores an expected terminal and would stream whatever holds the pane, so it is not asked. */
+export function observeFrameForLeg(leg: Readonly<{ terminals?: true }>, frame: SidecarToConnectorFrame): SidecarToConnectorFrame | undefined {
+  return frame.type === "connector.observe.open" && frame.expectedTerminalId !== undefined && leg.terminals !== true ? undefined : frame;
 }
 
 export function sendActionOnLeg(

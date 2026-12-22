@@ -4,26 +4,6 @@ import { join } from "node:path";
 import { resolveHerdrSigningStateDirectory } from "@cairn/contract/config";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
-// Direct imports keep these cases in the Windows PR selection when uninstall sources change.
-import "../src/uninstall-herdr-signing.ts";
-import "../src/herdr-signing/mac-tools.ts";
-import "../src/install-shared-types.ts";
-import "../src/model-gateway-install.ts";
-import "../src/uninstall-mcp.ts";
-import "../src/uninstall-plan.ts";
-import "../src/uninstall-mux.ts";
-import "../src/uninstall-legacy-corpus.ts";
-import "../src/uninstall-gateway.ts";
-import "../src/model-gateway-runtime.ts";
-import "../src/uninstall-bootstrap.ts";
-import "../src/snapshot-key-marker.ts";
-import "../src/host-install-materials.ts";
-import "../src/corpus-init.ts";
-import "../src/uninstall-services.ts";
-import "../src/outside-command.ts";
-import "../src/setup-command-runner.ts";
-import "../src/uninstall-command.ts";
-import "../src/uninstall-receipt.ts";
 import { type Fixture, sandbox, uninstallContext, uninstall, put, SIGNING_HASH, LOGIN_KEYCHAIN, fakeSigningTools, plantRollbackRecord } from "./support/uninstall-fixture.mts";
 
 const IDENTITY_LINE = `Kept the keychain identity herdr local code signing (${SIGNING_HASH}). Remove it with: security delete-identity -Z ${SIGNING_HASH} '${LOGIN_KEYCHAIN}'`;

@@ -92,7 +92,7 @@ jobs:
     if: ${{ !cancelled() && inputs.runner-probe == '' && (inputs.windows-only || needs.select.outputs.run == 'true') }}
     needs: [select]
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -183,7 +183,7 @@ jobs:
       - name: Test by package
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         id: tests
-        timeout-minutes: 20
+        timeout-minutes: 12
         env:
           LEG_PACKAGES: ${{ matrix.packages }}
         run: |
@@ -193,7 +193,7 @@ jobs:
       - name: Gateway supervisor fixtures
         if: ${{ !cancelled() && matrix.rest && steps.build.outcome == 'success' }}
         id: gateway
-        timeout-minutes: 20
+        timeout-minutes: 12
         run: node scripts/nightly-triage.mts --execute "Gateway supervisor fixtures" scripts/run-package-tests.mts --import ./scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/test-file-progress.mts --test-reporter-destination=stdout packages/journeys/test/gateway-supervisor.test.mts
 
       - name: Save Turbo build outputs

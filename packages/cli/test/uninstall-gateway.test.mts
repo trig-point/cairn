@@ -7,21 +7,6 @@ import { CODEX_LB_IMAGE, TEAMCLAUDE_IMAGE } from "../src/model-gateway-install.t
 import { BALANCER_SIGN_OUT, discoverGateway } from "../src/uninstall-gateway.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
-// Direct imports keep these cases in the Windows PR selection when uninstall sources change.
-import "../src/herdr-signing/mac-tools.ts";
-import "../src/uninstall-mcp.ts";
-import "../src/uninstall-plan.ts";
-import "../src/uninstall-mux.ts";
-import "../src/uninstall-legacy-corpus.ts";
-import "../src/uninstall-bootstrap.ts";
-import "../src/snapshot-key-marker.ts";
-import "../src/host-install-materials.ts";
-import "../src/corpus-init.ts";
-import "../src/uninstall-services.ts";
-import "../src/outside-command.ts";
-import "../src/setup-command-runner.ts";
-import "../src/uninstall-command.ts";
-import "../src/uninstall-receipt.ts";
 import { type Fixture, sandbox, scratchHome, uninstallContext, uninstall, put, entryAt, fakeDocker } from "./support/uninstall-fixture.mts";
 
 async function gatewayHost(fixture: Fixture) {

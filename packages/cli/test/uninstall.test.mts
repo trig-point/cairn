@@ -15,24 +15,6 @@ import { type UninstallContext } from "../src/uninstall-plan.ts";
 import { legacyActionLines } from "./support/windows-task-definitions.mts";
 import { recordLauncherFiles } from "./support/windows-member-fixture.mts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
-// Direct imports keep these cases in the Windows PR selection when uninstall sources change.
-import "../src/herdr-signing/mac-tools.ts";
-import "../src/install-shared-types.ts";
-import "../src/model-gateway-install.ts";
-import "../src/uninstall-mcp.ts";
-import "../src/uninstall-mux.ts";
-import "../src/uninstall-legacy-corpus.ts";
-import "../src/uninstall-gateway.ts";
-import "../src/model-gateway-runtime.ts";
-import "../src/uninstall-bootstrap.ts";
-import "../src/snapshot-key-marker.ts";
-import "../src/host-install-materials.ts";
-import "../src/corpus-init.ts";
-import "../src/uninstall-services.ts";
-import "../src/outside-command.ts";
-import "../src/setup-command-runner.ts";
-import "../src/uninstall-command.ts";
-import "../src/uninstall-receipt.ts";
 import { request, sandbox, uninstallContext, uninstall, put, taskReading, herdrSockets, fakeGithub, plantCreated, ed25519PublicKey } from "./support/uninstall-fixture.mts";
 
 void test("uninstall removes the failed host upgrade snapshot and keeps a user backup", async () => sandbox(async (fixture) => {

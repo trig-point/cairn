@@ -3,6 +3,7 @@ import test, { after, before, type TestContext } from "node:test";
 import type { ReactNode } from "react";
 import { chromium, type Browser, type Page } from "playwright";
 
+import { codeSpanAddress, isGlossaryTerm } from "../src/features/chat/codeSpans.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
@@ -50,15 +51,29 @@ const MESSAGE = [
   "",
   `${FILLER}then \`${LONG_TERM}\` ends ${FILLER}`,
   "",
-  "See [`gh pr view`](https://localhost/docs/gh) for details.",
+  "See [`ripgrep`](https://localhost/docs/gh) for details.",
   "",
   "```sh",
-  "echo inside a block",
+  "echo",
   "```",
 ].join("\n");
 
-const ASTRAL_TERM = `${"y".repeat(79)}\u{1F600}z`;
+const ASTRAL_TERM = `${"y".repeat(79)}\u{1D400}z`;
 const REPEATED = `First \`dup\` here. ${FILLER}${FILLER}Second \`dup\` near the END.`;
+
+const DOCS = "https://localhost/docs";
+const LOCAL = "http://localhost:4000/status";
+const ADDRESSES = [
+  `Open \`${DOCS}\` for the steps.`,
+  "",
+  `\`${LOCAL}\``,
+  "",
+  "The `owner/repo` checkout shows `38 agents across 5 machines` and `14 active · 24 waiting` on `\\\\.\\pipe\\example-ipc-0` and `$TMPDIR/example-ipc-0`.",
+  "",
+  "Read [`https://localhost/shown`](https://localhost/target) first.",
+  "",
+  "Sign in at `https://someone:secret@localhost/` if asked.",
+].join("\n");
 
 let browser: Browser;
 
@@ -193,6 +208,30 @@ async function lastRequestId(page: Page): Promise<string> {
   const sent = await harness.sent(page);
   return sent.at(-1)?.requestId ?? "";
 }
+
+const SHAPES: ReadonlyArray<readonly [text: string, isTerm: boolean]> = [
+  ["EBUSY", true], ["npm ci", true], ["worktree", true], ["git rebase", true], ["useEffect", true],
+  ["windowsHide", true], ["--strict", true], ["idempotent", true], ["ELK", true], ["WebSocket", true],
+  ["https://localhost/docs", false], ["\\\\.\\pipe\\example-ipc-0", false], ["$TMPDIR/example-ipc-0", false],
+  ["src/index.ts", false], ["index.ts", false], ["owner/repo", false], ["ABC-1234", false], ["9dc8a0ee3", false],
+  ["v22.23.4", false], ["42", false], ["38 agents across 5 machines", false], ["14 active · 24 waiting", false],
+  ["View on GitHub", false], ["git worktree prune", false], ["name@localhost", false], ["afa4298", false],
+];
+
+void test("only a code span that reads like a term gets the definition hover", () => {
+  assert.deepEqual(SHAPES.map(([text]) => [text, isGlossaryTerm(text)]), SHAPES);
+});
+
+const ADDRESS_SHAPES: ReadonlyArray<readonly [text: string, address: string | undefined]> = [
+  ["https://localhost/docs", "https://localhost/docs"], ["http://localhost:4000/status", "http://localhost:4000/status"],
+  ["javascript:alert(1)", undefined], ["data:text/html,x", undefined], ["ftp://localhost/x", undefined],
+  ["https://someone:secret@localhost/", undefined], ["https://l\u043ecalhost/docs", undefined],
+  [" https://localhost/docs", undefined], ["https://localhost/docs ", undefined],
+];
+
+void test("only a web address that opens as written becomes a link", () => {
+  assert.deepEqual(ADDRESS_SHAPES.map(([text]) => [text, codeSpanAddress(text)]), ADDRESS_SHAPES);
+});
 
 void test("hover opens the popover after 250 ms of continuous hover; leaving sooner opens nothing", () => withPage(async (page) => {
   await term(page, 0).hover();
@@ -436,11 +475,29 @@ void test("inline code inside a fenced block or a link, or in a message with no 
     blockCode: document.querySelector("[data-test-surface=chat] pre code")?.outerHTML,
     plain: document.querySelector("[data-test-surface=plain] [data-chat-markdown]")?.innerHTML,
   }));
-  assert.deepEqual(marks.terms, ["EBUSY", "npm ci", LONG_TERM.slice(0, 80)]);
-  assert.equal(marks.blockCode, "<code class=\"language-sh\">echo inside a block\n</code>");
+  assert.deepEqual(marks.terms, ["EBUSY", "npm ci", LONG_TERM.slice(0, 80)], "addresses, paths, repository names and phrases are not terms");
+  assert.equal(marks.blockCode, "<code class=\"language-sh\">echo\n</code>");
   assert.equal(marks.plain, "<p>Run <code>pnpm test</code> now.</p>");
   const opened = page.context().waitForEvent("page");
-  await page.locator("[data-test-surface=chat] a code").click();
+  await page.locator("[data-test-surface=chat] a code").first().click();
   await (await opened).close();
   assert.equal((await harness.shown(page)).open, false, "a linked code span opens only its link");
-}));
+
+  const links = await page.locator("[data-test-surface=chat] a:has(> code)").evaluateAll((anchors) => anchors.slice(1).map((anchor) => (
+    [anchor.textContent, anchor.getAttribute("href"), anchor.getAttribute("target"), anchor.getAttribute("rel"), anchor.getAttribute("data-touch-exempt")])));
+  assert.deepEqual(links, [
+    [DOCS, DOCS, "_blank", "noopener noreferrer", "inline-link"],
+    [LOCAL, LOCAL, "_blank", "noopener noreferrer", null],
+    ["https://localhost/shown", "https://localhost/target", "_blank", "noopener noreferrer", "inline-link"],
+  ]);
+  await page.context().route("https://localhost/**", (route) => route.fulfill({ status: 200, contentType: "text/plain", body: "docs" }));
+  const address = page.locator(`[data-test-surface=chat] a[href="${DOCS}"] code`);
+  await address.hover();
+  await harness.advance(page, 250);
+  assert.equal((await harness.shown(page)).open, false, "an address has no popover");
+  const docs = page.context().waitForEvent("page");
+  await address.click();
+  const tab = await docs;
+  await tab.waitForURL(DOCS);
+  await tab.close();
+}, `\n\n${ADDRESSES}`));
