@@ -562,3 +562,115 @@ void test("CAI-6013: a retried PR keeps its priority against the later PRs alrea
   const reads = await read([MOVED_REF, waiting]);
   assert.deepEqual([outcomeOf(reads, MOVED_REF).result.outcome, failureOf(reads, waiting)], ["read", "request-budget"]);
 });
+
+/** Holds every call until released, so a test sees what is in flight. */
+function heldSetup(options: Parameters<typeof setup>[0] = {}, limit: Fields = {}) {
+  const releases: (() => void)[] = [];
+  const mock = setup({ ...options, respond: async (call) => {
+    const held = Promise.withResolvers<void>();
+    releases.push(held.resolve);
+    await held.promise;
+    return Response.json(answer(call, undefined, limit));
+  } });
+  /** Every step before a send is a resolved promise, so one turn of the event loop runs all of them. */
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const release = async (index: number) => { releases[index]!(); await settle(); };
+  const single = (number: number, signal = new AbortController().signal, owner = "trig-point") =>
+    mock.reader.sendCall(owner, { query: "query Single($number0: Int!) { rateLimit { cost } }", variables: { number0: number } }, signal);
+  return { ...mock, settle, release, single };
+}
+const sentNumbers = (calls: readonly Call[]) => calls.map((call) => call.variables.number0);
+const failureIn = (reply: Awaited<ReturnType<GitHubMergeReader["sendCall"]>>) => "failure" in reply ? reply.failure : null;
+
+void test("a single call asked for during a sweep of three chunks is sent after the chunk in progress and before the last one", async () => {
+  const { reader, calls, settle, release, single } = heldSetup({ caps: { aliasesPerCall: 1 } });
+  const sweep = reader.readMerges([cairn(2708), cairn(2710), cairn(2660)], new AbortController().signal);
+  await settle();
+  const lookup = single(99999999);
+  await settle();
+  assert.deepEqual(sentNumbers(calls), [2708]);
+  for (const index of [0, 1, 2, 3]) await release(index);
+  assert.deepEqual(sentNumbers(calls), [2708, 99999999, 2710, 2660]);
+  assert.equal(failureIn(await lookup), null);
+  assert.equal((await sweep).sends.length, 3);
+});
+
+void test("with the points window unknown, two calls for one owner go one after the other and both costs count against the share", async () => {
+  const { calls, settle, release, single, concurrent } = heldSetup({}, { cost: 5, limit: 100, remaining: 90 });
+  const first = single(1);
+  const second = single(2);
+  await settle();
+  assert.deepEqual(sentNumbers(calls), [1]);
+  await release(0);
+  await release(1);
+  assert.deepEqual([failureIn(await first), failureIn(await second), concurrent()], [null, null, 1]);
+  const third = single(3);
+  await settle();
+  assert.deepEqual(sentNumbers(calls), [1, 2]);
+  assert.equal(failureIn(await third), "points-budget");
+});
+
+void test("a waiting call the budget refuses is answered without being sent", async () => {
+  const { calls, settle, release, single } = heldSetup({}, { cost: 6, limit: 100, remaining: 90 });
+  const first = single(1);
+  const second = single(2);
+  await settle();
+  await release(0);
+  assert.deepEqual(sentNumbers(calls), [1]);
+  assert.deepEqual(await second, { failure: "points-budget", record: false });
+  await first;
+});
+
+void test("an aborted waiting call ends at once and sends nothing, and the call behind it waits for the one in flight and then goes", async () => {
+  const { calls, settle, release, single } = heldSetup();
+  const first = single(1);
+  const removal = new AbortController();
+  const abandoned = single(2, removal.signal);
+  const next = single(3);
+  await settle();
+  removal.abort();
+  assert.deepEqual(await abandoned, { failure: "aborted", record: false });
+  await settle();
+  assert.deepEqual(sentNumbers(calls), [1]);
+  await release(0);
+  await release(1);
+  assert.deepEqual(sentNumbers(calls), [1, 3]);
+  await Promise.all([first, next]);
+});
+
+void test("a send that throws frees its owner's slot", async () => {
+  let lookups = 0;
+  const { calls, settle, release, single } = heldSetup({ access: () => { if (lookups++ === 0) throw new Error("vault crashed"); return ready; } });
+  const failing = assert.rejects(single(1), /vault crashed/u);
+  const next = single(2);
+  await settle();
+  assert.deepEqual(sentNumbers(calls), [2]);
+  await release(0);
+  await Promise.all([failing, next]);
+});
+
+void test("two owners send at the same time", async () => {
+  const { calls, settle, release, single, concurrent } = heldSetup();
+  const both = [single(1), single(2, undefined, "contoso")];
+  await settle();
+  assert.deepEqual([sentNumbers(calls), concurrent()], [[1, 2], 2]);
+  await release(0);
+  await release(1);
+  await Promise.all(both);
+});
+
+void test("a credential rejected by a single call is not sent again by the sweep it went between", async () => {
+  const release = Promise.withResolvers<void>();
+  const { reader, calls } = setup({ caps: { aliasesPerCall: 1 }, respond: async (call, count) => {
+    if (count === 1) await release.promise;
+    return count === 2 ? new Response("{}", { status: 401 }) : Response.json(answer(call));
+  } });
+  const signal = new AbortController().signal;
+  const sweep = reader.readMerges([cairn(2708), cairn(2710)], signal);
+  await new Promise((resolve) => setImmediate(resolve));
+  const lookup = reader.sendCall("trig-point", { query: "query Single { rateLimit { cost } }", variables: {} }, signal);
+  release.resolve();
+  assert.equal(failureIn(await lookup), "no-access");
+  assert.equal(failureOf(await sweep, cairn(2710)), "no-access");
+  assert.equal(calls.length, 2);
+});
