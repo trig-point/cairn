@@ -172,9 +172,10 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
   - cairn #281 merged (9d579f307); done when jetragon reads back two rounds from the M5 after the next deploy.
 - [ ] 10.32 The Sonnet review judge keeps working after a Claude Code update, instead of staying off until someone edits its config (CAI-6585)
 - [x] 10.33 aidb-standalone: the Qwen review seat's readiness check has room to answer, so a healthy seat isn't marked "Reply token limit reached" (CAI-6584, aidb-standalone #1036 merged, 911a67bf4)
-- [ ] 10.34 agent-config: recording a panel round no longer loads the old review schema from aidb-standalone (CAI-6590)
+- [x] 10.34 agent-config: recording a panel round no longer loads the old review schema from aidb-standalone (CAI-6590, agent-config #673 merged, 840dc59)
 - [ ] 10.35 A live calibration of the review slots is not blocked by unrelated background jobs (CAI-6589)
   - Waits for its trigger: a calibration step that stays stopped because of an unrelated process.
+- [x] 10.36 agent-config: approach gates check what code does, acceptance runs keep out of live review state, and a review runner reports the votes as cast (CAI-6593, agent-config #675 merged, 286a35c)
 
 Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 blocks CAI-6191). Blockers outside this keel: CAI-4171 blocks 10.1, and so do CAI-6190 and CAI-6182, both Done (CAI-6182 is in Web V1 fast follows). Task 10.4 (CAI-6211) is a container with no PR of its own; its children 10.5 to 10.7 are each one PR or OPS item, and 10.6 waits on 10.5 and 10.7 on 10.6 as their Linear blocks relations say. Task 10.3 (CAI-6221) blocks CAI-5066 in Linear, so 7.5 now waits on 10.3. Task 10.12 waits on 10.6 (CAI-6227 blocks CAI-6245 in Linear). Task 10.18 waits on 10.24 (CAI-6559 blocks CAI-6479 in Linear). Tasks 10.26 to 10.32 move the review judge from Gemini to the Claude and Codex subscriptions (operator decision, Dec 22, 2026). 10.32 waits on 10.26, 10.28 waits on 10.26, 10.27, 10.31 and 10.32, 10.29 on 10.28, and 10.30 on 10.29. 10.30 also needs the Codex usage numbers (CAI-4333, in Web V1 fast follows).
 
@@ -300,7 +301,8 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.32", "ticket": "CAI-6585", "noPr": null, "dependsOn": ["10.26"], "complexity": "judgment", "gate": "none"},
     {"task": "10.33", "ticket": "CAI-6584", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none"},
     {"task": "10.34", "ticket": "CAI-6590", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none"},
-    {"task": "10.35", "ticket": "CAI-6589", "noPr": null, "dependsOn": ["10.10"], "complexity": "standard", "gate": "none"}
+    {"task": "10.35", "ticket": "CAI-6589", "noPr": null, "dependsOn": ["10.10"], "complexity": "standard", "gate": "none"},
+    {"task": "10.36", "ticket": "CAI-6593", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none"}
   ]
 }
 ```

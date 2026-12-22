@@ -150,7 +150,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 - [ ] 4.19 Taking Gemini out of the gateway removes its container, keys and install record (CAI-6555)
 
-  A machine's Gemini key revoke confirms within its time limit.
+  The volume goes with the container, because it holds the Google keys and the machine keys. Waits for 4.25.
 
 - [x] 4.20 Remove or replace a Gemini API key in the gateway with a command (CAI-6557, cairn #275 merged, ca2c86eea)
 
@@ -162,7 +162,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 - [ ] 4.22 The installer and setup accept `gemini` as a gateway kind, and a later upgrade keeps it (CAI-6558)
 
-  Last of this group. The refusal stays until 4.18 to 4.21 are in. Turning Gemini on in the live fleet is a separate operator step.
+  Last of this group. The refusal stays until 4.18 to 4.21 and 4.25 are in. Turning Gemini on in the live fleet is a separate operator step.
 
 - [x] 4.23 The paid review judge can use the gateway's Gemini balancer, chosen by a setting (CAI-6553); canceled in Linear, no PR
 
@@ -171,6 +171,10 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 - [ ] 4.24 agent-config: the prose checker and the auth check reach Gemini through the gateway (CAI-5269)
 
   The small callers alone. The Gemini seats stay out.
+
+- [ ] 4.25 Revoking a machine's Gemini key works while Gemini is deselected but still running, with fewer helper containers (CAI-6596)
+
+  Lands before 4.19. A machine's Gemini key revoke confirms within its time limit.
 
 ## 5. Muse lanes
 
@@ -348,12 +352,13 @@ Reuse CAI-4759 and CAI-4763 for the policy store and redemption. Preserve CAI-47
     { "task": "4.16", "ticket": "CAI-5989", "noPr": null, "dependsOn": ["4.8"], "complexity": "judgment", "gate": "none" },
     { "task": "4.17", "ticket": "CAI-6550", "noPr": null, "dependsOn": ["4.14"], "complexity": "standard", "gate": "none" },
     { "task": "4.18", "ticket": "CAI-6556", "noPr": null, "dependsOn": ["4.8"], "complexity": "standard", "gate": "none" },
-    { "task": "4.19", "ticket": "CAI-6555", "noPr": null, "dependsOn": ["4.8", "4.9"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.19", "ticket": "CAI-6555", "noPr": null, "dependsOn": ["4.8", "4.9", "4.25"], "complexity": "judgment", "gate": "none" },
     { "task": "4.20", "ticket": "CAI-6557", "noPr": null, "dependsOn": ["4.14", "4.17"], "complexity": "judgment", "gate": "none" },
     { "task": "4.21", "ticket": "CAI-5997", "noPr": null, "dependsOn": ["4.7", "6.6"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.22", "ticket": "CAI-6558", "noPr": null, "dependsOn": ["4.18", "4.19", "4.20", "4.21"], "complexity": "standard", "gate": "none" },
+    { "task": "4.22", "ticket": "CAI-6558", "noPr": null, "dependsOn": ["4.18", "4.19", "4.20", "4.21", "4.25"], "complexity": "standard", "gate": "none" },
     { "task": "4.23", "ticket": "CAI-6553", "noPr": null, "dependsOn": ["4.17"], "complexity": "judgment", "gate": "none" },
     { "task": "4.24", "ticket": "CAI-5269", "noPr": null, "dependsOn": ["4.13", "4.17", "4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.25", "ticket": "CAI-6596", "noPr": null, "dependsOn": ["4.8", "4.9"], "complexity": "judgment", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
