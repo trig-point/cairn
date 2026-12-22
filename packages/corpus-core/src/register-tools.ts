@@ -298,7 +298,7 @@ function registerTool<InputArgs extends z.ZodRawShape | z.ZodType>(
 	const readTool = CORPUS_READ_TOOL_NAMES.find((tool) => tool === name);
 	if (readTool === undefined || deps.forwardRead === undefined) return server.registerTool<z.ZodRawShape, InputArgs>(name, config, callback);
 	const routed = (async (...parameters: Parameters<ToolCallback<InputArgs>>) => {
-		const [input, extra] = parameters;
+		const [input] = parameters;
 		const args = input as Readonly<Record<string, unknown>>;
 		// Forward before local formatting, which would overwrite the host's source and build identity.
 		if (readTool !== undefined && deps.forwardRead !== undefined) {
@@ -312,7 +312,8 @@ function registerTool<InputArgs extends z.ZodRawShape | z.ZodType>(
 				return {...answer.result, content: answer.result.content.map((part) => ({...part, text: `build: ${BUILD_HASH} @ ${BUILD_TIME}\n${part.text}`}))};
 			}
 		}
-		return (callback as ToolCallback<z.ZodRawShape>)(args, extra);
+		const invoke = callback as (...values: typeof parameters) => ReturnType<ToolCallback<z.ZodRawShape>>;
+		return invoke(...parameters);
 	}) as ToolCallback<InputArgs>;
 	return server.registerTool<z.ZodRawShape, InputArgs>(name, config, routed);
 }
