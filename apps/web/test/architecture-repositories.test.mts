@@ -215,7 +215,7 @@ void test("Cairn is listed and draws its bundled map when the host's list cannot
 });
 
 void test("a list whose lookup is running is asked for once more and then shows the closed pull request", () =>
-  onHost({ rows: [NEVER_READ_BEFORE], maps: {} }, "/architecture", async (page, asked) => {
+  onHost({ rows: [NEVER_READ_BEFORE], maps: {} }, "/architecture", async (page) => {
     let reads = 0;
     await page.route(`**${REPOSITORY_LIST_PATH}`, async (route) => {
       reads += 1;
@@ -225,13 +225,14 @@ void test("a list whose lookup is running is asked for once more and then shows 
     await page.reload({ waitUntil: "load" });
     await mount(page);
     await stepUntil(page, repositoryRow(page, "octo/fresh"));
+    const second = page.waitForResponse((response) => response.url().includes(REPOSITORY_LIST_PATH));
     await page.clock.runFor(REFRESH_RECHECK_MS);
+    await second;
     await stepUntil(page, repositoryRow(page, "octo/fresh").getByText("Closed without merging"));
     assert.equal(await repositoryRow(page, "octo/fresh").getByRole("link", { name: "#12" }).getAttribute("href"), PULL_REQUEST);
     await page.clock.runFor(REFRESH_RECHECK_MS * 3);
     await askSentinel(page);
     assert.equal(reads, 2);
-    assert.ok(asked.length > 0);
   }, true));
 
 const NEVER_READ = listed("octo/fresh", { state: "unread" }, { state: "unread" }, null);

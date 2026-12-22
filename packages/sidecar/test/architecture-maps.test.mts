@@ -334,14 +334,16 @@ const found = (change: { open?: string; merged?: string; closed?: string } = {})
   ({ kind: "read", open: undefined, merged: undefined, closed: undefined, ...change });
 
 void test("each state of a row wins over the ones after it", async context => {
-  const { remote, looked, refreshed } = await setup(context);
+  const { maps, remote, row, refreshed } = await setup(context);
   remote.files = {};
   remote.pulls = found({ open: pull(3), merged: pull(2), closed: pull(1) });
   let release = () => {};
   remote.gate = new Promise(resolve => { release = resolve; });
-  const all = looked(0);
+  await maps.list();
+  while (remote.heads === 0) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual((await row()).onboarding, { state: "onboarding", step: "Pull request open", pullRequest: pull(3) });
   release();
-  assert.deepEqual((await all).onboarding, { state: "onboarding", step: "Pull request open", pullRequest: pull(3) });
+  await maps.settled();
   const merged = await setup(context);
   merged.remote.pulls = found({ merged: pull(2), closed: pull(1) });
   let finish = () => {};
@@ -427,7 +429,7 @@ void test("a read already running when a merge is seen does not end Reading map"
   while ((await row()).onboarding.state !== "onboarding") await new Promise(resolve => setImmediate(resolve));
   hold();
   releases[0]!();
-  while (remote.heads < 2) await new Promise(resolve => setImmediate(resolve));
+  while (remote.heads < 2 && (await row()).onboarding.state === "onboarding") await new Promise(resolve => setImmediate(resolve));
   const listed = await maps.list();
   assert.ok(listed.kind === "read");
   assert.deepEqual([listed.repositories[0]!.onboarding, listed.refreshing], [{ state: "onboarding", step: "Reading map" }, true]);

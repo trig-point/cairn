@@ -82,6 +82,7 @@ async function setup(context: TestContext, repository = REPOSITORY) {
     assert.ok(opened.kind === "map");
     const listed = await maps.list();
     assert.ok(listed.kind === "read");
+    await maps.settled();
     const stored = (await store.maps())?.get(repository);
     return { map: listed.repositories[0]!.map.state, commit: opened.response.commit, reason: stored?.failure?.reason };
   };
