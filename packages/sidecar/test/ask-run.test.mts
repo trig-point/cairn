@@ -129,9 +129,10 @@ function world(context: TestContext) {
   const count = (action: string) => actions().filter((name) => name === action).length;
   const filesHolding = (text: string) => readdirSync(root).filter((name) => readFileSync(join(root, name)).includes(text));
   const mode = (name: string) => statSync(join(root, name)).mode & 0o777;
+  const breakOutput = () => writeFileSync(join(root, "asks.sqlite.output"), "not a database ".repeat(100));
   const breakDatabase = () => writeFileSync(join(root, "asks.sqlite"), "not a database ".repeat(100));
   const repairDatabase = () => rmSync(join(root, "asks.sqlite"));
-  return { start, sent, actions, count, answer, clock, logs, signedIn, filesHolding, mode, breakDatabase, repairDatabase };
+  return { start, sent, actions, count, answer, clock, logs, signedIn, filesHolding, mode, breakOutput, breakDatabase, repairDatabase };
 }
 
 /** A clicked run whose terminal opened and whose line was answered by `line`. */
@@ -462,7 +463,29 @@ void test("CAI-6546: the output of a run goes to a live operator only, in a repl
   // The tracked-work backup copies the whole ask database.
   assert.equal(state.filesHolding("SECRET-OUTPUT").join(), "asks.sqlite.output");
   if (process.platform !== "win32") assert.equal(state.mode("asks.sqlite.output"), 0o600);
-  assert.equal((await sidecar.output(randomUUID())).message, "No output");
+  assert.equal((await sidecar.output(randomUUID())).message, "Output not kept");
+});
+
+void test("CAI-6546: a broken output file stops nothing but the output", async (context) => {
+  const state = world(context);
+  state.breakOutput();
+  const sidecar = state.start();
+  sidecar.runs.resume();
+  state.answer("terminal.open", ok(pane));
+  state.answer("terminal.run", sentLine);
+  const posted = await sidecar.post();
+  await sidecar.run(posted, randomUUID());
+  await settle();
+  state.answer("terminal.run.read", exitedWith(0));
+  state.answer("terminal.close", closedOk);
+  state.answer("terminal.list", gone);
+  await sidecar.tick();
+  const run = (await sidecar.state(posted.id))!;
+  assert.deepEqual([run.state, run.exitCode, state.count("terminal.close"), sidecar.record.rows(), sidecar.delays()], ["exited", 0, 1, [], []]);
+  // The router turns what a handler throws into an `internal` error.
+  await assert.rejects(sidecar.output(posted.id), /not a database/u);
+  const answer = await sidecar.ask({ action: "answer", id: posted.id, updatedAt: posted.updatedAt, answer: "Yes" });
+  assert.equal(answer.result?.ask?.status, "answered");
 });
 
 void test("CAI-6546: output is kept only while its ask is open", async (context) => {
@@ -474,7 +497,7 @@ void test("CAI-6546: output is kept only while its ask is open", async (context)
   for (const [name, settleAsk] of settlers) {
     const kept = await exited(context);
     await settleAsk(kept);
-    assert.equal((await kept.sidecar.output(kept.posted.id)).message, "No output", `${name}: removed`);
+    assert.equal((await kept.sidecar.output(kept.posted.id)).message, "Output not kept", `${name}: removed`);
     assert.deepEqual(kept.filesHolding("SECRET-OUTPUT"), [], `${name}: removed from the file`);
 
     const late = await exited(context, settleAsk);
@@ -488,7 +511,7 @@ void test("CAI-6546: a start removes output that a crash left behind a settled a
   const { posted } = state;
   // As a stop between the two files leaves it: the ask is settled, its output is not yet removed.
   state.sidecar.asks.openDatabase()!.prepare("UPDATE asks SET record = json_set(record, '$.status', 'answered') WHERE id = ?").run(posted.id);
-  assert.equal((await state.sidecar.output(posted.id)).message, "No output", "never served");
+  assert.equal((await state.sidecar.output(posted.id)).message, "Output not kept", "never served");
   state.sidecar.stop();
   state.start().runs.resume();
   assert.deepEqual(state.filesHolding("SECRET-OUTPUT"), []);

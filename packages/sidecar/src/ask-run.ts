@@ -131,7 +131,7 @@ export function createAskRuns(options: AskRunOptions) {
     const store = asks === undefined ? undefined : options.outputs();
     if (asks === undefined || store === undefined) return fail("internal", "Operator asks unavailable");
     const kept = askIsOpen(asks, askId) ? readOutput(store, askId) : undefined;
-    if (kept === undefined) return fail("not-found", "No output");
+    if (kept === undefined) return fail("not-found", "Output not kept");
     const exitCode = findRun(asks, askId, kept.runId)?.exitCode;
     context.send({ type: "operator.ask.result", requestId, result: { kind: "output", askId, ...kept, ...(exitCode === undefined ? {} : { exitCode }) } });
   } };
@@ -179,9 +179,14 @@ export function createAskRuns(options: AskRunOptions) {
 
   /** Output that arrives after the ask was settled is dropped. */
   function keepOutput({ askId, runId }: AskRun, output: string): void {
-    const asks = database();
-    const store = asks === undefined ? undefined : options.outputs();
-    if (asks !== undefined && store !== undefined && askIsOpen(asks, askId)) saveOutput(store, askId, runId, output);
+    // Only the output depends on this file: the exit code is stored and the terminal closed without it.
+    try {
+      const asks = database();
+      const store = asks === undefined ? undefined : options.outputs();
+      if (asks !== undefined && store !== undefined && askIsOpen(asks, askId)) saveOutput(store, askId, runId, output);
+    } catch (error: unknown) {
+      report(error);
+    }
   }
 
   async function read(run: AskRun): Promise<void> {
