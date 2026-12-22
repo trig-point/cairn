@@ -34,7 +34,7 @@ const search = (page: Page) => Object.fromEntries(new URL(page.url()).searchPara
 async function capture(page: Page, name: string): Promise<void> {
   if (screenshotDirectory === undefined || screenshotDirectory === "") return;
   await mkdir(screenshotDirectory, { recursive: true });
-  await page.screenshot({ path: join(screenshotDirectory, `${name}.png`) });
+  await page.screenshot({ path: join(screenshotDirectory, `${name}.png`), animations: "disabled" });
 }
 
 void test("the page opens Cairn and then the sidecar, selects a part, and restores the view after a reload", async () => {
@@ -290,11 +290,12 @@ void test("every card on a sectioned level lies inside its section canvas and sh
           description: description?.textContent ?? null,
           cut: description === null ? true : description.scrollHeight > description.clientHeight,
           chipsInside: frame !== undefined && chips !== undefined && chips.bottom <= frame.bottom + 1,
+          titleCut: Array.from(card.querySelectorAll<HTMLElement>(".diagram-card-title, .diagram-card-action")).some((part) => part.scrollWidth > part.clientWidth || (frame !== undefined && part.getBoundingClientRect().right > frame.right)),
         };
       }));
       assert.equal(cards.length, PROGRAMS_BOXES, when);
       assert.deepEqual(cards.filter((card) => card.description !== model.boxes.find((box) => box.id === card.id)?.description), [], when);
-      assert.deepEqual(cards.filter((card) => card.cut || !card.chipsInside).map((card) => card.id), [], `${when}: a description or chip is cut off`);
+      assert.deepEqual(cards.filter((card) => card.cut || card.titleCut || !card.chipsInside).map((card) => card.id), [], `${when}: a title, description or chip is cut off`);
       assert.deepEqual(cards.filter((card) => !card.inside).map((card) => card.id), [], `${when}: a card sits within 16 px of its canvas edge or past it`);
     };
     await checkCards("at 100 percent zoom");
@@ -386,6 +387,126 @@ void test("dragging inside a section pans that diagram and moves no section", as
     await index.getByRole("button", { name: /^3\./u }).click();
     await index.locator('button[aria-current="location"]').filter({ hasText: /^3\./u }).waitFor();
     assert.deepEqual(await tops(), before.tops);
+  } finally {
+    await context.close();
+  }
+});
+
+const levelCrumbs = (page: Page) => page.getByRole("navigation", { name: "Levels" });
+const panel = (page: Page) => page.getByRole("complementary", { name: "Details" });
+const atSearch = (page: Page, expected: Record<string, string>) => page.waitForURL((url) => JSON.stringify(Object.fromEntries(url.searchParams)) === JSON.stringify(expected));
+// The page draws the selected card's mark with a style rule, so the computed border is what shows it.
+const borderOf = (page: Page, id: string) => node(page, id).locator(".diagram-card").evaluate((card) => getComputedStyle(card).borderTopColor);
+
+void test("choosing a box with parts selects and marks it without opening it or fitting any diagram again", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openPrograms(page);
+    const marks = await fitMarks(page);
+    const plain = await borderOf(page, "sidecar");
+    await node(page, "sidecar").click();
+    await atSearch(page, { level: "cairn", box: "sidecar" });
+    await panel(page).getByRole("heading", { level: 2, name: "Sidecar" }).waitFor();
+    assert.notEqual(await borderOf(page, "sidecar"), plain);
+    await node(page, "connector").focus();
+    await page.keyboard.press("Enter");
+    await atSearch(page, { level: "cairn", box: "connector" });
+    await panel(page).getByRole("heading", { level: 2, name: "Connector" }).waitFor();
+    await settled(page);
+    assert.equal(await borderOf(page, "sidecar"), plain);
+    assert.deepEqual(await fitMarks(page), marks);
+    await capture(page, "selected-connector");
+  } finally {
+    await context.close();
+  }
+});
+
+for (const how of ["click", "Enter"] as const) {
+  void test(`the card's parts button opens the level on ${how}, and Back returns with that box selected`, async () => {
+    const context = await browser.newContext({ viewport: WINDOW });
+    const page = await context.newPage();
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    try {
+      await openPrograms(page);
+      const button = node(page, "sidecar").getByRole("button", { name: "View Sidecar parts" });
+      if (how === "click") await button.click();
+      else {
+        await button.focus();
+        await page.keyboard.press("Enter");
+      }
+      await node(page, "sidecar-web-server").waitFor();
+      await atSearch(page, { level: "sidecar" });
+      await page.goBack();
+      await atSearch(page, { level: "cairn", box: "sidecar" });
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+void test("switching tabs keeps the summary where it is, and Details is shown first", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openPrograms(page, "/architecture?level=cairn&box=sidecar");
+    const details = panel(page);
+    const summary = async () => ({
+      heading: await details.getByRole("heading", { level: 2 }).boundingBox(),
+      action: await details.getByRole("button", { name: "View Sidecar parts" }).boundingBox(),
+    });
+    const before = await summary();
+    assert.equal(await details.getByRole("tab", { selected: true }).textContent(), "Details");
+    await details.getByRole("region", { name: "Code" }).waitFor();
+    assert.equal(await details.getByRole("region", { name: "Out" }).count(), 0);
+    await capture(page, "sidecar-selected-details");
+    await details.getByRole("tab", { name: "Connections" }).click();
+    await details.getByRole("region", { name: "Out" }).waitFor();
+    await details.getByRole("region", { name: "In" }).waitFor();
+    assert.equal(await details.getByRole("region", { name: "Code" }).count(), 0);
+    assert.deepEqual(await summary(), before);
+    await capture(page, "sidecar-selected-connections");
+  } finally {
+    await context.close();
+  }
+});
+
+void test("the breadcrumb returns to the originating level with the box selected", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openPrograms(page, "/architecture?level=cairn&box=sidecar");
+    await panel(page).getByRole("button", { name: "View Sidecar parts" }).click();
+    await node(page, "sidecar-web-server").waitFor();
+    await capture(page, "sidecar-parts-level");
+    await levelCrumbs(page).getByRole("button", { name: "Cairn" }).click();
+    await atSearch(page, { level: "cairn", box: "sidecar" });
+    await panel(page).getByRole("heading", { level: 2, name: "Sidecar" }).waitFor();
+    await settled(page);
+    await capture(page, "back-on-programs");
+  } finally {
+    await context.close();
+  }
+});
+
+void test("a program opened as a stand-in keeps its own crumbs, and Back returns to the level it was opened from", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/architecture?level=sidecar`, { waitUntil: "load" });
+    await mount(page);
+    await node(page, "connector").getByRole("button", { name: "View Connector parts" }).click();
+    await atSearch(page, { level: "connector" });
+    await levelCrumbs(page).locator('[aria-current="page"]').filter({ hasText: "Connector" }).waitFor();
+    assert.deepEqual(await levelCrumbs(page).getByRole("button").allTextContents(), ["System", "Cairn"]);
+    await page.goBack();
+    await atSearch(page, { level: "sidecar", box: "connector" });
+    await panel(page).getByRole("heading", { level: 2, name: "Connector" }).waitFor();
   } finally {
     await context.close();
   }
