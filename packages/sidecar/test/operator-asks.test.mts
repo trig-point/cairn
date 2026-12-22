@@ -1594,3 +1594,14 @@ void test("two renames in one list give the same result in either member order",
     assert.deepEqual(rail.members(), [order]);
   }
 });
+
+void test("the agent under a member's latest name takes its place in either row order", async context => {
+  const rows = [bound(second, "chief"), bound(third, "boss")];
+  for (const listed of [rows, [...rows].reverse()]) {
+    const rail = await railHost(context, [bound(first, "boss")]);
+    rail.groups({ action: "replace", groups: [rail.group("build", first)] });
+    rail.list(bound(first, "chief"));
+    rail.list(...listed);
+    assert.deepEqual(rail.members(), [[second]]);
+  }
+});

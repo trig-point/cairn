@@ -8,7 +8,11 @@ import type { RouterDispositionTable, RouterHandlerContext } from "./router/rout
 type Groups = FleetRailGroupsSnapshotMessage["groups"];
 
 type Feed = Pick<FeedConsumer, "getRoster" | "absenceProvenFor" | "onRosterComplete">;
-type Memory = Readonly<{ id: string; node: string; name?: string | undefined; former?: string | undefined; replaced: readonly string[] }>;
+type Memory = Readonly<{
+  id: string; node: string; name?: string | undefined;
+  // A restart without a gap renames the old agent, which keeps running, and starts the new one under the old name.
+  former?: string | undefined; replaced: readonly string[];
+}>;
 /** What the host remembers is keyed by member ID and never leaves the host. */
 type Stored = Readonly<{ groups: Groups; memory: Map<string, Memory> }>;
 
@@ -74,18 +78,24 @@ function followRoster({ groups, memory }: Stored, feed: Feed): Stored {
   for (const { id, node, name } of seen) releaseName(memory, id, node, name);
   const newcomers = [...listed.values()].filter(agent => agent.topLevel && !members.has(agent.id));
   const successors = new Map<string, string>();
-  for (const { id, node, name } of newcomers) {
-    if (name === undefined || newcomers.some(other => other.id !== id && other.node === node && other.name === name)) continue;
-    const match = [...members].flatMap(member => memory.get(member) ?? []).find(known => {
-      if (known.node !== node || (known.name !== name && known.former !== name)) return false;
-      const holder = listed.get(known.id);
-      if (holder === undefined) return feed.absenceProvenFor(node);
-      return holder.name !== undefined && holder.name !== name;
-    });
-    if (match === undefined) continue;
-    successors.set(match.id, id);
-    members.delete(match.id);
-    memory.set(id, { id, node, name, replaced: [match.id, ...match.replaced].slice(0, REPLACED_IDS_KEPT) });
+  const waiting = new Set(newcomers);
+  // Every current name is matched before any former one, so row order never decides who gets a place.
+  for (const claim of ["name", "former"] as const) {
+    for (const newcomer of waiting) {
+      const { id, node, name } = newcomer;
+      if (name === undefined || newcomers.some(other => other.id !== id && other.node === node && other.name === name)) continue;
+      const match = [...members].flatMap(member => memory.get(member) ?? []).find(known => {
+        if (known.node !== node || known[claim] !== name) return false;
+        const holder = listed.get(known.id);
+        if (holder === undefined) return feed.absenceProvenFor(node);
+        return holder.name !== undefined && holder.name !== name;
+      });
+      if (match === undefined) continue;
+      successors.set(match.id, id);
+      members.delete(match.id);
+      waiting.delete(newcomer);
+      memory.set(id, { id, node, name, replaced: [match.id, ...match.replaced].slice(0, REPLACED_IDS_KEPT) });
+    }
   }
   return { memory, groups: groups.map(group => ({ ...group, memberIds: group.memberIds.map(id => successors.get(id) ?? id) })) };
 }
