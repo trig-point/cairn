@@ -182,6 +182,11 @@
     ],
     "reason": "stty and /bin/ps run only off win32; the run child sets windowsHide: !interactive, because an interactive setup must keep its console"
   },
+  "scripts/test-process-guard.mts": {
+    "count": 1,
+    "category": "forwards-options",
+    "reason": "countStarts wraps the launchers to count powershell.exe starts and passes each caller's options through unchanged, windowsHide included"
+  },
   "scripts/pre-push-affected-base.mts": {
     "count": 1,
     "category": "forwards-options",

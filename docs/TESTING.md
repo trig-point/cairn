@@ -169,6 +169,8 @@ A PR pulls them into Windows when it changes a listed file, or a source file in 
 
 Package tests run through `scripts/run-package-tests.mts` (node:test with a per-test timeout and a process guard) unless noted. On the Linux `build-test-*` jobs a package's `typecheck` runs in the same step as its tests; the Windows PR job and the macOS jobs run it as its own step first. The Windows nightly has no typecheck.
 
+On Windows the process guard counts the `powershell.exe` processes each test file starts. A file may start one. Share one PowerShell session between cases; a file that needs more has an entry with its exact count and a reason in `scripts/powershell-start-allowances.json`. More starts than allowed fails the file, and fewer prints a line asking you to lower the entry. It does not see starts made by a child Node process or any other child, by a shell command string that names PowerShell, or by an eval-string worker, and it does not run in Vitest or Playwright.
+
 | Package | Where the tests are | What they cover |
 |---|---|---|
 | `apps/web` | `apps/web/test`, plus stories under `apps/web/src` | The browser app: chat, the fleet rail and agent states, the session lease, answers, the architecture page and its model check. Many tests drive a real Chromium against a Vite server. Story tests visit Storybook stories. The `web-tests` job runs everything except story tests; `storybook` runs those |
