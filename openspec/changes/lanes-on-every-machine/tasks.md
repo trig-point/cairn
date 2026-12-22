@@ -76,8 +76,8 @@ Every open ticket in Linear project P-CAI-121 appears once below. Sections group
   - Judgment. Done (cairn #2892 merged). Child of CAI-5829 (a parent link, not an edge). Related to 1.45 (CAI-5833), 1.46 (CAI-5834) and 4.25 (CAI-5835), no edge.
 - [x] 1.45 CAI-5833 The host sidecar's real isolation check reports "not isolated", and publish, rollback and restore reach operator confirmation under the accepted lane gap with a one-line notice
   - Judgment. Done. Child of CAI-5829 (a parent link, not an edge). Related to CAI-5621, 1.44 (CAI-5832) and 4.25 (CAI-5835), no edge.
-- [ ] 1.46 CAI-5834 A member's agent profile store is created and synced from the host starting from an absent store, with no torn window and with rollback carried
-  - Judgment. Child of CAI-5829 (a parent link, not an edge). Related to 1.44 (CAI-5832) and 4.25 (CAI-5835), no edge.
+- [x] 1.46 CAI-5834 A member's agent profile store is created and synced from the host starting from an absent store, with no torn window and with rollback carried
+  - Judgment. Done (cairn #2897 merged, 3e8a2136d). Child of CAI-5829 (a parent link, not an edge). Related to 1.44 (CAI-5832) and 4.25 (CAI-5835), no edge.
 - [x] 1.47 CAI-5837 The composer's slash-command picker for a Gemini (agy) lane lists agy's built-in commands and the machine's user and workspace skills
   - Standard. Done (cairn #2788 merged, 760432f34), opened Dec 9 before the ticket existed. Related to 1.18 (CAI-5782) and 1.38 (CAI-5825), no edge.
 - [x] 1.48 CAI-5838 The top bar and fleet rail show a Gemini (agy) lane's model and effort, read from its transcript, launch flags and settings
@@ -214,13 +214,13 @@ Report path:
   - Canceled in Linear.
 - [x] 4.3 CAI-4966 OPS (no PR): WSL lanes report with cairn-report
   - Canceled in Linear.
-- [ ] 4.4 CAI-5896 A cairn-report to an idle orchestrator or director is delivered, instead of exit 6 "its input state is unknown" until the pane wakes
-  - Standard. Linear lists only related links (CAI-5380, 1.31 CAI-5805, CAI-6071); no edge.
+- [x] 4.4 CAI-5896 A cairn-report to an idle orchestrator or director is delivered, instead of exit 6 "its input state is unknown" until the pane wakes
+  - Standard. Done (agent-config #528 merged, 676fb7340). Linear lists only related links (CAI-5380, 1.31 CAI-5805, CAI-6071); no edge.
 
 Start-up screens:
 
-- [ ] 4.5 CAI-6242 On native Windows, a Codex lane on a native codex.exe with a plugin hook needing review gets the hook-trust flag and plugin switch-off, instead of the quote guard keeping the prompt (depends on: 4.9)
-  - Standard. Blocked by 4.9 (CAI-5194) in Linear. Related to CAI-5195 (Web V1 fast follows), no edge.
+- [x] 4.5 CAI-6242 On native Windows, a Codex lane on a native codex.exe with a plugin hook needing review gets the hook-trust flag and plugin switch-off, instead of the quote guard keeping the prompt (depends on: 4.9)
+  - Standard. Done (cairn #172 merged, 5bbb0d2ba). Blocked by 4.9 (CAI-5194) in Linear. Related to CAI-5195 (Web V1 fast follows), no edge.
 - [ ] 4.7 CAI-5496 The hourly sync keeps Codex trust for installer-owned hooks
 - [x] 4.8 CAI-4713 The agent-config installer leaves the Codex hooks it installs already trusted
 - [x] 4.9 CAI-5194 Managed Codex launches on Windows and the fallback start get the hook-trust check using the Herdr agent.start probe from CAI-6201
@@ -265,8 +265,8 @@ Lane start refusals:
 - [x] 4.27 CAI-6143 A web spawn or an unticketed lane start refuses while a searched machine's feed is down, instead of grouping under a namesake on another machine
   - Standard. Related to 1.61 (CAI-5920), no edge.
   - Done (cairn #3210 merged, 629d5c7).
-- [ ] 4.28 CAI-6146 SPIKE (no PR): why cairn lane start on the Windows host prints "brief not delivered" for a brief that was submitted
-  - Related to 4.17 (CAI-6094), no edge.
+- [x] 4.28 CAI-6146 SPIKE (no PR): why cairn lane start on the Windows host prints "brief not delivered" for a brief that was submitted
+  - Related to 4.17 (CAI-6094), no edge. Done: the investigation led to CAI-6306 (cairn #24 merged, 77e92d745).
 - [x] 4.29 CAI-6259 On native Windows, every agent start fails with internal because readSocketIdentity lstats Herdr's named pipe and gets EBUSY
   - Standard. Done (cairn #3184 merged, 591009228). Linear lists only related links; no edge.
 
@@ -288,7 +288,7 @@ Lane GitHub access:
   - Standard. Found in the CAI-6306 R1 panel; same file as 4.34, so it waits for it.
 - [ ] 4.37 CAI-6310 A managed cairn lane start's named-parent search refuses at a machine whose feed reopened but whose roster has not arrived (depends on: 4.33)
   - Standard. Split from CAI-6305: the CLI cannot see roster completeness in the plane's current replies, so this needs a reply field that tells an incomplete roster from a completed empty one.
-- [ ] 4.38 CAI-6332 cairn lane start returns as soon as its start watch settles, instead of waiting up to 4 s for the composer to empty (depends on: 4.34)
+- [ ] 4.38 CAI-6332 The check that a typed brief was submitted waits long enough for a long brief, and ends as soon as the lane has started (depends on: 4.34)
   - Standard. Follow-up from the CAI-6306 round 4 panel; same confirm loop as 4.34. Linear: CAI-6306 blocks CAI-6332.
 
 ## 5. Wave 5: after the prompt-handling tickets
@@ -307,8 +307,10 @@ Blockers outside this keel: CAI-5417 (a lane waiting on a permission prompt aler
   - Judgment. Linear lists no blockers.
 - [x] 6.2 CAI-6216 On macOS and Linux, the harness report reads each CLI from the pane's PATH and lists the service's other copies as alternates (CAI-5407 PR 2)
   - Done (cairn #3167 merged, ce8a235ce).
-- [ ] 6.3 CAI-6217 On native Windows, the hourly harness report reads each CLI from a pane and lists the service's other copies (CAI-5407 PR 3) (depends on: 6.2)
-- [ ] 6.4 CAI-6218 Cairn Web shows where each member's CLI reading came from and lists the other copies found (CAI-5407 PR 4) (depends on: 6.2)
+- [x] 6.3 CAI-6217 On native Windows, the hourly harness report reads each CLI from a pane and lists the service's other copies (CAI-5407 PR 3) (depends on: 6.2)
+  - Done (cairn #17 merged, 2b7d5b859).
+- [x] 6.4 CAI-6218 Cairn Web shows where each member's CLI reading came from and lists the other copies found (CAI-5407 PR 4) (depends on: 6.2)
+  - Done (cairn #16 merged, 38ed9b5ab).
 - [ ] 6.5 CAI-6251 Antigravity (agy) is a first-class CLI in the harness report: its version, path, source and other copies reach the Fleet versions panel (depends on: 6.3, 6.4)
   - Standard. Blocked by 6.3 (CAI-6217) and 6.4 (CAI-6218) in Linear.
 
@@ -334,8 +336,8 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
 - [ ] 8.4 CAI-6235 agent-config: every skill, director dispatch and plane-agent-check start lanes with cairn lane start (depends on: 8.2, 8.3)
 - [ ] 8.5 CAI-6236 agent-config: delete lane-start.mts and its tests (depends on: 8.4, 8.7)
 - [ ] 8.6 CAI-6237 Source cut: Cairn drops what it kept only for agent-config's lane-start.mts (depends on: 8.5)
-- [ ] 8.7 CAI-6301 The connector sets CAIRN_AGENT_KIND, CAIRN_PARENT_AGENT_ID and CLAUDE_CODE_AUTO_COMPACT_WINDOW at agent.start (depends on: 8.10)
-  - Standard. lane-start.mts sets the kind and parent today, so 8.5 deletes it only after the connector sets them.
+- [x] 8.7 CAI-6301 The connector sets CAIRN_AGENT_KIND and CLAUDE_CODE_AUTO_COMPACT_WINDOW at agent.start (depends on: 8.10)
+  - Standard. Done (cairn #9 merged, 6e1aa2c2e). lane-start.mts sets the kind today, so 8.5 deletes it only after the connector sets it. CAIRN_PARENT_AGENT_ID was dropped: nothing reads it, and the roster owns the parent.
 - [x] 8.8 CAI-6302 agent-config: lane-start.mts sets the same compaction window as the connector until it is deleted
   - Done (agent-config #617 merged, 812471c).
 - [ ] 8.9 CAI-6304 A web or CLI resume of a designated director starts it with CAIRN_AGENT_KIND=director (depends on: 8.7)
@@ -369,8 +371,8 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
   - Done (cairn #3130 merged, 6f49240ca).
 - [x] 11.2 CAI-6240 The lanes-on-every-machine keel has a row for every open ticket in Lanes of every kind on every machine
   - Done (cairn #3174 merged, e72cc3b4d).
-- [ ] 11.3 CAI-6283 The lanes-on-every-machine keel groups its tickets by workstream, not by the day they were added, and ticks every merged row
-  - Standard. Linear lists only related links; no edge.
+- [x] 11.3 CAI-6283 The lanes-on-every-machine keel groups its tickets by workstream, not by the day they were added, and ticks every merged row
+  - Standard. Done (cairn #3196 merged, f191a79cd). Linear lists only related links; no edge.
 
 ## Keel
 

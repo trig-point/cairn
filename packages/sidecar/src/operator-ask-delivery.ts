@@ -11,6 +11,10 @@ type AskFeed = Pick<FeedConsumer, "getRoster" | "locateSession" | "subscribe" | 
 const agentName = (agent: AgentStateMessage) => agent.agentName ?? agent.restoredName;
 const boundAgentId = (agent: AgentStateMessage) => agent.cairnAgentIdStatus === "bound" ? agent.cairnAgentId ?? undefined : undefined;
 
+/** How an ask's pane string names an agent: by its name or its pane ID. */
+export const namesAgent = (agent: AgentStateMessage, pane: string): boolean =>
+  agent.name === pane || agentName(agent) === pane || agent.paneId === pane;
+
 function activeTarget(feed: AskFeed, nodeId: string, target: AskTarget, occurrenceId?: string) {
   const completedOnly = occurrenceId !== undefined && feed.rosterGenerationFor(nodeId) !== undefined;
   const agents = feed.getRoster({ completedOnly }).filter(agent => agent.nodeId === nodeId).map(agent => agent.message);
@@ -205,8 +209,7 @@ export function askAnswerDelivery(
       return candidate?.occurrenceId === occurrenceId ? { ref: candidate.ref, label: candidate.name } : undefined;
     },
     resolve(nodeId, pane) {
-      const matches = feed.getRoster().filter(({ nodeId: node, message }) =>
-        node === nodeId && (message.name === pane || agentName(message) === pane || message.paneId === pane));
+      const matches = feed.getRoster().filter(({ nodeId: node, message }) => node === nodeId && namesAgent(message, pane));
       const target = matches.length === 1 ? matches[0]?.message : undefined;
       if (target === undefined) return undefined;
       if (target.sessionId == null) return "starting";

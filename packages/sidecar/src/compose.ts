@@ -27,6 +27,7 @@ import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, type DirectorDesignation } from "./operator-asks.ts";
 import { createAgentRolesDisposition, SenderIdentityStore, storedRoleLookup } from "./sender-identity.ts";
+import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { homedir } from "node:os";
@@ -1044,6 +1045,8 @@ async function composeStartedSidecar(
     readDesignatedDirector: () => readDesignatedDirector(),
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
+  const terminalRecord = new TerminalRecord({ path: `${statePath}.terminals.sqlite`, diagnostics });
+  const terminals: { current?: TerminalProtection } = {};
   let loggedDirectorReadFailure = false;
   let loggedParentRoleReadFailure = false;
   const readParentRoles = (): ReadonlyMap<string, AgentRole> => {
@@ -1104,7 +1107,10 @@ async function composeStartedSidecar(
     fleetSettingsFor: (nodeId: string) => uplink?.fleetSettingsFor(nodeId),
     harnessFor: harnessStatus.harnessFor,
     slashCommandsFor: (nodeId: string) => uplink?.slashCommandsFor(nodeId),
-    onAvailabilityChange: () => harnessStatus.inputsChanged(),
+    onAvailabilityChange: (nodeId) => {
+      harnessStatus.inputsChanged();
+      void terminals.current?.reconcile(nodeId);
+    },
     fleetDefaultsSourceFor: (nodeId: string) => nodeId === config.daemon.nodeId ? fleetDefaultsSource?.status() : undefined,
     onDiagnostic: diagnostics,
     question: {
@@ -1253,6 +1259,7 @@ async function composeStartedSidecar(
       fleetDefaultsSource?.close();
       consumer.close();
       turnCheckpoint.close();
+      terminalRecord.close();
       throw new FleetCompositionError(`the fleet registry could not be loaded: ${initialLoad.reason}`);
     }
     // The store remembers admissions across a restart, so a machine carried unchanged or rotated
@@ -1446,6 +1453,7 @@ async function composeStartedSidecar(
     fenceReadinessClock: options.fenceReadinessClock,
   });
   uplink?.useSpawnRelay(new SpawnRelay({ spawn: spawnHandler, input: inputHandler, feed: consumer, leases, onDiagnostic: diagnostics,
+    parentAllowed: (nodeId, paneId) => terminals.current?.paneOpenToOthers(nodeId, paneId, "a named parent") === true,
     canarySpawnRoot: config.connector?.paths.spawnRoot,
     readSpawnProfile,
     observer: composedInputObserver({ config, daemonClient, uplink, machineAuthority }),
@@ -1542,6 +1550,12 @@ async function composeStartedSidecar(
     transcriptReader: transcripts.reader,
     ...composedGlossary(config, cairnStateDirectory, diagnostics),
   });
+  const paneProtection = new TerminalProtection({ record: terminalRecord, feed: consumer, authority: machineAuthority,
+    holdsLiveOperator: ownerId => controller.holdsLiveOperator(ownerId), diagnostics,
+    listDeadlineMs: config.input.recentReadDeadlineMilliseconds });
+  terminals.current = paneProtection;
+  machineAuthority.usePaneWriteCheck((nodeId, paneId, ownerId) => paneProtection.writeAllowed(nodeId, paneId, ownerId));
+  consumer.onPaneEnded(event => { void paneProtection.reconcile(event.nodeId); });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, timer: options.fenceReadinessTimer });
   let acceptingUsage = true;
   const askOrigin = configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname);
@@ -1640,6 +1654,7 @@ async function composeStartedSidecar(
       nodeId => uplink?.laneCredentialsFor(nodeId, admittedGeneration(nodeId)),
     ),
     pendingJoins,
+    paneRefusal: (message, context) => paneProtection.requestRefusal(message, context),
     nodeIdDefault: config.daemon.nodeId,
     diagnostics,
     monotonicNow: options.fenceReadinessClock,
@@ -1737,6 +1752,7 @@ async function composeStartedSidecar(
     rulings.close();
     asks.close();
     senderIdentity.close();
+    terminalRecord.close();
     await trackedWork.stop();
     await uplink?.close();
     router.close();
@@ -1792,6 +1808,7 @@ async function composeStartedSidecar(
         rulings.close();
         asks.close();
         senderIdentity.close();
+        terminalRecord.close();
         clearInterval(loadTimer);
         hostPushChecks.close();
         stopActionsPoll();

@@ -1434,3 +1434,41 @@ void test("gemini resume reads a daemon-returned agy antigravity_cli agent_sessi
   }, 0);
   assert.equal(harness.daemon.sessionReports.length, 0);
 });
+
+type RoleRow = Readonly<{ saved: "unrecorded" | "no settings" | Readonly<Record<string, unknown>>; wire: Readonly<Record<string, unknown>>;
+  kind: string; record: Readonly<Record<string, unknown>>; diagnostic?: string }>;
+const ROLE_MODEL = { model: "opus", effort: "high" } as const;
+// Written by hand from the CAI-6301 role rule: a wire role wins, an absent one takes the saved role, and unknown uses the name rule.
+const roleRows: ReadonlyArray<readonly [string, RoleRow]> = [
+  ["a wire role wins over the saved one", { saved: { agentRole: "orchestrator" }, wire: { agentRole: "director" }, kind: "director",
+    record: { agentRole: "director" } }],
+  ["a null wire role is none and uses the name rule", { saved: { agentRole: "director" }, wire: { agentRole: null }, kind: "lane",
+    record: { agentRole: null } }],
+  ["an absent wire role takes the saved one", { saved: { agentRole: "director" }, wire: {}, kind: "director", record: { agentRole: "director" } }],
+  ["a saved none role uses the name rule without a diagnostic", { saved: { agentRole: null }, wire: {}, kind: "lane", record: { agentRole: null } }],
+  ["saved settings without a role are unknown", { saved: {}, wire: {}, kind: "lane", record: {},
+    diagnostic: "Saved role unavailable for resume-claude (not saved). Using the role its name implies." }],
+  ["a record without settings is unknown", { saved: "no settings", wire: {}, kind: "lane", record: {},
+    diagnostic: "Saved role unavailable for resume-claude (no settings). Using the role its name implies." }],
+  ["an unrecorded conversation is unknown", { saved: "unrecorded", wire: {}, kind: "lane", record: {},
+    diagnostic: "Saved role unavailable for resume-claude (unrecorded). Using the role its name implies." }],
+];
+
+for (const [title, row] of roleRows) {
+  void test(`resume role: ${title}`, async (context) => {
+    const harness = await world(context, { gatewayMember: "configured", githubLane: true });
+    if (row.saved !== "unrecorded") {
+      const settings = row.saved === "no settings" ? {} : { launchSettings: { permissionMode: "default", ...row.saved } };
+      assert.equal((await recordAgentIdentity(harness.path, keptIdentity("claude", {
+        launchPaneId: "w1:p1", launchId: KEPT_ID, launchTerminalId: "term-before", ...settings,
+      } as Partial<AgentIdentityRecord>), [])).kind, "recorded");
+    }
+    harness.receive(startPayload("claude", { workingDirectory: harness.directory, resumeSessionId: SESSION, ...ROLE_MODEL, ...row.wire }));
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+    const kind = /export CAIRN_AGENT_KIND='?([\w-]*)'?;/u.exec(harness.daemon.shellInputs.join("\n"))?.[1];
+    const [record] = await harness.records();
+    assert.deepEqual({ kind, settings: record?.launchSettings, diagnostics: harness.diagnostics.filter(line => line.startsWith("Saved role")) },
+      { kind: row.kind, settings: { permissionMode: "default", ...ROLE_MODEL, ...row.record }, diagnostics: row.diagnostic === undefined ? [] : [row.diagnostic] });
+  });
+}

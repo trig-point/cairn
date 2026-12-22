@@ -4,8 +4,7 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 
-import type { GroupedArchitectureModel } from "../../src/features/architecture/model.ts";
-import { checkArchitectureModel, describeCheckedModel } from "../../src/features/architecture/model-check.ts";
+import { checkArchitectureModel, describeCheckedModel, type GroupedArchitectureModel } from "@cairn/contract/architecture";
 
 const MISSING_FILE_CODES = new Set(["ENOENT", "ENOTDIR", "EISDIR"]);
 

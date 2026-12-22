@@ -443,6 +443,13 @@ void test("committed-view streams accept only approved repository tools", () => 
     assert.equal(codex.finish(exit).status, allowed ? "no_output" : "unavailable");
     assert.equal(claude.finish(exit).status, allowed ? "no_output" : "unavailable");
   }
+  const loaded = captureSeatOutput("claude", "fixture-model", "", true);
+  loaded.record(JSON.stringify({ type: "system", subtype: "init", tools: [], mcp_servers: [{ name: "other_view" }], skills: ["review"],
+    plugins: [{ name: "cc-plugin-new", source: "cc-plugin-new\u001b\n\u202e@builtin" }, { name: "x".repeat(99) }, "third", "fourth"] }));
+  assert.deepEqual(loaded.finish(exit), { status: "unavailable",
+    reason: `CLI tool configuration is unqualified: plugin cc-plugin-new@builtin, plugin ${"x".repeat(64)}, plugin third, plugin fourth, skill review, and 1 more` });
+  const silent = captureSeatOutput("claude", "fixture-model", "", viewToolNames);
+  assert.deepEqual(silent.finish(exit), { status: "unavailable", reason: "CLI tool configuration is unqualified: missing start event" });
 });
 void test("CLI seats are offered exactly the five read-only tools and no write tool", { skip: process.platform === "win32" }, context => {
   const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-cli-tools-")));
@@ -1245,7 +1252,7 @@ void test("rejects CLI startup tool drift and keeps Muse review context private"
   capture.record('{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[],"plugins":[],"skills":[]}');
   capture.record('{"type":"result","is_error":false,"result":"A substantive review can appear alongside an unexpected tool.","modelUsage":{"claude-sonnet-5-5":{}}}');
   assert.deepEqual(capture.finish({ code: 0, diagnostic: "", droppedRow: false }),
-    { status: "unavailable", reason: "CLI tool configuration is unqualified" });
+    { status: "unavailable", reason: "CLI tool configuration is unqualified: tool Read" });
   const lost = captureSeatOutput("codex", "gpt-6.2-sol", "", true);
   lost.record('{"type":"turn.completed","usage":{}}');
   assert.equal(lost.finish({ code: 0, diagnostic: "", droppedRow: true }).status, "unavailable");
@@ -1260,7 +1267,8 @@ void test("rejects CLI startup tool drift and keeps Muse review context private"
     assert.equal(unexpected.finish({ code: 0, diagnostic: "", droppedRow: false }).status, "unavailable");
   }
   const absentInit = captureSeatOutput("claude", "fixture-model", "", true);
-  assert.equal(absentInit.finish({ code: 0, diagnostic: "", droppedRow: false }).status, "unavailable");
+  assert.deepEqual(absentInit.finish({ code: 0, diagnostic: "", droppedRow: false }),
+    { status: "unavailable", reason: "CLI tool configuration is unqualified: missing start event" });
 });
 
 const signedInSeatOptions = {
@@ -2562,7 +2570,7 @@ require("node:fs").watch(__dirname, () => {});
       "--setting-sources", "", "--disable-slash-commands", "--settings", JSON.stringify({
         disableAllHooks: true, enableAllProjectMcpServers: false, enabledPlugins: {
           "cc-plugin-agents-md@builtin": false, "cc-plugin-privacy@builtin": false, "cc-plugin-plugin-authoring@builtin": false,
-          "cc-plugin-verbs@builtin": false,
+          "cc-plugin-verbs@builtin": false, "cc-plugin-flag-gate@builtin": false, "cc-plugin-flag@builtin": false,
         },
       }),
       "--no-session-persistence", "--output-format", "stream-json", "--verbose"]);

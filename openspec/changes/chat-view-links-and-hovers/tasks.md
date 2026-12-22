@@ -6,7 +6,8 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
 
 - [x] 1.1 Show definitions only on terms, and make web addresses in code text links
   Landed in #157.
-- [ ] 1.2 Decide in one ordered list what each piece of agent text becomes
+- [x] 1.2 Decide in one ordered list what each piece of agent text becomes
+  Landed in #161.
   The passes for paths, web addresses, inline links and definitions become entries in one list with one walker and one skip for links and code blocks. Two steps match no text and stay outside the list: turning links to local files into text, and marking inline links for touch. Nothing changes for readers. Tests: one table with a row for each kind of text; text two entries match goes to the first; the existing chat link and glossary cases stay green.
 - [ ] 1.3 Send each agent's verified repository to the page
   The connector adds the `owner/repo` it saved at the start to the agent's state, and leaves it out when it verified none or cannot match the agent to its start, as with Muse today. Contract, connector and sidecar only; 1.4 reads it on the page. Tests: a verified agent's state carries it, an unverified one's does not; an older peer on either side keeps working.
@@ -35,12 +36,13 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
 
 ## 4. Live hovers
 
-- [ ] 4.1 SPIKE (no PR): Design round for the hovers, for the operator to pick
+- [x] 4.1 SPIKE (no PR): Design round for the hovers, for the operator to pick
+  Picked on Dec 22: the detailed design on desktop, the compact one on a touch screen (design.md, decision 12).
   Two mockups of the ticket, pull request, commit and agent hovers, with loading, stale, refused and offline states, light and dark. Done when the operator has picked.
 - [ ] 4.2 Show a ticket's live facts on its link
-  Built in the package on the picked design, with the page's side of the request from 3.1. It shares the definition popover's timing, escape and leave behaviour. Focus differs: a definition opens on Enter, while here Enter follows the link and resting on it with the keyboard opens the hover. Tests: showing a message sends no lookup and a hover sends one; a link that scrolls under a still mouse sends none; keyboard focus that stays sends one, tabbing past sends none, and Enter follows the link; the hover shows the facts and their age; a refused or slow lookup says so and the link still opens; a tap follows the link and sends none.
+  Built in the package on the picked design, with the page's side of the request from 3.1. It shares the definition popover's timing, escape and leave behaviour. Focus differs: a definition opens on Enter, while here Enter follows the link and resting on it with the keyboard opens the hover. Tests: showing a message sends no lookup and a hover sends one; a link that scrolls under a still mouse sends none; keyboard focus that stays sends one, tabbing past sends none, and Enter follows the link; the hover shows the facts and their age; a refused or slow lookup says so and the link still opens; on a touch screen a tap opens the compact box, sends one lookup and leaves the page where it is, and the box's bottom row opens the link; neither box changes size when the facts arrive.
 - [ ] 4.3 Show a pull request's and a commit's live facts on their links
-  Two more bodies on the hover from 4.2, with the page's side of the requests from 3.2 and 3.3. Tests: checks and reviews show for an open pull request; a commit shows the first line of its message, its author and date; the offline state leaves both links working.
+  Two more bodies on the hover from 4.2, with the page's side of the requests from 3.2 and 3.3. Tests: checks and reviews show for an open pull request, in both boxes; a commit shows the first line of its message, its author and date; the offline state leaves both links working.
 - [ ] 4.4 Link an agent's name to its page, with what it is doing on hover
   One more entry in the list and one more hover body, from the live agents the page already holds and passes in. Tests: one live match links and shows its machine and state; two matches or none stay plain text; an agent that has left stays plain text.
 
@@ -52,19 +54,19 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
   "tasks": [
     { "task": "1.1", "ticket": "CAI-6476", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "1.2", "ticket": "CAI-6482", "noPr": null, "dependsOn": ["1.1"], "complexity": "standard", "gate": "none" },
-    { "task": "1.3", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "1.3b", "ticket": null, "noPr": null, "dependsOn": ["1.3"], "complexity": "standard", "gate": "none" },
-    { "task": "1.4", "ticket": "CAI-6483", "noPr": null, "dependsOn": ["1.2", "1.3b"], "complexity": "standard", "gate": "none" },
-    { "task": "2.1", "ticket": null, "noPr": null, "dependsOn": ["1.4"], "complexity": "judgment", "gate": "none" },
-    { "task": "2.2", "ticket": null, "noPr": null, "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" },
-    { "task": "2.3", "ticket": null, "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
-    { "task": "3.1", "ticket": null, "noPr": null, "dependsOn": ["1.3b"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.2", "ticket": null, "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.3", "ticket": null, "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": "none" },
-    { "task": "4.1", "ticket": null, "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "4.2", "ticket": null, "noPr": null, "dependsOn": ["2.2", "3.1", "4.1"], "complexity": "standard", "gate": "none" },
-    { "task": "4.3", "ticket": null, "noPr": null, "dependsOn": ["3.3", "4.2"], "complexity": "standard", "gate": "none" },
-    { "task": "4.4", "ticket": null, "noPr": null, "dependsOn": ["4.3"], "complexity": "standard", "gate": "none" }
+    { "task": "1.3", "ticket": "CAI-6489", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.3b", "ticket": "CAI-6490", "noPr": null, "dependsOn": ["1.3"], "complexity": "standard", "gate": "none" },
+    { "task": "1.4", "ticket": "CAI-6483", "noPr": null, "dependsOn": ["1.2", "1.3b"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.1", "ticket": "CAI-6491", "noPr": null, "dependsOn": ["1.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.2", "ticket": "CAI-6492", "noPr": null, "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" },
+    { "task": "2.3", "ticket": "CAI-6500", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
+    { "task": "3.1", "ticket": "CAI-6493", "noPr": null, "dependsOn": ["1.3b"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.2", "ticket": "CAI-6494", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.3", "ticket": "CAI-6495", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": "none" },
+    { "task": "4.1", "ticket": "CAI-6496", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "4.2", "ticket": "CAI-6497", "noPr": null, "dependsOn": ["2.2", "3.1", "4.1"], "complexity": "standard", "gate": "none" },
+    { "task": "4.3", "ticket": "CAI-6498", "noPr": null, "dependsOn": ["3.3", "4.2"], "complexity": "standard", "gate": "none" },
+    { "task": "4.4", "ticket": "CAI-6499", "noPr": null, "dependsOn": ["4.3"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

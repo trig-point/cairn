@@ -3,7 +3,7 @@ import { useMemo } from "react";
 import { layeredPreset, type DiagramNode } from "../../shared/diagram/index.tsx";
 import { useUiZoom } from "../settings/index.ts";
 import { hasChildren } from "./levels.ts";
-import type { ArchitectureModel } from "./model.ts";
+import type { ArchitectureModel } from "@cairn/contract/architecture";
 
 type Box = ArchitectureModel["boxes"][number];
 

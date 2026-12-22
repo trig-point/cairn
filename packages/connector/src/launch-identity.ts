@@ -334,6 +334,8 @@ export type ResumeIdentityRequest = Readonly<{
   expectedCodexProfileDigest?: string;
   storeUnreadable?: true;
   priorLaunch?: AgentIdentityRecord;
+  /** The resume's model, effort and resolved role; the record takes them as they are. */
+  resumeSettings?: Omit<SavedLaunchSettings, "permissionMode">;
   bypass: boolean;
   identities: ResumeIdentityStore | undefined;
   /** The guard's own complete list, taken for this launch; a failure refuses the launch. */
@@ -365,6 +367,15 @@ function assertPriorLaunch(prior: AgentIdentityRecord | undefined, held: AgentId
 
 async function readResumeStore(identities: ResumeIdentityStore, storeUnreadable: boolean | undefined): Promise<AgentIdentityStoreRead> {
   return storeUnreadable ? { kind: "unreadable", reason: "identity store unreadable at launch admission" } : await identities.read();
+}
+
+function resumedLaunchSettings(settings: Omit<SavedLaunchSettings, "permissionMode"> | undefined, bypass: boolean): SavedLaunchSettings {
+  return {
+    ...(settings?.model === undefined ? {} : { model: settings.model }),
+    ...(settings?.effort === undefined ? {} : { effort: settings.effort }),
+    ...(settings?.agentRole === undefined ? {} : { agentRole: settings.agentRole }),
+    permissionMode: bypass ? "bypass" : "default",
+  };
 }
 
 /**
@@ -426,12 +437,16 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
     throw request.refuse("id-already-recorded", `Cairn agent ID ${cairnAgentId} is already recorded`);
   }
   const launchTerminalId = await resumeTerminal(request);
+  // A relaunch replaces every launch field, so a resume writes its own settings or a later restore loses them.
+  const resumeSettings = request.resumeSettings;
   const launch = {
     herdrSession: identities.herdrSession,
     launchPaneId: request.paneId,
     launchTerminalId,
     launchId: randomUUID(),
-    ...(priorLaunch?.launchSettings === undefined ? {} : { launchSettings: { ...priorLaunch.launchSettings, permissionMode: request.bypass ? "bypass" : "default" } }),
+    ...(resumeSettings === undefined ? {} : {
+      launchSettings: resumedLaunchSettings(resumeSettings, request.bypass),
+    }),
     ...(request.bypass ? { permissionMode: "bypass" as const } : {}),
   } satisfies RelaunchIdentityRequest["launch"];
   request.assertRunnable();
