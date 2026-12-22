@@ -1801,7 +1801,7 @@ async function composeStartedSidecar(
       closePromise ??= (async () => {
         // Readiness drops first, so a deploy check sees 503 for the whole drain.
         shuttingDown = true;
-        // A lookup may run longer than the whole shutdown has, so its waiters are released before the server closes.
+        // A lookup may outlast shutdown, so its waiters are released before the server closes.
         trackedWork.stopLookups();
         laneAutoClose?.close();
         const drained = await drainWithin(drainRouterThenReports(router, reportPrompts), options.drainTimer);

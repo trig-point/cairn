@@ -29,7 +29,7 @@ export type LinearTicket = z.infer<typeof linearTicketSchema>;
 export type LinearTicketResponse = z.infer<typeof linearTicketResponseSchema>;
 export type LinearTicketRefusal = Extract<LinearTicketResponse, { outcome: "refused" }>["reason"];
 
-/** A POST, so that following a link or loading an image can never spend the Linear quota. */
+/** A POST, so following a link or loading an image never spends the Linear quota. */
 export async function requestLinearTicket({ key, accessToken, signal }: Readonly<{
   key: string; accessToken: string | undefined; signal?: AbortSignal;
 }>): Promise<LinearTicketResponse> {

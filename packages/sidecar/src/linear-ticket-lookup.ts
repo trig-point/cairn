@@ -28,7 +28,7 @@ export class KeptReads<Value> {
     this.#now = now;
   }
 
-  /** Undefined when the read was aborted, which releases its waiters without waiting for the read to end. */
+  /** Undefined when the read was aborted, releasing its waiters before the read ends. */
   read(scope: ReadScope, key: string, read: (signal: AbortSignal) => Promise<Readonly<{ value: Value; keep: boolean }>>, shutdown: AbortSignal): Promise<KeptAnswer<Value> | undefined> {
     for (const [id, held] of this.#kept) if (this.#now() - held.answer.readAt >= this.#keepMs) this.#kept.delete(id);
     const id = JSON.stringify([scope.connectionId, scope.workspace, key]);
@@ -100,7 +100,7 @@ export function chooseTicketConnection(connections: readonly (readonly [string, 
   return readsTickets(driver) ? { scope: { connectionId, workspace: team.workspace }, reader: driver } : { refusal: "unavailable" };
 }
 
-/** Resolves to a reply that is decided when it is called, so the caller can check the operator in the same step. */
+/** Resolves to a reply decided when called, so the caller can check the operator in the same step. */
 export type LookUpTicket = (key: string) => Promise<() => LinearTicketResponse>;
 
 const refused = (reason: LinearTicketRefusal) => (): LinearTicketResponse => ({ outcome: "refused", reason });
