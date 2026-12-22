@@ -1928,10 +1928,16 @@ void test("the team key list keeps the last keys after a failed read and stays i
 });
 
 void test("removing a connection or replacing its key drops its team keys before the change is written, and the new key's workspace replaces them", async () => {
-  const { fetchRequest } = linearByKey({ lin_api_a: teamsOf("first", "CAI"), lin_api_b: teamsOf("second", "OPS"), lin_api_c: teamsOf("third", "WEB") });
+  const { fetchRequest } = linearByKey({ lin_api_a: teamsOf("first", "CAI"), lin_api_b: teamsOf("second", "OPS"), lin_api_c: teamsOf("third", "WEB"),
+    lin_api_d: { issues: [], respond: () => ({ errors: [{ message: "refused" }], data: null }) } });
   const [first, second] = [settingsRow("first", "lin_api_a"), settingsRow("second", "lin_api_b")];
   let held = [first, second];
-  const run = await startWith("team-keys-change", vaultOf(() => Promise.resolve(JSON.stringify(held))), { fetchRequest, configWork: false });
+  let nextRead: Promise<string> | undefined;
+  const run = await startWith("team-keys-change", vaultOf(() => {
+    const read = nextRead ?? Promise.resolve(JSON.stringify(held));
+    nextRead = undefined;
+    return read;
+  }), { fetchRequest, configWork: false });
   await listedOnce(run, ({ incomplete }) => incomplete === null);
   const replaced = [first, { ...second, key: "lin_api_c", generation: randomUUID() }];
   let during: ReturnType<typeof listed> | undefined;
@@ -1939,7 +1945,18 @@ void test("removing a connection or replacing its key drops its team keys before
   const reread = await listedOnce(run, ({ incomplete }) => incomplete === null);
   await run.started.linear!.change(replaced, [first], () => { held = [first]; return Promise.resolve(); });
   const removed = listed(run);
+  await run.started.linear!.change([first], [first, second], () => { held = [first, second]; return Promise.resolve(); });
+  await listedOnce(run, ({ incomplete }) => incomplete === null);
+  // The write rejects, and the reread that finds the row erased answers only after the held connection is read again.
+  const reread2 = Promise.withResolvers<string>();
+  await assert.rejects(run.started.linear!.change([first, second], [first], () => { nextRead = reread2.promise; return Promise.reject(new Error("write failed")); }));
+  await listedOnce(run, ({ teams }) => teams.includes("second/OPS"));
+  reread2.resolve(JSON.stringify([first]));
+  await listedOnce(run, ({ incomplete }) => incomplete === null);
+  await run.started.linear!.change([first], [first, { ...second, key: "lin_api_d" }], () => { held = [first, { ...second, key: "lin_api_d" }]; return Promise.resolve(); });
+  const addedAgain = listed(run);
   await run.started.stop();
+  assert.deepEqual(addedAgain, { teams: ["first/CAI"], incomplete: "unread" });
   assert.deepEqual([during, reread, removed], [
     { teams: ["first/CAI"], incomplete: "unread" },
     { teams: ["first/CAI", "third/WEB"], incomplete: null },
