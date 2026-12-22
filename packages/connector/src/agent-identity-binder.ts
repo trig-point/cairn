@@ -138,10 +138,27 @@ function bypassMarks(
   readings: ProcessReadings,
 ): readonly boolean[] {
   const launches = bypassLaunches(records);
-  return agents.map((agent) => {
-    const reading = currentReading(agent, readings);
-    return launches.some((record) => record.launchTerminalId === agent.terminal_id && launchHolds(record, agent, reading));
-  });
+  return agents.map((agent) => heldLaunches(agent, launches, readings).length > 0);
+}
+
+/** The records whose launch terminal this agent is in, while it is still that launch. */
+function heldLaunches(
+  agent: RawAgentSnapshot,
+  records: readonly AgentIdentityRecord[],
+  readings: ProcessReadings,
+): readonly AgentIdentityRecord[] {
+  const reading = currentReading(agent, readings);
+  return records.filter((record) => record.launchTerminalId === agent.terminal_id && launchHolds(record, agent, reading));
+}
+
+/** The launch's verified repository; two records claiming the same launch prove neither. */
+function launchRepository(
+  agent: RawAgentSnapshot,
+  records: readonly AgentIdentityRecord[],
+  readings: ProcessReadings,
+): Pick<RawAgentSnapshot, "github_repo"> {
+  const [launch, ...others] = heldLaunches(agent, records, readings);
+  return launch?.githubRepo === undefined || others.length > 0 ? {} : { github_repo: launch.githubRepo };
 }
 
 /** Each unrecorded launch's process, from a reading taken while its terminal listed the launch's own session. */
@@ -300,6 +317,7 @@ export function stampFeedEvent(
           cairn_agent_id_status: entry.status,
           ...(restoredName?.trim() ? { restored_name: restoredName } : {}),
           ...(marks[index] === true ? { permission_mode: "bypass" as const } : {}),
+          ...launchRepository(agent, records, readings),
         };
       }),
     },

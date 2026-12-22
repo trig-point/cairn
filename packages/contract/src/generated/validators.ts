@@ -1775,6 +1775,7 @@ export const agentStateSchema = zod.object({
   "restoredName": zod.string().min(1).optional(),
   "sessionId": zod.string().min(1).nullable(),
   "cwd": zod.string().min(1).optional(),
+  "githubRepo": zod.string().min(1).optional(),
   "paneId": zod.string().min(1),
   "parentAgentId": zod.string().min(1).nullable(),
   "parentRef": zod.object({

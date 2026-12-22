@@ -1644,6 +1644,7 @@ export type AgentStateMessage = {
   restoredName?: string | undefined;
   sessionId: string | null;
   cwd?: string | undefined;
+  githubRepo?: string | undefined;
   paneId: string;
   parentAgentId: string | null;
   parentRef?: {

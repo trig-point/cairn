@@ -2278,6 +2278,8 @@ export const wireMessageTable = {
       // The pane's working directory as herdr reports it, which the page resolves relative paths
       // against (browser protocol 33). Absent when herdr reports none.
       cwd: { ...nonEmptyStringField, optional: true },
+      // The owner/repo verified when the agent was launched. Absent when none was.
+      githubRepo: { ...nonEmptyStringField, optional: true },
       paneId: requiredIdentifier,
       parentAgentId: parentAgentIdField,
       parentRef: parentRefField,

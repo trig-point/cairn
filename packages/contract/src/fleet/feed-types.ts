@@ -89,6 +89,8 @@ export type RawAgentSnapshot = Readonly<{
   // Stamped from the agent's launch record; present only for an agent launched in bypass.
   permission_mode?: "bypass";
   live_permission_mode?: LivePermissionMode;
+  // The owner/repo verified when Cairn launched this agent; absent when none was, or the launch cannot be matched.
+  github_repo?: string;
   slash_commands?: readonly SlashCommand[];
   // Stamped on a Claude agent's complete list by a connector whose hello says it reads them.
   claude_session_status?: ClaudeSessionStatusReading;

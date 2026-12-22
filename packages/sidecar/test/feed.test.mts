@@ -964,6 +964,17 @@ void test("a resting agent carries the run it waits on, a working one does not, 
     [false, false, true]);
 });
 
+void test("a launch's repository reaches the starting and live state, and an older connector's state has none", () => {
+  const session = { source: "herdr:codex", agent: "codex", kind: "id", value: "session-repo" };
+  const mapped = (overrides: Partial<RawAgentSnapshot>) =>
+    mapRawAgentSnapshot(rawAgent("repository", { agent: "codex", ...overrides }), MAPPED_OCCURRENCE_ID, { kind: "empty-prompt" })!;
+  const stated = { github_repo: "Owner/name" };
+  const [starting, live, older] = [mapped({ ...stated, agent_session: null }), mapped({ ...stated, agent_session: session }), mapped({ agent_session: session })];
+  assert.deepEqual([starting.state, starting.githubRepo], ["starting", "Owner/name"]);
+  assert.deepEqual([live.state, live.githubRepo], ["waiting", "Owner/name"]);
+  assert.equal(Object.hasOwn(older, "githubRepo"), false);
+});
+
 void test("carries the daemon parent field into the agent state message", () => {
   const parentAgent = mapRawAgentSnapshot(rawAgent("corpus-lane", {
     parent_agent_id: "corpus-orchestrator",

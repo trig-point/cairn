@@ -2522,3 +2522,19 @@ void test("an expected terminal id survives parsing on every frame that carries 
   const observe = { type: "connector.observe.open", observationId: "o", sessionId: "s", paneId: "p", expectedTerminalId: "term-a" };
   assert.deepEqual(parseSidecarFrame(JSON.stringify(observe)), observe);
 });
+
+void test("the feed keeps an owner/repo, and drops any other repository value without refusing the list", () => {
+  const parsed = (extra: Record<string, unknown>) => {
+    const event = parseRawFeedEvent({ event: "agent.list", agents: [{ terminal_id: "t1", agent_status: "idle", pane_id: "p1", workspace_id: "w1", ...extra }] });
+    assert.ok(event.event === "agent.list" && event.agents[0] !== undefined);
+    return event.agents[0];
+  };
+  for (const repository of ["owner/name", "Owner-1/repo.js_2", "a--b/.github"]) {
+    assert.equal(parsed({ github_repo: repository }).github_repo, repository);
+  }
+  for (const refused of ["name", "owner/", "/name", "owner/name/more", "owner /name", "-owner/name", "owner/..", "owner/.", "owner/na me",
+    "https://github.com/owner/name", "", 7, null]) {
+    assert.equal(Object.hasOwn(parsed({ github_repo: refused }), "github_repo"), false, JSON.stringify(refused));
+  }
+  assert.equal(Object.hasOwn(parsed({}), "github_repo"), false);
+});
