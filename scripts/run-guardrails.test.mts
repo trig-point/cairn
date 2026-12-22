@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { stringify, parse } from "yaml";
 import { runGuardrails } from "./run-guardrails.mts";
-import { checkCiLayout, checkGuardrailsLayout, checkTestTimeouts, checkTargetEdits } from "./guardrails/ci-layout.mts";
+import { NIGHTLY_LEG_LIMIT_MINUTES, NIGHTLY_LEG_SETUP_MINUTES, checkCiLayout, checkGuardrailsLayout, checkNightlyLegLimits, checkTestTimeouts, checkTargetEdits } from "./guardrails/ci-layout.mts";
 void test("guardrail runner reports rejection and still runs every file", () => {
   const files = ["ci-layout.mts", "pr-tests-lines.mts", "sibling-tests.mts"];
   for (const failing of [...files, undefined]) {
@@ -138,4 +138,25 @@ void test("CI layout rejects coverage jobs and timings outside the allowed shape
   for (const consumer of ["ci-result", "checks"]) assert.throws(() => coverageLayout(coverage, consumer), /must not depend on coverage/u);
   for (const proposed of [timing(11, 2), timing(5, 3), timing(2, 2), timing(5.5, 0), timing(5), timing(5, 1).replace('"checks":10', '"checks":9')]) assert.throws(() => checkTargetEdits(timing(), proposed), /may only add bounded/u);
   assert.throws(() => checkTargetEdits(timing(5, 1), timing(5, 0)), /may only add bounded/u);
+});
+void test("CI layout holds each nightly Windows leg to its limit", () => {
+  const source = readFileSync(".github/workflows/nightly.yml", "utf8");
+  checkNightlyLegLimits(source);
+  type Nightly = { jobs: Record<string, { "timeout-minutes"?: unknown; steps: { name?: string; "timeout-minutes"?: unknown }[] }> };
+  const variant = (change: (workflow: Nightly, legs: Nightly["jobs"][string]) => void) => {
+    const workflow = parse(source) as Nightly;
+    change(workflow, workflow.jobs["windows-legs"]!);
+    return stringify(workflow);
+  };
+  const testStep = (legs: Nightly["jobs"][string]) => legs.steps.find((step) => step.name === "Test by package")!;
+  const step = NIGHTLY_LEG_LIMIT_MINUTES - NIGHTLY_LEG_SETUP_MINUTES;
+  for (const [change, refusal] of [
+    [(workflow) => { delete workflow.jobs["windows-legs"]; }, /must have the windows-legs job/u],
+    [(_, legs) => { delete legs["timeout-minutes"]; }, /needs a timeout-minutes of at most/u],
+    [(_, legs) => { legs["timeout-minutes"] = "${{ matrix.minutes }}"; }, /needs a timeout-minutes of at most/u],
+    [(_, legs) => { legs["timeout-minutes"] = NIGHTLY_LEG_LIMIT_MINUTES + 1; }, /needs a timeout-minutes of at most/u],
+    [(_, legs) => { testStep(legs)["timeout-minutes"] = step + 1; }, /Test by package timeout must be/u],
+    [(_, legs) => { delete testStep(legs)["timeout-minutes"]; }, /Test by package timeout must be/u],
+    [(_, legs) => { legs.steps.splice(legs.steps.indexOf(testStep(legs)), 1); }, /must have the Test by package step/u],
+  ] as [Parameters<typeof variant>[0], RegExp][]) assert.throws(() => checkNightlyLegLimits(variant(change)), refusal);
 });

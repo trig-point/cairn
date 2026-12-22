@@ -10,6 +10,11 @@ type GuardrailStep = { id?: string; name?: string; uses?: string; with?: Record<
 type TimingTargets = { prMinutes: Record<string, number>; setupMinutes: Record<string, number> };
 const targetsPath = "ci/targets.json";
 
+// Guardrails runs main's copy of this file, so one PR cannot raise a limit and use it.
+export const NIGHTLY_LEG_TARGET_MINUTES = 10;
+export const NIGHTLY_LEG_LIMIT_MINUTES = 15;
+export const NIGHTLY_LEG_SETUP_MINUTES = 3;
+
 function validCoverageTiming(target: number | undefined, setup: number | undefined): boolean {
   return target !== undefined && setup !== undefined && Number.isSafeInteger(target) && Number.isSafeInteger(setup)
     && target > 0 && target <= 10 && setup >= 0 && setup <= 2 && setup < target;
@@ -44,11 +49,15 @@ function checkTouchedNightlyStep(job: string, step: GuardrailStep): void {
   }
 }
 
+function isTestStep(step: GuardrailStep): boolean {
+  const testSteps = new Set(["Test and typecheck selected packages", "Web package tests", "PR browser checks with mocked networking", "Story tests", "Root script tests", "Test by package", "Web boundary red proofs", "Config guard and red proof"]);
+  const testCommand = /\b(?:pnpm|npm)\s+(?:(?:--filter(?:=|\s+)\S+|-F\s+\S+|-r|--recursive|--[^\s]+)\s+)*(?:run\s+)?test(?::[\w-]+)?(?:\s|$)|\bturbo\s+(?![^\n]*--dry)(?:run\s+)?(?:[\w:-]+\s+)*test\b|\bvitest\b|\bplaywright\s+test\b|\bnode\b[^\n]*--test(?:\s|=|$)|scripts\/ci-test-selection\.mts\s+--run|scripts\/package-task-report\.mts[^\n]*--task\s+test\b|scripts\/check-web-boundary-fixtures\.mts|scripts\/check-config-guard\.mts[^\n]*--prove-red/u;
+  return testSteps.has(step.name ?? "") || testCommand.test(step.run ?? "");
+}
+
 export function checkTestTimeouts(source: string, targetsSource: string): void {
   const targets = JSON.parse(targetsSource) as TimingTargets;
   const workflow = parse(source) as { jobs: Record<string, { steps: GuardrailStep[] }> };
-  const testSteps = new Set(["Test and typecheck selected packages", "Web package tests", "PR browser checks with mocked networking", "Story tests", "Root script tests", "Test by package", "Web boundary red proofs", "Config guard and red proof"]);
-  const testCommand = /\b(?:pnpm|npm)\s+(?:(?:--filter(?:=|\s+)\S+|-F\s+\S+|-r|--recursive|--[^\s]+)\s+)*(?:run\s+)?test(?::[\w-]+)?(?:\s|$)|\bturbo\s+(?![^\n]*--dry)(?:run\s+)?(?:[\w:-]+\s+)*test\b|\bvitest\b|\bplaywright\s+test\b|\bnode\b[^\n]*--test(?:\s|=|$)|scripts\/ci-test-selection\.mts\s+--run|scripts\/package-task-report\.mts[^\n]*--task\s+test\b|scripts\/check-web-boundary-fixtures\.mts|scripts\/check-config-guard\.mts[^\n]*--prove-red/u;
   const windowsSteps = workflow.jobs.windows?.steps;
   if (windowsSteps && windowsSteps.filter(step => step.id === "touched_nightly").length !== 1) throw new Error("Windows CI must have one touched nightly-only test step");
   for (const [job, details] of Object.entries(workflow.jobs)) {
@@ -57,8 +66,22 @@ export function checkTestTimeouts(source: string, targetsSource: string): void {
     if (!Number.isSafeInteger(target) || !Number.isSafeInteger(setup) || target! <= 0 || setup! < 0 || setup! >= target!) throw new Error(`Invalid time target or setup allowance: ${job}`);
     for (const step of details.steps) {
       if (step.id === "touched_nightly" || step.run?.includes("--touched-nightly-only")) checkTouchedNightlyStep(job, step);
-      else if ((testSteps.has(step.name ?? "") || testCommand.test(step.run ?? "")) && step["timeout-minutes"] !== target! - setup!) throw new Error(`${job}: ${step.name} timeout must equal target minus setup allowance (${target! - setup!} minutes)`);
+      else if (isTestStep(step) && step["timeout-minutes"] !== target! - setup!) throw new Error(`${job}: ${step.name} timeout must equal target minus setup allowance (${target! - setup!} minutes)`);
     }
+  }
+}
+
+export function checkNightlyLegLimits(source: string): void {
+  const job = (parse(source) as { jobs: Record<string, { "timeout-minutes"?: unknown; steps: GuardrailStep[] } | undefined> }).jobs["windows-legs"];
+  if (job === undefined) throw new Error("Nightly must have the windows-legs job");
+  const timeout = job["timeout-minutes"];
+  if (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout <= 0 || timeout > NIGHTLY_LEG_LIMIT_MINUTES) {
+    throw new Error(`windows-legs needs a timeout-minutes of at most ${String(NIGHTLY_LEG_LIMIT_MINUTES)}, written as a number`);
+  }
+  if (!job.steps.some(step => step.name === "Test by package")) throw new Error("windows-legs must have the Test by package step");
+  const expected = NIGHTLY_LEG_LIMIT_MINUTES - NIGHTLY_LEG_SETUP_MINUTES;
+  for (const step of job.steps.filter(isTestStep)) {
+    if (step["timeout-minutes"] !== expected) throw new Error(`windows-legs: ${String(step.name)} timeout must be ${String(expected)} minutes, the leg limit minus setup`);
   }
 }
 
@@ -153,6 +176,7 @@ if (isMainModule(process.argv[1], import.meta.url)) {
       }
     }
     checkCiLayout(readFileSync(".github/workflows/ci.yml", "utf8"), readFileSync(".github/workflows/guardrails.yml", "utf8"), targetsSource);
+    checkNightlyLegLimits(readFileSync(".github/workflows/nightly.yml", "utf8"));
   } catch (error) { process.stderr.write(`${String(error)}\n`); process.exitCode = 1; }
   await emitHelperRun("ci-layout.mts", started, Number(process.exitCode ?? 0), process.env);
 }

@@ -2,8 +2,10 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
-import { ghApiText, isCiTestJob, percentile } from "./ci-timing-report.mts";
+import { ghApiText, isCiTestJob, percentile, readPages } from "./ci-timing-report.mts";
 import { commandOptions, latestJobs, recentRuns, runEvidence, timestamp, type ActionJob, type RunEvidence } from "./ci-timing.mts";
+import { NIGHTLY_LEG_LIMIT_MINUTES, NIGHTLY_LEG_TARGET_MINUTES } from "./guardrails/ci-layout.mts";
+import { readTestTimeout } from "./run-package-tests.mts";
 import { isMainModule } from "./main-module.mts";
 
 type JobLog = { job_id: number; endpoint: string; text: string };
@@ -148,10 +150,64 @@ export function committedFiles(report: ReturnType<typeof buildDurations>): { dur
     steps: rows("jobs", report.steps.jobs.map(({ job, medians }) => ({ job, medians: Object.fromEntries(stages.map((stage) => [stage, { seconds: medians[stage]!.seconds }])) }))),
   };
 }
+export type NightlyLeg = { name: string; seconds: number | null; log: string | null };
+
+export async function collectNightlyLegs(repository: string, runId: string, pages: typeof readPages = readPages, text: typeof ghApiText = ghApiText): Promise<NightlyLeg[]> {
+  const jobs = await pages<ActionJob>(`repos/${repository}/actions/runs/${runId}/jobs`, "jobs");
+  return Promise.all(jobs.filter((job) => /^windows \(.+\)$/u.test(job.name) && job.conclusion !== "skipped").map(async (job) => ({
+    name: job.name,
+    seconds: job.started_at && job.completed_at ? (timestamp(job.completed_at) - timestamp(job.started_at)) / 1000 : null,
+    log: await text(`repos/${repository}/actions/jobs/${job.id}/logs`, [], { allowEscapeSequences: true }).catch(() => null),
+  })));
+}
+
+/** `linux` is undefined when main's runs could not be read, which the table says instead of "none". */
+export function nightlySummary(legs: readonly NightlyLeg[], linux: ReadonlyMap<string, number> | undefined): { text: string; complete: boolean } {
+  const limit = readTestTimeout() / 1000;
+  const unread: string[] = [];
+  const files: { leg: string; runner: string; file: string; seconds: number }[] = [];
+  for (const { name, log } of legs) {
+    const found = [...(log ?? "").matchAll(/(?:^|\s)TEST_FILE_DURATION (node|vitest) (.+) ms=(\d+)\s*$/gmu)];
+    if (found.length === 0 || /TEST_FILE_DURATIONS_UNREADABLE \d+/u.test(log ?? "")) unread.push(name);
+    files.push(...found.map(([, runner, file, milliseconds]) => ({ leg: name, runner: runner!, file: file!, seconds: Number(milliseconds) / 1000 })));
+  }
+  const slowest = legs.filter((leg) => leg.seconds !== null).toSorted((left, right) => right.seconds! - left.seconds!)[0];
+  const lines = ["## Nightly Windows legs", "", slowest
+    ? `Slowest leg: ${slowest.name}, ${String(Math.round(slowest.seconds!))} s (target ${String(NIGHTLY_LEG_TARGET_MINUTES)} min, limit ${String(NIGHTLY_LEG_LIMIT_MINUTES)} min).`
+    : "Leg times could not be read.", ""];
+  if (unread.length > 0) lines.push(`File times are missing or incomplete for: ${unread.join(", ")}.`, "");
+  if (files.length === 0) lines.push("File times could not be read.");
+  else {
+    lines.push("| File | Leg | Seconds | Share of file limit | Linux seconds |", "| --- | --- | --- | --- | --- |");
+    for (const { leg, runner, file, seconds } of files.toSorted((left, right) => right.seconds - left.seconds).slice(0, 10)) {
+      const share = runner === "vitest" ? "limit is per test" : `${String(Math.round((100 * seconds) / limit))}% of ${String(limit)} s`;
+      const measured = linux?.get(file);
+      lines.push(`| ${file} | ${leg} | ${seconds.toFixed(1)} | ${share} | ${linux === undefined ? "not read" : measured === undefined ? "none" : measured.toFixed(1)} |`);
+    }
+  }
+  return { text: `${lines.join("\n")}\n`, complete: slowest !== undefined && unread.length === 0 && files.length > 0 };
+}
+
+export function linuxFileSeconds(files: readonly { file: string; job: string; seconds: number | null }[]): Map<string, number> {
+  return new Map(files.flatMap((entry) => /^(?:build-test|checks)/u.test(entry.job) && entry.seconds !== null ? [[entry.file, entry.seconds] as const] : []));
+}
+
+async function writeNightlySummary(repository: string, runId: string, output: string, linux: ReadonlyMap<string, number> | undefined): Promise<boolean> {
+  try {
+    const summary = nightlySummary(await collectNightlyLegs(repository, runId), linux);
+    appendFileSync(output, summary.text);
+    return summary.complete;
+  } catch (error) {
+    appendFileSync(output, `## Nightly Windows legs\n\nLeg and file times could not be read: ${error instanceof Error ? error.message : String(error)}\n`);
+    return false;
+  }
+}
+
 if (isMainModule(process.argv[1], import.meta.url)) {
   const started = process.hrtime.bigint();
   try {
     const options = commandOptions(process.argv.slice(2));
+    let linux: Map<string, number> | undefined;
     process.exitCode = await durationsCommand(async () => {
       const input = options["--input"] ? JSON.parse(readFileSync(options["--input"], "utf8")) as DurationInput : await collectDurations(process.env.GITHUB_REPOSITORY ?? "trig-point/cairn");
       if (options["--capture"]) writeFileSync(options["--capture"], `${JSON.stringify(input)}\n`);
@@ -159,6 +215,7 @@ if (isMainModule(process.argv[1], import.meta.url)) {
     }, (report) => {
       mkdirSync(options["--output"]!, { recursive: true });
       const files = committedFiles(report);
+      linux = linuxFileSeconds(report.durations.files);
       writeFileSync(join(options["--output"]!, "test-durations.json"), files.durations);
       writeFileSync(join(options["--output"]!, "step-medians.json"), files.steps);
       writeFileSync(join(options["--output"]!, "test-duration-evidence.json"), `${JSON.stringify(report, null, 2)}\n`);
@@ -167,6 +224,8 @@ if (isMainModule(process.argv[1], import.meta.url)) {
       process.stderr.write(`::error::${message}\n`);
       if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${message}\n`);
     });
+    const { GITHUB_RUN_ID: runId, GITHUB_STEP_SUMMARY: summaryPath, GITHUB_REPOSITORY: repository = "trig-point/cairn" } = process.env;
+    if (runId && summaryPath && !await writeNightlySummary(repository, runId, summaryPath, linux)) process.exitCode = 1;
   } catch (error) { process.stderr.write(`${String(error)}\n`); process.exitCode = 1; }
   await emitHelperRun("test-durations.mts", started, Number(process.exitCode ?? 0), process.env);
 }

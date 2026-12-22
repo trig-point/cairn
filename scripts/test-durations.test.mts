@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { buildDurations, durationsCommand, parseCompletedFiles, type DurationInput } from "./test-durations.mts";
+import { buildDurations, collectNightlyLegs, durationsCommand, linuxFileSeconds, nightlySummary, parseCompletedFiles, type DurationInput } from "./test-durations.mts";
 import type { ActionJob, ActionRun } from "./ci-timing.mts";
 
 const fixture = JSON.parse(readFileSync(new URL("./__ci_timing_fixtures__/nightly-measurement.json", import.meta.url), "utf8")) as { mainRun: ActionRun; mainJobs: ActionJob[] };
@@ -47,4 +47,37 @@ void test("captured package and web markers preserve owning jobs and measured se
     assert.equal(parseCompletedFiles(logs[0]!.lines[0]!.replace("passed", "failed"))[0]!.outcome, "failed");
     assert.deepEqual(parseCompletedFiles(`##[group]@cairn/fleet-settings test\n${logs[0]!.lines[0]!.replace("@cairn/fleet-settings:test: ", "")}`), parseCompletedFiles(logs[0]!.lines[0]!));
   }
+});
+const durationLine = (runner: string, file: string, milliseconds: number) => `2026-12-22T01:00:00Z TEST_FILE_DURATION ${runner} ${file} ms=${String(milliseconds)}\r`;
+void test("the nightly summary names the slowest leg and the 10 slowest files with their share and Linux time", () => {
+  const nodeFiles = Array.from({ length: 11 }, (_, index) => durationLine("node", `packages/cli/test/f${String(index)}.test.mts`, (index + 1) * 1000));
+  const linux = linuxFileSeconds([{ file: "packages/cli/test/f10.test.mts", job: "build-test-cli", seconds: 4 }, { file: "packages/cli/test/f9.test.mts", job: "windows (1)", seconds: 9 }]);
+  const { text, complete } = nightlySummary([
+    { name: "windows (cli)", seconds: 100, log: nodeFiles.join("\n") },
+    { name: "windows (rest)", seconds: 414, log: durationLine("vitest", "packages/mcp/src/a.test.ts", 110_000) },
+  ], linux);
+  assert.equal(complete, true);
+  assert.match(text, /Slowest leg: windows \(rest\), 414 s \(target 10 min, limit 15 min\)\./u);
+  assert.equal(text.split("\n").filter((line) => line.startsWith("| packages/")).length, 10);
+  assert.match(text, /\| packages\/mcp\/src\/a\.test\.ts \| windows \(rest\) \| 110\.0 \| limit is per test \| none \|/u);
+  assert.match(text, /f10\.test\.mts \| windows \(cli\) \| 11\.0 \| 7% of 150 s \| 4\.0 \|/u);
+  assert.match(text, /f9\.test\.mts .*\| none \|/u);
+  assert.doesNotMatch(text, /f0\.test|f1\.test/u);
+});
+void test("the nightly summary says what it could not read and prints no empty table", () => {
+  const nothing = nightlySummary([{ name: "windows (cli)", seconds: null, log: null }], undefined);
+  assert.equal(nothing.complete, false);
+  assert.match(nothing.text, /Leg times could not be read\.[\s\S]*missing or incomplete for: windows \(cli\)\.[\s\S]*File times could not be read\./u);
+  assert.doesNotMatch(nothing.text, /\| File \|/u);
+  assert.equal(nightlySummary([], undefined).complete, false);
+  const partial = nightlySummary([{ name: "windows (a)", seconds: 1, log: durationLine("node", "scripts/a.test.mts", 5) }, { name: "windows (b)", seconds: 2, log: "no times" }], undefined);
+  assert.equal(partial.complete, false);
+  assert.match(partial.text, /missing or incomplete for: windows \(b\)\./u);
+  assert.match(partial.text, /\| not read \|/u);
+});
+void test("nightly legs are read from the run's jobs, and a log that cannot be read stays unread", async () => {
+  const job = (id: number, name: string) => ({ ...fixture.mainJobs[0]!, id, name, conclusion: "success", started_at: "2026-12-22T01:00:00Z", completed_at: "2026-12-22T01:01:30Z" });
+  const pages = (() => Promise.resolve([job(1, "windows (cli)"), job(2, "windows (rest)"), job(3, "windows")])) as Parameters<typeof collectNightlyLegs>[2];
+  const legs = await collectNightlyLegs("o/r", "7", pages, (endpoint) => endpoint.includes("/2/") ? Promise.reject(new Error("gone")) : Promise.resolve("log"));
+  assert.deepEqual(legs, [{ name: "windows (cli)", seconds: 90, log: "log" }, { name: "windows (rest)", seconds: 90, log: null }]);
 });
