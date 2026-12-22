@@ -28,3 +28,12 @@ export function codexRuledDraftRows(paintedRows: readonly string[]): readonly st
   if (prompt?.hasUpperRule !== true) return undefined;
   return [(rows[prompt.index] ?? "").slice(CODEX_PROMPT_GLYPH.length), ...rows.slice(prompt.index + 1, lowerRule)];
 }
+
+/**
+ * What the box shows for a long paste. Codex folds CR and CRLF to LF, drops other control characters
+ * but tab, then counts code points. The text must arrive with its escape sequences already removed.
+ */
+export function codexPasteMarker(text: string): string {
+  const pasted = text.replace(/\r\n?/gu, "\n").replace(/[^\P{Cc}\n\t]/gu, "");
+  return `[Pasted Content ${String([...pasted].length)} chars]`;
+}

@@ -41,7 +41,7 @@ import {
   type SessionInputMessage,
   type SessionPromptMessage,
 } from "@cairn/contract";
-import { codexRuledDraftRows } from "../codex-composer.ts";
+import { codexPasteMarker, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
 import { readComposer } from "@cairn/connector";
 import { PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
@@ -518,7 +518,10 @@ function paneInputText(paneText: string): string | undefined {
 /** Rows wrap at any column and a brief's own line breaks render as rows, so whitespace is dropped on both sides. */
 function inputHoldsPrompt(inputText: string, promptText: string): boolean {
   const compactPrompt = normalizePaneText(promptText).replace(/\s/gu, "");
-  return compactPrompt.length > 0 && inputText.replace(/\s/gu, "") === compactPrompt;
+  const compactInput = inputText.replace(/\s/gu, "");
+  const unescaped = promptText.replace(ANSI_ESCAPE_SEQUENCE_PATTERN, "").replace(C1_CSI_SEQUENCE_PATTERN, "");
+  return compactPrompt.length > 0
+    && (compactInput === compactPrompt || compactInput === codexPasteMarker(unescaped).replace(/\s/gu, ""));
 }
 
 /**

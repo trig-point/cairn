@@ -1026,18 +1026,61 @@ void test("the placeholder in Codex's ruled box reads as an empty box", async ()
 });
 
 void test("a Codex question widget, a menu or an unruled screen reads as no input box", async () => {
+  const brief = "a half typed draft";
+  const strip = (screen: string): string => screen.replace(/\u001b\[[0-9;]*m/gu, "");
+  // Each refused screen holds the brief where a looser reader would find it, so a wrong Enter would show.
+  const holdingBrief = (fixture: string): string => {
+    const rows = strip(readPromptFixture(fixture)).split("\n");
+    const promptRow = rows.findLastIndex((row) => row.includes("\u203a"));
+    rows[promptRow] = `\u203a ${brief}`;
+    return rows.join("\n");
+  };
+  const ruled = strip(codexDraftScreen).split("\n");
+  const lowerRule = ruled.findLastIndex((row) => row.startsWith("\u2500"));
+  const upperRule = ruled.slice(0, lowerRule).findLastIndex((row) => row.startsWith("\u2500"));
+  const screens: Array<[string, string]> = [
+    ...[
+      "codex-0.162.1-queued-question-open-ansi.txt",
+      "codex-0.162.1-queued-question-long-open-ansi.txt",
+      "codex-0.162.1-windows-queued-question-open-ansi.txt",
+      "codex-0.175.0-permissions-modal-ansi.txt",
+      "codex-0.169.1-idle-ansi.txt",
+    ].map((fixture): [string, string] => [fixture, holdingBrief(fixture)]),
+    ["no upper rule", ruled.toSpliced(upperRule, 1).join("\n")],
+    ["no lower rule", ruled.toSpliced(lowerRule, 1).join("\n")],
+    ["no status row", ruled.slice(0, lowerRule + 1).join("\n")],
+  ];
   const rows: Array<[string, unknown, readonly (readonly string[])[]]> = [];
-  for (const fixture of [
-    "codex-0.162.1-queued-question-open-ansi.txt",
-    "codex-0.162.1-queued-question-long-open-ansi.txt",
-    "codex-0.162.1-windows-queued-question-open-ansi.txt",
-    "codex-0.175.0-permissions-modal-ansi.txt",
-    "codex-0.169.1-idle-ansi.txt",
-  ]) {
-    const screen = readPromptFixture(fixture);
-    const first = await pendingAfterComposerReads([screen], "a half typed draft");
-    const after = await pendingAfterComposerReads([codexDraftScreen, codexDraftScreen, screen], "a half typed draft");
-    rows.push([fixture, "promptInComposer" in after.response ? after.response.promptInComposer : "absent", first.keys]);
+  for (const [label, screen] of screens) {
+    const first = await pendingAfterComposerReads([screen], brief);
+    const after = await pendingAfterComposerReads([codexDraftScreen, codexDraftScreen, screen], brief);
+    rows.push([label, "promptInComposer" in after.response ? after.response.promptInComposer : "absent", first.keys]);
   }
-  assert.deepEqual(rows.map(([, reading, keys]) => [reading, keys]), rows.map(() => ["absent", []]), JSON.stringify(rows));
+  assert.deepEqual(rows, screens.map(([label]) => [label, "absent", []]));
+});
+
+void test("a pasted-content marker holds the brief only when it is alone and counts the brief's characters", async () => {
+  const screen = readPromptFixture("codex-0.179.0-pasted-brief-ansi.txt");
+  // Codex counts characters after folding CRLF, so the emoji is one and each line break is one.
+  const head = "Caf\u00e9 \u{1f9ea}\r\n\r\n- step\r\n";
+  const brief = head + "x".repeat(3_617 - [...head.replaceAll("\r\n", "\n")].length);
+  const marker = "[Pasted Content 3617 chars]";
+  const rows: Array<[string, unknown, readonly (readonly string[])[]]> = [];
+  for (const [label, shown, sent] of [
+    ["matching length", screen, brief],
+    ["one character more", screen, `${brief}x`],
+    ["suffixed second paste", screen.replace(marker, `${marker} #2`), brief],
+    ["two markers", screen.replace(marker, `${marker}${marker}`), brief],
+    ["text beside it", screen.replace(marker, `${marker} and more`), brief],
+  ] as const) {
+    const { response, keys } = await pendingAfterComposerReads([shown], sent);
+    rows.push([label, "promptInComposer" in response ? response.promptInComposer : "absent", keys]);
+  }
+  assert.deepEqual(rows, [
+    ["matching length", true, [["enter"]]],
+    ["one character more", "absent", []],
+    ["suffixed second paste", "absent", []],
+    ["two markers", "absent", []],
+    ["text beside it", "absent", []],
+  ]);
 });
