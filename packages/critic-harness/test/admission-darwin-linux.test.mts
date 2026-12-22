@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { createServer, type Socket } from "node:net";
+import { createServer as createHttpServer } from "node:http";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -19,6 +20,7 @@ import { inspectReviewProcess, observeCalibrationProcesses, reviewProcessCensus,
 import type { ProcessRow } from "../src/review-admission/process-ownership.ts";
 import { DRAIN_MS, preparationGroupGone, runSeatCli } from "../src/seat-cli-process.ts";
 import { startToolProcess } from "../src/seat-stdio.ts";
+import { createCredentialDirectory, writeOwnerCredential } from "../src/credential-owner-files.ts";
 void test("regular admission reclaims a stopped calibration after its runner dies during recovery",
   { skip: process.platform !== "darwin" && process.platform !== "linux" }, async context => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-admission-")));
@@ -461,7 +463,8 @@ void test("paid recovery rejects incomplete receipts and commits reserved no-spa
     ["reserved", -1, null, "paid-permit"], ["reserved", 0, "invalid", "paid-permit"],
     ["reserved", 0, null, "preparation"], ["running", 0, null, "paid-permit"],
     ["unresolved", 0, null, "paid-permit"], ["unresolved", gone, null, "paid-permit"],
-    ["unresolved", gone, "invalid", "paid-permit"], ["reserved", null, null, "paid-permit"],
+    ["unresolved", gone, "invalid", "paid-permit"], ["running", null, null, "paid-permit"],
+    ["reserved", null, ownerBirth, "paid-permit"], ["reserved", null, null, "preparation"],
   ] as const;
   for (const [phase, pid, birth, role] of invalid) {
     insert.run(boot, gone, ownerBirth, phase);
@@ -469,6 +472,23 @@ void test("paid recovery rejects incomplete receipts and commits reserved no-spa
     await assert.rejects(admit("new", () => assert.fail("Incomplete receipt released a paid slot")), /Review ownership unknown/u);
     assert.equal(panel("old")?.phase, phase);
     database.exec("DELETE FROM launches; DELETE FROM panels");
+  }
+  const goneBirth = process.platform === "darwin" ? "darwin:18446744073709551615" : `linux:${gone}:18446744073709551615`;
+  const live = [process.pid, reviewProcessIdentity(process.pid)] as const;
+  insert.run(boot, gone, ownerBirth, "unresolved");
+  launch.run(null, null, "paid-permit");
+  launch.run(...live, "paid-permit");
+  await assert.rejects(admit("new", () => assert.fail("A live launch released a paid slot")), /Review ownership unknown/u);
+  assert.equal(panel("old")?.phase, "unresolved");
+  database.exec("DELETE FROM launches; DELETE FROM panels");
+  // Test contract corrected because: a launch with no receipt never received go, so it cannot be running.
+  const recovered = [["reserved", [[null, null]]], ["unresolved", [[null, null]]],
+    ["unresolved", [[null, null], [gone, goneBirth]]]] as const;
+  for (const [phase, launches] of recovered) {
+    insert.run(boot, gone, ownerBirth, phase);
+    for (const [pid, birth] of launches) launch.run(pid, birth, "paid-permit");
+    await admit("new", () => Promise.resolve());
+    assert.equal(panel("old"), undefined, phase);
   }
   for (const phase of ["running", "unresolved"]) {
     insert.run(boot, gone, ownerBirth, phase);
@@ -725,3 +745,210 @@ void test("paid recovery clears a reused nonleader PID with a stable unrelated b
   assert.equal(panel("reuse"), undefined);
   assert.equal(inspectReviewProcess(occupant.pid)?.birth, occupant.birth);
 });
+
+type LaunchPath = "permit launch" | "judge supervisor handoff" | "review preparation" | "scorer transport" | "unsupervised transport";
+type ConnectorStop = "before receipt" | "after receipt" | "hold after receipt" | "keep running";
+type ConnectorOptions = { path?: LaunchPath; stop: ConnectorStop; route?: unknown; endpoint?: string };
+
+const moduleUrl = (path: string) => JSON.stringify(new URL(path, import.meta.url).href);
+
+/** A connector in a paid round that stops inside the launch record callback. */
+function paidConnector(context: TestContext, fixture: Awaited<ReturnType<typeof paidFixture>>,
+  { path = "review preparation", stop, route, endpoint }: ConnectorOptions) {
+  const { root, directory, service, window } = fixture;
+  const pidFile = join(root, "child-pid"), marker = join(root, "ran");
+  const keepAlive = stop === "keep running" ? 'new (require("node:worker_threads").MessageChannel)().port1.on("message", () => {})' : "";
+  const script = `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran"); ${keepAlive}`;
+  const code = `
+    import { readFileSync, writeFileSync, writeSync } from "node:fs";
+    import { ReviewAdmission } from ${moduleUrl("../src/review-admission/admission.ts")};
+    import { superviseJudgeSeat } from ${moduleUrl("../src/judge-seat-supervisor.ts")};
+    import { runReviewPreparation } from ${moduleUrl("../src/seat-cli-process.ts")};
+    import { openSeatTransport } from ${moduleUrl("../src/seat-transport.ts")};
+    const record = ReviewAdmission.prototype.recordPaidLaunch;
+    ReviewAdmission.prototype.recordPaidLaunch = function (...args) {
+      if (${JSON.stringify(stop)} !== "before receipt") record.apply(this, args);
+      writeFileSync(${JSON.stringify(pidFile)}, String(args[2]));
+      if (${JSON.stringify(stop)}.endsWith("receipt")) {
+        if (${JSON.stringify(stop)} === "hold after receipt") { writeSync(1, "ready"); readFileSync(0); }
+        process.kill(process.pid, "SIGKILL");
+      }
+    };
+    const window = { now: () => 0, executeUntil: ${window.executeUntil}, drainUntil: ${window.drainUntil},
+      schedule: () => () => {}, launchUntil: () => ${window.executeUntil} };
+    const command = { command: process.execPath, args: ["-e", ${JSON.stringify(script)}], cwd: ${JSON.stringify(root)}, env: {} };
+    const capture = { record() {}, finish: () => ({ status: "no_output", reason: "fixture complete", usage: null }) };
+    const route = ${JSON.stringify(route ?? null)}, endpoint = ${JSON.stringify(endpoint ?? null)};
+    await ReviewAdmission.runPaid(${JSON.stringify(service)}, "old", "fixture:fixture", window, new AbortController().signal, permit => {
+      const path = ${JSON.stringify(path)};
+      if (path === "permit launch") return permit.launch(command, capture);
+      return permit.supervise((gate, unverifiedDrain, signal) => {
+        if (path === "review preparation") return runReviewPreparation({ ...command, limit: 1024 }, signal, gate);
+        if (path === "judge supervisor handoff") {
+          const supervisor = superviseJudgeSeat({ ...window, signal, gate, unverifiedDrain }, () => 0);
+          return supervisor.finish(() => supervisor.run(command, capture, 0, "seat", signal));
+        }
+        const send = openSeatTransport(route, new URL(endpoint), signal, gate, unverifiedDrain, path === "scorer transport");
+        return send(endpoint, { method: "POST", body: "{}" });
+      });
+    });
+  `;
+  const ready = Promise.withResolvers<void>();
+  const owner = startToolProcess({ command: process.execPath, args: ["--input-type=module", "-e", code, directory], cwd: root,
+    env: { TMPDIR: tmpdir() }, signal: context.signal, receive: () => ready.resolve(), disconnected: error => ready.reject(error ?? new Error("Connector exited")) });
+  ready.promise.catch(() => {});
+  context.after(async () => { owner.close(); await owner.exited; });
+  const childPid = () => Number(readFileSync(pidFile, "utf8"));
+  async function until(done: () => boolean) {
+    while (!done()) { context.signal.throwIfAborted(); await checkpoint(); }
+  }
+  async function ended() {
+    await owner.exited;
+    await until(() => preparationGroupGone(childPid()));
+  }
+  return { owner, ready: ready.promise, childPid, ended, until, marker };
+}
+
+function panelHost(readRecoveryRows: () => Array<ProcessRow | undefined>, inspect: (pid: number) => string = reviewProcessIdentity) {
+  return { boot: reviewBootIdentity(), now: () => Number(process.hrtime.bigint() / 1_000_000n), wall: Date.now, inspect, readRecoveryRows };
+}
+
+async function panelAdmission(context: TestContext, directory: string, host: ReturnType<typeof panelHost>) {
+  const admission = await ReviewAdmission.open(directory, host);
+  context.after(() => admission.close());
+  return admission;
+}
+
+for (const entry of ["reserve", "admit then grant"] as const) {
+  void test(`an ordinary panel through ${entry} is admitted after a connector dies before recording its launch`, noLaunchOptions, async context => {
+    const fixture = await paidFixture(context);
+    const connector = paidConnector(context, fixture, { stop: "before receipt" });
+    await connector.ended();
+    assert.equal(fixture.receipt("old")?.pid, null);
+    const admission = await panelAdmission(context, fixture.directory, panelHost(() => fixture.evidence));
+    if (entry === "reserve") await admission.reserve("panel", "fixture:fixture", context.signal);
+    else {
+      assert.deepEqual(admission.admit("panel", "fixture:fixture", "request"), { kind: "queued" });
+      assert.equal(fixture.panel("old")?.phase, "unresolved");
+      await admission.grant("panel", context.signal);
+    }
+    assert.equal(fixture.panel("old"), undefined);
+    await admission.finish("panel", true);
+    assert.equal(await fixture.admit("next", () => Promise.resolve("granted")), "granted");
+  });
+}
+
+void test("a new ordinary panel is admitted once a dead connector's recorded process is gone", noLaunchOptions, async context => {
+  const fixture = await paidFixture(context);
+  const connector = paidConnector(context, fixture, { stop: "after receipt" });
+  await connector.ended();
+  assert.equal(fixture.receipt("old")?.pid, connector.childPid());
+  const admission = await panelAdmission(context, fixture.directory, panelHost(() => fixture.evidence));
+  for (const id of ["first", "second"]) {
+    assert.deepEqual(admission.admit(id, "fixture:fixture", `request-${id}`), { kind: "queued" });
+    await admission.grant(id, context.signal);
+    await admission.finish(id, true);
+  }
+  assert.equal(fixture.panel("old"), undefined);
+});
+
+void test("a panel already waiting is admitted when the connector holding the machine dies", noLaunchOptions, async context => {
+  const fixture = await paidFixture(context);
+  const connector = paidConnector(context, fixture, { stop: "hold after receipt" });
+  await connector.ready;
+  const held = fixture.panel("old");
+  let dead = false;
+  const admission = await panelAdmission(context, fixture.directory, panelHost(() => fixture.evidence,
+    pid => !dead && pid === held?.pid ? String(held.birth) : reviewProcessIdentity(pid)));
+  admission.enqueue("panel", "fixture:fixture");
+  const granted = admission.grant("panel", context.signal);
+  granted.catch(() => {});
+  assert.ok(fixture.panel("old"));
+  process.kill(Number(held?.pid), "SIGKILL");
+  await connector.ended();
+  dead = true;
+  await granted;
+  assert.equal(fixture.panel("old"), undefined);
+});
+
+void test("a live process left by a dead connector keeps an ordinary panel refused", noLaunchOptions, async context => {
+  const fixture = await paidFixture(context);
+  const connector = paidConnector(context, fixture, { stop: "keep running" });
+  await connector.until(() => existsSync(connector.marker));
+  const orphanPid = connector.childPid();
+  context.after(() => { if (!preparationGroupGone(orphanPid)) process.kill(-orphanPid, "SIGKILL"); });
+  connector.owner.close();
+  await connector.owner.exited;
+  const orphan = inspectReviewProcess(orphanPid);
+  assert.ok(orphan?.live);
+  fixture.evidence.push(orphan);
+  const admission = await panelAdmission(context, fixture.directory, panelHost(() => fixture.evidence));
+  const stderr = context.mock.method(process.stderr, "write", () => true);
+  await assert.rejects(admission.reserve("panel", "fixture:fixture", context.signal), /Review ownership unknown/u);
+  const written = stderr.mock.calls.map(call => String(call.arguments[0])).join("");
+  stderr.mock.restore();
+  assert.match(written, new RegExp(`Paid review retained @paid:old PID ${orphanPid}: seat process still running`, "u"));
+  assert.ok(fixture.panel("old"));
+});
+
+for (const aborted of [false, true]) {
+  const title = aborted ? "the caller's abort wins over an expired recovery budget" : "an expired recovery budget refuses the panel";
+  void test(title, posix, async context => {
+    const { database, directory, panel, evidence } = await paidFixture(context);
+    insertDeadRound(database);
+    const cancellation = new AbortController();
+    const realNow = performance.now.bind(performance);
+    let skipped = 0;
+    context.mock.method(performance, "now", () => realNow() + skipped);
+    const admission = await panelAdmission(context, directory, panelHost(() => {
+      skipped = 60_000;
+      if (aborted) cancellation.abort();
+      return evidence;
+    }));
+    await assert.rejects(admission.reserve("panel", "fixture:fixture", AbortSignal.any([context.signal, cancellation.signal])),
+      aborted ? { name: "AbortError" } : /Review ownership unknown/u);
+    assert.ok(skipped);
+    assert.ok(panel("old"));
+  });
+}
+
+function insertDeadRound(database: DatabaseSync) {
+  const pid = 2 ** 31 - 2;
+  database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES ('@paid:old',?,?,?,'fixture:fixture','running')")
+    .run(reviewBootIdentity(), pid + 1, process.platform === "darwin" ? "darwin:1:0" : "linux:0");
+  database.prepare("INSERT INTO launches (run,role,pid,birth) VALUES ('@paid:old','paid-permit',?,?)")
+    .run(pid, process.platform === "darwin" ? "darwin:18446744073709551615" : `linux:${pid}:18446744073709551615`);
+}
+
+for (const path of ["permit launch", "judge supervisor handoff", "review preparation"] as const) {
+  void test(`a connector that dies inside the ${path} record callback never runs the command`, noLaunchOptions, async context => {
+    const fixture = await paidFixture(context);
+    const connector = paidConnector(context, fixture, { path, stop: "before receipt" });
+    await connector.ended();
+    assert.equal(fixture.receipt("old")?.pid, null);
+    assert.equal(existsSync(connector.marker), false);
+  });
+}
+
+for (const path of ["scorer transport", "unsupervised transport"] as const) {
+  void test(`a connector that dies inside the ${path} record callback sends no request`, noLaunchOptions, async context => {
+    const fixture = await paidFixture(context);
+    const requests: string[] = [];
+    const server = createHttpServer((request, response) => { requests.push(request.url ?? ""); request.resume(); response.end("{}"); });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    context.after(() => { server.closeAllConnections(); server.close(); });
+    let connections = 0;
+    server.on("connection", () => { connections += 1; });
+    const base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`);
+    const endpoint = new URL("/v1/chat/completions", base);
+    const route = { kind: "gateway" as const, baseUrl: base.href,
+      credentialHeaderFile: writeOwnerCredential(createCredentialDirectory(fixture.root), "gateway", endpoint, "fixture-only") };
+    const connector = paidConnector(context, fixture, { path, stop: "before receipt", route, endpoint: endpoint.href });
+    await connector.ended();
+    assert.equal(fixture.receipt("old")?.pid, null);
+    // Our own request proves the endpoint was reachable and has seen everything sent before it.
+    await (await fetch(new URL("/probe", base))).text();
+    assert.deepEqual([connections, requests], [1, ["/probe"]]);
+  });
+}
