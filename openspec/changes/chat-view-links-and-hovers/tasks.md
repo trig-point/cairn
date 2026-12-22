@@ -44,7 +44,8 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
 - [x] 3.2 Look up one pull request
   Landed in #268, merged as `f94e08c4f`.
   Title, state, checks and review decision, for the repositories the spec allows. Extends the checks reader nothing calls today, which reads neither titles nor reviews, and counts lookups in the share status reads may use. A host with no GitHub reader answers with a named reason. Before any code, the query runs once with a saved key against a private pull request, because the key the guide asks for may not read check runs; checks that cannot be read are shown as unknown. Tests: an open, a merged and a closed pull request; a repository that is not allowed is refused with no call, and one is refused again once its last agent leaves; a repository stored only as a Keel source, and one stored only as a completed ticket's pull request link, are allowed; a repository whose owner has no saved key says so and no other owner's key is tried; with the status share spent, a lookup is refused and a merge read still runs.
-- [ ] 3.3 Look up one commit
+- [x] 3.3 Look up one commit
+  Landed in #276, merged as `9cb3ea1d8`.
   The first line of its message, author and date, for the same repositories and from the same quota. Tests: a full and a short hash find the commit; an ambiguous or missing hash is a named refusal; anything that is not 7 to 40 hex characters, such as a branch name, is refused with no call; a long message returns its first line only.
 
 ## 4. Live hovers

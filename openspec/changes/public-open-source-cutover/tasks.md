@@ -37,7 +37,8 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 2.20 Scan docs-only pull requests for secrets too
   Landed in #265, merged as `f0d1d31ba`.
   The secret scan in `ci.yml` and `fast-ci.yml` skips docs-only pull requests, and nothing scans them later. The two steps run on every pull request. Done when a docs-only pull request shows the scan with "commits scanned" in its log.
-- [ ] 2.21 Read what merge commits add in the secret scan, and fail when it read nothing
+- [x] 2.21 Read what merge commits add in the secret scan, and fail when it read nothing
+  Landed in #271, merged as `8ce3e6947`.
   The scan skips text that only a merge commit adds, and passes when no commit was in its range. `pnpm secrets` runs a small script that reads merges too and fails on an empty range; no workflow file changes. Tests: a token added only in a merge fails; an empty range fails; a clean range passes with its count.
 
 ## 3. Private replica install-ops migration

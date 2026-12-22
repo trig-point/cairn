@@ -69,7 +69,8 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5, 4.6
 - [x] 4.8b Prove on one repository that a lane can draft its map from the fixed brief
   Done on Dec 22: one lane opened a valid map of trig-point/agent-config in five minutes (agent-config #651, merged). Three review rounds then corrected untrue texts that the check cannot see, so the brief now asks who calls the code behind each sentence.
   One ordinary lane, started by hand with the brief that onboarding will use, drafts agent-config's map, passes the check and opens a pull request there. The result says whether the map is true, how many tries it took and what got in the way. If one lane cannot do it, 4.8 changes before more is built.
-- [ ] 4.8c Let a lane start name the repository it expects
+- [x] 4.8c Let a lane start name the repository it expects
+  Landed in #270, merged as `6021d49d4`.
   The machine compares the named repository with the folder's checkout before folder trust, identity, Git config or launch, and refuses another repository, a folder that is not a checkout and a missing GitHub lane setup. The check only reads. A start that names none is unchanged, and a member on an older version refuses with the update message. Tests: the named repository starts; another one is refused with nothing left behind; an older member refuses.
 - [ ] 4.8d Work out each repository's onboarding state from its pull request
   The host looks up pull requests on the branch `agent/architecture-map` for each listed repository without an accepted map and decides the row's state in one fixed order. A failed lookup never counts as "no pull request", and a merge leads to one read of the map. The lookup runs once with a saved GitHub key before the build. Tests: each state wins over the ones after it; a failed lookup keeps the last state; a merged pull request ends "Reading map" even with an invalid map.
