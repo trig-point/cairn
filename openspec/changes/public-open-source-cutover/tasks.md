@@ -52,7 +52,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 3.7 Add nightly replica jobs, route checks, and watcher silence check to private `trig-point/cairn-install-ops`
 - [x] 3.8 Update the AWS Windows install stack and checker to use GitHub's immutable OIDC subject
 - [x] 3.9 Point the install watcher, AWS setup scripts, and deploy restart dispatch at `trig-point/cairn-install-ops`
-- [ ] 3.10 Remove self-hosted runner jobs from public `trig-point/cairn` and reject `self-hosted` in every public workflow
+- [x] 3.10 Remove self-hosted runner jobs from public `trig-point/cairn` and reject `self-hosted` in every public workflow
 - [x] 3.11 Update an existing Windows install AWS stack to the reviewed template from setup instead of stopping on a template mismatch
 - [x] 3.12 Give the private nightly replica's Windows restart check a build input and name the build in the run title
 - [ ] 3.13 Turn on the private install-ops schedules for install runs, the nightly replica jobs and the silence check after cutover
@@ -61,6 +61,8 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 3.16 Let the macOS install health check read the sidecar service file when its logs go through the log writer
 - [x] 3.17 Leave the operator email that setup wrote in place during install runs, and give the test email only to the browser checks' temporary sidecar copy
 - [ ] 3.18 Rebuild both Windows install guests before their 90-day Windows evaluation ends, about Feb 5, 2027
+- [ ] 3.19 Remove Codex's sandbox accounts from the remaining places in the UM870's user folder
+- [ ] 3.20 Run the moved install workflow test cases in private `trig-point/cairn-install-ops`
 
 ## 4. Contributor testing documentation
 
@@ -107,7 +109,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
     { "task": "3.7", "ticket": "CAI-6370", "noPr": null, "dependsOn": ["3.5", "3.6"], "complexity": "standard", "gate": "none" },
     { "task": "3.8", "ticket": "CAI-6371", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "none" },
     { "task": "3.9", "ticket": "CAI-6343", "noPr": null, "dependsOn": ["3.7", "3.8", "3.11", "3.12"], "complexity": "standard", "gate": "none" },
-    { "task": "3.10", "ticket": "CAI-6344", "noPr": null, "dependsOn": ["3.9", "3.13"], "complexity": "standard", "gate": "none" },
+    { "task": "3.10", "ticket": "CAI-6344", "noPr": null, "dependsOn": ["3.9"], "complexity": "standard", "gate": "none" },
     { "task": "3.11", "ticket": "CAI-6390", "noPr": null, "dependsOn": ["3.8"], "complexity": "standard", "gate": "none" },
     { "task": "3.12", "ticket": "CAI-6393", "noPr": null, "dependsOn": ["3.7"], "complexity": "standard", "gate": "none" },
     { "task": "3.13", "ticket": "CAI-6403", "noPr": null, "dependsOn": ["3.9", "3.15", "3.16", "3.17"], "complexity": "standard", "gate": "none" },
@@ -116,6 +118,8 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
     { "task": "3.16", "ticket": "CAI-6463", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.17", "ticket": "CAI-6472", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.18", "ticket": "CAI-6552", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.19", "ticket": "CAI-6594", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.20", "ticket": "CAI-6595", "noPr": null, "dependsOn": ["3.10"], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6376", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }

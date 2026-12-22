@@ -64,12 +64,12 @@ the ledger below.
 | Backup | LIVE | `packages/cli/src/backup/` |
 | Webhook notifications | LIVE, optional | `packages/notify`, run as a host service by `packages/cli/src/host-install-services.ts` (`notificationHostService`) and `packages/host-service/src/plane-services.ts` |
 | Nightly-only tests run on a PR that touches them | LIVE | `scripts/ci-package-selection.mts` (`nightly_touched`) |
-| Scheduled Install runs on Tart and Hyper-V guests | LIVE | `.github/workflows/install-runs.yml` |
+| Scheduled Install runs on Tart and Hyper-V guests | LIVE | Workflows in the private repository `trig-point/cairn-install-ops`; drivers in `packages/journeys/support/` and `ci/` |
 | Member upgrade that accepts a reformatted connector plist | LIVE | Install records own and repair member services |
 | `--restart-herdr` gracefully stops a Herdr running under the packaged task host, with consent | LIVE | `packages/cli/src/install-herdr-lanes.ts`; without the flag it refuses |
 | Claude, Codex and Gemini lanes keep `--bypass` across a requested Herdr restart | LIVE | `packages/connector/src/local-resume.ts`, `packages/cli/src/member-herdr-restore.ts`; a member that denies bypass resumes the lane with default permissions |
 | A finished host deploy tags its commit and publishes a release | LIVE | `scripts/host-deploy-go.mts`, `scripts/deploy-release.mts` |
-| AWS install workflows and `recover-run44-windows-state.yml` | Being retired | Still in `.github/workflows/`; the scheduled install runs replace them |
+| AWS Windows install stack (`ci/aws-windows-*.mts`) | Being retired | The scheduled install runs replace it |
 | Sidecar credential store (`agentRuntimeCredentials`) | REMOVED | Gone from the schema; strip-on-load code remains (ledger) |
 | GitHub-hosted corpus, corpus SSH and deploy keys, snapshots | REMOVED | Host setup no longer calls them; cleanup code remains (ledger) |
 | Plane processes running in Herdr panes | REMOVED | Replaced by OS services; Herdr hosts only agents |

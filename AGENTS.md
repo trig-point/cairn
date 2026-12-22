@@ -69,13 +69,13 @@ A change that adds, removes or renames a program, store or runtime connection, o
 
 ## CI runners
 
-All pull request, push, workflow_run, and lightweight Linux workflows run on GitHub-hosted runners (`ubuntu-latest`, `windows-latest`, `macos-latest`). No workflow uses Ubicloud runners.
+Every workflow in this repository runs on GitHub-hosted runners (`ubuntu-latest`, `windows-latest`, `macos-latest`). No workflow uses a self-hosted or Ubicloud runner.
 
-Pull request workflows (`on: pull_request`) MUST NEVER run on `self-hosted` runners and MUST NEVER trigger on `pull_request_target` or `issue_comment`. `scripts/ci-runner-workflows.test.mts` enforces this security lock across every file in `.github/workflows/`.
+No workflow may run on a `self-hosted` runner, take its `runs-on` label from a variable, input or other expression, call a workflow outside this repository, or trigger on `pull_request_target` or `issue_comment`. `scripts/ci-runner-workflows.test.mts` enforces this security lock across every file in `.github/workflows/`.
 
 In `.github/workflows/ci.yml`, `route` selects affected packages and platforms on `ubuntu-latest`, and `build-test-cli`, `build-test-sidecar`, `build-test-rest`, `web-tests`, `storybook`, `checks`, `coverage`, `ci-result`, and `platform-result` run on `ubuntu-latest`. Native PR suites run on `windows-latest` and `macos-latest` whenever platform paths are touched. PR Windows concurrency groups are separate per PR. The required `ci-result` job waits only for Linux checks (plus Windows when nightly-only tests are touched). The separate `platform-result` job waits for Windows and macOS and enforces the list in `ci/targets.json`. Windows test failures fail the job and appear in the job summary's per-package table.
 
-Scheduled Install runs and manual install targets (`install-runs.yml`, `install-windows.yml`, `install-windows-member.yml`, `installed-product.yml`, and the scheduled `windows-restart` job in `nightly.yml`) share the `install-runs` queue and use dedicated self-hosted replica runners only on `schedule`, `workflow_dispatch`, and `workflow_call` triggers. A running install keeps its slot through cleanup. A newer waiting run replaces an older waiting run, so dispatch again if yours is replaced. The per-machine `replica-machines`, `replica-windows` and `replica-windows-member` locks protect the endpoints inside the queue.
+The private repository `trig-point/cairn-install-ops` runs the replica installs on test machines. Its workflows check out this repository's public main and run its `ci/` and `packages/journeys/support/` code, so changing or removing one of those files can break them.
 
 CI timing lives in Grafana Cloud: `.github/workflows/ci-traces.yml` exports every finished workflow run that was not skipped as a trace with one span per job and step (service namespace `trig-point/cairn`, service name the workflow's name). It sends them to the OTLP endpoint in the repository variable `OTLP_TRACES_ENDPOINT` with the `OTLP_HEADERS` secret; the dashboard is "Cairn CI durations" (uid `cairn-ci-durations`) on the Cairn Grafana Cloud stack, its source is `ci/grafana/ci-durations.json`, and traces are kept 14 days.
 
@@ -85,7 +85,7 @@ CI timing lives in Grafana Cloud: `.github/workflows/ci-traces.yml` exports ever
 
 Each platform's required nightly Install check covers machine readiness, installation with the public installer, completed setup, health, product uninstall and the three uninstall checks. Joining a second machine reports its own nightly result.
 
-Browser, agent, reinstall, gateway and journey stages run in the Installed product workflow and never change the Install check. Get operator approval before adding anything to the required path. File nightly failures outside that path for later.
+Browser, agent, reinstall, gateway and journey stages run in the Installed product workflow (in `trig-point/cairn-install-ops`) and never change the Install check. Get operator approval before adding anything to the required path. File nightly failures outside that path for later.
 
 Before starting install-testing work, read CAI-4308's child tickets and their blockers in Linear, then take the next unblocked one.
 
