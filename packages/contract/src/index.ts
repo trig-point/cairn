@@ -42,7 +42,7 @@ export {
 export { directorForLegacyPeer, isAgentRole, isGroupLeader, type AgentRole } from "./agent-role.ts";
 export {
   PROMPT_SENDER_ID_PATTERN, PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS,
-  extractPromptSenderLine, formatPromptSenderLine, isSlashPrompt, parsePromptSenderHeaders, prependPromptSenderLine, resolveRelativeAgentSender,
+  formatPromptSenderLine, isSlashPrompt, parsePromptSenderHeaders, prependPromptSenderLine, resolveRelativeAgentSender,
   type PromptSender, type PromptSenderHeader, type PromptSenderKind, type PromptSenderRef, type PromptSenderRelation, type PromptSenderVia,
 } from "./prompt-sender.ts";
 export { AGENT_NAME_PATTERN, isValidAgentName } from "./agent-name.ts";

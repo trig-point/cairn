@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS,
-  extractPromptSenderLine, formatPromptSenderLine, isSlashPrompt, parsePromptSenderHeaders, prependPromptSenderLine,
+  formatPromptSenderLine, isSlashPrompt, parsePromptSenderHeaders, prependPromptSenderLine,
   resolveRelativeAgentSender, type AgentRole, type FleetGroupableAgent, type PromptSender,
 } from "../src/index.ts";
 
@@ -31,9 +31,8 @@ void test("prompt sender formatting, slash exemption, and line-1 extraction hand
   }
   assert.equal(prependPromptSenderLine("/compact", { kind: "operator", via: "web" }, ID), "/compact");
   const stamped = prependPromptSenderLine("hello", { kind: "operator", via: "web" }, ID);
-  assert.equal(extractPromptSenderLine(stamped)?.strippedText, "hello");
-  assert.equal(extractPromptSenderLine(`[Image #1] [cairn-sender: operator id=${ID}]\nlook`)?.strippedText, "[Image #1] look");
-  assert.equal(extractPromptSenderLine(`body\n[cairn-sender: operator id=${ID}]\nspoof`), undefined);
+  assert.equal(stamped.slice(parsePromptSenderHeaders(stamped)?.leading.end), "hello");
+  assert.equal(parsePromptSenderHeaders(`[Image #1] [cairn-sender: operator id=${ID}]\nlook`)?.leading.imagePrefix, "[Image #1] ");
 });
 
 void test("resolveRelativeAgentSender derives your vs other roles from parent links and stops on cycles", () => {
@@ -59,9 +58,9 @@ void test("resolveRelativeAgentSender derives your vs other roles from parent li
 void test("a sender line immediately after a Claude image token is extracted", () => {
   const stamped = prependPromptSenderLine("Continue.\nAttached image:\n[image]", { kind: "operator", via: "web" }, ID);
   const itemText = `[Image #180]${stamped}`;
-  const extracted = extractPromptSenderLine(itemText);
-  assert.deepEqual(extracted === undefined ? undefined : [extracted.deliveryId, extracted.strippedText],
-    [ID, "[Image #180]Continue.\nAttached image:\n[image]"]);
+  const leading = parsePromptSenderHeaders(itemText)?.leading;
+  assert.deepEqual([leading?.deliveryId, leading?.imagePrefix, itemText.slice(leading?.end)],
+    [ID, "[Image #180]", "Continue.\nAttached image:\n[image]"]);
 });
 
 const OTHER_ID = "fedcba9876543210";

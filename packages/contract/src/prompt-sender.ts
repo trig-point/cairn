@@ -23,7 +23,6 @@ export type PromptSender = Readonly<{
 }>;
 
 const MAX_HEADER_TOKEN_CHARS = 64;
-const UTF8_ENCODER = new TextEncoder();
 const SENDER_LINE_PATTERN = /^((?:\[Image #\d+\] ?)*)(\r?\n?)(\[cairn-sender:[^\r\n\]]*\bid=([0-9a-f]{12,32})\](?:\r?\n|$))/u;
 const LATER_SENDER_LINE_PATTERN = /(?<=^|\n)((?:(?:\[Image #\d+\] ?)+(?:\r?\n)?)?)(\[cairn-sender:[^\r\n\]]*\bid=([0-9a-f]{12,32})\](?:\r?\n|$))/gu;
 
@@ -68,23 +67,6 @@ export function prependPromptSenderLine(prompt: string, sender: PromptSender, de
   if (isSlashPrompt(prompt)) return prompt;
   const line = formatPromptSenderLine(sender, deliveryId);
   return prompt.length === 0 ? line : `${line}\n${prompt}`;
-}
-
-/** Extracts only the leading sender line's delivery ID and returns text with that line removed. */
-export function extractPromptSenderLine(
-  text: string,
-): Readonly<{ deliveryId: string; strippedText: string; strippedBytes: number }> | undefined {
-  const match = SENDER_LINE_PATTERN.exec(text);
-  const deliveryId = match?.[4];
-  if (match === null || deliveryId === undefined) return undefined;
-  const imagePrefix = match[1] ?? "";
-  const leadingNewline = match[2] ?? "";
-  const senderLine = match[3] ?? "";
-  const remainder = text.slice(match[0].length);
-  const strippedText = remainder.length === 0 && leadingNewline.length === 0
-    ? imagePrefix.trimEnd()
-    : `${imagePrefix}${leadingNewline}${remainder}`;
-  return { deliveryId, strippedText, strippedBytes: UTF8_ENCODER.encode(senderLine).byteLength };
 }
 
 /** One sender line: its image tokens begin at `start`, and the line with its break ends at `end`. */

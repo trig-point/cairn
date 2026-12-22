@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { extractPromptSenderLine, parsePromptSenderHeaders } from "@cairn/contract";
+import { parsePromptSenderHeaders } from "@cairn/contract";
 
 import { echoAnchor, matchEchoes, type ChatSentPrompt } from "../src/features/chat/echo.ts";
 import type { TranscriptItem } from "../src/features/chat/merge.ts";
@@ -124,10 +124,9 @@ void test("a Claude image prefix without a space before a sender stamp clears th
   const item = youItem("image-stamp", "[Image #180][cairn-sender: operator id=0123456789abcdef]\nContinue.\nAttached image:\n[image]", at);
   const send = sentPrompt("Continue.", at);
   assert.equal(pairAfterRecord(send, item), undefined);
-  const extracted = extractPromptSenderLine(item.text);
-  const annotated = extracted?.deliveryId === "0123456789abcdef"
-    ? { ...item, text: extracted.strippedText, sender: { kind: "operator", via: "web" } as const }
-    : item;
+  const stripped = withoutSenderLines(item.text);
+  assert.deepEqual(stripped.deliveryIds, ["0123456789abcdef"]);
+  const annotated = { ...item, text: stripped.text, sender: { kind: "operator", via: "web" } as const };
   assert.equal(pairAfterRecord(send, annotated), item.itemId);
 });
 

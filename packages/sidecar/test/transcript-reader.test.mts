@@ -3,7 +3,7 @@ import test from "node:test";
 import fc from "fast-check";
 import type { ErrorMessage, TranscriptReadMessage } from "@cairn/contract";
 import { serverMessageSchema } from "@cairn/contract";
-import { DEFAULT_TRANSCRIPT_DEPARTED_SESSION_GRACE_MILLISECONDS } from "@cairn/contract/config";
+import { DEFAULT_TRANSCRIPT_DEPARTED_SESSION_GRACE_MILLISECONDS, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
 import { UPLINK_REFUSAL_CODES, type UplinkActionName } from "@cairn/contract/fleet";
 import { SessionTranscriptReader, type SessionTranscriptReaderOptions } from "../src/transcript/index.ts";
 
@@ -153,7 +153,7 @@ void test("an over-budget reply is refused as reply-over-cap, and a reply at the
 
 void test("the reply budget is measured on the machine's page, before annotation grows or shrinks it", async () => {
   const pageAround = (text: string) => ({ items: [{ ...SAMPLE_PAGE.items[0], text }], cursor: "opaque-cursor-1", reachedEnd: false });
-  const fill = 128 * 1024 - Buffer.byteLength(JSON.stringify(pageAround("")), "utf8");
+  const fill = MAX_TRANSCRIPT_REPLY_FRAME_BYTES - Buffer.byteLength(JSON.stringify(pageAround("")), "utf8");
   const directions: unknown[] = [];
   const split = world({ annotateItems: (_nodeId, _sessionId, items, direction) => {
     directions.push(direction);

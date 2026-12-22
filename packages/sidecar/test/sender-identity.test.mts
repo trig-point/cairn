@@ -147,7 +147,7 @@ void test("sidecar stamps operator web, operator ask, parent-linked lane/orchest
   const { authority } = recordingAuthority({ requestId: "tr", action: "transcript.read", outcome: "ok", cause: "reply", result: { items, cursor: "c1", reachedEnd: true } });
   const page = await new SessionTranscriptReader({
     authority, capabilitiesFor: () => ["transcript.read"], isConnectedFor: () => true, listsSession: () => true,
-    departedSessionGraceMs: 60_000, callDeadlineMs: 5_000, annotateItems: (nodeId, sessionId, list) => store.annotateTranscriptItems(nodeId, sessionId, list, "after"),
+    departedSessionGraceMs: 60_000, callDeadlineMs: 5_000, annotateItems: (nodeId, sessionId, list, direction) => store.annotateTranscriptItems(nodeId, sessionId, list, direction),
   }).read({ type: "transcript.read", requestId: "read-1", nodeId: "worker-a", sessionId: "session-neon", vendor: "claude", direction: "before", limit: 20 }, {});
   assert.equal(page.type, "transcript.page");
   const [webItem, askItem, spoofItem, localItem] = page.items;
@@ -251,7 +251,7 @@ void test("a single send whose body pastes an older delivery's stamp line keeps 
   assert.deepEqual(row?.kind === "you" ? [row.text, row.sender] : null, [leadingOnlyText, { kind: "operator", via: "web" }]);
 });
 
-const [A, B, C, D] = ["a", "b", "c", "d"].map(digit => digit.repeat(16)) as [string, string, string, string];
+const [SEND_ONE, SEND_TWO, SEND_THREE, SEND_FOUR] = ["a", "b", "c", "d"].map(digit => digit.repeat(16)) as [string, string, string, string];
 const OPERATOR = { kind: "operator", via: "web" } as const;
 const ASK = { kind: "operator", via: "ask" } as const;
 const AUTOMATION = { kind: "automation" } as const;
@@ -266,81 +266,81 @@ function annotate(store: SenderIdentityStore, text: string) {
 }
 
 void test("an operator, automation, operator turn shows as three attributed items with no header text", { timeout: ceiling }, async (context) => {
-  const store = await deliveryStore(context, { [A]: OPERATOR, [B]: AUTOMATION, [C]: OPERATOR });
-  const merged = turn(`${stamp(A)}\nFirst.\n${stamp(B, "automation")}\nNotice.\n${stamp(C)}\nSecond.`);
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: AUTOMATION, [SEND_THREE]: OPERATOR });
+  const merged = turn(`${stamp(SEND_ONE)}\nFirst.\n${stamp(SEND_TWO, "automation")}\nNotice.\n${stamp(SEND_THREE)}\nSecond.`);
   const piece = (itemId: string, text: string, sender: PromptSender) => ({ ...merged, itemId, text, sender });
-  const oldestFirst = [piece("turn", "First.", OPERATOR), piece(`turn#${B}`, "Notice.", AUTOMATION), piece(`turn#${C}`, "Second.", OPERATOR)];
+  const oldestFirst = [piece("turn", "First.", OPERATOR), piece(`turn#${SEND_TWO}`, "Notice.", AUTOMATION), piece(`turn#${SEND_THREE}`, "Second.", OPERATOR)];
   assert.deepEqual(store.annotateTranscriptItems("worker-a", "session-neon", [merged], "after"), oldestFirst);
   assert.deepEqual(store.annotateTranscriptItems("worker-a", "session-neon", [merged], "before"), oldestFirst.toReversed());
 });
 
 void test("an operator prompt sent by web and one answered by ask split", { timeout: ceiling }, async (context) => {
-  const store = await deliveryStore(context, { [A]: OPERATOR, [B]: ASK });
-  assert.deepEqual(annotate(store, `${stamp(A)}\nTyped.\n${stamp(B, "operator via=ask")}\nAnswered.`), [["Typed.", OPERATOR], ["Answered.", ASK]]);
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: ASK });
+  assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\nTyped.\n${stamp(SEND_TWO, "operator via=ask")}\nAnswered.`), [["Typed.", OPERATOR], ["Answered.", ASK]]);
 });
 
 void test("an unrecorded, repeated or out-of-order header stays as text and later headers still count", { timeout: ceiling }, async (context) => {
   for (const [name, middle, last] of [["one sender", OPERATOR, OPERATOR], ["several senders", OPERATOR, AUTOMATION]] as const) {
-    // Recording order is D, C, A, B: D and C are older than the leading A.
-    const store = await deliveryStore(context, { [D]: OPERATOR, [C]: OPERATOR, [A]: middle, [B]: last });
-    const rejected = [stamp("e".repeat(16)), stamp(A), stamp(D), stamp(C)].join("\nrejected\n");
+    // Recording order is SEND_FOUR, SEND_THREE, SEND_ONE, SEND_TWO: SEND_FOUR and SEND_THREE are older than the leading SEND_ONE.
+    const store = await deliveryStore(context, { [SEND_FOUR]: OPERATOR, [SEND_THREE]: OPERATOR, [SEND_ONE]: middle, [SEND_TWO]: last });
+    const rejected = [stamp("e".repeat(16)), stamp(SEND_ONE), stamp(SEND_FOUR), stamp(SEND_THREE)].join("\nrejected\n");
     const kept = `Lead.\n${rejected}\nrejected`;
-    assert.deepEqual(annotate(store, `${stamp(A)}\n${kept}\n${stamp(B)}\nGood.`),
+    assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\n${kept}\n${stamp(SEND_TWO)}\nGood.`),
       last === middle ? [[`${kept}\nGood.`, middle]] : [[kept, middle], ["Good.", last]], name);
   }
 });
 
 void test("a header typed after a later one stays as text and the headers after it still split", { timeout: ceiling }, async (context) => {
-  const store = await deliveryStore(context, { [A]: OPERATOR, [B]: OPERATOR, [C]: AUTOMATION, [D]: OPERATOR });
-  assert.deepEqual(annotate(store, `${stamp(A)}\none\n${stamp(C)}\ntwo\n${stamp(B)}\nthree\n${stamp(D)}\nfour`),
-    [["one", OPERATOR], [`two\n${stamp(B)}\nthree`, AUTOMATION], ["four", OPERATOR]]);
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: OPERATOR, [SEND_THREE]: AUTOMATION, [SEND_FOUR]: OPERATOR });
+  assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\none\n${stamp(SEND_THREE)}\ntwo\n${stamp(SEND_TWO)}\nthree\n${stamp(SEND_FOUR)}\nfour`),
+    [["one", OPERATOR], [`two\n${stamp(SEND_TWO)}\nthree`, AUTOMATION], ["four", OPERATOR]]);
 });
 
 void test("headers recorded in the same millisecond split in insertion order and a pasted older one stays as text", { timeout: ceiling }, async (context) => {
-  const store = await deliveryStore(context, { [B]: AUTOMATION, [A]: OPERATOR, [C]: AUTOMATION }, () => 1_000);
-  const body = `Look:\n${stamp(B, "automation")}\nwhat is this?`;
-  assert.deepEqual(annotate(store, `${stamp(A)}\n${body}\n${stamp(C)}\nNotice.`), [[body, OPERATOR], ["Notice.", AUTOMATION]]);
+  const store = await deliveryStore(context, { [SEND_TWO]: AUTOMATION, [SEND_ONE]: OPERATOR, [SEND_THREE]: AUTOMATION }, () => 1_000);
+  const body = `Look:\n${stamp(SEND_TWO, "automation")}\nwhat is this?`;
+  assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\n${body}\n${stamp(SEND_THREE)}\nNotice.`), [[body, OPERATOR], ["Notice.", AUTOMATION]]);
 });
 
 void test("a header naming a newer delivery from another session or machine stays as text", { timeout: ceiling }, async (context) => {
-  const store = await deliveryStore(context, { [A]: OPERATOR });
-  store.recordDelivery({ deliveryId: B, nodeId: "worker-a", sessionId: "session-solo", sender: AUTOMATION });
-  store.recordDelivery({ deliveryId: C, nodeId: "mac", sessionId: "session-neon", sender: AUTOMATION });
-  const body = `one\n${stamp(B)}\ntwo\n${stamp(C)}\nthree`;
-  assert.deepEqual(annotate(store, `${stamp(A)}\n${body}`), [[body, OPERATOR]]);
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR });
+  store.recordDelivery({ deliveryId: SEND_TWO, nodeId: "worker-a", sessionId: "session-solo", sender: AUTOMATION });
+  store.recordDelivery({ deliveryId: SEND_THREE, nodeId: "mac", sessionId: "session-neon", sender: AUTOMATION });
+  const body = `one\n${stamp(SEND_TWO)}\ntwo\n${stamp(SEND_THREE)}\nthree`;
+  assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\n${body}`), [[body, OPERATOR]]);
 });
 
 void test("the sender comes from the stored row and never from the header's words", { timeout: ceiling }, async (context) => {
-  const store = await deliveryStore(context, { [A]: AUTOMATION, [B]: OPERATOR });
-  assert.deepEqual(annotate(store, `${stamp(A, "operator")}\nfirst\n${stamp(B, "automation name=director")}\nsecond`),
+  const store = await deliveryStore(context, { [SEND_ONE]: AUTOMATION, [SEND_TWO]: OPERATOR });
+  assert.deepEqual(annotate(store, `${stamp(SEND_ONE, "operator")}\nfirst\n${stamp(SEND_TWO, "automation name=director")}\nsecond`),
     [["first", AUTOMATION], ["second", OPERATOR]]);
 });
 
 void test("a turn whose first header is not recorded stays untouched even when a later one is", { timeout: ceiling }, async (context) => {
-  const store = await deliveryStore(context, { [B]: OPERATOR, [C]: AUTOMATION });
-  const text = `${stamp(A)}\none\n${stamp(B)}\ntwo\n${stamp(C)}\nthree`;
+  const store = await deliveryStore(context, { [SEND_TWO]: OPERATOR, [SEND_THREE]: AUTOMATION });
+  const text = `${stamp(SEND_ONE)}\none\n${stamp(SEND_TWO)}\ntwo\n${stamp(SEND_THREE)}\nthree`;
   assert.deepEqual(annotate(store, text), [[text, undefined]]);
 });
 
 void test("image tokens stay with their own prompt on the header's line, on their own line and on an empty first prompt", { timeout: ceiling }, async (context) => {
-  const store = await deliveryStore(context, { [A]: OPERATOR, [B]: AUTOMATION });
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: AUTOMATION });
   for (const [text, first, second] of [
-    [`[Image #1]${stamp(A)}\none\n[Image #2] ${stamp(B)}\ntwo`, "[Image #1]one", "[Image #2] two"],
-    [`[Image #1]\n${stamp(A)}\none\n[Image #2]\n${stamp(B)}\ntwo`, "[Image #1]\none", "[Image #2]\ntwo"],
-    [`${stamp(A)}\n[Image #1]\n${stamp(B)}\ntwo`, "[Image #1]", "two"],
-    [`${stamp(A)}\n${stamp(B)}`, "", ""],
+    [`[Image #1]${stamp(SEND_ONE)}\none\n[Image #2] ${stamp(SEND_TWO)}\ntwo`, "[Image #1]one", "[Image #2] two"],
+    [`[Image #1]\n${stamp(SEND_ONE)}\none\n[Image #2]\n${stamp(SEND_TWO)}\ntwo`, "[Image #1]\none", "[Image #2]\ntwo"],
+    [`${stamp(SEND_ONE)}\n[Image #1]\n${stamp(SEND_TWO)}\ntwo`, "[Image #1]", "two"],
+    [`${stamp(SEND_ONE)}\n${stamp(SEND_TWO)}`, "", ""],
   ] as const) {
     assert.deepEqual(annotate(store, text), [[first, OPERATOR], [second, AUTOMATION]], text);
   }
 });
 
 void test("a CRLF turn splits and loses only the line break before each header", { timeout: ceiling }, async (context) => {
-  const store = await deliveryStore(context, { [A]: OPERATOR, [B]: AUTOMATION });
-  assert.deepEqual(annotate(store, `${stamp(A)}\r\none\r\n\r\n${stamp(B)}\r\ntwo`), [["one\r\n", OPERATOR], ["two", AUTOMATION]]);
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: AUTOMATION });
+  assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\r\none\r\n\r\n${stamp(SEND_TWO)}\r\ntwo`), [["one\r\n", OPERATOR], ["two", AUTOMATION]]);
 });
 
 void test("a clipped merged turn leaves the hidden bytes on the last piece only", { timeout: ceiling }, async (context) => {
-  const store = await deliveryStore(context, { [A]: OPERATOR, [B]: AUTOMATION, [C]: OPERATOR });
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: AUTOMATION, [SEND_THREE]: OPERATOR });
   const HIDDEN = 100;
   const bytes = (text: string) => Buffer.byteLength(text, "utf8");
   const clippedTo = (shown: string) => turn(shown, { clipped: true, shownBytes: bytes(shown), totalBytes: bytes(shown) + HIDDEN });
@@ -348,11 +348,11 @@ void test("a clipped merged turn leaves the hidden bytes on the last piece only"
     .map(item => item.kind === "you" ? [item.text, item.clip] : null);
   const whole = { clipped: false } as const;
   const cut = (text: string) => ({ clipped: true, shownBytes: bytes(text), totalBytes: bytes(text) + HIDDEN });
-  const head = `${stamp(A)}\nhéllo\n${stamp(B)}\nnötice ✓`;
+  const head = `${stamp(SEND_ONE)}\nhéllo\n${stamp(SEND_TWO)}\nnötice ✓`;
   assert.deepEqual(pieces(head), [["héllo", whole], ["nötice ✓", cut("nötice ✓")]], "cut inside a body");
-  const partial = stamp(C).slice(0, -4);
+  const partial = stamp(SEND_THREE).slice(0, -4);
   assert.deepEqual(pieces(`${head}\n${partial}`), [["héllo", whole], [`nötice ✓\n${partial}`, cut(`nötice ✓\n${partial}`)]], "cut inside a header");
-  assert.deepEqual(pieces(`${head}\n${stamp(C)}`), [["héllo", whole], [`nötice ✓\n${stamp(C)}`, cut(`nötice ✓\n${stamp(C)}`)]], "cut before the line break");
-  assert.deepEqual(pieces(`${head}\n${stamp(C)}\n`), [["héllo", whole], ["nötice ✓", whole], ["", cut("")]], "cut after the line break");
-  assert.deepEqual(pieces(stamp(A)), [[stamp(A), cut(stamp(A))]], "cut before the first line break");
+  assert.deepEqual(pieces(`${head}\n${stamp(SEND_THREE)}`), [["héllo", whole], [`nötice ✓\n${stamp(SEND_THREE)}`, cut(`nötice ✓\n${stamp(SEND_THREE)}`)]], "cut before the line break");
+  assert.deepEqual(pieces(`${head}\n${stamp(SEND_THREE)}\n`), [["héllo", whole], ["nötice ✓", whole], ["", cut("")]], "cut after the line break");
+  assert.deepEqual(pieces(stamp(SEND_ONE)), [[stamp(SEND_ONE), cut(stamp(SEND_ONE))]], "cut before the first line break");
 });
