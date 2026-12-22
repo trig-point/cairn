@@ -8,7 +8,7 @@
  * for local fixtures. There it also counts each test file's powershell.exe starts against its allowance (docs/TESTING.md).
  */
 import { randomUUID } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, win32 } from "node:path";
@@ -213,8 +213,15 @@ export function judgeStarts(file: string, readLog: () => string, readAllowances:
     return { failure: `${file}: its powershell.exe starts could not be checked: ${String(error)}` };
   }
   if (count > limit) return { failure: `${file} started powershell.exe ${count} times; its allowance is ${limit}. Share one PowerShell session between the cases, or use withIsolatedPowerShell and add an entry to ${STARTS_ALLOWANCES}.` };
-  if (listed && count < limit && !filtered) return { notice: `${file} started powershell.exe ${count} times; lower its entry of ${limit} in ${STARTS_ALLOWANCES}.` };
+  if (listed && count < limit && !filtered) return { notice: `${file} started powershell.exe ${count} times; ${count < 2 ? "remove its entry from" : `lower its entry of ${limit} in`} ${STARTS_ALLOWANCES}.` };
   return {};
+}
+
+/** The allowance key of a test file, or undefined for one that is not judged. Both sides are resolved, as in main-module.mts. */
+export function startsKey(root: string, owner: string): string | undefined {
+  const file = relative(realpathSync.native(root), realpathSync.native(owner)).replaceAll("\\", "/");
+  // No Windows CI job runs the scripts/ suite, so its counts could not be measured or kept.
+  return file.startsWith("scripts/") ? undefined : file;
 }
 
 /** Records this process's powershell.exe starts in a log that worker threads share and nothing truncates. */
@@ -258,11 +265,11 @@ const shared = globalThis as { [counted]?: true };
 const startsLog = process.platform === "win32" && !shared[counted] ? countStarts(directory) : undefined;
 shared[counted] = true;
 // The "node --test" process itself also has a test file in argv; only the process that runs the file is judged.
-const judged = isMainThread && TEST_FILE.test(owner) && (process.env.NODE_TEST_CONTEXT?.startsWith("child") === true || !process.execArgv.includes("--test"));
+const root = fileURLToPath(new URL("..", import.meta.url));
+const judged = startsLog !== undefined && isMainThread && TEST_FILE.test(owner) && (process.env.NODE_TEST_CONTEXT?.startsWith("child") === true || !process.execArgv.includes("--test"))
+  ? startsKey(root, owner) : undefined;
 
-function reportStarts(path: string): void {
-  const root = fileURLToPath(new URL("..", import.meta.url));
-  const file = relative(root, owner).replaceAll("\\", "/");
+function reportStarts(path: string, file: string): void {
   const filtered = process.execArgv.some((argument) => TEST_FILTERS.some((filter) => argument.startsWith(filter)));
   const { failure, notice } = judgeStarts(file, () => readFileSync(path, "utf8"), () => readFileSync(join(root, STARTS_ALLOWANCES), "utf8"), filtered);
   if (notice !== undefined) process.stderr.write(`Cairn test guard: ${notice}\n`);
@@ -273,7 +280,7 @@ function reportStarts(path: string): void {
 // One listener, so every log is read before the folder holding them is removed.
 process.on("exit", () => {
   report(log, owner, true);
-  if (startsLog !== undefined && judged) reportStarts(startsLog);
+  if (startsLog !== undefined && judged !== undefined) reportStarts(startsLog, judged);
   if (!created) return;
   // A guarded child that was killed, or whose failure its parent ignored, left its log here unread.
   let names: string[] = [];

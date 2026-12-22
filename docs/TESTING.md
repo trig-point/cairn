@@ -169,7 +169,7 @@ A PR pulls them into Windows when it changes a listed file, or a source file in 
 
 Package tests run through `scripts/run-package-tests.mts` (node:test with a per-test timeout and a process guard) unless noted. On the Linux `build-test-*` jobs a package's `typecheck` runs in the same step as its tests; the macOS jobs run it as their own step first. The Windows PR job and the Windows nightly have no typecheck.
 
-On Windows the process guard counts the `powershell.exe` processes each test file starts. A file may start one. Share one PowerShell session between cases; a file that needs more has an entry with its exact count and a reason in `scripts/powershell-start-allowances.json`. More starts than allowed fails the file, and fewer prints a line asking you to lower the entry. It does not see starts made by a child Node process or any other child, by a shell command string that names PowerShell, or by an eval-string worker, and it does not run in Vitest or Playwright.
+On Windows the process guard counts the `powershell.exe` processes each test file starts. A file may start one; files under `scripts/` are not judged, because no Windows CI job runs them. Share one PowerShell session between cases; a file that needs more has an entry with its exact count and a reason in `scripts/powershell-start-allowances.json`. More starts than allowed fails the file, and fewer prints a line asking you to lower the entry. It does not see starts made by a child Node process or any other child, by a shell command string that names PowerShell, or by an eval-string worker, and it does not run in Vitest or Playwright.
 
 | Package | Where the tests are | What they cover |
 |---|---|---|

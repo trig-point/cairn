@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
-import { countingSpawn, countingSync, isolatedLocalAppData, isolatedWindowsVariables, isolateWindowsHome, isPowerShell, judgeStarts, readStartAllowances, staleStartAllowances } from "./test-process-guard.mts";
+import { fileURLToPath } from "node:url";
+import { countingSpawn, countingSync, isolatedLocalAppData, isolatedWindowsVariables, isolateWindowsHome, isPowerShell, judgeStarts, readStartAllowances, staleStartAllowances, startsKey } from "./test-process-guard.mts";
 
 const guard = new URL("./test-process-guard.mts", import.meta.url).href;
 const shimsSkipped = process.platform === "win32" ? "spawn finds only .exe files on Windows, so the guard installs no shims there" : false;
@@ -133,6 +134,28 @@ void test("CAI-6454: an entry above the real count passes with one line asking t
   assert.equal(below.failure, undefined);
   assert.match(below.notice ?? "", /2 times; lower its entry of 3 in/u);
   assert.deepEqual(judgeStarts(file, starts(2), allows(3), true), {});
+  for (const count of [0, 1]) assert.match(judgeStarts(file, starts(count), allows(3), false).notice ?? "", new RegExp(`${count} times; remove its entry from`, "u"));
+});
+
+void test("CAI-6454: a test file under scripts/ is not judged, and any other file is", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  assert.equal(startsKey(root, fileURLToPath(import.meta.url)), undefined);
+  assert.equal(startsKey(root, join(root, "packages", "host-service", "test", "windows-powershell.test.mts")), "packages/host-service/test/windows-powershell.test.mts");
+});
+
+void test("CAI-6454: a test file reached through a junction or symlink has the same allowance key", () => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-guard-link-"));
+  try {
+    const root = join(directory, "repository");
+    mkdirSync(join(root, "packages"), { recursive: true });
+    writeFileSync(join(root, "packages", "y.test.mjs"), "");
+    const link = join(directory, "link");
+    symlinkSync(root, link, "junction");
+    assert.equal(startsKey(root, join(link, "packages", "y.test.mjs")), "packages/y.test.mjs");
+    assert.equal(startsKey(link, join(root, "packages", "y.test.mjs")), "packages/y.test.mjs");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 void test("CAI-6454: an entry for a file that no longer exists fails", () => {
