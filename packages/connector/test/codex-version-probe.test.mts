@@ -127,7 +127,7 @@ const startCases = [
     answer: `codex-cli ${MANAGED_CODEX_VERSION}`, outcome: "ok" },
   { name: "a PowerShell fallback without an executable keeps the prompt", windowsShell: "pwsh.exe", hookTrust: "missing-executable",
     answer: `codex-cli ${MANAGED_CODEX_VERSION}`, outcome: "ok" },
-  { name: "a PowerShell fallback with a plugin hook needing review keeps the prompt", windowsShell: "powershell.exe", hookTrust: "plugin",
+  { name: "a PowerShell fallback with a native Codex switches off a plugin hook needing review", windowsShell: "powershell.exe", hookTrust: "plugin",
     answer: `codex-cli ${MANAGED_CODEX_VERSION}`, outcome: "ok" },
   { name: "cmd fallback keeps the prompt because Herdr uses PowerShell", windowsShell: "cmd.exe", hookTrust: "cmd",
     answer: `codex-cli ${MANAGED_CODEX_VERSION}`, outcome: "ok" },
@@ -202,19 +202,20 @@ function hookTrustFixture(
     }),
     verify(args: unknown, diagnostics: readonly string[]) {
       assert.ok(Array.isArray(args), "The fallback did not write agent.start");
-      assert.equal(args.includes(CODEX_HOOK_TRUST_BYPASS_FLAG), hookTrust === "home");
+      assert.equal(args.includes(CODEX_HOOK_TRUST_BYPASS_FLAG), hookTrust === "home" || hookTrust === "plugin");
       const expected = {
         home: "flag on, all 1 hooks needing review come from home",
         project: "no flag, project hook needs review",
         "missing-home": "no flag, pane CLI launch context incomplete",
         "missing-executable": "no flag, pane CLI launch context incomplete",
-        plugin: "no flag, the Windows launch shell would strip the plugin hook switch-off quotes",
+        plugin: `flag on, all 1 hooks needing review come from home; switched off plugin hooks needing review: ${hooks.at(-1)?.key}`,
         cmd: "no flag, cmd and other Windows shells have no matching Herdr lookup probe",
         unrecorded: "no flag, Herdr agent.start lookup probe unrecorded",
       };
       assert.ok(diagnostics.includes("Codex hook trust: " + expected[hookTrust]), diagnostics.join("\n"));
       assert.equal(appServer.children.length, hookTrust === "plugin" ? 2 : hookTrust === "home" || hookTrust === "project" ? 1 : 0);
-      if ("windowsShell" in scenario) assert.ok(!args.some(arg => String(arg).includes("\"")), "A Windows agent.start argument carries a double quote");
+      // Only the plugin switch-off carries a double quote, and a native codex.exe keeps it.
+      if ("windowsShell" in scenario) assert.equal(args.some(arg => String(arg).includes("\"")), hookTrust === "plugin");
       if (appServer.children[0] !== undefined) {
         assert.deepEqual(appServer.children[0].requests.at(-1)?.params, { cwds: [asPanePath(cwd)] });
       }
