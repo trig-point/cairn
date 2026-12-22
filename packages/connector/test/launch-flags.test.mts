@@ -129,7 +129,7 @@ void test("a Windows path with backslashes stays one TOML literal string, backsl
 // Written out by hand, not read from CORPUS_MCP_TOOL_NAMES, so a wrong list cannot agree with itself.
 const CORPUS_TOOLS_LITERAL = "'aidb_backlinks','aidb_conventions','aidb_disposition_lookup','aidb_find_duplicates',"
   + "'aidb_get','aidb_graph','aidb_propose_topic','aidb_recurrence','aidb_search','aidb_suggest_bridges',"
-  + "'aidb_suggest_labels','aidb_topics','aidb_update','aidb_write','cockpit_handoff','create_handoff','index_status','knowledge_read','knowledge_record'";
+  + "'aidb_suggest_labels','aidb_topics','aidb_update','aidb_write','cockpit_handoff','create_handoff','index_status','knowledge_read','knowledge_record','knowledge_name_topic'";
 
 void test("an enabled cairn-aidb keeps its review and research tools and loses only the corpus tools", () => {
   const registrations = [{ name: "cairn-aidb", enabled: true, disabledTools: [] }];

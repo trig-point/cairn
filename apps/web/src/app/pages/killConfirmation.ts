@@ -22,7 +22,7 @@ export function openKillConfirmation(context: KillConfirmationContext): string |
   return context.killTransport.store.beginConfirm(context.target);
 }
 
-/** Confirms a Kill at the held epoch, via takeover, or after a claim on older peers. */
+/** Confirms a Kill at the held epoch, via takeover, or after a claim without takeover. */
 export function confirmKill(context: KillConfirmationContext, confirmationId: string): KillStep {
   const { killTransport, target } = context;
   if (!killTransport.store.confirm(target.occurrenceId, confirmationId)) {

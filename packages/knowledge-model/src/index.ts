@@ -4,6 +4,7 @@ export {
 } from "./validation.ts";
 
 export {normalizeSurfaceForm} from "./normalization.ts";
+export {appendSynced} from "./synced-append.ts";
 
 export {
   describeTermMatch,
@@ -127,6 +128,7 @@ export {
 export {
   KnowledgeRecorderError,
   recordKnowledgeStatement,
+  recordNewTopic,
   recordTopicName,
   type CalibrationOutcome,
   type KnowledgeRecorderDependencies,

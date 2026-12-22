@@ -1991,3 +1991,73 @@ void test("the team key list is incomplete while the Settings vault has not answ
   answer.resolve(undefined);
   await waiting.started.stop();
 });
+
+/** Linear for one connection whose ticket reads wait for `answer`, whatever their signal does. */
+function linearWithHeldTickets() {
+  const answer = Promise.withResolvers<void>();
+  const sent = Promise.withResolvers<void>();
+  const counts = { tickets: 0 };
+  const { fetchRequest: teamKeys } = linearByKey({ lin_api_a: teamsOf("first", "CAI") });
+  const fetchRequest = (async (url: string, init: RequestInit) => {
+    if (!/query TicketByKey/u.test(init.body as string)) return teamKeys(url, init);
+    counts.tickets += 1;
+    sent.resolve();
+    await answer.promise;
+    return Response.json({ data: { issue: { identifier: "CAI-1", title: "One", updatedAt: NOW.toISOString(), trashed: null, state: { name: "Todo", type: "unstarted" }, project: { name: "Board" } } } });
+  }) as typeof fetch;
+  return { fetchRequest, answer, sent: sent.promise, counts };
+}
+
+void test("a connected workspace's ticket is answered, and a removed connection's kept answer is not", async () => {
+  const linear = linearWithHeldTickets();
+  linear.answer.resolve();
+  const row = settingsRow("first", "lin_api_a");
+  const run = await startWith("ticket-kept", rowsVault([row]), { fetchRequest: linear.fetchRequest, configWork: false });
+  await listedOnce(run, ({ incomplete }) => incomplete === null);
+  const first = (await run.started.lookUpTicket("CAI-1"))();
+  await run.started.linear!.change([row], [], () => Promise.resolve());
+  const removed = (await run.started.lookUpTicket("CAI-1"))();
+  await run.started.stop();
+  assert.deepEqual([first.outcome, removed, linear.counts.tickets], ["read", { outcome: "refused", reason: "not-connected" }, 1]);
+});
+
+void test("removing a connection or replacing its key during a ticket read releases its callers at once and writes only when the read has ended", async () => {
+  for (const [name, next] of [["removed", () => []], ["replaced", (row: ReturnType<typeof settingsRow>) => [{ ...row, generation: randomUUID() }]]] as const) {
+    const linear = linearWithHeldTickets();
+    const row = settingsRow("first", "lin_api_a");
+    const run = await startWith(`ticket-${name}`, rowsVault([row]), { fetchRequest: linear.fetchRequest, configWork: false });
+    await listedOnce(run, ({ incomplete }) => incomplete === null);
+    const waiting = Promise.all([run.started.lookUpTicket("CAI-1"), run.started.lookUpTicket("CAI-1")]);
+    await linear.sent;
+    let written = false;
+    const change = run.started.linear!.change([row], next(row), () => { written = true; return Promise.resolve(); });
+    const settles = await waiting;
+    const during = settles.map((settle) => settle());
+    const writtenEarly = written;
+    linear.answer.resolve();
+    await change;
+    await listedOnce(run, ({ incomplete }) => incomplete === null);
+    const after = settles.map((settle) => settle());
+    await run.started.stop();
+    const refusals = (reason: string) => [{ outcome: "refused", reason }, { outcome: "refused", reason }];
+    // The read was aborted, so a connection that is listed again still shows nothing of it.
+    assert.deepEqual([during, after, writtenEarly, written, linear.counts.tickets],
+      [refusals("not-ready"), refusals(name === "removed" ? "not-connected" : "failed"), false, true, 1], name);
+  }
+});
+
+void test("stopping lookups releases a waiting ticket request while Linear has not answered", async () => {
+  const linear = linearWithHeldTickets();
+  const run = await startWith("ticket-stop", rowsVault([settingsRow("first", "lin_api_a")]), { fetchRequest: linear.fetchRequest, configWork: false });
+  await listedOnce(run, ({ incomplete }) => incomplete === null);
+  let reply: unknown;
+  const waiting = run.started.lookUpTicket("CAI-1").then((settle) => { reply = settle(); });
+  await linear.sent;
+  run.started.stopLookups();
+  await nextTick();
+  const released = reply;
+  linear.answer.resolve();
+  await waiting;
+  await run.started.stop();
+  assert.deepEqual(released, { outcome: "refused", reason: "unavailable" });
+});

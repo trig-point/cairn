@@ -85,7 +85,7 @@ async function main(): Promise<void> {
 	armBundleStalenessWarning(transport, BUILD_HASH, checkBundleStaleness);
 	console.error(
 		`[cairn-mcp] aidb server ready - v${SERVER_VERSION}, build ${BUILD_HASH} @ ${BUILD_TIME} (stdio). ` +
-		`Tools: aidb_conventions, aidb_write, aidb_update, aidb_propose_topic, create_handoff, knowledge_read, knowledge_record, aidb_search, aidb_get, aidb_backlinks, aidb_graph, aidb_topics, aidb_recurrence, aidb_disposition_lookup, aidb_find_duplicates, aidb_suggest_labels, aidb_suggest_bridges, cockpit_handoff, index_status.`,
+		`Tools: aidb_conventions, aidb_write, aidb_update, aidb_propose_topic, create_handoff, knowledge_read, knowledge_record, knowledge_name_topic, aidb_search, aidb_get, aidb_backlinks, aidb_graph, aidb_topics, aidb_recurrence, aidb_disposition_lookup, aidb_find_duplicates, aidb_suggest_labels, aidb_suggest_bridges, cockpit_handoff, index_status.`,
 	);
 
 	// Non-blocking: warm the dense cache + self-test search without delaying boot.

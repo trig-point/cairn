@@ -290,6 +290,8 @@ Lane GitHub access:
   - Standard. Done (cairn #180 merged, 8a5533281). Split from CAI-6305: the CLI cannot see roster completeness in the plane's current replies, so this needs a reply field that tells an incomplete roster from a completed empty one.
 - [ ] 4.38 CAI-6332 The check that a typed brief was submitted waits long enough for a long brief, and ends as soon as the lane has started (depends on: 4.34)
   - Standard. Follow-up from the CAI-6306 round 4 panel; same confirm loop as 4.34. Linear: CAI-6306 blocks CAI-6332. #185 is paused for a rewrite.
+- [ ] 4.39 CAI-6520 On Windows, a Codex lane whose request is refused by Cairn's local listener gets the refusal, instead of a dropped connection while it is still uploading
+  - Standard. Found while CAI-6511 was measured; it builds on that fix. Linear: CAI-6511 blocks CAI-6520.
 
 ## 5. Wave 5: after the prompt-handling tickets
 
@@ -497,6 +499,7 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
     { "task": "4.36", "ticket": "CAI-6309", "noPr": null, "dependsOn": ["4.34"], "complexity": "standard", "gate": "none" },
     { "task": "4.37", "ticket": "CAI-6310", "noPr": null, "dependsOn": ["4.33"], "complexity": "standard", "gate": "none" },
     { "task": "4.38", "ticket": "CAI-6332", "noPr": null, "dependsOn": ["4.34"], "complexity": "standard", "gate": "none" },
+    { "task": "4.39", "ticket": "CAI-6520", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-5731", "noPr": null, "dependsOn": ["1.3", "1.4", "2.1", "2.6", "4.9", "4.10", "4.11", "4.12", "4.13", "6.1"], "complexity": "standard", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-5407", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.2", "ticket": "CAI-6216", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },

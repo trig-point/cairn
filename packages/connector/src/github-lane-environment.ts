@@ -410,7 +410,6 @@ const LEADER_COMPACT_WINDOW = "520000";
 const LANE_COMPACT_WINDOW = "650000";
 
 // With no known role, a "-director" name stays unset: agent-config's hooks then look up the live name, so a rename is followed.
-// A director whose name does not say so stays with CAI-6304.
 export function agentStartEnvironment(start: Readonly<{
   kind: string; name: string; agentRole?: AgentRole | null | undefined;
 }>): AgentStartEnvironment {

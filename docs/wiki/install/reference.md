@@ -337,6 +337,20 @@ If the host refuses a browser join, the default path prints
 Corpus ready: <corpus folder>
 ```
 
+## Knowledge read count
+
+Agents read the knowledge log before they explain something to you. The corpus host records
+each answered read in `_knowledge/reads.jsonl`. To see how many there were, run this on the
+corpus host:
+
+```bash
+cairn knowledge reads --days 7
+```
+
+It prints the number of reads by status. Leave out `--days` to count every recorded read, and
+add `--json` for machine-readable output. Nothing records how many explanations happened, so
+the number is a floor, not a rate. A host without a knowledge log records nothing.
+
 ## Prerequisite versions
 
 Cairn requires Node `22.23.4` in `.nvmrc` and pnpm `11.2.2` in `package.json`. Use pnpm for

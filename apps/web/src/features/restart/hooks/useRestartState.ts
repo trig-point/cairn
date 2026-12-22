@@ -25,7 +25,7 @@ export interface RestartTransportContextValue {
   readonly store: RestartStateStore;
   /** False when the frame could not be sent; the store already records why. */
   readonly sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode) => boolean;
-  /** Whether this page's sidecar speaks the restart; false until the handshake says so. */
+  /** False while the page is not connected. */
   readonly restartAvailable: () => boolean;
 }
 
@@ -199,7 +199,7 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
     }
     if (!restartTransport.restartAvailable()) {
       store.begin(target, permissionMode, agentKind, agentName);
-      store.fail(target, "sidecar-too-old");
+      store.fail(target, "not-connected");
       return;
     }
     store.begin(target, permissionMode, agentKind, agentName, leaseKey);

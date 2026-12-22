@@ -21,6 +21,7 @@ const ENTRIES = [
 	{source: "inbox/index.ts", output: "inbox/index"},
 	{source: "inbox/knowledge-path.ts", output: "inbox/knowledge-path"},
 	{source: "inbox-publisher.ts", output: "inbox-publisher"},
+	{source: "knowledge-read-count.ts", output: "knowledge-read-count"},
 	{source: "corpus-write-guard.ts", output: "corpus-write-guard"},
 	{source: "publication.ts", output: "publication"},
 	{source: "write-forwarding.ts", output: "write-forwarding"},

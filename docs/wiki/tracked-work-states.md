@@ -31,7 +31,7 @@ Tickets in Todo, Backlog or triage that no lane claims get no row in the lane se
 ## Where Needs you comes from
 
 - **Lane questions.** Every read with lanes set up maps a question lane to Needs you, whoever reads the page, signed-in automation included.
-- **Asks.** Only an ask posted with `--ticket` links to a ticket; the page never reads a key from an ask's title or body. Asks posted without it stay in the Asks list on the Asks page and never reach a row. `--ticket` needs a host on protocol 53 or later; the CLI and the sidecar both refuse it below that.
+- **Asks.** Only an ask posted with `--ticket` links to a ticket; the page never reads a key from an ask's title or body. Asks posted without it stay in the Asks list on the Asks page and never reach a row.
 - **Who sees asks.** Only a live operator's read opens the ask store (`readAsks`, `packages/sidecar/src/tracked-work-read.ts`). Signed-in automation gets no asks, no ask-driven Needs you, and "Asks" stays in Not set up.
 - **Asks not set up.** "Asks" leaves Not set up once the ask store is read, even when it has no ticketed asks (`tracked-work-page.ts`). With no ask store, or a read that fails (the failure is logged), it stays Not set up, "Blocked by" says "Asks not set up" instead of "No asks", and question lanes still read Needs you.
 - **The count.** The project's "needs you" count is the number of distinct tickets that need the operator: a question lane, an ask, or both on one ticket count once (`withAsks`, `tracked-work-page.ts`). It shows on In progress and Not started, including while asks are not set up (`statusText`, `railText.ts`). An issue tracked in two projects counts in both.

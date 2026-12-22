@@ -36,13 +36,16 @@
 
 The approach gate for this section (Dec 22) split it into the four tasks below and 4.4.
 
-- [ ] 5.1a Let a topic take another name after it is created
+- [x] 5.1a Let a topic take another name after it is created
+  Landed in #192, merged as `5390f73c6`.
   The sixth identity event, `topic-named`, and the rule that a topic's name belongs to one topic when it is written. The knowledge-model package only: nothing calls it until 5.1. The check runs in `planIdentityEvents`, not in the fold, and also covers the names `topic-created` brings; `identityEventLanded` handles the new event. Release note: after the first name is written, a host cannot go back past this release, and host sessions reconnect before 5.1 is used. Tests: a new name resolves to its topic; a name another topic holds is refused with that topic, on naming and on creation; a name the topic already holds appends nothing and says so; a log that already holds a collision still loads and reads as ambiguous; a topic may take a name a term holds.
-- [ ] 5.1b List the topics in `knowledge_read`
+- [x] 5.1b List the topics in `knowledge_read`
+  Landed in #188, merged as `1b7c88898`.
   `list_topics` on the read, on the host and through both relay legs, with its own capability flag. Tests: an unknown subject returns the topics sorted by name; past the count or byte limit the list says how many were left out; no knowledge log gives an empty list; a term match shows on a matched topic too; ambiguous and conflicting answers carry names; a secret in a name is redacted; an older host or connector is refused as `knowledge-read-upgrade-required` while a plain read through it still works.
 - [ ] 5.1 Record a topic's name on the operator's confirmation, without a level
   The `knowledge_name_topic` tool: add a name to a topic, or create a topic, with its own receipt and capability flag through every reply parser, the audit line and the retained relay results. After 5.1a is released. Tests: a picked topic gains the name and no observation; a new topic is created at `NO_DATA`; a repeated creation returns the first topic; a creation that matches only part of a topic is refused; a statement that brings names the matched topic lacks is refused; each action without the operator's confirmation is refused; an older host or connector is refused as `knowledge-record-upgrade-required`; a member's name arrives on the host.
-- [ ] 5.2 Record quiz answers through `knowledge_record`
+- [x] 5.2 Record quiz answers through `knowledge_record`
+  Landed in #196, merged as `0ffb7d6b9`.
   The two quiz events with their question, answer and reason, in a `calibration-run` context, with their own capability flag. The host stamps `placementFloor`, which fires the placement exit through the recorder's exit trigger (task 2.4b-ii). After 5.1b because both change the same request parsers and capability checks. Tests: the first confirmed answer exits calibration and reads as measured; "I do not know" records `new`; each event is refused in the other context, on a term and above its level; a missing question, answer or reason is refused by name; a caller that sends `placementFloor` is refused; the audit line says `live`; an older host or connector is refused with the upgrade message.
 
 ## 6. Bootstrap

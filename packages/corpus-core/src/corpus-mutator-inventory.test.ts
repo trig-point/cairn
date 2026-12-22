@@ -69,7 +69,7 @@ const DESTINATION_GUARD_CALL = "assertDestinationAuthorized";
 
 function destinationGuardFor(key: string): string {
 	// The document guard reserves the log folder for the recorder's own path check.
-	return key === "knowledge-record.ts#recordOnHost" ? "assertKnowledgeDirectory" : DESTINATION_GUARD_CALL;
+	return key === "knowledge-record.ts#writeOnHost" ? "assertKnowledgeDirectory" : DESTINATION_GUARD_CALL;
 }
 
 /*
@@ -87,7 +87,7 @@ const GUARDED_MUTATORS: readonly {key: string; needsDestinationGuard: boolean}[]
 	{key: "inbox-publisher.ts#remove", needsDestinationGuard: true},
 	{key: "inbox-publisher.ts#writeReplacing", needsDestinationGuard: true},
 	{key: "inbox-publisher.ts#writeTextNew", needsDestinationGuard: true},
-	{key: "knowledge-record.ts#recordOnHost", needsDestinationGuard: true},
+	{key: "knowledge-record.ts#writeOnHost", needsDestinationGuard: true},
 	{key: "stage-live.ts#publishToLive", needsDestinationGuard: true},
 	{key: "stage.ts#stageToInbox", needsDestinationGuard: true},
 ];
@@ -103,6 +103,7 @@ const DECLARED_NON_CORPUS_WRITERS: Readonly<Record<string, string>> = {
 	"agent-profile.ts#readProfileFile": "opens validated profile records read-only",
 	"html-file.ts#readHtmlFile": "opens validated HTML documents read-only",
 	"inbox-publisher.ts#loadStagedEntry": "opens the staged file read-only to snapshot bytes and metadata together",
+	"knowledge-read-count.ts#endsMidLine": "opens reads.jsonl read-only to check its last byte",
 	"cockpit-handoff.ts#writeHandoff": "writes under ~/.cache/cairn/cockpit, outside every corpus root",
 	"corpus-write-lock-child.ts#append": "test harness child, spawned only by corpus-write-lock-node.test.ts",
 	"corpus-write-lock-child.ts#readModifyWrite": "test harness child, spawned only by corpus-write-lock-node.test.ts",

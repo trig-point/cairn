@@ -13,6 +13,7 @@ import {
   mintTermId,
   mintTopicId,
   recordKnowledgeStatement,
+  recordNewTopic,
   recordTopicName,
   type CalibrationStore,
   type IdentityStore,
@@ -710,4 +711,111 @@ void test("a name another topic holds is refused with that topic, on naming and 
       assert.deepEqual(await logs.read(), before);
     });
   }
+});
+
+const raft = {name: "Raft", corpusSlug: "raft", surfaceForms: ["Raft consensus"]};
+
+void test("a confirmed new topic is created without a level and a repeat returns it", async () => {
+  const logs = await createLogs();
+
+  const created = await recordNewTopic(logs.dependencies, raft);
+  const after = await logs.read();
+  const repeated = await recordNewTopic(logs.dependencies, {...raft, name: "RAFT"});
+
+  assert.deepEqual([created.alreadyRecorded, repeated], [false, {topicId: created.topicId, alreadyRecorded: true}]);
+  assert.deepEqual([await logs.read(), after.calibration, after.observations], [after, "", ""]);
+});
+
+void test("a creation that matches only part of a topic is refused", async (context) => {
+  const logs = await createLogs();
+  const {topicId} = await recordNewTopic(logs.dependencies, raft);
+  const before = await logs.read();
+  const partial = [
+    {name: "another name it lacks", topic: {...raft, surfaceForms: ["Paxos"]}, code: "topic-name-held"},
+    {name: "no slug", topic: {...raft, corpusSlug: null}, code: "topic-name-held"},
+    {name: "the slug without the name", topic: {...raft, name: "Paxos"}, code: "conflicting-topic-identity"},
+    {name: "an other name it holds", topic: {name: "Paxos", corpusSlug: null, surfaceForms: ["raft"]}, code: "topic-name-held"},
+  ];
+
+  for (const attempt of partial) {
+    await context.test(attempt.name, async () => {
+      await assert.rejects(() => recordNewTopic(logs.dependencies, attempt.topic), rejectsWith(attempt.code, topicId));
+      assert.deepEqual(await logs.read(), before);
+    });
+  }
+});
+
+// Only an older log holds two topics with one name, so it is written directly.
+void test("a creation never converges on a name two topics share", async () => {
+  const logs = await createLogs();
+  const [firstId, secondId] = [mintTopicId(), mintTopicId()];
+  for (const [topicId, corpusSlug] of [[firstId, "raft"], [secondId, null]] as const) {
+    await appendFile(logs.identityPath, `${JSON.stringify({type: "topic-created", topicId, displayName: "Raft", surfaceForms: [], corpusSlug})}\n`);
+  }
+  const before = await logs.read();
+
+  await assert.rejects(() => recordNewTopic(logs.dependencies, {...raft, surfaceForms: []}), rejectsWith("topic-name-held", firstId));
+  assert.deepEqual(await logs.read(), before);
+});
+
+void test("a failed topic creation names no topic unless its line landed", async () => {
+  const logs = await createLogs();
+  const real = logs.identityStore;
+  const failing = (append: IdentityStore["append"]) => ({
+    identityStore: {load: () => real.load(), sync: () => real.sync(), append}, mintTopicId,
+  });
+
+  await assert.rejects(() => recordNewTopic(failing(diskError), raft), rejectsWith("knowledge-append-failed", null));
+  await assert.rejects(() => recordNewTopic(failing((event) => real.append(event).then(diskError)), raft), (error: unknown) => {
+    assert.ok(error instanceof KnowledgeRecorderError);
+    assert.deepEqual([error.code, error.topicId !== null], ["delivery-unconfirmed", true]);
+    return true;
+  });
+});
+
+void test("a statement with names the matched topic lacks is refused", async (context) => {
+  const logs = await createLogs();
+  const {topicId} = await recordNewTopic(logs.dependencies, raft);
+  const before = await logs.read();
+  const subjects: readonly {readonly name: string; readonly subject: RecordedSubject}[] = [
+    {name: "a name beside the slug", subject: {kind: "topic", topic: {name: "Paxos", corpusSlug: "raft"}}},
+    {name: "another name beside the id", subject: {kind: "topic", topic: {topicId, surfaceForms: ["Paxos"]}}},
+  ];
+
+  for (const {name, subject} of subjects) {
+    await context.test(name, async () => {
+      await assert.rejects(() => recordKnowledgeStatement(logs.dependencies, statement({subject})), (error: unknown) => {
+        rejectsWith("topic-name-not-held", topicId)(error);
+        assert.match((error as Error).message, /add it with knowledge_name_topic, or leave it out/u);
+        return true;
+      });
+      assert.deepEqual(await logs.read(), before);
+    });
+  }
+});
+
+void test("naming refuses an unknown topic, an invalid name, and a log it cannot load or read back", async (context) => {
+  const logs = await createLogs();
+  const topicId = await seedTopic(logs, "Raft", [], null);
+  const real = logs.identityStore;
+
+  await context.test("an unknown topic", async () => {
+    await assert.rejects(() => recordTopicName(logs.dependencies, mintTopicId(), "Consensus"), rejectsWith("unknown-topic", null));
+  });
+  await context.test("an invalid name", async () => {
+    await assert.rejects(() => recordTopicName(logs.dependencies, topicId, "  "), rejectsWith("invalid-statement", topicId));
+  });
+  await context.test("a log that cannot be loaded", async () => {
+    const identityStore: IdentityStore = {load: diskError, append: (event) => real.append(event), sync: () => real.sync()};
+    await assert.rejects(() => recordTopicName({identityStore}, topicId, "Consensus"), rejectsWith("knowledge-log-unreadable", null));
+  });
+  await context.test("an append whose readback fails", async () => {
+    let loads = 0;
+    const identityStore: IdentityStore = {
+      load: () => loads++ === 0 ? real.load() : diskError(),
+      append: diskError,
+      sync: () => real.sync(),
+    };
+    await assert.rejects(() => recordTopicName({identityStore}, topicId, "Consensus"), rejectsWith("delivery-unconfirmed", topicId));
+  });
 });

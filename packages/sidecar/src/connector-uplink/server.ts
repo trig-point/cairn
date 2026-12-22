@@ -1,6 +1,6 @@
 import { type GitHubTokenRequestFrame, type GitHubTokenResult, type LaneAttemptsRequestFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import type { SignInPairReply, SignInPairRequest } from "@cairn/contract/fleet";
-import { isQuizEvent, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, singleUseObservationBase, singleUseObservationId } from "@cairn/contract/fleet";
+import { isQuizWrite, isTopicNaming, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, singleUseObservationBase, singleUseObservationId } from "@cairn/contract/fleet";
 import type { AdmittedCredential, RegistrySnapshot } from "@cairn/contract/fleet-revocation";
 import type { GeminiGatewayCapabilities, GeminiGatewayDeclaration } from "./gemini-gateway-capabilities.ts";
 import { directLoopbackRequest } from "../lane-count-http.ts";
@@ -292,7 +292,8 @@ function relayError(code: CorpusRelayErrorCode, message: string): CorpusRelayRes
 
 function acceptsCorpusWrite(leg: AdmittedLeg, frame: ConnectorCorpusWriteFrame): boolean {
   return frame.payload.kind !== "knowledge-record"
-    || leg.knowledgeRecord === true && (!isQuizEvent(frame.payload.statement.event) || leg.knowledgeQuiz === true);
+    || leg.knowledgeRecord === true && (!isTopicNaming(frame.payload.statement) || leg.knowledgeNameTopic === true)
+      && (!isQuizWrite(frame.payload.statement) || leg.knowledgeQuiz === true);
 }
 
 function applyPromptAndPlacementFlags(leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.hello" }>): void {
@@ -383,6 +384,7 @@ type AdmittedLeg = {
   knowledgeRecord: boolean;
   knowledgeRead: boolean;
   knowledgeTopicList: boolean;
+  knowledgeNameTopic: boolean;
   knowledgeQuiz: boolean;
   directWriteReceipts?: true;
   reviewRoundReceiptLookup?: true;
@@ -1266,6 +1268,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.connections.get(nodeId)?.leg !== undefined;
   }
 
+  public supportsKnowledgeNameTopic(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg?.knowledgeNameTopic === true;
+  }
+
   public supportsKnowledgeQuiz(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg?.knowledgeQuiz === true;
   }
@@ -1555,6 +1561,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       knowledgeRecord: false,
       knowledgeRead: false,
       knowledgeTopicList: false,
+      knowledgeNameTopic: false,
       knowledgeQuiz: false,
       protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       capabilities: [],
@@ -1624,6 +1631,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.knowledgeRecord = frame.knowledgeRecord === true;
     leg.knowledgeRead = frame.knowledgeRead === true;
     leg.knowledgeTopicList = frame.knowledgeTopicList === true;
+    leg.knowledgeNameTopic = frame.knowledgeNameTopic === true;
     leg.knowledgeQuiz = frame.knowledgeQuiz === true;
     leg.helloAccepted = true;
     leg.judgeHistory = frame.judgeHistory;
@@ -1716,6 +1724,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ...(leg.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
       ...(leg.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
       ...(leg.knowledgeTopicList === true ? { knowledgeTopicList: true as const } : {}),
+      ...(leg.knowledgeNameTopic === true ? { knowledgeNameTopic: true as const } : {}),
       ...(leg.knowledgeQuiz === true ? { knowledgeQuiz: true as const } : {}),
       ...(leg.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
       ...(judgeHistory ? { judgeHistory: true as const } : {}),

@@ -30,7 +30,3 @@ Facts below were read from the code at 386624378 on Dec 21; the team key and sha
 - Styles: Tailwind finds class names by scanning source files, so classes that move out of `apps/web` may not be generated, and the build and type check would stay green while the page loses its styling. The first package task proves a moved component is styled in a browser before anything else moves.
 - Rules that name `apps/web` stop covering moved code without an error. The first package task lists each one and shows it catching a bad case in the package.
 - Quota: hovers read with the same keys as Tracked Work. Decision 10 says what is held back for it.
-
-## Open questions
-
-- How long the host keeps an answer. Task 3.1 sets it as one named value from the providers' limits.

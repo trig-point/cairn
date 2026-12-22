@@ -8,7 +8,8 @@ import { wantsTypedCorpusRead } from "@cairn/contract";
 import {
   CORPUS_RELAY_LOCAL_VERSION,
   KNOWLEDGE_READ_UPGRADE_REQUIRED,
-  isQuizEvent,
+  isQuizWrite,
+  isTopicNaming,
   KNOWLEDGE_RECORD_UPGRADE_REQUIRED,
   serializeFrame,
   type ConnectorCorpusWriteReplyFrame,
@@ -29,6 +30,7 @@ export type CorpusRelayRequesterOptions = Readonly<{
   knowledgeRecordUpgrade?: (link: CorpusRelayLink) => string | undefined;
   knowledgeReadUpgrade?: (link: CorpusRelayLink) => string | undefined;
   knowledgeTopicListUpgrade?: (link: CorpusRelayLink) => string | undefined;
+  knowledgeNameTopicUpgrade?: (link: CorpusRelayLink) => string | undefined;
   knowledgeQuizUpgrade?: (link: CorpusRelayLink) => string | undefined;
   /** The control link once the host has admitted it and it has carried a feed frame; otherwise undefined. */
   readyLink: () => CorpusRelayLink | undefined;
@@ -173,7 +175,11 @@ export class CorpusRelayRequester {
     if (request.payload.kind !== "knowledge-record") return undefined;
     const check = this.#options.knowledgeRecordUpgrade;
     let component = check === undefined ? "the connector" : check(link);
-    if (component === undefined && isQuizEvent(request.payload.statement.event)) {
+    const {statement} = request.payload;
+    if (component === undefined && isTopicNaming(statement)) {
+      const nameCheck = this.#options.knowledgeNameTopicUpgrade;
+      component = nameCheck === undefined ? "the connector" : nameCheck(link);
+    } else if (component === undefined && isQuizWrite(statement)) {
       const quizCheck = this.#options.knowledgeQuizUpgrade;
       component = quizCheck === undefined ? "the connector" : quizCheck(link);
     }
@@ -186,12 +192,14 @@ export class CorpusRelayRequester {
     const check = this.#options.knowledgeReadUpgrade;
     const listCheck = this.#options.knowledgeTopicListUpgrade;
     let component = check === undefined ? "the connector" : check(link);
+    let action = "read knowledge";
     // Presence, not truth: an older host refuses the key even when it is false.
     if (component === undefined && Object.hasOwn(request.arguments, "list_topics")) {
       component = listCheck === undefined ? "the connector" : listCheck(link);
+      action = "list topics";
     }
     return component === undefined ? undefined : { outcome: "refused", refusal: KNOWLEDGE_READ_UPGRADE_REQUIRED,
-      message: `Upgrade ${component} to read knowledge. Nothing was sent.` };
+      message: `Upgrade ${component} to ${action}. Nothing was sent.` };
   }
 
   /** Called whenever the control link, its admission or its first feed frame changes. */

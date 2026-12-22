@@ -285,7 +285,7 @@ function HealthSnapshot({ snapshot, clock, member, hash }: {
 
 const pageStates = {
   loading: "Loading Fleet Health", unavailable: "Fleet Health unavailable",
-  denied: "Operator access required", upgrade: "Upgrade the host for Fleet Health",
+  denied: "Operator access required",
 };
 
 export function FleetHealthPage(): React.JSX.Element {
@@ -337,7 +337,7 @@ export function FleetHealthPage(): React.JSX.Element {
         <header className="flex flex-wrap items-end justify-between gap-3 border-b border-border pb-4">
           <h1 className="m-0 text-step-3 font-semibold tracking-tight">Fleet Health</h1>
           <Button type="button" variant="outline" onClick={fleetHealth?.refresh}
-            disabled={fleetHealth === undefined || reading.kind === "denied" || reading.kind === "upgrade"}>Refresh</Button>
+            disabled={fleetHealth === undefined || reading.kind === "denied"}>Refresh</Button>
         </header>
         {reading.kind === "ready" && clock !== undefined ? (
           <>

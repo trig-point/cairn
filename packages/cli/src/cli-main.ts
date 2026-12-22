@@ -40,6 +40,7 @@ import { PROFILE_USAGE, runProfileCommand } from "./profile-command.ts";
 import { USAGE_COMMAND_HELP, runUsageCommand } from "./usage-command.ts";
 import { ANSWER_USAGE, ASK_USAGE, runAskCommand } from "./ask-command.ts";
 import { RULING_USAGE, runRulingCommand } from "./ruling-command.ts";
+import { KNOWLEDGE_USAGE, runKnowledgeCommand } from "./knowledge-command.ts";
 import { DIRECTOR_USAGE, runDirectorCommand } from "./director-command.ts";
 import { MCP_USAGE, runMcpCommand } from "./mcp-command.ts";
 import { SETUP_USAGE, runSetupCommand } from "./setup-command.ts";
@@ -74,6 +75,7 @@ const USAGE = [
   ANSWER_USAGE,
   RULING_USAGE,
   CORPUS_USAGE,
+  KNOWLEDGE_USAGE,
   UNINSTALL_USAGE,
   BACKUP_USAGE,
   SIGN_HERDR_USAGE,
@@ -404,6 +406,9 @@ async function runCli(): Promise<number> {
     repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)), print: (line) => { process.stdout.write(`${line}\n`); },
   });
   if (argumentList[0] === "backup") return runBackup(argumentList.slice(1));
+  if (argumentList[0] === "knowledge") return runKnowledgeCommand(argumentList.slice(1), {
+    environment: process.env, print: line => { process.stdout.write(`${line}\n`); }, warn: line => { process.stderr.write(`${line}\n`); },
+  });
   if (argumentList[0] === "sign-herdr") return runSignHerdrCommand(argumentList.slice(1), (line) => { process.stdout.write(`${line}\n`); }, undefined,
     { progress: bindInstallProgress(), signal: commandContext.signal });
   if (argumentList[0] === "admit") return runAdmitCli(argumentList.slice(1));
