@@ -4,7 +4,8 @@ import { spawnSync } from "node:child_process";
 import { stripVTControlCharacters } from "node:util";
 import { isMainModule } from "./main-module.mts";
 
-type ScanResult = { status: number | null; stdout: string; stderr: string; error?: Error };
+// Node gives no output streams for a program it could not start.
+type ScanResult = { status: number | null; stdout: string | null; stderr: string | null; error?: Error };
 export type ScanRunner = (command: string, args: readonly string[]) => ScanResult;
 type Output = { out: (text: string) => void; err: (text: string) => void };
 
@@ -19,14 +20,14 @@ export function scanSecrets(args: readonly string[], run: ScanRunner, output: Ou
   // Passing any log options drops gitleaks' own whole-history defaults.
   const range = first === undefined ? "--full-history --all" : first.slice(logOptsFlag.length);
   const result = run("gitleaks", ["git", ".", "--config", ".gitleaks.toml", "--no-banner", "--redact", `${logOptsFlag}--diff-merges=remerge ${range}`]);
-  output.out(result.stdout);
-  output.err(result.stderr);
   if (result.error !== undefined) {
     output.err(`secret scan failed: could not run gitleaks, install it and put it on PATH (${result.error.message})\n`);
     return 1;
   }
+  output.out(result.stdout ?? "");
+  output.err(result.stderr ?? "");
   if (result.status !== 0) return result.status ?? 1;
-  const log = stripVTControlCharacters(result.stderr);
+  const log = stripVTControlCharacters(result.stderr ?? "");
   const scanned = /\b(\d+) commits scanned\./u.exec(log)?.[1];
   if (scanned !== undefined && Number(scanned) > 0) return 0;
   // gitleaks counts only commits that add text, so 0 can also mean a range of deletions or renames.
@@ -36,7 +37,7 @@ export function scanSecrets(args: readonly string[], run: ScanRunner, output: Ou
       output.out("secret scan passed: no commit added text\n");
       return 0;
     }
-    output.err(listed.stderr);
+    output.err(listed.stderr ?? "");
   }
   output.err("secret scan failed: gitleaks read nothing, so nothing was checked\n");
   return 1;

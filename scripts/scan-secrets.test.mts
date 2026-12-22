@@ -43,7 +43,7 @@ void test("a clean range passes with its count", () => {
 });
 
 void test("a missing gitleaks fails and says so", () => {
-  const result = scan(() => ({ status: null, stdout: "", stderr: "", error: new Error("spawnSync gitleaks ENOENT") }));
+  const result = scan(() => ({ status: null, stdout: null, stderr: null, error: new Error("spawnSync gitleaks ENOENT") }));
   assert.equal(result.status, 1);
   assert.match(result.printed, /could not run gitleaks.*ENOENT/u);
 });
