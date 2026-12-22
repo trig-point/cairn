@@ -1,0 +1,97 @@
+/** What the lookups of one thing in a repository share: the order of refusals, the owner's key, the kept answers and the quota mapping. */
+import { normalizeRepositoryKey, type GitHubPullRequestRefusal } from "@cairn/contract";
+import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
+import type { GitHubMergeReader } from "./tracked-work-github.ts";
+import { record } from "./tracked-work-github.ts";
+import { GITHUB_NO_ACCESS } from "./tracked-work-page.ts";
+
+const QUOTA_FAILURES: ReadonlySet<string> = new Set(["points-budget", "request-budget", "rate-limited", "rate-limited-sent"]);
+
+export type Fields = Record<string, unknown>;
+export type Read<Facts> =
+  | Readonly<{ kind: "read"; facts: Facts }>
+  | Readonly<{ kind: "no-access" | "not-found" }>
+  | Readonly<{ kind: "quota" | "failed"; reason: string }>;
+
+type Reader = Pick<GitHubMergeReader, "keyFor" | "sendCall">;
+type Key = Extract<Awaited<ReturnType<Reader["keyFor"]>>, { kind: "ready" }>;
+export type Refused = Readonly<{ outcome: "refused"; reason: GitHubPullRequestRefusal }>;
+
+export type LookUpOptions = Readonly<{
+  /** Undefined where the host has no GitHub reader. */
+  reader: Reader | undefined;
+  /** Takes a normalized repository key. Asked before any key is read, and again before the reply. */
+  allows: (repository: string) => boolean;
+  /** Aborts when the host starts stopping. */
+  stopping: AbortSignal;
+  diagnostics: (message: unknown) => void;
+  now?: () => number;
+}>;
+
+type Lookup<Asked, Facts, Reply> = Readonly<{
+  /** Names the thing read in diagnostics. */
+  noun: string;
+  /** Takes `$owner`, `$name` and the variables below. */
+  query: string;
+  variables: (asked: Asked) => Fields;
+  /** Tells one asked thing from another, under a normalized repository key. */
+  id: (repository: string, asked: Asked) => string;
+  interpret: (entry: unknown, errors: readonly Fields[], repository: string, asked: Asked) => Read<Facts>;
+  reply: (facts: Facts, readAt: string) => Reply;
+}>;
+
+const refused = (reason: GitHubPullRequestRefusal): Refused => ({ outcome: "refused", reason });
+
+/** Resolves to a reply decided when called, so the caller can check the operator in the same step. */
+export function createRepositoryLookUp<Asked extends Readonly<{ repository: string }>, Facts, Reply>(
+  options: LookUpOptions,
+  lookup: Lookup<Asked, Facts, Reply>,
+): (asked: Asked) => Promise<() => Reply | Refused> {
+  const { reader, allows, stopping, diagnostics } = options;
+  const reads = new KeptReads<Read<Facts>>(LOOKUP_ANSWER_KEPT_MS, options.now);
+  return async (asked) => {
+    const repository = normalizeRepositoryKey(asked.repository);
+    if (reader === undefined || stopping.aborted) return () => refused("unavailable");
+    if (repository === undefined || !allows(repository)) return () => refused("not-connected");
+    const [owner, name] = repository.split("/") as [string, string];
+    const key = await reader.keyFor(owner);
+    if (key.kind !== "ready") return () => refused(key.reason === GITHUB_NO_ACCESS ? "no-access" : "failed");
+    const id = lookup.id(repository, asked);
+    const answer = await reads.read({ holder: owner, context: key.generation }, id, async (signal) => {
+      const variables = { owner, name, ...lookup.variables(asked) };
+      const value = await readOne(reader, key, owner, { query: lookup.query, variables }, signal,
+        (entry, errors) => lookup.interpret(entry, errors, repository, asked));
+      if (value.kind === "failed" && !signal.aborted) diagnostics(`GitHub ${lookup.noun} ${id} could not be read: ${value.reason}.`);
+      return { value, keep: value.kind === "read" };
+    }, stopping);
+    return () => {
+      if (stopping.aborted) return refused("unavailable");
+      if (!allows(repository)) return refused("not-connected");
+      if (answer === undefined) return refused("failed");
+      const { value, readAt } = answer;
+      return value.kind === "read" ? lookup.reply(value.facts, new Date(readAt).toISOString()) : refused(value.kind);
+    };
+  };
+}
+
+/** One call with the repository owner's own key: no other owner is tried and no learned move is followed. */
+async function readOne<Facts>(
+  reader: Reader, key: Key, owner: string, call: Readonly<{ query: string; variables: Fields }>, signal: AbortSignal,
+  interpret: (entry: unknown, errors: readonly Fields[]) => Read<Facts>,
+): Promise<Read<Facts>> {
+  const reply = await reader.sendCall(owner, call, signal, "status", key);
+  if (!("failure" in reply)) return interpret(reply.data.repository, reply.errors);
+  if (QUOTA_FAILURES.has(reply.failure)) return { kind: "quota", reason: reply.failure };
+  return reply.failure === GITHUB_NO_ACCESS || reply.failure === "http-403" ? { kind: "no-access" } : { kind: "failed", reason: reply.failure };
+}
+
+export const refusedBy = (errors: readonly Fields[], ...types: string[]): boolean => errors.some((error) => types.includes(String(error.type)));
+
+/** The reply's repository, or why its contents are not to be read. */
+export function readRepository(entry: unknown, errors: readonly Fields[], repository: string):
+  Readonly<{ kind: "found"; found: Fields }> | Readonly<{ kind: "no-access" }> | Readonly<{ kind: "failed"; reason: string }> {
+  const found = record(entry);
+  if (found === undefined) return refusedBy(errors, "NOT_FOUND", "FORBIDDEN") ? { kind: "no-access" } : { kind: "failed", reason: "repository-unreadable" };
+  if (String(found.nameWithOwner).toLowerCase() !== repository) return { kind: "failed", reason: "repository-mismatch" };
+  return refusedBy(errors, "FORBIDDEN") ? { kind: "no-access" } : { kind: "found", found };
+}
