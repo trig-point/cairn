@@ -179,7 +179,9 @@ and a shell runs them one by one. Writes from one connection go out in order. Th
 it waits for the machine fence and goes out under an operator grant that holds only while the record
 names the same pane and terminal, so the last page to type wins and an agent's lease is not affected. A
 write the connector answers `not-found` reaches the operator as "Terminal is gone". An unconfirmed write
-may have been typed, so a page does not send it again.
+may have been typed, so a page does not send it again. On a stalled link a later key can overtake an
+unconfirmed one, as with agent input. A write has the deadline of agent input, its wait for the fence
+included. A write or close of a terminal that is still opening is answered `not-sent`.
 
 Non-operators get no feed row and no lease frame for an agent in a recorded pane; a lease frame whose
 pane cannot be found is withheld on a machine with a recorded terminal. A row already sent that

@@ -15,7 +15,7 @@ type TerminalInputOptions = Readonly<{
   find: (id: string) => TerminalRow | undefined;
   live: (context: RouterHandlerContext) => boolean;
   operatorGrant: (row: Readonly<{ id: string; paneId: string; terminalId: string }>, context: RouterHandlerContext) => () => boolean;
-  deadline: () => Deadline;
+  deadline: (nodeId: string) => Deadline;
   callerOf: (nodeId: string, context: RouterHandlerContext) => Parameters<MachineAuthorityRegistry["dispatch"]>[1];
   notSentText: (settlement: object) => string;
   unreadable: Failure;
@@ -24,6 +24,7 @@ type TerminalInputOptions = Readonly<{
 }>;
 
 const GONE: Failure = { code: "not-found", message: "Terminal is gone" };
+const NOT_SENT: Failure = { code: "not-sent", message: "Terminal input not sent" };
 const NOT_CONNECTED: Failure = { code: "machine-not-connected", message: "Machine unavailable" };
 
 /** Types into a plain terminal: one text write for each browser message, with no lease. */
@@ -35,25 +36,22 @@ export function createTerminalInput(options: TerminalInputOptions) {
       return { code: "validation-failed", message: `Terminal input exceeds the ${String(MAX_SESSION_KEYS_BYTES / 1024)} KiB per-frame cap` };
     }
     if (record.rows() === undefined) return options.unreadable;
-    let row = find(id);
-    if (row?.state === "pending") {
-      await protection.reconcile(row.nodeId);
-      row = find(id);
-    }
+    const row = find(id);
     if (row === undefined) return GONE;
-    if (row.state === "pending") return { code: "delivery-unconfirmed", message: "Terminal is still opening" };
+    if (row.state === "pending") return { code: "not-sent", message: "Terminal is still opening" };
     const { nodeId, paneId, terminalId } = row;
     // A paste loses its markers, so its lines reach the shell as typed lines.
     const text = terminalPasteText(data) ?? data;
     if (text === "") return undefined;
-    const deadline = options.deadline();
+    const deadline = options.deadline(nodeId);
     const dispatch = async (): Promise<Failure | undefined> => {
       const outcome = authority.dispatch(nodeId, options.callerOf(nodeId, context), "pane.input",
         { paneId, text, expectedTerminalId: terminalId },
         { deadline, mutation: true, operatorGrant: options.operatorGrant({ id, paneId, terminalId }, context) });
       if (outcome.kind === "refused") {
         if (!live(context)) return options.signIn;
-        return outcome.reason === "not-authorized" ? GONE : NOT_CONNECTED;
+        if (outcome.reason !== "not-authorized") return NOT_CONNECTED;
+        return options.operatorGrant({ id, paneId, terminalId }, context)() ? NOT_SENT : GONE;
       }
       const { settlement } = await outcome.settled;
       if (settlement.outcome === "ok") return undefined;
@@ -65,7 +63,7 @@ export function createTerminalInput(options: TerminalInputOptions) {
       if (typeof reason !== "object" || reason === null || !("code" in reason) || reason.code !== "not-found") {
         return { code: "internal", message: "Terminal input failed" };
       }
-      await protection.reconcile(nodeId);
+      void protection.reconcile(nodeId);
       return GONE;
     };
     return await withCurrentFenceReadiness<Promise<Failure | undefined>>({

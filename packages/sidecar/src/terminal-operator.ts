@@ -15,6 +15,7 @@ export type TerminalOperatorOptions = Readonly<{
   resolveFolder: (nodeId: string, path: string, requestId: string) =>
     Promise<Readonly<{ absolutePath: string }> | Readonly<{ reason: string }>>;
   openDeadlineMs: number;
+  inputDeadlineMs: (nodeId: string) => number;
   nowMs?: (() => number) | undefined;
   monotonicNow?: MonotonicClock | undefined;
 }>;
@@ -53,7 +54,8 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     const current = find(id);
     return live(context) && current?.paneId === paneId && current.terminalId === terminalId;
   };
-  const input = createTerminalInput({ record, protection, authority, find, live, operatorGrant, deadline,
+  const input = createTerminalInput({ record, protection, authority, find, live, operatorGrant,
+    deadline: (nodeId) => Deadline.after(options.inputDeadlineMs(nodeId), monotonicNow),
     callerOf, notSentText, unreadable: UNREADABLE, signIn: SIGN_IN, fenceTimer: options.fenceTimer });
 
   const open = async (request: OpenRequest, context: RouterHandlerContext): Promise<Terminal | Failure> => {
@@ -120,7 +122,7 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     }
     // A row goes only once its terminal is proven gone.
     if (row === undefined) return { alreadyGone: true };
-    if (row.state === "pending") return { code: "delivery-unconfirmed", message: "Terminal is still opening" };
+    if (row.state === "pending") return { code: "not-sent", message: "Terminal is still opening" };
     const { nodeId, paneId, terminalId } = row;
     const outcome = authority.dispatch(nodeId, callerOf(nodeId, context), "terminal.close",
       { id, paneId, expectedTerminalId: terminalId }, {
