@@ -12,9 +12,11 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
 - [x] 1.3 Send each agent's verified repository to the page
   Landed in #177, merged as `487cee5e0`.
   The connector adds the `owner/repo` it saved at the start to the agent's state, and leaves it out when it verified none or cannot match the agent to its start, as with Muse today. Contract, connector and sidecar only; 1.4 reads it on the page. Tests: a verified agent's state carries it, an unverified one's does not; an older peer on either side keeps working.
-- [ ] 1.3b Send each connected Linear workspace's team keys to the page
+- [x] 1.3b Send each connected Linear workspace's team keys to the page
+  Landed in #193, merged as `7c91b46b2`.
   The host reads the workspace's `urlKey` and every team key of each connection, at start, when a connection changes, and with Tracked Work's refresh. A live operator's page gets one list of key and workspace, without connection names. Tests: two connections give one list; more teams than one page of the answer all arrive; a key two workspaces share is marked shared; a connection with no workspace in the config uses the `urlKey` Linear gives; a failed read keeps the last list; while one connection has never been read, the list says it is incomplete; removing a connection drops its keys from the list.
-- [ ] 1.3c Send only the repository the current launch verified
+- [x] 1.3c Send only the repository the current launch verified
+  Landed in #195, merged as `b71eaecdc`.
   The review of 1.3 found that a saved record keeps its repository when a later launch replaces its launch fields, so an agent registered again in another folder sends the old one. The repository is sent only for the launch that verified it; the resume check still reads the saved one. Lands before 1.4 and 3.2 use the field. Tests: a conversation registered again in another terminal sends none until that launch verifies one; a resume that verifies sends the new one; the resume check still reads the saved one; a later process in the same terminal on the host sends none.
 - [ ] 1.4 Link ticket keys, pull request numbers and commit hashes
   Three entries in the list from 1.2, using the repository from 1.3 and the team keys from 1.3b. The page keeps both in its own state and passes them to the renderer: both on Chat View, the team keys only on the Asks and Answers pages. Tests: each kind links to the right address in running text and in code text; a named repository wins; an unknown repository or team, a shared team key and an incomplete list stay plain text; `defaced` and `1234567` stay plain, `f373c26` and a full 40-character hash are links.
