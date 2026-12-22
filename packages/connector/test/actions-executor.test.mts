@@ -303,8 +303,7 @@ function actionWorld(
     startProcessReader?: ActionExecutorOptions["startProcessReader"];
     sessionLister?: ActionExecutorOptions["sessionLister"];
     platform?: NodeJS.Platform;
-    environment?: ActionExecutorOptions["environment"];
-    checkedTerminals?: ActionExecutorOptions["checkedTerminals"];
+    terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals">;
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
     reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
   }> = {},
@@ -360,8 +359,7 @@ function actionWorld(
     ...(options.refreshProfileEpoch === undefined ? {} : { refreshProfileEpoch: options.refreshProfileEpoch }),
     ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
     ...(options.platform === undefined ? {} : { platform: options.platform }),
-    ...(options.environment === undefined ? {} : { environment: options.environment }),
-    ...(options.checkedTerminals === undefined ? {} : { checkedTerminals: options.checkedTerminals }),
+    ...options.terminals,
   });
   return {
     client,
@@ -4593,7 +4591,7 @@ void test("input and keys read a pane's terminal once until the pane ends", asyn
   for (let index = 0; index < 2; index += 1) client.enqueue("pane.send_text", { result: { type: "ok" } });
   client.enqueue("pane.send_keys", { result: { type: "ok" } });
   const checkedTerminals = new Map<string, string>();
-  const world = actionWorld(client, { checkedTerminals });
+  const world = actionWorld(client, { terminals: { checkedTerminals } });
   const expected = { paneId: "pane-t", expectedTerminalId: "term-a" };
   const send = async (action: "pane.input" | "pane.keys", requestId: string): Promise<void> => {
     world.executor.receive(actionRequest(action, action === "pane.input" ? { ...expected, text: "a" } : { ...expected, keys: ["enter"] }, requestId), world.link);
@@ -4638,7 +4636,7 @@ void test("GH_CONFIG_DIR is set only when the pane would miss the Windows login"
   for (const [name, platform, environment, expected] of rows) {
     const client = new FakeDaemonClient();
     client.enqueue("workspace.create", createdTerminal);
-    const world = actionWorld(client, { platform, environment });
+    const world = actionWorld(client, { platform, terminals: { environment } });
     world.executor.receive(actionRequest("terminal.open", { id: "one", workingDirectory: "/work" }, name), world.link);
     await flushActionWork();
     assert.deepEqual(client.calls[0]?.params.env, expected, name);
