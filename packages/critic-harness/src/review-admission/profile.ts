@@ -49,7 +49,15 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
 /** Seats that run only when a caller names them; the full panel leaves them out. */
 const optInReviewSeatIds: ReadonlySet<string> = new Set(["ember1-gw"]);
 
-export const defaultReviewPanelSeats = reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id));
+/** Review and approach seats the operator has paused: out of the defaults and refused by name. Empty the list to bring them back. */
+export const pausedSeatIds: readonly string[] = ["gemini-4-neon", "gemini-neon"];
+
+/** Throws before any seat starts when a caller names a paused seat. */
+export function refusePausedSeats(requested: Iterable<string>, paused: readonly string[] = pausedSeatIds): void {
+  for (const id of requested) if (paused.includes(id)) throw new Error(`Seat ${id} is paused; remove it from --include`);
+}
+
+export const defaultReviewPanelSeats = reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id) && !pausedSeatIds.includes(seat.callerId));
 
 export type ReviewProfileInput = Readonly<{
   seatIds: readonly string[];

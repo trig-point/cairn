@@ -37,7 +37,7 @@ export type { RecoverySample, ReviewAdmissionService, ReviewCapacitySnapshot, Re
 export { observeCalibrationProcesses } from "./review-admission/calibration-processes.ts";
 export type { CalibrationLaunch } from "./review-admission/calibration-processes.ts";
 export { validCalibrationThresholds } from "./review-admission/calibration-recovery.ts";
-export { defaultReviewPanelSeats, reviewPanelRoster, reviewPanelProfile } from "./review-admission/profile.ts";
+export { defaultReviewPanelSeats, pausedSeatIds, refusePausedSeats, reviewPanelRoster, reviewPanelProfile } from "./review-admission/profile.ts";
 export type { ReviewPanelSeat, ReviewProfileInput } from "./review-admission/profile.ts";
 export { resolveQualifiedMuse, resolveReviewExecutable, resolveWindowsReviewGit, reviewLauncherFingerprint } from "./review-launcher.ts";
 export { readMuseContributorMode, viewProgram } from "./seat-cli-profile.ts";
