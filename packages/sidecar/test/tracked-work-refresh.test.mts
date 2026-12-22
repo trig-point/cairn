@@ -1880,7 +1880,7 @@ function linearByKey(sources: Record<string, Source>) {
   const sent: string[] = [];
   const fetchRequest = ((url: string, init: RequestInit) => {
     const key = (init.headers as Record<string, string>).authorization!;
-    sent.push(`${key} ${/query (\w+)/u.exec(String(init.body))?.[1]}`);
+    sent.push(`${key} ${/query (\w+)/u.exec(init.body as string)?.[1]}`);
     return fakeLinear(sources[key]!).fetchRequest(url, init);
   }) as typeof fetch;
   return { sent, fetchRequest };
@@ -1935,9 +1935,9 @@ void test("removing a connection or replacing its key drops its team keys before
   await listedOnce(run, ({ incomplete }) => incomplete === null);
   const replaced = [first, { ...second, key: "lin_api_c", generation: randomUUID() }];
   let during: ReturnType<typeof listed> | undefined;
-  await run.started.linear!.change([first, second], replaced, async () => { during = listed(run); held = replaced; });
+  await run.started.linear!.change([first, second], replaced, () => { during = listed(run); held = replaced; return Promise.resolve(); });
   const reread = await listedOnce(run, ({ incomplete }) => incomplete === null);
-  await run.started.linear!.change(replaced, [first], async () => { held = [first]; });
+  await run.started.linear!.change(replaced, [first], () => { held = [first]; return Promise.resolve(); });
   const removed = listed(run);
   await run.started.stop();
   assert.deepEqual([during, reread, removed], [
