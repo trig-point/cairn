@@ -295,13 +295,15 @@ jobs:
           path: .turbo/cache
           key: ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ matrix.part }}-
             ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-
             ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-${{ github.job }}-${{ matrix.part }}-
             ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-${{ github.job }}-
             ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-
 
       - uses: actions/setup-dotnet@v4
-        if: matrix.part == 'typecheck' && (steps.test_packages.outputs.mode == 'full' || steps.test_packages.outputs.atomic_assets == 'true')
+        if: steps.test_packages.outputs.mode == 'full' || steps.test_packages.outputs.atomic_assets == 'true'
         with:
           dotnet-version: 10.0.400
         env:
