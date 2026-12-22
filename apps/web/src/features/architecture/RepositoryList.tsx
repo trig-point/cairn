@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { BookMarked, Circle, CircleCheck, CircleDashed, Contrast, type LucideIcon } from "lucide-react";
+import { BookMarked, ChevronRight, Circle, CircleCheck, CircleDashed, Contrast, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 
 import { formatEastern } from "../../shared/easternTime.ts";
@@ -15,6 +15,8 @@ const STATUS: Record<State, { readonly word: string; readonly icon: LucideIcon; 
 };
 
 const FILTERS = ["all", "onboarded", "onboarding", "not-onboarded"] as const;
+
+const LINK = "text-accent underline underline-offset-4";
 
 const HEADING = "px-3 py-2 text-left font-normal [font-variant-caps:all-small-caps] tracking-wide text-ink-2";
 const CELL = "border-t border-border px-3 py-3 align-top";
@@ -35,7 +37,7 @@ function Status({ row }: { readonly row: ListedRepository }): React.JSX.Element 
       {onboarding.state !== "onboarding" ? null : (
         <div className="text-ink-2">
           {onboarding.step}
-          {onboarding.pullRequest === undefined ? null : <> <a href={onboarding.pullRequest} target="_blank" rel="noreferrer">{pullRequestText(onboarding.pullRequest)}</a></>}
+          {onboarding.pullRequest === undefined ? null : <> <a className={LINK} href={onboarding.pullRequest} target="_blank" rel="noreferrer">{pullRequestText(onboarding.pullRequest)}</a></>}
         </div>
       )}
     </div>
@@ -64,7 +66,7 @@ function Row({ row }: { readonly row: ListedRepository }): React.JSX.Element {
             {row.map.state === "could-not-check" ? <span className="text-ink-2">Could not check the map</span> : null}
             {row.map.state === "invalid" ? <details><summary>Map invalid</summary>{row.map.reason}</details> : null}
           </div>
-          <Link to="/architecture" search={{ repo: row.repository }} aria-label={`Open map of ${row.repository}`}>Open map</Link>
+          <Link className={`inline-flex items-center ${LINK}`} to="/architecture" search={{ repo: row.repository }} aria-label={`Open map of ${row.repository}`}>Open map<ChevronRight aria-hidden size={14} /></Link>
         </div>
       </td>
     </tr>

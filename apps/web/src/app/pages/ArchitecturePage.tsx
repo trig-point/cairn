@@ -49,7 +49,7 @@ export function ArchitecturePage(): React.JSX.Element {
       headerContent={
         <span className="flex min-w-0 max-w-full items-center gap-3">
           <span className="font-semibold">Architecture</span>
-          {phone || showsList ? null : <Link to="/architecture" search={{}}>Repositories</Link>}
+          {phone || showsList ? null : <Link className="text-accent underline underline-offset-4" to="/architecture" search={{}}>Repositories</Link>}
           {phone || showsList || row === undefined ? null : <span className="min-w-0 truncate font-mono text-ink-2" title={row.repository}>{row.repository}</span>}
           {!phone && unlisted ? <span role="status">Repository not listed.</span> : null}
         </span>
