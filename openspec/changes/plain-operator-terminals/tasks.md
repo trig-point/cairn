@@ -43,7 +43,7 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
 - [ ] 3.6 The operator types and pastes on a terminal's page, on a phone too, and the user docs explain plain terminals
   Tests: Ctrl+Enter sends a return and no key name; text is not sent again after an unconfirmed or unauthorized answer; two quick keys keep their order; an answer that xterm gives by itself is not sent; the kill dialog names the terminal for an agent inside one, and only then.
 - [x] 3.7 An Operator Ask stores one command, and its detail shows it as posted
-  Tests: an ask without a command keeps its hash; a command with control, format or line-separator characters, a blank field, over 4000 characters, a relative folder or an unknown machine is refused; a review round ask cannot hold one.
+  Tests: an ask without a command keeps its hash; a command with a character that the reader does not see, a blank field, over 4000 characters, a relative folder or an unknown machine is refused; a review round ask cannot hold one.
 - [ ] 3.8 The output of an ask's command is kept for the operator only, and goes when the ask is settled
   Tests: the raw reply for the posting machine, another member and an operator whose sign-in ended holds no output; output that arrives after the ask is answered or withdrawn is not stored; answering or withdrawing removes it; the tracked-work backup holds none.
 

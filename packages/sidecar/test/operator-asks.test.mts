@@ -1337,10 +1337,12 @@ void test("CAI-6545: an ask stores one command as posted, and a command it could
   for (const field of ["nodeId", "folder", "text"] as const) {
     for (const bad of ["", "   ", "/a\nb", "/a\u0007b", "/a\u202eb", "/a\u200bb", "/a\u2028b", "/a\u2029b",
       // Each looks like nothing or like a space, so the operator would not see what runs.
-      "/a\u034fb", "\u3164", "/a\u3164b", "/a\u115fb", "/a\u2800b", "/a\u00a0b", "/a\u3000b", "/a\u202fb", "/a\ufe0fb", "/a\u{e0041}b", "/a\ud800b"]) {
+      "/a\u034fb", "\u3164", "/a\u3164b", "/a\u115fb", "/a\u2800b", "/a\u00a0b", "/a\u3000b", "/a\u202fb", "/a\ufe0fb", "/a\u{e0041}b", "/a\ud800b",
+      "/a\ufffcb", "/a\ue000b", "/a\u0378b", "/a\ufeffb", "/a\u200db"]) {
       assert.equal(parses({ command: { ...command, [field]: bad } }), false, `${field} ${JSON.stringify(bad)}`);
     }
-    for (const good of ["/srv/m/\u00dcbung", "/srv/m/U\u0308bung", "/\u4ed3\u5e93", "/a \u{1f680} b", "/a \u201cb\u201d"]) {
+    for (const good of ["/srv/m/\u00dcbung", "/srv/m/U\u0308bung", "/\u4ed3\u5e93", "/a \u{1f680} b", "/a \u201cb\u201d",
+      "/\u0645\u0644\u0641", "/\u0e44\u0e1f\u0e25\u0e4c", "/\u092b\u093c\u093e\u0907\u0932", "/ !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"]) {
       assert.equal(parses({ command: { ...command, [field]: good } }), true, `${field} ${JSON.stringify(good)}`);
     }
   }
