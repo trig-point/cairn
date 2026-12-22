@@ -325,8 +325,8 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
 - [ ] 7.1 CAI-6196 Audit and cut bloat in Lanes of every kind tickets and lane/cross-machine communication packages
 - [x] 7.2 CAI-6212 Source cut (CAI-6208 part 2): remove the remaining below-58 protocol branches in connector, cli, web and mcp
   - Done (cairn #199 merged, 5bd1927b8).
-- [ ] 7.3 CAI-6252 Source cut: the refusals, fixtures and smoke left behind by the protocol floor 58 cut go, and the input-inference smoke runs at the current protocol (depends on: 7.2)
-  - Standard. Blocked by 7.2 (CAI-6212) in Linear.
+- [x] 7.3 CAI-6252 Source cut: the refusals, fixtures and smoke left behind by the protocol floor 58 cut go, and the input-inference smoke runs at the current protocol (depends on: 7.2)
+  - Done (cairn #207 merged, 1584caa34).
 
 ## 8. Retiring lane-start.mts
 

@@ -17,10 +17,10 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
 
 ## 2. The operator's messages
 
-- [ ] 2.1 The sidecar opens, lists and closes plain terminals for the operator, and completes every open it sent
-  Tests: a retried open gives one terminal; a lost reply is recovered; a list stops when operator access ends; an older connector is refused by name.
+- [x] 2.1 The sidecar opens, lists and closes plain terminals for the operator, and completes every open it sent
+  Landed in #206, merged as `c925518a3`.
 - [ ] 2.2 A terminal stays closed to lanes after the operator moves its pane to another workspace in Herdr
-  Tests: a moved pane keeps its row under the new pane ID; a lane is refused at the new pane; a pane that is really gone still loses its row.
+  Tests: a moved pane keeps its row under the new pane ID; a lane is refused at the new pane; a pane that is really gone still loses its row; after a lost open reply and a failed list, the machine is asked again until the new shell is recorded.
 - [ ] 2.3 The operator can watch, resize and scroll back a terminal
   Tests: a pane that is gone ends the stream with its reason; resizes, a refresh, a reconnect and a close arrive while the identity check runs; a stream stops when operator access ends.
 - [ ] 2.4 The operator can type and paste, and every key reaches the shell as the browser sent it
