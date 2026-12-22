@@ -49,13 +49,18 @@ export function createRepositoryLookUp<Asked extends Readonly<{ repository: stri
 ): (asked: Asked) => Promise<() => Reply | Refused> {
   const { reader, allows, stopping, diagnostics } = options;
   const reads = new KeptReads<Read<Facts>>(LOOKUP_ANSWER_KEPT_MS, options.now);
+  /** What is decided when the reply is asked for: the host may have stopped, or dropped the repository, by then. */
+  const settle = (repository: string, reply: () => Reply | Refused) => () => {
+    if (stopping.aborted) return refused("unavailable");
+    return allows(repository) ? reply() : refused("not-connected");
+  };
   return async (asked) => {
     const repository = normalizeRepositoryKey(asked.repository);
     if (reader === undefined || stopping.aborted) return () => refused("unavailable");
     if (repository === undefined || !allows(repository)) return () => refused("not-connected");
     const [owner, name] = repository.split("/") as [string, string];
     const key = await reader.keyFor(owner);
-    if (key.kind !== "ready") return () => refused(key.reason === GITHUB_NO_ACCESS ? "no-access" : "failed");
+    if (key.kind !== "ready") return settle(repository, () => refused(key.reason === GITHUB_NO_ACCESS ? "no-access" : "failed"));
     const id = lookup.id(repository, asked);
     const answer = await reads.read({ holder: owner, context: key.generation }, id, async (signal) => {
       const variables = { owner, name, ...lookup.variables(asked) };
@@ -64,13 +69,11 @@ export function createRepositoryLookUp<Asked extends Readonly<{ repository: stri
       if (value.kind === "failed" && !signal.aborted) diagnostics(`GitHub ${lookup.noun} ${id} could not be read: ${value.reason}.`);
       return { value, keep: value.kind === "read" };
     }, stopping);
-    return () => {
-      if (stopping.aborted) return refused("unavailable");
-      if (!allows(repository)) return refused("not-connected");
+    return settle(repository, () => {
       if (answer === undefined) return refused("failed");
       const { value, readAt } = answer;
       return value.kind === "read" ? lookup.reply(value.facts, new Date(readAt).toISOString()) : refused(value.kind);
-    };
+    });
   };
 }
 

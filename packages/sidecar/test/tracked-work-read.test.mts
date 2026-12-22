@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { performance } from "node:perf_hooks";
-import type { ServerMessage as Reply } from "@cairn/contract";
+import { LINEAR_WEB_ORIGIN, type ServerMessage as Reply } from "@cairn/contract";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import { readKeel } from "@cairn/contract/keel";
-import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, type ExternalRef, type RefreshScope, type SourceSnapshot } from "@cairn/contract/tracked-work";
+import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, type EvidenceRole, type ExternalRef, type RefreshScope, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPage,
   decodeTrackedWorkSlice,
@@ -27,7 +27,8 @@ import type { TicketAsk } from "../src/operator-asks.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import type { ConnectionPolicy } from "../src/tracked-work-page.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
-import { createTrackedWorkDispositions, LANE_READ_BUDGET_MS, LANE_READ_WINDOW_MS, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
+import { newestConfirmed } from "../src/tracked-work-state.ts";
+import { allowsRepository, createTrackedWorkDispositions, LANE_READ_BUDGET_MS, LANE_READ_WINDOW_MS, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
 import { TrackedWorkStore, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
 import { agent } from "./tracked-work-fleet-fixture.mts";
 
@@ -986,4 +987,64 @@ void test("CAI-5462: with every real-size member at the class history caps, the 
   assert.ok(slice.kind === "completed" && slice.rows.length > 0 && slice.rows.length < 50 && slice.rows.every((row) => row.classChanges?.earlier === 1));
   assert.ok(innerOf(sliceReply) <= TRACKED_WORK_SLICE_MAX_BYTES && bytes(JSON.stringify(sliceReply)) <= TRACKED_WORK_SLICE_FRAME_MAX_BYTES);
   context.diagnostic(`summary ${innerOf(summaryReply)} inner bytes; first completed slice ${slice.rows.length} rows, ${innerOf(sliceReply)} inner bytes`);
+});
+
+const emptyFleet = (): FleetReading => ({ roster: [], stamping: new Set(), notReporting: new Map() });
+
+const ref = (externalId: string, connectionId = "linear"): ExternalRef => ({ connectionId, externalId });
+const readAt = "2026-12-22T10:00:00.000Z";
+
+/** A real store holding one tracked project; each row says what it stores there. */
+function tracked(context: test.TestContext, stored: Readonly<{ keel?: string; savedKeel?: string; link?: string; projectAbsent?: boolean; reopened?: boolean; completedAgain?: boolean }>, connections = ["linear"]) {
+  const directory = mkdtempSync(join(tmpdir(), "tracked-work-allows-"));
+  const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"));
+  assert.equal(opened.kind, "opened");
+  if (opened.kind !== "opened") return assert.fail();
+  const store = opened.store;
+  context.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const savedKeel = stored.savedKeel === undefined ? {} : { keelSource: { repository: stored.savedKeel, changeId: "change" } };
+  assert.equal(store.register({ projectRef: ref("project-1"), words: "Ship", tier: "now", doneCheck: { kind: "merged-prs" }, ...savedKeel }).kind, "registered");
+  const write = <Role extends EvidenceRole>(subject: ExternalRef, scope: RefreshScope & { role: Role }, snapshot: SourceSnapshot<Role> | null) => {
+    const begun = store.beginRefresh(subject, scope, readAt);
+    assert.equal(begun.kind, "begun");
+    if (begun.kind !== "begun") return;
+    const result = snapshot === null ? { outcome: "absent" as const, readAt, sourceChangedAt: null } : { outcome: "read" as const, snapshot, readAt, sourceChangedAt: readAt };
+    assert.equal(store.commitRefresh(begun.ticket, result).kind, "accepted");
+  };
+  const keelSource = stored.keel === undefined ? {} : { keelSource: { repository: stored.keel, changeId: "change" } };
+  write(ref("project-1"), { role: "project" }, { name: "Board", url: `${LINEAR_WEB_ORIGIN}/cairn/project/board`, ...keelSource });
+  const completedAt = (completed: string | null) => write(ref("project-1"), { role: "membership" }, { members: [{
+    issueRef: ref("ISSUE-1"), presence: "present", identifier: "CAI-1", title: "One", url: `${LINEAR_WEB_ORIGIN}/cairn/issue/CAI-1`,
+    teamId: "team", workflowStateId: "done", workflowStateName: "Done", category: stored.reopened === true ? "started" : "completed",
+    priorityRank: 1, transitions: [], blockedBy: [], sourceChangedAt: readAt, completedAt: completed,
+  }] });
+  completedAt(stored.reopened === true ? null : readAt);
+  // The store stamps each completion, and a link row counts only under the current one.
+  const member = newestConfirmed(store.listObservations("membership", ref("project-1")))?.snapshot?.members[0];
+  const completion = member?.presence === "present" ? member.completion : null;
+  if (stored.link !== undefined && completion !== null) write(ref("ISSUE-1"), { role: "links", completion }, { links: [{ prRef: ref(stored.link, "github") }] });
+  if (stored.completedAgain === true) completedAt("2026-12-22T11:00:00.000Z");
+  if (stored.projectAbsent === true) write(ref("project-1"), { role: "project" }, null);
+  const access = { store: () => store, connections: connections.map((connectionId) => ({ connectionId })) } as unknown as TrackedWorkAccess;
+  return () => access;
+}
+
+void test("a Keel source or a completed ticket's pull request link allows its repository, on a connected workspace and a present project only", (context) => {
+  const allowed = (stored: Parameters<typeof tracked>[1], connections?: string[]) =>
+    allowsRepository("trig-point/cairn", { fleet: () => emptyFleet(), tracked: tracked(context, stored, connections) });
+  assert.deepEqual({
+    keelOnly: allowed({ keel: "Trig-Point/Cairn" }),
+    linkOnly: allowed({ link: "Trig-Point/Cairn#7" }),
+    another: allowed({ keel: "trig-point/other", link: "trig-point/other#7" }),
+    reopened: allowed({ link: "trig-point/cairn#7", reopened: true }),
+    savedKeelAbsentProject: allowed({ savedKeel: "trig-point/cairn", projectAbsent: true }),
+    savedKeel: allowed({ savedKeel: "trig-point/cairn" }),
+    absentProject: allowed({ keel: "trig-point/cairn", link: "trig-point/cairn#7", projectAbsent: true }),
+    removedConnection: allowed({ keel: "trig-point/cairn", link: "trig-point/cairn#7" }, []),
+  }, { keelOnly: true, linkOnly: true, another: false, reopened: false, savedKeelAbsentProject: false, savedKeel: true, absentProject: false, removedConnection: false });
+});
+
+void test("a pull request link left from an earlier completion of a ticket does not allow its repository", (context) => {
+  const allowed = (completedAgain: boolean) => allowsRepository("trig-point/cairn", { fleet: emptyFleet, tracked: tracked(context, { link: "trig-point/cairn#7", completedAgain }) });
+  assert.deepEqual([allowed(false), allowed(true)], [true, false]);
 });
