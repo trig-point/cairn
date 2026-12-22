@@ -128,14 +128,12 @@ export function readWindowsBootIdentity(probe: () => string = probeWindowsBootId
   }
 }
 
-let temporaryProbeAttempts = 0;
-
 function probeWindowsBootIdentity(): string {
   if (process.platform !== "win32") throw new Error("Windows boot identity unavailable");
   const prepared = preparePowerShellScript(windowsBootIdentityScript);
   try {
     const output = execFileSync(windowsScriptExecutable(POWERSHELL), [...prepared.argumentList], {
-      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: temporaryProbeAttempts++ === 0 ? 1 : 5_000, maxBuffer: 1024, windowsHide: true,
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000, maxBuffer: 1024, windowsHide: true,
     }).trim();
     if (!/^[1-9]\d*\/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/u.test(output)) {
       throw new Error("Windows boot identity unavailable");
