@@ -9,7 +9,8 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
 - [x] 1.2 Decide in one ordered list what each piece of agent text becomes
   Landed in #161.
   The passes for paths, web addresses, inline links and definitions become entries in one list with one walker and one skip for links and code blocks. Two steps match no text and stay outside the list: turning links to local files into text, and marking inline links for touch. Nothing changes for readers. Tests: one table with a row for each kind of text; text two entries match goes to the first; the existing chat link and glossary cases stay green.
-- [ ] 1.3 Send each agent's verified repository to the page
+- [x] 1.3 Send each agent's verified repository to the page
+  Landed in #177, merged as `487cee5e0`.
   The connector adds the `owner/repo` it saved at the start to the agent's state, and leaves it out when it verified none or cannot match the agent to its start, as with Muse today. Contract, connector and sidecar only; 1.4 reads it on the page. Tests: a verified agent's state carries it, an unverified one's does not; an older peer on either side keeps working.
 - [ ] 1.3b Send each connected Linear workspace's team keys to the page
   The host reads the workspace's `urlKey` and every team key of each connection, at start, when a connection changes, and with Tracked Work's refresh. A live operator's page gets one list of key and workspace, without connection names. Tests: two connections give one list; more teams than one page of the answer all arrive; a key two workspaces share is marked shared; a connection with no workspace in the config uses the `urlKey` Linear gives; a failed read keeps the last list; while one connection has never been read, the list says it is incomplete; removing a connection drops its keys from the list.
