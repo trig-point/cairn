@@ -13,7 +13,9 @@
     "./markdownImages": "./src/markdownImages.ts",
     "./markdownSanitize": "./src/markdownSanitize.ts",
     "./references": "./src/references.ts",
-    "./textRules": "./src/textRules.ts"
+    "./textRules": "./src/textRules.ts",
+    "./TicketLink": "./src/TicketLink.tsx",
+    "./ticketFactsSource": "./src/ticketFactsSource.ts"
   },
   "scripts": {
     "build": "tsc --noEmit --project tsconfig.json",

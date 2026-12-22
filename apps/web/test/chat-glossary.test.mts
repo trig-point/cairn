@@ -95,6 +95,7 @@ const POPOVER_MODULE = `/@fs${pathToFileURL(fileURLToPath(import.meta.resolve("@
 
 async function mountMessages(extra = "", host: "body" | "page-element" = "body"): Promise<Page> {
   const context = await browser.newContext({ viewport: { width: 1000, height: 800 }, hasTouch: true });
+  context.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   const page = await context.newPage();
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
