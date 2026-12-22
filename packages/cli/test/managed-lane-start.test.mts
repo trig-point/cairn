@@ -132,6 +132,7 @@ void test("managed grouping waits for a searched machine's agent list unless an 
     { label: "host list pending, namesake later", statuses: [status("host", false), status("target", true)], agents: [onTarget], expected: retry },
     { label: "host list arrived", statuses: [status("host", false), status("host", true), status("target", true)], agents: [onTarget], expected: "grouped under target" },
     { label: "no flag", statuses: [status("host"), status("target")], agents: [onTarget], expected: "grouped under target" },
+    // A real state: the sidecar publishes a machine's rows before the status that turns its flag true.
     { label: "holder with a pending list", statuses: [status("host", false), status("target", true)], agents: [onHost, onTarget], expected: "grouped under host" },
     { label: "every list arrived", statuses: [status("host", true), status("target", true)], agents: [onTarget, onHost], expected: "grouped under host" },
   ];
