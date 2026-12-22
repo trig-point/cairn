@@ -1482,7 +1482,9 @@ async function composeStartedSidecar(
     isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
     callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
   });
-  const transcripts = composedTranscriptReader({ config, consumer, uplink, machineAuthority, senderIdentity });
+  const transcripts = composedTranscriptReader({ config, consumer, uplink, machineAuthority, senderIdentity,
+    // Before the record's check is composed, a departure's pane is unknown, so it stays the operator's.
+    hidesPane: (nodeId, paneId) => terminals.current?.hidesPane(nodeId, paneId) ?? true });
   const corpusReading = composedCorpusReading(config, diagnostics);
   const killPort = composedKillPort({ config, consumer, uplink, machineAuthority, timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
   const killHandler = new SessionKillHandler({
@@ -1554,6 +1556,7 @@ async function composeStartedSidecar(
     holdsLiveOperator: ownerId => controller.holdsLiveOperator(ownerId), diagnostics,
     listDeadlineMs: config.input.recentReadDeadlineMilliseconds });
   terminals.current = paneProtection;
+  controller.useTerminalProtection(paneProtection);
   machineAuthority.usePaneWriteCheck((nodeId, paneId, ownerId) => paneProtection.writeAllowed(nodeId, paneId, ownerId));
   consumer.onPaneEnded(event => { void paneProtection.reconcile(event.nodeId); });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, timer: options.fenceReadinessTimer });
@@ -1847,6 +1850,7 @@ function composedTranscriptReader(options: Readonly<{
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
   senderIdentity: SenderIdentityStore;
+  hidesPane: (nodeId: string, paneId: string) => boolean;
 }>): Readonly<{ reader: SessionTranscriptReader; removeSubscription: () => void }> {
   const { config, consumer, uplink } = options;
   const reader = new SessionTranscriptReader({
@@ -1862,7 +1866,7 @@ function composedTranscriptReader(options: Readonly<{
   const removeSubscription = consumer.subscribe((observation) => {
     const message = observation.message;
     if (message.type === "agent.gone" && message.sessionId !== null) {
-      reader.noteDeparture(observation.nodeId, message.paneId, message.sessionId);
+      reader.noteDeparture(observation.nodeId, message.paneId, message.sessionId, options.hidesPane(observation.nodeId, message.paneId));
     }
   });
   return { reader, removeSubscription };

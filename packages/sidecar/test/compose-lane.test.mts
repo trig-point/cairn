@@ -433,6 +433,32 @@ void test("a composed sidecar keeps a recorded terminal's pane for the operator"
   assert.deepEqual(kept, [LANE_NODE_ID, "removed-member"]);
 });
 
+void test("a lane gets no row and no lease frame of an agent in a terminal, and the operator gets all three", async (context) => {
+  const world = await startWorld(context, { usage: true }, { terminalPane: true });
+  const holder = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  const watcher = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  const lane = await openLane(world);
+  // Both are open before the claim, so each would get its broadcast; the watcher and lane then get the replay.
+  const lease = { nodeId: LANE_NODE_ID, sessionId: SESSION_ID };
+  const frames = (messages: readonly ServerMessage[]) => messages.filter(message =>
+    message.type.startsWith("lease.") || ("sessionId" in message && message.sessionId === SESSION_ID)).map(message => message.type);
+  holder.socket.send(JSON.stringify({ type: "lease.claim", requestId: "claim", ...lease }));
+  await waitFor(() => replyTo(holder.messages, "claim", "lease.granted") !== undefined, "the holder's lease");
+  for (const connection of [watcher, lane]) {
+    connection.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+    await waitFor(() => connection.messages.some(message => message.type === "agent.feed.status" && message.nodeId === LANE_NODE_ID), "the first answer");
+  }
+  assert.deepEqual(frames(watcher.messages), ["lease.granted", "lease.granted", "agent.state"]);
+  const granted = replyTo(holder.messages, "claim", "lease.granted");
+  if (granted?.type !== "lease.granted") throw new Error("no lease");
+  holder.socket.send(JSON.stringify({ type: "lease.release", requestId: "release", ...lease, epoch: granted.epoch }));
+  await waitFor(() => frames(watcher.messages).includes("lease.released"), "the broadcast to the operator");
+  // The lane's own refusal is sent after the broadcast would have been.
+  lane.socket.send(JSON.stringify({ type: "lease.claim", requestId: "lane-claim", ...lease }));
+  await waitFor(() => lane.messages.some(message => "requestId" in message && message.requestId === "lane-claim"), "the lane's reply");
+  assert.deepEqual(frames(lane.messages), []);
+});
+
 function replyTo(messages: readonly ServerMessage[], requestId: string, type: string): ServerMessage | undefined {
   return messages.find((message) => message.type === type && "requestId" in message && message.requestId === requestId);
 }

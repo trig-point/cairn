@@ -153,6 +153,16 @@ never when it is `replaced`, because a restarted Herdr keeps the pane ID under a
 pending row goes only after a list that began once its open could no longer be running. Removing a
 machine keeps its rows: its shells keep running, so the protection SHALL hold when it is added again.
 
+Non-operators get no feed row and no lease frame for an agent in a recorded pane. A row already
+sent that becomes hidden is followed by `agent.gone`, and one visible again is sent. While the record
+is unreadable their feed reports each machine `feed-unavailable` and sends no removals. A transcript
+of a session that departed a recorded pane stays closed to them for the grace period, and
+`agent.sessions.list` is the operator's only. Lane counts and occupancy are unchanged.
+
+#### Scenario: A lane never sees a terminal's agent
+- **WHEN** a lane subscribes while an agent runs in a recorded pane
+- **THEN** it gets no row and no lease frame for that agent
+
 #### Scenario: A renamed terminal survives a Herdr restart
 - **WHEN** a list omits a recorded terminal's marker and reports its pane `replaced`
 - **THEN** the row and its protection stay

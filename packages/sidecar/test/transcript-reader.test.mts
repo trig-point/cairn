@@ -274,6 +274,13 @@ const listedArbitrary = fc.subarray(
   NODES.flatMap((node) => SESSIONS.map((session) => [node, session] as const)),
 );
 
+void test("a session that ended in a terminal stays closed to all but the operator for its grace period", async () => {
+  const underTest = world({ listed: [] });
+  underTest.reader.noteDeparture(MACHINE, "pane-1", LISTED_SESSION, true);
+  assertError(await underTest.reader.read(readRequest(), {}), "not-found");
+  assertServed(await underTest.reader.read(readRequest(), { operatorAuthenticated: true }));
+});
+
 void test("property: a read is dispatched exactly when its session is listed on the machine or departed within the grace, and 500 ms have passed since that connection's previous read of it", async () => {
   await fc.assert(
     fc.asyncProperty(listedArbitrary, fc.array(eventArbitrary, { minLength: 1, maxLength: 40 }), async (listed, events) => {

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { wireMessageTable, type ClientMessage } from "@cairn/contract";
+import { serverMessageSchema, wireMessageTable, type ClientMessage, type ServerMessage } from "@cairn/contract";
 import type { TerminalListActionResult } from "@cairn/contract/fleet";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { MachineAuthorityRegistry, type AuthorityDispatcherPort } from "../src/connector-uplink/machine-authority.ts";
@@ -191,6 +191,50 @@ void test("rows and their protection survive a restart", (context) => {
   open();
   record.close();
   assert.deepEqual(openRecord().rows(NODE)?.map((row) => row.paneId), ["p1"]);
+});
+
+const agent = { type: "agent.state", name: "shell", parentAgentId: null, questionId: null, agentId: "t1", occurrenceId: "o1",
+  sessionId: "s1", paneId: "p1", state: "running" } as const;
+const online = { type: "agent.feed.status", status: "feed-available" } as const;
+
+function watch(protection: TerminalProtection, context: RouterHandlerContext) {
+  const sent: ServerMessage[] = [];
+  const view = protection.feedView(context, (frame) => sent.push(serverMessageSchema.parse(frame)));
+  return { view, sent, types: () => sent.splice(0).map((frame) => frame.type === "agent.feed.status" ? frame.status : frame.type) };
+}
+
+void test("a sent row is taken back when its pane is recorded, and sent again when the row is gone", async (context) => {
+  const { protection, open, list } = world(context);
+  const lane = watch(protection, callers.lane);
+  const operator = watch(protection, connection({ operatorAuthenticated: true }));
+  for (const each of [lane, operator]) each.view.deliver(NODE, agent);
+  assert.deepEqual([lane.types(), operator.types()], [["agent.state"], ["agent.state"]]);
+  open();
+  await Promise.resolve();
+  assert.deepEqual([lane.types(), operator.types()], [["agent.gone"], []]);
+  lane.view.deliver(NODE, agent);
+  assert.deepEqual(lane.types(), []);
+  await list({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] });
+  assert.deepEqual(lane.types(), ["agent.state"]);
+});
+
+void test("an unreadable record shows the feed as unavailable instead of ending agents, and it recovers", async (context) => {
+  const { file, record, protection } = world(context, true);
+  const lane = watch(protection, callers.lane);
+  lane.view.deliver(NODE, agent);
+  lane.view.deliver(NODE, online);
+  assert.deepEqual(lane.types(), ["feed-unavailable"]);
+  rmSync(file, { recursive: true });
+  record.rows();
+  await Promise.resolve();
+  assert.deepEqual(lane.types(), ["feed-available", "agent.state"]);
+});
+
+void test("saved sessions are listed for the operator only", (context) => {
+  const { protection } = world(context);
+  const list = { type: "agent.sessions.list", requestId: "r", nodeId: NODE, kind: "claude", workingDirectory: "/repo" } as ClientMessage;
+  for (const [caller, who] of Object.entries(callers)) assert.deepEqual(protection.requestRefusal(list, who), signIn, caller);
+  assert.equal(protection.requestRefusal(list, connection({ operatorAuthenticated: true })), undefined);
 });
 
 void test("every identifier a client message can carry has a decision about panes", () => {

@@ -2,13 +2,14 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
-import type { ClientMessage } from "@cairn/contract";
+import type { AgentFeedStatusMessage, AgentGoneMessage, AgentStateMessage, ClientMessage, ServerMessage } from "@cairn/contract";
 import type { TerminalListActionResult, TerminalOpenActionResult, TerminalPaneRef } from "@cairn/contract/fleet";
 import { isLiveOperator } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { FeedConsumer } from "./feed/consumer.ts";
+import type { AgentFeedMessage } from "./feed/types.ts";
 import type { RouterHandlerContext } from "./router/router.ts";
-import { OCCURRENCE_LEASE_KEY_PREFIX } from "./lease/index.ts";
+import { OCCURRENCE_LEASE_KEY_PREFIX, occurrenceIdFromLeaseKey, type LeaseKey } from "./lease/index.ts";
 import { namesAgent } from "./operator-ask-delivery.ts";
 import { resolveSenderOnNode } from "./sender-identity.ts";
 
@@ -35,6 +36,7 @@ export class TerminalRecord {
   #rows = new Map<string, TerminalRow>();
   #loadFailureLogged = false;
   #closed = false;
+  readonly #listeners = new Set<() => void>();
 
   public constructor(options: TerminalRecordOptions) {
     this.#options = options;
@@ -58,6 +60,7 @@ export class TerminalRecord {
         + " terminal_id AS terminalId, folder, label, opened_at AS openedAt, open_deadline AS openDeadline, state FROM terminals").all();
       this.#rows = new Map(rows.map((row) => [row.id as string, row as unknown as TerminalRow]));
       this.#db = db;
+      if (this.#loadFailureLogged) this.#changed();
       this.#loadFailureLogged = false;
     } catch (error: unknown) {
       db?.close();
@@ -67,6 +70,17 @@ export class TerminalRecord {
       this.#loadFailureLogged = true;
     }
     return this.#db;
+  }
+
+  /** Called after the recorded panes change, or the record can be read again. */
+  public onChange(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => { this.#listeners.delete(listener); };
+  }
+
+  /** Deferred: a change can be found while a frame is being filtered. */
+  #changed(): void {
+    queueMicrotask(() => { for (const listener of [...this.#listeners]) listener(); });
   }
 
   #save(db: DatabaseSync, row: TerminalRow): void {
@@ -91,6 +105,7 @@ export class TerminalRecord {
     const open: TerminalRow = { ...row, state: "open", workspaceId, paneId, terminalId };
     // Memory first: the protection holds even when the write fails.
     this.#rows.set(id, open);
+    this.#changed();
     try { this.#save(db, open); }
     catch (error: unknown) { this.#options.diagnostics(`Terminal record write failed: ${causeOf(error)}`); }
   }
@@ -99,6 +114,7 @@ export class TerminalRecord {
     try {
       this.#load()?.prepare("DELETE FROM terminals WHERE id = ?").run(id);
       this.#rows.delete(id);
+      this.#changed();
     } catch (error: unknown) {
       this.#options.diagnostics(`Terminal record delete failed: ${causeOf(error)}`);
     }
@@ -158,12 +174,21 @@ type PaneNames = Readonly<{
   operation?: Readonly<{ pane?: string; occurrenceId?: string; ref?: Readonly<{ node: string }> }>;
 }>;
 
+type FeedRow = AgentStateMessage & { nodeId: string };
+type FeedStatus = AgentFeedStatusMessage & { nodeId: string };
+
+export type FeedView = Readonly<{
+  deliver: (nodeId: string, message: AgentFeedMessage["message"]) => void;
+  close: () => void;
+}>;
+
 export type PaneRefusal = Readonly<{ code: "unauthorized" | "not-found"; message: string }>;
 
 export class TerminalProtection {
   readonly #options: TerminalProtectionOptions;
   /** Machines with a list in flight; true when another trigger arrived meanwhile. */
   readonly #listing = new Map<string, boolean>();
+  readonly #hiddenLeases = new Set<string>();
 
   public constructor(options: TerminalProtectionOptions) {
     this.#options = options;
@@ -180,6 +205,11 @@ export class TerminalProtection {
       return undefined;
     }
     const names = message as PaneNames & ClientMessage;
+    // Saved conversations name no pane, so nothing below could tell a terminal's from another.
+    if (message.type === "agent.sessions.list") {
+      this.#options.diagnostics(`Refused ${message.type} from a non-operator: saved sessions are the operator's`);
+      return { code: "unauthorized", message: "Operator sign-in required" };
+    }
     const rows = this.#options.record.rows();
     const refused = (reason: string, refusal?: PaneRefusal): PaneRefusal => {
       this.#options.diagnostics(`Refused ${message.type} from a non-operator: ${reason}`);
@@ -234,6 +264,86 @@ export class TerminalProtection {
       if (entry.message.cairnAgentId === parentAgentId || entry.message.agentId === parentAgentId) add(entry);
     }
     return found;
+  }
+
+  /** Whether what runs in a pane is kept from everyone but the operator; an unreadable record keeps all of it. */
+  public hidesPane(nodeId: string, paneId: string): boolean {
+    const rows = this.#options.record.rows(nodeId);
+    return rows === undefined || rows.some((row) => row.paneId === paneId);
+  }
+
+  /** Whether a lease frame names an agent in a terminal. Remembered, since a release can outlive the agent. */
+  public hidesLease({ nodeId, sessionId }: LeaseKey): boolean {
+    const { feed, record } = this.#options;
+    const occurrenceId = occurrenceIdFromLeaseKey({ nodeId, sessionId });
+    const paneId = occurrenceId === undefined ? feed.locateSession(nodeId, sessionId)?.paneId
+      : feed.locateOccurrence(nodeId, occurrenceId)?.paneId;
+    const key = JSON.stringify([nodeId, sessionId]);
+    if (record.rows(nodeId) === undefined) return true;
+    if (paneId === undefined) return this.#hiddenLeases.has(key);
+    const hidden = this.hidesPane(nodeId, paneId);
+    if (hidden) this.#hiddenLeases.add(key);
+    else this.#hiddenLeases.delete(key);
+    return hidden;
+  }
+
+  /**
+   * One feed subscription as its caller may see it. A row that becomes hidden is taken back with
+   * agent.gone. While the record is unreadable the machine's feed reads as unavailable instead, so
+   * that nobody takes a removal to mean an agent ended.
+   */
+  public feedView(context: RouterHandlerContext, send: (message: ServerMessage) => void): FeedView {
+    const { record } = this.#options;
+    const rows = new Map<string, { message: FeedRow; shown: boolean; departed?: AgentGoneMessage }>();
+    const statuses = new Map<string, FeedStatus>();
+    const unreadable = (nodeId: string) => !isLiveOperator(context) && record.rows(nodeId) === undefined;
+    const sendStatus = (status: FeedStatus) => send(unreadable(status.nodeId)
+      ? { type: "agent.feed.status", nodeId: status.nodeId, status: "feed-unavailable", reason: "Terminal record unreadable" }
+      : status);
+    const settle = (key: string): void => {
+      const row = rows.get(key);
+      if (row === undefined || unreadable(row.message.nodeId)) return;
+      const { message, departed } = row;
+      if (departed !== undefined) {
+        rows.delete(key);
+        if (row.shown && (isLiveOperator(context) || !this.hidesPane(message.nodeId, message.paneId))) send(departed);
+        return;
+      }
+      const visible = isLiveOperator(context) || !this.hidesPane(message.nodeId, message.paneId);
+      if (visible) send(message);
+      else if (row.shown) {
+        send({ type: "agent.gone", nodeId: message.nodeId, agentId: message.agentId, sessionId: message.sessionId,
+          paneId: message.paneId, occurrenceId: message.occurrenceId, reason: "snapshot-absent" });
+      }
+      row.shown = visible;
+    };
+    const stop = record.onChange(() => {
+      for (const status of statuses.values()) sendStatus(status);
+      for (const [key, row] of [...rows]) {
+        const visible = isLiveOperator(context) || !this.hidesPane(row.message.nodeId, row.message.paneId);
+        if (row.departed !== undefined || visible !== row.shown) settle(key);
+      }
+    });
+    return {
+      close: stop,
+      deliver: (nodeId, message) => {
+        if (message.type === "agent.feed.status") {
+          const status = { ...message, nodeId };
+          statuses.set(nodeId, status);
+          sendStatus(status);
+          return;
+        }
+        const key = JSON.stringify([nodeId, message.occurrenceId]);
+        if (message.type === "agent.state") {
+          rows.set(key, { message: { ...message, nodeId }, shown: rows.get(key)?.shown ?? false });
+        } else {
+          const row = rows.get(key);
+          if (row === undefined) return;
+          row.departed = { ...message, nodeId };
+        }
+        settle(key);
+      },
+    };
   }
 
   /** The same rule again as a write is sent, for work queued or delayed past the request check. */

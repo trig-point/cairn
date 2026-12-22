@@ -7,6 +7,7 @@ import {
   type TranscriptReadMessage,
 } from "@cairn/contract";
 import { MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
+import { isLiveOperator } from "../access/index.ts";
 import type { UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import type {
@@ -88,7 +89,7 @@ const ITEM_WORDING: ReadWording = {
 
 const REFUSAL_CODE_SHAPE = /^[a-z]+(?:-[a-z]+)*$/u;
 
-type DepartedSession = Readonly<{ nodeId: string; sessionId: string; departedAt: number }>;
+type DepartedSession = Readonly<{ nodeId: string; sessionId: string; departedAt: number; operatorOnly: boolean }>;
 
 // A read holds no lease, so the caller carries no owner and never raises the fence.
 function readCaller(nodeId: string): AuthorityCaller {
@@ -246,8 +247,8 @@ export class SessionTranscriptReader {
   }
 
   /** Records that the agent in this pane departed while holding this session. */
-  public noteDeparture(nodeId: string, paneId: string, sessionId: string): void {
-    this.#departed.set(sessionKey(nodeId, paneId), { nodeId, sessionId, departedAt: this.#clock() });
+  public noteDeparture(nodeId: string, paneId: string, sessionId: string, operatorOnly = false): void {
+    this.#departed.set(sessionKey(nodeId, paneId), { nodeId, sessionId, departedAt: this.#clock(), operatorOnly });
   }
 
   /**
@@ -260,7 +261,7 @@ export class SessionTranscriptReader {
   ): Promise<TranscriptPageMessage | ErrorMessage> {
     const { nodeId, sessionId } = request;
     const now = this.#clock();
-    const unauthorized = this.#refusalBeforeDispatch(request, PAGE_WORDING, now);
+    const unauthorized = this.#refusalBeforeDispatch(request, connection, PAGE_WORDING, now);
     if (unauthorized !== undefined) {
       return unauthorized;
     }
@@ -304,7 +305,7 @@ export class SessionTranscriptReader {
     connection: object,
   ): Promise<TranscriptItemChunkMessage | ErrorMessage> {
     const { nodeId, sessionId } = request;
-    const unauthorized = this.#refusalBeforeDispatch(request, ITEM_WORDING, this.#clock());
+    const unauthorized = this.#refusalBeforeDispatch(request, connection, ITEM_WORDING, this.#clock());
     if (unauthorized !== undefined) {
       return unauthorized;
     }
@@ -337,6 +338,7 @@ export class SessionTranscriptReader {
 
   #refusalBeforeDispatch(
     request: TranscriptReadMessage | TranscriptItemReadMessage,
+    connection: object,
     wording: ReadWording,
     now: number,
   ): ErrorMessage | undefined {
@@ -347,22 +349,24 @@ export class SessionTranscriptReader {
     if (!this.#options.capabilitiesFor(nodeId).includes(wording.action)) {
       return responseForRefusal(request, "unsupported", wording);
     }
-    if (!this.#options.listsSession(nodeId, sessionId) && !this.#departedWithinGrace(nodeId, sessionId, now)) {
+    if (!this.#options.listsSession(nodeId, sessionId) && !this.#departedWithinGrace(nodeId, sessionId, now, isLiveOperator(connection))) {
       return errorResponse(request, "not-found", "No agent on that machine lists that session.");
     }
     return undefined;
   }
 
-  #departedWithinGrace(nodeId: string, sessionId: string, now: number): boolean {
+  #departedWithinGrace(nodeId: string, sessionId: string, now: number, operator: boolean): boolean {
     let within = false;
+    let closed = false;
     for (const [paneKey, departure] of this.#departed) {
       if (now - departure.departedAt >= this.#options.departedSessionGraceMs) {
         this.#departed.delete(paneKey);
       } else if (departure.nodeId === nodeId && departure.sessionId === sessionId) {
         within = true;
+        closed ||= departure.operatorOnly && !operator;
       }
     }
-    return within;
+    return within && !closed;
   }
 
   #dispatchesFor(connection: object): Map<string, number> {
