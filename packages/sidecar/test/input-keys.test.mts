@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
 
 import type { ErrorMessage, OccurrenceKeysMessage, ServerMessage } from "@cairn/contract";
 import {
@@ -1027,15 +1028,14 @@ void test("the placeholder in Codex's ruled box reads as an empty box", async ()
 
 void test("a Codex question widget, a menu or an unruled screen reads as no input box", async () => {
   const brief = "a half typed draft";
-  const strip = (screen: string): string => screen.replace(/\u001b\[[0-9;]*m/gu, "");
   // Each refused screen holds the brief where a looser reader would find it, so a wrong Enter would show.
   const holdingBrief = (fixture: string): string => {
-    const rows = strip(readPromptFixture(fixture)).split("\n");
+    const rows = stripVTControlCharacters(readPromptFixture(fixture)).split("\n");
     const promptRow = rows.findLastIndex((row) => row.includes("\u203a"));
     rows[promptRow] = `\u203a ${brief}`;
     return rows.join("\n");
   };
-  const ruled = strip(codexDraftScreen).split("\n");
+  const ruled = stripVTControlCharacters(codexDraftScreen).split("\n");
   const lowerRule = ruled.findLastIndex((row) => row.startsWith("\u2500"));
   const upperRule = ruled.slice(0, lowerRule).findLastIndex((row) => row.startsWith("\u2500"));
   const screens: Array<[string, string]> = [
