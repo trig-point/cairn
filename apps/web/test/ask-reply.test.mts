@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { after, before } from "node:test";
 import { Children, isValidElement, type FormEvent, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, type DirectorSnapshot, type OperatorAnswer, type OperatorAsk } from "@cairn/contract";
+import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, glossaryDefinitionSchema, type DirectorSnapshot, type OperatorAnswer, type OperatorAsk } from "@cairn/contract";
 import { chromium, type Browser, type Page } from "playwright";
 import type { AskReply, DirectorRow } from "../src/app/pages/OperatorAsksPage.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
@@ -180,12 +180,12 @@ const DEFINITION = "The file is still open.";
 const WHEN = "2026-12-22T12:00:00.000Z";
 const storedAsk: OperatorAsk = {
   id: "ask_HOVER", machine: "mac", crew: "web", title: "Rename failed", body: TEXT, options: ["Retry"],
-  createdAt: WHEN, updatedAt: WHEN, status: "open",
+  createdAt: WHEN, updatedAt: WHEN, status: "open", answer: null,
 };
 const answeredAsk: OperatorAsk = { ...storedAsk, status: "answered", answer: "Retry", delivery: "sending" };
 const storedAnswer: OperatorAnswer = {
   id: "answer_HOVER", machine: "mac", crew: "web", title: "Why the rename failed", question: "Why?", body: TEXT,
-  createdAt: WHEN, updatedAt: WHEN, readAt: null,
+  createdAt: WHEN, readAt: null,
 };
 
 async function withPage(options: DashboardPageOptions, body: (page: Page) => Promise<void>): Promise<void> {
@@ -226,7 +226,9 @@ async function assertHovers(page: Page): Promise<void> {
   await advance(page, 1_000);
   const requestId = await page.evaluate(() => window.storyHovers!.definitions[0]?.requestId);
   assert.ok(requestId !== undefined, "no definition request was sent");
-  await page.evaluate(({ id, definition }) => window.storyHovers!.define(id, definition), { id: requestId, definition: DEFINITION });
+  await page.evaluate((frame) => window.storyHovers!.reply(frame), {
+    type: glossaryDefinitionSchema.shape.type.value, requestId, definition: DEFINITION, learnMoreUrl: "https://localhost/term", learnMoreLabel: "Learn more",
+  });
   await page.locator("[data-glossary-popover][data-state=open] [data-glossary-definition]", { hasText: DEFINITION }).waitFor();
   await page.mouse.move(1_270, 790);
   await advance(page, 1_000);

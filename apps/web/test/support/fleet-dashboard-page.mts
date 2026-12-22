@@ -115,7 +115,8 @@ export interface StoryHovers {
   readonly definitions: Array<{ requestId: string; term: string }>;
   /** Ticket keys the page has asked for, recorded as each lookup starts. */
   readonly tickets: string[];
-  readonly define: (requestId: string, definition: string) => Promise<void>;
+  /** Hands the page a reply frame, as the host's connection does. */
+  readonly reply: (frame: Record<string, unknown>) => Promise<void>;
   readonly advance: (milliseconds: number) => Promise<void>;
 }
 
@@ -471,8 +472,7 @@ export async function openDashboardPage(
       window.storyHovers = {
         definitions,
         tickets,
-        async define(requestId, definition) {
-          const frame = { type: "glossary.definition", requestId, definition, learnMoreUrl: "https://example.com/term", learnMoreLabel: "Learn more" };
+        async reply(frame) {
           await harness.act(() => { client.receive(frame, JSON.stringify(frame)); });
         },
         async advance(milliseconds) {
