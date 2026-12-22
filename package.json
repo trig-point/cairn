@@ -20,7 +20,7 @@
     "depcruise:baseline": "node scripts/check-depcruise-baseline.mts",
     "knip:baseline": "node scripts/check-knip-baseline.mts",
     "depcruise:cross-package": "depcruise apps packages --config .dependency-cruiser.cross-package.cjs",
-    "secrets": "gitleaks git . --config .gitleaks.toml --no-banner --redact",
+    "secrets": "node scripts/scan-secrets.mts",
     "typecheck:strict": "tsc --noEmit --project tsconfig.strict.json",
     "test:scripts": "node scripts/run-script-tests.mts",
     "ci:timing": "node scripts/ci-timing-report.mts",
