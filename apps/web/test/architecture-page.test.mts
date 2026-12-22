@@ -692,44 +692,49 @@ async function onLevel(path: string, check: (page: Page) => Promise<void>): Prom
 
 void test("no line on the programs level or the sidecar's parts level crosses a card it does not end on", async () => {
   const crossings: string[] = [];
-  for (const [levelId, path] of [["cairn", PROGRAMS_LEVEL], ["sidecar", SIDECAR_LEVEL]] as const) {
-    await onLevel(path, async (page) => {
-      const lines = await drawnLines(page);
-      assert.equal(lines.length, await expectedLines(levelId), `lines drawn on ${levelId}`);
-      crossings.push(...crossingLines(lines));
-      await captureSections(page, `lines-${levelId}`);
-    });
-  }
+  const read = (levelId: string) => async (page: Page) => {
+    const lines = await drawnLines(page);
+    assert.equal(lines.length, await expectedLines(levelId), `lines drawn on ${levelId}`);
+    crossings.push(...crossingLines(lines));
+    await captureSections(page, `lines-${levelId}`);
+  };
+  await onLevel(PROGRAMS_LEVEL, read("cairn"));
+  await onLevel(SIDECAR_LEVEL, read("sidecar"));
   assert.deepEqual(crossings, []);
 });
 
-void test("a line back across two columns and a forward line that skips one each cross no card", async () => {
-  const between = (page: Page, position: number, left: string, right: string) => page.locator("section[data-section]").nth(position).evaluate((section, [first, second]) => {
+/** The line between two cards of one section, which have at least a card's width of columns between them. */
+const skippingLine = (position: number, source: string, target: string) => async (page: Page) => {
+  const gap = await page.locator("section[data-section]").nth(position).evaluate((section, [first, second]) => {
     const rect = (id: string) => section.querySelector(`.react-flow__node[data-id="${id}"]`)?.getBoundingClientRect() ?? new DOMRect();
-    return rect(second ?? "").left - rect(first ?? "").right - rect(first ?? "").width;
-  }, [left, right]);
-  for (const [path, position, source, target] of [[SIDECAR_LEVEL, 0, "cloudflare", "sidecar-web-server"], [PROGRAMS_LEVEL, 1, "connector", "herdr"]] as const) {
-    await onLevel(path, async (page) => {
-      const [left, right] = source === "cloudflare" ? [target, source] : [source, target];
-      assert.ok(await between(page, position, left, right) > 0, `${source} and ${target} have a column between them`);
-      const line = (await drawnLines(page)).find((drawn) => drawn.source === source && drawn.target === target);
-      assert.ok(line !== undefined, `no line from ${source} to ${target}`);
-      assert.deepEqual(line.crosses, [], named(line));
-    });
-  }
+    const [left, right] = [rect(first ?? ""), rect(second ?? "")].sort((one, other) => one.left - other.left);
+    return (right?.left ?? 0) - (left?.right ?? 0) - (left?.width ?? 0);
+  }, [source, target]);
+  assert.ok(gap > 0, `${source} and ${target} have a column between them`);
+  const line = (await drawnLines(page)).find((drawn) => drawn.source === source && drawn.target === target);
+  assert.ok(line !== undefined, `no line from ${source} to ${target}`);
+  assert.deepEqual(line.crosses, [], named(line));
+};
+
+void test("a line back across two columns and a forward line that skips one each cross no card", async () => {
+  await onLevel(SIDECAR_LEVEL, skippingLine(0, "cloudflare", "sidecar-web-server"));
+  await onLevel(PROGRAMS_LEVEL, skippingLine(1, "connector", "herdr"));
 });
 
+const endsAndStaysInside = (levelId: string) => async (page: Page) => {
+  const check = async (when: string) => {
+    const lines = await drawnLines(page);
+    assert.ok(lines.length > 0, `no lines on ${levelId}`);
+    assert.deepEqual(lines.filter((line) => line.offEnds > 2).map(named), [], `a line ends away from its card ${when}`);
+    assert.deepEqual(lines.filter((line) => !line.insideCanvas).map(named), [], `a line leaves its canvas ${when}`);
+  };
+  await check("at 100 percent");
+  await setZoom(page, 150);
+  await check("at 150 percent");
+  await capture(page, `lines-${levelId}-zoom-150`);
+};
+
 void test("every line starts and ends on its own cards' borders and stays inside its section canvas at 100 and 150 percent zoom", async () => {
-  for (const path of [PROGRAMS_LEVEL, SIDECAR_LEVEL]) {
-    await onLevel(path, async (page) => {
-      for (const percent of [100, 150]) {
-        if (percent !== 100) await setZoom(page, percent);
-        const lines = await drawnLines(page);
-        assert.ok(lines.length > 0, `no lines on ${path}`);
-        assert.deepEqual(lines.filter((line) => line.offEnds > 2).map(named), [], `a line ends away from its card at ${String(percent)} percent`);
-        assert.deepEqual(lines.filter((line) => !line.insideCanvas).map(named), [], `a line leaves its canvas at ${String(percent)} percent`);
-      }
-      await capture(page, `lines-${path.split("=").at(-1) ?? ""}-zoom-150`);
-    });
-  }
+  await onLevel(PROGRAMS_LEVEL, endsAndStaysInside("cairn"));
+  await onLevel(SIDECAR_LEVEL, endsAndStaysInside("sidecar"));
 });
