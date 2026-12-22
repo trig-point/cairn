@@ -167,7 +167,6 @@ export class RepositoryMaps {
   readonly #options: RepositoryMapsOptions;
   readonly #running = new Map<string, Promise<void>>();
   readonly #looked = new Map<string, Looked>();
-  readonly #reported = new Map<string, string>();
   #lookup: Promise<void> | undefined;
   readonly #stop = new AbortController();
 
@@ -302,7 +301,8 @@ export class RepositoryMaps {
     const before = this.#looked.get(repository);
     const checkedAt = this.#now().getTime();
     if (answer.kind !== "read") {
-      this.#report(repository, answer.reason);
+      // Once per run of failures: it repeats while the page is open.
+      if (!before?.failures) this.#report(repository, answer.reason);
       // What was known stays: a lookup that did not finish says nothing.
       this.#looked.set(repository, { ...before, checkedAt, failures: (before?.failures ?? 0) + 1 });
       return;
@@ -314,11 +314,8 @@ export class RepositoryMaps {
     if (unreadMerge !== undefined) this.#readAfterMerge(repository, stored);
   }
 
-  /** Only a changed reason is reported: a failing lookup repeats while the page is open. */
   #report(repository: string, reason: string): void {
     const safe = redactSecrets(reason.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/giu, "<address>")).text;
-    if (this.#reported.get(repository) === safe) return;
-    this.#reported.set(repository, safe);
     this.#options.diagnostics(`Repository pull request lookup could not check ${repository}: ${safe}`);
   }
 

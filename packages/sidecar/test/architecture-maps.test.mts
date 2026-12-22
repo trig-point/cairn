@@ -519,7 +519,8 @@ void test("a merge is read once though a later answer leaves it out, and it wins
   advance(MAP_STALE_MS);
   await maps.list();
   await until(() => remote.lookups.length === 2);
-  await until(async () => { const listed = await maps.list(); return listed.kind === "read" && listed.refreshing; });
+  // A third lookup starts only once the second one's answer has been learned.
+  await until(async () => { advance(MAP_STALE_MS); await maps.list(); return remote.lookups.length === 3; });
   const waiting = await row();
   assert.deepEqual([waiting.onboarding, waiting.closedPullRequest], [{ state: "onboarding", step: "Reading map" }, undefined]);
   release();
@@ -556,18 +557,22 @@ void test("a failed lookup with a known open pull request waits at least five mi
   }
 });
 
-void test("a lookup that could not check is reported once for each repository and reason, without addresses or tokens", async context => {
+void test("the first failure of a run is reported, and again after a success", async context => {
   const { remote, looked } = await setup(context);
   const token = ["ghp", "a".repeat(36)].join("_");
   const say = (reason: string) => { remote.pulls = { kind: "could-not-check", reason }; };
   say(`read-error: see ${GITHUB_WEB_ORIGIN}/status with ${token}`);
   await looked(0);
+  say("missing");
+  await looked();
+  say("points-budget");
+  await looked();
+  const could = `Repository pull request lookup could not check ${REPOSITORY}: `;
+  const first = `${could}read-error: see <address> with ‹redacted:GitHub personal access token›`;
+  assert.deepEqual(remote.reported, [first]);
+  remote.pulls = found();
   await looked();
   say("missing");
   await looked();
-  // Only the last reason is kept, so an earlier one is news again.
-  say(`read-error: see ${GITHUB_WEB_ORIGIN}/status with ${token}`);
-  await looked();
-  const redacted = `Repository pull request lookup could not check ${REPOSITORY}: read-error: see <address> with ‹redacted:GitHub personal access token›`;
-  assert.deepEqual(remote.reported, [redacted, `Repository pull request lookup could not check ${REPOSITORY}: missing`, redacted]);
+  assert.deepEqual(remote.reported, [first, `${could}missing`]);
 });
