@@ -55,8 +55,13 @@ function world(context: TestContext, blocked = false) {
     locateOccurrence: (_node: string, id: string) => id === "o1" ? { paneId: "p1" } : undefined,
     lookupKillTarget: (_node: string, id: string) => id === "t1" ? { paneId: "p1" } : undefined,
   } as unknown as Options["feed"];
-  const authority = { onFenceAcknowledged: () => () => undefined, dispatch: (nodeId: string) => asked.push(nodeId) === 0 || answer === undefined ? { kind: "refused", reason: "not-connected" }
-    : { kind: "dispatched", settled: Promise.resolve({ settlement: { outcome: "ok", result: answer } }) } } as unknown as Options["authority"];
+  const fence: { acknowledge?: (nodeId: string) => void; refusal: string } = { refusal: "stale-fence" };
+  const authority = { onFenceAcknowledged: (listener: (nodeId: string) => void) => { fence.acknowledge = listener; return () => undefined; },
+    dispatch: (nodeId: string) => {
+      asked.push(nodeId);
+      return answer === undefined ? { kind: "refused", reason: fence.refusal }
+        : { kind: "dispatched", settled: Promise.resolve({ settlement: { outcome: "ok", result: answer } }) };
+    } } as unknown as Options["authority"];
   const protection = new TerminalProtection({ record, feed, authority, listDeadlineMs: 1_000, nowMs: () => now, timer,
     holdsLiveOperator: (ownerId) => ownerId === "operator", diagnostics: (line) => diagnostics.push(line) });
   const open = () => {
@@ -70,7 +75,7 @@ function world(context: TestContext, blocked = false) {
     return record.rows()?.map((row) => [row.state, row.terminalId]);
   };
   const answerWith = (result: TerminalListActionResult | undefined, at = 100) => { answer = result; now = at; };
-  return { file, record, openRecord, feed, departures, roster, statuses, protection, diagnostics, open, list, asked, timers, answerWith };
+  return { file, record, openRecord, feed, departures, roster, statuses, protection, diagnostics, open, list, asked, timers, answerWith, fence };
 }
 
 const connection = (authority: Partial<RouterHandlerContext>) => ({ nodeIdDefault: "host", ...authority }) as RouterHandlerContext;
@@ -412,12 +417,22 @@ void test("every identifier a client message can carry has a decision about pane
 
 const movedPane = { paneId: "p1", state: "gone" as const, movedTo: { paneId: "p7", workspaceId: "w7" } };
 const settle = () => new Promise<void>((resolve) => { setImmediate(resolve); });
-/** An agent's feed row, as the protection and a subscription both receive it. */
-const agentIn = (state: ReturnType<typeof world>, paneId: string, occurrenceId = "o7") => {
-  const message = { ...agent, occurrenceId, paneId, agentId: occurrenceId, sessionId: `s-${occurrenceId}` };
+/** An agent's feed row, as the protection and a subscription both receive it; its ID is its terminal's. */
+const agentIn = (state: ReturnType<typeof world>, paneId: string, agentId: string) => {
+  const message = { ...agent, occurrenceId: `o-${paneId}`, paneId, agentId, sessionId: `s-${paneId}` };
   state.roster.push({ nodeId: NODE, message });
   for (const departure of state.departures) departure({ nodeId: NODE, message });
   return message;
+};
+/** A recorded terminal, no agent yet, and a lane watching a connected machine. */
+const moving = (context: TestContext) => {
+  const state = world(context);
+  state.open();
+  state.roster.length = 0;
+  const lane = watch(state.protection, callers.lane);
+  consumer(state, lane).status(online);
+  lane.types();
+  return { ...state, lane };
 };
 
 void test("a moved pane keeps its row under the new pane ID, and lanes are refused there", async (context) => {
@@ -432,36 +447,59 @@ void test("a moved pane keeps its row under the new pane ID, and lanes are refus
   assert.deepEqual(state.record.rows(), []);
 });
 
-void test("an agent appearing in a pane no row names finds the moved terminal and takes its feed row back", async (context) => {
-  const state = world(context);
-  state.open();
-  const lane = watch(state.protection, callers.lane);
-  // A connected machine, with no agent yet.
-  consumer(state, lane).status(online);
-  lane.types();
-  state.answerWith({ terminals: [], panes: [movedPane] });
-  lane.view.deliver(NODE, agentIn(state, "p7"));
+void test("a list that moves the row while the feed still has the agent at the old pane shows lanes neither pane", async (context) => {
+  const state = moving(context);
+  state.lane.view.deliver(NODE, agentIn(state, "p1", "t1"));
+  await state.list({ terminals: [], panes: [movedPane] });
   await settle();
-  assert.deepEqual(lane.types(), ["agent.state o7", "agent.gone o7"]);
-  assert.deepEqual([state.record.rows()?.[0]?.paneId, state.asked], ["p7", [NODE]]);
+  state.lane.view.deliver(NODE, agentIn(state, "p7", "t1"));
+  assert.deepEqual(state.lane.types(), []);
+  for (const paneId of ["p1", "p7"]) {
+    assert.deepEqual(state.protection.requestRefusal(request({ paneId }), callers.lane), signIn, paneId);
+    assert.equal(state.protection.paneOpenToOthers(NODE, paneId, "a write"), false, paneId);
+  }
 });
 
-void test("a pane asks for one list, again only after a list that failed", async (context) => {
+void test("the terminal's agent in a new pane is kept from lanes although the list fails", async (context) => {
+  const state = moving(context);
+  const message = agentIn(state, "p7", "t1");
+  state.lane.view.deliver(NODE, message);
+  await settle();
+  assert.deepEqual([state.asked, state.record.rows()?.[0]?.paneId], [[NODE], "p1"]);
+  assert.deepEqual(state.protection.requestRefusal(request({ sessionId: "s1", paneId: "p7" }), callers.lane), signIn);
+  assert.equal(state.protection.hidesPane(NODE, "p7"), true);
+  state.roster.length = 0;
+  state.lane.view.deliver(NODE, { type: "agent.gone", agentId: "t1", sessionId: message.sessionId, paneId: "p7",
+    occurrenceId: message.occurrenceId, reason: "pane-closed" });
+  assert.deepEqual(state.lane.types(), []);
+  // A departed agent is no longer in the feed, so whoever asks then names it.
+  assert.equal(state.protection.hidesPane(NODE, "p7", "t1"), true);
+});
+
+void test("a gone pane without movedTo keeps its row while the feed shows its terminal's agent", async (context) => {
+  const state = moving(context);
+  agentIn(state, "p7", "t1");
+  await state.list({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] });
+  assert.deepEqual(state.record.rows()?.map((row) => row.paneId), ["p1"]);
+});
+
+void test("another terminal's agent in an ordinary pane is shown, and asks for no list", async (context) => {
+  const state = moving(context);
+  state.answerWith({ terminals: [], panes: [{ paneId: "p1", state: "live" }] });
+  state.lane.view.deliver(NODE, agentIn(state, "p2", "t2"));
+  await settle();
+  assert.deepEqual([state.lane.types(), state.asked], [["agent.state o-p2"], []]);
+});
+
+void test("a pending row on a machine that is not connected is asked again by the fence, not on a timer", async (context) => {
   const state = world(context);
-  agentIn(state, "p2");
-  assert.deepEqual(state.asked, [], "no terminal is recorded on the machine");
-  state.open();
-  state.answerWith({ terminals: [listed], panes: [{ paneId: "p1", state: "live" }] });
-  agentIn(state, "p1");
-  agentIn(state, "p2");
+  state.record.insertPending({ id: "one", nodeId: NODE, folder: "/repo", label: "shell", openDeadline: 50 });
+  state.fence.refusal = "not-connected";
+  await state.list(undefined, 10);
+  assert.deepEqual(state.timers, []);
+  state.fence.acknowledge!(NODE);
   await settle();
-  agentIn(state, "p2");
-  assert.deepEqual(state.asked, [NODE]);
-  state.answerWith(undefined);
-  agentIn(state, "p3");
-  await settle();
-  agentIn(state, "p3");
-  assert.deepEqual(state.asked, [NODE, NODE, NODE]);
+  assert.deepEqual(state.asked, [NODE, NODE]);
 });
 
 void test("a pending row is asked again on the interval until a list settles it", async (context) => {
