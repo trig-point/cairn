@@ -211,6 +211,10 @@ importers:
   packages/agent-environment: {}
 
   packages/chat-view:
+    dependencies:
+      '@cairn/contract':
+        specifier: workspace:*
+        version: link:../contract
     devDependencies:
       '@storybook/react-vite':
         specifier: 10.4.6
@@ -221,12 +225,24 @@ importers:
       lucide-react:
         specifier: 1.14.0
         version: 1.14.0(react@19.2.8)
+      radix-ui:
+        specifier: 1.4.3
+        version: 1.4.3(@types/react-dom@19.2.5(@types/react@19.2.18))(@types/react@19.2.18)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       react:
         specifier: 19.2.8
         version: 19.2.8
+      react-dom:
+        specifier: 19.2.8
+        version: 19.2.8(react@19.2.8)
       react-markdown:
         specifier: 10.1.0
         version: 10.1.0(@types/react@19.2.18)(react@19.2.8)
+      rehype-sanitize:
+        specifier: 6.0.0
+        version: 6.0.0
+      remark-gfm:
+        specifier: 4.0.1
+        version: 4.0.1
 
   packages/cli:
     dependencies:

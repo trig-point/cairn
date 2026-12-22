@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { APPROVE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, type AskOperation, type DirectorSnapshot, type OperatorAsk } from "@cairn/contract";
 import { Button } from "../../shared/ui/button.tsx";
-import { AgentMarkdown } from "../../features/chat/AgentMarkdown.tsx";
+import { AgentMarkdown } from "@cairn/chat-view/AgentMarkdown";
 import { Shell } from "../layout/Shell.tsx";
 import { easternTime } from "../../shared/easternTime.ts";
 import { ASK_POLL_MILLISECONDS, askQueryKey, useAskList, useAskSession } from "../operator-asks.tsx";

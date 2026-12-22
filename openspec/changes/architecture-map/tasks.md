@@ -51,7 +51,8 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5, 4.6
 - [x] 4.7f Seed the repository record and serve the list
   Landed in #209, merged as `f415b34d4`.
   Split from 4.7b for size. A one-time seed reads tracked work (Keel sources, retained links and merge rows); tracking a Keel source and a successful GitHub Actions read of the configured repository also count; the operator-only list route serves the record. Tests: the seed keeps each row's recorded time and a rerun adds nothing; a tracked-work store that cannot open leaves no seed marker; a successful Actions read records a sighting; the route refuses a non-operator and orders Cairn first, then by name; a corrupt record gives a named error.
-- [ ] 4.7c Check, keep and serve each repository's map
+- [x] 4.7c Check, keep and serve each repository's map
+  Landed in #218, merged as `d0f311a9f`.
   Against a reader that is passed in, the host runs the model check in memory and keeps the last accepted copy with its read time; outcomes are unread, no map, invalid, could not check and accepted; a GET serves the stored copy at once and opening a repository starts at most one background refresh; Cairn's own map stays bundled behind one seam until moving it (a workflow change) is done. Tests: each outcome, with no map and could not check keeping an accepted copy; one refresh per stale repository; an invalid stored map is never drawn.
 - [ ] 4.7g Read a repository's map from GitHub
   Split from 4.7c for size. The host reads `.cairn/architecture.json` and its pointer files at one default-branch commit, through one GitHub reader shared with tracked work and one call at a time per key. File and byte limits, and a share of the quota of its own. Tests: an unchanged commit reads no files; a missing, truncated, binary or too large file, a rate limit and a refused repository each give their named outcome; with the share spent, a map read is refused and a merge read still runs.

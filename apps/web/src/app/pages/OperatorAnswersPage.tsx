@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { OPERATOR_ANSWERS_PATH, type OperatorAnswer } from "@cairn/contract";
 import { Button } from "../../shared/ui/button.tsx";
-import { AgentMarkdown } from "../../features/chat/AgentMarkdown.tsx";
+import { AgentMarkdown } from "@cairn/chat-view/AgentMarkdown";
 import { ASK_POLL_MILLISECONDS, askQueryKey, useAskSession } from "../operator-asks.tsx";
 import { AskPage } from "./OperatorAsksPage.tsx";
 import { useLinearTeamKeys } from "../linear-team-keys.ts";

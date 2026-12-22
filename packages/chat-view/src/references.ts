@@ -1,5 +1,4 @@
-import { LINEAR_WEB_ORIGIN, normalizeRepositoryKey, type LinearTeamKeysResponse } from "@cairn/contract";
-import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
+import { GITHUB_WEB_ORIGIN, LINEAR_WEB_ORIGIN, normalizeRepositoryKey, type LinearTeamKeysResponse } from "@cairn/contract";
 
 import type { Surroundings, TextPart, TextRule } from "./textRules.ts";
 

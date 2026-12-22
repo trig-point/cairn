@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { markdownBudgetExceeded } from "../src/features/chat/markdownBudget.ts";
-import { referenceRules } from "../src/features/chat/references.ts";
+import { markdownBudgetExceeded } from "@cairn/chat-view/markdownBudget";
+import { referenceRules } from "@cairn/chat-view/references";
 
 function table(columns: number, bodyRows: number): string {
   const row = (cell: string): string => `|${` ${cell} |`.repeat(columns)}`;
