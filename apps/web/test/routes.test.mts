@@ -27,12 +27,16 @@ interface ProductionRouterModule {
 
 let productionRouterModule!: ProductionRouterModule;
 let markdownModule!: typeof import("../src/features/chat/AgentMarkdown.tsx");
+let architectureLevels!: typeof import("../src/features/architecture/levels.ts");
+let architectureModel!: typeof import("../src/features/architecture/cairnArchitecture.ts");
 
 before(async function setupProductionRouterModule() {
-  [productionRouterModule, markdownModule] = await loadWebSsrModules([
+  [productionRouterModule, markdownModule, architectureLevels, architectureModel] = await loadWebSsrModules([
     "/src/app/router.tsx",
     "/src/features/chat/AgentMarkdown.tsx",
-  ]) as [ProductionRouterModule, typeof markdownModule];
+    "/src/features/architecture/levels.ts",
+    "/src/features/architecture/cairnArchitecture.ts",
+  ]) as [ProductionRouterModule, typeof markdownModule, typeof architectureLevels, typeof architectureModel];
 }, { timeout: WEB_TEST_HANG_CEILING_MS });
 
 function matchRouteIds(initialEntry: string): string[] {
@@ -49,6 +53,16 @@ void test("unknown agent ids still resolve to the agent route", () => {
     "/_authenticated",
     "/_authenticated/agents/$sessionId",
   ]);
+});
+
+void test("/architecture resolves to the architecture route, and an unknown box id there falls back to the system level", () => {
+  const history = createMemoryHistory({ initialEntries: ["/architecture?level=sidecar&box=no-such-box"] });
+  const router = productionRouterModule.createAppRouter(history);
+  const matches = router.matchRoutes(router.parseLocation(history.location));
+  assert.deepEqual(matches.map((match) => match.routeId), ["__root__", "/_authenticated", "/_authenticated/architecture"]);
+  const search = matches.at(-1)!.search as Parameters<typeof architectureLevels.viewOf>[1];
+  assert.deepEqual(search, { level: "sidecar", box: "no-such-box" });
+  assert.deepEqual(architectureLevels.viewOf(architectureModel.cairnArchitecture, search), { level: null, selected: null });
 });
 
 void test("a starting occurrence resolves through its pinned pre-session route", () => {

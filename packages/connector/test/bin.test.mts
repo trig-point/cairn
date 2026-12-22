@@ -24,6 +24,7 @@ import {
 } from "@cairn/contract/fleet";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { acquireNodeLock, nodeLockPath, type NodeLock } from "../src/actions/node-lock.ts";
+import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import {
   ConnectorStartupError,
   buildConnector,
@@ -55,6 +56,8 @@ import type { CodexCatalogRun } from "../src/launch-models.ts";
 const runFile = promisify(execFile);
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const LOOPBACK_HOST = "127.0.0.1";
+// Written out here rather than taken from the product, so a wrong resolver cannot also fix the expectation.
+const SYSTEM_POWERSHELL = process.platform === "win32" ? join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe";
 const RESTART_PROCESS_PROBE = fileURLToPath(new URL("./restart-process-probe.mts", import.meta.url));
 // Windows ends a process signalled with SIGTERM without running its handler, with exit code 1.
 const STOPPED_BY_SIGTERM = process.platform === "win32" ? { code: 1, signal: null } : { code: 0, signal: null };
@@ -386,7 +389,7 @@ void test("the default Windows restart uses its contract scheduled task through 
   assert.equal(outcome, "supervisor");
   const invocation = invocations[0];
   assert.ok(invocation !== undefined);
-  assert.equal(invocation.executable, "powershell.exe");
+  assert.equal(invocation.executable, SYSTEM_POWERSHELL);
   assert.deepEqual(invocation.arguments.slice(0, 3), ["-NoProfile", "-NonInteractive", "-Command"]);
   const restartScript = invocation.arguments[3];
   assert.ok(restartScript !== undefined);
@@ -1087,7 +1090,7 @@ void test("Windows restart waits for stop and traps PowerShell errors", () => {
   );
   const restartScript = invocation.arguments[3];
 
-  assert.equal(invocation.executable, "powershell.exe");
+  assert.equal(invocation.executable, SYSTEM_POWERSHELL);
   assert.deepEqual(invocation.arguments.slice(0, 3), ["-NoProfile", "-NonInteractive", "-Command"]);
   assert.ok(restartScript !== undefined);
   assert.match(restartScript, /\$ErrorActionPreference = 'Stop'\ntry \{/u);
@@ -2375,4 +2378,29 @@ void test("Gemini ACP preserves the route change refusal before creating a child
     accepted: true, flags: [], managedRoute: { label: "Gemini gateway", revision: "fixture" },
     childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(cause),
   }), { message: cause });
+});
+
+void test("a connector records its start through the System32 Windows PowerShell even when PATH names no folder that holds it", { skip: process.platform !== "win32" }, async (context) => {
+  const stateRoot = await mkdtemp(join(tmpdir(), "cairn-record-identity-"));
+  context.after(() => rm(stateRoot, { recursive: true, force: true }));
+  const lock = await acquireNodeLock({ stateRoot, nodeId: "empty-path", onCompromised: (error) => assert.fail(error.message) });
+  await withEmptyPath(context);
+  const recorded = await recordConnectorProcess(lock, fileURLToPath(import.meta.url));
+  const owner = JSON.parse(await readFile(`${recorded.path}.connector-owner.json`, "utf8")) as Readonly<{ pid: number }>;
+  await recorded.release();
+  assert.equal(owner.pid, process.pid);
+});
+
+void test("a Windows supervisor check runs the System32 Windows PowerShell even when PATH names no folder that holds it", { skip: process.platform !== "win32" }, async (context) => {
+  const input = connectorConfigInput(0, "/credentials/machine.json");
+  const config = configSchema.parse({ ...input, connector: { ...input.connector, supervisor: { kind: "windows-task", taskName: "cairn-absent-supervisor-check" } } });
+  await withEmptyPath(context);
+  let started = false;
+  const outcome = await restartConnector(config, {
+    platform: "win32",
+    nodeId: "absent-supervisor",
+    runSupervisor: () => assert.fail("a task that does not exist must not be restarted"),
+    startConnector: () => { started = true; return Promise.resolve(); },
+  });
+  assert.deepEqual([outcome, started], ["foreground", true]);
 });

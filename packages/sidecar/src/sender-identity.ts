@@ -13,7 +13,7 @@ import { isLiveOperator } from "./access/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import type { RoleEvidence, RoleLookupIdentity } from "./start-placement.ts";
+import { boundCairnAgentId, type IdentityRead, type StoredRoleRead } from "./start-placement.ts";
 
 export type AgentRoleRef = AgentParentLink["ref"];
 export type AgentRoleEntry = AgentRolesSnapshotMessage["entries"][number];
@@ -266,20 +266,19 @@ export class SenderIdentityStore {
   }
 }
 
-/** A bound agent's role is saved under its Cairn ref, so a lookup without a bound Cairn ID cannot rule one out. */
+/** Reads a bound agent's role under its Cairn ref first, and its session ref only when that holds none. */
 export function storedRoleLookup(store: SenderIdentityStore, diagnostics: (message: string) => void) {
-  return (nodeId: string, kind: string, sessionId: string, identity: RoleLookupIdentity): RoleEvidence => {
-    const boundCairnAgentId = identity.status === "bound" && typeof identity.cairnAgentId === "string" ? identity.cairnAgentId : undefined;
+  return (nodeId: string, kind: string, sessionId: string, identity: IdentityRead): StoredRoleRead => {
+    const cairnAgentId = boundCairnAgentId(identity);
     try {
-      const role = (boundCairnAgentId === undefined ? undefined : store.roleForRef({ kind: "cairn", node: nodeId, value: boundCairnAgentId }))
-        ?? store.roleForRef({ kind: "session", node: nodeId, value: JSON.stringify([kind, sessionId]) });
-      if (role !== undefined) return { kind: "found", role };
-      if (identity.status === "store-unreadable") return { kind: "no-role-identity-store-unreadable" };
-      return { kind: boundCairnAgentId === undefined ? "no-role-under-session-ref-only" : "no-role-under-cairn-or-session-ref" };
+      const cairnRef = cairnAgentId === undefined ? undefined : store.roleForRef({ kind: "cairn", node: nodeId, value: cairnAgentId }) ?? null;
+      if (cairnRef != null) return { cairnRef };
+      return { ...(cairnRef === undefined ? {} : { cairnRef }),
+        sessionRef: store.roleForRef({ kind: "session", node: nodeId, value: JSON.stringify([kind, sessionId]) }) ?? null };
     } catch (error: unknown) {
       const detail = error instanceof Error ? error.message : "store error";
       diagnostics(`Sender identity store failed to read the role for ${kind} session ${sessionId}: ${detail}`);
-      return { kind: "store-unreadable" };
+      return "unreadable";
     }
   };
 }

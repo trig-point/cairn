@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { chmod, lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -19,9 +19,11 @@ import { footprint, unrecorded } from "./support/receipt-footprint.mts";
 
 const HERDR = "#!/bin/sh\nprintf 'herdr 0.9.5\\n'\n";
 const originalSpec = await import("../src/setup-tool-spec.ts");
+let cloudflaredArchive = Buffer.alloc(0);
 mock.module("../src/setup-tool-spec.ts", { namedExports: {
   ...originalSpec,
   herdrAsset: () => ({ asset: "fixture-herdr", sha256: createHash("sha256").update(HERDR).digest("hex") }),
+  cloudflaredAsset: () => ({ asset: "cloudflared-darwin-arm64.tgz", sha256: createHash("sha256").update(cloudflaredArchive).digest("hex") }),
 } });
 const { installToolFiles } = await import("../src/setup-tool-install.ts");
 const { exposeToolDirectory } = await import("../src/setup-tool-platform.ts");
@@ -45,21 +47,17 @@ async function assertRecorded(home: string, context: SetupToolContext, write: ()
   assert.deepEqual(unrecorded(before, await footprint(home), await readReceipt(receiptFile), receiptFile, segments).map((path) => path.replace(home, "~")), []);
 }
 
-/** Answers the downloads a tool install makes: herdr's binary or cloudflared's release and archive. */
+/** Answers the downloads a tool install makes: herdr's binary or cloudflared's pinned release archive. */
 function serveDownloads(home: string): void {
-  const cloudflared = join(home, "cloudflared-fixture");
-  mock.method(globalThis, "fetch", async (url: string) => {
-    if (url.endsWith("/fixture-herdr")) return new Response(HERDR);
-    if (url.endsWith("/releases/latest")) {
-      await writeFile(join(cloudflared, "..", "cloudflared"), "#!/bin/sh\nprintf 'cloudflared version 2026.10.0\\n'\n");
-      const archive = execFileSync("/usr/bin/tar", ["-czf", "-", "-C", home, "cloudflared"], { windowsHide: true });
-      await rm(join(home, "cloudflared"));
-      await writeFile(cloudflared, archive);
-      return new Response(JSON.stringify({ assets: [{ name: "cloudflared-darwin-arm64.tgz", browser_download_url: "https://github.com/cloudflare/cloudflared/releases/download/current/fixture",
-        digest: `sha256:${createHash("sha256").update(archive).digest("hex")}` }] }));
-    }
-    if (url.endsWith("/download/current/fixture")) { const bytes = await readFile(cloudflared); await rm(cloudflared); return new Response(bytes); }
-    throw new Error(`Unexpected tool download: ${url}`);
+  // Built before the writer runs so the pinned digest is known, and removed so it is not part of the footprint.
+  const program = join(home, "cloudflared");
+  writeFileSync(program, "#!/bin/sh\nprintf 'cloudflared version 2026.12.2\\n'\n");
+  cloudflaredArchive = execFileSync("/usr/bin/tar", ["-czf", "-", "-C", home, "cloudflared"], { windowsHide: true });
+  rmSync(program);
+  mock.method(globalThis, "fetch", (url: string) => {
+    if (url.endsWith("/fixture-herdr")) return Promise.resolve(new Response(HERDR));
+    if (url === "https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-darwin-arm64.tgz") return Promise.resolve(new Response(cloudflaredArchive));
+    return Promise.reject(new Error(`Unexpected tool download: ${url}`));
   });
 }
 

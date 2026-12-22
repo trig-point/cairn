@@ -2,8 +2,10 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, globSync, mkdirSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { readNightlyEntries, repositoryRoot, selectTestFiles } from "./ci-nightly-selection.mts";
+import { emptyShardLine, formatTestShard, readTestShard, selectShardFiles } from "./ci-test-shard.mts";
+import { recordEmptyShard } from "./test-file-progress.mts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "./main-module.mts";
 
@@ -17,6 +19,19 @@ export function readTestTimeout(source = readFileSync(new URL("../ci/targets.jso
 /** At most `cap`, and never above Node's and Vitest's own default of one less than the CPU count, so a cap cannot raise concurrency on a small machine. */
 export function defaultTestConcurrency(cap = 4, parallelism = availableParallelism()): number {
   return Math.max(1, Math.min(cap, parallelism - 1));
+}
+
+/**
+ * How many package test tasks CI runs at once and how many files each takes, keeping their product at the CPU count.
+ * Otherwise, CPU-bound files near the per-file limit share each core with a dozen others and time out on a slow runner (CAI-6334).
+ * A lone package keeps the per-package default, since no other task shares the runner.
+ * When CAIRN_TEST_CONCURRENCY is set, its files-per-package count is kept and the package count adjusts around it.
+ */
+export function ciTestBudget(parallelism = availableParallelism(), environment: NodeJS.ProcessEnv = process.env, packageCount = Infinity): { packages: number; filesPerPackage: number } {
+  const usual = defaultTestConcurrency(undefined, parallelism);
+  const shared = packageCount <= 1 ? usual : Math.min(usual, Math.max(1, Math.floor(parallelism / 2)));
+  const filesPerPackage = readTestConcurrency(environment, ["CAIRN_TEST_CONCURRENCY"], shared);
+  return { packages: Math.max(1, Math.min(packageCount, Math.floor(parallelism / filesPerPackage))), filesPerPackage };
 }
 
 /** The first set variable wins; a malformed value refuses rather than running uncapped. */
@@ -67,23 +82,30 @@ function runBatch(options: string[], files: string[], coverageName: string): num
   return result.status ?? 1;
 }
 
-function main(): void {
-  const arguments_ = process.argv.slice(2);
+/** Runs this package's selected test files, or its shard of them; returns the exit code. */
+export function main(arguments_: readonly string[] = process.argv.slice(2), environment: NodeJS.ProcessEnv = process.env): number {
   const firstFile = arguments_.findIndex((argument) => !argument.startsWith("--") && argument.endsWith(".test.mts"));
   if (firstFile < 0) throw new Error("Package test runner requires test file patterns");
-  const options = arguments_.slice(0, firstFile);
+  const options = [...arguments_.slice(0, firstFile)];
   const files = globSync(arguments_.slice(firstFile)).sort();
   if (files.length === 0) throw new Error("Package test patterns matched no files");
   const paths = files.map((file) => relative(repositoryRoot, resolve(file)).replaceAll("\\", "/"));
-  const selected = selectTestFiles(paths, readNightlyEntries(), process.env.CAIRN_TEST_SELECTION, process.platform, []);
+  const selected = selectTestFiles(paths, readNightlyEntries(), environment.CAIRN_TEST_SELECTION, process.platform, []);
   if (selected.length === 0) {
     process.stdout.write("All package test files are reserved for nightly.\n");
-    return;
+    return 0;
   }
-  process.exitCode = runBatch(options, selected, "node-test.lcov");
+  const shard = readTestShard(environment);
+  const sharded = shard === undefined ? selected : selectShardFiles(selected, shard);
+  if (shard !== undefined && sharded.length === 0) {
+    process.stdout.write(`${emptyShardLine(shard)}\n`);
+    process.stdout.write(recordEmptyShard(environment.RUNNER_TEMP, environment.npm_package_name ?? basename(process.cwd()), formatTestShard(shard)) ?? "");
+    return 0;
+  }
+  return runBatch(options, sharded, "node-test.lcov");
 }
 if (isMainModule(process.argv[1], import.meta.url)) {
   const started = process.hrtime.bigint();
-  try { main(); } catch (error) { process.stderr.write(`${String(error)}\n`); process.exitCode = 1; }
+  try { process.exitCode = main(); } catch (error) { process.stderr.write(`${String(error)}\n`); process.exitCode = 1; }
   await emitHelperRun("run-package-tests.mts", started, Number(process.exitCode ?? 0), process.env);
 }

@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
@@ -12,6 +13,8 @@ import { configureGitHubWorktree, installGitHubLaneCommands } from "../src/githu
 import { installWindowsGitHubLauncher, writeWindowsLauncherManifest } from "../src/windows-gh-launcher.ts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
+// The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
+const scratchBase = process.platform === "win32" ? realpathSync.native(tmpdir()) : tmpdir();
 
 const execute = promisify(execFile);
 const nativeWindows = {
@@ -32,7 +35,7 @@ async function run<TResult = { kind: string }>(repository: string, cwd: string, 
 }
 
 void test("native Windows runtime reads the pin and executes the installed node.exe", nativeWindows, async (context) => {
-  const root = await mkdtemp(join(tmpdir(), "cairn-node-runtime-"));
+  const root = await mkdtemp(join(scratchBase, "cairn-node-runtime-"));
   try {
     const repository = join(root, "repository", "nested");
     const local = join(root, "local");
@@ -62,7 +65,7 @@ void test("native Windows runtime reads the pin and executes the installed node.
 });
 
 void test("the unpinned warning reports the version found on lane PATH", nativeWindows, async context => {
-  const root = await mkdtemp(join(tmpdir(), "cairn-node-path-"));
+  const root = await mkdtemp(join(scratchBase, "cairn-node-path-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const repository = join(root, "repository");
   const bin = join(root, "bin");
@@ -77,7 +80,7 @@ void test("the unpinned warning reports the version found on lane PATH", nativeW
 });
 
 void test("native fixture Git leaves the pinned Node first even when Git ships a node.exe", nativeWindows, async context => {
-  const root = await mkdtemp(join(tmpdir(), "cairn-fixture-git-"));
+  const root = await mkdtemp(join(scratchBase, "cairn-fixture-git-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const pinnedNode = join(root, "pinned");
   const nativeGit = join(root, "native-git");
@@ -120,7 +123,7 @@ void test("native fixture Git leaves the pinned Node first even when Git ships a
 });
 
 void test("concurrent Corepack setups keep the first admitted pnpm shim usable", nativeWindows, async context => {
-  const root = await mkdtemp(join(tmpdir(), "cairn-node-shim-"));
+  const root = await mkdtemp(join(scratchBase, "cairn-node-shim-"));
   const server = createServer();
   const local = process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA = root;

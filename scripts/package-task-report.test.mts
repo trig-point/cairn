@@ -14,6 +14,7 @@ import {
   runLaunch,
   runPackages,
   reportPackages,
+  parseArguments,
   type Ceiling,
   type RunOutput,
   type Launch,
@@ -34,6 +35,16 @@ void test("the selection yields packages with a real command for the task, minus
   assert.deepEqual(packagesFromSelection(selection, "test", new Set(["@cairn/web"])), ["@cairn/cli", "@cairn/contract"]);
   assert.deepEqual(packagesFromSelection(selection, "typecheck", new Set()), ["@cairn/sidecar"]);
   assert.deepEqual(packagesFromSelection(JSON.stringify({ tasks: [] }), "test", new Set()), []);
+});
+
+void test("--only keeps the named packages and refuses a name the selection does not run", () => {
+  assert.deepEqual(packagesFromSelection(selection, "test", new Set(), new Set(["@cairn/cli"])), ["@cairn/cli"]);
+  for (const name of ["@cairn/absent", "@cairn/no-tests"]) {
+    assert.throws(() => packagesFromSelection(selection, "test", new Set(), new Set(["@cairn/cli", name])), /--only names no test task/u);
+  }
+  const base = ["--task", "test", "--selection", "selection.json", "--ceiling-minutes", "10", "--only", "@cairn/cli"];
+  assert.doesNotThrow(() => parseArguments(base));
+  assert.throws(() => parseArguments([...base, "--exclude", "@cairn/web"]), /cannot be combined/u);
 });
 
 void test("the report counts both the regular and serial Node test batches", () => {
@@ -86,7 +97,7 @@ const touchedLaunches = new Map<string, Launch>([
   ["@cairn/second", { command: "second", args: [], shell: false }],
 ]);
 
-async function runTouchedFixture(firstMinutes: number, firstExit = 0) {
+async function runTouchedFixture(firstMinutes: number, firstExit = 0, timing: Parameters<typeof reportPackages>[2] = { budgetMinutes: 14 }, launches = touchedLaunches) {
   const minute = 60_000;
   let now = 0;
   let output = "";
@@ -94,7 +105,7 @@ async function runTouchedFixture(firstMinutes: number, firstExit = 0) {
   const ceilings: number[] = [];
   const expiredAt: number[] = [];
   let expiry: { at: number; expire: () => void } | undefined;
-  const exit = await reportPackages(touchedLaunches, "Touched nightly-only tests", { budgetMinutes: 14 }, {
+  const exit = await reportPackages(launches, "Touched nightly-only tests", timing, {
     requireTests: true,
     clock: () => now,
     write: (text) => { output += text; },
@@ -108,7 +119,7 @@ async function runTouchedFixture(firstMinutes: number, firstExit = 0) {
       let timedOut = false;
       const cancel = ceiling(() => { timedOut = true; });
       now += (launch.command === "first" ? firstMinutes : 1) * minute;
-      if (launch.command === "second" && expiry && now >= expiry.at) {
+      if (launch.command !== "first" && expiry && now >= expiry.at) {
         expiredAt.push(now / minute);
         expiry.expire();
       }
@@ -139,6 +150,32 @@ void test("a package whose turn comes after the deadline is not started and fail
   assert.match(result.output, /\| @cairn\/second \| not started \|/u);
   assert.match(result.output, /@cairn\/second .*: not started \(shared 14-minute budget expired\)/u);
   assert.equal(result.exit, 1);
+});
+
+void test("a shared budget under a per-package ceiling still gives the package it cuts off, and every later one, a row", async () => {
+  const three = new Map([...touchedLaunches, ["@cairn/third", { command: "third", args: [], shell: false }]]);
+  const result = await runTouchedFixture(10, 0, { ceilingMinutes: 11, budgetMinutes: 11 }, three);
+  assert.deepEqual(result.launched, ["first", "second"]);
+  assert.deepEqual(result.ceilings, [11, 1]);
+  assert.match(result.output, /@cairn\/second .*: timed out at the shared 11-minute budget/u);
+  assert.match(result.output, /\| @cairn\/second \| timed out \|/u);
+  assert.match(result.output, /\| @cairn\/third \| not started \|/u);
+  assert.match(result.output, /\n1 of 3 passed\.\n/u);
+  assert.equal(result.exit, 1);
+  const ceilingOnly = await runTouchedFixture(1, 0, { ceilingMinutes: 11, budgetMinutes: 20 });
+  assert.deepEqual(ceilingOnly.ceilings, [11, 11]);
+  assert.equal(ceilingOnly.exit, 0);
+});
+
+void test("a package whose shard held none of its files passes, while an exit 0 that counted no tests still does not", async () => {
+  const runs = new Map<string, RunOutput>([
+    ["@cairn/empty", { exitCode: 0, timedOut: false, output: "CAIRN_TEST_SHARD_EMPTY 2/6\n" }],
+    ["@cairn/quoted", { exitCode: 0, timedOut: false, output: "note: CAIRN_TEST_SHARD_EMPTY 2/6\n" }],
+    ["@cairn/mixed", { exitCode: 0, timedOut: false, output: "CAIRN_TEST_SHARD_EMPTY 2/6\n Tests  3 passed (3)\n" }],
+  ]);
+  const results = await runPackages([...runs.keys()], (packageName) => Promise.resolve(runs.get(packageName)), { requireTests: true });
+  assert.deepEqual(results.map((result) => result.outcome), ["empty shard", "no tests", "passed"]);
+  assert.equal(renderClosing(results), "\n2 of 3 passed.\n");
 });
 
 void test("a failing touched file fails the step", async () => {
@@ -173,6 +210,7 @@ void test("the command fails an empty selection unless told to expect one, and e
     assert.equal((await runScript(fixed, summary, join(linked, "package-task-report.mts"))).code, 1);
     assert.equal((await runScript([...fixed, "--allow-empty"], summary)).code, 0);
     assert.equal(await readFile(summary, "utf8"), "### test by package\n\nNo package has a test task in the selection.\n\n".repeat(2));
+    assert.equal((await runScript([...fixed, "--budget-minutes", "5", "--allow-empty"], summary)).code, 0);
     await writeFile(empty, "{}");
     const refused = await runScript(["--task", "test", "--selection", empty, "--ceiling-minutes", "1"], summary);
     assert.equal(refused.code, 2);
@@ -184,9 +222,9 @@ void test("the command fails an empty selection unless told to expect one, and e
     const oldNightly = await runScript(["--touched-nightly-only", "--ceiling-minutes", "14"], summary);
     assert.equal(oldNightly.code, 2);
     assert.match(oldNightly.stderr, /usage: --touched-nightly-only --budget-minutes/u);
-    const budgetTask = await runScript([...fixed, "--budget-minutes", "5"], summary);
+    const budgetTask = await runScript([...fixed, "--budget-minutes", "0"], summary);
     assert.equal(budgetTask.code, 2);
-    assert.match(budgetTask.stderr, /--budget-minutes requires --touched-nightly-only/u);
+    assert.match(budgetTask.stderr, /unknown or malformed argument --budget-minutes 0/u);
     const progress = await runScript([], summary, join(linked, "test-file-progress.mts"));
     assert.equal(progress.code, 1);
     assert.match(progress.stderr, /RUNNER_TEMP is not set/u);

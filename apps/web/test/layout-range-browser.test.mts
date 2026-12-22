@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { ceiling, resizeAndReadRange, withBrowser } from "./layout-range-browser-helpers.mts";
 import { mountPageStory, openTouchPage, TOUCH_TARGET_MINIMUM_PX } from "./support/touch-targets.mts";
 
@@ -69,5 +70,24 @@ void test("a capped Fleet rail keeps its saved width until the divider moves", c
     await drag(-20);
     assert.equal(await handle.getAttribute("aria-valuenow"), "428");
     assert.equal(await page.evaluate((storageKey) => localStorage.getItem(storageKey), key), "428");
+  });
+});
+
+
+void test("the shell menu omits Architecture below 640 pixels", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await browser.newPage({ viewport: { width: 639, height: 915 } });
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(sharedWebTestServerUrl(), { waitUntil: "load" });
+    await page.evaluate(async (origin) => {
+      const { createRoot, createShellStory } = await import(`${origin}/sign-out-shell-browser-harness.js`) as {
+        createRoot: typeof import("react-dom/client").createRoot;
+        createShellStory: (mode: "none") => import("react").ReactNode;
+      };
+      createRoot(document.getElementById("root") ?? document.body).render(createShellStory("none"));
+    }, sharedWebTestServerUrl());
+    await page.getByRole("button", { name: "Menu" }).click();
+    await page.getByRole("menuitem", { name: "Settings" }).waitFor();
+    assert.equal(await page.getByRole("menuitem", { name: "Architecture" }).count(), 0);
   });
 });

@@ -1,5 +1,7 @@
 /** Limits every tracked-work source reader shares, so no reader keeps its own copy. */
 export const REQUEST_TIMEOUT_MS = 30_000;
+export const PR_STATUS_INTERVAL_MS = 120_000;
+export const STATUS_POINTS_SHARE = 0.2;
 export const RATE_LIMIT_FALLBACK_MS = 15 * 60_000;
 /** GitHub's minimum wait after a secondary rate limit: https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api */
 export const SECONDARY_LIMIT_MINIMUM_MS = 60_000;

@@ -1,5 +1,6 @@
 import {extractH1, isPreTicketStatus, isValidSlug, parseTopic, type PreTicketStatus} from "@cairn/core";
 import {isAgentProfilePath} from "./agent-profile-path.ts";
+import {isKnowledgePath} from "./knowledge-path.ts";
 
 /*
  * Pure parsing for the C27.0b Inbox review view. The MCP server (C27.0) stages
@@ -81,7 +82,7 @@ function inboxDirFor(root: string, windowsPath: boolean): string {
 // Safe on any host: canonical segments, no colon (NTFS writes `notes:v2.md` as a hidden stream on
 // `notes`), and resolving the segments under the inbox stays inside it under both resolvers (CAI-2092).
 function containedInboxId(inboxId: string): string | null {
-	if (isAgentProfilePath(inboxId)) return null;
+	if (isAgentProfilePath(inboxId) || isKnowledgePath(inboxId)) return null;
 	const segments = inboxId.split("/");
 	const canonical = segments.every((segment) => segment !== "" && segment !== "." && segment !== "..");
 	const noStreamSyntax = segments.every((segment) => !segment.includes(":"));

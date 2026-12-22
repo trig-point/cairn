@@ -348,6 +348,9 @@ importers:
       '@cairn/core':
         specifier: workspace:*
         version: link:../core
+      '@cairn/knowledge-model':
+        specifier: workspace:*
+        version: link:../knowledge-model
       '@huggingface/tokenizers':
         specifier: 0.2.0
         version: 0.2.0
@@ -493,6 +496,8 @@ importers:
         specifier: 8.2.2
         version: 8.2.2(@types/node@22.20.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.0)
 
+  packages/knowledge-model: {}
+
   packages/mcp:
     dependencies:
       '@cairn/contract':
@@ -514,6 +519,9 @@ importers:
         specifier: 4.5.4
         version: 4.5.4
     devDependencies:
+      '@cairn/knowledge-model':
+        specifier: workspace:*
+        version: link:../knowledge-model
       '@types/ws':
         specifier: 8.18.1
         version: 8.18.1

@@ -9,7 +9,7 @@ import { parse } from "yaml";
 import { runGuidedSetup, setupPrompt } from "../ci/aws-windows-install-setup.mts";
 import { GITHUB_API_ORIGIN, GITHUB_AWS_OIDC_AUDIENCE } from "../packages/contract/src/config.ts";
 const account = "1234".repeat(3);
-const stack = "cairn-windows-install", document = "CairnWindowsInstallRunner", repo = "trig-point/cairn";
+const stack = "cairn-windows-install", document = "CairnWindowsInstallRunner", repo = "trig-point/cairn-install-ops";
 const subnet = "subnet-abcd1234", vpc = "vpc-abcd1234";
 const prefix = "CAIRN_AWS_WINDOWS_";
 const role = prefix + "INSTALL_ROLE_ARN", key = prefix + "RUNNER_APP_PRIVATE_KEY";
@@ -35,8 +35,29 @@ function evaluate(args: string[]) {
     return "implicitDeny";
   return "allowed";
 }
+type WaitState = { stack: string; rollback: boolean; updateEnd: string; updatedAt: string; deployed: string; changeSet: { status: string } };
+function waitFor(waiter: string | undefined, state: WaitState) {
+  if (waiter === "stack-delete-complete") { state.stack = ""; return undefined; }
+  if (waiter === "change-set-create-complete") {
+    if (state.changeSet.status === "FAILED") throw new Error("Waiter ChangeSetCreateComplete failed");
+    return undefined;
+  }
+  if (waiter === "stack-update-complete") {
+    state.updatedAt = "2026-01-04T00:00:00Z";
+    if (state.rollback) { state.stack = state.updateEnd; throw awsError("Failure", "DescribeStacks"); }
+    Object.assign(state, { stack: "UPDATE_COMPLETE", deployed: template });
+    return undefined;
+  }
+  state.stack = state.rollback ? "ROLLBACK_COMPLETE" : "CREATE_COMPLETE";
+  if (state.rollback) { state.rollback = false; throw awsError("Failure", "DescribeStacks"); }
+  return undefined;
+}
 function fixture() {
-  const state = { stack: "", document: "", provider: false, rollback: false, broken: "", scope: "", creating: 0 };
+  // Made-up repository IDs; a case replaces them to test a malformed GitHub reply.
+  const state = { stack: "", document: "", provider: false, rollback: false, broken: "", scope: "", creating: 0,
+    repository: { id: 31, owner: { id: 7 } } as unknown, created: [] as string[],
+    deployed: template, updatedAt: "", updateEnd: "UPDATE_ROLLBACK_COMPLETE", changeSet: { status: "CREATE_COMPLETE", reason: "", args: [] as string[],
+      changes: [{ Action: "Modify", LogicalResourceId: "ControllerRole", ResourceType: "AWS::IAM::Role", Replacement: "False" }] as Record<string, string>[] } };
   const stackOutputs: Record<string, string> = { ...output };
   const vars = new Map<string, string>(), secrets = new Map<string, string>();
   const lines: string[] = [], writes: string[] = [], reads: string[] = [], answers: string[] = [];
@@ -48,6 +69,7 @@ function fixture() {
     if (state.broken === "empty") return undefined;
     if (state.broken === "failed") throw awsError("AccessDenied", "DescribeStacks", outputArn);
     return { Stacks: [{ StackName: stack, StackId: stackId, StackStatus: state.stack, CreationTime: "2026-01-02T00:00:00Z",
+      ...(state.updatedAt && { LastUpdatedTime: state.updatedAt }),
       Outputs: Object.entries(stackOutputs).map(([OutputKey, OutputValue]) => ({ OutputKey, OutputValue })) }] };
   };
   const aws = (args: string[]) => {
@@ -61,21 +83,28 @@ function fixture() {
       case "organizations describe-organization": return { Organization: { Id: "fixture" } };
       case "ec2 get-ebs-default-kms-key-id": return { KmsKeyId: "alias/aws/ebs" };
       case "ec2 describe-subnets": return { Subnets: [{ SubnetId: subnet, VpcId: vpc, MapPublicIpOnLaunch: true }] };
-      case "ec2 describe-route-tables": return { RouteTables: [{ Routes: [{ DestinationCidrBlock: "0.0.0.0/0", State: "active", GatewayId: "igw-abcd1234" }] }] };
+      case "ec2 describe-route-tables": return { RouteTables: [{ Routes: state.broken === "network" ? [] : [{ DestinationCidrBlock: "0.0.0.0/0", State: "active", GatewayId: "igw-abcd1234" }] }] };
       case "cloudformation describe-stacks": return describe();
       case "cloudformation create-stack":
         if (state.stack || state.broken === "write") throw awsError(state.stack ? "AlreadyExistsException" : "AccessDenied", "CreateStack", outputArn);
         writes.push(operation + " " + args.find(arg => arg.startsWith("ParameterKey=CreateGitHubOidcProvider")));
+        state.created = args;
         state.provider = true;
         state.stack = "CREATE_IN_PROGRESS";
         return { StackId: stackId };
-      case "cloudformation get-template": return { TemplateBody: template };
+      case "cloudformation get-template": return { TemplateBody: state.deployed };
+      case "cloudformation create-change-set": writes.push(operation); state.changeSet.args = args; return { Id: "fixture", StackId: stackId };
+      case "cloudformation describe-change-set":
+        return { Status: state.changeSet.status, StatusReason: state.changeSet.reason, ExecutionStatus: "AVAILABLE",
+          Changes: state.changeSet.changes.map(ResourceChange => ({ Type: "Resource", ResourceChange })) };
+      case "cloudformation execute-change-set": writes.push(operation); state.stack = "UPDATE_IN_PROGRESS"; return undefined;
+      case "cloudformation delete-change-set": writes.push(operation); return undefined;
       case "cloudformation delete-stack": writes.push(operation); state.stack = "DELETE_IN_PROGRESS"; return undefined;
-      case "cloudformation wait":
-        if (args[2] === "stack-delete-complete") { state.stack = ""; return undefined; }
-        state.stack = state.rollback ? "ROLLBACK_COMPLETE" : "CREATE_COMPLETE";
-        if (state.rollback) { state.rollback = false; throw awsError("Failure", "DescribeStacks"); }
-        return undefined;
+      case "cloudformation wait": return waitFor(args[2], state);
+      case "iam get-role": return { Role: { AssumeRolePolicyDocument: { Statement: [{ Effect: "Allow", Action: "sts:AssumeRoleWithWebIdentity",
+        Principal: { Federated: "arn:aws:iam::" + account + ":oidc-provider/token.actions.githubusercontent.com" }, Condition: { StringEquals: {
+        "token.actions.githubusercontent.com:aud": GITHUB_AWS_OIDC_AUDIENCE,
+        "token.actions.githubusercontent.com:sub": "repo:trig-point@7/cairn-install-ops@31:ref:refs/heads/main" } } }] } } };
       case "iam simulate-principal-policy": return { EvaluationResults: [{ EvalDecision: evaluate(args) }] };
       case "ssm describe-document":
         if (state.document) return { Document: { Name: document, DocumentVersion: state.document, Status: state.creating-- > 0 ? "Creating" : "Active" } };
@@ -90,6 +119,7 @@ function fixture() {
     const secretRows = [...secrets].map(([name, value]) => ({ name, updated_at: value === "stale" ? "2026-01-01T00:00:00Z" : "2026-01-03T00:00:00Z" }));
     if (args[0] === "api") {
       const path = args.at(-1) ?? "";
+      if (path === "repos/" + repo) return state.repository;
       if (path.startsWith("apps/")) return { id: 89, owner: { login: "trig-point" } };
       if (path.startsWith("user/memberships/")) return { state: "active", role: "admin" };
       if (path.startsWith("user/installations/") && state.scope === "denied") throw new Error("Scope unavailable");
@@ -111,7 +141,7 @@ function fixture() {
     return "fixture success";
   };
   const proof = { jwt: "", signedBy: "" };
-  const run = (options: { account?: string; keyFile?: string } = {}, ask = () => Promise.resolve(answers.shift())) => runGuidedSetup({
+  const run = (options: { account?: string; keyFile?: string; subnet?: string } = {}, ask = () => Promise.resolve(answers.shift())) => runGuidedSetup({
     command: (program, args, input) => Promise.resolve().then(() => JSON.stringify(program === "aws" ? aws(args) : gh(args, input)) ?? ""),
     ask, pause: () => Promise.resolve(),
     print: line => lines.push(line),
@@ -152,6 +182,30 @@ void test("walks setup in order without printing the account or private key", as
   const { iss, iat, exp } = JSON.parse(Buffer.from(claims!, "base64url").toString()) as { iss: string; iat: number; exp: number };
   assert.deepEqual([iss, exp - iat], ["89", 120]);
   assert.equal(fake.lines.at(-1), "Route prerequisites ready.");
+  assert.ok(["Install it on cairn-install-ops only and save a private key locally.", "Only cairn-install-ops is selected.",
+    "Give cairn-install-ops access to the group."].every(line => fake.lines.includes(line)));
+});
+void test("create-stack carries the repository and owner IDs read from GitHub", async () => {
+  const fake = fixture();
+  fake.answers.push("go", "no");
+  assert.equal(await fake.run(), 0);
+  assert.deepEqual(fake.state.created.filter(arg => arg.startsWith("ParameterKey=GitHub")),
+    ["ParameterKey=GitHubOwnerId,ParameterValue=7", "ParameterKey=GitHubRepositoryId,ParameterValue=31"]);
+  const preview = fake.lines.find(line => line.startsWith("aws cloudformation create-stack")) ?? "";
+  assert.match(preview, /ParameterKey=GitHubOwnerId,ParameterValue="\$GITHUB_OWNER_ID" ParameterKey=GitHubRepositoryId,ParameterValue="\$GITHUB_REPOSITORY_ID"/u);
+});
+void test("a missing or malformed repository ID stops before create-stack, naming the field", async () => {
+  const cases: [unknown, string][] = [
+    [{ owner: { id: 7 } }, "id"], [{ id: 0, owner: { id: 7 } }, "id"], [{ id: 31 }, "owner.id"], [{ id: 31, owner: { id: "7" } }, "owner.id"],
+    [{ id: 31, owner: { id: 7.5 } }, "owner.id"],
+  ];
+  for (const [repository, field] of cases) {
+    const fake = fixture();
+    fake.state.repository = repository;
+    assert.equal(await fake.run({}, () => Promise.resolve("go")), 1);
+    assert.equal(fake.lines.at(-1), "Missing or invalid repository " + field + ".");
+    assert.deepEqual(fake.writes, []);
+  }
 });
 void test("declining or closing input stops without a write", async () => {
   for (const eof of [false, true]) {
@@ -273,4 +327,122 @@ void test("rejects a wrong or unreadable AWS account before any write", async ()
     assert.deepEqual(fake.lines, [broken === "wrong" ? "AWS account does not match --account" : "Could not check AWS account."]);
     assert.deepEqual(fake.writes, []);
   }
+});
+const older = template.replace("Per-run Windows Install machine", "Older Windows Install machine");
+const changeSet = ["cloudformation create-change-set"], deleted = [...changeSet, "cloudformation delete-change-set"];
+void test("a differing template updates the stack through a change set and shows no ID", async () => {
+  const fake = fixture();
+  fake.seed();
+  fake.state.deployed = older;
+  fake.answers.push("go", "go", "go");
+  assert.equal(await fake.run(), 1);
+  assert.deepEqual(fake.writes, [...changeSet, "cloudformation execute-change-set", "secret set " + role]);
+  const args = fake.state.changeSet.args;
+  assert.deepEqual([args[args.indexOf("--change-set-type") + 1], args[args.indexOf("--capabilities") + 1], args[args.indexOf("--template-body") + 1]],
+    ["UPDATE", "CAPABILITY_NAMED_IAM", "file://ci/aws-windows-install-stack.yml"]);
+  assert.deepEqual(args.filter(arg => arg.startsWith("ParameterKey=")), ["ParameterKey=CreateGitHubOidcProvider,UsePreviousValue=true",
+    "ParameterKey=VpcId,UsePreviousValue=true", "ParameterKey=SubnetId,UsePreviousValue=true",
+    "ParameterKey=GitHubOwnerId,ParameterValue=7", "ParameterKey=GitHubRepositoryId,ParameterValue=31"]);
+  assert.ok(fake.lines.includes("Modify ControllerRole (AWS::IAM::Role), replacement False."));
+  assert.deepEqual(fake.reads.filter(read => read === "cloudformation get-template").length, 4);
+  assert.ok(fake.lines.indexOf("AWS stack: present.") > fake.lines.findIndex(line => line.startsWith("aws cloudformation wait stack-update-complete")));
+  const preview = fake.lines.find(line => line.startsWith("aws cloudformation create-change-set")) ?? "";
+  assert.match(preview, /ParameterKey=GitHubOwnerId,ParameterValue="\$GITHUB_OWNER_ID" ParameterKey=GitHubRepositoryId,ParameterValue="\$GITHUB_REPOSITORY_ID"/u);
+  assert.equal(fake.lines.some(line => new RegExp("\\b(?:7|31|" + account + ")\\b|arn:aws", "u").test(line)), false);
+});
+void test("declining the stack update applies nothing and deletes the change set", async () => {
+  const fake = fixture();
+  fake.seed();
+  fake.state.deployed = older;
+  fake.answers.push("go", "no", "go");
+  assert.equal(await fake.run(), 1);
+  assert.deepEqual(fake.writes, deleted);
+  assert.equal(fake.lines.at(-1), "Stack update not applied. Rerun setup to update the stack.");
+});
+void test("a change set that removes or replaces a resource is deleted before execute", async () => {
+  // "None" leaves the Replacement field out, which a Modify must not be trusted without.
+  for (const [action, replacement] of [["Remove", "None"], ["Modify", "True"], ["Modify", "Conditional"], ["Modify", "None"]] as const) {
+    const fake = fixture();
+    fake.seed();
+    fake.state.deployed = older;
+    fake.state.changeSet.changes = [{ Action: action, LogicalResourceId: "GuestRole", ResourceType: "AWS::IAM::Role",
+      ...(replacement !== "None" && { Replacement: replacement }) }];
+    fake.answers.push("go", "go");
+    assert.equal(await fake.run(), 1);
+    assert.deepEqual(fake.writes, deleted);
+    assert.ok(fake.lines.includes("aws cloudformation delete-stack --stack-name " + stack + " --region us-east-1"));
+    assert.equal(fake.lines.at(-1), "Stack update may remove or replace a resource.");
+  }
+});
+void test("a change set that fails to create stops with its named message and never executes", async () => {
+  for (const [reason, message] of [["The submitted information didn't contain changes. Submit different information to create a change set.",
+    "Stack update has no changes."], ["fixture", "Stack update change set failed."]]) {
+    const fake = fixture();
+    fake.seed();
+    Object.assign(fake.state, { deployed: older, changeSet: { ...fake.state.changeSet, status: "FAILED", reason } });
+    fake.answers.push("go", "go");
+    assert.equal(await fake.run(), 1);
+    assert.deepEqual(fake.writes, deleted);
+    assert.equal(fake.lines.at(-1), message);
+  }
+});
+void test("a stack update that rolls back stops", async () => {
+  for (const [updateEnd, ...ending] of [
+    ["UPDATE_ROLLBACK_COMPLETE", "Stack update rolled back.", "The stack still runs its previous template. Rerun setup to update it again."],
+    ["UPDATE_ROLLBACK_FAILED", "Stack update wait failed: other. Stack status: UPDATE_ROLLBACK_FAILED.", "Finish the rollback, then rerun setup:",
+      "aws cloudformation continue-update-rollback --stack-name " + stack + " --region us-east-1"]]) {
+    const fake = fixture();
+    fake.seed();
+    Object.assign(fake.state, { deployed: older, rollback: true, updateEnd });
+    fake.answers.push("go", "go");
+    assert.equal(await fake.run(), 1);
+    assert.deepEqual(fake.writes, [...changeSet, "cloudformation execute-change-set"]);
+    assert.deepEqual(fake.lines.slice(-ending.length), ending);
+  }
+});
+void test("a matching template, after a create or a rolled-back update, creates no change set", async () => {
+  for (const status of ["CREATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE"]) {
+    const fake = fixture();
+    fake.seed();
+    fake.state.stack = status;
+    assert.equal(await fake.run(), 1);
+    assert.ok(fake.lines.includes("AWS stack: present."));
+    assert.deepEqual([fake.writes, fake.reads.includes("cloudformation create-change-set")], [[], false]);
+  }
+});
+void test("declining the change set at the create prompt creates and deletes nothing", async () => {
+  const fake = fixture();
+  fake.seed();
+  fake.state.deployed = older;
+  fake.answers.push("no");
+  assert.equal(await fake.run(), 1);
+  assert.deepEqual([fake.writes, fake.reads.includes("cloudformation create-change-set")], [[], false]);
+  assert.equal(fake.lines.at(-1), "Stack update not applied. Rerun setup to update the stack.");
+});
+void test("a declined change set delete names the change set left and keeps the stop reason", async () => {
+  const fake = fixture();
+  fake.seed();
+  fake.state.deployed = older;
+  fake.answers.push("go", "no", "no");
+  assert.equal(await fake.run(), 1);
+  assert.deepEqual(fake.writes, changeSet);
+  const left = fake.lines.find(line => line.startsWith("Change set left. Delete it with: aws cloudformation delete-change-set --stack-name " + stack));
+  assert.match(left ?? "", /--change-set-name cairn-windows-install-update-\d+ --region us-east-1$/u);
+  assert.equal(fake.lines.at(-1), "Stack update not applied. Rerun setup to update the stack.");
+});
+void test("a differing template with another subnet stops before any change set", async () => {
+  const fake = fixture();
+  fake.seed();
+  fake.state.deployed = older;
+  assert.equal(await fake.run({ subnet: "subnet-ef567890" }, () => Promise.resolve("go")), 1);
+  assert.equal(fake.lines.at(-1), "The stack uses a different subnet.");
+  assert.deepEqual([fake.writes, fake.reads.includes("cloudformation create-change-set")], [[], false]);
+});
+void test("a differing template without a present guest network stops before any change set", async () => {
+  const fake = fixture();
+  fake.seed();
+  Object.assign(fake.state, { deployed: older, broken: "network" });
+  assert.equal(await fake.run({}, () => Promise.resolve("go")), 1);
+  assert.equal(fake.lines.at(-1), "guest network: fix the prerequisite first.");
+  assert.deepEqual([fake.writes, fake.reads.includes("cloudformation create-change-set")], [[], false]);
 });

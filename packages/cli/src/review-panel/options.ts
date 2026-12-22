@@ -43,7 +43,7 @@ const defaultSeats = process.platform === "win32"
   : defaultReviewPanelSeats;
 
 const retired = new Set(["grok-4.7", "grok-4.7-gw", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017",
-  "deepseek-v4.1-1017-gw", "mimo-v2.6-pro-rl", "primalabs-ai/MiMo-V2.6-Pro-RL", "gemini-4-argon"]);
+  "deepseek-v4.1-1017-gw", "kimi-k3", "kimik3", "kimik3-gw", "minimax-m3", "mimo-v2.6-pro-rl", "primalabs-ai/MiMo-V2.6-Pro-RL", "gemini-4-argon", "ergo-1.0"]);
 
 function seatFilters(options: readonly string[] | undefined, name: "include" | "exclude"): Set<string> {
   const filters = new Set(options?.flatMap(option => option.split(",").map(id => id.trim())));

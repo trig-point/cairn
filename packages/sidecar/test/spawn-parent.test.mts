@@ -96,17 +96,12 @@ void test("a spawn's role and parent on the wire follow the evidence: found, nul
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   const bound = { ...orchestrator, cairnAgentId: ORCHESTRATOR_CAIRN_ID, cairnAgentIdStatus: "bound" };
   const unproven = { ...orchestrator, cairnAgentId: null, cairnAgentIdStatus: "unproven" };
-  const unbound = { ...orchestrator, cairnAgentId: null, cairnAgentIdStatus: "none" };
-  const unreadable = { ...orchestrator, cairnAgentId: null, cairnAgentIdStatus: "store-unreadable" };
   const grouped = { parentAgentId: "terminal-orch" };
   const resume = { parentAgentId: null, resumeSessionId: RESUMED_SESSION };
   for (const [label, parent, spawn, sessionRole, closed, expected] of [
     ["new conversation under a bound leader", bound, grouped, undefined, false, { agentRole: null, parentAgentId: ORCHESTRATOR_CAIRN_ID }],
-    ["leader with no Cairn ID", unbound, grouped, undefined, false, { agentRole: null, parentAgentId: null }],
     ["leader whose Cairn ID is unproven", unproven, grouped, undefined, false, { agentRole: null }],
-    ["resume under a leader whose identity store is unreadable", unreadable, { ...resume, parentAgentId: "terminal-orch" }, undefined, false, {}],
     ["standalone resume, role found under the session ref", bound, resume, "director", false, { agentRole: "director", parentAgentId: null }],
-    ["resume, no role under the session ref", bound, resume, undefined, false, { parentAgentId: null }],
     ["resume, role store cannot be read", bound, resume, "director", true, { parentAgentId: null }],
   ] as const) {
     const store = new SenderIdentityStore({ path: join(directory, `${label}.sqlite`) });

@@ -1561,7 +1561,7 @@ void test("a web-spawned codex agent on a machine with cairn-aidb gets its corpu
       "mcp_servers.cairn-aidb.disabled_tools=['aidb_backlinks','aidb_conventions','aidb_disposition_lookup',"
         + "'aidb_find_duplicates','aidb_get','aidb_graph','aidb_propose_topic','aidb_recurrence','aidb_search',"
         + "'aidb_suggest_bridges','aidb_suggest_labels','aidb_topics','aidb_update','aidb_write','cockpit_handoff',"
-        + "'create_handoff','index_status']",
+        + "'create_handoff','index_status','knowledge_record']",
     ],
   });
 });
@@ -2053,7 +2053,7 @@ void test("pinned Claude resume preserves Windows PATH with the private GitHub l
 });
 
 void test("pinned Claude resume seeds workspace trust only inside the spawn root", async (context) => {
-  const homeDirectory = realpathSync(mkdtempSync(join(tmpdir(), "cairn-resume-trust-")));
+  const homeDirectory = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-resume-trust-")));
   const stores: StartAttempts[] = [];
   context.after(() => {
     for (const store of stores) store.close();
@@ -4525,6 +4525,44 @@ void test("shutdown drains a pending Gemini resume and a journal read failure ca
     else store.close();
     const database = new DatabaseSync(startAttemptsPath(cwd, phase), { readOnly: true });
     try { assert.deepEqual(database.prepare("SELECT id FROM unresolved_launches").all(), [], phase); }
+    finally { database.close(); }
+  }
+});
+
+void test("a disposable launch preserves the reserved roster entry and identity bytes on success and failure", async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-canary-"));
+  const name = "cairn-lane-canary";
+  const identityPath = resolveAgentIdentitiesPath(join(root, "dispatch-roster.json"));
+  const startupRow = { name, pane_id: "pane-a", terminal_id: "terminal-a", workspace_id: "work-a", agent: "claude" };
+  const store = new StartAttempts(root, NODE_ID);
+  context.after(() => store.close());
+  // Hooks run in registration order; Windows refuses to delete the open SQLite file.
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const outcome of ["ready", "refused"]) {
+    const client = new FakeDaemonClient();
+    const requestId = `canary-${outcome}`;
+    const roster = new Map([[name, "existing-parent"]]);
+    const identityBytes = outcome === "ready" ? "{\"records\":[]}\n" : undefined;
+    if (identityBytes !== undefined) writeFileSync(identityPath, identityBytes);
+    else rmSync(identityPath, { force: true });
+    if (outcome === "ready") {
+      client.enqueue("agent.start", { result: { type: "agent_started", agent: { ...startupRow, session_id: "session-a" } } });
+      client.enqueue("agent.list", { result: { type: "agent_list", agents: [{ ...startupRow, agent_status: "idle", interactive_ready: true }] } });
+    } else client.enqueue("agent.start", { error: new HerdrDaemonResponseError("agent_name_taken", "name taken") });
+    const world = actionWorld(client, { startAttempts: store, identities: fileIdentities(identityPath), rosterMutation: {
+      setParent: () => assert.fail("unexpected roster write"),
+      clearParent: entry => { roster.delete(entry.agentName); return Promise.resolve(); },
+      forgetAgent: () => assert.fail("unexpected roster write"),
+    } });
+    world.executor.receive(actionRequest("agent.start", { name, kind: "claude", paneId: "pane-a", args: [] }, requestId), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.equal(replies(world.link)[0]?.outcome, outcome === "ready" ? "ok" : "refused");
+    assert.deepEqual([...roster], [[name, "existing-parent"]]);
+    assert.equal(existsSync(identityPath) ? readFileSync(identityPath, "utf8") : undefined, identityBytes);
+    assert.deepEqual(client.calls.map(call => call.method), outcome === "ready" ? ["agent.start", "agent.list"] : ["agent.start"]);
+    if (outcome === "ready") assert.equal(store.canRetireLauncher(requestId), true);
+    const database = new DatabaseSync(startAttemptsPath(root, NODE_ID));
+    try { assert.deepEqual(database.prepare("SELECT * FROM start_attempts").all(), []); }
     finally { database.close(); }
   }
 });

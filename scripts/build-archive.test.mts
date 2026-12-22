@@ -12,7 +12,38 @@ import { CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN } from "../p
 import { PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN } from "../packages/contract/src/protocol.ts";
 import { SCHEMA_VERSION } from "../packages/sidecar/src/tracked-work-store.ts";
 import { bootstrapKeys, checksumLine, publicKeys } from "./archive-names.mts";
-import { REQUIRED_FILES, checksumMatches, deployPage, latestRedirects, localPairProblem, mainCommitsDownTo, missingFiles, newestPublicBuild, pageBuildMarker, pageStep, pruneReleases, publicBuildKeys, publicBuilds, publicBuildsToDelete, publishPublic, publishStep, releasesToDelete, renderPage, stampBuildCapabilities, verifyLatestRedirects, verifyPublicBuild, verifyWebRevision } from "./build-archive.mts";
+import { stageBootstrap } from "./archive-bootstrap.mts";
+import { REQUIRED_FILES, bootstrapDownloads, checksumMatches, deployPage, latestRedirects, localPairProblem, mainCommitsDownTo, missingFiles, newestPublicBuild, pageBuildMarker, pruneReleases, publicBuildKeys, publicBuilds, publicBuildsToDelete, publishPublic, publishStep, releasesToDelete, renderPage, stampBuildCapabilities, verifyLatestRedirects, verifyPublicBuild, verifyWebRevision } from "./build-archive.mts";
+import { pageStep } from "./build-release-rules.mts";
+
+void test("bootstrap stages the GitHub Releases URL when the downloads host is unset or empty", context => {
+  const out = mkdtempSync(join(tmpdir(), "bootstrap-downloads-"));
+  context.after(() => rmSync(out, { recursive: true, force: true }));
+  const checkout = fileURLToPath(new URL("..", import.meta.url));
+  for (const host of [{}, { CAIRN_DOWNLOADS_HOST: "" }]) {
+    for (const [override, repository] of [[{}, "trig-point/cairn"], [{ GITHUB_REPOSITORY: "example/fork" }, "example/fork"]] as const) {
+      const { url, source } = bootstrapDownloads({ ...host, ...override });
+      const { stage } = stageBootstrap(checkout, "a".repeat(40), out, url);
+      assert.equal(readFileSync(join(stage, "scripts/bootstrap-downloads-url.txt"), "utf8"), `https://${GITHUB_HOST}/${repository}/releases/download\n`);
+      assert.equal(source, `GitHub Releases for ${repository}`);
+    }
+  }
+});
+
+void test("bootstrap stages the configured downloads host", context => {
+  const out = mkdtempSync(join(tmpdir(), "bootstrap-downloads-"));
+  context.after(() => rmSync(out, { recursive: true, force: true }));
+  const { url, source } = bootstrapDownloads({ CAIRN_DOWNLOADS_HOST: "downloads" });
+  const { stage } = stageBootstrap(fileURLToPath(new URL("..", import.meta.url)), "a".repeat(40), out, url);
+  assert.equal(readFileSync(join(stage, "scripts/bootstrap-downloads-url.txt"), "utf8"), "https://downloads\n");
+  assert.equal(source, "downloads");
+});
+
+void test("bootstrap refuses malformed GITHUB_REPOSITORY values", () => {
+  for (const GITHUB_REPOSITORY of ["", "bare", "example/fork/extra", "example/..", "example/fork?query", "example/fork\n"]) {
+    assert.throws(() => bootstrapDownloads({ GITHUB_REPOSITORY }), /GITHUB_REPOSITORY must be owner\/name/u);
+  }
+});
 
 const ROOT = "cairn-0123456789abcdef0123456789abcdef01234567";
 const listing = (files: readonly string[]) => [`${ROOT}/`, ...files.map(file => `${ROOT}/${file}`), `${ROOT}/node_modules/ws/package.json`];
@@ -70,12 +101,27 @@ void test("the checksum file holds the archive bytes' SHA-256 and rejects other 
   assert.equal(checksumMatches(new TextEncoder().encode("abd"), "cairn.tar.gz", line), false);
 });
 
-void test("retention deletes only this workflow's build releases beyond the newest 20 and the nightly-used commits", () => {
+void test("retention deletes only this workflow's build releases beyond the newest 20", () => {
   const sha = (index: number) => index.toString(16).padStart(40, "0");
   const releases = Array.from({ length: 25 }, (_, index) => ({ tag: `build-${sha(index)}`, createdAt: `2026-11-${String(index + 1).padStart(2, "0")}T00:00:00Z`, author: "github-actions[bot]" }));
   releases.push({ tag: "v1.0.0", createdAt: "2026-10-01T00:00:00Z", author: "github-actions[bot]" },
     { tag: `build-${sha(99)}`, createdAt: "2026-10-01T00:00:00Z", author: "example-person" }, { tag: "build-tools-1", createdAt: "2026-10-01T00:00:00Z", author: "github-actions[bot]" });
-  assert.deepEqual(releasesToDelete(releases, new Set([sha(1)])), [4, 3, 2, 0].map(index => `build-${sha(index)}`));
+  assert.deepEqual(releasesToDelete(releases), [4, 3, 2, 1, 0].map(index => `build-${sha(index)}`));
+});
+
+void test("pruning deletes releases past the newest 20 without reading any install run", context => {
+  context.mock.method(process.stdout, "write", () => true);
+  const sha = (index: number) => index.toString(16).padStart(40, "0");
+  const releases = Array.from({ length: 22 }, (_, index) => ({ tag_name: `build-${sha(index)}`, created_at: `2026-11-${String(index + 1).padStart(2, "0")}T00:00:00Z`, author: { login: "github-actions[bot]" } }));
+  const asked: string[] = [];
+  const command = (argumentsList: readonly string[]): string => {
+    asked.push(argumentsList.join(" "));
+    // An install run that used the oldest build would have pinned it before.
+    return argumentsList.join(" ").includes("/actions/") ? JSON.stringify([{ workflow_runs: [{ head_sha: sha(0), display_title: "Install" }] }]) : JSON.stringify([releases]);
+  };
+  assert.deepEqual(pruneReleases("owner/repo", 20, command), [`build-${sha(1)}`, `build-${sha(0)}`]);
+  assert.deepEqual(asked, ["api --paginate --slurp repos/owner/repo/releases?per_page=100",
+    ...[1, 0].map(index => `release delete build-${sha(index)} --repo owner/repo --cleanup-tag --yes`)]);
 });
 
 void test("pruning accepts an already removed release and still fails on every other delete error", context => {
@@ -86,7 +132,7 @@ void test("pruning accepts an already removed release and still fails on every o
     const failure = Object.assign(new Error("gh failed"), { stderr });
     const deleted: string[] = [];
     const command = (argumentsList: readonly string[], errorOutput?: "inherit" | "pipe"): string => {
-      if (argumentsList[0] === "api") return JSON.stringify(argumentsList[3]!.includes("/releases?") ? [releases] : [{ workflow_runs: [] }]);
+      if (argumentsList[0] === "api") return JSON.stringify([releases]);
       assert.deepEqual(argumentsList, ["release", "delete", tags[deleted.length], "--repo", "owner/repo", "--cleanup-tag", "--yes"]);
       assert.equal(errorOutput, "pipe");
       deleted.push(argumentsList[2]!);
@@ -115,8 +161,8 @@ void test("public retention counts only this publisher's build files, dated by t
   const builds = publicBuilds(objects);
   assert.equal(builds.length, 22);
   assert.equal(builds.find(build => build.commit === sha(0))?.createdAt, "2026-11-01T00:00:00Z");
-  assert.deepEqual(publicBuildsToDelete(builds, new Set([sha(0)]), []), [sha(1)]);
-  assert.deepEqual(publicBuildsToDelete(builds, new Set([sha(0)]), [sha(5), sha(1)]), []);
+  assert.deepEqual(publicBuildsToDelete(builds, [sha(0)]), [sha(1)]);
+  assert.deepEqual(publicBuildsToDelete(builds, [sha(0), sha(1)]), []);
   const bootstrap = bootstrapKeys(sha(0));
   assert.deepEqual(publicBuildKeys(sha(0)), [publicKeys(sha(0)).checksum, bootstrap.checksum, publicKeys(sha(0)).archive, bootstrap.archive]);
   assert.deepEqual(publicBuilds([{ key: bootstrap.checksum, modified: "partial" }]), [{ commit: sha(0), createdAt: "partial" }]);

@@ -13,7 +13,8 @@ import { syncBuiltinESMExports } from "node:module";
 import { basename, delimiter, dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { setImmediate as checkpoint } from "node:timers/promises";
-import { inspectReviewProcess, reviewProcessCensus, signalCalibrationProcess, type ReviewProcessRows } from "../src/review-admission/calibration-processes.ts";
+import { learnProcessDescendants } from "../src/review-admission/process-ownership.ts";
+import { inspectReviewProcess, reviewProcessCensus, reviewProcessRows, signalCalibrationProcess, type ReviewProcessRows } from "../src/review-admission/calibration-processes.ts";
 import test, { type TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
 import { deflateSync } from "node:zlib";
@@ -23,13 +24,13 @@ import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, OPERATOR_RULES
 import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
-import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runGatewayReview, runReviewPreparation, type SeatProcessGate } from "../src/seat-cli-process.ts";
-import { createCredentialDirectory, credentialOwnerRoot, prepareOwnerCredential, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
+import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runGatewayReview, runReviewPreparation, type SeatDrainClock, type SeatProcessGate } from "../src/seat-cli-process.ts";
+import { createCredentialDirectory, credentialOwnerRoot, ownerFailure, ownerRoutes, prepareOwnerCredential, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
 import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
 import { linuxCredentialFilesystem, readFleetCredential, UnsupportedFleetCredentialFilesystem, withFleetCredentialDirectory } from "../src/fleet-credential-source.ts";
 import type { UsageRecord } from "../src/core/usage.ts";
 import { assembleStreamedResponse } from "../src/core/stream-response.ts";
-import { HANDOFF_LIFETIME_MS } from "../src/seat-credential.ts";
+import { HANDOFF_LIFETIME_MS, HEADER_NAME, SeatRouteUnavailable } from "../src/seat-credential.ts";
 import { captureSeatOutput } from "../src/seat-cli-output.ts";
 import { prepareCli, qualifyCli, qualifyCodexGateway, reviewCliQualification, reviewCodexStore, SeatUnavailable } from "../src/seat-cli-profile.ts";
 import { createReviewSnapshot, ReviewContextOverflow, reviewDigest, snapshotGitEnvironment, splitReviewPatch } from "../src/seat-snapshot.ts";
@@ -37,6 +38,79 @@ import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatReque
 import { discoverSeatTools, patchReceipt, seatToolDependencies, trustedSeatPath, verifyPatchDelivery } from "../src/seat-tools.ts";
 
 import { retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
+import { subscriptionJudgeIdentity } from "../src/judge-identity-node.ts";
+import { signedInReviewSeatPins } from "../src/seat-signed-in.ts";
+
+// Written by hand: a pin changed by mistake must fail here, not follow the table it is read from.
+void test("the Claude seats and the subscription judge are pinned to the 5.6 models", () => {
+  assert.equal(signedInReviewSeatPins.sonnet.model, "claude-sonnet-5-6");
+  assert.equal(signedInReviewSeatPins.conventions.model, "claude-sonnet-5-6");
+  assert.deepEqual(approachSeats.filter(seat => seat.kind === "claude").map(({ id, model, effort }) => ({ id, model, effort })), [
+    { id: "claude-opus", model: "claude-opus-5-6", effort: "high" },
+    { id: "claude-fable", model: "claude-opus-5-6", effort: "xhigh" },
+  ]);
+  assert.equal(subscriptionJudgeIdentity.model, "claude-sonnet-5-6");
+});
+
+/** A drain clock that jumps to each scheduled poll, reaching a drain deadline without waiting in real time. */
+function steppedDrainClock(): SeatDrainClock {
+  let elapsed = 0;
+  return {
+    now: () => elapsed,
+    schedule(delayMs, callback) {
+      elapsed += delayMs;
+      const pending = setImmediate(callback);
+      return () => clearImmediate(pending);
+    },
+  };
+}
+
+/**
+ * Real process rows limited to init, this test's ancestors and its own descendants. A shared runner's other jobs start
+ * daemons that init adopts, and the drain census cannot tell those from an escaped seat descendant (CAI-6358).
+ */
+function ownProcessTree(): ReviewProcessRows {
+  return () => {
+    const rows = reviewProcessRows();
+    const byPid = new Map(rows.flatMap(row => row ? [[row.pid, row] as const] : []));
+    const ancestors = new Set<number>([1]);
+    for (let row = byPid.get(process.pid); row && !ancestors.has(row.pid); row = byPid.get(row.parentPid ?? 0)) ancestors.add(row.pid);
+    const self = byPid.get(process.pid);
+    const descendants = new Set(self ? [self.birth] : []);
+    learnProcessDescendants(rows.filter(row => row !== undefined), descendants);
+    return rows.filter(row => !row || ancestors.has(row.pid) || descendants.has(row.birth));
+  };
+}
+
+/** Starts a daemon that this test does not parent: its detached launcher exits first, so init adopts it in a new group. */
+async function startUnrelatedDaemon(directory: string, context: TestContext): Promise<void> {
+  const receipt = join(directory, "daemon-pid");
+  const daemon = '"$1" -e "setInterval(() => {}, 2 ** 30)" </dev/null >/dev/null 2>&1 & echo $! > "$2"';
+  await runReviewPreparation({ command: "/bin/sh", args: ["-c", daemon, "sh", process.execPath, receipt], cwd: directory, limit: 1024 },
+    new AbortController().signal, start => Promise.resolve(start(() => {})));
+  const row = inspectReviewProcess(Number(readFileSync(receipt, "utf8")));
+  if (row) context.after(() => signalCalibrationProcess(row));
+  assert.equal(row?.live, true, "the unrelated daemon must outlive its launcher");
+  assert.notEqual(row.parentPid, process.pid, "the unrelated daemon must not be this test's child");
+}
+
+/** Starts the unrelated daemon once and marks the start in a file the fixture CLI waits on; a failed start surfaces in settled(). */
+function unrelatedDaemonDuringSeat(directory: string, ready: string, context: TestContext) {
+  let started: Promise<void> | undefined;
+  let failure: { error: unknown } | undefined;
+  return {
+    start(): void {
+      started ??= startUnrelatedDaemon(directory, context).then(() => writeFileSync(ready, ""), (error: unknown) => {
+        failure = { error };
+        writeFileSync(ready + ".failed", "");
+      });
+    },
+    async settled(): Promise<void> {
+      await started;
+      if (failure) throw failure.error;
+    },
+  };
+}
 
 const fakeReview = { status: "reviewed", review: "VERDICT: SHIP", exitCode: 0, usage: null, providerFinishReason: "stop" } as const;
 
@@ -138,6 +212,55 @@ void test("judge handoff rejects a substituted root or descriptor", {
   renameSync(directory, join(root, "original"));
   renameSync(replacement, directory);
   assert.throws(() => verifyJudgeCredentialHandoff(stateRoot, reference), { message: "Judge credential reference changed" });
+});
+
+void test("the owner's judge handoff takes exactly one route that passed its pin, Google included, before it reads the connector config", async context => {
+  const configHome = mkdtempSync(join(realpathSync(tmpdir()), "owner-config-"));
+  context.after(() => rmSync(configHome, { recursive: true, force: true }));
+  const environment = { XDG_CONFIG_HOME: configHome };
+  const google = `https://${["generativelanguage", "googleapis", "com"].join(".")}/v1beta/openai`;
+  const openrouter = `https://${["openrouter", "ai"].join(".")}/api/v1`;
+  // One pinned Google route passes the route check and reaches the connector config, which this empty folder lacks.
+  await assert.rejects(ownerRoutes(["--google", google], environment, false, true), { message: /^Unable to read Cairn config file/u });
+  for (const routes of [["--google", google, "--openrouter", openrouter], ["--google", "https://127.0.0.1/v1beta/openai"]]) {
+    await assert.rejects(ownerRoutes(routes, environment, false, true), { message: "Judge handoff requires one paid route" });
+  }
+  const seats = await ownerRoutes(["--google", google, "--openrouter", openrouter], environment, false, false);
+  assert.deepEqual([...seats.routes.keys()], ["direct", "openrouter"]);
+});
+
+void test("the judge consumer accepts a Google handoff at the pinned endpoint and refuses any other Google endpoint", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, context => {
+  const stateRoot = mkdtempSync(join(realpathSync(tmpdir()), "judge-handoff-"));
+  context.after(() => rmSync(stateRoot, { recursive: true, force: true }));
+  const root = credentialOwnerRoot(undefined, stateRoot);
+  const google = `https://${["generativelanguage", "googleapis", "com"].join(".")}/v1beta/openai/chat/completions`;
+  for (const [endpoint, accepted] of [[google, true], ["https://127.0.0.1/v1beta/openai/chat/completions", false]] as const) {
+    const directory = createCredentialDirectory(root);
+    writeOwnerCredential(directory, "direct", new URL(endpoint), "fixture-only", undefined, basename(directory));
+    if (accepted) verifyJudgeCredentialHandoff(stateRoot, basename(directory));
+    else assert.throws(() => verifyJudgeCredentialHandoff(stateRoot, basename(directory)),
+      (error: unknown) => error instanceof SeatRouteUnavailable && error.message === "Invalid judge credential route");
+  }
+});
+
+void test("a verified Google judge handoff yields a route the seat transport opens from the handoff root, and only from there", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, context => {
+  // A connector's state folder is outside the temp location, so the transport must be told the handoff root.
+  const stateRoot = mkdtempSync(join(realpathSync(process.cwd()), ".judge-handoff-"));
+  context.after(() => rmSync(stateRoot, { recursive: true, force: true }));
+  const root = credentialOwnerRoot(undefined, stateRoot);
+  const directory = createCredentialDirectory(root);
+  const base = `https://${["generativelanguage", "googleapis", "com"].join(".")}/v1beta/openai`;
+  const endpoint = new URL(`${base}/chat/completions`);
+  writeOwnerCredential(directory, "direct", endpoint, "fixture-only", undefined, basename(directory));
+  const route = verifyJudgeCredentialHandoff(stateRoot, basename(directory));
+  assert.deepEqual(route, { kind: "direct", baseUrl: base, credentialHeaderFile: join(directory, HEADER_NAME), credentialRoot: root });
+  assert.equal(typeof openSeatTransport(route, endpoint, context.signal), "function");
+  assert.throws(() => openSeatTransport({ ...route, credentialRoot: undefined }, endpoint, context.signal),
+    { message: "Seat credential directory is outside the verified temp location" });
 });
 
 void test("approach stream requires a complete reply from the pinned model within its byte limit", () => {
@@ -422,7 +545,7 @@ else if (args[0] === "exec") process.stdin.resume().on("end", () => {
   symlinkSync(process.execPath, join(bin, "node"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
   const result = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
-    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } });
+    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
   assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
   const { text, toolCalls } = result.outcome as { text: string; toolCalls: unknown };
   assert.match(text, /^export const beacon = 12;$/mu);
@@ -480,7 +603,7 @@ else if (args[0] === "exec") {
   symlinkSync(process.execPath, join(bin, "node"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
   const result = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
-    operatorRules: "Never duplicate a constant.\n", expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } });
+    operatorRules: "Never duplicate a constant.\n", expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
   assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
   const { text } = result.outcome as { text: string };
   assert.match(text, /^Rules file: Never duplicate a constant\.$/mu);
@@ -537,7 +660,7 @@ process.stdin.on("end", async () => {
     emit({${claudeInitFixture}});
     const focus = prompt.includes("patterns already used for the same job") && prompt.includes("comparable code that predates the change") ? " Pattern focus." : "";
     const review = prompt.includes("follows-pattern fixture") ? "No findings." : "The review text can cite the words Not logged in and API error 429 without becoming a failure." + focus;
-    console.log(JSON.stringify({type:"result", is_error:false, result:review, modelUsage:{"claude-sonnet-5-5":{inputTokens:15,outputTokens:20}}}));
+    console.log(JSON.stringify({type:"result", is_error:false, result:review, modelUsage:{"claude-sonnet-5-6":{inputTokens:15,outputTokens:20}}}));
   };
   if (prompt.includes("detached fixture")) {
     const fs = require("node:fs");
@@ -607,7 +730,8 @@ process.stdin.on("end", async () => {
   await context.test("drains a detached CLI worker or keeps its scratch unverified", async () => {
     const receipt = join(bin, "detached-ready");
     const readReceipt = () => JSON.parse(readFileSync(receipt, "utf8")) as { pid: number; cwd: string };
-    const result = await launch({ ...pin, kind: "sonnet", prompt: "detached fixture" }, phase => {
+    const drainClock = steppedDrainClock();
+    const result = await launch({ ...pin, kind: "sonnet", prompt: "detached fixture", drainClock }, phase => {
       if (phase === "launch" || !existsSync(receipt)) return rows;
       const worker = inspectReviewProcess(readReceipt().pid);
       return [...rows, ...(worker ? [{ ...worker, parent: "" }] : []),
@@ -618,6 +742,7 @@ process.stdin.on("end", async () => {
     try {
       assert.equal(worker?.live, true);
       assert.equal(result.unverifiedDrain, true);
+      assert.ok(drainClock.now() >= DRAIN_MS, "the drain deadline passed on the stepped clock");
       assert.equal(result.outcome.status, "harness_error");
       assert.equal(existsSync(ready.cwd), true);
     } finally {
@@ -1167,6 +1292,15 @@ void test("signed-in Codex kills the leader at the deadline when the census thro
   await checkSignedInIdle(context, "census-error");
 });
 
+/** The census-error case fails every drain read; the others read their own process tree. */
+function idleSeatProcessRows(launchRows: ReturnType<ReviewProcessRows> | undefined): ReviewProcessRows {
+  if (!launchRows) return ownProcessTree();
+  return phase => {
+    if (phase === "drain") throw new Error("Fixture census unavailable");
+    return launchRows;
+  };
+}
+
 async function checkSignedInIdle(context: TestContext, mode: "silent" | "stdout" | "stderr" | "descendant" | "zombie" | "census-error") {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-seat-idle-")));
   const server = createSocketServer();
@@ -1278,10 +1412,7 @@ else if (args[0] === "exec") process.stdin.resume().on("end", async () => {
       }
       finally { launching = false; }
     },
-  }, launchRows && (phase => {
-    if (phase === "drain") throw new Error("Fixture census unavailable");
-    return launchRows;
-  }));
+  }, idleSeatProcessRows(launchRows));
   try {
     const [socket] = await bounded(Promise.race([connected, result.then(value => assert.fail(JSON.stringify(value)))]), "the CLI connection");
     context.after(() => socket.destroy());
@@ -1365,6 +1496,7 @@ for (const [name, mode, expectedStatus, attempts] of [
   const repo = join(root, "repo");
   const head = checkout(repo);
   const receipt = join(root, "attempts");
+  const daemonReady = join(root, "daemon-ready");
   const authority = join(root, "authority");
   mkdirSync(authority);
   writeFileSync(join(authority, "auth.json"), "fixture", { mode: 0o600 });
@@ -1383,8 +1515,22 @@ else if (args[0] === "exec") {
   const first = !fs.existsSync(receipt);
   if (!first) require("node:assert/strict").equal(fs.existsSync(outputFile), false);
   fs.closeSync(fs.openSync(outputFile, "a"));
-  process.stdin.resume().on("end", () => {
-    const mode = ${JSON.stringify(mode)};
+  const mode = ${JSON.stringify(mode)};
+  const daemonReady = ${JSON.stringify(daemonReady)};
+  const afterDaemon = answer => {
+    if (mode !== "reset" || !first) return answer();
+    const settled = () => fs.existsSync(daemonReady) || fs.existsSync(daemonReady + ".failed");
+    let waiting = true;
+    const release = () => {
+      if (!waiting || !settled()) return;
+      waiting = false;
+      watcher.close();
+      answer();
+    };
+    const watcher = fs.watch(require("node:path").dirname(daemonReady), release);
+    release();
+  };
+  process.stdin.resume().on("end", () => afterDaemon(() => {
     fs.appendFileSync(receipt, "exec\\n");
     if (first || mode === "twice") {
       if (mode === "whitespace") fs.writeFileSync(outputFile, "   ");
@@ -1403,20 +1549,27 @@ else if (args[0] === "exec") {
     }
     fs.writeFileSync(outputFile, JSON.stringify({ review: ${JSON.stringify(answer)} }));
     console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 20, output_tokens: 4, cached_input_tokens: 5 } }));
-  });
+  }));
 }
 `);
   const bin = dirname(executable);
   symlinkSync("/usr/bin/git", join(bin, "git"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
   const controller = new AbortController();
-  const processGate: SeatProcessGate = start => Promise.resolve(start(() => {})).then(result => {
-    if (mode === "abort") controller.abort();
-    return result;
-  });
+  const daemon = unrelatedDaemonDuringSeat(root, daemonReady, context);
+  const processGate: SeatProcessGate = start => {
+    const seat = Promise.resolve(start(() => {}));
+    // The daemon starts after the first attempt's launch census, as another job's would, and is still running at its drain.
+    if (mode === "reset") daemon.start();
+    return seat.then(result => {
+      if (mode === "abort") controller.abort();
+      return result;
+    });
+  };
   const { outcome } = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
     signal: controller.signal, processGate,
-    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } });
+    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
+  await daemon.settled();
   assert.equal(outcome.status, expectedStatus, JSON.stringify(outcome));
   assert.equal(readFileSync(receipt, "utf8"), "exec\n".repeat(attempts));
   if (outcome.status === "reviewed") {
@@ -1466,7 +1619,7 @@ else if (args[0] === "exec") {
   Object.assign(process.env, { PATH: launcher === "review seat" ? bin : environment.PATH, CODEX_HOME: authority });
   if (launcher === "review seat") {
     const result = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
-      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } });
+      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
     assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
     assert.equal(result.outcome.text, answer);
   } else {
@@ -1487,7 +1640,7 @@ else if (args[0] === "exec") {
     const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
     const result = await launchApproachSeat({ seat, cwd: repo, round: "R1", prompt: "Review fixture", signal: context.signal,
       launcher: await approachLauncher(seat, repo, [], environment), processGate: gate, preparationGate: gate,
-      unverifiedDrain: () => assert.fail("fixture did not drain") });
+      unverifiedDrain: () => assert.fail("fixture did not drain"), readProcessRows: ownProcessTree() });
     assert.equal(result.exitCode, 0, result.reason);
     assert.equal(result.text, answer);
   }
@@ -2127,7 +2280,7 @@ void test("review credentials use the required store and Windows reports contain
   assert.equal(codex("win32")?.platform, "supported");
 });
 
-const subscriptionModel = "claude-sonnet-5-5";
+const subscriptionModel = "claude-sonnet-5-6";
 const scoreInit = { type: "system", subtype: "init", model: subscriptionModel, tools: [], mcp_servers: [], plugins: [], skills: [] };
 const scoreMessage = { model: subscriptionModel, content: [{ type: "text", text: "score" }] };
 const scoreResult = { type: "result", subtype: "success", is_error: false, modelUsage: { [subscriptionModel]: {} }, result: '{"reasoning":"ok","confidence":1,"producer":null,"subject":"product"}', total_cost_usd: 123 };
@@ -2389,7 +2542,7 @@ require("node:fs").watch(__dirname, () => {});
   const rejected = await execute("gate-timeout", 2);
   assert.deepEqual([!rejected.result.ok && rejected.result.code, attempt, released.length, rejected.scores],
     ["budget_exhausted", 17, 16, 0]);
-  const expected = "judge:sha256:104bd942a04e073294c76de8f003b16b93f271d7be0ca5c440fa3c2ede25e844";
+  const expected = "judge:sha256:b42e018ca82eaedc3661ac8188fe5cf21e322c13686a19c45459b6f14df40e3d";
   const priorApiKey = process.env.ANTHROPIC_API_KEY;
   const priorEndpoint = process.env.ANTHROPIC_BASE_URL;
   process.env.ANTHROPIC_API_KEY = "fixture-inherited-key";
@@ -2404,7 +2557,7 @@ require("node:fs").watch(__dirname, () => {});
   assert.equal(result.result.decision.judgeVersion, expected);
   assert.deepEqual([result.result.cost.costUsd, result.scores, result.result.decision.judgments.length], [null, 2, 2]);
   for (const row of result.rows.slice(2)) {
-    assert.deepEqual(row.args, ["-p", "--model", "claude-sonnet-5-5", "--effort", "high", "--permission-mode", "plan",
+    assert.deepEqual(row.args, ["-p", "--model", "claude-sonnet-5-6", "--effort", "high", "--permission-mode", "plan",
       "--restricted", "--safe-mode", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
       "--setting-sources", "", "--disable-slash-commands", "--settings", JSON.stringify({
         disableAllHooks: true, enableAllProjectMcpServers: false, enabledPlugins: {
@@ -2547,7 +2700,7 @@ void test("native judge refuses a drifting registry or launcher before releasing
   fs.copyFileSync(realpathSync(process.execPath), command);
   chmodSync(command, 0o700);
   const registryPath = join(root, "models.env");
-  const pins = "MODEL_JUDGE_SONNET=claude-sonnet-5-5\nEFFORT_JUDGE_SONNET=high\nPOOL_JUDGE_SONNET=claude-cap\n";
+  const pins = "MODEL_JUDGE_SONNET=claude-sonnet-5-6\nEFFORT_JUDGE_SONNET=high\nPOOL_JUDGE_SONNET=claude-cap\n";
   const fingerprint = reviewLauncherFingerprint(command);
   const work = { executeUntil: 105_000, drainUntil: 119_000, launchUntil: () => 2_000, now: () => 0, signal: context.signal,
     schedule: () => () => {}, gate: () => assert.fail("Started a child"), unverifiedDrain: () => assert.fail("No child to drain") };
@@ -2559,4 +2712,23 @@ void test("native judge refuses a drifting registry or launcher before releasing
     await assert.rejects(withNativeSubscriptionSeat(work, { command, fingerprint: digest, registryPath, profile: root }, 1,
       () => assert.fail("Released the judge before readiness")), { message });
   }
+});
+
+void test("the owner failure line names the step and the error, one line, with every credential value replaced", () => {
+  const spawnFailure = Object.assign(new Error("spawn C:\\work\\node.exe ENOENT\nsecond line"), { code: "ENOENT" });
+  assert.equal(ownerFailure("run consumer", spawnFailure, []), "Review credential owner failed at run consumer: Error ENOENT: spawn C:\\work\\node.exe ENOENT");
+  assert.equal(ownerFailure("publish credentials", new TypeError("bad value secret-one and secret-two"), ["secret-one", "secret-two"]),
+    "Review credential owner failed at publish credentials: TypeError: bad value [credential] and [credential]");
+  assert.equal(ownerFailure("start", "text", []), "Review credential owner failed at start: a value that is not an error");
+  const probe = new Error("Windows boot identity unavailable", { cause: Object.assign(new Error("spawnSync powershell.exe ETIMEDOUT"), { code: "ETIMEDOUT" }) });
+  assert.equal(ownerFailure("sweep expired credentials", new Error("Seat credential boot could not be verified", { cause: probe }), []),
+    "Review credential owner failed at sweep expired credentials: Error: Seat credential boot could not be verified <- Error: Windows boot identity unavailable <- Error ETIMEDOUT: spawnSync powershell.exe ETIMEDOUT");
+  assert.equal(ownerFailure("start", new Error("outer", { cause: "secret-one" }), ["secret-one"]), "Review credential owner failed at start: Error: outer <- a value that is not an error");
+  assert.equal(ownerFailure("start", new Error("x".repeat(900)), []).length, 400);
+  const straddling = "straddling-credential-value-0123456789";
+  const capped = ownerFailure("start", new Error("y".repeat(340) + straddling), [straddling]);
+  assert.equal(capped.includes("straddl"), false);
+  assert.ok(capped.endsWith("[credential]") && capped.length <= 400);
+  assert.equal(ownerFailure("start", new Error("rejected secret-longer-tail twice"), ["secret", "secret-longer-tail", "secret"]),
+    "Review credential owner failed at start: Error: rejected [credential] twice");
 });

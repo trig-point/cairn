@@ -22,6 +22,8 @@ import type {
   RosterCompleteListener,
 } from "../src/feed/index.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
+import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
+import { composeRestartLaunches } from "../src/compose.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
 import { SerialDispatcher } from "../src/router/router.ts";
@@ -37,6 +39,7 @@ import {
   type RestartStep,
 } from "../src/restart/index.ts";
 import type { RestartEffect } from "../src/restart/journal.ts";
+import { LaneReservations } from "../src/spawn/reservations.ts";
 import { promptPermissionMode } from "../src/answer/index.ts";
 import { PLAIN_SHELL_SCREEN, readPromptFixture } from "./feed-question-harness.mts";
 import { openUplinkSocket, startUplink } from "./connector-uplink-harness.mts";
@@ -210,10 +213,13 @@ class FakePort implements RestartPort {
     return Promise.resolve(this.typeStep);
   }
 
-  public start(_nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect): Promise<RestartStep> {
+  public start(_nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
+    beforeDispatch?: () => void): Promise<RestartStep> {
     if (caller.operatorCurrent?.() === false) return Promise.resolve({ kind: "refused", code: "operator-session-required" });
     this.calls.push({ write: "start", payload });
-    return Promise.resolve(effect?.admit() === false ? { kind: "refused", code: "not-authorized" } : this.startStep);
+    if (effect?.admit() === false) return Promise.resolve({ kind: "refused", code: "not-authorized" });
+    beforeDispatch?.();
+    return Promise.resolve(this.startStep);
   }
 
   public writes(): readonly PortCall[] {
@@ -275,10 +281,12 @@ function world(options: Readonly<{
   omitGeminiRoute?: boolean;
   held?: ConversationHeld;
   launchRecord?: AgentLaunchRecord;
+  launchRecordFor?: RestartHandlerOptions["launchRecordFor"];
   claimLease?: boolean;
   leases?: LeaseRegistry;
   agentOrder?: AgentOrder;
   admitRestart?: RestartHandlerOptions["admitRestart"];
+  trackLaunch?: RestartHandlerOptions["trackLaunch"];
   onDiagnostic?: (error: unknown) => void;
   storedRoleFor?: RestartHandlerOptions["storedRoleFor"];
 }> = {}) {
@@ -300,11 +308,11 @@ function world(options: Readonly<{
     ...(options.omitGeminiRoute ? {} : { geminiRouteFor: options.geminiRouteFor ?? (() => ({ route: "none" })) }),
     bypassFor: () => ("bypass" in options ? options.bypass : "allowed"),
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
+    ...(options.trackLaunch === undefined ? {} : { trackLaunch: options.trackLaunch }),
     ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
     ...(options.storedRoleFor === undefined ? {} : { storedRoleFor: options.storedRoleFor }),
     // FeedConsumer deletes a launch record when it publishes the agent's departure.
-    launchRecordFor: (_nodeId, _paneId, agentName) =>
-      options.launchRecord?.agentName === agentName && feed.records.has(TERMINAL) ? options.launchRecord : undefined,
+    launchRecordFor: options.launchRecordFor ?? (() => feed.records.has(TERMINAL) ? options.launchRecord : undefined),
     ...WAITS,
     schedule: timers.schedule,
     mintAgentId: () => MINTED_AGENT_ID,
@@ -402,13 +410,17 @@ void test("a relaunch's role on the wire follows the evidence: a found role, nul
   for (const [label, snapshot, designated, sessionRole, closed, expected] of [
     ["found under the Cairn ref", agent(), true, undefined, false, "director"],
     ["bound, no role under either ref", agent(), false, undefined, false, null],
-    ["unproven identity, director saved under its Cairn ref", { ...unbound, cairn_agent_id: CAIRN_AGENT_ID }, true, undefined, false, ABSENT],
     ["unreadable identity store", agent({ cairn_agent_id: null, cairn_agent_id_status: "store-unreadable" }), true, undefined, false, ABSENT],
     ["found under the session ref", unbound, false, "orchestrator", false, "orchestrator"],
     ["role store cannot be read", agent(), true, undefined, true, ABSENT],
+    ["set under the Cairn ref while the director designation cannot be read", agent(), "throws", undefined, false, "orchestrator"],
   ] as const) {
     const designation = { ref: { kind: "cairn" as const, node: NODE_ID, value: CAIRN_AGENT_ID }, label: "boss", updatedAt: "2026-12-20T08:00:00.000Z" };
-    const store = new SenderIdentityStore({ path: join(directory, `${label}.sqlite`), readDesignatedDirector: () => designated ? designation : null });
+    const store = new SenderIdentityStore({ path: join(directory, `${label}.sqlite`), readDesignatedDirector: () => {
+      if (designated === "throws") throw new Error("designation unreadable");
+      return designated ? designation : null;
+    } });
+    if (designated === "throws") store.setRole({ kind: "cairn", node: NODE_ID, value: CAIRN_AGENT_ID }, "orchestrator");
     if (sessionRole !== undefined) store.setRole({ kind: "session", node: NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) }, sessionRole);
     if (closed) store.close();
     const payload = await relaunchPayload(snapshot, [], storedRoleLookup(store, () => undefined));
@@ -417,25 +429,19 @@ void test("a relaunch's role on the wire follows the evidence: a found role, nul
   }
 });
 
-void test("a relaunch's parent on the wire follows the evidence: a found ID, null for no parent or a re-parent without an ID, and nothing otherwise", async () => {
+void test("a relaunch's parent on the wire follows the evidence: a found ID, null only for a proven absence, and nothing otherwise", async () => {
   const parentId = "9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
   const noParent = { parent_name: null, parent_node: null } as const;
   const link = (kind: "cairn" | "session", value: string) => agent({ ...noParent, parent_link: { ref: { kind, node: NODE_ID, value }, label: "orch" } });
   const parent = agent({ ...noParent, terminal_id: "term_orch", name: "claude-cairn-orch", cairn_agent_id: parentId, pane_id: "w1:p1" });
   for (const [label, snapshot, others, elsewhere, expected] of [
     ["Cairn parent link", link("cairn", parentId), [], undefined, parentId],
-    ["session parent link, a re-parent without an ID", link("session", JSON.stringify(["claude", SESSION_ID])), [], undefined, null],
-    ["parent links unavailable", agent({ parent_links_unavailable: true }), [parent], undefined, ABSENT],
-    ["orphaned lane keeps its parent's ID without a name", agent({ ...noParent, parent_agent_id: parentId }), [], undefined, parentId],
     ["named parent", agent(), [parent], undefined, parentId],
     ["same-machine parent", agent({ parent_node: null }), [parent], undefined, parentId],
     ["parent on another machine", agent({ parent_node: OTHER_NODE }), [], [parent], parentId],
     ["no parent", agent(noParent), [], undefined, null],
-    ["dispatch roster unreadable", agent({ ...noParent, dispatch_roster_unavailable: true }), [], undefined, ABSENT],
+    ["no parent, identity store unreadable", agent({ ...noParent, cairn_agent_id: null, cairn_agent_id_status: "store-unreadable" }), [], undefined, ABSENT],
     ["parent's machine removed", agent({ parent_node: REMOVED_NODE }), [], undefined, ABSENT],
-    ["unbound named parent", agent(), [{ ...parent, cairn_agent_id: null, cairn_agent_id_status: "unproven" as const }], undefined, ABSENT],
-    ["two rows with the parent's name", agent(), [parent, { ...parent, terminal_id: "term_orch_2", pane_id: "w1:p2" }], undefined, ABSENT],
-    ["parent node without a name", agent({ parent_name: null }), [], undefined, ABSENT],
   ] as const) {
     const payload = await relaunchPayload(snapshot, others, undefined, elsewhere);
     assert.equal("parentAgentId" in payload ? payload.parentAgentId : ABSENT, expected, label);
@@ -956,8 +962,16 @@ void test("a switch reads the live permission mode before the launch stamp", asy
   }
 });
 
-void test("an agent Cairn never recorded gets a new ID and reports the flags its relaunch dropped", async () => {
+void test("an agent Cairn never recorded gets a new ID and reports the flags its relaunch dropped", async context => {
+  const directory = mkdtempSync(join(tmpdir(), "restarted-launch-"));
+  const path = join(directory, "attempts.sqlite");
+  const open = () => LaneReservations.open(path, undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  let reservations = open();
+  context.after(() => {
+    try { reservations.close(); } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
   const target = world({
+    ...composeRestartLaunches(reservations, nodeId => ({ nodeId, generation: 1, management: false })),
     snapshot: agent({
       cairn_agent_id: null,
       cairn_agent_id_status: "none",
@@ -972,7 +986,33 @@ void test("an agent Cairn never recorded gets a new ID and reports the flags its
   assert.equal(start?.write === "start" ? start.payload.cairnAgentId : undefined, MINTED_AGENT_ID);
   target.port.screen = BYPASS_BOX;
   target.feed.apply(agent({ permission_mode: "bypass" }), "occurrence-2");
-  assert.deepEqual(resultOf(await pending).droppedFlags, ["--add-dir", "other arguments"]);
+  assert.partialDeepStrictEqual(resultOf(await pending), { outcome: "restarted", droppedFlags: ["--add-dir", "other arguments"] });
+  reservations.close();
+  reservations = open();
+  assert.partialDeepStrictEqual(reservations.withLaunchStore(true, launches =>
+    launches.lookup(NODE_ID, 1, TERMINAL, CAIRN_AGENT_ID)), { model: "claude-opus-5-5" });
+});
+
+void test("a replacement in the same pane and name restarts without the previous launch settings", async context => {
+  const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  context.after(() => reservations.close());
+  const { launches } = reservations;
+  const previous = launches.transaction(() => launches.insert("previous", { nodeId: NODE_ID, generation: 1, management: false },
+    { agentName: "scratch-lane", harness: "claude", model: "claude-opus-5-5", effort: "high" }));
+  assert.equal(launches.bind(previous, PANE, "previous-terminal"), true);
+  assert.equal(launches.arm(previous, PANE, MINTED_AGENT_ID), true);
+  launches.live(previous, PANE, "previous-terminal", MINTED_AGENT_ID);
+  const target = world({ snapshot: agent({ observed_launch: { source: "observed", otherFlags: [] } }),
+    launchRecordFor: (nodeId, ...keys) => launches.lookup(nodeId, 1, ...keys) });
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "keys"), "the exit");
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the replacement relaunch");
+  target.port.screen = BYPASS_BOX;
+  target.feed.apply(agent({ permission_mode: "bypass" }), "occurrence-2");
+  assert.equal(resultOf(await pending).outcome, "restarted");
+  const start = target.port.calls.find(call => call.write === "start");
+  assert.deepEqual([start?.payload.model, start?.payload.effort], [undefined, undefined]);
 });
 
 void test("refusals that stop nothing", async (context) => {

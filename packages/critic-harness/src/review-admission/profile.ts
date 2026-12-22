@@ -33,19 +33,21 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
     { kind: "gateway", provider: "glm", model: "glm-5.3", effort: "high", tokens: 64000 }),
   cli("sonnet", "Sonnet", "sonnet", "claude-cap"),
   cli(museReviewSeatId, "Muse Wonder 1.0", "muse", "muse-cap"),
-  api("kimik3-gw", "kimik3", "Kimi K3 (gateway)",
-    { kind: "gateway", provider: "kimik3", model: "kimi-k3", effort: "high", tokens: 64000, temperature: 1 }),
+  api("deepseek-v4.1-flash-1214-gw", "deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214 (gateway)",
+    { kind: "gateway", provider: "deepseek", model: "deepseek-v4.1-flash-1214", effort: "high", tokens: 64000, temperature: 0 }),
+  api("kimi-k3.1-pro-gw", "kimi-k3.1-pro", "Kimi K3.1 Pro (gateway)",
+    { kind: "gateway", provider: "kimi", model: "kimi-k3.1-pro", effort: "high", tokens: 64000, temperature: 1 }),
+  api("minimax-m3.1-flash-gw", "minimax-m3.1-flash", "MiniMax M3.1 Flash (gateway)",
+    { kind: "gateway", provider: "minimax", model: "minimax-m3.1-flash", effort: "high", tokens: 64000, temperature: 1 }),
   api("ember1-gw", "ember1", "Ember-1 (gateway)",
     { kind: "gateway", provider: "ember1", model: "ember-1", effort: "high", tokens: 64000, temperature: 1 }),
   api("qwen3.8-gw", "qwen3.8", "Qwen 3.8 (gateway)",
     { kind: "gateway", provider: "qwen", model: "qwen3.8-2.4t-a95b", effort: "default", tokens: 32000 }),
   cli("conventions", "Conventions (adherence)", "conventions", "claude-cap"),
-  api("ergo-1.0-gw", "ergo-1.0", "Ergo 1.0 (gateway)",
-    { kind: "gateway", provider: "ergo", model: "ergo-1.0", effort: "default", tokens: 131_072, temperature: "omit", voteWeight: 0 }),
 ];
 
 /** Seats that run only when a caller names them; the full panel leaves them out. */
-const optInReviewSeatIds: ReadonlySet<string> = new Set(["glm-gw", "kimik3-gw", "ember1-gw"]);
+const optInReviewSeatIds: ReadonlySet<string> = new Set(["ember1-gw"]);
 
 export const defaultReviewPanelSeats = reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id));
 

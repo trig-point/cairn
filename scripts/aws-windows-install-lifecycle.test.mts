@@ -155,6 +155,20 @@ void test("sweep gives each leftover its own deadline and reports incomplete", a
   ]);
 });
 const unknown = { kind: "unknown", code: "EVIDENCE_UNAVAILABLE" };
+void test("sweep keeps matching the .github/workflows path GitHub reports when a local workflow directory is configured", async () => {
+  const saved = process.env.CAIRN_INSTALL_WORKFLOW_DIR;
+  process.env.CAIRN_INSTALL_WORKFLOW_DIR = "ops/workflows";
+  try {
+    const { lifecycle, io } = harness([instance(1, "11")]);
+    const row = { id: 11, run_attempt: 2, repository: { full_name: repo }, head_branch: "main", path: workflowPath, status: "completed" };
+    io.github.readAttempt = createWindowsInstallAdapters({ documentVersion: "1", runnerGroupId: 1, githubApiUrl: "file:///" },
+      () => Promise.resolve(JSON.stringify(row))).github.readAttempt;
+    assert.deepEqual((await lifecycle.sweep(attempt)).instances.map(({ outcome, reason }) => reason ?? outcome), ["terminated"]);
+  } finally {
+    if (saved === undefined) delete process.env.CAIRN_INSTALL_WORKFLOW_DIR;
+    else process.env.CAIRN_INSTALL_WORKFLOW_DIR = saved;
+  }
+});
 void test("adapter distinguishes exact EC2 absence from an uncertain read", async () => {
   const signal = new AbortController().signal;
   const failure = (code: string, prefix = "") => Object.assign(new Error(), { code: 254,

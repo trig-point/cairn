@@ -5,7 +5,7 @@ import { inspectAgentEnvironment } from "@cairn/agent-environment";
 import { configSchema, namesRetiredAgentCredentials, parseExistingConfig, RETIRED_AGENT_CREDENTIALS_KEY, resolveFleetStatePath, resolveRegistryReloadPaths, readSidecarRuntimeDigest, type CairnConfig, type CairnConfigInput } from "@cairn/contract/config";
 import { ConfigPublicationError, serializeConfig, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { HOST_INSTALL_BUILT_FILES, resolveHostInstallPaths } from "@cairn/contract/install-config";
-import { parseMachineCredential, type MachineCredential } from "@cairn/contract/fleet";
+import { memberAdmissionRefusal, parseMachineCredential, sameFleetAssignment, type MachineCredential } from "@cairn/contract/fleet";
 import { createLaunchdServiceManager, createWindowsTaskServiceManager, withWindowsScriptSignal, type ServiceManager, type ServiceSpec, type ServiceTarget } from "@cairn/host-service";
 import { machineSecretHash, validateMachineRegistry, type RegistrySnapshot } from "@cairn/sidecar/registry-install";
 import { AdmissionRefusal, ProtectedFileError, readAdmissionSnapshot, readProtectedText, qualifyProtectedDirectory, type AdmissionRefusalReason, type AdmissionSnapshotRead } from "./admission-files.ts";
@@ -26,11 +26,13 @@ import type { AdmitContext } from "./install-shared-types.ts";
 import { createWindowsConfigWriteOperations } from "./windows-private-publication.ts";
 type AdmissionFailure = { status: "refused"; reason: string; refusal?: AdmissionRefusalReason; completionRecorded?: true };
 export type AdmitOutcome = { status: "admitted" | "repaired"; nodeId: string } | AdmissionFailure;
-type HostState = { config: CairnConfig; raw: CairnConfigInput; text: string; record: InstallRecord; service: OwnedSidecar; rows: readonly { nodeId: string; credentialPath: string }[] };
+type HostState = { config: CairnConfig; raw: CairnConfigInput; text: string; record: InstallRecord; service: OwnedSidecar; rows: NonNullable<CairnConfig["sidecar"]["fleet"]>["machines"] };
 
 type AdmitPlan = AdmitOutcome | ((releaseLock: () => void) => Promise<AdmitOutcome>);
 
 export async function runAdmit(request: AdmitRequest, supplied: AdmitContext, { includeRefusal = false } = {}): Promise<AdmitOutcome> {
+  const reason = memberAdmissionRefusal(request);
+  if (reason !== undefined) return refused(reason);
   const context = supplied.platform === "win32" && supplied.writeOperations === undefined
     ? { ...supplied, writeOperations: createWindowsConfigWriteOperations() } : supplied;
   const original = context.hostAdmission ?? {};
@@ -189,7 +191,7 @@ async function readHostState(request: AdmitRequest, context: AdmitContext, manag
     if (row?.credentialPath !== paths.credentialPath || !sameCredential(await readAdmitText(context, paths.credentialPath), request)) throw new AdmissionRefusal(refusal);
     const snapshotPath = resolveFleetStatePath(config.sidecar.fleet?.statePath, context.environment);
     const document = requireReadableSnapshot(await (options.snapshot ?? readAdmissionSnapshot)(snapshotPath), snapshotPath);
-    if (document.kind !== "present" || !matchingAdmission(document.snapshot, { nodeId: request.nodeId, secretHash: machineSecretHash(request.secret) })) throw new AdmissionRefusal(refusal);
+    if (document.kind !== "present" || !matchingAdmission(document.snapshot, { ...request, secretHash: machineSecretHash(request.secret) })) throw new AdmissionRefusal(refusal);
   }
   // The record's service definitions are ownership evidence, so the bytes they came from must pass the same protected read.
   const protectedRecord = await readAdmitText(context, paths.recordPath);
@@ -214,6 +216,7 @@ async function validateBeforePublication(request: AdmitRequest, context: AdmitCo
   const snapshotPath = resolveFleetStatePath(state.config.sidecar.fleet?.statePath, state.service.environment);
   const document = requireReadableSnapshot(await (context.hostAdmission?.snapshot ?? readAdmissionSnapshot)(snapshotPath), snapshotPath);
   if (document.kind !== "present") throw new AdmissionRefusal(`admission-unconfirmed: durable snapshot ${document.kind}`, "Host registry unavailable");
+  requireMatchingAssignment(state, document.snapshot, request);
   const credential = await readAdmitText(context, path);
   if (retainedCredentialConflict(credential, request, pending, replaceableRevokedCredential(credential, request, document.snapshot, state.rows, pending))) throw new AdmissionRefusal("credential-conflict: pre-existing credential differs", "Member credential conflict");
   const existing = state.rows.find((row) => row.nodeId === request.nodeId);
@@ -230,6 +233,7 @@ async function prepareCandidate(request: AdmitRequest, context: AdmitContext, st
   const document = requireReadableSnapshot(await (context.hostAdmission?.snapshot ?? readAdmissionSnapshot)(snapshotPath), snapshotPath);
   if (document.kind !== "present") return refused(`admission-unconfirmed: durable snapshot ${document.kind}`, "Host registry unavailable");
   const snapshot = document.snapshot;
+  requireMatchingAssignment(state, snapshot, request);
   const existing = state.rows.find((row) => row.nodeId === request.nodeId);
   const pending = state.record.admissions?.findLast((entry) => entry.nodeId === request.nodeId && entry.resolution === undefined && entry.phase !== "applied");
   if (pending !== undefined && !matchesRequest(pending, request)) return refused("credential-conflict; original pending binding retained", "Member credential conflict");
@@ -240,12 +244,12 @@ async function prepareCandidate(request: AdmitRequest, context: AdmitContext, st
   const rows = await previewRows(state, request, paths.credentialPath, context);
   const preview = validateMachineRegistry(rows, snapshot);
   if (typeof preview === "string") return refused("registry-validation-refused: duplicate, revoked or conflicting identity; nothing was published", "Host registry rejected admission");
-  if (existing !== undefined && matchingAdmission(snapshot, { nodeId: request.nodeId, secretHash })) return (releaseLock) => finishCommittedAdmission(request, context, state, pending, credentialText, releaseLock);
+  if (existing !== undefined && matchingAdmission(snapshot, { ...request, secretHash })) return (releaseLock) => finishCommittedAdmission(request, context, state, pending, credentialText, releaseLock);
   if (snapshot.admitted.some((entry) => entry.secretHash === secretHash) || snapshot.revokedHashes.includes(secretHash)) return refused("credential-conflict: fresh-secret baseline is not absent from both durable lists", "Member credential conflict");
   const replacingRevoked = replaceableRevokedCredential(credentialText, request, snapshot, state.rows, pending);
   if (retainedCredentialConflict(credentialText, request, pending, replacingRevoked)) return refused("credential-conflict: existing credential retained; nothing was published", "Member credential conflict");
   const candidate = candidateConfig(state, request.nodeId, paths.credentialPath);
-  const candidateText = serializeConfig(candidate, paths.configPath);
+  const candidateText = pending?.candidateDigest === digest(state.text) ? state.text : serializeConfig(candidate, paths.configPath);
   if (resolveFleetStatePath(configSchema.parse(candidate).sidecar.fleet?.statePath, state.service.environment) !== snapshotPath) return refused("repair-unconfirmed: candidate store path differs", "Host repair required");
   // createdCredential means this attempt owns or will own the file; setting it false for a replaced revoked file would refuse the same rerun after a crash.
   checkBudget();
@@ -286,23 +290,25 @@ async function publishAdmissionFiles(request: AdmitRequest, context: AdmitContex
   await writeInstallRecord(paths.recordPath, state.record, context.writeOperations);
 }
 
-async function previewRows(state: HostState, request: AdmitRequest, credentialPath: string, context: AdmitContext): Promise<{ nodeId: string; credential: MachineCredential }[]> {
+async function previewRows(state: HostState, request: AdmitRequest, credentialPath: string, context: AdmitContext) {
   const root = dirname(resolveHostInstallPaths(state.service.environment, request.nodeId).credentialPath);
-  const rows: { nodeId: string; credential: MachineCredential }[] = [];
+  const rows: (Pick<AdmitRequest, "nodeId" | "role" | "crew"> & { credential: MachineCredential })[] = [];
   for (const row of state.rows) {
     if (!isAbsolute(row.credentialPath) || relative(root, row.credentialPath).startsWith(`..${sep}`) || relative(root, row.credentialPath) === "..") throw new AdmissionRefusal("credential path outside owned root", "Member credential conflict");
     const credential = row.nodeId === request.nodeId ? { nodeId: request.nodeId, secret: request.secret } : validCredential(await readAdmitText(context, row.credentialPath));
     if (credential === undefined) throw new AdmissionRefusal("registry credential unavailable", "Member credential missing");
     if (credential.nodeId !== row.nodeId) throw new AdmissionRefusal("registry credential identity mismatch", "Member credential conflict");
-    rows.push({ nodeId: row.nodeId, credential });
+    rows.push({ nodeId: row.nodeId, credential, ...assignmentFields(row) });
   }
-  if (!state.rows.some((row) => row.nodeId === request.nodeId)) rows.push({ nodeId: request.nodeId, credential: { nodeId: request.nodeId, secret: request.secret } });
+  if (!state.rows.some((row) => row.nodeId === request.nodeId)) rows.push({ nodeId: request.nodeId, ...assignmentFields(request), credential: { nodeId: request.nodeId, secret: request.secret } });
   if (credentialPath !== resolveHostInstallPaths(state.service.environment, request.nodeId).credentialPath) throw new AdmissionRefusal("service credential path disagrees", "Member credential conflict");
   return rows;
 }
 function candidateConfig(state: HostState, nodeId: string, credentialPath: string): CairnConfigInput {
   if (state.rows.some((row) => row.nodeId === nodeId)) return state.raw;
-  return { ...state.raw, sidecar: { ...state.raw.sidecar, fleet: { ...state.raw.sidecar.fleet, machines: [...state.rows, { nodeId, credentialPath }] } } };
+  // An omitted role is member and keeps the row readable by older releases.
+  const machines = [...state.rows, { nodeId, credentialPath }];
+  return { ...state.raw, sidecar: { ...state.raw.sidecar, fleet: { ...state.raw.sidecar.fleet, machines } } };
 }
 async function beginAttempt(request: AdmitRequest, context: AdmitContext, state: HostState, candidateText: string, snapshotPath: string, generation: number, preexisting: boolean, checkBudget: () => void): Promise<AdmissionAttempt> {
   const paths = resolveHostInstallPaths(context.environment, request.nodeId);
@@ -317,6 +323,7 @@ async function beginAttempt(request: AdmitRequest, context: AdmitContext, state:
   await writeConfigFileAtomically(attemptPaths.candidatePath, candidateText, { replaceExisting: false }, context.writeOperations);
   const attempt: AdmissionAttempt = {
     attemptId, nodeId: request.nodeId, secretHash: machineSecretHash(request.secret), credentialPath: paths.credentialPath,
+    ...assignmentFields(request),
     createdCredential: !preexisting, configPath: paths.configPath, repairPath: attemptPaths.repairPath, candidatePath: attemptPaths.candidatePath,
     originalDigest: digest(state.text), candidateDigest: digest(candidateText), service: { target: state.service.target, definitions: state.service.definitions },
     baseline: { path: snapshotPath, generation, absentFromBoth: true }, phase: "intent", blocking: false,
@@ -361,7 +368,7 @@ async function recordCompletedAdmission(request: AdmitRequest, context: AdmitCon
   if (text === undefined || text !== state.text) throw new AdmissionRefusal("admission-unconfirmed: config changed during completion");
   const rows = parseAdmissionConfig(text, paths.configPath).sidecar.fleet?.machines.filter((row) => row.nodeId === request.nodeId);
   const credential = await readAdmitText(context, paths.credentialPath);
-  if (rows?.length !== 1 || rows[0]!.credentialPath !== attempt.credentialPath || !sameCredential(credential, request)) throw new AdmissionRefusal("admission-unconfirmed: credential binding changed during completion");
+  if (rows?.length !== 1 || rows[0]!.credentialPath !== attempt.credentialPath || !sameFleetAssignment(rows[0]!, attempt) || !sameCredential(credential, request)) throw new AdmissionRefusal("admission-unconfirmed: credential binding changed during completion");
   const completed: AdmissionAttempt = { ...attempt, phase: "applied" };
   const record = { ...state.record, admissions: state.record.admissions!.map((entry) => entry.attemptId === completed.attemptId ? completed : entry) };
   await writeInstallRecord(paths.recordPath, recordAdmissionApplication(record, completed, text), context.writeOperations);
@@ -372,7 +379,8 @@ async function confirmPublishedAdmission(request: AdmitRequest, context: AdmitCo
     const options = context.hostAdmission ?? {};
     const snapshotPath = resolveFleetStatePath(state.config.sidecar.fleet?.statePath, state.service.environment);
     const document = requireReadableSnapshot(await (options.snapshot ?? readAdmissionSnapshot)(snapshotPath), snapshotPath);
-    if (document.kind !== "present" || !matchingAdmission(document.snapshot, { nodeId: request.nodeId, secretHash: machineSecretHash(request.secret) })) return refused("admission-unconfirmed: committed intended-node admission missing");
+    const binding = { ...request, secretHash: machineSecretHash(request.secret) };
+    if (document.kind !== "present" || !matchingAdmission(document.snapshot, binding)) return refused("admission-unconfirmed: committed intended-node admission missing");
     // Revoke needs the applied record before it can act on the published admission.
     if (attempt !== undefined) await recordCompletedAdmission(request, context, state, attempt);
     releaseLock();
@@ -383,7 +391,7 @@ async function confirmPublishedAdmission(request: AdmitRequest, context: AdmitCo
     const manager = options.manager ?? context.host?.manager ?? platformManager(context, request.nodeId);
     const owned = await (options.inspectService ?? ((service, path) => inspectOwnedSidecar(manager, service, path, options.command, expectedSidecar(context, request.nodeId, service.target), options.taskProcesses)))({ target: state.service.target, definitions: state.service.definitions }, resolveHostInstallPaths(context.environment, request.nodeId).configPath);
     const current = requireReadableSnapshot(await (options.snapshot ?? readAdmissionSnapshot)(snapshotPath), snapshotPath);
-    if (current.kind !== "present" || !matchingAdmission(current.snapshot, { nodeId: request.nodeId, secretHash: machineSecretHash(request.secret) })) return refused("admission-unconfirmed: committed admission changed during observation");
+    if (current.kind !== "present" || !matchingAdmission(current.snapshot, binding)) return refused("admission-unconfirmed: committed admission changed during observation");
     if (!owned.loaded || !owned.running || owned.pid !== state.service.pid) return refused("admission-unconfirmed: owned service process changed during observation");
     return { status: "admitted", nodeId: request.nodeId };
   });
@@ -411,7 +419,19 @@ function replaceableRevokedCredential(text: string | undefined, request: AdmitRe
 }
 function validCredential(text: string | undefined): MachineCredential | undefined { if (text === undefined) return undefined; try { return parseMachineCredential(JSON.parse(text)); } catch { return undefined; } }
 function sameCredential(text: string | undefined, request: AdmitRequest): boolean { const credential = validCredential(text); return credential?.nodeId === request.nodeId && credential.secret === request.secret; }
-function matchesRequest(attempt: AdmissionAttempt, request: AdmitRequest): boolean { return attempt.nodeId === request.nodeId && attempt.secretHash === machineSecretHash(request.secret); }
+function matchesRequest(attempt: AdmissionAttempt, request: AdmitRequest): boolean {
+  return attempt.nodeId === request.nodeId && attempt.secretHash === machineSecretHash(request.secret) && sameFleetAssignment(attempt, request);
+}
+function assignmentFields({ role, crew }: { role?: AdmitRequest["role"]; crew?: string | undefined }): Pick<AdmitRequest, "role" | "crew"> {
+  return { ...(role === undefined ? {} : { role }), ...(crew === undefined ? {} : { crew }) };
+}
+function requireMatchingAssignment(state: HostState, snapshot: RegistrySnapshot, request: AdmitRequest): void {
+  const configured = state.rows.find((row) => row.nodeId === request.nodeId);
+  const admitted = snapshot.admitted.find((row) => row.nodeId === request.nodeId);
+  if ((configured !== undefined && !sameFleetAssignment(configured, request)) || (admitted !== undefined && !sameFleetAssignment(admitted, request))) {
+    throw new AdmissionRefusal("Revoke before changing role or crew", "Member credential conflict");
+  }
+}
 function refused(reason: string, refusal?: AdmissionFailure["refusal"]): AdmissionFailure {
   return { status: "refused", reason, ...(refusal === undefined ? {} : { refusal }) };
 }

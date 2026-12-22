@@ -495,6 +495,31 @@ void test("CAI-5625: a version 1 store migrates in place and reads back its item
   reopened.close();
 });
 
+void test("new started-work roles coexist with the completion keys in a pre-change store", (context) => {
+  const path = versionOneCopy(context, MIGRATIONS.length + 1);
+  const store = openStore(path);
+  const [delivery] = store.listObservations("merge", pr7);
+  assert.ok(delivery?.confirmed?.outcome === "read");
+  const issue = delivery.scope.memberRef;
+  const oldLinkSubject = ref("project-1");
+  const originalLinks = stored(store.readObservation(oldLinkSubject, { role: "links", completion: completion(3, 6) }));
+  const openLinks = begin(store, issue, { role: "open-links" });
+  assert.equal(store.commitRefresh(openLinks, read({ links: [{ prRef: pr7 }] })).kind, "accepted");
+  const status = begin(store, pr7, { role: "pr-status" });
+  const snapshot = { repositoryRef: ref("cairn", "github"), state: "open", draft: true, checks: "pending", headOid: "a".repeat(40) } as const;
+  assert.equal(store.commitRefresh(status, read(snapshot)).kind, "accepted");
+  store.close();
+  const reopened = openStore(path);
+  try {
+    assert.deepEqual(reopened.readObservation(pr7, delivery.scope), delivery);
+    assert.deepEqual(reopened.readObservation(oldLinkSubject, originalLinks.scope), originalLinks);
+    assert.deepEqual(stored(reopened.readObservation(issue, { role: "open-links" })).confirmed?.snapshot, { links: [{ prRef: pr7 }] });
+    assert.deepEqual(stored(reopened.readObservation(pr7, { role: "pr-status" })).confirmed?.snapshot, snapshot);
+  } finally {
+    reopened.close();
+  }
+});
+
 void test("CAI-5625: a migration that stops before its version is written leaves a version 1 store that still opens", (context) => {
   const path = versionOneCopy(context);
   assert.throws(() => TrackedWorkStore.open(path, {

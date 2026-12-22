@@ -3,11 +3,13 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { findInstallRun, readInstallEvidence, readPublisherListing, repository } from "../ci/install-watch-evidence.mts";
+import { findInstallRun, readInstallEvidence, readPublisherListing, buildRepository, runRepository } from "../ci/install-watch-evidence.mts";
 import { BACKUP_GITHUB_HTTPS_ORIGIN } from "../packages/contract/src/config.ts";
-import { runInstallTick, watchInstallSlot, type Watcher } from "../ci/install-watcher.mts";
+import { runInstallTick, unpublishedBuildFile, watchInstallSlot, type Watcher } from "../ci/install-watcher.mts";
 import { confirmedAbsent, outside } from "../ci/outside-read.mts";
 import { publisherState } from "../packages/journeys/support/install-build.mts";
+import { RELEASE_ASSET_HOSTS } from "../packages/journeys/support/install-download.mts";
+import { RELEASE_DOWNLOADS } from "./archive-names.mts";
 const build = "b".repeat(40), run = { id: "42", harness: "a".repeat(40) };
 const unavailable = () => Promise.reject(new Error("HTTP 429"));
 const peer = (extra: Partial<Watcher> = {}): Watcher => ({ head: start => Promise.resolve(new Date(start).toISOString().endsWith("T07:00:00.000Z") ? build : run.harness),
@@ -18,7 +20,7 @@ async function slot(work: (tick: (time: string, io: Watcher) => ReturnType<typeo
   finally { await rm(directory, { recursive: true, force: true }); }
 }
 void test("pin and deadline outcomes distinguish absence from unavailable evidence", async () => {
-  const published = async () => (await publisherState(build, { repository, apiUrl: "http://127.0.0.1", token: "" },
+  const published = async () => (await publisherState(build, { repository: buildRepository, apiUrl: "http://127.0.0.1", token: "", downloads: RELEASE_DOWNLOADS },
     AbortSignal.abort(), fetch, endpoint => readPublisherListing(args => Promise.resolve(JSON.stringify(args.at(-1)?.includes("/jobs?")
       ? [{ total_count: 0, jobs: [] }] : [{ total_count: 1, workflow_runs: [
         { id: 42, status: "invalid", head_sha: build, head_branch: "main", event: "push", run_attempt: 1 },
@@ -39,6 +41,26 @@ void test("pin and deadline outcomes distinguish absence from unavailable eviden
     const saved = await tick(time, peer());
     assert.equal(saved?.build ?? saved?.results.macos?.cause, time === "07:30:00" ? "SLOT_PIN_MISSING" : build, time);
   });
+});
+void test("the downloads base picks the build-archive job that proves publication", async () => {
+  const host = "https://localhost/downloads", deadline = Date.parse("2026-11-26T07:30:00Z");
+  const onTime = "2026-11-26T07:00:00Z", afterDeadline = "2026-11-26T07:31:00Z";
+  for (const [name, downloads, conclusion, completed, expected] of [
+    ["Releases base", RELEASE_DOWNLOADS, "success", onTime, "verified"],
+    ["Releases base with a trailing slash", `${RELEASE_DOWNLOADS}/`, "success", onTime, "verified"],
+    ["downloads host", host, "success", onTime, "unavailable"],
+    ["failed release", RELEASE_DOWNLOADS, "failure", onTime, "unavailable"],
+    ["late release", RELEASE_DOWNLOADS, "success", afterDeadline, "unavailable"],
+    ["unreadable release time", RELEASE_DOWNLOADS, "success", null, "PUBLISHER_INVALID"],
+  ] as const) {
+    const command = (args: string[]) => Promise.resolve(JSON.stringify(args.at(-1)?.includes("/jobs?")
+      ? [{ total_count: 2, jobs: [{ id: 1, name: "release", status: "completed", conclusion, completed_at: completed },
+        { id: 2, name: "publish", status: "completed", conclusion: "skipped", completed_at: onTime }] }]
+      : [{ total_count: 1, workflow_runs: [{ id: 42, status: "completed", head_sha: build, head_branch: "main", event: "push", run_attempt: 1 }] }]));
+    const state = await publisherState(build, { repository: buildRepository, apiUrl: "http://127.0.0.1", token: "", downloads },
+      AbortSignal.abort(), fetch, endpoint => readPublisherListing(command, endpoint, deadline)).catch((error: unknown) => (error as Error).message);
+    assert.equal(state, expected, name);
+  }
 });
 void test("a slot keeps one dispatch claim after any reply", async () => {
   for (const reply of [undefined, 408, 403, 500, "lost"] as const) await slot(async (tick, path) => {
@@ -91,7 +113,7 @@ void test("Install alerts survive delivery failure and recover once per platform
   await night(28, false);
   await night(28, false);
   await night(29, false);
-  const click = `${BACKUP_GITHUB_HTTPS_ORIGIN}/${repository}/actions/runs/${run.id}`;
+  const click = `${BACKUP_GITHUB_HTTPS_ORIGIN}/${runRepository}/actions/runs/${run.id}`;
   const failure = { title: "Windows Install, 2026-11-26", message: "Failed at setup (installer error)", click };
   assert.deepEqual(messages, [failure, failure, failure, { ...failure, title: "Windows Install, 2026-11-27" },
     { title: "Windows Install, 2026-11-28", message: "Install check recovered", click }]);
@@ -106,7 +128,7 @@ void test("Install alerts name missing proof and link to the workflow", async ()
     for (const time of ["07:00", "07:45", "07:46"]) await tick(time, io);
     assert.deepEqual(messages, ["macOS", "Windows"].map(platform => ({
       title: `${platform} Install, 2026-11-26`, message,
-      click: `${BACKUP_GITHUB_HTTPS_ORIGIN}/${repository}/actions/workflows/install-runs.yml`,
+      click: `${BACKUP_GITHUB_HTTPS_ORIGIN}/${runRepository}/actions/workflows/install-runs.yml`,
     })));
   });
 });
@@ -164,4 +186,59 @@ void test("unsafe state stays untouched", { skip: process.platform === "win32" }
     await assert.rejects(tick("07:00", peer()), /SLOT_STATE_INVALID/u);
     assert.equal(await readFile(path, "utf8"), original);
   });
+});
+
+void test("the slot build stays on trig-point/cairn while Install runs come from the configured install repository", async () => {
+  const saved = process.env.CAIRN_INSTALL_REPOSITORY;
+  process.env.CAIRN_INSTALL_REPOSITORY = "example-org/install-ops";
+  try {
+    // The run repository is read when the module loads, so this case loads its own copy.
+    const url = new URL("../ci/install-watch-evidence.mts", import.meta.url);
+    url.search = "?repository=configured";
+    const configured = await import(url.href) as typeof import("../ci/install-watch-evidence.mts");
+    const paths: string[] = [];
+    const command = (args: string[]) => {
+      const path = args.find(arg => arg.startsWith("repos/"))!;
+      paths.push(path.split("?")[0]!);
+      return Promise.resolve(path.includes("/commits?") ? `${build}\t2026-11-26T06:00:00Z\n` : JSON.stringify([{ total_count: 0, workflow_runs: [] }]));
+    };
+    assert.equal(await configured.findSlotBuild(command, Date.parse("2026-11-26T07:00:00Z")), build);
+    await configured.findInstallRun(command, "2026-11-26", Infinity);
+    assert.deepEqual(paths, ["repos/trig-point/cairn/commits", "repos/example-org/install-ops/actions/workflows/install-runs.yml/runs"]);
+  } finally {
+    if (saved === undefined) delete process.env.CAIRN_INSTALL_REPOSITORY;
+    else process.env.CAIRN_INSTALL_REPOSITORY = saved;
+  }
+});
+
+void test("the watcher's build check follows one release redirect to a GitHub asset host and refuses any other", async () => {
+  const keys = ["build-x/cairn-x.tar.gz", "build-x/cairn-x.tar.gz.sha256"], host = "https://localhost/downloads";
+  const asset = `https://${RELEASE_ASSET_HOSTS[0]!}/signed`;
+  const reply = (status: number, location?: string) => new Response(null, { status, headers: location ? { location } : {} });
+  const check = async (downloads: string, answer: (url: string) => Response) => {
+    const asked: string[] = [];
+    const outcome = await unpublishedBuildFile(downloads, keys, new AbortController().signal, "n1", input => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      asked.push(url);
+      return Promise.resolve(answer(url));
+    }).then(resolved => ({ resolved }), (error: unknown) => ({ rejected: (error as Error).message }));
+    return { ...outcome, asked };
+  };
+  const toAsset = (url: string) => url === asset ? reply(200) : reply(302, asset);
+  assert.deepEqual(await check(RELEASE_DOWNLOADS, toAsset), { resolved: "", asked: keys.flatMap(key => [`${RELEASE_DOWNLOADS}/${key}`, asset]) });
+  // A 404 is a build not published yet; any other status is unreadable evidence, so it rejects.
+  assert.deepEqual(await check(host, () => reply(404)),
+    { resolved: `Install build is not published: ${host}/${keys[0]} (HTTP 404)`, asked: [`${host}/${keys[0]}?verify=n1`] });
+  assert.deepEqual(await check(host, () => reply(500)),
+    { rejected: `Install build is not published: ${host}/${keys[0]} (HTTP 500)`, asked: [`${host}/${keys[0]}?verify=n1`] });
+  const refused: [string, string, (url: string) => Response, RegExp][] = [
+    ["another host", RELEASE_DOWNLOADS, () => reply(302, "https://localhost/signed"), /redirect refused/u],
+    ["plain HTTP", RELEASE_DOWNLOADS, () => reply(302, asset.replace("https:", "http:")), /redirect refused/u],
+    ["a downloads host redirect", host, toAsset, /redirect refused/u],
+    ["a second redirect", RELEASE_DOWNLOADS, () => reply(302, asset), /redirected twice/u],
+  ];
+  for (const [name, downloads, answer, message] of refused) {
+    const outcome = await check(downloads, answer);
+    assert.match("rejected" in outcome ? outcome.rejected : "resolved", message, name);
+  }
 });

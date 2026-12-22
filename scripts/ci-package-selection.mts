@@ -41,10 +41,10 @@ export function selectPlatforms(paths: string[] | null, touchedNightly: readonly
   if (paths === null) return { windows: true, macos: true };
   return {
     windows: touchedNightly.length > 0 || paths.some((path) => /^packages\/(?:host-service|sidecar|review-store)\//u.test(path) || path.startsWith("packages/cli/src/setup/")
-      || /^packages\/(?:connector|herdr-client)\/(?:src|test)\//u.test(path)
+      || /^packages\/(?:connector|herdr-client|knowledge-model)\/(?:src|test)\//u.test(path)
       || /^packages\/[^/]+\/(?:src|test)\/(?:.*\/)?[^/]*windows[^/]*$/u.test(path) || [".github/workflows/ci.yml", "scripts/ci-runner.mts", "scripts/windows-hide-allowances.json", "ci/nightly-only.json", "packages/cli/test/member-legacy-snapshots.test.mts", "packages/corpus-core/eval/judge-seats.test.ts"].includes(path)),
     macos: paths.some((path) => /^packages\/[^/]+\/(?:src|test)\/(?:.*\/)?[^/]*(?:macos|darwin|launchd)[^/]*$/u.test(path)
-      || /^packages\/[^/]+\/.*\.plist$/u.test(path) || path === "packages/critic-harness/test/seat-launcher.test.mts"),
+      || /^packages\/[^/]+\/.*\.plist$/u.test(path) || ["packages/critic-harness/test/seat-launcher.test.mts", "packages/cli/test/corpus-launch-mux.test.mts"].includes(path)),
   };
 }
 

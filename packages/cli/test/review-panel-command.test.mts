@@ -195,10 +195,19 @@ void test("rejects an API stage outside the credential budget and invalid seat I
   assert.throws(() => parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "Options-Check"]), /--request-id/u);
 });
 
-void test("the default panel leaves out opt-in seats that --include still selects", () => {
-  const seatIds = (...extra: string[]) => { const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "default-seats", ...extra]); return options === "help" ? [] : options.seats.map(seat => seat.id); };
-  const defaultGateway = process.platform === "win32" ? [] : ["qwen3.8-gw"];
-  assert.deepEqual([seatIds().filter(id => /^(?:glm|kimik3|ember1|qwen3\.8)-gw$/u.test(id)), seatIds("--include", "kimik3")], [defaultGateway, ["kimik3-gw"]]);
+void test("Ember remains selectable by its caller ID", () => {
+  const args = ["--prompt-file", "focus.md", "--request-id", "default-seats"];
+  const ember = parseReviewPanelOptions([...args, "--include", "ember1"]);
+  if (ember === "help") assert.fail("Expected review options");
+  assert.deepEqual(ember.seats.map(seat => seat.id), ["ember1-gw"]);
+});
+
+void test("retired gateway IDs remain accepted only as exclusions", () => {
+  const args = ["--prompt-file", "focus.md", "--request-id", "retired-seats"];
+  for (const id of ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "kimi-k3", "kimik3", "kimik3-gw", "minimax-m3", "ergo-1.0"]) {
+    assert.throws(() => parseReviewPanelOptions([...args, "--include", id]), /Unknown or retired seat/u);
+    assert.doesNotThrow(() => parseReviewPanelOptions([...args, "--exclude", id]));
+  }
 });
 
 function routeRecord(seats: readonly PanelSeatResult[]) {

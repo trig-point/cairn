@@ -21,8 +21,7 @@ export type AgentProcessReaderOptions = Readonly<{
  */
 export class AgentProcessReader {
   readonly #options: AgentProcessReaderOptions;
-  readonly #readings = new Map<string, ProcessReading>();
-  readonly #reading = new Set<string>();
+  #feed = { readings: new Map<string, ProcessReading>(), pending: new Set<string>() };
 
   public constructor(options: AgentProcessReaderOptions) {
     this.#options = options;
@@ -43,39 +42,45 @@ export class AgentProcessReader {
         continue;
       }
       listed.add(agent.terminal_id);
-      if (!this.#reading.has(agent.terminal_id)) {
+      if (!this.#feed.pending.has(agent.terminal_id)) {
         this.#read(agent);
       }
     }
-    for (const terminalId of [...this.#readings.keys()]) {
+    for (const terminalId of this.#feed.readings.keys()) {
       if (!listed.has(terminalId)) {
-        this.#readings.delete(terminalId);
+        this.#feed.readings.delete(terminalId);
       }
     }
   }
 
+  public resetFeed(): void {
+    // In-flight reads keep the cache of the subscription that started them.
+    this.#feed = { readings: new Map(), pending: new Set() };
+  }
+
   public readingFor(terminalId: string): ProcessReading | undefined {
-    return this.#readings.get(terminalId);
+    return this.#feed.readings.get(terminalId);
   }
 
   #read(agent: RawAgentSnapshot): void {
     const terminalId = agent.terminal_id;
     const listedSession = listedTuple(agent)?.value;
-    this.#reading.add(terminalId);
+    const { readings, pending } = this.#feed;
+    pending.add(terminalId);
     void this.readProcess(agent.pane_id).then(
       (identity) => {
         if (identity === undefined) {
-          this.#readings.delete(terminalId);
+          readings.delete(terminalId);
         } else {
-          this.#readings.set(terminalId, { process: identity, listedSession });
+          readings.set(terminalId, { process: identity, listedSession });
         }
       },
       (error: unknown) => {
-        this.#readings.delete(terminalId);
+        readings.delete(terminalId);
         this.#options.onDiagnostic?.(`pane.process_info ${agent.pane_id} failed; the Bypass mark falls back to the launch session and no session rotation is followed`, error);
       },
     ).finally(() => {
-      this.#reading.delete(terminalId);
+      pending.delete(terminalId);
     });
   }
 

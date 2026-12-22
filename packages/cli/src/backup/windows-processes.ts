@@ -1,4 +1,4 @@
-import { startPowerShellScript } from "@cairn/host-service";
+import { startPowerShellScript, systemPowerShell } from "@cairn/host-service";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { connect, createServer, type Socket } from "node:net";
@@ -79,10 +79,18 @@ function realPorts(options: WindowsRunOptions): WindowsRunPorts {
   };
 }
 
+// Both starts take this path, never the invocation's bare program name, which Windows would look up through PATH.
+function resolvedPowerShell(step: string): Readonly<{ path: string }> | Readonly<{ failure: Readonly<{ step: string; message: string }> }> {
+  try { return { path: systemPowerShell() }; }
+  catch (error) { return { failure: { step, message: `could not start PowerShell: ${error instanceof Error ? error.message : String(error)}` } }; }
+}
+
 function startRunJobScript(kind: RunJobScript, jobName: string): ScriptProcess {
   const invocation = runJobScriptInvocation(kind, jobName, process.pid);
   if ("failure" in invocation) return { finished: Promise.resolve({ kind: "failed", failure: invocation.failure }), kill: () => undefined };
-  const child = startPowerShellScript(invocation.script, (argumentList) => spawn(invocation.executable, [...argumentList], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }));
+  const program = resolvedPowerShell(kind);
+  if ("failure" in program) return { finished: Promise.resolve({ kind: "failed", failure: program.failure }), kill: () => undefined };
+  const child = startPowerShellScript(invocation.script, (argumentList) => spawn(program.path, [...argumentList], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }));
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];
   child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
@@ -108,7 +116,12 @@ function startLauncher(options: WindowsRunOptions, jobName: string, pipePath: st
     options.print(`run-job-failed ${invocation.failure.step} ${invocation.failure.message}`);
     return { exited: Promise.resolve(1), kill: () => undefined };
   }
-  const child = startPowerShellScript(invocation.script, (argumentList) => spawn(invocation.executable, [...argumentList], { windowsHide: true, stdio: ["ignore", "inherit", "inherit"] }));
+  const program = resolvedPowerShell("launcher");
+  if ("failure" in program) {
+    options.print(`run-job-failed ${program.failure.step} ${program.failure.message}`);
+    return { exited: Promise.resolve(1), kill: () => undefined };
+  }
+  const child = startPowerShellScript(invocation.script, (argumentList) => spawn(program.path, [...argumentList], { windowsHide: true, stdio: ["ignore", "inherit", "inherit"] }));
   const exited = new Promise<number | null>((settle) => {
     child.on("error", () => settle(1));
     child.on("exit", (code) => settle(code));

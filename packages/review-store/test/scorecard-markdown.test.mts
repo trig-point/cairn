@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { reconcileRunningTotalsRows, renderCostPerFinding, renderPerSeatDrift, renderSeatOverlap } from "../src/index.ts";
 
+import { scorecardRosterSeatIds, scorecardSeatPool } from "../src/scorecard-seat-metadata.ts";
+
 type OracleCases<TInput> = readonly { name: string; input: TInput; expected: string }[];
 
 const cases = JSON.parse(readFileSync(new URL("./fixtures/scorecard-markdown-oracle.json", import.meta.url), "utf8")) as {
@@ -48,6 +50,38 @@ void test("reconciles stale, missing and matching scorecard rows against the pin
     const scorecard = { rounds, seats: seats.map((seat) => ({ ...rowOracle.baseSeat, ...seat })) };
     assert.deepEqual(reconcileRunningTotalsRows({ scorecard, previousDocument, retired, targetPath: rowOracle.targetPath }), expected, name);
   }
+});
+
+void test("new gateway seats have distinct scorecard ledger IDs", () => {
+  const live = [
+    ["deepseek-v4.1-flash-1214-gw", "DeepSeek V4.1 Flash 1214 (gateway)"],
+    ["kimi-k3.1-pro-gw", "Kimi K3.1 Pro (gateway)"],
+    ["minimax-m3.1-flash-gw", "MiniMax M3.1 Flash (gateway)"],
+  ] as const;
+  const retired = ["DeepSeek V4.1 Flash 1017 (gateway)", "Kimi K3 (gateway)"];
+  const roster = scorecardRosterSeatIds(true);
+  for (const id of [...live.map(([id]) => id), "deepseek-v4.1-1017-gw", "kimik3-gw"]) {
+    assert.ok(roster.includes(id), id);
+    assert.equal(scorecardSeatPool(id, true), "gateway-budget", id);
+  }
+  const previousRows = [
+    ...live.map(([, label]) => `| **${label}** | 1 | 1 | 0 | 0 | 0 | 0 | |`),
+    ...retired.map(label => `| **${label}** | 9 | 9 | 0 | 0 | 0 | 0 | |`),
+  ];
+  const result = reconcileRunningTotalsRows({
+    targetPath: rowOracle.targetPath,
+    previousDocument: ["## Running totals", ...previousRows].join("\n"),
+    retired: retired.map(label => ({ label, reason: "rotation" })),
+    scorecard: { rounds: [], seats: live.map(([seat], index) => ({
+      ...rowOracle.baseSeat, seat, reviewedRounds: index + 2, hits: index + 2,
+    })) },
+  });
+  assert.deepEqual(result.problems.map(({ code, row }) => [code, row]), retired.map(label => ["MARKDOWN_ONLY_ROW", label]));
+  assert.deepEqual(result.diff.map(({ row, change }) => [row, change]), [
+    ...live.map(([, label]) => [label, "updated"]),
+    ...retired.map(label => [label, "carried-forward"]),
+  ]);
+  assert.deepEqual(result.rowLabels.map(label => result.totals[label]?.hits), [2, 3, 4, 9, 9]);
 });
 
 void test("blocks a ledger row that would overwrite a retired published row", () => {
