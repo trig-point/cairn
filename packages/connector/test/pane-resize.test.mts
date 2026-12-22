@@ -430,3 +430,34 @@ void test("the pane's occupant is read from agent.list as terminal id plus a usa
   assert.throws(() => paneOccupantFromAgentList({ agents: "none" }, "w1:p1"), /not an array/u);
   assert.throws(() => paneOccupantFromAgentList({ agents: [{ pane_id: "w1:p1" }] }, "w1:p1"), /without a terminal id/u);
 });
+
+void test("a resize that arrives while the identity check runs is applied after the one being checked", async () => {
+  const applied: number[] = [];
+  const fires: (() => void)[] = [];
+  const checks: (() => void)[] = [];
+  const debouncer = new PaneResizeDebouncer({
+    apply: (request) => {
+      applied.push(request.columns);
+      return Promise.resolve({ kind: "applied" } as const);
+    },
+    readTerminalId: () => new Promise((resolve) => { checks.push(() => resolve("term-a")); }),
+    timer: (callback) => {
+      fires.push(callback);
+      return () => undefined;
+    },
+  });
+  const request = { paneId: "w1:p1", rows: 30, expectedTerminalId: "term-a" };
+  const first = debouncer.resize({ ...request, columns: 100 });
+  fires[0]!();
+  await new Promise((resolve) => setImmediate(resolve));
+  const second = debouncer.resize({ ...request, columns: 180 });
+  fires[1]!();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(checks.length, 1, "the second waits for the first");
+  checks[0]!();
+  await first;
+  await new Promise((resolve) => setImmediate(resolve));
+  checks[1]!();
+  await second;
+  assert.deepEqual(applied, [100, 180]);
+});

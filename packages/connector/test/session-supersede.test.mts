@@ -448,3 +448,57 @@ void test("a check that answers for an observation since renewed leaves the live
     await connector.stop();
   }
 });
+
+void test("a terminal resize drops the width an agent page's resize had recorded for the pane", async () => {
+  const dialled: FakeSocket[] = [];
+  const forgotten: string[] = [];
+  const writing = Promise.withResolvers<void>();
+  const connector = supersedeConnector(dialled, fakeObservations(), {
+    daemonClient: { request: () => Promise.resolve({ pane: { terminal_id: "term-a" } }) },
+    appliedPaneGeometry: { forget: (paneId: string) => forgotten.push(paneId), track: () => Promise.reject(new Error("a terminal is not tracked")),
+      columnsFor: () => undefined, retainOnly: () => undefined, clear: () => undefined } as never,
+    resizeDebounceMs: 0,
+    resizeSocketFactory: () => {
+      writing.resolve();
+      throw new Error("no daemon socket in this case");
+    },
+  });
+  try {
+    connector.start();
+    const control = dialled[0]!;
+    control.open();
+    control.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 }));
+    control.receive(serializeFrame({ type: "connector.fence", nodeId: CREDENTIAL.nodeId, fence: 0 }));
+    connector.daemonGenerationChanged(7);
+    control.receive(serializeFrame({ type: "connector.action.request", requestId: "resize-1", nodeId: CREDENTIAL.nodeId,
+      budgetMs: 1_000, fence: 0, daemonGeneration: 7, action: "pane.resize",
+      payload: { paneId: "w0P:p1", columns: 90, rows: 20, expectedTerminalId: "term-a" } }));
+    await writing.promise;
+    assert.deepEqual(forgotten, ["w0P:p1"]);
+  } finally {
+    await connector.stop();
+  }
+});
+
+void test("a close keeps its own reason when the identity check itself fails", async () => {
+  const dialled: FakeSocket[] = [];
+  const world = fakeObservations();
+  let reachable = true;
+  const connector = supersedeConnector(dialled, world, { daemonClient: { request: () => reachable
+    ? Promise.resolve({ pane: { terminal_id: "term-a" } })
+    : Promise.reject(new Error("Herdr feed is unavailable")) } });
+  try {
+    connector.start();
+    const control = openControl(dialled, { expectedTerminalId: "term-a" });
+    dialled[1]!.open();
+    await settle();
+    world.latest().emit({ sequence: 1, full: true, bytes: Buffer.from("BASELINE") });
+    await settle();
+    reachable = false;
+    world.latest().drop("daemon restarted");
+    await settle();
+    assert.deepEqual(failureReasons(control), ["observation of w0P:p1 closed: daemon restarted"]);
+  } finally {
+    await connector.stop();
+  }
+});

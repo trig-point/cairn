@@ -157,7 +157,7 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   // The config names no corpus: every corpus request answers no-corpus instead of reading a tree (CAI-2060).
   noCorpusConfigured?: boolean;
   paneRecentReader?: Pick<PaneRecentReader, "read">;
-  terminalView?: Pick<ReturnType<typeof createTerminalView>, "attach" | "detach" | "disconnect">;
+  terminalView?: Pick<ReturnType<typeof createTerminalView>, "attach" | "detach" | "resize" | "disconnect">;
   sessionListReader?: Pick<SessionListReader, "list">;
   transcriptReader?: TranscriptReaderPort;
   glossary?: GlossaryDefiner;
@@ -406,7 +406,8 @@ export class FeedLeaseRouterController {
         ? { kind: "unsupported" }
         : {
             kind: "handler",
-            handle: (message, context) => this.resizePane(message, context),
+            handle: (message, context) => "operatorTerminalId" in message
+              ? this.terminalView?.resize(message, context) : this.resizePane(message, context),
           },
       "lease.claim": {
         kind: "handler",
@@ -1062,7 +1063,7 @@ export class FeedLeaseRouterController {
   }
 
   private resizePane(
-    message: PaneResizeMessage,
+    message: Extract<PaneResizeMessage, { nodeId: string }>,
     context: RouterHandlerContext,
   ): void {
     const current = () => this.hasMutationCredential(context);

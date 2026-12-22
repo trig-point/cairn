@@ -247,6 +247,15 @@ such as "The terminal's pane is gone". `terminal.recent.read` (`id`) answers `te
 pane's recent rows. Each needs a live operator, checked before dispatch and on every pushed frame. A
 stream whose access ended is released at its next frame, and nothing is sent after the access ended.
 
+A terminal is resized with `pane.resize` naming `operatorTerminalId` and the geometry, answered
+`pane.resized` with the geometry the pane now holds, which after a `reverted` outcome is not the one
+asked for. The resize takes no lease and goes out under an operator grant that holds only while the
+record names the same pane and terminal, so the last page to resize wins. It waits for the machine
+fence under the deadline of agent input, clears a size an agent page stored for the pane, and the
+stream follows the answered geometry. A stream opened again after a lost connection keeps it. Two pages
+that resize within one round trip can end at the older size until the next resize. After an unconfirmed
+resize the stream keeps its size, and the page sends its size again.
+
 Non-operators get no feed row and no lease frame for an agent in a recorded pane; a lease frame whose
 pane cannot be found is withheld on a machine with a recorded terminal. A row already sent that
 becomes hidden is followed by `agent.gone`, and one visible again is sent. After an operator's sign-in

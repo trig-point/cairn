@@ -675,7 +675,8 @@ export class FleetConnector {
             ? {}
             : { socketFactory: options.resizeSocketFactory }),
         });
-        // A plain terminal has no viewer geometry to restore, so it keeps no applied record.
+        // A plain terminal has no viewer geometry to restore, so it keeps no applied record, an agent page's included.
+        if (request.expectedTerminalId !== undefined) options.appliedPaneGeometry?.forget(request.paneId);
         const tracked = request.expectedTerminalId === undefined
           ? options.appliedPaneGeometry?.track(request.paneId, request, resize) : undefined;
         const outcome = await (tracked ?? resize);
@@ -2568,13 +2569,9 @@ export class FleetConnector {
   }
 
   private async terminalRefusal(paneId: string, expected: string): Promise<string | undefined> {
-    try {
-      const current = await this.readTerminalId(paneId);
-      if (current === undefined) return "The terminal's pane is gone";
-      return current === expected ? undefined : "Another terminal holds this pane";
-    } catch (error: unknown) {
-      return error instanceof Error ? error.message : String(error);
-    }
+    const current = await this.readTerminalId(paneId);
+    if (current === undefined) return "The terminal's pane is gone";
+    return current === expected ? undefined : "Another terminal holds this pane";
   }
 
   private async refreshObservation(

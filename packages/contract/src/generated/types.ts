@@ -848,25 +848,33 @@ export type PaneAttachMessage = {
 export type PaneResizeMessage = {
   type: "pane.resize";
   requestId: string;
-  nodeId: string;
-  paneId: string;
-  epoch: number;
   geometry: {
     width: number;
     height: number;
   };
+  nodeId: string;
+  paneId: string;
+  epoch: number;
   sessionId: string;
 } | {
   type: "pane.resize";
   requestId: string;
-  nodeId: string;
-  paneId: string;
-  epoch: number;
   geometry: {
     width: number;
     height: number;
   };
+  nodeId: string;
+  paneId: string;
+  epoch: number;
   occurrenceId: string;
+} | {
+  type: "pane.resize";
+  requestId: string;
+  geometry: {
+    width: number;
+    height: number;
+  };
+  operatorTerminalId: string;
 };
 
 export type PaneDetachMessage = {
@@ -1957,8 +1965,6 @@ export type PaneResyncRequiredMessage = {
 export type PaneResizedMessage = {
   type: "pane.resized";
   requestId: string;
-  nodeId: string;
-  paneId: string;
   geometry: {
     width: number;
     height: number;
@@ -1969,6 +1975,22 @@ export type PaneResizedMessage = {
     height: number;
   } | undefined;
   confirmed?: "rows" | undefined;
+  nodeId: string;
+  paneId: string;
+} | {
+  type: "pane.resized";
+  requestId: string;
+  geometry: {
+    width: number;
+    height: number;
+  };
+  outcome?: "applied" | "reverted" | undefined;
+  requested?: {
+    width: number;
+    height: number;
+  } | undefined;
+  confirmed?: "rows" | undefined;
+  operatorTerminalId: string;
 };
 
 export type PaneDetachedMessage = {

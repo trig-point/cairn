@@ -382,6 +382,7 @@ export function holderResizePending(state: PaneMachineState, requestId: string |
 /** Whether a `pane.resized` answers this page's latest send for the pane it shows now. */
 export function resizeReplyMatches(state: PaneMachineState, message: ServerMessage): boolean {
   return message.type === "pane.resized"
+    && "paneId" in message
     && message.nodeId === state.nodeId
     && message.paneId === state.paneId
     && resizeRequestMatches(state, message.requestId);

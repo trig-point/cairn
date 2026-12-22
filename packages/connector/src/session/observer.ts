@@ -267,7 +267,9 @@ export class SessionObserver {
       );
     }, this.options.baselineTimeoutMs);
     if (this.options.refusal !== undefined) {
-      const refused = await this.options.refusal();
+      // A check that cannot be made refuses the observe: the pane may hold another terminal.
+      const refused = await this.options.refusal()
+        .catch((error: unknown) => error instanceof Error ? error.message : String(error));
       if (refused !== undefined && epochAtOpen === this.observationEpoch) this.failLoudly(refused);
       // A newer re-observe, a close or a failure has already settled this attempt's baseline.
       if (epochAtOpen !== this.observationEpoch || this.closed || this.failed) return await baseline;
@@ -383,7 +385,11 @@ export class SessionObserver {
       return;
     }
     // A shell that exits closes its observation, and only the check can say the pane is gone.
-    void refusal().then((refused) => {
+    // A check that cannot be made says nothing, so the close keeps its own reason.
+    void refusal().catch((error: unknown) => {
+      this.onDiagnostic(`terminal check after a close failed: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }).then((refused) => {
       if (epochAtOpen === this.observationEpoch) this.failLoudly(refused ?? closed);
     });
   }

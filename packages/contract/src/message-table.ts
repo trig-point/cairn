@@ -1552,14 +1552,12 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "pane.resize" },
       requestId: requestIdField,
-      nodeId: nodeIdField,
-      paneId: requiredIdentifier,
-      epoch: epochField,
       geometry: paneResizeGeometryField,
     },
     variants: [
-      { sessionId: requiredIdentifier },
-      { occurrenceId: occurrenceIdField },
+      { nodeId: nodeIdField, paneId: requiredIdentifier, epoch: epochField, sessionId: requiredIdentifier },
+      { nodeId: nodeIdField, paneId: requiredIdentifier, epoch: epochField, occurrenceId: occurrenceIdField },
+      { operatorTerminalId: terminalIdField },
     ],
   },
   "pane.detach": {
@@ -2632,13 +2630,12 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "pane.resized" },
       requestId: requestIdField,
-      nodeId: nodeIdField,
-      paneId: requiredIdentifier,
       geometry: paneResizeGeometryField,
       outcome: { kind: "enum", values: ["applied", "reverted"], optional: true },
       requested: { ...paneResizeGeometryField, optional: true },
       confirmed: { kind: "enum", values: ["rows"], optional: true },
     },
+    variants: [{ nodeId: nodeIdField, paneId: requiredIdentifier }, { operatorTerminalId: terminalIdField }],
   },
   "pane.detached": {
     direction: "server-to-client",

@@ -47,6 +47,7 @@ function world(context: TestContext) {
       sendChecks.push(() => options.beforeSend?.(() => undefined));
       sent.push({ action, payload });
       const reply = replies.get(action)?.shift() ?? { outcome: "unknown", cause: "deadline" };
+      if ((reply as Reply).outcome !== "unsupported") options.onSent?.("r");
       return Promise.resolve(reply).then((settled) => ({ requestId: "r", action, ...settled }) as never);
     },
     resolveMutations: () => undefined,
@@ -722,7 +723,12 @@ function viewWorld(context: TestContext, pane: ReturnType<typeof paneSource> = p
     targets.push(target);
     return { kind: "opened", source: pane.source, ring };
   } };
-  const view = createTerminalView({ record: state.record, authority: state.authority, paneSources, readDeadlineMs: 1_000,
+  const forgotten: string[] = [];
+  const sized: unknown[] = [];
+  const view = createTerminalView({ resizeDeadlineMs: () => 20, fenceTimer: () => () => undefined,
+    forgetSizes: (nodeId, paneId) => { forgotten.push(`${nodeId} ${paneId}`); },
+    resizeStream: (target, geometry) => { sized.push([target.sessionId, geometry]); }, record: state.record,
+    reconcile: (nodeId) => { void state.protection.reconcile(nodeId); }, authority: state.authority, paneSources, readDeadlineMs: 1_000,
     stream: { maxQueueBytes: 65_536, stalledSendTimeoutMs: 1_000, maxFrameRingBytes: 65_536, rebaselineTimeoutMs: 1_000 },
     diagnostics: () => undefined, monotonicNow: () => state.clock.now });
   const viewer = (access: Partial<RouterHandlerContext> = { operatorAuthenticated: true }) => {
@@ -754,13 +760,17 @@ function viewWorld(context: TestContext, pane: ReturnType<typeof paneSource> = p
       await handler.handle({ type: "terminal.recent.read", requestId: "s", id: "one" }, caller, 0);
       return next();
     };
+    const resize = async (width: number, height: number) => {
+      await view.resize(clientMessageSchema.parse(
+        { type: "pane.resize", requestId: "z", operatorTerminalId: "one", geometry: { width, height } }) as never, caller);
+    };
     const streaming = async () => {
       attach();
       return [await next(), await next()];
     };
-    return { hold, caller, frames, next, attach, detach, recent, streaming };
+    return { resize, hold, caller, frames, next, attach, detach, recent, streaming };
   };
-  return { ...state, view, pane, targets, viewer };
+  return { ...state, view, pane, targets, viewer, forgotten, sized };
 }
 
 void test("a terminal attach streams the recorded pane under the terminal ID and takes no lease", async (context) => {
@@ -936,4 +946,99 @@ void test("a detach after the sign-in ended releases the stream and still refuse
   page.detach();
   assert.equal((await page.next()).code, "unauthorized");
   assert.equal(state.pane.listening(), 0);
+});
+
+const sizedTo = (columns: number, rows: number) => ok({ columns, rows, outcome: "applied" });
+const resizeSent = (columns: number, rows: number) =>
+  ({ action: "pane.resize", payload: { paneId: "p1", columns, rows, expectedTerminalId: "t1" } });
+
+void test("a terminal resize takes no lease, sizes the stream and clears the sizes agent pages stored", async (context) => {
+  const state = viewWorld(context);
+  let grant: ((event: LeaseTransition) => void) | undefined;
+  state.authority.observeLeases({ onLeaseEvent: (listener) => { grant = listener; return () => undefined; } });
+  grant!({ kind: "granted", key: { nodeId: NODE, sessionId: "agent" }, ownerId: "lane", epoch: 1 });
+  state.acknowledge();
+  const before = [state.authority.inspect(NODE).fence, state.authority.holderOf(NODE, "agent")];
+  state.answer("pane.resize", sizedTo(90, 20));
+  const page = state.viewer();
+  await page.resize(90, 20);
+  assert.deepEqual(await page.next(), { type: "pane.resized", requestId: "z", operatorTerminalId: "one", geometry: { width: 90, height: 20 }, outcome: "applied" });
+  assert.deepEqual(state.sent.filter(({ action }) => action === "pane.resize"), [resizeSent(90, 20)]);
+  assert.deepEqual([state.authority.inspect(NODE).fence, state.authority.holderOf(NODE, "agent")], before);
+  assert.equal(state.leaseAuthorities.at(-1), undefined);
+  assert.deepEqual([state.forgotten, state.sized], [[`${NODE} p1`], [["terminal:one", { width: 90, height: 20 }]]]);
+});
+
+void test("two resizes in a row go out in order and leave the stream at the last size", async (context) => {
+  const state = viewWorld(context);
+  const first = Promise.withResolvers<Reply>();
+  const second = Promise.withResolvers<Reply>();
+  state.answer("pane.resize", first.promise, second.promise);
+  const page = state.viewer();
+  const one = page.resize(90, 20);
+  const two = page.resize(100, 30);
+  // The connector answers one pane's resizes in the order it got them.
+  first.resolve(sizedTo(90, 20));
+  await one;
+  second.resolve(sizedTo(100, 30));
+  await two;
+  assert.deepEqual(state.sent, [resizeSent(90, 20), resizeSent(100, 30)]);
+  assert.deepEqual(state.sized, [["terminal:one", { width: 90, height: 20 }], ["terminal:one", { width: 100, height: 30 }]]);
+});
+
+void test("only a live operator resizes a terminal, and a sign-in that ends meanwhile gets no result", async (context) => {
+  const state = viewWorld(context);
+  const lane = state.viewer({ laneNodeId: NODE });
+  await lane.resize(90, 20);
+  assert.equal((await lane.next()).code, "unauthorized");
+  assert.deepEqual(state.sent, []);
+  const held = Promise.withResolvers<Reply>();
+  state.answer("pane.resize", held.promise);
+  const access = { email: "operator", expiresAt: Number.MAX_SAFE_INTEGER };
+  const page = state.viewer({ operatorAccess: access as never });
+  const pending = page.resize(90, 20);
+  access.expiresAt = 0;
+  assert.equal(state.sendChecks.at(-1)!(), "not-authorized");
+  held.resolve(sizedTo(90, 20));
+  await pending;
+  assert.equal((await page.next()).code, "unauthorized");
+});
+
+void test("a resize that did not happen says so and leaves the stream's size", async (context) => {
+  const state = viewWorld(context);
+  state.answer("pane.resize",
+    { outcome: "refused", cause: "reply", reason: { code: "not-found" } },
+    { outcome: "unsupported", cause: "unsupported", reason: "unsupported", message: `Update Cairn on ${NODE}` },
+    lost);
+  const page = state.viewer();
+  const answers: unknown[] = [];
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await page.resize(90, 20);
+    const { code, message } = await page.next();
+    answers.push([code, message]);
+  }
+  assert.deepEqual(answers, [["not-found", "Terminal is gone"], ["internal", `Update Cairn on ${NODE}`],
+    ["delivery-unconfirmed", "Terminal resize not confirmed"]]);
+  assert.deepEqual(state.sized, []);
+});
+
+void test("a resize that never goes out keeps the size an agent page stored", async (context) => {
+  const state = viewWorld(context);
+  state.answer("pane.resize", { outcome: "unsupported", cause: "unsupported", reason: "unsupported", message: `Update Cairn on ${NODE}` });
+  const page = state.viewer();
+  await page.resize(90, 20);
+  assert.equal((await page.next()).code, "internal");
+  state.away();
+  await page.resize(90, 20);
+  assert.equal((await page.next()).code, "machine-not-connected");
+  assert.deepEqual(state.forgotten, []);
+});
+
+void test("a resize answered not found asks what became of the terminal", async (context) => {
+  const state = viewWorld(context);
+  state.answer("pane.resize", { outcome: "refused", cause: "reply", reason: { code: "not-found" } });
+  const page = state.viewer();
+  await page.resize(90, 20);
+  assert.equal((await page.next()).code, "not-found");
+  assert.equal(state.actions().at(-1), "terminal.list");
 });
