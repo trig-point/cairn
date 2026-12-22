@@ -33,6 +33,14 @@ function replyRecord(reply: CorpusRelayLocalReply): Record<string, unknown> {
 	return {type: "error", code, message, ...(corpusWriteRefusal === undefined ? {} : {corpusWriteRefusal})};
 }
 
+/** An older connector rejects the knowledge record kind, or a quiz answer's statement, before sending. */
+function rejectedAsUnknown({payload}: CorpusRelayLocalRequest, {sent, operationId, result}: CorpusRelayLocalReply): boolean {
+	if (payload.kind !== "knowledge-record" || sent || operationId !== undefined
+		|| result.outcome !== "error" || result.code !== "validation-failed") return false;
+	return result.message === "Uplink corpus relay payload field kind is not one of write, update, handoff-create, topic-proposal. Nothing was sent."
+		|| isQuizEvent(payload.statement.event) && result.message === "Invalid knowledge statement. Nothing was sent.";
+}
+
 export async function exchangeCorpusRelay(
 	target: RelayTarget,
 	request: CorpusRelayLocalRequest,
@@ -126,16 +134,7 @@ function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | C
 				finish({ok: false, sent: false, code: "legacy-corpus-relay", message: reply.result.message});
 				return;
 			}
-			if (!("type" in request) && request.payload.kind === "knowledge-record" && !reply.sent && reply.operationId === undefined
-				&& reply.result.outcome === "error" && reply.result.code === "validation-failed"
-				&& reply.result.message === "Uplink corpus relay payload field kind is not one of write, update, handoff-create, topic-proposal. Nothing was sent.") {
-				finish({ok: false, sent: false, code: KNOWLEDGE_RECORD_UPGRADE_REQUIRED, message: "Upgrade this machine's connector to record knowledge. Nothing was sent."});
-				return;
-			}
-			// A connector that records knowledge but predates quiz answers rejects the statement itself.
-			if (!("type" in request) && request.payload.kind === "knowledge-record" && isQuizEvent(request.payload.statement.event)
-				&& !reply.sent && reply.operationId === undefined && reply.result.outcome === "error" && reply.result.code === "validation-failed"
-				&& reply.result.message === "Invalid knowledge statement. Nothing was sent.") {
+			if (!("type" in request) && rejectedAsUnknown(request, reply)) {
 				finish({ok: false, sent: false, code: KNOWLEDGE_RECORD_UPGRADE_REQUIRED, message: "Upgrade this machine's connector to record knowledge. Nothing was sent."});
 				return;
 			}
