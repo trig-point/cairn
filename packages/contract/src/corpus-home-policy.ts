@@ -124,7 +124,7 @@ async function canonicalLockPath(path: string): Promise<string> {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       const parent = dirname(cursor);
-      if (parent === cursor) throw new Error("no accessible existing parent");
+      if (parent === cursor) throw new Error("no accessible existing parent", { cause: error });
       missing.unshift(basename(cursor));
       cursor = parent;
       continue;

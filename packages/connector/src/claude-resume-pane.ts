@@ -188,13 +188,13 @@ export async function resumeClaudeInPane(invocation: ClaudeInvocation, binding: 
     return 0;
   } catch (error) {
     await rm(script, { force: true });
-    if (marked !== undefined && verifiedNative) throw new AggregateError([error], "Claude resume acknowledgement unavailable.");
+    if (marked !== undefined && verifiedNative) throw new AggregateError([error], "Claude resume acknowledgement unavailable.", { cause: error });
     try {
       await marked?.disarm();
       await stopOwnedLaunch(binding, marked === undefined ? [link, script] : [marked.marker.link, marked.marker.script],
         launchPid ?? await marked?.ownerPid());
     } catch (cleanup) {
-      throw new AggregateError([error, cleanup], "Claude resume cleanup could not be verified.");
+      throw new AggregateError([error, cleanup], "Claude resume cleanup could not be verified.", { cause: cleanup });
     }
     throw error;
   } finally {

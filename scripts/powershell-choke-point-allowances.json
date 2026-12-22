@@ -2358,6 +2358,14 @@
       "arguments": "launch",
       "reason": "unpack: a parameter reaches checkReleaseInstalls; stores a PowerShell value callers can reach"
     },
+    "scripts/test-process-guard.mts#countingSync": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "countingSync: a parameter reaches record"
+    },
     "scripts/test-process-guard.mts#isolatedWindowsVariables": {
       "value": [
         ""
@@ -2367,6 +2375,45 @@
       ],
       "arguments": "launch",
       "reason": "isolatedWindowsVariables: hands out a PowerShell value; a parameter reaches a PowerShell launch"
+    },
+    "scripts/test-process-guard.mts#isPowerShell": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "isPowerShell: a parameter reaches a PowerShell string"
+    },
+    "scripts/test-process-guard.mts#judgeStarts": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "failure",
+        "notice"
+      ],
+      "arguments": "launch",
+      "reason": "judgeStarts: hands out a PowerShell value; a parameter reaches a PowerShell string; stores a PowerShell value callers can reach"
+    },
+    "scripts/test-process-guard.mts#readStartAllowances": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "readStartAllowances: hands out a PowerShell value; a parameter reaches a PowerShell launch"
+    },
+    "scripts/test-process-guard.mts#staleStartAllowances": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "data",
+      "reason": "staleStartAllowances: hands out a PowerShell value"
     }
   },
   "internal": {
@@ -2468,6 +2515,9 @@
     },
     "scripts/bootstrap-tools.mts#processListing": {
       "reason": "processListing starts PowerShell inside and hands callers data only"
+    },
+    "scripts/test-process-guard.mts#countingSpawn": {
+      "reason": "countingSpawn starts PowerShell inside and hands callers data only"
     }
   },
   "barrels": {
@@ -3207,8 +3257,8 @@
       "reason": "a PowerShell string in module scope; a PowerShell string in powershell (2); a PowerShell string in runChild (7); checkHostInstall in checkReleaseInstalls (2); checkHostInstall in rollBack; checkReleaseInstalls in unpack; checkResumes in runGo; deploy in module scope; deploy in runGo; driftAfterFailure in finishFailure; herdrListing in agentLister; herdrListing in listing; herdrReader in readHerdr; lastReadBeforeLine in runGo; listing in readAgents; listing in readHerdr; powershell in deploy; powershell in fingerprint; powershell in identity; powershell in module scope; powershell in preflight; powershell in readHerdr; powershell in register; powershell in releaseRefusedTarget; powershell in startAndCheck; powershell in stopCairnTasks; readHerdr in checkHerdr; readHerdr in checkResumes; readHerdr in driftAfterFailure (2); readHerdr in finishFailure; readHerdr in lastReadBeforeLine; readHerdr in module scope; readHerdr in readSnapshot (2); readHerdr in requireHerdrUnchanged (2); readHerdr in runGo (7); readHerdr in trackReads (3); readSnapshot in checkResumes; readSnapshot in deploy; readSnapshot in lastReadBeforeLine; readSnapshot in rollBack (2); readSnapshot in runDeployCanary; register in module scope; releaseRefusedTarget in deploy; requireHerdrUnchanged in runGo; restoreForRollback in rollBack; rollBack in module scope; rollBack in runGo; runCanaryAttempts in runDeployCanary; runChild in checkHostInstall; runChild in checkReleaseInstalls (2); runChild in deploy; runChild in herdrListing; runChild in listing; runChild in module scope (2); runChild in powershell; runChild in rollBack (2); runChild in runCanaryAttempts; runChild in trackedWork; runChild in unpack (5); runDeployCanary in module scope; runDeployCanary in runGo; runGo in module scope; saveStores in module scope; saveStores in runGo; startAndCheck in deploy; startAndCheck in restart; startAndCheck in restoreForRollback; startAndCheck in rollBack; stopCairnTasks in rollBack; stopCairnTasks in saveStores; trackedWork in restoreForRollback; trackedWork in saveStores; trackReads in preflight; unpack in module scope; unpack in runGo"
     },
     "scripts/test-process-guard.mts": {
-      "count": 4,
-      "reason": "a PowerShell string in isolatedWindowsVariables (2); isolatedWindowsVariables in installGuard (2)"
+      "count": 53,
+      "reason": "a PowerShell string in isolatedWindowsVariables (2); a PowerShell string in isPowerShell; a PowerShell string in judgeStarts (6); a PowerShell string in module scope (3); a PowerShell string in readStartAllowances (11); a PowerShell string in record; a PowerShell string in reportStarts; a PowerShell string in staleStartAllowances (2); countingSync in countStarts (3); isolatedWindowsVariables in installGuard (2); isPowerShell in record; judgeStarts in reportStarts (5); readStartAllowances in judgeStarts (8); record in counted; record in countStarts (4); record in started; reportStarts in module scope"
     },
     "scripts/windows-spawn-smoke.mts": {
       "count": 5,

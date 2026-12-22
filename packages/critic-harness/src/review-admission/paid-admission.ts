@@ -93,8 +93,8 @@ export async function withPaidReviewPermit<TResult>(window: PaidReviewWindow, ca
     await Promise.all(pending);
     try { await finish(drained); }
     catch (error) {
-      const cause = workError === undefined ? error : new AggregateError([workError, error]);
-      throw new Error("Paid review drain unverified", { cause });
+      if (workError === undefined) throw new Error("Paid review drain unverified", { cause: error });
+      throw new AggregateError([workError, error], "Paid review drain unverified", { cause: error });
     }
     if (!drained) throw new Error("Paid review drain unverified", { cause: workError });
   });

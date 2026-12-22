@@ -20,7 +20,7 @@ export function absentPathIdentity(path: string): string {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       const parent = dirname(ancestor);
-      if (parent === ancestor) throw new Error("CORPUS_PATH_UNRESOLVABLE");
+      if (parent === ancestor) throw new Error("CORPUS_PATH_UNRESOLVABLE", { cause: error });
       tail.unshift(basename(ancestor));
       ancestor = parent;
     }

@@ -210,3 +210,26 @@ it("gives a damaged log and a refused root their own codes and records the cause
 	const audit = lines.find((line) => line.includes("knowledge-log-read-failed"));
 	expect(audit).toContain("IdentityStoreCorruptionError");
 });
+
+async function assertedTerm(writtenForm: string, topicId: ReturnType<typeof mintTopicId>) {
+	const termId = mintTermId();
+	await identity({type: "term-created", termId, writtenForm, topicIds: [topicId]},
+		{type: "term-in-topic-asserted", termId, topicId});
+	return termId;
+}
+
+it("reads a topic and a term in it by the one name they share", async () => {
+	const {topicId} = await attest();
+	const termId = await assertedTerm("Raft", topicId);
+	expect(await read({topic: {name: "raft"}})).toMatchObject({status: "measured", subject: {kind: "topic", topicId}});
+	expect(await read({topic: {name: "raft"}, written_form: "Raft"}))
+		.toMatchObject({status: "measured", subject: {kind: "term-in-topic", termId, topicId}});
+});
+
+it("reads a name only a term holds as an unknown topic and says which topic holds the term", async () => {
+	const paxos = topicCreated("Paxos");
+	await identity(paxos);
+	await assertedTerm("ballot", paxos.topicId);
+	expect(await read({topic: {name: "Ballot"}}))
+		.toEqual({status: "no-data", reason: "unknown-topic", message: "Ballot is a term in topic Paxos"});
+});

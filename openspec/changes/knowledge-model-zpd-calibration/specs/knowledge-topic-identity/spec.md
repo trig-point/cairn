@@ -97,8 +97,14 @@ It MUST NOT return a nearest match, MUST NOT choose among candidates by insertio
 implicit rule, and MUST NOT report an ambiguity as unknown.
 
 A two-way result silently violates this spec, because one surface form can name both a topic and a
-term, and two entities can collide on an alias. Reporting either case as unknown sends it to placement,
-which would mint a duplicate of something the store already holds.
+term, and two entities can collide on an alias. Reporting either case as unknown to a caller that
+stated no kind hides what the store holds, so placement could not tell the operator about it.
+
+A topic name MAY match a term. A caller that states a kind SHALL consider only candidates of that
+kind: one is a match, several are ambiguous, and none is unknown for that kind. For a caller that
+says "topic", a name only a term holds means that no topic has this name, and creating one mints no
+duplicate, because a topic and a term are different entities. A caller that says "term" looks only at
+terms, within its topic. A caller that states no kind still receives every candidate.
 
 #### Scenario: Two surface forms, one topic
 - **WHEN** two different surface forms of one subject are recorded
@@ -108,8 +114,13 @@ which would mint a duplicate of something the store already holds.
 - **WHEN** a name resolves to no known topic or term
 - **THEN** the resolver reports unknown, which is the trigger for placement
 
+#### Scenario: A caller states the kind
+- **WHEN** a surface form names one topic and also a term, and the caller asks for a topic
+- **THEN** the topic is the match and the term does not block it
+- **AND** a caller asking for a term receives the term and not the topic
+
 #### Scenario: One surface names both a topic and a term
-- **WHEN** a surface form resolves to both a topic and a term
+- **WHEN** a surface form resolves to both a topic and a term and the caller states no kind
 - **THEN** the resolver reports ambiguous with both candidates
 - **AND** does not report unknown and does not pick one
 

@@ -477,7 +477,7 @@ export function createSystemdUserServiceManager(options: SystemdUserServiceOptio
     } catch (error) {
       // Keep the pending definition readable while systemd may still cache it.
       const restored = await writeUnitFiles(name, installed.texts);
-      if (restored !== undefined) throw new AggregateError([error, new Error(restored.message)], "unit cleanup and definition recovery failed");
+      if (restored !== undefined) throw new AggregateError([error, new Error(restored.message)], "unit cleanup and definition recovery failed", { cause: error });
       throw error;
     }
     const gone = deleted ?? (await confirmGone(name));

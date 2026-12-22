@@ -115,6 +115,27 @@ export const fixtureProofs: FixtureProof[] = [
     productionPaths: ["packages/host-service/src/windows-private-publication.ts", "scripts/check-eslint-rule-fixtures.mts"],
   },
   {
+    fileName: "no-swallowed-error.mts",
+    ruleId: "cairn/no-swallowed-error",
+    expectedSeverity: "error",
+    expectedHits: 3,
+    productionPaths: ["packages/cli/src/corpus-init.ts", "apps/web/src/app/auth.ts", "scripts/ci-lint.mts"],
+  },
+  {
+    fileName: "preserve-caught-error.mts",
+    ruleId: "preserve-caught-error",
+    expectedSeverity: "error",
+    expectedHits: 1,
+    productionPaths: ["packages/cli/src/corpus-init.ts", "apps/web/src/app/auth.ts", "scripts/ci-lint.mts"],
+  },
+  {
+    fileName: "preserve-caught-error-accepted.mts",
+    ruleId: "preserve-caught-error",
+    expectedSeverity: "error",
+    expectedHits: 0,
+    control: { ruleSetting: ["error", { requireCatchParameter: true }], expectedHits: 1 },
+  },
+  {
     fileName: "windows-hide-child-process.mts",
     ruleId: "cairn/windows-hide-child-process",
     expectedSeverity: "error",

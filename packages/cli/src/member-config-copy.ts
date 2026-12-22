@@ -17,7 +17,7 @@ export async function readOptionalBytes(path: string): Promise<Buffer | undefine
   try { return await readFile(path); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw new Error(`cannot read ${path}`);
+    throw new Error(`cannot read ${path}`, { cause: error });
   }
 }
 

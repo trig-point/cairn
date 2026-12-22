@@ -291,7 +291,7 @@ async function releaseLockOnProbeFailure(results: readonly PromiseSettledResult<
     try {
       await nodeLock.release();
     } catch (releaseError: unknown) {
-      throw new AggregateError([error, releaseError], "connector startup probe failed and could not release its node lock");
+      throw new AggregateError([error, releaseError], "connector startup probe failed and could not release its node lock", { cause: releaseError });
     }
     throw error;
   }

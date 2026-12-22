@@ -1,13 +1,6 @@
 import { corpusDocumentHref } from "@cairn/contract";
 import { SANITIZE_SCHEMA } from "../../shared/markdownSanitize.ts";
-
-interface TreeNode {
-  type: string;
-  tagName?: string;
-  value?: string;
-  properties?: Record<string, unknown>;
-  children?: TreeNode[];
-}
+import { applyTextRules, DEFINITION, WEB_ADDRESS, type TextPart, type TextRule, type TreeNode } from "./textRules.ts";
 
 // A one-letter scheme such as `C:` parses as a scheme too, so a Windows drive path is never in this set.
 const OPENABLE_PROTOCOLS: ReadonlySet<string> = new Set(["http:", "https:", "mailto:"]);
@@ -115,7 +108,6 @@ const TRAILING_PUNCTUATION = /[)"'>\]},;:!?.`]+$/;
 const MARKDOWN_PATH = /^(.+?\.md)(?:#([^#]*)|:\d+(?::\d+)?)?$/i;
 const DRIVE_START = /^[A-Za-z]:/;
 const CORPUS_MARKDOWN_PATH = /^(?:_global|_topics)\/(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*[A-Za-z0-9][A-Za-z0-9._-]*\.[mM][dD]$/u;
-const RAW_LINK_OR_CODE_TAG = /^<(\/?)(a|code|pre)(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>$/iu;
 
 function bareCorpusPath(path: string): string | undefined {
   const relativePath = path.replace(/^\.\/+/, "");
@@ -140,13 +132,8 @@ function bareTarget(core: string, inCode: boolean): ChatPathTarget | null {
   return fragment === undefined || fragment === "" ? { path } : { path, fragment };
 }
 
-function textNode(value: string): TreeNode {
-  return { type: "text", value };
-}
-
-function wrappedBarePaths(value: string, inCode: boolean): TreeNode[] | null {
-  const pieces: TreeNode[] = [];
-  let plainFrom = 0;
+function barePaths(value: string, inCode: boolean): TextPart[] {
+  const parts: TextPart[] = [];
   for (const token of value.matchAll(/\S+/g)) {
     const leading = LEADING_PUNCTUATION.exec(token[0])?.[0].length ?? 0;
     const trailing = TRAILING_PUNCTUATION.exec(token[0].slice(leading))?.[0].length ?? 0;
@@ -155,66 +142,22 @@ function wrappedBarePaths(value: string, inCode: boolean): TreeNode[] | null {
     if (target === null) {
       continue;
     }
-    const coreStart = token.index + leading;
-    if (coreStart > plainFrom) {
-      pieces.push(textNode(value.slice(plainFrom, coreStart)));
-    }
-    const children = [textNode(core)];
+    const start = token.index + leading;
+    const children = [{ type: "text", value: core }];
     const corpusPath = inCode ? undefined : bareCorpusPath(target.path);
-    pieces.push(corpusPath !== undefined
-      ? { type: "element", tagName: "a", properties: { href: corpusDocumentHref(corpusPath) }, children }
-      : { type: "element", tagName: "span", properties: pathProperties(target), children });
-    plainFrom = coreStart + core.length;
+    parts.push({
+      start,
+      end: start + core.length,
+      node: corpusPath !== undefined
+        ? { type: "element", tagName: "a", properties: { href: corpusDocumentHref(corpusPath) }, children }
+        : { type: "element", tagName: "span", properties: pathProperties(target), children },
+    });
   }
-  if (pieces.length === 0) {
-    return null;
-  }
-  if (plainFrom < value.length) {
-    pieces.push(textNode(value.slice(plainFrom)));
-  }
-  return pieces;
+  return parts;
 }
 
-function closedRawTags(children: TreeNode[]): Map<number, number> {
-  const open: { name: string; index: number }[] = [];
-  const pairs = new Map<number, number>();
-  for (const [index, child] of children.entries()) {
-    if (child.type !== "raw" || child.value === undefined) continue;
-    const match = RAW_LINK_OR_CODE_TAG.exec(child.value);
-    if (match?.[2] === undefined) continue;
-    const name = match[2].toLowerCase();
-    if (match[1] !== "/") {
-      if (!child.value.endsWith("/>")) open.push({ name, index });
-      continue;
-    }
-    const opening = open.at(-1);
-    if (opening?.name !== name) continue;
-    open.pop();
-    pairs.set(opening.index, index);
-  }
-  return pairs;
-}
-
-function wrapBarePaths(node: TreeNode, inCode: boolean): void {
-  if (node.children === undefined) return;
-  const pairs = closedRawTags(node.children);
-  let rawUntil = -1;
-  node.children = node.children.flatMap((child, index) => {
-    if (index <= rawUntil) return [child];
-    rawUntil = pairs.get(index) ?? -1;
-    if (child.type === "text" && typeof child.value === "string") {
-      return wrappedBarePaths(child.value, inCode) ?? [child];
-    }
-    if (child.type === "element") {
-      // A link's label and a code block keep their text as written.
-      if (child.tagName === "a" || child.tagName === "pre" || child.properties?.["dataChatLocalLink"] !== undefined) {
-        return [child];
-      }
-      wrapBarePaths(child, inCode || child.tagName === "code");
-    }
-    return [child];
-  });
-}
+// Order decides: the first rule that matches a piece of text keeps it, and links come before definitions.
+const CHAT_TEXT_RULES: readonly TextRule[] = [WEB_ADDRESS, { kind: "parts", in: "both", find: barePaths }, DEFINITION];
 
 function replaceLocalLinks(node: TreeNode): void {
   if (node.children === undefined) {
@@ -238,12 +181,13 @@ function replaceLocalLinks(node: TreeNode): void {
 /**
  * A rehype plugin: a link the browser cannot open, such as a path on the agent's machine, becomes
  * its label as plain text with the path as its tooltip, so it never leads to the plane's own origin.
- * Each local path, linked or bare, is marked with the path and heading it names.
+ * Each local path, linked or bare, is marked with the path and heading it names, and the rest of the
+ * text rules apply here too.
  */
 export function rehypeLocalLinksAsText(): (tree: TreeNode) => void {
   return (tree) => {
     replaceLocalLinks(tree);
-    wrapBarePaths(tree, false);
+    applyTextRules(tree, CHAT_TEXT_RULES);
   };
 }
 

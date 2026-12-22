@@ -6,6 +6,7 @@ export {
 export {normalizeSurfaceForm} from "./normalization.ts";
 
 export {
+  describeTermMatch,
   findTopicByCorpusSlug,
   isTermId,
   isTopicId,
@@ -15,11 +16,14 @@ export {
   parseTermId,
   parseTopicId,
   resolveSurfaceForm,
+  resolveSurfaceFormAs,
   type AmbiguousResolution,
   type IdentityRecord,
   type IdentityState,
+  type KindResolution,
   type MatchResolution,
   type ResolutionCandidate,
+  type ResolutionKind,
   type ResolutionResult,
   type TermId,
   type TermInTopic,
