@@ -18,6 +18,7 @@ import {
   dropUnreachable,
   FleetCount,
   FleetRail,
+  TerminalGroup,
   newGroupMenuItem,
   useNewGroupClosesWithPage,
   preSessionNavigator,
@@ -183,6 +184,7 @@ export function SpawnPage(): React.JSX.Element {
           rows={visibleSnapshot.agents}
           renderStuckActions={stuckRailActions(visibleSnapshot.feeds)}
           renderRowShell={railRowShell(visibleSnapshot.feeds)}
+          terminals={<TerminalGroup feeds={visibleSnapshot.feeds} />}
           railNotices={<RestartNotices rows={visibleSnapshot.agents} />}
           railGroups={railGroups}
           pinnedMachines={pinnedMachineNames(visibleSnapshot.feeds)}

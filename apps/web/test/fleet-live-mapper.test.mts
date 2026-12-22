@@ -639,8 +639,7 @@ void test("machine command revisions survive unrelated statuses and clear explic
 });
 
 void test("a feed keeps the terminal support it was told of until the connection drops", () => {
-  const parsed = parseServerMessage({ type: "agent.feed.status", nodeId: "mac", status: "feed-available",
-    actionCapabilities: ["pane.input"], terminals: true });
+  const parsed = parseServerMessage({ ...feedStatus("member-a", "feed-available"), actionCapabilities: ["pane.input"], terminals: true });
   assert.equal(parsed.type, "agent.feed.status");
   const source = new LiveFleetSource({ now: () => firstObservedAt });
   source.receive(parsed);

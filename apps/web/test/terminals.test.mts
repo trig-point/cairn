@@ -7,17 +7,22 @@ import { clientMessageSchema, parseServerMessage, type ClientMessage } from "@ca
 
 import { createTerminalTransport } from "../src/features/transport/terminals.ts";
 import { createTerminalAttempt } from "../src/features/spawn/terminalAttempt.ts";
+import type { TerminalClient } from "../src/shared/fleet/terminals.ts";
 import type { TerminalFormProps } from "../src/features/spawn/components/TerminalForm.tsx";
 import type { FleetSnapshot, MachineFeed } from "../src/shared/fleet/model.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 let formModule!: { TerminalForm: ComponentType<TerminalFormProps> };
+let groupModule!: typeof import("../src/features/fleet/components/TerminalGroup.tsx");
+let contextModule!: typeof import("../src/shared/fleet/terminals.ts");
 
 before(async function loadTerminalComponents() {
-  [formModule] = await loadWebSsrModules([
+  [formModule, groupModule, contextModule] = await loadWebSsrModules([
     "/src/features/spawn/components/TerminalForm.tsx",
-  ]) as [{ TerminalForm: ComponentType<TerminalFormProps> }];
+    "/src/features/fleet/components/TerminalGroup.tsx",
+    "/src/shared/fleet/terminals.ts",
+  ]) as [typeof formModule, typeof groupModule, typeof contextModule];
 }, { timeout: WEB_TEST_HANG_CEILING_MS });
 
 const ROW = { id: "one", nodeId: "mac", folder: "/work/build", label: "build", openedAt: 1, state: "open",
@@ -125,4 +130,38 @@ void test("a retry after a lost reply uses the same ID, and the next terminal a 
   assert.deepEqual(opens.map((message) => message.id), ["id-1", "id-1", "id-2", "id-3"]);
   assert.ok(opens.every((message) => !("label" in message)));
   transport.disconnect();
+});
+
+const renderGroup = (client: TerminalClient): string => renderToStaticMarkup(createElement(contextModule.TerminalProvider,
+  { value: client }, createElement(groupModule.TerminalGroup, { feeds: [feed({})] })));
+
+void test("a signed-out viewer gets no Terminals group", () => {
+  const { client, receive, listRequest } = connected();
+  assert.equal(renderGroup(client), "");
+  receive({ type: "error", requestId: listRequest.requestId, code: "unauthorized", message: "Operator sign-in required" });
+  assert.equal(renderGroup(client), "");
+});
+
+void test("a rail row shows label, machine and opening, and builds no agent route", () => {
+  const { client, list } = connected();
+  const unopened = { id: "two", nodeId: "mac", folder: "/work/logs", label: "logs", openedAt: 2, state: "pending" };
+  list(ROW, unopened);
+  const markup = renderGroup(client);
+  assert.match(markup, />build<.*>m1<.*>logs<.*>m1 · opening</su);
+  assert.doesNotMatch(markup, /href=|\/agents\//u);
+  assert.equal([...markup.matchAll(/<button[^>]*disabled=""/gu)].length, 1);
+});
+
+void test("a closed terminal leaves the rail", () => {
+  const { client, list } = connected();
+  list(ROW);
+  assert.ok(renderGroup(client).includes(">build<"));
+  list();
+  assert.equal(renderGroup(client), "");
+});
+
+void test("closing asks first, in the row's place", () => {
+  const asking = renderToStaticMarkup(createElement(groupModule.TerminalRow,
+    { terminal: ROW, machineName: "m1", confirming: true, problem: undefined, onAsk: () => undefined, onClose: () => undefined, onCancel: () => undefined }));
+  assert.match(asking, />Close build\?<.*>Close<.*>Cancel</su);
 });

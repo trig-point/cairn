@@ -49,4 +49,6 @@ export interface FleetRailProps {
   railNotices?: React.ReactNode;
   /** The row at the rail's top that goes back to the fleet overview. */
   overviewRow?: React.ReactNode;
+  /** The operator's plain terminals, listed after the agent groups. */
+  terminals?: React.ReactNode;
 }
