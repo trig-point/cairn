@@ -3,7 +3,7 @@
 - [x] 1.1 Scaffold `packages/knowledge-model` as `@cairn/knowledge-model`, following the `@cairn/fleet-settings` layout. Landed in PR #582, merge f3ffb8f. Barrel is empty by design; the one test asserts that and was mutation-verified red before being trusted, because `node --test` exits 0 on an unmatched glob.
 - [x] 1.2 Identity: topics and terms in one space, familiarity keyed to a term-in-topic pair, topics joined to the corpus topic slugs the research and review surfaces already use. Landed in PR #593, merge verified on main by content check. Four approach-gate rounds preceded it; the last ended NO-CONSENSUS on verdict lines only and was resolved by writing the membership event grammar down (PR #590) rather than by a fifth round. Six guards were mutation-verified red before being trusted.
 - [x] 1.3 Retired. The seed (PR #597 in aidb-standalone) did not move into Cairn; host-minted identities replace it, so no topic or term is created ahead of a real observation.
-- [ ] 1.4 Decide whether a topic name can match a term and state the rule in the identity and recording specs, and apply it in the recorder and in `knowledge_read`.
+- [x] 1.4 Decide whether a topic name can match a term and state the rule in the identity and recording specs, and apply it in the recorder and in `knowledge_read`. Landed in PR #163, merged as `054e7c838`.
 
 ## 2. Store
 
@@ -90,7 +90,7 @@ guessed here.
     {"task": "4.1", "ticket": "CAI-1164", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none"},
     {"task": "4.2", "ticket": "CAI-1165", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none"},
     {"task": "4.3", "ticket": "CAI-1172", "noPr": null, "dependsOn": ["4.2"], "complexity": "standard", "gate": "none"},
-    {"task": "4.4", "ticket": "CAI-1173", "noPr": null, "dependsOn": ["3.1", "1.4"], "complexity": "standard", "gate": "none"},
+    {"task": "4.4", "ticket": "CAI-1173", "noPr": null, "dependsOn": ["3.1", "1.4", "5.1", "5.2"], "complexity": "standard", "gate": "none"},
     {"task": "5.1", "ticket": "CAI-1166", "noPr": null, "dependsOn": ["3.1", "1.4"], "complexity": "standard", "gate": "none"},
     {"task": "5.2", "ticket": "CAI-1167", "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": "none"}
   ]
