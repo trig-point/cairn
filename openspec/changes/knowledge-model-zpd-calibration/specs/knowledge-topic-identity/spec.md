@@ -208,7 +208,8 @@ The log SHALL carry exactly these events and no others, each carrying the fields
 | event | carries | effect on the fold |
 |---|---|---|
 | `topic-created` | topic id, display name, surface forms, corpus slug or null | creates the topic; a duplicate id fails loudly |
-| `topic-joined` | topic id, corpus slug or null | sets or clears that topic's corpus slug, subject to the uniqueness rule above. The **only** event that mutates a topic |
+| `topic-joined` | topic id, corpus slug or null | sets or clears that topic's corpus slug, subject to the uniqueness rule above |
+| `topic-named` | topic id, one surface form as written | adds that form to the topic's names |
 | `term-created` | term id, written form, a non-empty topic id list | creates the term with that list frozen; a duplicate id fails loudly |
 | `term-in-topic-asserted` | term id, topic id | adds the pair to the membership union; rejected if the topic is absent from the term's frozen list, or if the pair is already tombstoned |
 | `term-in-topic-tombstoned` | term id, topic id | marks that pair inactive; terminal |
@@ -222,20 +223,51 @@ whole-record replacement. No fold step may remove an id.
 Stating the rule without the grammar is what let the previous revision undo itself. The spec said
 membership was append-only or tombstone-only, and the design still carried a topic list on the term
 that a later record could rewrite, so the rule held in prose and the mechanism defeated it. A closed
-event list is what makes the rule checkable: any write that is not one of these five is rejected, and
+event list is what makes the rule checkable: any write that is not one of these six is rejected, and
 there is no path by which a membership disappears.
 
-Adding a sixth event is a spec change, deliberately. The grammar is small because V1's callers are
+Only `topic-joined` and `topic-named` change a topic after it is created. A host older than
+`topic-named` cannot load a log that holds one, so the release that adds the event ships before
+anything writes it, and that release is the oldest a host can go back to afterwards.
+
+Adding a seventh event is a spec change, deliberately. The grammar is small because V1's callers are
 small, and the store interface below is what keeps growing it cheap.
 
 #### Scenario: An event outside the grammar
-- **WHEN** a record whose type is not one of the five is appended or encountered at load
+- **WHEN** a record whose type is not one of the six is appended or encountered at load
 - **THEN** it fails loudly rather than being skipped
 
 #### Scenario: A later event cannot remove a membership
 - **WHEN** the log is folded over every event for a term
 - **THEN** each asserted membership is present unless a tombstone applies to it
 - **AND** no event replaces the membership set wholesale
+
+### Requirement: A topic's name belongs to one topic when it is written
+A write that gives a topic a name SHALL be refused when another topic already answers to the same
+normalized form. This covers the display name and surface forms of `topic-created` and the form of
+`topic-named`, and the refusal carries the other topic's id and name. Terms never take part: a topic
+may share a name with a term.
+
+The rule applies when the append is planned, not when the log is folded. Two topics that already share
+a name still load, and that name reads as ambiguous. Refusing at load would make the whole log
+unreadable over a name.
+
+Naming a topic with a form it already holds, its display name included, SHALL append nothing and
+report that the name was already recorded, once the line that holds it is synced. A name MUST NOT be
+removed in V1, so the operator is told that before he confirms one.
+
+#### Scenario: Another topic holds the name
+- **WHEN** a new topic, or a new name for a topic, uses a form another topic answers to
+- **THEN** the write is refused with that topic's id and name
+- **AND** nothing is appended
+
+#### Scenario: The topic already has the name
+- **WHEN** a confirmed name is sent again after a lost reply
+- **THEN** the write reports that the name was already recorded and appends nothing
+
+#### Scenario: An older log holds a collision
+- **WHEN** the log already holds two topics with one name
+- **THEN** it loads, and that name reads as ambiguous
 
 ### Requirement: Storage sits behind a store interface
 Identity persistence SHALL sit behind a minimal store interface of load and append, so the on-disk

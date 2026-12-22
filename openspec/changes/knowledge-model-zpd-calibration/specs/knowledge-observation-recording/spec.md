@@ -442,7 +442,7 @@ evidence, because error detection is task-specific.
 ### Requirement: Per-topic calibration is stored forward-only control state
 Each topic SHALL have stored calibration control with one forward transition from `uncalibrated` to
 `calibrated`. This control state is not derived from the observation log and lives outside both the
-identity event grammar and the observation event grammar. The identity grammar MUST NOT gain a sixth
+identity event grammar and the observation event grammar. The identity grammar MUST NOT gain an
 identity event for calibration.
 
 The write path MUST read this control to stamp the calibration era and to perform the exit. The read
@@ -682,7 +682,76 @@ the same id can only retrieve a retained relay result.
 - **WHEN** the same confirmed statement is submitted again under a new operation id
 - **THEN** the recorder returns the existing source id and appends nothing
 
+### Requirement: A read can list the topics
+`knowledge_read` SHALL accept `list_topics`. With it set, the reply carries up to 200 topics sorted by
+name, each with its id, name, corpus slug and other names, within a fixed byte limit, and the number
+left out. The host does not rank them. A host with no knowledge log answers with an empty list.
+
+The same reply SHALL carry every term the subject matches, with the topics each is active in, whatever
+the topic outcome is, and the names of matched, ambiguous and conflicting topics beside their ids.
+Every listed name and note is redacted. A read without `list_topics` is unchanged.
+
+#### Scenario: An unknown subject
+- **WHEN** an agent reads a subject no topic answers to and asks for the list
+- **THEN** the reply says the subject is unknown and carries the topics by name
+
+#### Scenario: A subject that is a topic and a term
+- **WHEN** the subject matches one topic and also a term
+- **THEN** the reply carries the topic's estimate and the term with its topics
+
+### Requirement: A name is recorded without a level
+The host SHALL expose `knowledge_name_topic`, which writes identity events only and never an
+observation. It takes a name and exactly one of two actions: add the name to a topic given by id, or
+create a topic, with an optional corpus slug and other names. Both actions accept only what the
+operator confirmed. This is what leaves a topic at `NO_DATA` when he declines the quiz.
+
+Creating checks its own identity: a retry succeeds without writing only when one topic already holds
+the same name, slug and every other name. Any other match is refused. A `knowledge_record` statement
+that matches a topic but brings names the topic does not hold is refused too, so a success receipt
+never hides a lost name.
+
+The receipt carries the topic id and whether it was already recorded. It is separate from the
+statement receipt. The unsafe-text scan covers every input string.
+
+#### Scenario: The operator picks an existing topic
+- **WHEN** he confirms that the subject is an existing topic
+- **THEN** the name is added to that topic and no observation is appended
+
+#### Scenario: Creating the same topic twice
+- **WHEN** a confirmed creation is sent again with the same name, slug and other names
+- **THEN** the receipt names the first topic and nothing is appended
+
+#### Scenario: Creating a topic that partly exists
+- **WHEN** a creation's slug belongs to a topic that does not hold its name
+- **THEN** it is refused and nothing is appended
+
+### Requirement: Quiz answers are recorded with their question
+`knowledge_record` SHALL accept `answered-question` and `prompted-elaboration` for a topic, in a
+`calibration-run` context only. `attested` and `level-lowered` stay in a `conversation-session`
+context only. The context reference keeps the form `<harness>:<session id>`; the question inside the
+evidence keeps one session's answers apart.
+
+A quiz answer's evidence SHALL be the question, the operator's answer and the reason for the level.
+The host joins them into the stored evidence with one fixed template. `answered-question` records
+`new` or `encountered`; `prompted-elaboration` records `encountered` or `follows`. The host stamps
+`placementFloor` and the caller cannot send it. The audit log names the source as `live`.
+
+#### Scenario: A quiz answer in the wrong context
+- **WHEN** a quiz answer arrives in a `conversation-session` context, or an attestation in a
+  `calibration-run` context
+- **THEN** it is refused and nothing is appended
+
+#### Scenario: A quiz answer without its question
+- **WHEN** a quiz answer leaves out the question, the answer or the reason
+- **THEN** it is refused, naming the missing field
+
 ### Requirement: Forwarding checks knowledge recorder capability on both relay legs
+Listing topics, naming a topic and recording a quiz answer each have their own hello flag, checked on
+both legs when a request uses them. A plain read and a plain statement keep working with an older
+component. A refusal is `knowledge-read-upgrade-required` for the list and
+`knowledge-record-upgrade-required` for the other two, including when an older connector rejects the
+new request as malformed.
+
 Before sending a member's `knowledge_record` request, the relay SHALL check a hello capability
 flag on both the sidecar and canonical-host connector legs. Each check MUST establish support
 on the other end of that leg. If either lacks support, refuse with `knowledge-record-upgrade-required`
