@@ -487,8 +487,8 @@ async function prepareModelGatewayInstall(inputs: GatewayPreflightInputs, plan: 
 
 async function checkCliproxyOwnership(inputs: GatewayPreflightInputs, plan: ModelGatewayPlan): Promise<string | undefined> {
   if (!plan.balancers.includes("gemini")) return undefined;
-  const { assertCliproxyDebugSafe, cliproxyDeadline, CLIPROXY_DEBUG_REFUSAL } = await import("@cairn/host-service/cliproxy-management");
-  try { assertCliproxyDebugSafe(); } catch { return CLIPROXY_DEBUG_REFUSAL; }
+  const { cliproxyDeadline, CLIPROXY_DEBUG_REFUSAL } = await import("@cairn/host-service/cliproxy-management");
+  if (!await cliproxyDebugSafe()) return CLIPROXY_DEBUG_REFUSAL;
   const { adapter, record, signal } = inputs;
   const target = plan.cliproxy;
   const digest = await verifyPinnedImageDigest(adapter, target.image, true);
