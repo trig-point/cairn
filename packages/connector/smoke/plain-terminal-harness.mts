@@ -66,7 +66,10 @@ export async function startHarness() {
   control.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: NODE_ID, fence: 0 }));
   control.receive(serializeFrame({ type: "connector.fence", nodeId: NODE_ID, fence: 0 }));
   const frames = (socket: FakeSocket): Frame[] => socket.sent.map((text) => JSON.parse(text) as Frame);
-  if (await waitFor(() => generation) === undefined) throw new Error("Herdr's event feed did not open");
+  if (await waitFor(() => generation) === undefined) {
+    await fleet.stop();
+    throw new Error("Herdr's event feed did not open");
+  }
 
   async function action(name: string, payload: Frame): Promise<Reply> {
     const requestId = randomUUID();

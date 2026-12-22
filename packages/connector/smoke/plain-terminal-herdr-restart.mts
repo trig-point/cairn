@@ -22,9 +22,10 @@ type Row = Record<string, unknown>;
 export async function restartRun(argv: readonly string[], host: string, platform: NodeJS.Platform = process.platform,
   load: () => Promise<Harnesses> = () => import("./plain-terminal-harness.mts")): Promise<number> {
   const flag = argv.indexOf("--test-machine");
-  if (platform === "win32" || flag === -1 || argv[flag + 1] !== host) {
+  const unknown = argv.some((arg, index) => index % 2 === 0 && arg !== "--test-machine" && arg !== "--server-pid");
+  if (platform === "win32" || unknown || flag === -1 || argv[flag + 1] !== host) {
     process.stderr.write(platform === "win32" ? "Refused: this run is for macOS and Linux only.\n"
-      : "Refused: pass --test-machine with this test machine's hostname. This stops Herdr and ends every pane.\n");
+      : "Refused: pass only --test-machine <this hostname> and --server-pid <pid>. This stops Herdr and ends every pane.\n");
     return 2;
   }
   const { startHarness, waitFor } = await load();
@@ -53,8 +54,8 @@ export async function restartRun(argv: readonly string[], host: string, platform
     if (reply.result === undefined) throw new Error(`terminal.open: ${JSON.stringify(reply.reason)}`);
     return reply.result as Pane;
   };
-  const renamed = "cairn-smoke-renamed";
   const id = randomUUID();
+  const renamed = `cairn-smoke-renamed-${id}`;
   const before = await withHarness(async (harness) => {
     const plain = await openTerminal(harness, id);
     const other = await openTerminal(harness, randomUUID());
@@ -95,4 +96,4 @@ export async function restartRun(argv: readonly string[], host: string, platform
   return 0;
 }
 
-if (import.meta.main) process.exitCode = await restartRun(process.argv, hostname());
+if (import.meta.main) process.exitCode = await restartRun(process.argv.slice(2), hostname());
