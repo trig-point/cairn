@@ -8,7 +8,7 @@ import type { RouterDispositionTable, RouterHandlerContext } from "./router/rout
 type Groups = FleetRailGroupsSnapshotMessage["groups"];
 
 type Feed = Pick<FeedConsumer, "getRoster" | "absenceProvenFor" | "onRosterComplete">;
-type Memory = Readonly<{ id: string; node: string; name: string; former?: string | undefined; replaced: readonly string[] }>;
+type Memory = Readonly<{ id: string; node: string; name?: string | undefined; former?: string | undefined; replaced: readonly string[] }>;
 /** What the host remembers is keyed by member ID and never leaves the host. */
 type Stored = Readonly<{ groups: Groups; memory: Map<string, Memory> }>;
 
@@ -43,6 +43,15 @@ function followSuccessors(incoming: Groups, stored: Stored): Groups {
   return incoming.map(group => ({ ...group, memberIds: group.memberIds.map(follow) }));
 }
 
+/** A name on a machine belongs to the member that held it last, so every other member there gives it up. */
+function releaseName(memory: Map<string, Memory>, holder: string, node: string, name: string): void {
+  for (const other of memory.values()) {
+    if (other.id === holder || other.node !== node || (other.name !== name && other.former !== name)) continue;
+    memory.set(other.id, { ...other, name: other.name === name ? undefined : other.name,
+      former: other.former === name ? undefined : other.former });
+  }
+}
+
 /** Records each listed member's machine and name, then gives a free member's place to the agent now under its name. */
 function followRoster({ groups, memory }: Stored, feed: Feed): Stored {
   const listed = new Map(feed.getRoster().flatMap(({ nodeId, message }) =>
@@ -55,22 +64,23 @@ function followRoster({ groups, memory }: Stored, feed: Feed): Stored {
     const agent = listed.get(id);
     if (agent?.name === undefined) continue;
     const known = memory.get(id);
-    const former = known === undefined || known.name === agent.name ? known?.former : known.name;
+    // A former name stays on the machine where it was held.
+    const former = known?.node !== agent.node ? undefined
+      : known.name === agent.name ? known.former : known.name ?? known.former;
     memory.set(id, { id, node: agent.node, name: agent.name, former, replaced: known?.replaced ?? [] });
+    releaseName(memory, id, agent.node, agent.name);
   }
   const newcomers = [...listed.values()].filter(agent => agent.topLevel && !members.has(agent.id));
   const successors = new Map<string, string>();
   for (const { id, node, name } of newcomers) {
     if (name === undefined || newcomers.some(other => other.id !== id && other.node === node && other.name === name)) continue;
-    const free = [...members].flatMap(member => memory.get(member) ?? []).filter(known => {
-      if (known.node !== node) return false;
+    const match = [...members].flatMap(member => memory.get(member) ?? []).find(known => {
+      if (known.node !== node || (known.name !== name && known.former !== name)) return false;
       const holder = listed.get(known.id);
       if (holder === undefined) return feed.absenceProvenFor(node);
       return holder.name !== undefined && holder.name !== name;
     });
-    const named = free.filter(known => known.name === name);
-    const [match, ...others] = named.length > 0 ? named : free.filter(known => known.former === name);
-    if (match === undefined || others.length > 0) continue;
+    if (match === undefined) continue;
     successors.set(match.id, id);
     members.delete(match.id);
     memory.set(id, { id, node, name, replaced: [match.id, ...match.replaced].slice(0, REPLACED_IDS_KEPT) });

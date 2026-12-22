@@ -1449,7 +1449,7 @@ async function railHost(context: TestContext, agents: Parameters<typeof agentLis
     const db = openAsks(file);
     const { disposition } = createRailGroupsDisposition(() => db, feed, true, error => assert.fail(error));
     const close = () => { feed.close(); db.close(); };
-    return { source, other, disposition, close };
+    return { source, other, feed, db, disposition, close };
   };
   let rail = open();
   rail.source.emit(agentList(agents));
@@ -1461,12 +1461,22 @@ async function railHost(context: TestContext, agents: Parameters<typeof agentLis
     assert.equal(reply?.type, "fleet.rail-groups.snapshot");
     return reply.groups;
   }
+  function watch() {
+    const seen: (readonly (readonly string[])[])[] = [];
+    void rail.disposition.handle({ type: "fleet.rail-groups.request", requestId: "w", operation: { action: "read" } },
+      { ...operatorCaller, send: (message: ServerMessage) => {
+        if (message.type === "fleet.rail-groups.snapshot") seen.push(message.groups.map(group => group.memberIds));
+      } } as unknown as RouterHandlerContext);
+    return seen;
+  }
+  const store = (record: unknown) => rail.db.prepare("INSERT INTO rail_groups VALUES (1, ?)").run(JSON.stringify(record));
+  const handOver = () => rail.feed.evictSessionlessRecords("member");
   const members = () => groups().map(group => group.memberIds);
   const list = (...next: Parameters<typeof agentList>[0]) => rail.source.emit(agentList(next));
   const listOther = (...next: Parameters<typeof agentList>[0]) => rail.other.emit(agentList(next));
   const restartHost = () => { rail.close(); rail = open(); };
   const group = (id: string, ...memberIds: string[]) => ({ id, name: id, expanded: true, memberIds });
-  return { groups, members, list, listOther, restartHost, group };
+  return { groups, members, list, listOther, restartHost, group, watch, store, handOver };
 }
 
 void test("a new agent under a member's name on that machine takes its place", async context => {
@@ -1475,7 +1485,9 @@ void test("a new agent under a member's name on that machine takes its place", a
   rail.list(bound(third, "peer"));
   rail.listOther(bound(lane, "boss"));
   assert.deepEqual(rail.members(), [[first, third]], "another machine");
+  const page = rail.watch();
   rail.list(bound(third, "peer"), bound(second, "boss"));
+  assert.deepEqual(page.at(-1), [[second, third]], "a subscribed page is told");
   assert.deepEqual(rail.members(), [[second, third]]);
 });
 
@@ -1537,8 +1549,33 @@ void test("a reopened member added beside its successor is left as the operator 
 
 void test("a group stored without names learns them from the list", async context => {
   const rail = await railHost(context, []);
-  rail.groups({ action: "replace", groups: [rail.group("build", first, third)] });
+  rail.store([rail.group("build", first, third)]);
   rail.list(bound(first, "boss"));
   rail.list(bound(second, "boss"));
   assert.deepEqual(rail.members(), [[second, third]]);
+});
+
+void test("a member missing only while its connector is replaced keeps its place", async context => {
+  const rail = await railHost(context, [bound(first, "boss", { agent_session: undefined }), bound(third, "peer")]);
+  rail.groups({ action: "replace", groups: [rail.group("build", first)] });
+  rail.handOver();
+  rail.list(bound(second, "boss"));
+  assert.deepEqual(rail.members(), [[first]]);
+});
+
+void test("a member removed from its group stays out when it holds a missing member's name", async context => {
+  const rail = await railHost(context, [bound(first, "boss"), bound(second, "helper")]);
+  rail.groups({ action: "replace", groups: [rail.group("build", first, second)] });
+  rail.list(bound(second, "boss"));
+  assert.deepEqual(rail.groups({ action: "replace", groups: [rail.group("build", first)] }).map(group => group.memberIds), [[first]]);
+  rail.list(bound(second, "boss"));
+  assert.deepEqual(rail.members(), [[first]]);
+});
+
+void test("a name belongs to the member that held it last", async context => {
+  const rail = await railHost(context, [bound(first, "boss"), bound(second, "helper")]);
+  rail.groups({ action: "replace", groups: [rail.group("build", first, second)] });
+  rail.list(bound(second, "boss"));
+  rail.list(bound(third, "boss"));
+  assert.deepEqual(rail.members(), [[first, third]]);
 });
