@@ -222,15 +222,15 @@ const RULE_CASES: readonly RuleCase[] = [
     problem: `box "${id}": a ${String(boxIn(BASE, id).kind)} needs its parent set to null`,
   })),
   ...([
-    ["..", "packages/../secrets", 'has a ".." segment'],
-    [".", "./packages/a.ts", 'has a "." segment'],
+    ["a parent segment", "packages/../secrets", 'has a ".." segment'],
+    ["a current-folder segment", "./packages/a.ts", 'has a "." segment'],
     ["a leading slash", "/etc/a.ts", 'starts with "/"'],
     ["a trailing slash", "packages/sidecar/", 'ends with "/"'],
     ["a backslash", "packages\\a.ts", "has a backslash"],
     ["an empty segment", "packages//a.ts", "has an empty segment"],
     ["a control character", "packages/a\u0000.ts", "has a control character"],
   ] as const).map(([label, path, reason]) => ({
-    rule: `a box pointer path has no ${label}`,
+    rule: `a box pointer path refuses ${label}`,
     accepted: BASE,
     rejected: variant((model) => (boxIn(model, "github").pointers = [{ path, symbol: "createRoot(" }])),
     problem: `box "github": pointer path ${JSON.stringify(path)} ${reason}`,
