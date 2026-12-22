@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { MAP_CALL_CAPS, githubMapSource } from "../src/architecture-map-source.ts";
 import { MAP_READ_CAPS, MAP_STALE_MS, REPOSITORY_MAP_FILE, RepositoryMaps } from "../src/architecture-maps.ts";
 import { ArchitectureStore } from "../src/architecture-store.ts";
@@ -16,7 +17,8 @@ const SECOND = "b".repeat(40);
 const CODE = "src/app.ts";
 const CAPTURED = JSON.parse(readFileSync(new URL("./fixtures/tracked-work/github-captured.json", import.meta.url), "utf8")) as { errors: { type: string; message: string }[] };
 
-const PULLS = JSON.parse(readFileSync(new URL("./fixtures/architecture-map-pulls-captured.json", import.meta.url), "utf8")) as Record<"open" | "closed" | "merged" | "none", { data: Record<string, unknown>; errors?: Record<string, unknown>[] }>;
+// The capture holds this name in place of the host it was read from.
+const PULLS = JSON.parse(readFileSync(new URL("./fixtures/architecture-map-pulls-captured.json", import.meta.url), "utf8").replaceAll("GITHUB_WEB_ORIGIN", GITHUB_WEB_ORIGIN)) as Record<"open" | "closed" | "merged" | "none", { data: Record<string, unknown>; errors?: Record<string, unknown>[] }>;
 
 type Call = Readonly<{ query: string; variables: Record<string, string>; authorization: string | null }>;
 type Entry = Record<string, unknown> | null;
@@ -179,7 +181,7 @@ async function pullsOf(context: TestContext, body: unknown, repositories: readon
 }
 
 const none = { kind: "read", open: undefined, merged: undefined, closed: undefined } as const;
-const link = (number: number) => `https://github.com/${PUBLIC}/pull/${number}`;
+const link = (number: number) => `${GITHUB_WEB_ORIGIN}/${PUBLIC}/pull/${number}`;
 
 void test("captured pull request replies give the open, closed and merged links, and one error fails only its repository", async context => {
   const open = await pullsOf(context, PULLS.open, [PUBLIC, "trig-point/no-such-repository"]);

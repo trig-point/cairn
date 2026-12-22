@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { repositoryListResponseSchema, repositoryMapResponseSchema } from "@cairn/contract";
+import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import {
   MAP_OPEN_PULL_MS, MAP_PULLS_PER_CALL, MAP_READ_CAPS, MAP_RETRY_MS, MAP_STALE_MS, REPOSITORY_MAP_FILE, RepositoryMaps,
   type PullRequestLookup, type RepositoryMapSource,
@@ -328,7 +329,7 @@ void test("a repository's layout is answered with its map, Cairn's with no sight
   assert.equal(await unwritable.setLayout(CAIRN, "force"), "unwritten");
 });
 
-const pull = (number: number) => `https://github.com/owner/repo/pull/${number}`;
+const pull = (number: number) => `${GITHUB_WEB_ORIGIN}/owner/repo/pull/${number}`;
 const found = (change: { open?: string; merged?: string; closed?: string } = {}): PullRequestLookup =>
   ({ kind: "read", open: undefined, merged: undefined, closed: undefined, ...change });
 

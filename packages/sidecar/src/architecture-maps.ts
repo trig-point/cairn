@@ -207,7 +207,6 @@ export class RepositoryMaps {
     if (!known) return { kind: "unknown" };
     const stored = maps.get(repository);
     const view = this.#load(repository, stored);
-    const { source } = this.#options;
     if (view.refreshable && isDue(stored, this.#now().getTime())) this.#startRefresh(repository);
     return { kind: "map", response: { ...view.copy, refreshing: this.#running.has(repository), layout: layouts.get(repository) ?? "layered" } };
   }
@@ -280,21 +279,22 @@ export class RepositoryMaps {
         });
         if (signal.aborted) return;
         const stored = await this.#options.store.maps();
-        for (const [index, repository] of batch.entries()) {
-          const before = this.#looked.get(repository);
-          const answer = answers[index]!;
-          const checkedAt = this.#now().getTime();
-          if (answer.kind !== "read") {
-            // What was known stays: a lookup that did not finish says nothing.
-            this.#looked.set(repository, { ...before, checkedAt, failures: (before?.failures ?? 0) + 1 });
-            continue;
-          }
-          const unreadMerge = answer.merged === before?.found?.merged ? before?.unreadMerge : answer.merged;
-          this.#looked.set(repository, { checkedAt, failures: 0, found: answer, unreadMerge });
-          if (unreadMerge !== undefined) this.#readAfterMerge(repository, stored?.get(repository));
-        }
+        for (const [index, repository] of batch.entries()) this.#learn(repository, answers[index]!, stored?.get(repository));
       }
     }
+  }
+
+  #learn(repository: string, answer: PullRequestLookup, stored: StoredMap | undefined): void {
+    const before = this.#looked.get(repository);
+    const checkedAt = this.#now().getTime();
+    if (answer.kind !== "read") {
+      // What was known stays: a lookup that did not finish says nothing.
+      this.#looked.set(repository, { ...before, checkedAt, failures: (before?.failures ?? 0) + 1 });
+      return;
+    }
+    const unreadMerge = answer.merged === before?.found?.merged ? before?.unreadMerge : answer.merged;
+    this.#looked.set(repository, { checkedAt, failures: 0, found: answer, unreadMerge });
+    if (unreadMerge !== undefined) this.#readAfterMerge(repository, stored);
   }
 
   async #refresh(source: RepositoryMapSource, repository: string): Promise<void> {

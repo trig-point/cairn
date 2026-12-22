@@ -18,7 +18,7 @@
      },
      "nodes": [
       {
-       "url": "https://github.com/trig-point/cairn/pull/275",
+       "url": "GITHUB_WEB_ORIGIN/trig-point/cairn/pull/275",
        "state": "OPEN",
        "baseRefName": "main",
        "isCrossRepository": false
@@ -75,7 +75,7 @@
      },
      "nodes": [
       {
-       "url": "https://github.com/trig-point/cairn/pull/210",
+       "url": "GITHUB_WEB_ORIGIN/trig-point/cairn/pull/210",
        "state": "CLOSED",
        "baseRefName": "main",
        "isCrossRepository": false
@@ -110,7 +110,7 @@
      },
      "nodes": [
       {
-       "url": "https://github.com/trig-point/cairn/pull/268",
+       "url": "GITHUB_WEB_ORIGIN/trig-point/cairn/pull/268",
        "state": "MERGED",
        "baseRefName": "main",
        "isCrossRepository": false
