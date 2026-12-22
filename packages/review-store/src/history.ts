@@ -198,12 +198,15 @@ function readTaggedPreflight(database: DatabaseSync, callerNodeId: string, input
   return subscriptionPreflightReply.parse({ ...bound, status: "receipts", claim, terminal: complete ?? fail });
 }
 
-export function readJudgePreflight(options: JudgeHistoryOptions, callerNodeId: string, owner: unknown) {
+export function readJudgePreflight(options: JudgeHistoryOptions, callerNodeId: string, owner: unknown,
+  warm?: () => { close(): void } | undefined) {
   if (options.judgeWrites !== true) return judgeRefusal("JUDGE_WRITES_DISABLED", "Judge writes are disabled");
   const parsed = judgePreflightInput.safeParse(owner);
   if (!isReviewReceiptId(callerNodeId) || !parsed.success) return judgeRefusal("BAD_INPUT", "Invalid judge owner");
   let database: DatabaseSync | undefined;
+  let keeper: { close(): void } | undefined;
   try {
+    keeper = warm?.();
     const { database: opened, verify } = openReadOnlyHistory(options);
     database = opened;
     const clock = options.judgeClock ?? prepareHostJudgeClock();
@@ -223,6 +226,7 @@ export function readJudgePreflight(options: JudgeHistoryOptions, callerNodeId: s
     throw error;
   } finally {
     database?.close();
+    keeper?.close();
   }
 }
 

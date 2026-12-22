@@ -1300,7 +1300,7 @@ void test("the windows job fails unless every leg passed and skips only when no 
   }
 });
 
-type Leg = Readonly<{ leg: string; packages: string; shard?: string }>;
+type Leg = Readonly<{ leg: string; packages: string; shard?: string; files?: string }>;
 const WINDOWS_NEVER = ["@cairn/web", "@cairn/journeys"];
 
 function assertWindowsLegs(legs: readonly Leg[], testPackages: readonly string[]): void {
@@ -1330,6 +1330,12 @@ void test("every package with tests runs in exactly one Windows leg or one compl
   assert.throws(() => assertWindowsLegs(accepted.slice(1), ["a", "b"]), assert.AssertionError);
   const { workflow: { jobs } } = await readWorkflow("nightly.yml");
   assertWindowsLegs(jobs["windows-legs"]!.strategy!.matrix!.include as readonly Leg[], testPackages);
+});
+
+void test("each Windows leg runs its own shard, and only the cli legs run two test files at a time", async () => {
+  const legs = (await readWorkflow("nightly.yml")).workflow.jobs["windows-legs"]!;
+  assert.deepEqual([legs.env?.CAIRN_TEST_SHARD, legs.env?.CAIRN_TEST_CONCURRENCY], ["${{ matrix.shard }}", "${{ matrix.files }}"]);
+  for (const { leg, files } of legs.strategy!.matrix!.include as readonly Leg[]) assert.equal(files, leg.startsWith("cli ") ? "2" : undefined, leg);
 });
 
 void test("nightly result depends only on test jobs", async () => {

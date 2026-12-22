@@ -46,6 +46,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 3.12 Give the private nightly replica's Windows restart check a build input and name the build in the run title
 - [ ] 3.13 Turn on the private install-ops schedules for install runs, the nightly replica jobs and the silence check after cutover
 - [x] 3.14 Let the install watcher and AWS install adapters accept a build from GitHub Releases when its release job succeeded
+- [ ] 3.15 Keep every build from the last 24 hours in build cleanup, on top of the newest 20, so an install run does not lose the build it is testing
 
 ## 4. Contributor testing documentation
 
@@ -91,8 +92,9 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
     { "task": "3.10", "ticket": "CAI-6344", "noPr": null, "dependsOn": ["3.9", "3.13"], "complexity": "standard", "gate": "none" },
     { "task": "3.11", "ticket": "CAI-6390", "noPr": null, "dependsOn": ["3.8"], "complexity": "standard", "gate": "none" },
     { "task": "3.12", "ticket": "CAI-6393", "noPr": null, "dependsOn": ["3.7"], "complexity": "standard", "gate": "none" },
-    { "task": "3.13", "ticket": "CAI-6403", "noPr": null, "dependsOn": ["3.9"], "complexity": "standard", "gate": "none" },
+    { "task": "3.13", "ticket": "CAI-6403", "noPr": null, "dependsOn": ["3.9", "3.15"], "complexity": "standard", "gate": "none" },
     { "task": "3.14", "ticket": "CAI-6409", "noPr": null, "dependsOn": ["3.9"], "complexity": "standard", "gate": "none" },
+    { "task": "3.15", "ticket": "CAI-6462", "noPr": null, "dependsOn": ["3.9"], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6376", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }

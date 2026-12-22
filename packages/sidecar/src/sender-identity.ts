@@ -13,6 +13,7 @@ import { isLiveOperator } from "./access/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
+import { boundCairnAgentId, type IdentityRead, type StoredRoleRead } from "./start-placement.ts";
 
 export type AgentRoleRef = AgentParentLink["ref"];
 export type AgentRoleEntry = AgentRolesSnapshotMessage["entries"][number];
@@ -263,6 +264,23 @@ export class SenderIdentityStore {
       return [...items];
     }
   }
+}
+
+/** Reads a bound agent's role under its Cairn ref first, and its session ref only when that holds none. */
+export function storedRoleLookup(store: SenderIdentityStore, diagnostics: (message: string) => void) {
+  return (nodeId: string, kind: string, sessionId: string, identity: IdentityRead): StoredRoleRead => {
+    const cairnAgentId = boundCairnAgentId(identity);
+    try {
+      const cairnRef = cairnAgentId === undefined ? undefined : store.roleForRef({ kind: "cairn", node: nodeId, value: cairnAgentId }) ?? null;
+      if (cairnRef != null) return { cairnRef };
+      return { ...(cairnRef === undefined ? {} : { cairnRef }),
+        sessionRef: store.roleForRef({ kind: "session", node: nodeId, value: JSON.stringify([kind, sessionId]) }) ?? null };
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : "store error";
+      diagnostics(`Sender identity store failed to read the role for ${kind} session ${sessionId}: ${detail}`);
+      return "unreadable";
+    }
+  };
 }
 
 /** Handles operator-only `agent.roles.request` reads and writes (cairn-single-user). */

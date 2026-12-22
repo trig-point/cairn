@@ -45,7 +45,10 @@ import { signedInReviewSeatPins } from "../src/seat-signed-in.ts";
 void test("the Claude seats and the subscription judge are pinned to the 5.6 models", () => {
   assert.equal(signedInReviewSeatPins.sonnet.model, "claude-sonnet-5-6");
   assert.equal(signedInReviewSeatPins.conventions.model, "claude-sonnet-5-6");
-  assert.equal(approachSeats.find(seat => seat.id === "claude-opus")?.model, "claude-opus-5-6");
+  assert.deepEqual(approachSeats.filter(seat => seat.kind === "claude").map(({ id, model, effort }) => ({ id, model, effort })), [
+    { id: "claude-opus", model: "claude-opus-5-6", effort: "high" },
+    { id: "claude-fable", model: "claude-opus-5-6", effort: "xhigh" },
+  ]);
   assert.equal(subscriptionJudgeIdentity.model, "claude-sonnet-5-6");
 });
 
