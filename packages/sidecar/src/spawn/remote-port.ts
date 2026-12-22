@@ -1,5 +1,5 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor } from "@cairn/contract";
-import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, EXPECTED_REPOSITORY_PROTOCOL_VERSION, codexVersionRefusalLine, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
+import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
 import type { LaunchKey, LaunchTarget } from "./launches.ts";
 import { AGENT_CLI_START_REFUSAL_CODES } from "./start-refusal-codes.ts";
@@ -1298,7 +1298,7 @@ function laneTicketField(requester: SpawnRequester, nodeId: string, version: num
 function expectedRepositoryField(requester: SpawnRequester, nodeId: string, version: number): { expectedRepository?: string } {
   const { expectedRepository } = requester;
   if (expectedRepository === undefined) return {};
-  if (version < EXPECTED_REPOSITORY_PROTOCOL_VERSION) {
+  if (!supportsExpectedRepository(version)) {
     throw new SpawnAdapterFailure(`Upgrade Cairn on ${nodeId} to start a lane for ${expectedRepository}`, { dispatch: "not dispatched" });
   }
   return { expectedRepository };

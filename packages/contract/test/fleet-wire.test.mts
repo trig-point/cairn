@@ -1539,7 +1539,7 @@ void test("agent.start carries the expected repository as a normalized owner/nam
   const frame = parseSidecarFrame(start("Trig-Point/Cairn.git"));
   assert.ok(frame.type === "connector.action.request" && frame.action === "agent.start");
   assert.equal(frame.payload.expectedRepository, "trig-point/cairn");
-  for (const bad of ["cairn", "", 7, "git://example.invalid/a/b"]) assert.throws(() => parseSidecarFrame(start(bad)), String(bad));
+  for (const bad of ["cairn", "", 7, "owner/name/extra"]) assert.throws(() => parseSidecarFrame(start(bad)), String(bad));
 });
 
 void test("pane.read allows a recent read up to 1,000 lines and keeps a visible read at 200", () => {

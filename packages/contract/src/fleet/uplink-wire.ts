@@ -167,8 +167,9 @@ export const ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION = 59;
 // Version 60 adds the review seat relay.
 const REVIEW_SEAT_PROTOCOL_VERSION = 60;
 // Version 61 lets agent.start name the repository its folder must hold.
-export const EXPECTED_REPOSITORY_PROTOCOL_VERSION = 61;
+const EXPECTED_REPOSITORY_PROTOCOL_VERSION = 61;
 export const CONNECTOR_PROTOCOL_VERSION = EXPECTED_REPOSITORY_PROTOCOL_VERSION;
+export function supportsExpectedRepository(version: number): boolean { return version >= EXPECTED_REPOSITORY_PROTOCOL_VERSION; }
 export function supportsReviewSeatProtocol(version: number): boolean { return version >= REVIEW_SEAT_PROTOCOL_VERSION; }
 export const CONNECTOR_PROTOCOL_VERSION_MIN = 58;
 /**

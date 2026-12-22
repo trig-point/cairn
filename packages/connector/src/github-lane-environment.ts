@@ -129,8 +129,9 @@ export async function requireExpectedRepository(cwd: string | undefined, directo
   await read(["rev-parse", "--show-toplevel"], error => isNotGitRepository(error) ? REFUSALS.notCheckout : REFUSALS.unreadable);
   const url = await read(["config", "--includes", "--get", originUrlKey],
     error => error instanceof Error && "code" in error && error.code === 1 ? REFUSALS.noAddress : REFUSALS.unreadable);
-  // An unreadable relay file leaves only the https form to accept.
-  const port = await readGitRelayRoute(join(laneBin, "gitconfig")).catch(() => undefined);
+  const port = await readGitRelayRoute(join(laneBin, "gitconfig")).catch((cause: unknown) => {
+    throw new GitHubWorktreeRefusal(REFUSALS.unreadable, { cause });
+  });
   const relay = typeof port === "number" ? `http://127.0.0.1:${port}${GIT_RELAY_PATH}` : undefined;
   const relayPath = relay !== undefined && url.startsWith(relay) ? url.slice(relay.length) : undefined;
   const repo = githubRepositoryFromOrigin(URL.parse(url), relayPath);

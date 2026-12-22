@@ -3504,12 +3504,8 @@ export class ActionExecutor {
     if (attempt !== undefined && await this.readPaneTerminalId(entry, paneId) !== attempt.terminalId) {
       throw new ActionRefusalError("not-authorized", "Attempt pane changed");
     }
-    const { expectedRepository, workingDirectory } = request.payload;
     // Ahead of every step that can leave a file, an identity or Git config behind.
-    if (expectedRepository !== undefined) {
-      await this.githubWorktreeStep(() => requireExpectedRepository(workingDirectory, this.githubLaneCommands,
-        expectedRepository, entry.abort.signal));
-    }
+    await this.checkExpectedRepository(entry, request.payload);
     const kind = request.payload.kind;
     const resolveRoute = () => this.resolveStartRoute(entry, request.payload, local !== undefined);
     const gemini = await this.checkStartRoute(entry, request.payload, local !== undefined, resolveRoute);
@@ -3533,10 +3529,7 @@ export class ActionExecutor {
       : { kind: "claude" as const, sessionId: held.sessionId };
     await this.placeRole(entry, request.payload, resume);
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
-    if (expectedRepository !== undefined && normalizeRepositoryKey(github.worktree?.repo ?? "") !== expectedRepository) {
-      const cause = EXPECTED_REPOSITORY_REFUSALS.otherRepository;
-      throw new ActionRefusalError("launch-precondition-failed", cause, cause);
-    }
+    requireSameRepository(request.payload.expectedRepository, github);
     if (held !== undefined) {
       this.onDiagnostic(noHookTrustBypass("Claude launch").message);
       return await this.startPinnedClaude(entry, request, github, {
@@ -3570,6 +3563,13 @@ export class ActionExecutor {
       }
       if (launch.threadId !== undefined && !(launch.recorded && launch.written)) this.archiveUnlaunchedThread(launch.threadId);
     }
+  }
+
+  private async checkExpectedRepository(entry: PendingAction,
+    { expectedRepository, workingDirectory }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]): Promise<void> {
+    if (expectedRepository === undefined) return;
+    await this.githubWorktreeStep(() => requireExpectedRepository(workingDirectory, this.githubLaneCommands,
+      expectedRepository, entry.abort.signal));
   }
 
   private async checkStartRoute(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
@@ -6393,6 +6393,13 @@ function failureDisposition(action: UplinkActionName, error: unknown): FailureDi
 type GitHubLaneDecision = { kind: "none"; worktree?: never }
   | { kind: "unreadable"; worktree: GitHubWorktree | undefined }
   | { kind: "recorded"; repo: string; worktree: GitHubWorktree };
+
+// The lane's access comes from a second read of the checkout, so it has to agree with the first.
+function requireSameRepository(expected: string | undefined, github: GitHubLaneDecision): void {
+  if (expected === undefined || normalizeRepositoryKey(github.worktree?.repo ?? "") === expected) return;
+  const cause = EXPECTED_REPOSITORY_REFUSALS.otherRepository;
+  throw new ActionRefusalError("launch-precondition-failed", cause, cause);
+}
 
 function managedSessionId(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
   agent: Readonly<Record<string, unknown>>, restoring: boolean): string | null {

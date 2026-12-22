@@ -121,7 +121,7 @@ export {
   managedStartForeground,
   CONNECTOR_PROTOCOL_VERSION_MIN,
   ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION,
-  EXPECTED_REPOSITORY_PROTOCOL_VERSION,
+  supportsExpectedRepository,
   EXPECTED_REPOSITORY_REFUSALS,
   supportsReviewSeatProtocol,
   type HelloBypass,
