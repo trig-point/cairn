@@ -366,23 +366,25 @@ export async function installModelGateway(inputs: Readonly<{
     const clock = inputs.clock ?? admissionClock;
     const healthPolling = inputs.healthPolling ?? { now: () => clock.now(), wait: (milliseconds: number) => clock.wait(milliseconds, new AbortController().signal) };
     const problem = await installModelGatewayResources({ ...inputs, clock, healthPolling });
-    if (problem !== undefined) await reportGeminiNotRunning(inputs);
     exitCode = problem === undefined ? 0 : 1;
     if (problem === undefined) inputs.print("Gateway sign-in complete.");
     return problem;
   } finally {
+    // The report is best effort and must not replace the install's own error.
+    if (exitCode !== 0) await Promise.allSettled([reportGeminiNotRunning(inputs)]);
     try { await inputs.telemetry?.(started, exitCode); } catch { /* Telemetry cannot fail installation. */ }
   }
 }
 
 // The host announces Gemini in its config before this install runs, so stopping short of its container must be stated.
-async function reportGeminiNotRunning(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record" | "balancers" | "planOverride" | "sidecarPort" | "stateDirectory" | "rerunCommand" | "print">): Promise<void> {
+async function reportGeminiNotRunning(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record" | "balancers" | "planOverride" | "sidecarPort" | "stateDirectory" | "rerunCommand" | "print" | "clock">): Promise<void> {
   const balancers = inputs.balancers ?? inputs.record.modelGateway?.balancers;
   const plan = balancers?.includes("gemini") ? buildPlan(inputs.stateDirectory, inputs.planOverride, balancers, inputs.sidecarPort) : undefined;
   // Settings and debug refusals promise no Docker call.
   if (plan === undefined || !await cliproxyDebugSafe()) return;
-  const live = await inspectContainer(inputs.adapter, plan.cliproxy);
-  if ("reason" in live || !live.exists || !live.running) inputs.print(`Gemini is configured but not running. Finish it with: ${inputs.rerunCommand}`);
+  const clock = inputs.clock ?? admissionClock;
+  const live = await withinGatewayReadiness(clock, clock.now() + 5_000, (signal) => inspectContainer(inputs.adapter, plan.cliproxy, signal));
+  if (!("reason" in live) && (!live.exists || !live.running)) inputs.print(`Gemini is configured but not running. Finish it with: ${inputs.rerunCommand}`);
 }
 
 async function installModelGatewayResources(inputs: ModelGatewayResourceInputs): Promise<string | undefined> {
@@ -1166,14 +1168,15 @@ export async function checkModelGatewayResources(inputs: GatewayResourceCheckInp
   return "reason" in preflight ? preflight.reason : await takenPortProblem(inputs.portProblem, plan, preflight.existingContainers);
 }
 
-// Only a container still to be created needs its ports free; a live one holds its own.
+// A running or restarting container holds its own ports; an absent or stopped one needs them free.
 async function takenPortProblem(portProblem: ModelGatewayRuntime["portProblem"], plan: ModelGatewayPlan,
   existingContainers: ReadonlyMap<string, ExistingContainer>): Promise<string | undefined> {
-  const kinds = { teamclaude: "claude", "codex-lb": "codex", cliproxyapi: "gemini" } as const;
   for (const container of selectedContainers(plan)) {
-    if (existingContainers.get(container.name)?.exists) continue;
+    const existing = existingContainers.get(container.name);
+    if (existing?.exists && (existing.running || existing.restarting)) continue;
+    const kind = MODEL_BALANCER_IDS.find((id) => container.image === MODEL_GATEWAY_IMAGES[id].reference || container.image === MODEL_GATEWAY_IMAGES[id].repoDigest)!;
     for (const { hostPort } of container.ports) {
-      const problem = await portProblem?.(kinds[container.kind], hostPort);
+      const problem = await portProblem?.(kind, hostPort);
       if (problem !== undefined) return `Port ${hostPort}, which container ${container.name} needs, is not free (${problem})`;
     }
   }
@@ -1201,7 +1204,7 @@ async function adoptUnrecordedContainers(inputs: Pick<ModelGatewayResourceInputs
       const { cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
       if (!await resolveInstalledGemini({ resources: [resource] }, inputs.adapter, cliproxyDeadline(inputs.signal), container.name)) continue;
     }
-    upsertResource(inputs.record, resource, plan.publicCaPath);
+    upsertResource(inputs.record, resource, inputs.record.modelGateway?.publicCaPath ?? plan.publicCaPath);
   }
 }
 
@@ -1637,17 +1640,17 @@ function selectedContainers(plan: ModelGatewayPlan, login = false): ContainerPla
     ...(plan.balancers.includes("codex") ? [plan.codexLb] : []), ...(plan.balancers.includes("gemini") ? [plan.cliproxy] : []) ];
 }
 
-async function inspectContainer(adapter: ModelGatewayDockerAdapter, plan: ContainerPlan): Promise<
+async function inspectContainer(adapter: ModelGatewayDockerAdapter, plan: ContainerPlan, signal?: AbortSignal): Promise<
   | Readonly<{ exists: false }>
   | Readonly<{ exists: true; running: boolean; settings: ContainerSettings }>
   | Readonly<{ reason: string }>
 > {
-  const listing = await runCaptured(adapter, ["container", "ls", "--all", "--filter", `name=^/${plan.name}$`, "--format", "{{.Names}}"]);
+  const listing = await runCaptured(adapter, ["container", "ls", "--all", "--filter", `name=^/${plan.name}$`, "--format", "{{.Names}}"], signal);
   if ("reason" in listing) return { reason: `Docker could not inspect container ${plan.name}.` };
   const names = lines(listing.stdout);
   if (names.length === 0) return { exists: false };
   if (names.length !== 1 || names[0] !== plan.name) return { reason: `Docker returned an ambiguous result for container ${plan.name}.` };
-  const inspected = await runCaptured(adapter, ["container", "inspect", "--format", CONTAINER_INSPECT_FORMAT, plan.name]);
+  const inspected = await runCaptured(adapter, ["container", "inspect", "--format", CONTAINER_INSPECT_FORMAT, plan.name], signal);
   if ("reason" in inspected) return { reason: `Docker settings for container ${plan.name} could not be read.` };
   const settings = parseContainerSettings(inspected.stdout);
   if (settings === undefined) return { reason: `Docker settings for container ${plan.name} could not be verified.` };
@@ -1967,9 +1970,9 @@ function resourceKey(resource: ModelGatewayResourceRecord): string {
   return `${resource.kind}:${resource.name}`;
 }
 
-async function runCaptured(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[]): Promise<DockerCommandResult | Readonly<{ reason: string }>> {
+async function runCaptured(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], signal?: AbortSignal): Promise<DockerCommandResult | Readonly<{ reason: string }>> {
   try {
-    const result = await adapter.run(argumentsList, "capture");
+    const result = await adapter.run(argumentsList, "capture", signal);
     return result.exitCode === 0 ? result : { reason: "command failed" };
   } catch {
     return { reason: "command failed" };

@@ -2567,6 +2567,43 @@ void test("the resource check refuses a taken port only for a container it would
   assert.equal(await checkModelGatewayResources({ ...options, portProblem: taken }), undefined);
 });
 
+void test("adoption keeps the recorded CA path for the check that refuses another one", async () => {
+  await withTemporaryDirectory(async (directory) => {
+    const { adapter, docker } = fakeGemini("darwin");
+    const record = emptyRecord();
+    const options = { adapter, record, platform: "darwin", stateDirectory: directory, rerunCommand: "unused", persist: async () => {}, print: () => {},
+      confirmCodexLogin: () => Promise.resolve(true), confirmExistingCodexLogin: () => Promise.resolve(true),
+      dashboardSessionTransport: () => Promise.resolve({ bootstrapRequired: false, localPasswordConfigured: true }) } as const;
+    assert.equal(await installModelGatewayProduction({ ...options, balancers: ["codex"] }), undefined);
+    assert.ok(docker.containers.has("codex-lb"));
+    record.modelGateway = { resources: [{ kind: "volume", name: "codex-lb-data", created: true }], publicCaPath: join(directory, "other-ca.pem") };
+    const mixed = { ...options, balancers: ["claude", "codex"] } as const;
+    assert.match(await checkModelGatewayResources(mixed) ?? "", /different TeamClaude CA path/u);
+    assert.match(await installModelGatewayProduction(mixed) ?? "", /different TeamClaude CA path/u);
+  });
+});
+
+void test("Gemini is reported as not running only when that is confirmed, and a thrown failure keeps its error", async () => {
+  const line = "Gemini is configured but not running. Finish it with: finish-command";
+  const failure = new Error("record write failed");
+  for (const inspect of ["absent", "failed", "hung"] as const) {
+    const { adapter } = fakeGemini("darwin");
+    const clock = new SteppedAdmissionClock();
+    const output: string[] = [];
+    let thrown = false;
+    const docker = Object.create(adapter, { run: { value: (...args: Parameters<ModelGatewayDockerAdapter["run"]>) => {
+      if (!thrown || args[0][1] !== "ls" || args[0][0] !== "container" || inspect === "absent") return adapter.run(...args);
+      if (inspect === "failed") return Promise.resolve({ exitCode: 1, stdout: "" });
+      queueMicrotask(() => clock.step(5_000));
+      return new Promise<never>(() => {});
+    } } }) as ModelGatewayDockerAdapter;
+    await assert.rejects(installModelGatewayProduction({ adapter: docker, record: emptyRecord(), platform: "darwin", stateDirectory: geminiStateDirectory, clock,
+      balancers: ["gemini"], rerunCommand: "finish-command", print: (text) => { output.push(text); },
+      persist: () => { thrown = true; return Promise.reject(failure); } }), (error) => error === failure);
+    assert.equal(output.includes(line), inspect === "absent", inspect);
+  }
+});
+
 void test("legacy install record still plans only Claude and Codex", async () => {
   await withTemporaryDirectory(async directory => {
     const path = join(directory, "install-record.json");

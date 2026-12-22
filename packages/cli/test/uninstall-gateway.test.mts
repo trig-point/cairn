@@ -134,7 +134,7 @@ void test("uninstall removes a container the record never got an ID for before i
       if (command === "volume ls") return reply(0, state.volume ? "cliproxyapi-data\n" : "");
       return reply(0);
     } };
-    await uninstall(fixture, { docker });
+    assert.equal(await uninstall(fixture, { docker }), 0, fixture.output.join("\n"));
     // The receipt replay planned before the removal names the same ID again, which Docker accepts.
     assert.deepEqual([[...new Set(removals)], state.container, state.volume], label === "1" ? [[id], false, false] : [[], true, false], fixture.output.join("\n"));
   });

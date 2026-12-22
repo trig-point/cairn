@@ -15,7 +15,7 @@ import { parseSidecarFrame, CONNECTOR_PROTOCOL_VERSION } from "@cairn/contract/f
 import { probeAdmission, type AdmissionSocketFactory, type FleetModelGateway } from "../src/admission-probe.ts";
 import { applyHostFleetGateway, decideMemberGateway, gatewayAlreadyApplied, memberGatewayBlock, MODEL_RELAY_PORT, planHostFleetGateway } from "../src/fleet-model-gateway.ts";
 import { checkAddedGatewayResources } from "../src/host-gateway-add-check.ts";
-import { teamClaudeCaPath } from "../src/model-gateway-install.ts";
+import { TEAMCLAUDE_IMAGE, teamClaudeCaPath } from "../src/model-gateway-install.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { runInstall, runMemberInstall, type InstallContext, type InstallRequest } from "./support/isolated-install-commands.mts";
 import { fixtureInstallPlatform, prepareHostFixture } from "./host-install-fixture.mts";
@@ -242,6 +242,29 @@ void test("a gateway rerun that adds no kind is not refused by the check", async
   const outcome = await runInstall(same, { ...host.context, docker: dockerSpy(absentResources).adapter,
     modelGatewayRuntime: { portProblem: () => Promise.resolve("held") } });
   assert.doesNotMatch(outcome.status === "refused" ? outcome.reason : "", /Nothing was written/u);
+  assert.equal(await readFile(host.configPath, "utf8"), config);
+}));
+
+void test("adding a kind refuses a stopped container whose port another program holds", async () => withHost(async (host) => {
+  const add = await codexGatewayHost(host);
+  const id = "c".repeat(64);
+  const saved = await json<{ modelGateway: { resources: object[] } }>(host.recordPath);
+  saved.modelGateway.resources.push({ kind: "container", name: "teamclaude", image: TEAMCLAUDE_IMAGE, volume: "teamclaude-data", ports: [3456], containerId: id, created: true });
+  await writeFile(host.recordPath, JSON.stringify(saved));
+  const config = await readFile(host.configPath, "utf8");
+  const bindings = JSON.stringify({ "3456/tcp": [{ HostIp: "127.0.0.1", HostPort: "3456" }] });
+  const stopped = [id, TEAMCLAUDE_IMAGE, "always", "bridge", "{}", JSON.stringify([{ Type: "volume", Name: "teamclaude-data", Destination: "/data", RW: true }]),
+    "false", "false", JSON.stringify(["server", "--headless"]), JSON.stringify(["docker-entrypoint.sh", "teamclaude"]), bindings].join("|");
+  const docker = dockerSpy((args) => {
+    if (args[0] === "image" && args.includes("{{json .RepoDigests}}")) return { exitCode: 1, stdout: "", stderr: "Error: No such image" };
+    if (args[0] === "image") return { exitCode: 0, stdout: '["docker-entrypoint.sh","teamclaude"]|["server","--headless"]' };
+    if (args[0] === "container" && args[1] === "ls") return { exitCode: 0, stdout: args.includes("name=^/teamclaude$") ? "teamclaude" : "" };
+    if (args[0] === "container" && args[1] === "inspect") return { exitCode: 0, stdout: stopped };
+    return absentResources(args);
+  });
+  const outcome = await runInstall(add, { ...host.context, docker: docker.adapter,
+    modelGatewayRuntime: { portProblem: (_kind, port) => Promise.resolve(port === 3456 ? "held" : undefined) } });
+  assert.match(outcome.status === "refused" ? outcome.reason : "", /^Port 3456, which container teamclaude needs, is not free .* Nothing was written\.$/u);
   assert.equal(await readFile(host.configPath, "utf8"), config);
 }));
 
