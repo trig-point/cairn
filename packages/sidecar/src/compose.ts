@@ -1558,7 +1558,7 @@ async function composeStartedSidecar(
   });
   const paneProtection = new TerminalProtection({ record: terminalRecord, feed: consumer, authority: machineAuthority,
     holdsLiveOperator: ownerId => controller.holdsLiveOperator(ownerId), diagnostics,
-    listDeadlineMs: config.input.recentReadDeadlineMilliseconds });
+    listDeadlineMs: config.input.recentReadDeadlineMilliseconds, timer: options.fenceReadinessTimer });
   terminals.current = paneProtection;
   controller.useTerminalProtection(paneProtection);
   machineAuthority.usePaneWriteCheck((nodeId, paneId, ownerId) => paneProtection.writeAllowed(nodeId, paneId, ownerId));

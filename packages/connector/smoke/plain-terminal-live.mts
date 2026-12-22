@@ -10,6 +10,7 @@
  * The machine needs Node 22.23.4, a running Herdr, and its installed Cairn config, which names the
  * Herdr sockets. `gh auth status` and the XDG_CONFIG_HOME check read this shell's environment.
  */
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -265,6 +266,26 @@ async function closeChecks(harness: Harness, opened: string[], check: Check): Pr
     JSON.stringify(again.result ?? again.reason));
 }
 
+/** CAI-6519: the pane an operator moves to another workspace is still named by the list. */
+async function moveChecks(harness: Harness, opened: string[], check: Check): Promise<void> {
+  const id = randomUUID();
+  const reply = await harness.action("terminal.open", { id, workingDirectory: homedir() });
+  const pane = reply.result as { workspaceId: string; paneId: string; terminalId: string } | undefined;
+  if (pane === undefined) throw new Error(`no terminal to move: ${JSON.stringify(reply.reason)}`);
+  opened.push(pane.workspaceId);
+  // The move is the operator's own, so it goes through Herdr's command line and not through Cairn.
+  execFileSync(process.env.HERDR_BIN_PATH ?? "herdr", ["pane", "move", pane.paneId, "--new-workspace", "--no-focus"], { windowsHide: true });
+  const listed = await harness.action("terminal.list", { panes: [{ paneId: pane.paneId, terminalId: pane.terminalId }] });
+  const entry = (listed.result?.panes as { movedTo?: { paneId: string; workspaceId: string } }[] | undefined)?.[0];
+  const movedTo = entry?.movedTo;
+  if (movedTo !== undefined) opened.push(movedTo.workspaceId);
+  check("terminal.list names the new pane of a moved terminal", movedTo !== undefined && movedTo.paneId !== pane.paneId,
+    `${pane.paneId} -> ${JSON.stringify(entry ?? listed.reason)}`);
+  if (movedTo === undefined) return;
+  const refused = await harness.action("terminal.close", { id, paneId: movedTo.paneId, expectedTerminalId: pane.terminalId });
+  check("terminal.close leaves a moved terminal's workspace alone", refused.outcome === "refused", JSON.stringify(refused.reason));
+}
+
 const RAW_READER = `process.stdin.setRawMode(true);
 process.stdout.write("\\u001b[?2004hcairn-raw-ready\\n");
 process.stdin.on("data", (data) => {
@@ -354,6 +375,7 @@ export async function runClose(harness: Harness, print: (text: string) => void):
   };
   try {
     await closeChecks(harness, opened, check);
+    await moveChecks(harness, opened, check);
     await measureKeys(harness, opened, print);
     completed = true;
   } finally {

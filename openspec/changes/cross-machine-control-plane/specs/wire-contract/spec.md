@@ -171,6 +171,14 @@ sidecar sends an open or close only under a per-request operator grant, with no 
 names the recorded pane and terminal, and a connector's `not-found` reaches the operator as "Close this
 terminal in Herdr". A list covers every machine and is sent again when the record changes.
 
+A pane moved to another workspace keeps its terminal ID under a new pane ID. `terminal.list` reports
+such a recorded pane with `movedTo` (`paneId`, `workspaceId`) beside its state, and the sidecar moves the
+row there; it follows the terminal ID, never the workspace mark. A connector that sends no `movedTo`
+lets the row go as before. After a Herdr restart a moved terminal has a new terminal ID and no mark, so
+a second move of it cannot be followed. No event reports a move: on a machine with a recorded terminal,
+an agent appearing in a pane no row names asks for one list. A machine with a pending row is asked again
+every list deadline until none is pending.
+
 Non-operators get no feed row and no lease frame for an agent in a recorded pane; a lease frame whose
 pane cannot be found is withheld on a machine with a recorded terminal. A row already sent that
 becomes hidden is followed by `agent.gone`, and one visible again is sent. After an operator's sign-in

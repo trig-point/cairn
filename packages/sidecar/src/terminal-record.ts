@@ -6,6 +6,7 @@ import type { AgentStateMessage, ClientMessage, ServerMessage } from "@cairn/con
 import type { TerminalListActionResult, TerminalOpenActionResult, TerminalPaneRef } from "@cairn/contract/fleet";
 import { isLiveOperator } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
+import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import type { FeedConsumer } from "./feed/consumer.ts";
 import type { AgentFeedMessage } from "./feed/types.ts";
 import type { RouterHandlerContext } from "./router/router.ts";
@@ -155,7 +156,12 @@ export class TerminalRecord {
         else if (startedAt > before.openDeadline) this.#delete(row.id);
         continue;
       }
-      const pane = result.panes.find((entry) => entry.paneId === row.paneId)?.state;
+      const answer = result.panes.find((entry) => entry.paneId === row.paneId);
+      if (answer?.movedTo !== undefined) {
+        this.markOpen(row.id, { ...answer.movedTo, terminalId: row.terminalId });
+        continue;
+      }
+      const pane = answer?.state;
       if (marker === undefined) {
         // "replaced" is a restarted Herdr: the shell may be the same one, so only "gone" removes a row.
         // A row the feed still holds would reach everyone once its pane is no longer recorded.
@@ -181,8 +187,11 @@ export type TerminalProtectionOptions = Readonly<{
   authority: Pick<MachineAuthorityRegistry, "dispatch" | "onFenceAcknowledged">;
   holdsLiveOperator: (ownerId: string) => boolean;
   diagnostics: (message: string) => void;
+  /** The budget of one list, and the wait before a machine with a pending row is asked again. */
   listDeadlineMs: number;
   nowMs?: (() => number) | undefined;
+  /** Returns its own cancel. */
+  timer?: FenceReadinessTimer | undefined;
 }>;
 
 /** Every field by which a client message can name a pane, whatever its type. */
@@ -207,6 +216,10 @@ export class TerminalProtection {
   readonly #options: TerminalProtectionOptions;
   /** Machines with a list in flight, and the one that follows it when another was asked for meanwhile. */
   readonly #listing = new Map<string, { done: Promise<void>; next?: Promise<void> }>();
+  /** The repeat waiting for each machine that has a pending row. */
+  readonly #repeats = new Map<string, () => void>();
+  /** Panes with an agent and no row that a list has been asked for, so a status change asks for none. */
+  readonly #askedPanes = new Map<string, Set<string>>();
 
   public constructor(options: TerminalProtectionOptions) {
     this.#options = options;
@@ -216,8 +229,29 @@ export class TerminalProtection {
     options.feed.subscribe(({ nodeId, message }) => {
       if (message.type === "agent.gone" && options.record.rows(nodeId)?.some((row) => row.paneId === message.paneId)) {
         void this.reconcile(nodeId);
+      } else if (message.type === "agent.state") {
+        this.#findMoved(nodeId, message.paneId);
       }
     });
+  }
+
+  /** A terminal moved to another pane sends no event; an agent in a pane no row names may be running in it. */
+  #findMoved(nodeId: string, paneId: string): void {
+    const rows = this.#options.record.rows(nodeId);
+    if (rows === undefined || rows.length === 0 || rows.some((row) => row.paneId === paneId)) return;
+    const asked = this.#askedPanes.get(nodeId) ?? new Set<string>();
+    if (asked.has(paneId)) return;
+    this.#askedPanes.set(nodeId, asked.add(paneId));
+    void this.reconcile(nodeId);
+  }
+
+  /** Nothing else is sure to ask while an open's pane is unknown, so the machine is asked until it is. */
+  #repeatWhilePending(nodeId: string): void {
+    this.#repeats.get(nodeId)?.();
+    this.#repeats.delete(nodeId);
+    if (this.#options.record.rows(nodeId)?.some((row) => row.state === "pending") !== true) return;
+    const timer = this.#options.timer ?? unrefTimer;
+    this.#repeats.set(nodeId, timer(() => { void this.reconcile(nodeId); }, this.#options.listDeadlineMs));
   }
 
   /** The one check for a request: the refusal to send, or undefined to let it through. */
@@ -415,7 +449,11 @@ export class TerminalProtection {
     const { record, authority, diagnostics, listDeadlineMs, nowMs = Date.now } = this.#options;
     const asked = record.rows(nodeId) ?? [];
     if (asked.length === 0) return;
-    const reportFailure = (reason: string) => diagnostics(`Terminal list on ${nodeId} failed: ${reason}`);
+    const reportFailure = (reason: string) => {
+      // A list that failed answered nothing about the panes it was asked for.
+      this.#askedPanes.delete(nodeId);
+      diagnostics(`Terminal list on ${nodeId} failed: ${reason}`);
+    };
     try {
       const startedAt = nowMs();
       const panes: TerminalPaneRef[] = asked.flatMap((row) => row.state === "open"
@@ -435,8 +473,15 @@ export class TerminalProtection {
     } catch (error: unknown) {
       reportFailure(causeOf(error));
     }
+    this.#repeatWhilePending(nodeId);
   }
 }
+
+const unrefTimer: FenceReadinessTimer = (callback, delayMs) => {
+  const timeout = setTimeout(callback, delayMs);
+  timeout.unref();
+  return () => { clearTimeout(timeout); };
+};
 
 /** A connector's refusal reason is a code, or an object that carries one. */
 const reasonCode = (reason: unknown): string => typeof reason === "string" ? reason : (reason as { code: string }).code;
