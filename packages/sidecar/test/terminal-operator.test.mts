@@ -639,3 +639,19 @@ void test("a write refused while the record still names its terminal is not sent
   state.authority.usePaneWriteCheck(() => false);
   assert.deepEqual(await state.type("a"), refusal("not-sent", "Terminal input not sent"));
 });
+
+void test("a sign-in that ends while a page is open tells that page at once", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  const state = world(context);
+  const access = { accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 2_000 } };
+  const expiring = state.page(access);
+  const gone = state.page(access);
+  for (const each of [expiring, gone]) await each.send({ type: "terminal.list.subscribe" });
+  state.operator.disconnect(gone.caller);
+  expiring.take();
+  gone.take();
+  context.mock.timers.tick(1_000);
+  state.expireTimers();
+  assert.deepEqual([state.delays, expiring.take(), gone.take()],
+    [[1_000, 1_000], [{ type: "error", requestId: "r", code: "unauthorized", message: "Operator sign-in required" }], []]);
+});

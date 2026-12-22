@@ -5,6 +5,7 @@ import type { MachineAuthorityRegistry } from "./connector-uplink/machine-author
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { TerminalProtection, TerminalRecord, TerminalRow } from "./terminal-record.ts";
 import { createTerminalInput } from "./terminal-input.ts";
+import { realInputTimer } from "./input/index.ts";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 
 export type TerminalOperatorOptions = Readonly<{
@@ -143,19 +144,32 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
       : { code: "internal", message: "Terminal close failed" };
   };
 
+  /** The list is only pushed on a change, so a sign-in that ends needs its own word to the page. */
+  const atSignInEnd = (context: RouterHandlerContext, tell: () => void): (() => void) => {
+    const expiresAt = context.operatorAccess?.expiresAt;
+    if (expiresAt === undefined) return () => undefined;
+    return (options.fenceTimer ?? realInputTimer)(tell, Math.min(Math.max(expiresAt - Date.now(), 0), 2 ** 31 - 1));
+  };
+
   const subscribe = (requestId: string, context: RouterHandlerContext): void => {
     lists.get(context)?.();
     let stop: () => void = () => undefined;
     const push = (): void => {
-      if (!live(context)) {
-        stop();
-        return;
-      }
+      // The sign-in timer still owes this page its answer, so it is left armed.
+      if (!live(context)) return;
       const rows = record.rows();
       context.send(rows === undefined ? { type: "error", requestId, ...UNREADABLE }
         : { type: "terminal.list", requestId, terminals: rows.map(wireRow) });
     };
-    stop = record.onChange(push);
+    const unwatch = record.onChange(push);
+    const disarm = atSignInEnd(context, () => {
+      stop();
+      context.send({ type: "error", requestId, ...SIGN_IN });
+    });
+    stop = () => {
+      unwatch();
+      disarm();
+    };
     lists.set(context, stop);
     push();
     for (const nodeId of new Set(record.rows()?.map((row) => row.nodeId))) void protection.reconcile(nodeId);
