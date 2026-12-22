@@ -78,8 +78,8 @@ operator's confirmation"). Every placement answer the operator confirms MUST app
 with source kind `live` and a `calibration-run` context for the resolved subject, and a topic-level
 answer MUST carry `placementFloor` true, during calibration or after it; the recorder refuses a
 topic-level answer in a `calibration-run` context without it. A recognition
-item's answer records the `answered-question` event. An actual elaboration on a generative item
-records `prompted-elaboration`.
+item's answer records the `answered-question` event. An elaboration on a generative item that shows at
+least `encountered` records `prompted-elaboration`.
 A wrong answer or an explicit "I do not know" on either item type MUST be recorded as
 `answered-question` at `new`, a measured level and not absence of data. An elaboration that is partly
 right takes the lower level it shows.
@@ -103,12 +103,12 @@ post-calibration. A topic that is already calibrated makes no second exit.
   subject
 
 #### Scenario: A generative answer
-- **WHEN** the operator gives an actual elaboration on a generative placement item and confirms the
-  proposed observation
+- **WHEN** the operator's elaboration on a generative placement item shows at least `encountered` and he
+  confirms the proposed observation
 - **THEN** an observation with source `live` and event `prompted-elaboration` is appended
 
-#### Scenario: Answer of "I do not know"
-- **WHEN** the answer given on either item type is an explicit "I do not know" and the operator
+#### Scenario: A wrong answer or "I do not know"
+- **WHEN** the answer given on either item type is wrong or an explicit "I do not know", and the operator
   confirms the proposed observation
 - **THEN** an observation with source `live` and event `answered-question` records `new`
 - **AND** the subject reads a measured `new`, not `NO_DATA`, when no higher eligible floor is recorded
