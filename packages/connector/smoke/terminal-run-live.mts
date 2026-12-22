@@ -84,6 +84,20 @@ try {
   await expect(pane, "a missing folder runs nothing", windows ? "New-Item ran" : "touch ran", 1, /missing/u, join(root, "missing"));
   await expect(pane, "the command did not run", windows ? "if (Test-Path -LiteralPath ran) { exit 3 } else { echo absent }" : "test ! -e ran && echo absent", 0, "absent");
 
+  if (windows) {
+    const stop = "$ErrorActionPreference='Stop'; echo before; ";
+    for (const [name, failing] of [["a failing cmdlet", "Get-Item nothing-here"], ["Write-Error", "Write-Error nothing-here"],
+      ["a throw", "throw 'nothing-here'"], ["a missing program", "nothing-here.exe"]] as const) {
+      await expect(pane, `Stop preference: ${name} stops the command`, `${stop}${failing}; New-Item ran-on`, 1, /^before\n[^]*nothing-here/u);
+      await expect(pane, `Stop preference: nothing ran after ${name}`, "if (Test-Path -LiteralPath ran-on) { exit 3 } else { echo absent }", 0, "absent");
+    }
+    // A native exit code is not an error to PowerShell, so the command goes on and the last code stands.
+    await expect(pane, "Stop preference: a native failure does not stop PowerShell", `${stop}cmd /c exit 3; echo after`, 3, "before\nafter");
+    await type(pane, "$ErrorActionPreference='Continue'\r");
+    await expect(pane, "return after a success answers 1", "echo a; return; echo after", 1, "a");
+    await expect(pane, "return after a native failure answers its code", "cmd /c exit 3; return", 3, "");
+  }
+
   const asked = await start(pane, windows ? '$answer = Read-Host; echo "got-$answer"' : "read answer; echo got-$answer");
   if (await started(pane, asked)) await type(pane, "typed\r");
   const answered = (await ending(pane, asked))?.result;
@@ -110,7 +124,22 @@ try {
   const exit = await ending(pane, gone);
   if (windows) check("exit ends PowerShell and loses the code", exit?.outcome === "refused" && exit.reason?.code === "not-found", exit);
   else check("exit 7", exit?.result?.exitCode === 7, exit);
-  if (!windows) await expect(pane, "errexit keeps the shell", "setopt errexit; false", 1);
+  if (!windows) {
+    pane = await open();
+    await expect(pane, "set -e in the command stops at the failure", "set -e; sh -c 'exit 4'; echo after", 4, "");
+    await expect(pane, "exit 3", "exit 3", 3, "");
+    await expect(pane, "an open quote ends with 1", "echo 'open", 1);
+    await expect(pane, "the next line works", "echo next", 0, "next");
+    // The terminal's own shell, not the run's subshell.
+    await type(pane, "set -e\r");
+    await expect(pane, "errexit in the shell: the code is printed", "false", 1);
+    await expect(pane, "errexit in the shell: a missing folder", "echo no", 1, /missing/u, join(root, "missing"));
+    // The row is printed only if the shell lives with errexit still on, and the typed line never equals it.
+    await type(pane, "[[ -o errexit ]] && builtin printf '%s-%s\\n' kept errexit\r");
+    const kept = await waitFor(async () => /^kept-errexit\s*$/mu.test(String((await harness.action("pane.read",
+      { ...target(pane), source: "recent", lines: 50 })).result?.text)) ? true : undefined);
+    check("errexit in the shell: the shell lives and keeps errexit", kept === true, kept);
+  }
   pane = await open();
   await expect(pane, "a native exit code", windows ? "cmd /c exit 7" : "sh -c 'exit 7'", 7, "");
 } finally {

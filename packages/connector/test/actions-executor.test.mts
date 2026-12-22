@@ -5021,7 +5021,11 @@ void test("terminal.run types nothing into another terminal or a shell that stay
   const replaced = sendTry(new FakeDaemonClient(), { result: { type: "ok" } }, "term-b");
   const busy = new FakeDaemonClient();
   for (let index = 0; index < 500; index += 1) shellClient("sleep", 5150, busy);
-  for (const [client, code] of [[replaced, "not-found"], [busy, "busy"]] as const) {
+  // Idle at the wait's look and busy by the write.
+  const started = shellClient("sleep", 5150, shellClient("zsh"));
+  started.enqueue("pane.get", { result: { pane: terminalPane } });
+  started.enqueue("pane.send_input", { result: { type: "ok" } });
+  for (const [client, code] of [[replaced, "not-found"], [busy, "busy"], [started, "busy"]] as const) {
     const world = actionWorld(client, { platform: "darwin", maxBudgetMilliseconds: 2_000 });
     world.executor.receive(actionRequest("terminal.run", runPayload, code, 2_000), world.link);
     await runUntilReply(world);

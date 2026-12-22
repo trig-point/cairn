@@ -543,7 +543,6 @@ const RECENT_READ_REPLY_RESERVE_MS = 250;
 
 const CLOSE_REPLY_RESERVE_MS = 250;
 const TERMINAL_RUN_REPLY_RESERVE_MS = 250;
-const TERMINAL_RUN_READ_ROWS = 1_000;
 // Herdr's one send refusal known to have typed nothing: the shell was not at its prompt yet.
 const TERMINAL_RUN_NOTHING_TYPED = "canonical mode with a 1024-byte limit";
 const GATEWAY_KEY_REPLY_RESERVE_MS = 1_000;
@@ -1694,9 +1693,10 @@ export class ActionExecutor {
         try {
           await this.requestDaemon(entry, "pane.send_input", { pane_id: paneId, text, keys: ["Enter"] }, "ok", deadline, {
             beforeWrite: async () => {
-              await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
               const again = await this.readTerminalRunShell(entry, paneId, deadline);
               if (again === "busy" || again.shell !== found.shell) throw busy();
+              // Last, since the Windows process table read above is slow.
+              await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
             },
           });
           return { sent: true };
@@ -1740,7 +1740,7 @@ export class ActionExecutor {
   private async executeTerminalRunRead(entry: PendingAction, { paneId, expectedTerminalId, nonce }: TerminalRunReadActionPayload):
     Promise<TerminalRunReadActionResult> {
     await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
-    for (let lines = TERMINAL_RUN_READ_ROWS; ; lines = Math.floor(lines / 2)) {
+    for (let lines = maxPaneReadLines("recent"); ;lines = Math.floor(lines / 2)) {
       try {
         const result = await this.requestDaemon(entry, "pane.read",
           { pane_id: paneId, source: "recent_unwrapped", lines, format: "text" }, "pane_read", undefined, { readOnly: true });

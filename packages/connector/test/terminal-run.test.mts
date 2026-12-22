@@ -9,12 +9,13 @@ void test("the typed line quotes the folder and the command for each shell", () 
   const folder = `/w/it's ${curly}d`;
   const command = `echo 'a' "b" $c \`d %e%; ${curly}f`;
   assert.equal(terminalRunLine("powershell", folder, command, NONCE),
-    `$global:LASTEXITCODE=0; "\`n${NONCE}"+":start:"; try { Microsoft.PowerShell.Management\\Set-Location -LiteralPath `
+    `$global:LASTEXITCODE=0; $cairnOk=$null; "\`n${NONCE}"+":start:"; try { Microsoft.PowerShell.Management\\Set-Location -LiteralPath `
     + `'/w/it''s ${curly}${curly}d' -ErrorAction Stop; . ([scriptblock]::Create('echo ''a'' "b" $c \`d %e%; ${curly}${curly}f' + "\`n\`n" + '$cairnOk=$?')); `
-    + `$c=if($LASTEXITCODE){$LASTEXITCODE}elseif($cairnOk){0}else{1} } catch { "$_"; $c=1 }; "\`n${NONCE}"+":done:"+$c+":"`);
+    + `$cairnCode=if($LASTEXITCODE){$LASTEXITCODE}elseif($cairnOk){0}else{1} } catch { "$_"; $cairnCode=1 }; "\`n${NONCE}"+":done:"+$cairnCode+":"`);
   assert.equal(terminalRunLine("zsh", folder, command, NONCE),
-    `builtin printf '\\n%s:start:\\n' '${NONCE}'; ( builtin cd -- '/w/it'\\''s ${curly}d' && eval -- 'echo '\\''a'\\'' "b" $c \`d %e%; ${curly}f' ) `
-    + `&& builtin printf '\\n%s:done:%s:\\n' '${NONCE}' 0 || builtin printf '\\n%s:done:%s:\\n' '${NONCE}' "$?"`);
+    `builtin printf '\\n%s:start:\\n' '${NONCE}'; ( builtin setopt noerrexit noerrreturn; `
+    + `( builtin cd -- '/w/it'\\''s ${curly}d' || builtin exit 1; eval -- 'echo '\\''a'\\'' "b" $c \`d %e%; ${curly}f' ); `
+    + `builtin printf '\\n%s:done:%s:\\n' '${NONCE}' "$?" )`);
 });
 
 void test("a marker counts only as a whole line", () => {

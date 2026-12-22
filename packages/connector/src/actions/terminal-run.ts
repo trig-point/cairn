@@ -21,14 +21,15 @@ export function terminalRunShellOf(platform: NodeJS.Platform, name: string): Ter
 // before the folder step, so a folder that cannot be entered is the output.
 export function terminalRunLine(shell: TerminalRunShell, folder: string, command: string, nonce: string): string {
   if (shell === "zsh") {
-    const done = `builtin printf '\\n%s:done:%s:\\n' '${nonce}'`;
-    // An `&&`/`||` list keeps a shell with errexit set alive to print the code.
-    return `builtin printf '\\n%s:start:\\n' '${nonce}'; ( builtin cd -- ${quoteForPosixShell(folder)} && eval -- ${quoteForPosixShell(command)} ) `
-      + `&& ${done} 0 || ${done} "$?"`;
+    // The outer subshell keeps errexit from ending the operator's shell, and the inner one lets the command's own apply.
+    return `builtin printf '\\n%s:start:\\n' '${nonce}'; ( builtin setopt noerrexit noerrreturn; `
+      + `( builtin cd -- ${quoteForPosixShell(folder)} || builtin exit 1; eval -- ${quoteForPosixShell(command)} ); `
+      + `builtin printf '\\n%s:done:%s:\\n' '${nonce}' "$?" )`;
   }
-  return `$global:LASTEXITCODE=0; "\`n${nonce}"+":start:"; try { Microsoft.PowerShell.Management\\Set-Location -LiteralPath ${quote(folder)} -ErrorAction Stop; `
-    + `. ([scriptblock]::Create(${quote(command)} + "\`n\`n" + '$cairnOk=$?')); $c=if($LASTEXITCODE){$LASTEXITCODE}elseif($cairnOk){0}else{1} } `
-    + `catch { "$_"; $c=1 }; "\`n${nonce}"+":done:"+$c+":"`;
+  // $cairnOk is reset so that a command that leaves by `return` never takes over an earlier run's value.
+  return `$global:LASTEXITCODE=0; $cairnOk=$null; "\`n${nonce}"+":start:"; try { Microsoft.PowerShell.Management\\Set-Location -LiteralPath ${quote(folder)} -ErrorAction Stop; `
+    + `. ([scriptblock]::Create(${quote(command)} + "\`n\`n" + '$cairnOk=$?')); $cairnCode=if($LASTEXITCODE){$LASTEXITCODE}elseif($cairnOk){0}else{1} } `
+    + `catch { "$_"; $cairnCode=1 }; "\`n${nonce}"+":done:"+$cairnCode+":"`;
 }
 
 function lastBytes(text: string, limit: number): string {

@@ -155,13 +155,13 @@ line answers `{ sent: false, shell }` and nothing is typed. Only zsh and Windows
 zsh, with `<folder>` and `<command>` single-quoted:
 
 ```
-builtin printf '\n%s:start:\n' '<nonce>'; ( builtin cd -- <folder> && eval -- <command> ) && builtin printf '\n%s:done:%s:\n' '<nonce>' 0 || builtin printf '\n%s:done:%s:\n' '<nonce>' "$?"
+builtin printf '\n%s:start:\n' '<nonce>'; ( builtin setopt noerrexit noerrreturn; ( builtin cd -- <folder> || builtin exit 1; eval -- <command> ); builtin printf '\n%s:done:%s:\n' '<nonce>' "$?" )
 ```
 
 Windows PowerShell 5.1:
 
 ```
-$global:LASTEXITCODE=0; "`n<nonce>"+":start:"; try { Microsoft.PowerShell.Management\Set-Location -LiteralPath <folder> -ErrorAction Stop; . ([scriptblock]::Create(<command> + "`n`n" + '$cairnOk=$?')); $c=if($LASTEXITCODE){$LASTEXITCODE}elseif($cairnOk){0}else{1} } catch { "$_"; $c=1 }; "`n<nonce>"+":done:"+$c+":"
+$global:LASTEXITCODE=0; $cairnOk=$null; "`n<nonce>"+":start:"; try { Microsoft.PowerShell.Management\Set-Location -LiteralPath <folder> -ErrorAction Stop; . ([scriptblock]::Create(<command> + "`n`n" + '$cairnOk=$?')); $cairnCode=if($LASTEXITCODE){$LASTEXITCODE}elseif($cairnOk){0}else{1} } catch { "$_"; $cairnCode=1 }; "`n<nonce>"+":done:"+$cairnCode+":"
 ```
 
 The start marker comes before the folder step, so a folder that cannot be entered is the output, with
@@ -175,8 +175,15 @@ marker counts only as a whole line; `exitCode` is a signed 32-bit integer; `outp
 between the markers, at most the last 4 KB, cut on a character. Neither command nor output is logged.
 A connector offers both actions with `terminalRun: true` in its hello.
 
-Limits: `exit` ends PowerShell and Ctrl+C stops the line, and neither leaves an exit code. A
-PowerShell profile that leaves a child process running makes every run answer `busy`.
+The caller SHALL use a terminal that it has just opened for this run, that nobody has typed into, and
+that it closes afterwards. A shell that holds half-typed text, or waits in `read` or `Read-Host`, looks
+idle, and the line would join that text. The PowerShell line also leaves the folder, and any
+preference the command set, changed in that shell.
+
+Limits: `exit` ends PowerShell and Ctrl+C stops the line, and neither leaves an exit code. With
+errexit on in the operator's own zsh, Ctrl+C ends that shell, with any line. A PowerShell command that
+leaves by `return` answers the last native exit code if it is not 0, and 1 otherwise, even after a
+success. A PowerShell profile that leaves a child process running makes every run answer `busy`.
 
 `pane.input`, `pane.keys`, `pane.read`, `pane.resize`, `pane.close` and `connector.observe.open`
 MAY carry `expectedTerminalId`. The connector SHALL NOT use a pane that holds another terminal and
