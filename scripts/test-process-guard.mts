@@ -5,11 +5,15 @@
  * real docker, launchctl, systemctl or gh fails even when the code under test swallows the failed command. On Windows
  * it gives the run its own LOCALAPPDATA, HOME and USERPROFILE (the XDG folders unset), keeps an inherited PowerShell
  * module cache path (else uses the one under the original LOCALAPPDATA), and puts the lane's native Git first on PATH
- * for local fixtures.
+ * for local fixtures. There it also counts each test file's powershell.exe starts against its allowance (docs/TESTING.md).
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { delimiter, isAbsolute, join } from "node:path";
+import { delimiter, isAbsolute, join, relative, win32 } from "node:path";
+import { fileURLToPath } from "node:url";
+import { isMainThread } from "node:worker_threads";
 import { inheritedModuleCachePath } from "../packages/host-service/src/windows-child-environment.ts";
 import { HOME_VARIABLES } from "../test-support/home-variables.mts";
 
@@ -20,6 +24,13 @@ const DIRECTORY_VARIABLE = "CAIRN_TEST_PROCESS_GUARD_DIR";
 const LOG_VARIABLE = "CAIRN_TEST_PROCESS_GUARD_LOG";
 const UNOWNED_LOG = "unowned.log";
 const CALL_LOG = /^calls-\d+\.log$/u;
+const STARTS_VARIABLE = "CAIRN_TEST_PROCESS_GUARD_STARTS";
+const STARTS_ALLOWANCES = "scripts/powershell-start-allowances.json";
+const POWERSHELL_PROGRAMS = new Set(["powershell", "powershell.exe"]);
+const TEST_FILE = /\.test\.[cm]?[jt]sx?$/u;
+// The package suites that ci.yml and nightly.yml leave out on Windows, plus the root scripts suite.
+const UNMEASURED_SUITES = /^(?:scripts|apps\/web|packages\/journeys)\//u;
+const TEST_FILTERS = ["--test-name-pattern", "--test-skip-pattern", "--test-only"];
 
 function shellQuote(text: string): string {
   return `'${text.replaceAll("'", "'\\''")}'`;
@@ -133,6 +144,110 @@ export function isolatedWindowsVariables(platform: NodeJS.Platform, guardDirecto
   return { LOCALAPPDATA: localAppData, PSModuleAnalysisCachePath: join(moduleCacheFolder, MODULE_CACHE_FILE) };
 }
 
+type Launch = (...launchArguments: unknown[]) => unknown;
+type Launchers = { ChildProcess: { prototype: { spawn: Launch } }; spawnSync: Launch; execFileSync: Launch; execSync: Launch };
+type RecordStart = (program: string) => void;
+export type StartAllowances = { readonly [file: string]: { readonly count: number; readonly reason: string } };
+
+const didStart = (value: unknown): boolean => ((value as { pid?: number } | null)?.pid ?? 0) > 0;
+
+/** Wraps ChildProcess.prototype.spawn, which every asynchronous launch goes through; a failed start has no pid. */
+export function countingSpawn(real: Launch, record: RecordStart): Launch {
+  return function counted(this: { pid?: number }, ...launchArguments) {
+    const result = real.apply(this, launchArguments);
+    if (this.pid !== undefined) record((launchArguments[0] as { file: string }).file);
+    return result;
+  };
+}
+
+/** Wraps a synchronous launcher. With a shell, the program started is the shell and not the first argument. */
+export function countingSync(real: Launch, record: RecordStart, shellByDefault = false): Launch {
+  return function counted(this: unknown, ...launchArguments) {
+    const started = () => {
+      const options = launchArguments.slice(1).find((value) => typeof value === "object" && value !== null && !Array.isArray(value)) as { shell?: unknown } | undefined;
+      const shell = options?.shell || shellByDefault;
+      record(typeof shell === "string" ? shell : shell ? "cmd.exe" : String(launchArguments[0]));
+    };
+    let result: unknown;
+    try { result = real.apply(this, launchArguments); }
+    catch (error) {
+      if (didStart(error)) started();
+      throw error;
+    }
+    // spawnSync answers a failed start with pid 0; execFileSync and execSync answer with output only after a start.
+    if (typeof result !== "object" || result === null || !("pid" in result) || didStart(result)) started();
+    return result;
+  };
+}
+
+export function isPowerShell(program: string): boolean {
+  return POWERSHELL_PROGRAMS.has(win32.basename(program).toLowerCase());
+}
+
+export function readStartAllowances(read: () => string): StartAllowances {
+  let text: string;
+  try { text = read(); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+  const allowances = JSON.parse(text) as StartAllowances;
+  for (const [file, entry] of Object.entries(allowances)) {
+    if (!Number.isSafeInteger(entry.count) || entry.count < 2 || typeof entry.reason !== "string" || entry.reason === "") throw new Error(`${STARTS_ALLOWANCES}: ${file} needs a count of at least 2 and a reason`);
+  }
+  return allowances;
+}
+
+export function staleStartAllowances(allowances: StartAllowances, exists: (file: string) => boolean): string[] {
+  return Object.keys(allowances).filter((file) => !exists(file)).map((file) => `${STARTS_ALLOWANCES}: ${file} no longer exists; remove its entry`);
+}
+
+/** A log or allowance that cannot be read is a failure, never a count of zero. */
+export function judgeStarts(file: string, readLog: () => string, readAllowances: () => string, filtered: boolean): { failure?: string; notice?: string } {
+  let count: number;
+  let entry: StartAllowances[string] | undefined;
+  try {
+    count = readLog().split("\n").filter((line) => line !== "").length;
+    entry = readStartAllowances(readAllowances)[file];
+  } catch (error) {
+    return { failure: `${file}: its powershell.exe starts could not be checked: ${String(error)}` };
+  }
+  // Nobody can measure or keep a count for a suite that no Windows CI job runs.
+  if (entry === undefined && UNMEASURED_SUITES.test(file)) return {};
+  const limit = entry?.count ?? 1;
+  if (count > limit) return { failure: `${file} started powershell.exe ${count} times; its allowance is ${limit}. Share one PowerShell session between the cases, or use withIsolatedPowerShell and add an entry to ${STARTS_ALLOWANCES}.` };
+  if (entry !== undefined && count < limit && !filtered) return { notice: `${file} started powershell.exe ${count} times; ${count < 2 ? "remove its entry from" : `lower its entry of ${limit} in`} ${STARTS_ALLOWANCES}.` };
+  return {};
+}
+
+/** The allowance key of a test file. Both sides are resolved, as in main-module.mts. */
+export function startsKey(root: string, owner: string): string {
+  return relative(realpathSync.native(root), realpathSync.native(owner)).replaceAll("\\", "/");
+}
+
+/** Records this process's powershell.exe starts in a log that worker threads share and nothing truncates. */
+function countStarts(directory: string): string {
+  const owned = `${process.pid}:`;
+  const inherited = process.env[STARTS_VARIABLE];
+  const path = inherited?.startsWith(owned) ? inherited.slice(owned.length) : join(directory, `starts-${process.pid}-${randomUUID()}.log`);
+  process.env[STARTS_VARIABLE] = owned + path;
+  appendFileSync(path, "");
+  const record: RecordStart = (program) => {
+    if (!isPowerShell(program)) return;
+    try { appendFileSync(path, `${program}\n`); } catch (error) {
+      process.stderr.write(`Cairn test guard: a powershell.exe start could not be recorded: ${String(error)}\n`);
+      process.exitCode = 1;
+    }
+  };
+  const childProcess = createRequire(import.meta.url)("node:child_process") as Launchers;
+  childProcess.ChildProcess.prototype.spawn = countingSpawn(childProcess.ChildProcess.prototype.spawn, record);
+  childProcess.spawnSync = countingSync(childProcess.spawnSync, record);
+  childProcess.execFileSync = countingSync(childProcess.execFileSync, record);
+  childProcess.execSync = countingSync(childProcess.execSync, record, true);
+  // Named imports, made before or after this line, see the wrapped functions.
+  syncBuiltinESMExports();
+  return path;
+}
+
 const fixtureGitDirectory = process.env.CAIRN_TEST_GIT_DIRECTORY;
 if (process.platform === "win32" && fixtureGitDirectory !== undefined) {
   if (!isAbsolute(fixtureGitDirectory) || fixtureGitDirectory.includes(delimiter) || !statSync(join(fixtureGitDirectory, "git.exe"), { throwIfNoEntry: false })?.isFile()) throw new Error("Lane Git for Windows unavailable");
@@ -145,9 +260,27 @@ const log = join(directory, logName);
 writeFileSync(log, "");
 process.env[LOG_VARIABLE] = log;
 const owner = process.argv[1] ?? "the node --test runner";
+const counted = Symbol.for("cairn.test-process-guard.starts");
+const shared = globalThis as { [counted]?: true };
+const startsLog = process.platform === "win32" && !shared[counted] ? countStarts(directory) : undefined;
+shared[counted] = true;
+// The "node --test" process itself also has a test file in argv; only the process that runs the file is judged.
+const root = fileURLToPath(new URL("..", import.meta.url));
+const judged = startsLog !== undefined && isMainThread && TEST_FILE.test(owner) && (process.env.NODE_TEST_CONTEXT?.startsWith("child") === true || !process.execArgv.includes("--test"))
+  ? startsKey(root, owner) : undefined;
+
+function reportStarts(path: string, file: string): void {
+  const filtered = process.execArgv.some((argument) => TEST_FILTERS.some((filter) => argument.startsWith(filter)));
+  const { failure, notice } = judgeStarts(file, () => readFileSync(path, "utf8"), () => readFileSync(join(root, STARTS_ALLOWANCES), "utf8"), filtered);
+  if (notice !== undefined) process.stderr.write(`Cairn test guard: ${notice}\n`);
+  if (failure === undefined) return;
+  process.stderr.write(`Cairn test guard: ${failure}\n`);
+  process.exitCode = 1;
+}
 // One listener, so every log is read before the folder holding them is removed.
 process.on("exit", () => {
   report(log, owner, true);
+  if (startsLog !== undefined && judged !== undefined) reportStarts(startsLog, judged);
   if (!created) return;
   // A guarded child that was killed, or whose failure its parent ignored, left its log here unread.
   let names: string[] = [];
