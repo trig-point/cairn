@@ -47,6 +47,7 @@ import {
   TerminalPaneContent,
   type TerminalKeyRowProps,
 } from "./view.ts";
+import type { PaneWire } from "./wire.ts";
 import { createStickyCtrl, type StickyCtrl } from "./stickyCtrl.ts";
 import {
   terminalKeySequence,
@@ -128,6 +129,8 @@ export interface UseTerminalPaneOptions extends PaneConnectionConfig {
   /** True where the page draws the touch key row itself, as the phone does under its composer. */
   readonly keyRowApart?: boolean | undefined;
   readonly noticesApart?: boolean;
+  /** Set for a plain terminal, which is only watched and sized: nothing typed is sent. */
+  readonly wire?: PaneWire;
 }
 
 export interface UseTerminalPaneResult {
@@ -327,8 +330,9 @@ function touchKeyRow(
   harness: string | undefined,
   ctrlHeld: boolean,
   onKey: (key: TerminalRowKey) => void,
+  watchOnly: PaneWire | undefined,
 ): TerminalKeyRowProps | undefined {
-  return coarsePointer ? { keys: terminalKeysForHarness(harness), ctrlHeld, onKey } : undefined;
+  return coarsePointer && watchOnly === undefined ? { keys: terminalKeysForHarness(harness), ctrlHeld, onKey } : undefined;
 }
 
 /** The key row sits in the pane unless the page places it, as the phone does under its composer. */
@@ -475,6 +479,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     harness,
     keyRowApart,
   } = options;
+  const wireRef = useRef(options.wire);
+  wireRef.current = options.wire;
   const coarsePointer = useCoarsePointer();
   const [ctrlHeld, setCtrlHeld] = useState(false);
   const stickyCtrlRef = useRef<StickyCtrl | undefined>(undefined);
@@ -629,7 +635,11 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   }, []);
 
   const sendClientMessage = useCallback((message: ClientMessage): boolean => {
-    return socketSendRef.current(message);
+    const wire = wireRef.current;
+    if (wire === undefined) return socketSendRef.current(message);
+    // A queued view can go out after the operator left. Dropped here, the next focus sends it.
+    if (message.type === "pane.resize" && (document.visibilityState !== "visible" || !document.hasFocus())) return true;
+    return socketSendRef.current(wire.outgoing(message));
   }, []);
 
   const closeSocketForReconnect = useCallback((): void => {
@@ -772,8 +782,20 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     terminalAdapterRef.current?.setNativeRows(nativeRows);
   }, [nativeRows]);
 
-  const handleSocketMessage = useCallback((message: ServerMessage): void => {
-    if (wakeProbe.receive(message)) return;
+  // A re-attach takes back a shell that another page or a restart left at its size,
+  // unless the frame already brought a send or the re-attach follows a "reverted" answer.
+  const followAttach = useCallback((message: ServerMessage, before: PaneMachineState | undefined): void => {
+    const state = terminalControllerRef.current?.getState();
+    if (wireRef.current?.resized(message) === true && state?.resizeCount === before?.resizeCount
+      && state?.resizeReverted !== true) {
+      handleMachineEvent({ type: "viewed" });
+    }
+  }, [handleMachineEvent]);
+
+  const handleSocketMessage = useCallback((received: ServerMessage): void => {
+    if (wakeProbe.receive(received)) return;
+    const wire = wireRef.current;
+    const message = wire?.incoming(received) ?? received;
     const nativeGeometry = nativeGeometryRef.current;
     const event: PaneMachineEvent = { type: "server-message", message,
       ...(nativeGeometry === undefined ? {} : { nativeGeometry }) };
@@ -782,7 +804,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     if (message.type === "pane.resized" && before !== undefined && resizeReplyMatches(before, message)) {
       if (message.outcome === "applied" && before.latestResizeSend?.kind === "view") {
         handleMachineEvent(event);
-        settledViewGeometry.current = controller?.getState().geometry;
+        // A terminal's page fits its own box, so it never holds its text to the size just applied.
+        if (wire === undefined) settledViewGeometry.current = controller?.getState().geometry;
         return;
       }
       if (message.outcome === "reverted" && holderResizePending(before, message.requestId)) {
@@ -799,10 +822,12 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       terminalAdapterRef.current?.setSettledGeometry(message.geometry.height, columns);
     }
     handleMachineEvent(event);
-  }, [handleMachineEvent, wakeProbe]);
+    followAttach(message, before);
+  }, [followAttach, handleMachineEvent, wakeProbe]);
 
   const handleSocketFailure = useCallback((failure: SidecarSocketFailure): void => {
     if (failure.type === "server-error" && wakeProbe.receive({ type: "error", requestId: failure.requestId })) return;
+    if (failure.type === "server-error" && wireRef.current?.failed(failure.requestId, failure.code, failure.message) === true) return;
     const currentState = terminalControllerRef.current?.getState();
     if (
       failure.type === "server-error"
@@ -864,7 +889,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     setSocketAttempts(0);
     // A visible page that re-authenticates views its pane again, since the sidecar may have
     // restarted. Raised first, so a holder's resize on the reattach answers it with one send.
-    if (authenticatedBeforeRef.current && document.visibilityState === "visible") {
+    // A terminal's page says so only once the new first frame shows another size.
+    if (authenticatedBeforeRef.current && wireRef.current === undefined && document.visibilityState === "visible") {
       handleMachineEvent({ type: "viewed" });
     }
     authenticatedBeforeRef.current = true;
@@ -991,10 +1017,12 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       handleTerminalCreationFailure();
       return;
     }
+    if (wireRef.current !== undefined) terminalAdapter.shrinkToFrames();
     terminalAdapterRef.current = terminalAdapter;
     createdTerminalRef.current = createdTerminal;
     releaseCompositionTrackingRef.current = trackCompositions(createdTerminal?.textarea, stickyCtrl);
-    terminalDataSubscriptionRef.current = terminalAdapter.onData(handleTerminalData);
+    // Unheard, xterm's keys and its own answers to the screen's queries go nowhere.
+    if (wireRef.current === undefined) terminalDataSubscriptionRef.current = terminalAdapter.onData(handleTerminalData);
     const createdSerializer = terminalFactory.createdSerializer();
     if (createdTerminal !== undefined && createdSerializer !== undefined) {
       const scrollback = createPaneScrollback({
@@ -1027,7 +1055,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
         // agents these pages show, Claude Code and Codex, both do.
         bracketed: () => true,
         onPaste: handleTerminalPaste,
-        onNamedKey: handleTypedKey,
+        ...(wireRef.current === undefined ? { onNamedKey: handleTypedKey } : {}),
         reportDiagnostic: (message) => console.warn(message),
       });
     }
@@ -1230,7 +1258,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   }, [handleMachineEvent, nodeId, occurrenceId, paneId, sessionId]);
 
   const currentFrameState = machineState.connectionState;
-  const keyRow = keyRowPlacement(keyRowApart === true, touchKeyRow(coarsePointer, harness, ctrlHeld, handleRowKey));
+  const keyRow = keyRowPlacement(keyRowApart === true, touchKeyRow(coarsePointer, harness, ctrlHeld, handleRowKey, options.wire));
   const paneContent = (
     <TerminalPaneContent
       frameState={currentFrameState}

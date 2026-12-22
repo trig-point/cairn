@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from "react";
 
-import type { FleetSnapshot, MachineFeed } from "../../../shared/fleet/model.js";
-import { useTerminalClient } from "../../../shared/fleet/terminals.ts";
+import type { FleetSnapshot } from "../../../shared/fleet/model.js";
+import { needsTerminalUpdate, useTerminalClient } from "../../../shared/fleet/terminals.ts";
 import { machineSupportsDirectoryListing, missingDirectoryCapability } from "../capabilities.js";
 import { listSpawnMachineOptions } from "../state.js";
 import { WorkingDirectoryPicker } from "./WorkingDirectoryPicker.js";
@@ -11,11 +11,6 @@ type TerminalDraft = Readonly<{ nodeId: string; workingDirectory: string; label:
 export interface TerminalFormProps {
   readonly snapshot: FleetSnapshot;
   readonly initialDraft?: Partial<TerminalDraft>;
-}
-
-/** A machine that has listed no action yet has not said whether it takes terminals. */
-function needsUpdate(feed: MachineFeed | undefined): boolean {
-  return feed?.feed === "live" && (feed.actionCapabilities?.length ?? 0) > 0 && feed.terminals !== true;
 }
 
 const inputClass = "border border-border-strong bg-bg px-3 py-2 text-ink outline-accent";
@@ -61,7 +56,7 @@ export function TerminalForm({ snapshot, initialDraft }: TerminalFormProps): Rea
               </option>
             ))}
           </select>
-          {needsUpdate(feed) ? <span className="text-caution" role="status">Update Cairn on {feed?.machineName ?? feed?.machine}</span> : null}
+          {needsTerminalUpdate(feed) ? <span className="text-caution" role="status">Update Cairn on {feed?.machineName ?? feed?.machine}</span> : null}
         </label>
         <WorkingDirectoryPicker
           machine={draft.nodeId}

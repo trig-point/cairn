@@ -15,6 +15,7 @@ import { HomePage } from "./pages/HomePage.js";
 import { LoginPage } from "./pages/LoginPage.js";
 import { SettingsPage } from "./pages/SettingsPage.tsx";
 import { SpawnPage } from "./pages/SpawnPage.js";
+import { TerminalPage } from "./pages/TerminalPage.tsx";
 import { FleetHealthPage } from "./pages/FleetHealthPage.tsx";
 import { UsagePage } from "./pages/UsagePage.tsx";
 import { TrackedWorkRoute } from "./pages/TrackedWorkPage.tsx";
@@ -111,6 +112,12 @@ const spawnRoute = createRoute({
   component: SpawnPage,
 });
 
+const terminalRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: "/terminals/$terminalId",
+  component: TerminalPage,
+});
+
 const corpusRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: CORPUS_PATH,
@@ -200,7 +207,7 @@ const operatorAnswerDetailRoute = createRoute({
 
 export const routeTree = rootRoute.addChildren([
   loginRoute,
-  authenticatedRoute.addChildren([indexRoute, agentRoute, preSessionAgentRoute, spawnRoute, corpusRoute, corpusInboxRoute, usageRoute, trackedWorkRoute, architectureRoute, fleetHealthRoute, settingsRoute,
+  authenticatedRoute.addChildren([indexRoute, agentRoute, preSessionAgentRoute, spawnRoute, terminalRoute, corpusRoute, corpusInboxRoute, usageRoute, trackedWorkRoute, architectureRoute, fleetHealthRoute, settingsRoute,
     operatorAsksRoute, operatorAskDetailRoute, operatorAnswersRoute, operatorAnswerDetailRoute]),
 ]);
 

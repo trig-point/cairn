@@ -1,10 +1,12 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
 import type { TerminalListMessage, TerminalOpenMessage } from "@cairn/contract";
+import type { PaneRecentTransportContextValue } from "../../features/recent-history/index.ts";
+import type { MachineFeed } from "./model.ts";
 
 export type Terminal = TerminalListMessage["terminals"][number];
 type TerminalOpenFields = Pick<TerminalOpenMessage, "nodeId" | "workingDirectory" | "label">;
 /** Absent until the sidecar has listed for a signed-in operator, so nobody else gets a group. */
-export type TerminalView = Readonly<{ terminals: readonly Terminal[]; problem?: string }> | undefined;
+export type TerminalView = Readonly<{ terminals: readonly Terminal[]; problem?: string; denied?: true }> | undefined;
 
 /** Both requests answer null when done, and otherwise the words to show. */
 export interface TerminalClient {
@@ -12,6 +14,13 @@ export interface TerminalClient {
   view: () => TerminalView;
   open: (fields: TerminalOpenFields) => Promise<string | null>;
   close: (id: string) => Promise<string | null>;
+  /** A terminal's scrollback, kept apart from the agents' panes and keyed by its ID as the pane. */
+  recent: PaneRecentTransportContextValue;
+}
+
+/** A machine that has listed no action yet has not said whether it takes terminals. */
+export function needsTerminalUpdate(feed: MachineFeed | undefined): boolean {
+  return feed?.feed === "live" && (feed.actionCapabilities?.length ?? 0) > 0 && feed.terminals !== true;
 }
 
 const TerminalContext = createContext<TerminalClient | undefined>(undefined);

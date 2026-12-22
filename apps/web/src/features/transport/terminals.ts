@@ -1,5 +1,6 @@
 import type { ClientMessage, ServerMessage } from "@cairn/contract";
 import type { TerminalClient, TerminalView } from "../../shared/fleet/terminals.ts";
+import { PaneRecentStore } from "../recent-history/index.ts";
 import { createClientRequestId } from "./hello.ts";
 
 /** Longer than the sidecar's own open and list deadlines, so its answer arrives first. */
@@ -32,6 +33,15 @@ export function createTerminalTransport(send: (text: string) => boolean) {
     listRequestId = createClientRequestId("terminal-list");
     post({ type: "terminal.list.subscribe", requestId: listRequestId });
   };
+  const recentStore = new PaneRecentStore();
+  const reads = new Map<string, Readonly<{ nodeId: string; paneId: string }>>();
+  const readRecent = (nodeId: string, paneId: string): string => {
+    const requestId = createClientRequestId("terminal-recent");
+    reads.set(requestId, { nodeId, paneId });
+    recentStore.begin(requestId, nodeId, paneId);
+    if (!connected || !post({ type: "terminal.recent.read", requestId, id: paneId })) recentStore.markNotSent(requestId, "Not sent");
+    return requestId;
+  };
   const ask = (message: ClientMessage & Readonly<{ requestId: string }>, unconfirmed: string): Promise<string | null> =>
     new Promise((resolve) => {
       const settle = (problem: string | null): void => {
@@ -56,6 +66,7 @@ export function createTerminalTransport(send: (text: string) => boolean) {
     } else if (message.type === "terminal.opened" && message.terminal.state === "open") open.end(null);
   };
   const client: TerminalClient = {
+    recent: { store: recentStore, readRecent },
     subscribe(listener) {
       listeners.add(listener);
       askForList();
@@ -94,6 +105,7 @@ export function createTerminalTransport(send: (text: string) => boolean) {
       connected = false;
       listRequestId = undefined;
       for (const request of [...pending.values()]) request.settle(request.unconfirmed);
+      recentStore.markConnectionLost();
       if (view !== undefined) publish(undefined);
     },
     receive(message: ServerMessage): boolean {
@@ -103,10 +115,19 @@ export function createTerminalTransport(send: (text: string) => boolean) {
         endListed(message.terminals);
         return true;
       }
+      if (message.type === "terminal.recent") {
+        const read = reads.get(message.requestId);
+        if (read === undefined) return true;
+        const { text, truncated, coverage } = message;
+        recentStore.receive({ type: "pane.recent", requestId: message.requestId, ...read, text, truncated,
+          ...(coverage === undefined ? {} : { coverage }) });
+        return true;
+      }
       if (message.type !== "terminal.opened" && message.type !== "terminal.closed" && message.type !== "error") return false;
       if (message.requestId === undefined) return false;
+      if (recentStore.receive(message)) return true;
       if (message.type === "error" && message.requestId === listRequestId) {
-        publish(message.code === "unauthorized" ? undefined : { terminals: view?.terminals ?? [], problem: message.message });
+        publish(message.code === "unauthorized" ? { terminals: [], denied: true } : { terminals: view?.terminals ?? [], problem: message.message });
         return true;
       }
       const open = opens.get(message.requestId);
