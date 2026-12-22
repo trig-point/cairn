@@ -14,10 +14,12 @@ type SectionsProps = {
 const boxCount = (section: DrawnSection) => section.own.length + section.standIns.length;
 const UNFITTED_VIEW = /^translate\(0(px)?,\s*0(px)?\)\s*scale\(1\)$/u;
 
-/** Where the cards of a measured section sat, and the pane size the diagram had fitted them to. */
-type Fitted = { readonly size: string; readonly spans: readonly CardSpan[] };
+/** Where the cards of a measured section sat, and the fit mark (data-fit) they were taken under. */
+type Fitted = { readonly mark: string; readonly spans: readonly CardSpan[] };
 
 const paneSize = (pane: HTMLElement) => `${String(pane.clientWidth)}x${String(pane.clientHeight)}`;
+/** A fit mark is "<fit number> <width>x<height>"; the number differs for every fit, even at the same size. */
+const markedSize = (mark: string | undefined) => mark?.split(" ").at(-1);
 
 /**
  * Where the cards sit in their section once the diagram has laid out for this card size and fitted them to its
@@ -28,10 +30,10 @@ function fittedSpans(section: HTMLElement, drawn: DrawnSection | undefined, card
   const cards = Array.from(section.querySelectorAll<HTMLElement>(".react-flow__node"));
   const view = section.querySelector<HTMLElement>(".react-flow__viewport");
   if (pane === null || drawn === undefined || view === null || UNFITTED_VIEW.test(view.style.transform) || cards.length !== boxCount(drawn)) return undefined;
-  const size = paneSize(pane);
-  if (pane.dataset.fitSize !== size || cards.some((card) => card.style.width !== `${String(cardWidth)}px`)) return undefined;
+  const mark = pane.dataset.fit;
+  if (mark === undefined || markedSize(mark) !== paneSize(pane) || cards.some((card) => card.style.width !== `${String(cardWidth)}px`)) return undefined;
   const top = section.getBoundingClientRect().top;
-  return { size, spans: cards.map((card) => {
+  return { mark, spans: cards.map((card) => {
     const rect = card.getBoundingClientRect();
     return { top: rect.top - top, bottom: rect.bottom - top };
   }) };
@@ -86,7 +88,7 @@ export function ArchitectureSections({ model, sections, onOpen }: SectionsProps)
       const measured = elements.map((section, position) => {
         const pane = section.querySelector<HTMLElement>(".diagram");
         // A section is measured again once its diagram has fitted again, after the pane changed size or the cards did.
-        if (pane === null || fitted[position]?.size !== paneSize(pane) || fitted[position]?.size !== pane.dataset.fitSize) fitted[position] = undefined;
+        if (pane === null || fitted[position]?.mark !== pane.dataset.fit || markedSize(fitted[position]?.mark) !== paneSize(pane)) fitted[position] = undefined;
         fitted[position] ??= fittedSpans(section, sections[position], preset.nodeWidth);
         return { height: section.getBoundingClientRect().height, spans: fitted[position]?.spans ?? [] };
       });
@@ -100,7 +102,7 @@ export function ArchitectureSections({ model, sections, onOpen }: SectionsProps)
     };
     const schedule = () => { if (frame === 0) frame = requestAnimationFrame(measure); };
     const observer = new MutationObserver(schedule);
-    observer.observe(canvas, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "data-fit-size"] });
+    observer.observe(canvas, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "data-fit"] });
     window.addEventListener("resize", schedule);
     schedule();
     return () => {

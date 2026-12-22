@@ -72,8 +72,9 @@ export type DiagramProps = {
   /** Centers this node on first layout instead of fitting the whole diagram. */
   readonly focusId?: string;
   /**
-   * Fits the diagram again when its pane changes size or a new layout arrives, and sets data-fit-size on the
-   * canvas to the pane size once that fit is done (cleared while one is pending). Off by default.
+   * Fits the diagram again when its pane changes size or a new layout arrives. Each finished fit sets data-fit on the
+   * canvas to "<fit number> <width>x<height>"; the number never repeats for that canvas, and the attribute is
+   * cleared while a fit is pending. Only the newest request marks it. Off by default.
    */
   readonly refit?: boolean;
 };

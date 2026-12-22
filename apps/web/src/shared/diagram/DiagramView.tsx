@@ -83,12 +83,16 @@ function DiagramFlow({ nodes, edges, preset, label, onOpen, focusId, refit, posi
     ? { nodes: [{ id: focusId }], minZoom: preset.focusZoom, maxZoom: preset.focusZoom }
     : { padding: preset.fitPadding }), [focusId, positions, preset]);
   const flow = useRef<ReactFlowInstance<CardNode, Edge> | null>(null);
+  const requests = useRef(0);
   const fitAgain = useCallback(() => {
     const element = canvas.current;
     if (element === null || flow.current === null) return;
+    requests.current += 1;
+    const request = requests.current;
     const size = `${String(element.clientWidth)}x${String(element.clientHeight)}`;
-    delete element.dataset.fitSize;
-    void flow.current.fitView(fit).then((done) => { if (done) element.dataset.fitSize = size; });
+    delete element.dataset.fit;
+    // A fit that finishes after a newer request began must not mark the canvas for the older one.
+    void flow.current.fitView(fit).then((done) => { if (done && request === requests.current) element.dataset.fit = `${String(request)} ${size}`; });
   }, [fit]);
   useEffect(() => {
     const element = canvas.current;

@@ -130,6 +130,10 @@ async function settleAfter(page: Page, change: () => Promise<void>): Promise<voi
   await page.waitForFunction((selector) => (window as unknown as { sawNotReady: boolean }).sawNotReady && document.querySelector(selector)?.getAttribute("data-sections-ready") === "true", CANVAS);
 }
 
+/** Each section's fit mark, "<fit number> <width>x<height>". */
+const fitMarks = (page: Page) => page.locator("section[data-section] .diagram").evaluateAll((panes) => panes.map((pane) => (pane as HTMLElement).dataset.fit ?? ""));
+const markSize = (mark: string) => mark.split(" ").at(-1);
+
 const resizeTo = (page: Page, height: number) => settleAfter(page, () => page.setViewportSize({ width: WINDOW.width, height }));
 
 /** The most cards any window-height stretch of the canvas touches. */
@@ -173,6 +177,7 @@ void test("Cairn's programs level is drawn as its groups in order on one scrolli
     const index = page.getByRole("navigation", { name: "Sections" }).getByRole("button");
     assert.deepEqual(await index.evaluateAll((buttons) => buttons.map((button) => button.textContent?.replace(/\s+/gu, " ").trim())), groups.map((group, position) => `${String(position + 1)}. ${group.name} ${String(PROGRAMS_SECTION_BOXES[position])} boxes`), "the index names the groups in order with their box counts");
     assert.equal(await page.locator("section[data-section]").count(), groups.length);
+    const firstMarks = await fitMarks(page);
     const widest = await widestStretch(page);
     assert.ok(widest > 0 && widest <= 12, `widest window-height stretch shows ${String(widest)} boxes`);
     await capture(page, "programs-sections-top");
@@ -180,6 +185,10 @@ void test("Cairn's programs level is drawn as its groups in order on one scrolli
     const shorter = await widestStretch(page);
     assert.ok(shorter > 0 && shorter <= 12, `after the window shrinks to 600 high the widest window-height stretch shows ${String(shorter)} boxes`);
     await capture(page, "programs-short-window");
+    await resizeTo(page, WINDOW.height);
+    const againMarks = await fitMarks(page);
+    assert.deepEqual(againMarks.map(markSize), firstMarks.map(markSize), "the panes are back at their first size");
+    assert.deepEqual(againMarks.filter((mark, position) => mark === firstMarks[position]), [], "two finished fits at one pane size leave different marks");
   } finally {
     await context.close();
   }
