@@ -4,6 +4,8 @@ export type PaneSourceTarget = Readonly<{
   nodeId: string;
   sessionId: string;
   paneId: string;
+  /** Stream the pane only while it holds this terminal. */
+  expectedTerminalId?: string;
 }>;
 
 export type PaneSourceOpenResult =

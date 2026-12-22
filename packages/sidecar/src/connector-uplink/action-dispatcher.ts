@@ -39,8 +39,10 @@ function lacksTerminalSupport(leg: UplinkActionLeg, action: UplinkActionName, pa
     || ("expectedTerminalId" in payload && payload.expectedTerminalId !== undefined));
 }
 
-function withUpdateNotice<Settlement extends object>(settled: Promise<Settlement>, nodeId: string | undefined): Promise<Settlement> {
-  return nodeId === undefined ? settled : settled.then((settlement) => ({ ...settlement, message: `Update Cairn on ${nodeId}` }));
+function withUpdateNotice<Settlement extends object>(settled: Promise<Settlement>, leg: UplinkActionLeg,
+  action: UplinkActionName, payload: UplinkActionPayload<UplinkActionName>): Promise<Settlement> {
+  if (!lacksTerminalSupport(leg, action, payload)) return settled;
+  return settled.then((settlement) => ({ ...settlement, message: `Update Cairn on ${leg.nodeId}` }));
 }
 
 type ActionBudgetRefusal = "deadline" | "budget-exhausted";
@@ -315,7 +317,7 @@ export class UplinkActionDispatcher {
       || (action === "pane.close" && "requireEmpty" in payload && payload.requireEmpty === true
         && leg.conditionalPaneClose !== true)) {
       const unsupported = this.localSettlement(requestId, action, "unsupported", "unsupported", correlationId, startedAt);
-      return withUpdateNotice(unsupported, lacksTerminalSupport(leg, action, payload) ? nodeId : undefined);
+      return withUpdateNotice(unsupported, leg, action, payload);
     }
     const capacityRefusal = this.capacityRefusal(leg, action, payload);
     if (capacityRefusal !== undefined) {
