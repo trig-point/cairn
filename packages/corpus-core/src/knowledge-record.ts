@@ -13,6 +13,7 @@ import {forwardedToolResult, type ForwardOutcome} from "./write-forwarding.ts";
 import {assertWriteAuthorized, shortHostname} from "./corpus-write-guard.ts";
 import {NodeCorpusWriteLock} from "./corpus-write-lock-node.ts";
 import {CorpusReadRefusedError, CorpusWriteRefusedError, ReadError} from "./errors.ts";
+import {runInboxPromotion} from "./inbox-promotion-queue.ts";
 import {isKnowledgePath} from "./inbox/knowledge-path.ts";
 import {assertPublisherAlive, syncPublishedDirectories} from "./publisher-durability.ts";
 import {redactSecrets} from "./redact.ts";
@@ -20,7 +21,7 @@ import {scanForSecrets} from "./secret-scan.ts";
 import {auditLog} from "./stage.ts";
 
 const TOOL_NAME = "knowledge_record";
-const DIRECTORY = "_knowledge";
+export const KNOWLEDGE_DIRECTORY = "_knowledge";
 function recorderSubject({topic: input, ...subject}: KnowledgeRecordInput["subject"]): RecordedSubject {
 	const topic: RecordedTopic = {
 		...(isTopicId(input.topic_id) ? {topicId: input.topic_id} : {}),
@@ -61,8 +62,8 @@ async function knowledgeEntry(path: string, kind: "directory" | "file"): Promise
 	return realpath(path);
 }
 
-async function assertKnowledgeDirectory(root: string): Promise<{path: string; exists: boolean}> {
-	const requested = join(root, DIRECTORY);
+export async function assertKnowledgeDirectory(root: string): Promise<{path: string; exists: boolean}> {
+	const requested = join(root, KNOWLEDGE_DIRECTORY);
 	const existing = await knowledgeEntry(requested, "directory");
 	const path = existing ?? requested;
 	const relativePath = relative(root, path);
@@ -81,30 +82,39 @@ async function logPath(directory: string, name: string): Promise<string> {
 	return path;
 }
 
+/** The three logs behind their path checks. Call under the knowledge write lock. */
+export async function knowledgeStores(directory: string) {
+	const identity = await logPath(directory, "identity.jsonl");
+	const calibration = await logPath(directory, "calibration.jsonl");
+	const observations = await logPath(directory, "observations.jsonl");
+	return {
+		paths: {identity, calibration, observations},
+		identityStore: new JsonLinesIdentityStore(identity),
+		calibrationStore: new JsonLinesCalibrationStore(calibration),
+		observationStore: new JsonLinesObservationStore(observations),
+	};
+}
+
 async function recordOnHost(root: string, input: KnowledgeRecordInput) {
 	const authorizedRoot = await assertWriteAuthorized(root);
-	return withCorpusWriteLock(new NodeCorpusWriteLock(), `${DIRECTORY}/`, async () => {
+	return runInboxPromotion(() => withCorpusWriteLock(new NodeCorpusWriteLock(), `${KNOWLEDGE_DIRECTORY}/`, async () => {
 		const directory = await assertKnowledgeDirectory(authorizedRoot);
-		const identity = await logPath(directory.path, "identity.jsonl");
-		const calibration = await logPath(directory.path, "calibration.jsonl");
-		const observations = await logPath(directory.path, "observations.jsonl");
+		const {paths, ...stores} = await knowledgeStores(directory.path);
 		await assertPublisherAlive();
 		if (!directory.exists) await mkdir(directory.path, {mode: 0o700});
 		// A retry may find the directory from an earlier call whose sync failed.
-		await syncPublishedDirectories(identity, authorizedRoot, [directory.path]);
+		await syncPublishedDirectories(paths.identity, authorizedRoot, [directory.path]);
 		return recordKnowledgeStatement({
-			identityStore: new JsonLinesIdentityStore(identity),
-			calibrationStore: new JsonLinesCalibrationStore(calibration),
-			observationStore: new JsonLinesObservationStore(observations),
+			...stores,
 			mintTopicId, mintTermId, now: () => new Date(),
 		}, {subject: recorderSubject(input.subject), event: input.event, level: input.level, evidence: input.evidence, context: input.context});
 	}, (error, resource) => auditLog({
 		ts: new Date().toISOString(), tool: TOOL_NAME, source: "self-report", requested: resource, resolved: null,
 		sha256: null, outcome: "lock-release-failed", error: error instanceof Error ? error.name : "unknown",
-	}));
+	})));
 }
 
-function failure(code: string, message: string, topicId: string | null = null) {
+export function knowledgeFailure(code: string, message: string, topicId: string | null = null) {
 	return {
 		isError: true as const,
 		content: [{type: "text" as const, text: `[${code}] ${message}`}],
@@ -114,7 +124,7 @@ function failure(code: string, message: string, topicId: string | null = null) {
 
 function hostReadRefusal(error: ReadError) {
 	const reason = error instanceof CorpusReadRefusedError ? error.reason : error.code;
-	return failure("corpus-write-refused", `Corpus host ${shortHostname()} refused the knowledge write (${reason.toLowerCase().replaceAll("_", "-")}). Nothing was written.`);
+	return knowledgeFailure("corpus-write-refused", `Corpus host ${shortHostname()} refused the knowledge write (${reason.toLowerCase().replaceAll("_", "-")}). Nothing was written.`);
 }
 
 export function registerKnowledgeRecord(
@@ -128,28 +138,28 @@ export function registerKnowledgeRecord(
 			"Use an existing conversation session reference with its own identity.",
 		inputSchema: knowledgeRecordInputSchema,
 	}, async (input) => {
-		if (containsUnsafeText(input)) return failure("knowledge-text-refused", "The text failed the secret or size check. Nothing was written.");
+		if (containsUnsafeText(input)) return knowledgeFailure("knowledge-text-refused", "The text failed the secret or size check. Nothing was written.");
 		const forwarded = await forward?.(input);
-		if (forwarded?.outcome === "written") return failure("delivery-unconfirmed", "The corpus host returned a document receipt for a knowledge write.");
+		if (forwarded?.outcome === "written") return knowledgeFailure("delivery-unconfirmed", "The corpus host returned a document receipt for a knowledge write.");
 		if (forwarded !== undefined && forwarded.outcome !== "local") return forwardedToolResult(forwarded, () => "");
 		try {
 			const receipt = await recordOnHost(await resolveHostRoot(), input);
-			const audit = {ts: new Date().toISOString(), tool: TOOL_NAME, source: "self-report", requested: DIRECTORY,
+			const audit = {ts: new Date().toISOString(), tool: TOOL_NAME, source: "self-report", requested: KNOWLEDGE_DIRECTORY,
 				resolved: null, sha256: null, outcome: "knowledge-recorded", receipt};
 			auditLog(audit);
 			return {content: [{type: "text" as const, text: JSON.stringify(receipt)}], structuredContent: {...receipt}};
 		} catch (error) {
-			if (error instanceof KnowledgeRecorderError) return failure(error.code, redactSecrets(error.message).text, error.topicId);
+			if (error instanceof KnowledgeRecorderError) return knowledgeFailure(error.code, redactSecrets(error.message).text, error.topicId);
 			if (error instanceof CorpusWriteLockError) {
 				return error.code === "BUSY"
-					? failure("knowledge-recorder-busy", "Nothing was written. Re-submit with a new operation ID.")
-					: failure("knowledge-recorder-unavailable", "The corpus write lock is unavailable. Nothing was written.");
+					? knowledgeFailure("knowledge-recorder-busy", "Nothing was written. Re-submit with a new operation ID.")
+					: knowledgeFailure("knowledge-recorder-unavailable", "The corpus write lock is unavailable. Nothing was written.");
 			}
 			if (error instanceof CorpusWriteRefusedError) {
 				const refusal = error.reason.toLowerCase().replaceAll("_", "-");
 				const message = "Knowledge recording requires the authorized corpus host. Nothing was written.";
 				return {
-					...failure("corpus-write-refused", message),
+					...knowledgeFailure("corpus-write-refused", message),
 					content: [{type: "text" as const, text: `[corpus-write-refused: ${refusal}] ${message}`}],
 					structuredContent: {code: "corpus-write-refused", message, corpusWriteRefusal: refusal},
 				};
@@ -159,10 +169,10 @@ export function registerKnowledgeRecord(
 			}
 			const detail = error instanceof Error ? error.message : String(error);
 			auditLog({
-				ts: new Date().toISOString(), tool: TOOL_NAME, source: "self-report", requested: `${DIRECTORY}/`, resolved: null,
+				ts: new Date().toISOString(), tool: TOOL_NAME, source: "self-report", requested: `${KNOWLEDGE_DIRECTORY}/`, resolved: null,
 				sha256: null, outcome: "knowledge-log-prepare-failed", error: redactSecrets(detail).text,
 			});
-			return failure("knowledge-recorder-unavailable", "The knowledge log could not be prepared. Nothing was recorded.");
+			return knowledgeFailure("knowledge-recorder-unavailable", "The knowledge log could not be prepared. Nothing was recorded.");
 		}
 	});
 }

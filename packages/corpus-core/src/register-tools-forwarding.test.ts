@@ -300,13 +300,38 @@ describe("write tools and the host's forwarder", () => {
 		]);
 	});
 
+	it("a member's knowledge read is answered by the forwarder and never reads a local folder", async () => {
+		let localReads = 0;
+		const server = new McpServer({name: "cairn-aidb", version: "0.0.0+test"});
+		registerCorpusTools(server, {
+			buildHash: "test",
+			buildTime: "test",
+			resolveReadRoot: () => {localReads += 1; return Promise.resolve({root: aidbRoot, source: "test"});},
+			forwardRead: (tool, args) => Promise.resolve({outcome: "forward", result: {content: [{type: "text", text: JSON.stringify({tool, args})}]}}),
+		});
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		client = new Client({name: "forwarding-test", version: "1"});
+		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+		const result = await client.callTool({name: "knowledge_read", arguments: {topic: {name: "Raft"}}});
+		expect(getResponseText(result)).toBe(JSON.stringify({tool: "knowledge_read", args: {topic: {name: "Raft"}}}));
+		expect(localReads).toBe(0);
+	});
+
+	it("refuses a knowledge read with an unknown key by naming it, before any forward", async () => {
+		const connected = await connect({outcome: "local"});
+		const result = await connected.callTool({name: "knowledge_read", arguments: {topic: {name: "Raft"}, term: "quorum"}});
+		expect(result.isError).toBe(true);
+		expect(getResponseText(result)).toContain('"term"');
+		expect(readCalls).toEqual([]);
+	});
+
 	it("knowledge_record consults the write forwarder and reads do not", async () => {
 		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "absent-publisher.json"));
 		const connected = await connect({outcome: "failed", code: "internal", message: "unexpected write forwarding"});
 		const {tools} = await connected.listTools();
 		const writes = new Set<string>([...WRITE_CALLS.map((call) => call.name), "knowledge_record"]);
 		const readsAndLocalPickup = tools.filter((tool) => !writes.has(tool.name));
-		expect(readsAndLocalPickup).toHaveLength(13);
+		expect(readsAndLocalPickup).toHaveLength(14);
 		const readArguments = new Map<string, Record<string, unknown>>(Object.entries({
 			aidb_search: {query: "anything"},
 			aidb_get: {path: "_global/x.md"},
@@ -315,6 +340,7 @@ describe("write tools and the host's forwarder", () => {
 			aidb_recurrence: {symptom: "anything"},
 			aidb_disposition_lookup: {dedupe_key: "anything"},
 			cockpit_handoff: {summary: "s", cwd: aidbRoot},
+			knowledge_read: {topic: {corpus_slug: "raft"}},
 		}));
 		for (const tool of readsAndLocalPickup) {
 			await connected.callTool({name: tool.name, arguments: readArguments.get(tool.name) ?? {}});
@@ -327,6 +353,7 @@ describe("write tools and the host's forwarder", () => {
 		expect(recorded.structuredContent).toMatchObject({code: "internal", message: "unexpected write forwarding"});
 		expect(calls.map(call => call.tool)).toEqual(["knowledge_record"]);
 		expect(readCalls).not.toContain("cockpit_handoff");
+		expect(readCalls).toContain("knowledge_read");
 		expect(readCalls).not.toContain("knowledge_record");
 	});
 });

@@ -173,7 +173,7 @@ void test("the connector observes the configured protocol 22 in its hello and ob
     assert.equal(daemon.protocol20ObserveRejected(), false);
     assert.deepEqual(
       JSON.parse(controlSocket.sent[0] ?? "null"),
-      { ...CAPTURED_PROTOCOL_22_HELLO, build: RELEASE_BUILD_UNKNOWN, managedPlacement: 1, knowledgeRecord: true, directWriteReceipts: true, boundPrompt: true, geminiKind: true, geminiGateway: true, directorRole: true, agentCliPresence: { claude: "present" } },
+      { ...CAPTURED_PROTOCOL_22_HELLO, build: RELEASE_BUILD_UNKNOWN, managedPlacement: 1, knowledgeRecord: true, knowledgeRead: true, directWriteReceipts: true, boundPrompt: true, geminiKind: true, geminiGateway: true, directorRole: true, agentCliPresence: { claude: "present" } },
     );
     const sessionHello = JSON.parse(sessionSocket.sent[0] ?? "null") as Record<string, unknown>;
     assert.equal(sessionHello.type, "connector.hello");

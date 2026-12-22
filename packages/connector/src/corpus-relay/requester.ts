@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { wantsTypedCorpusRead } from "@cairn/contract";
 import {
   CORPUS_RELAY_LOCAL_VERSION,
+  KNOWLEDGE_READ_UPGRADE_REQUIRED,
   KNOWLEDGE_RECORD_UPGRADE_REQUIRED,
   serializeFrame,
   type ConnectorCorpusWriteReplyFrame,
@@ -25,6 +26,7 @@ export type CorpusRelayLink = Readonly<{ sendChecked(text: string): boolean }>;
 export type CorpusRelayRequesterOptions = Readonly<{
   supportsDirectWriteReceipts?: (link: CorpusRelayLink) => boolean;
   knowledgeRecordUpgrade?: (link: CorpusRelayLink) => string | undefined;
+  knowledgeReadUpgrade?: (link: CorpusRelayLink) => string | undefined;
   /** The control link once the host has admitted it and it has carried a feed frame; otherwise undefined. */
   readyLink: () => CorpusRelayLink | undefined;
   /** The host's protocol version when its last answer was a version refusal. */
@@ -172,6 +174,14 @@ export class CorpusRelayRequester {
       `Upgrade ${component} to record knowledge. Nothing was sent.`);
   }
 
+  #readUpgradeRefusal(request: CorpusReadLocalRequest, link: CorpusRelayLink): CorpusReadResult | undefined {
+    if (request.tool !== "knowledge_read") return undefined;
+    const check = this.#options.knowledgeReadUpgrade;
+    const component = check === undefined ? "the connector" : check(link);
+    return component === undefined ? undefined : { outcome: "refused", refusal: KNOWLEDGE_READ_UPGRADE_REQUIRED,
+      message: `Upgrade ${component} to read knowledge. Nothing was sent.` };
+  }
+
   /** Called whenever the control link, its admission or its first feed frame changes. */
   public readinessChanged(): void {
     for (const wake of [...this.#readinessWaiters]) wake();
@@ -188,6 +198,9 @@ export class CorpusRelayRequester {
       if (link === undefined) return { relay: CORPUS_RELAY_LOCAL_VERSION,
         type: "connector.corpus.read.reply", requestId: request.requestId,
         result: { outcome: "refused", refusal: "host-corpus-restarting", message: "The corpus host link is not ready" } };
+      const upgrade = this.#readUpgradeRefusal(request, link);
+      if (upgrade !== undefined) return { relay: CORPUS_RELAY_LOCAL_VERSION,
+        type: "connector.corpus.read.reply", requestId: request.requestId, result: upgrade };
       const requestId = this.#mintRequestId();
       let result = await new Promise<CorpusReadResult>((resolveResult) => {
         const handle = this.#options.timer.setTimeout(() => settle(timedOut), this.#options.replyTimeoutMs);
