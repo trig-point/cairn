@@ -84,9 +84,10 @@ carries no host-specific fallback file. Do not add `_redirects` or a server conf
 
 ## Externalized configuration guard
 
-Run `pnpm config:guard` before opening a feature PR. It scans tracked source and configuration files
-for literal home paths, hostnames, IP addresses, and key material. Production values belong in the
-user-owned config module at `packages/contract/src/config.ts` and `config-schema.ts`.
+Run `pnpm config:guard` before opening a feature PR. It scans source and configuration files,
+also new ones not yet in git unless git ignores them, for literal home paths, hostnames, IP
+addresses, and key material. Production values belong in the user-owned config module at
+`packages/contract/src/config.ts` and `config-schema.ts`.
 
 The guard has a small exact-path allowlist for test fixtures, schema metadata, the pinned CI download,
 and lockfile metadata. Every allowlisted path has a validated reason in `scripts/config-guard-allowlist.json`. Run

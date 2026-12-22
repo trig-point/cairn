@@ -538,6 +538,7 @@ export const operatorAskRequestSchema = zod.object({
     "title": zod.string().regex(new RegExp("^(?=.{1,120}$).*\\S.*$", "u")),
     "question": zod.string().regex(new RegExp("^(?=[\\s\\S]{1,1000}$)[\\s\\S]*\\S[\\s\\S]*$", "u")),
     "body": zod.string().regex(new RegExp("^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$", "u")),
+    "pane": zod.string().regex(new RegExp("^(?=.{1,120}$).*\\S.*$", "u")).optional(),
   }).strict(), zod.object({
     "action": zod.literal("get-answer"),
     "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
@@ -592,6 +593,7 @@ export const operatorAskResultSchema = zod.object({
         "folder": zod.string().regex(new RegExp("^(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+$", "u")),
         "text": zod.string().regex(new RegExp("^(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+$", "u")),
       }).strip().optional(),
+      "githubRepo": zod.string().min(1).optional(),
       "reviewReceipt": zod.enum(["pending", "saved", "unavailable", "already-approved"]).optional(),
       "delivery": zod.enum(["sending", "delivered", "not-delivered", "unconfirmed"]).optional(),
       "deliveryPane": zod.string().min(1).optional(),
@@ -634,6 +636,7 @@ export const operatorAskResultSchema = zod.object({
       "question": zod.string().regex(new RegExp("^(?=[\\s\\S]{1,1000}$)[\\s\\S]*\\S[\\s\\S]*$", "u")),
       "readAt": zod.string().min(1).nullable(),
       "body": zod.string().regex(new RegExp("^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$", "u")),
+      "githubRepo": zod.string().min(1).optional(),
     }).strip(),
   }).strict(), zod.object({
     "kind": zod.literal("director"),

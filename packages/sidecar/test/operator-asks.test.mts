@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import WebSocket from "ws";
 import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, operatorAskRequestSchema, type ServerMessage, type ReviewRoundWrite, PROTOCOL_VERSION_MIN as version, PROTOCOL_VERSION_MAX, fleetRailGroupsSnapshotSchema, parseServerMessage,
   DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type AskOperation, type AskResult, type FleetRailGroupsRequestMessage } from "@cairn/contract";
@@ -1285,7 +1285,8 @@ void test("CAI-6450: an existing ask store opens while another connection holds 
 
 void test("CAI-6545: an ask stores one command as posted, and a command it could not run is refused", async context => {
   const directory = await mkdtemp(join(tmpdir(), "operator-asks-command-"));
-  const disposition = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true, undefined, undefined,
+  const disposition = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true,
+    { resolve: () => ({ target: { paneId: "pane", sessionId: "session" }, githubRepo: "owner/name" }) } as unknown as AskDelivery, undefined,
     nodeId => nodeId === "m5");
   context.after(() => { disposition.close(); return rm(directory, { recursive: true, force: true }); });
   const lane = { version: PROTOCOL_VERSION_MAX, laneNodeId: "m5", laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
@@ -1308,6 +1309,10 @@ void test("CAI-6545: an ask stores one command as posted, and a command it could
   }
   assert.equal(await send(post(id)), "Ask ID already used");
   assert.equal(await send(post(plain)), "no command");
+  const paned = post(randomUUID(), { command, pane: "pane" });
+  assert.deepEqual([await send(paned), await send(paned), await send({ ...paned, command: { ...command, text: "git push" } })],
+    [command, command, "Ask ID already used"], "a command beside a posted repository");
+  assert.equal(disposition.openDatabase()!.prepare("SELECT json_extract(record, '$.githubRepo') AS repo FROM asks WHERE id = ?").get(paned.id)?.repo, "owner/name");
   for (const folder of ["C:\\repo", "D:/repo", "\\\\server\\share"]) {
     assert.deepEqual(await send(post(randomUUID(), { command: { ...command, folder } })), { ...command, folder });
   }
@@ -1334,4 +1339,86 @@ void test("CAI-6545: an ask stores one command as posted, and a command it could
       assert.equal(parses({ command: { ...command, [field]: bad } }), false, `${field} ${JSON.stringify(bad)}`);
     }
   }
+});
+
+async function repositoryHost(context: TestContext, agents: Parameters<typeof agentList>[0]) {
+  const directory = await mkdtemp(join(tmpdir(), "operator-asks-repository-"));
+  const source = new ScriptedFeedSource("member");
+  const feed = new FeedConsumer([source], { heartbeatSilenceMs: ceiling });
+  source.open(1);
+  source.emit(agentList(agents));
+  const leases = new LeaseRegistry({ ttlMs: ceiling, schedule: () => () => undefined });
+  const real = askAnswerDelivery(feed, leases, {} as SessionInputHandler, () => "owner", error => assert.fail(error.message));
+  const disposition = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true,
+    { ...real, send: () => Promise.resolve({ delivery: "delivered" }) });
+  context.after(() => { disposition.close(); feed.close(); return rm(directory, { recursive: true, force: true }); });
+  async function send(operation: AskOperation, caller: object = { laneNodeId: "member", laneAskOwner: "owner",
+    revoked: { aborted: false }, laneCredentialCurrent: () => true }) {
+    const sent: ServerMessage[] = [];
+    await disposition.handle({ type: operatorAskRequestSchema.shape.type.value, requestId: "r", operation },
+      { nodeIdDefault: "host", version: PROTOCOL_VERSION_MAX, ...caller, send: (message: ServerMessage) => sent.push(message) } as unknown as RouterHandlerContext);
+    const [reply] = sent.map(message => parseServerMessage(JSON.parse(JSON.stringify(message))));
+    if (reply?.type !== "operator.ask.result") assert.fail(JSON.stringify(reply));
+    if (reply.result.kind === "detail") return reply.result.ask;
+    if (reply.result.kind === "answer") return reply.result.answer;
+    assert.fail(reply.result.kind);
+  }
+  return { source, disposition, send };
+}
+const operatorCaller = { operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Number.MAX_SAFE_INTEGER } };
+const askPost = (pane?: string) => ({ action: "post" as const, id: randomUUID(), crew: "build", title: "Plan?", body: "See #157", options: [],
+  ...(pane === undefined ? {} : { pane }) });
+const answerPost = (pane?: string) => ({ action: "post-answer" as const, id: randomUUID(), crew: "build", title: "Status", question: "Where?", body: "See #157",
+  ...(pane === undefined ? {} : { pane }) });
+
+void test("an ask and an answer keep the repository of the posting agent after it moves", async context => {
+  const { source, disposition, send } = await repositoryHost(context, [rawAgent("poster", { github_repo: "Owner/Name" })]);
+  const [ask, answer] = [askPost("pane-poster"), answerPost("pane-poster")];
+  const inbox = askPost();
+  const posted = [await send(ask), await send(answer)];
+  assert.equal(disposition.postInboxAsk("member", "owner", "pane-poster", inbox), undefined);
+  assert.deepEqual([...posted, await send({ action: "get", id: inbox.id })].map(record => record.githubRepo), ["Owner/Name", "Owner/Name", undefined]);
+  const { pane, ...paneless } = answer;
+  assert.equal(pane, "pane-poster");
+  assert.deepEqual(await send(paneless), posted[1], "a repeat without the pane returns the saved answer");
+  source.emit(agentList([rawAgent("poster", { github_repo: "other/repo" })]));
+  assert.deepEqual([await send(ask), await send(answer)], posted, "a replay after the move is the same post");
+  const updated = await send({ action: "update", id: ask.id, body: "Still #157" });
+  assert.ok("updatedAt" in updated);
+  const answered = await send({ action: "answer", id: ask.id, updatedAt: updated.updatedAt, answer: "Yes" }, operatorCaller);
+  assert.deepEqual([updated, answered, await send({ action: "get-answer", id: answer.id })].map(record => record.githubRepo),
+    ["Owner/Name", "Owner/Name", "Owner/Name"]);
+});
+
+void test("an agent relaunched without a checked repository posts none", async context => {
+  const { source, send } = await repositoryHost(context, [rawAgent("poster", { github_repo: "owner/name" })]);
+  const posted = async () => [await send(askPost("pane-poster")), await send(answerPost("pane-poster"))].map(record => record.githubRepo);
+  assert.deepEqual(await posted(), ["owner/name", "owner/name"]);
+  source.emit(agentList([rawAgent("poster")]));
+  assert.deepEqual(await posted(), [undefined, undefined]);
+});
+
+void test("an ask and an answer have no repository unless a live posting agent had a checked one", async context => {
+  const { disposition, send } = await repositoryHost(context, [rawAgent("unchecked"), rawAgent("odd", { github_repo: "not a repository" }),
+    rawAgent("fresh", { agent_session: undefined, github_repo: "owner/name" }), rawAgent("poster", { github_repo: "owner/name" })]);
+  const without: readonly [string, AskOperation][] = [
+    ["an ask from an agent with no checked repository", askPost("pane-unchecked")],
+    ["an ask with no posting agent", askPost()],
+    ["an answer from an agent with no checked repository", answerPost("pane-unchecked")],
+    ["an answer whose repository is not owner/repo", answerPost("pane-odd")],
+    ["an answer with no pane", answerPost()],
+    ["an answer from an unknown pane", answerPost("pane-missing")],
+    ["an answer from an agent still starting", answerPost("pane-fresh")],
+  ];
+  const outcomes = [];
+  for (const [name, operation] of without) outcomes.push([name, Object.hasOwn(await send(operation), "githubRepo")]);
+  assert.deepEqual(outcomes, without.map(([name]) => [name, false]));
+  const elsewhere = { laneNodeId: "other", laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
+  assert.equal(Object.hasOwn(await send(answerPost("pane-poster"), elsewhere), "githubRepo"), false, "a pane on another machine");
+  const [ask, answer] = [askPost("pane-poster"), answerPost("pane-poster")];
+  await send(ask);
+  await send(answer);
+  for (const table of ["asks", "answers"]) disposition.openDatabase()!.exec(`UPDATE ${table} SET record = json_remove(record, '$.githubRepo')`);
+  assert.deepEqual([await send({ action: "get", id: ask.id }), await send({ action: "get-answer", id: answer.id })]
+    .map(record => [record.body, record.githubRepo]), [["See #157", undefined], ["See #157", undefined]], "stored before the field existed");
 });

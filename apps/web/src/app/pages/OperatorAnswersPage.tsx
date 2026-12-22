@@ -70,7 +70,7 @@ export function OperatorAnswerDetailPage(): React.JSX.Element {
     {connection === 0 ? <p role="status">Operator answers unavailable</p> : detail.isError ? <p role="alert">{detail.error.message}</p>
       : answer === undefined ? <p role="status">Loading answer</p> : <>
         <AnswerMetadata answer={answer} />
-        <OperatorText text={answer.body} />
+        <OperatorText text={answer.body} githubRepo={answer.githubRepo} />
       </>}
   </AskPage>;
 }
