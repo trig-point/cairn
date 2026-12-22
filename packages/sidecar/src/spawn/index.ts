@@ -137,7 +137,7 @@ export type SpawnRequester = Readonly<{
   expectedRoute?: { kind: string; route: ManagedRoute };
   /** `owner/name` the lane's folder must hold; the machine refuses another one. */
   expectedRepository?: string;
-  /** Managed starts only: refused while another attempt with this claim is not done. An unmanaged start does not check it. */
+  /** Claims a repository and its newest pull request number. For managed starts only: an unmanaged one may run unchecked. */
   onboarding?: OnboardingClaim;
   checkPlacement?: () => void;
   recheckWorkspace?: () => Promise<void>;

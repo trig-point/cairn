@@ -534,7 +534,7 @@ export class LaneReservations {
     };
   }
 
-  // A stamped close time does not free the claim: a lane that changes session in its pane gets one and runs on.
+  // A claim lasts until its attempt is done. A new session in the pane or a stamped close time does not end either.
   private requireUnclaimed(claim: OnboardingClaim): void {
     // Saving a claim that cannot be read back would stop the store from opening.
     if (!isOnboardingClaim(claim)) throw new ReservationRefused("Invalid onboarding claim");
@@ -786,8 +786,10 @@ export class LaneReservations {
           undefined, row.launchOccurrence === null || row.placement !== undefined && this.#active.has(requestId));
       } else if (phase === "live" && !this.#restarting.has(row.id)
         && observation.deferred?.has(binding.terminalId) !== true
+        // A claim outlives a new session in its pane: with no earlier session to compare, only an absent pane ends it.
         && provesManagedDeparture(observation.agents, binding.paneId,
-          row.live?.sessionId ?? row.start?.resumeSessionId, observation.panes.has(binding.paneId))
+          row.onboarding === undefined ? row.live?.sessionId ?? row.start?.resumeSessionId : undefined,
+          observation.panes.has(binding.paneId))
         && row.position !== undefined && newerThan(observation.position, row.position)) {
         this.store({ ...row, phase: "done" });
       }
@@ -1063,6 +1065,20 @@ export class LaneReservations {
     else if (endLaunch !== undefined && launch !== undefined && this.releasableLaunch(launch)) this.withLaunchStore(true, endLaunch);
     else return false;
     return true;
+  }
+
+  /** The operator's way out when a machine never comes back: the attempts stay as they are, without their claim. */
+  public releaseOnboardingClaim(repository: string): number {
+    this.requireStorage();
+    let freed = 0;
+    for (const row of this.#rows.values()) {
+      if (row.phase === "done" || row.onboarding?.repository !== repository) continue;
+      const { onboarding, ...unclaimed } = row;
+      void onboarding;
+      this.store(unclaimed);
+      freed += 1;
+    }
+    return freed;
   }
 
   public prepareForget({ nodeId, paneId, agentId, occurrenceId }: AgentForgetMessage, operator: string): (() => void) | undefined {

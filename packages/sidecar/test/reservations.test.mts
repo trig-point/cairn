@@ -1361,3 +1361,58 @@ void test("a saved onboarding claim that does not parse stops the store from ope
     assert.throws(() => openOnboardingPool(path), /Invalid lane attempt record/u, JSON.stringify(invalid));
   }
 });
+
+function newSessionInPane(pool: LaneReservations, sequence: number) {
+  pool.observe(nodeId, { position: { sessionId: "feed", sequence }, panes: new Set([binding.paneId]), deferred: undefined,
+    agents: [{ ...anonymous, sessionId: "cleared", occurrenceId: "cleared" }] });
+}
+
+void test("a new session in the pane keeps the onboarding claim until the pane is gone", () => {
+  const pool = openOnboardingPool();
+  try {
+    sendOnboarding(pool, 1);
+    observe(pool, 1, true);
+    newSessionInPane(pool, 2);
+    const blocked = onboardingStart(pool, 2, onboarding);
+    assert.throws(blocked.reserve, OnboardingAlreadyStarted);
+    observe(pool, 3, false);
+    blocked.reserve();
+  } finally { pool.close(); }
+});
+
+void test("a new session in the pane still ends an attempt without a claim", () => {
+  const pool: LaneReservations = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+  try {
+    beginStart(pool, undefined, { resumeSessionId: "session", cairnAgentId: "identity" }).finish();
+    observe(pool, 1, true);
+    newSessionInPane(pool, 2);
+    assert.equal(pool.charge(nodeId), 0);
+  } finally { pool.close(); }
+});
+
+void test("a freed onboarding claim admits the next start, also after a host restart", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-onboarding-freed-"));
+  const path = join(folder, "lane-attempts.sqlite");
+  let pool = openOnboardingPool(path);
+  context.after(async () => { pool.close(); await rm(folder, { recursive: true, force: true }); });
+  const { hold } = sendOnboarding(pool, 1);
+  observe(pool, 1, true);
+  assert.equal(pool.releaseOnboardingClaim(onboarding.repository), 1);
+  assert.equal(pool.releaseOnboardingClaim(onboarding.repository), 0);
+  // The attempt itself runs on: its lane is still credited.
+  assert.equal(pool.credits(nodeId).has(hold.id), true);
+  pool.close();
+  pool = openOnboardingPool(path);
+  onboardingStart(pool, 2, onboarding).reserve();
+});
+
+void test("freeing one repository leaves the onboarding claim on another", () => {
+  const pool = openOnboardingPool();
+  try {
+    const other = { ...onboarding, repository: "owner/other" };
+    sendOnboarding(pool, 1);
+    sendOnboarding(pool, 2, other);
+    assert.equal(pool.releaseOnboardingClaim(onboarding.repository), 1);
+    assert.throws(onboardingStart(pool, 3, other).reserve, OnboardingAlreadyStarted);
+  } finally { pool.close(); }
+});
