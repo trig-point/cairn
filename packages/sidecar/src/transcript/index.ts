@@ -247,7 +247,7 @@ export class SessionTranscriptReader {
   }
 
   /** Records that the agent in this pane departed while holding this session. */
-  public noteDeparture(nodeId: string, paneId: string, sessionId: string, operatorOnly = false): void {
+  public noteDeparture(nodeId: string, paneId: string, sessionId: string, operatorOnly: boolean): void {
     this.#departed.set(sessionKey(nodeId, paneId), { nodeId, sessionId, departedAt: this.#clock(), operatorOnly });
   }
 

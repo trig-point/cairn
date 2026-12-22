@@ -294,7 +294,7 @@ void test("property: a read is dispatched exactly when its session is listed on 
         underTest.clock.now = now;
         if (event.kind === "depart") {
           lastDeparture.set(`${event.node} ${event.pane}`, { session: event.session, at: now });
-          underTest.reader.noteDeparture(event.node, event.pane, event.session);
+          underTest.reader.noteDeparture(event.node, event.pane, event.session, false);
           continue;
         }
         const isListed = listed.some(([node, session]) => node === event.node && session === event.session);

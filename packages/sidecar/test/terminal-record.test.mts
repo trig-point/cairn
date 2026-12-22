@@ -7,12 +7,14 @@ import { serverMessageSchema, wireMessageTable, type ClientMessage, type ServerM
 import type { TerminalListActionResult } from "@cairn/contract/fleet";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { MachineAuthorityRegistry, type AuthorityDispatcherPort } from "../src/connector-uplink/machine-authority.ts";
-import { TerminalProtection, TerminalRecord } from "../src/terminal-record.ts";
+import { TerminalProtection, TerminalRecord, type FeedView } from "../src/terminal-record.ts";
 
 const NODE = "member-a";
 const pane = { workspaceId: "w1", paneId: "p1", terminalId: "t1" };
 const listed = { id: "one", ...pane };
 type Options = ConstructorParameters<typeof TerminalProtection>[0];
+
+type AttributedRow = { nodeId: string; message: Record<string, unknown> };
 
 function world(context: TestContext, blocked = false) {
   const root = mkdtempSync(join(tmpdir(), "terminal-record-"));
@@ -33,9 +35,12 @@ function world(context: TestContext, blocked = false) {
   const record = openRecord();
   let answer: TerminalListActionResult | undefined;
   let now = 100;
+  const roster: AttributedRow[] = [{ nodeId: NODE, message: { paneId: "p1", agentId: "t1", occurrenceId: "o1", cairnAgentId: "cairn-1", agentKind: "claude", sessionId: "s1", name: "shell" } }];
+  const statuses: unknown[] = [];
   const feed = {
+    getFeedStatuses: () => statuses,
     // A handler reads the unfiltered roster, so the completed one is left empty here.
-    getRoster: (options?: { completedOnly?: boolean }) => options?.completedOnly === true ? [] : [{ nodeId: NODE, message: { paneId: "p1", agentId: "t1", cairnAgentId: "cairn-1", agentKind: "claude", sessionId: "s1", name: "shell" } }],
+    getRoster: (options?: { completedOnly?: boolean }) => options?.completedOnly === true ? [] : roster,
     locateSession: (_node: string, id: string) => id === "s1" ? { paneId: "p1" } : undefined,
     locateOccurrence: (_node: string, id: string) => id === "o1" ? { paneId: "p1" } : undefined,
     lookupKillTarget: (_node: string, id: string) => id === "t1" ? { paneId: "p1" } : undefined,
@@ -54,7 +59,7 @@ function world(context: TestContext, blocked = false) {
     await protection.reconcile(NODE);
     return record.rows()?.map((row) => [row.state, row.terminalId]);
   };
-  return { file, record, openRecord, feed, protection, diagnostics, open, list };
+  return { file, record, openRecord, feed, roster, statuses, protection, diagnostics, open, list };
 }
 
 const connection = (authority: Partial<RouterHandlerContext>) => ({ nodeIdDefault: "host", ...authority }) as RouterHandlerContext;
@@ -196,38 +201,122 @@ void test("rows and their protection survive a restart", (context) => {
 const agent = { type: "agent.state", name: "shell", parentAgentId: null, questionId: null, agentId: "t1", occurrenceId: "o1",
   sessionId: "s1", paneId: "p1", state: "running" } as const;
 const online = { type: "agent.feed.status", status: "feed-available" } as const;
+const offline = { type: "agent.feed.status", status: "feed-unavailable", unavailable: "offline", reason: "lost" } as const;
 
 function watch(protection: TerminalProtection, context: RouterHandlerContext) {
   const sent: ServerMessage[] = [];
   const view = protection.feedView(context, (frame) => sent.push(serverMessageSchema.parse(frame)));
-  return { view, sent, types: () => sent.splice(0).map((frame) => frame.type === "agent.feed.status" ? frame.status : frame.type) };
+  return { view, sent, types: () => sent.splice(0).map((frame) => frame.type === "agent.feed.status" ? frame.status
+    : "occurrenceId" in frame ? `${frame.type} ${String(frame.occurrenceId)}` : frame.type) };
 }
 
+/** What the consumer does: it holds the rows and statuses, and hands each change to the subscription. */
+function consumer(state: ReturnType<typeof world>, ...views: ReturnType<typeof watch>[]) {
+  const hand = (message: Parameters<FeedView["deliver"]>[1]) => { for (const { view } of views) view.deliver(NODE, message); };
+  state.roster.length = 0;
+  const status = (message: typeof online | typeof offline) => {
+    state.statuses.length = 0;
+    state.statuses.push({ nodeId: NODE, message });
+    // A lost feed clears the machine's agents and sends no agent.gone.
+    if (message === offline) state.roster.length = 0;
+    hand(message);
+  };
+  return {
+    status,
+    arrive: (occurrenceId: string, paneId: string) => {
+      const message = { ...agent, occurrenceId, paneId, agentId: occurrenceId, sessionId: `s-${occurrenceId}` };
+      state.roster.push({ nodeId: NODE, message });
+      hand(message);
+    },
+    depart: (occurrenceId: string) => {
+      const index = state.roster.findIndex((row) => row.message.occurrenceId === occurrenceId);
+      const { agentId, sessionId, paneId } = state.roster[index]!.message as typeof agent;
+      state.roster.splice(index, 1);
+      hand({ type: "agent.gone", agentId, sessionId, paneId, occurrenceId, reason: "snapshot-absent" });
+    },
+  };
+}
+
+const elsewhere = (state: ReturnType<typeof world>) => {
+  state.record.insertPending({ id: "two", nodeId: NODE, folder: "/repo", label: "shell", openDeadline: 50 });
+  state.record.markOpen("two", { workspaceId: "w2", paneId: "p9", terminalId: "t9" });
+};
+
 void test("a sent row is taken back when its pane is recorded, and sent again when the row is gone", async (context) => {
-  const { protection, open, list } = world(context);
-  const lane = watch(protection, callers.lane);
-  const operator = watch(protection, connection({ operatorAuthenticated: true }));
-  for (const each of [lane, operator]) each.view.deliver(NODE, agent);
-  assert.deepEqual([lane.types(), operator.types()], [["agent.state"], ["agent.state"]]);
-  open();
+  const state = world(context);
+  const lane = watch(state.protection, callers.lane);
+  const operator = watch(state.protection, connection({ operatorAuthenticated: true }));
+  const feed = consumer(state, lane, operator);
+  feed.status(online);
+  feed.arrive("o1", "p1");
+  assert.deepEqual([lane.types(), operator.types()], [["feed-available", "agent.state o1"], ["feed-available", "agent.state o1"]]);
+  state.open();
   await Promise.resolve();
-  assert.deepEqual([lane.types(), operator.types()], [["agent.gone"], []]);
-  lane.view.deliver(NODE, agent);
-  assert.deepEqual(lane.types(), []);
-  await list({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] });
-  assert.deepEqual(lane.types(), ["agent.state"]);
+  assert.deepEqual([lane.types(), operator.types()], [["agent.gone o1"], []]);
+  await state.list({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] });
+  assert.deepEqual(lane.types(), ["agent.state o1"]);
 });
 
-void test("an unreadable record shows the feed as unavailable instead of ending agents, and it recovers", async (context) => {
-  const { file, record, protection } = world(context, true);
-  const lane = watch(protection, callers.lane);
-  lane.view.deliver(NODE, agent);
-  lane.view.deliver(NODE, online);
-  assert.deepEqual(lane.types(), ["feed-unavailable"]);
-  rmSync(file, { recursive: true });
-  record.rows();
+void test("a lost and regained feed leaves no old row behind a later record change", async (context) => {
+  const state = world(context);
+  state.open();
+  const lane = watch(state.protection, callers.lane);
+  const feed = consumer(state, lane);
+  feed.status(online);
+  feed.arrive("hidden-1", "p1");
+  feed.arrive("plain-1", "p2");
+  feed.status(offline);
+  feed.status(online);
+  feed.arrive("hidden-2", "p1");
+  feed.arrive("plain-2", "p2");
+  lane.types();
+  elsewhere(state);
   await Promise.resolve();
-  assert.deepEqual(lane.types(), ["feed-available", "agent.state"]);
+  assert.deepEqual(lane.types(), [], "a terminal opening sends no row and no status");
+});
+
+void test("a record that turns readable sends the current rows once, then the real status", async (context) => {
+  const state = world(context, true);
+  const lane = watch(state.protection, callers.lane);
+  const feed = consumer(state, lane);
+  feed.arrive("old", "p2");
+  feed.status(online);
+  feed.status(offline);
+  feed.status(online);
+  feed.arrive("new", "p2");
+  assert.deepEqual(lane.types(), ["feed-unavailable", "feed-unavailable", "feed-unavailable"]);
+  rmSync(state.file, { recursive: true });
+  state.record.rows();
+  await Promise.resolve();
+  assert.deepEqual(lane.types(), ["agent.state new", "feed-available"]);
+});
+
+void test("an operator is told of a departure this connection never saw", (context) => {
+  const state = world(context);
+  const operator = watch(state.protection, connection({ operatorAuthenticated: true }));
+  operator.view.deliver(NODE, { type: "agent.gone", agentId: "t1", sessionId: "s1", paneId: "p1", occurrenceId: "o1", reason: "pane-closed" });
+  assert.deepEqual(operator.types(), ["agent.gone o1"]);
+});
+
+void test("a shown row whose pane is recorded as it departs is removed once", async (context) => {
+  const state = world(context);
+  const lane = watch(state.protection, callers.lane);
+  const feed = consumer(state, lane);
+  feed.status(online);
+  feed.arrive("o1", "p1");
+  lane.types();
+  state.open();
+  feed.depart("o1");
+  await Promise.resolve();
+  assert.deepEqual(lane.types(), ["agent.gone o1"]);
+});
+
+void test("a lease of an agent that cannot be found is kept back only on a machine with a terminal", (context) => {
+  const { protection, open } = world(context);
+  const lease = { nodeId: NODE, sessionId: "unknown" };
+  assert.equal(protection.hidesLease(lease), false);
+  open();
+  assert.equal(protection.hidesLease(lease), true);
 });
 
 void test("saved sessions are listed for the operator only", (context) => {

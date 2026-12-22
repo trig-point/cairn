@@ -2,7 +2,7 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
-import type { AgentFeedStatusMessage, AgentGoneMessage, AgentStateMessage, ClientMessage, ServerMessage } from "@cairn/contract";
+import type { AgentStateMessage, ClientMessage, ServerMessage } from "@cairn/contract";
 import type { TerminalListActionResult, TerminalOpenActionResult, TerminalPaneRef } from "@cairn/contract/fleet";
 import { isLiveOperator } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
@@ -154,7 +154,7 @@ export class TerminalRecord {
   }
 }
 
-type Feed = Pick<FeedConsumer, "getRoster" | "locateSession" | "locateOccurrence" | "lookupKillTarget">;
+type Feed = Pick<FeedConsumer, "getRoster" | "getFeedStatuses" | "locateSession" | "locateOccurrence" | "lookupKillTarget">;
 
 export type TerminalProtectionOptions = Readonly<{
   record: TerminalRecord;
@@ -174,8 +174,7 @@ type PaneNames = Readonly<{
   operation?: Readonly<{ pane?: string; occurrenceId?: string; ref?: Readonly<{ node: string }> }>;
 }>;
 
-type FeedRow = AgentStateMessage & { nodeId: string };
-type FeedStatus = AgentFeedStatusMessage & { nodeId: string };
+type FeedShown = Pick<AgentStateMessage, "agentId" | "sessionId" | "paneId" | "occurrenceId"> & { nodeId: string };
 
 export type FeedView = Readonly<{
   deliver: (nodeId: string, message: AgentFeedMessage["message"]) => void;
@@ -188,7 +187,6 @@ export class TerminalProtection {
   readonly #options: TerminalProtectionOptions;
   /** Machines with a list in flight; true when another trigger arrived meanwhile. */
   readonly #listing = new Map<string, boolean>();
-  readonly #hiddenLeases = new Set<string>();
 
   public constructor(options: TerminalProtectionOptions) {
     this.#options = options;
@@ -272,78 +270,76 @@ export class TerminalProtection {
     return rows === undefined || rows.some((row) => row.paneId === paneId);
   }
 
-  /** Whether a lease frame names an agent in a terminal. Remembered, since a release can outlive the agent. */
+  /** Whether a lease frame names an agent in a terminal. An agent that cannot be found may be one. */
   public hidesLease({ nodeId, sessionId }: LeaseKey): boolean {
     const { feed, record } = this.#options;
     const occurrenceId = occurrenceIdFromLeaseKey({ nodeId, sessionId });
     const paneId = occurrenceId === undefined ? feed.locateSession(nodeId, sessionId)?.paneId
       : feed.locateOccurrence(nodeId, occurrenceId)?.paneId;
-    const key = JSON.stringify([nodeId, sessionId]);
-    if (record.rows(nodeId) === undefined) return true;
-    if (paneId === undefined) return this.#hiddenLeases.has(key);
-    const hidden = this.hidesPane(nodeId, paneId);
-    if (hidden) this.#hiddenLeases.add(key);
-    else this.#hiddenLeases.delete(key);
-    return hidden;
+    return paneId === undefined ? record.rows(nodeId)?.length !== 0 : this.hidesPane(nodeId, paneId);
   }
 
   /**
-   * One feed subscription as its caller may see it. A row that becomes hidden is taken back with
-   * agent.gone. While the record is unreadable the machine's feed reads as unavailable instead, so
-   * that nobody takes a removal to mean an agent ended.
+   * One feed subscription as its caller may see it, remembering only what it was shown: a row that
+   * becomes hidden is taken back with agent.gone. While the record is unreadable the machine's feed
+   * reads as unavailable instead, so that nobody takes a removal to mean an agent ended.
    */
   public feedView(context: RouterHandlerContext, send: (message: ServerMessage) => void): FeedView {
-    const { record } = this.#options;
-    const rows = new Map<string, { message: FeedRow; shown: boolean; departed?: AgentGoneMessage }>();
-    const statuses = new Map<string, FeedStatus>();
+    const { record, feed } = this.#options;
+    const shown = new Map<string, FeedShown>();
+    const toldUnreadable = new Map<string, boolean>();
     const unreadable = (nodeId: string) => !isLiveOperator(context) && record.rows(nodeId) === undefined;
-    const sendStatus = (status: FeedStatus) => send(unreadable(status.nodeId)
-      ? { type: "agent.feed.status", nodeId: status.nodeId, status: "feed-unavailable", reason: "Terminal record unreadable" }
-      : status);
-    const settle = (key: string): void => {
-      const row = rows.get(key);
-      if (row === undefined || unreadable(row.message.nodeId)) return;
-      const { message, departed } = row;
-      if (departed !== undefined) {
-        rows.delete(key);
-        if (row.shown && (isLiveOperator(context) || !this.hidesPane(message.nodeId, message.paneId))) send(departed);
+    const hidden = (nodeId: string, paneId: string) => !isLiveOperator(context) && this.hidesPane(nodeId, paneId);
+    const takeBack = (key: string): void => {
+      const row = shown.get(key);
+      if (row === undefined) return;
+      shown.delete(key);
+      send({ type: "agent.gone", ...row, reason: "snapshot-absent" });
+    };
+    const deliver: FeedView["deliver"] = (nodeId, message) => {
+      if (message.type === "agent.feed.status") {
+        const closed = unreadable(nodeId);
+        toldUnreadable.set(nodeId, closed);
+        // The client drops a machine's rows on an unavailable feed, so none of them are shown any more.
+        if (closed || message.status === "feed-unavailable") {
+          for (const [key, row] of shown) if (row.nodeId === nodeId) shown.delete(key);
+        }
+        send(closed ? { ...message, nodeId, status: "feed-unavailable", reason: "Terminal record unreadable" } : { ...message, nodeId });
         return;
       }
-      const visible = isLiveOperator(context) || !this.hidesPane(message.nodeId, message.paneId);
-      if (visible) send(message);
-      else if (row.shown) {
-        send({ type: "agent.gone", nodeId: message.nodeId, agentId: message.agentId, sessionId: message.sessionId,
-          paneId: message.paneId, occurrenceId: message.occurrenceId, reason: "snapshot-absent" });
+      const key = JSON.stringify([nodeId, message.occurrenceId]);
+      if (message.type === "agent.gone") {
+        if (shown.delete(key) || (!unreadable(nodeId) && !hidden(nodeId, message.paneId))) send({ ...message, nodeId });
+        return;
       }
-      row.shown = visible;
+      if (unreadable(nodeId)) return;
+      if (hidden(nodeId, message.paneId)) {
+        takeBack(key);
+        return;
+      }
+      const { agentId, sessionId, paneId, occurrenceId } = message;
+      shown.set(key, { nodeId, agentId, sessionId, paneId, occurrenceId });
+      send({ ...message, nodeId });
     };
     const stop = record.onChange(() => {
-      for (const status of statuses.values()) sendStatus(status);
-      for (const [key, row] of [...rows]) {
-        const visible = isLiveOperator(context) || !this.hidesPane(row.message.nodeId, row.message.paneId);
-        if (row.departed !== undefined || visible !== row.shown) settle(key);
+      if (isLiveOperator(context)) return;
+      for (const status of feed.getFeedStatuses()) {
+        const { nodeId } = status;
+        const turned = toldUnreadable.has(nodeId) && toldUnreadable.get(nodeId) !== unreadable(nodeId);
+        if (turned && unreadable(nodeId)) {
+          deliver(nodeId, status.message);
+          continue;
+        }
+        for (const { nodeId: node, message } of feed.getRoster()) {
+          if (node !== nodeId) continue;
+          const sent = shown.has(JSON.stringify([nodeId, message.occurrenceId]));
+          if (sent === hidden(nodeId, message.paneId)) deliver(nodeId, message);
+        }
+        // Rows first, then the status, as a new subscription is answered.
+        if (turned) deliver(nodeId, status.message);
       }
     });
-    return {
-      close: stop,
-      deliver: (nodeId, message) => {
-        if (message.type === "agent.feed.status") {
-          const status = { ...message, nodeId };
-          statuses.set(nodeId, status);
-          sendStatus(status);
-          return;
-        }
-        const key = JSON.stringify([nodeId, message.occurrenceId]);
-        if (message.type === "agent.state") {
-          rows.set(key, { message: { ...message, nodeId }, shown: rows.get(key)?.shown ?? false });
-        } else {
-          const row = rows.get(key);
-          if (row === undefined) return;
-          row.departed = { ...message, nodeId };
-        }
-        settle(key);
-      },
-    };
+    return { deliver, close: stop };
   }
 
   /** The same rule again as a write is sent, for work queued or delayed past the request check. */

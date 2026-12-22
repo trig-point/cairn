@@ -1986,7 +1986,7 @@ export class FeedLeaseRouterController {
     );
     const frame = { ...leaseResultForWire(result, occurrenceIdFromLeaseKey(key)), nodeId: message.nodeId };
     if (frame.type === "lease.released") {
-      this.sendLeaseFrame(this.contexts.get(context.ownerId) ?? [], { ...frame, ...legacyLeaseNotification(frame.requestId) }, false, context);
+      this.sendLeaseFrame(this.contexts.get(context.ownerId) ?? [], { ...frame, ...legacyLeaseNotification(frame.requestId) }, this.#terminals?.hidesLease(key) === true, context);
     }
     context.send(frame);
   }
