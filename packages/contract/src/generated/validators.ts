@@ -494,9 +494,9 @@ export const operatorAskRequestSchema = zod.object({
     }).strip().optional(),
     "reviewAnswers": zod.array(zod.string().regex(new RegExp("^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$", "u"))).min(3).max(3).optional(),
     "command": zod.object({
-      "nodeId": zod.string().regex(new RegExp("^(?=.{1,120}$)(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Default_Ignorable_Code_Point}\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000\\u2800]+$", "u")),
-      "folder": zod.string().regex(new RegExp("^(?=.{1,1024}$)(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Default_Ignorable_Code_Point}\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000\\u2800]+$", "u")),
-      "text": zod.string().regex(new RegExp("^(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Default_Ignorable_Code_Point}\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000\\u2800]+$", "u")),
+      "nodeId": zod.string().regex(new RegExp("^(?=.{1,120}$)(?=.*\\S)(?:(?![\\p{Default_Ignorable_Code_Point}\\u2800\\ufffc])[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S} ])+$", "u")),
+      "folder": zod.string().regex(new RegExp("^(?=.{1,1024}$)(?=.*\\S)(?:(?![\\p{Default_Ignorable_Code_Point}\\u2800\\ufffc])[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S} ])+$", "u")),
+      "text": zod.string().regex(new RegExp("^(?=.*\\S)(?:(?![\\p{Default_Ignorable_Code_Point}\\u2800\\ufffc])[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S} ])+$", "u")),
     }).strip().optional(),
   }).strict(), zod.object({
     "action": zod.literal("update"),
@@ -589,9 +589,9 @@ export const operatorAskResultSchema = zod.object({
       }).strip().optional(),
       "reviewAnswers": zod.array(zod.string().regex(new RegExp("^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$", "u"))).min(3).max(3).optional(),
       "command": zod.object({
-        "nodeId": zod.string().regex(new RegExp("^(?=.{1,120}$)(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Default_Ignorable_Code_Point}\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000\\u2800]+$", "u")),
-        "folder": zod.string().regex(new RegExp("^(?=.{1,1024}$)(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Default_Ignorable_Code_Point}\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000\\u2800]+$", "u")),
-        "text": zod.string().regex(new RegExp("^(?=.*\\S)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Default_Ignorable_Code_Point}\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000\\u2800]+$", "u")),
+        "nodeId": zod.string().regex(new RegExp("^(?=.{1,120}$)(?=.*\\S)(?:(?![\\p{Default_Ignorable_Code_Point}\\u2800\\ufffc])[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S} ])+$", "u")),
+        "folder": zod.string().regex(new RegExp("^(?=.{1,1024}$)(?=.*\\S)(?:(?![\\p{Default_Ignorable_Code_Point}\\u2800\\ufffc])[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S} ])+$", "u")),
+        "text": zod.string().regex(new RegExp("^(?=.*\\S)(?:(?![\\p{Default_Ignorable_Code_Point}\\u2800\\ufffc])[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S} ])+$", "u")),
       }).strip().optional(),
       "githubRepo": zod.string().min(1).optional(),
       "reviewReceipt": zod.enum(["pending", "saved", "unavailable", "already-approved"]).optional(),
