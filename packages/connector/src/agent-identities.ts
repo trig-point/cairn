@@ -53,7 +53,7 @@ export type AgentIdentityRecord = Readonly<{
   permissionMode?: "bypass";
   codexProfileDigest?: string;
   githubRepo?: string;
-  /** The current launch checked githubRepo; absent, only the resume check reads it. */
+  /** The current launch checked githubRepo; if absent, only the resume check reads it. */
   githubRepoVerified?: true;
 }>;
 
