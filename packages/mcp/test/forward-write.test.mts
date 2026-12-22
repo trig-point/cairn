@@ -411,3 +411,20 @@ void test("an older connector on this machine turns a knowledge read into an upg
 	assert.deepEqual(await pending, {ok: false, sent: false, code: "knowledge-read-upgrade-required",
 		message: "Upgrade this machine's connector to read knowledge. Nothing was sent."});
 });
+
+void test("an older connector on this machine turns a quiz answer into an upgrade refusal", async () => {
+	const request: CorpusRelayLocalRequest = {relay: 1, operationId: "knowledge:quiz", canonicalNodeId: "canonical-node", payload: {
+		kind: "knowledge-record", statement: {subject: {kind: "topic", topic: {name: "Consensus"}}, event: "answered-question",
+			level: "new", evidence: {question: "What is a quorum?", answer: "I do not know.", reason: "No answer."},
+			context: {kind: "calibration-run", reference: "codex:session-id"}}}};
+	// The reply that main's connector listener sends for a statement its schema rejects.
+	const older = {relay: 1, sent: false, result: {outcome: "error", code: "validation-failed",
+		message: "Invalid knowledge statement. Nothing was sent."}};
+	const socket = new Socket();
+	socket.write = () => true;
+	const pending = exchangeCorpusRelay({socketPath: "unused", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 1}, request,
+		() => () => undefined, () => socket);
+	socket.emit("connect"); socket.emit("data", Buffer.from(`${JSON.stringify(older)}\n`)); socket.emit("end");
+	assert.deepEqual(await pending, {ok: false, sent: false, code: "knowledge-record-upgrade-required",
+		message: "Upgrade this machine's connector to record knowledge. Nothing was sent."});
+});

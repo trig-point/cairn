@@ -6,7 +6,6 @@ import {
   REVIEW_HISTORY_ATTEMPT_MS,
   CONNECTOR_PROTOCOL_VERSION,
   MAX_REVIEW_HISTORY_IN_FLIGHT,
-  REVIEW_HISTORY_LARGE_REPLY_VERSION,
   REVIEW_HISTORY_SERVE_OVERHEAD,
   requiresJudgeWriter,
   ReviewHistorySender,
@@ -194,7 +193,7 @@ export class ReviewHistoryClient {
     });
     const reply = { type: "connector.review-history.serve.reply", requestId: frame.requestId,
       name: frame.operation.name, operationId: reviewHistoryOperationId(frame.operation) } as const;
-    const largeReply = frame.largeReply === true && CONNECTOR_PROTOCOL_VERSION >= REVIEW_HISTORY_LARGE_REPLY_VERSION;
+    const largeReply = frame.largeReply === true;
     if (this.admissions.size >= MAX_REVIEW_HISTORY_IN_FLIGHT) {
       await this.sendFailure(link, frame.requestId, false);
       return;

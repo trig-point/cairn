@@ -54,8 +54,6 @@ export type FakePlaneOptions = Readonly<{
   /** Replies to each tracked-work read; the hello.ack offers `capabilities`. */
   trackedWorkReplies?: (message: ClientMessage) => readonly ServerMessage[];
   capabilities?: readonly string[];
-  /** The protocol version hello.ack settles on; defaults to the newest. */
-  ackedVersion?: number;
   /** Accepts the socket but never acks the hello, like a hung host. */
   silentHello?: boolean;
 }>;
@@ -152,7 +150,7 @@ function answer(message: ClientMessage, reply: (message: ServerMessage) => void,
       return;
     case "hello":
       if (options.silentHello === true) return;
-      reply({ type: "hello.ack", requestId, protocolVersion: options.ackedVersion ?? PROTOCOL_VERSION_MAX,
+      reply({ type: "hello.ack", requestId, protocolVersion: PROTOCOL_VERSION_MAX,
         protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
         capabilities: [...(options.capabilities ?? [])], ownerId, nodeId: options.localNodeId ?? "mac-node" });
       return;

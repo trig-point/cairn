@@ -1,5 +1,5 @@
 import type { AgentSpawnedMessage, FleetJoinResultMessage, ServerMessage } from "@cairn/contract";
-import { JOIN_ANSWER_CAPABILITY, JOIN_ANSWER_PROTOCOL_VERSION_MIN } from "@cairn/contract";
+import { JOIN_ANSWER_CAPABILITY } from "@cairn/contract";
 
 import type { DepartedAgent, FleetSnapshot, MachineFeed, FleetJoinRequestsState } from "./model.js";
 import {
@@ -23,7 +23,7 @@ export interface LiveFleetSourceOptions {
   monotonicNow?: () => number;
   onProtocolError?: (error: Error) => void;
   /**
-   * Set by a page that negotiates its protocol: until setNegotiatedVersion proves 26 or newer, no
+   * Set by a page that negotiates its protocol: until setNegotiatedVersion confirms a connection, no
    * row is trusted as a screen inference. Fixture and story sources leave it off.
    */
   requireInputInference?: boolean;
@@ -71,7 +71,7 @@ export class LiveFleetSource implements FleetSource {
   public setNegotiatedVersion(version: number | undefined, capabilities: readonly string[] = []): void {
     const trustedBefore = inputInferenceAvailable(this.negotiatedVersion);
     this.negotiatedVersion = version;
-    this.joinAnswerAvailable = version !== undefined && version >= JOIN_ANSWER_PROTOCOL_VERSION_MIN
+    this.joinAnswerAvailable = version !== undefined
       && capabilities.includes(JOIN_ANSWER_CAPABILITY);
     for (const [joinRequestId, answer] of this.joinAnswers) {
       if (answer.sending || (answer.text === undefined && answer.status !== "approved")) this.joinAnswers.delete(joinRequestId);

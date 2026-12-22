@@ -17,12 +17,10 @@ export function frameText(data: RawData): string {
 }
 
 const PUBLICATION_ASK_DEADLINE_MILLISECONDS = 3_000;
-const PUBLICATION_PROTOCOL_VERSION = 20;
 
 type PublicationAskFailure =
 	| "sidecar-unreachable"
 	| "sidecar-refused-hello"
-	| "sidecar-predates-publication"
 	| "sidecar-timeout"
 	| "sidecar-reply-invalid"
 	| "sidecar-error"
@@ -91,11 +89,6 @@ export function askPublication(target: SidecarTarget, timers: AskTimers = system
 				}
 				if (typeof reply.protocolVersion !== "number") {
 					finish({ok: false, reason: "sidecar-reply-invalid"});
-					return;
-				}
-				// A sidecar that negotiated 19 has no such request, so none is sent.
-				if (reply.protocolVersion < PUBLICATION_PROTOCOL_VERSION) {
-					finish({ok: false, reason: "sidecar-predates-publication"});
 					return;
 				}
 				helloAcknowledged = true;

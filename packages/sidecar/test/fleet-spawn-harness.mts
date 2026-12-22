@@ -187,6 +187,7 @@ export function spawnHarness(
     launchTracking?: ConstructorParameters<typeof RemoteSpawnPort>[0]["launchTracking"];
     managedRouteFor?: NonNullable<ConstructorParameters<typeof RemoteSpawnPort>[0]["managedRouteFor"]>;
     managedStartRefusal?: NonNullable<ConstructorParameters<typeof MachineAuthorityRegistry>[0]["managedStartRefusal"]>;
+    onStartReply?: NonNullable<ConstructorParameters<typeof MachineAuthorityRegistry>[0]["onStartReply"]>;
     /** Derives both capability lists from `offered`, with the fence hiding mutations as the uplink server does. */
     fenceFiltersCapabilities?: boolean;
   }> = {},
@@ -196,6 +197,7 @@ export function spawnHarness(
     dispatcher,
     sendOnControlLeg: () => true,
     ...(options.managedStartRefusal === undefined ? {} : { managedStartRefusal: options.managedStartRefusal }),
+    onStartReply: options.onStartReply,
   });
   let leg: object = {};
   const acknowledge = (remoteGeneration = 1): void => {

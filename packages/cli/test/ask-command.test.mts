@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { ASK_ANSWER_DELIVERY_PROTOCOL_VERSION_MIN, ASK_TICKET_PROTOCOL_VERSION_MIN, OPERATOR_ASKS_PROTOCOL_VERSION_MIN, type OperatorAnswer, type OperatorAsk, type OperatorAskRequestMessage, type ServerMessage } from "@cairn/contract";
+import { type OperatorAnswer, type OperatorAsk, type OperatorAskRequestMessage, type ServerMessage } from "@cairn/contract";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
@@ -14,7 +14,7 @@ import { SteppedAdmissionClock } from "./member-install-fixture.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 import { REMOTE_NODE, startFakePlane, type FakePlaneOptions } from "./support/setup-plane.mts";
 const firstEnvironments = new WeakMap<TestContext, NodeJS.ProcessEnv>();
-async function lanePlane(context: TestContext, options: Pick<FakePlaneOptions, "ackedVersion" | "askReplies">) {
+async function lanePlane(context: TestContext, options: Pick<FakePlaneOptions, "askReplies">) {
   const root = await mkdtemp(join(tmpdir(), "cairn-ask-"));
   const saved = firstEnvironments.get(context) ?? firstEnvironments.set(context, { ...process.env }).get(context);
   context.after(() => { process.env = { ...saved }; return rm(root, { recursive: true, force: true }); });
@@ -30,8 +30,8 @@ async function lanePlane(context: TestContext, options: Pick<FakePlaneOptions, "
   process.env = { ...process.env, ...environment };
   return { plane, root };
 }
-void test("ask post validates IDs and refuses unavailable pane delivery", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
-  const { plane, root } = await lanePlane(context, { ackedVersion: OPERATOR_ASKS_PROTOCOL_VERSION_MIN });
+void test("ask post validates IDs", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const { plane, root } = await lanePlane(context, {});
   const body = join(root, "body.md");
   await writeFile(body, "Which plan?");
   const errors: unknown[] = [];
@@ -39,13 +39,7 @@ void test("ask post validates IDs and refuses unavailable pane delivery", { time
   const post = ["post", "--crew", "build", "--title", "Plan?", "--body-file", body];
   assert.equal(await runAskCommand([...post, "--pane", "pane-asking", "--id", "invalid"], undefined), 2);
   assert.deepEqual(errors.splice(0), ["Invalid --id: expected a UUID"]);
-  assert.equal(await runAskCommand([...post, "--pane", "pane-asking", "--id", "6F1D2C3B-4A59-4E6D-8C7B-0A1B2C3D4E5F"], undefined), 1);
-  assert.deepEqual(errors.splice(0), ["cairn ask: Host does not support ask delivery"]);
-  assert.deepEqual(plane.received.map(message => message.type), ["hello"]);
-  const delivering = await lanePlane(context, { ackedVersion: ASK_ANSWER_DELIVERY_PROTOCOL_VERSION_MIN });
-  assert.equal(await runAskCommand(["get", "6f1d2c3b-4a59-4e6d-8c7b-0a1b2c3d4e5f"], undefined, "answer"), 1);
-  assert.deepEqual(errors, ["cairn answer: Host does not support operator answers"]);
-  assert.deepEqual(delivering.plane.received.map(message => message.type), ["hello"]);
+  assert.deepEqual(plane.received, []);
 });
 void test("ask and answer posts return links and get finds the posted records", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
   const id = "6f1d2c3b-4a59-4e6d-8c7b-0a1b2c3d4e5f";
@@ -129,7 +123,7 @@ void test("ask and answer posts return links and get finds the posted records", 
       { accepted: [0, false, `https://host/operator-asks/${ask!.id}`], refused: [1, ["cairn ask: Upgrade the plane host to post alert-only asks"], 0], help: true });
   });
 });
-void test("CAI-5714: --ticket is trimmed and uppercased once, and refused when blank, malformed, outside ask post or for a host below the ticket protocol", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+void test("CAI-5714: --ticket is trimmed and uppercased once, and refused when blank, malformed, outside ask post", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
   const posted: unknown[] = [];
   const replies = ({ requestId, operation }: OperatorAskRequestMessage): ServerMessage[] => {
     if (operation.action !== "post") return [{ type: "error", requestId, code: "not-found", message: "Record not found" }];
@@ -139,7 +133,7 @@ void test("CAI-5714: --ticket is trimmed and uppercased once, and refused when b
       ...(pane === undefined ? {} : { deliveryPane: pane }) };
     return [{ type: "operator.ask.result", requestId, result: { kind: "detail", link: `https://host/operator-asks/${operation.id}`, ask } }];
   };
-  const { plane, root } = await lanePlane(context, { ackedVersion: ASK_TICKET_PROTOCOL_VERSION_MIN, askReplies: replies });
+  const { plane, root } = await lanePlane(context, { askReplies: replies });
   const body = join(root, "body.md");
   await writeFile(body, "Which plan?");
   context.mock.method(console, "log", () => undefined);
@@ -159,9 +153,6 @@ void test("CAI-5714: --ticket is trimmed and uppercased once, and refused when b
   for (const [name, args, expected] of cases) assert.deepEqual(await run(args), expected, name);
   assert.deepEqual(posted, ["CAI-5714", "untagged"]);
   assert.equal(plane.received.filter(message => message.type === "operator.ask.request").length, 2, "a refused flag sends nothing");
-  const old = await lanePlane(context, { ackedVersion: ASK_TICKET_PROTOCOL_VERSION_MIN - 1, askReplies: replies });
-  assert.deepEqual(await run([...post, "--ticket", "CAI-1"]), [1, "cairn ask: Host does not support ask tickets"]);
-  assert.deepEqual(old.plane.received.map(message => message.type), ["hello"]);
 });
 void test("an ask waits out a restarting plane, keeps its id, and never resends after the request left", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
   const id = "0a8f3c1e-5b2d-4e7f-9a6c-1d2e3f4a5b6c";

@@ -5,7 +5,7 @@ import { isGatewayKeyNodeId } from "./gateway-keys.ts";
 
 export const REVIEW_HISTORY_PROTOCOL_VERSION = 40;
 export const MAX_REVIEW_HISTORY_FRAME_BYTES = 4 * 1024 * 1024;
-export const REVIEW_HISTORY_LARGE_REPLY_VERSION = 48;
+const REVIEW_HISTORY_LARGE_REPLY_VERSION = 48;
 const maxReviewHistoryReplyBytes = 8 * 1024 * 1024;
 export const REVIEW_HISTORY_SERVE_OVERHEAD = '"largeReply":true,'.length;
 const MAX_REVIEW_HISTORY_JSON_DEPTH = 32;

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 import {
-  OPERATOR_RULING_VERSION_MIN, operatorRulingRequestSchema, type OperatorRulingRequestMessage, type OperatorRulingResultMessage,
+  operatorRulingRequestSchema, type OperatorRulingRequestMessage, type OperatorRulingResultMessage,
 } from "@cairn/contract";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { loadLanePlaneEndpoint, openPlaneConnection, PlaneConnectionError, type OpenPlaneConnection, type PlaneConnection } from "./setup-plane-client.ts";
@@ -178,10 +178,6 @@ async function exchangeOperation(action: string, includeEnded: boolean, io: Ruli
   // One attempt: a session hook falls back to its cache instead of waiting out a restarting plane.
   const connection = await (io.open ?? openPlaneConnection)(endpoint, signal).catch((error: unknown) => { throw connectRefusal(error, signal); });
   try {
-    const ack = connection.history().find(message => message.type === "hello.ack");
-    if (ack === undefined || ack.protocolVersion < OPERATOR_RULING_VERSION_MIN) {
-      throw new RulingRefusal("refused", "The host does not support operator rulings", "host-too-old");
-    }
     enter("Waiting for the host");
     return operation.action === "list" ? await listAll(connection, includeEnded, signal) : await exchange(connection, operation, signal);
   } finally { connection.close("terminate"); }

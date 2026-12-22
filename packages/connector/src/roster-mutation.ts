@@ -47,9 +47,7 @@ type MutableDispatchRoster = {
 
 export async function readWritableDispatchRoster(
   rosterPath: string,
-  onDiagnostic?: (message: string) => void,
 ): Promise<WritableDispatchRoster> {
-  void onDiagnostic;
   return await readRosterForMutation(rosterPath);
 }
 

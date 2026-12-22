@@ -750,7 +750,7 @@ for (const [version, label] of [[PROTOCOL_VERSION_MAX, "negotiated"], [AGENT_REP
         requestId = (JSON.parse(payload) as { requestId: string }).requestId;
         return true;
       }, () => 0);
-      health.connect(true, "node-a");
+      health.connect("node-a");
       context.after(health.reader.activate());
       const legacy = fleetHealthSnapshot(requestId);
       const frame = JSON.parse(JSON.stringify({ ...legacy, agentReportDiagnostics: diagnostics })) as unknown;
