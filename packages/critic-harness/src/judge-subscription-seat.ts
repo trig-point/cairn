@@ -1,17 +1,16 @@
 import { closeSync, constants, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
+import type { SeatOutcome } from "@cairn/contract/review-panel";
 import { requireSubscriptionJudgeRegistry } from "./judge-config.ts";
 import { subscriptionJudgeIdentity } from "./judge-identity-node.ts";
-import { requireSubscriptionTime, superviseJudgeSeat } from "./judge-seat-supervisor.ts";
+import { JudgeSeatFailure, requireSubscriptionTime, superviseJudgeSeat } from "./judge-seat-supervisor.ts";
 import { reviewLauncherFingerprint, verifyReviewLauncher } from "./review-launcher.ts";
-import { claudeSettings, reviewMachinePolicy } from "./seat-cli-profile.ts";
+import { claudeReviewFloor, claudeSettings, reviewCliQualification, reviewMachinePolicy } from "./seat-cli-profile.ts";
 import { verifyCredentialAncestors } from "./seat-credential.ts";
 import { type CliSeatCapture, type ReviewPreparation, type SeatProcessGate } from "./seat-cli-process.ts";
 import { InvalidScorerOutputError } from "./validity-judge.ts";
 
-const fixtureVersion = "2.1.330 (Claude Code)";
-const nativeVersion = "2.1.336 (Claude Code)";
 const { model, effort, role } = subscriptionJudgeIdentity;
 const isolatedClaudeArgs = [
   "--restricted", "--safe-mode", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
@@ -49,28 +48,38 @@ interface SubscriptionWork {
 
 const unavailable = () => new Error("Subscription judge seat could not be qualified");
 const invalidOutput = () => new InvalidScorerOutputError("Subscription judge output was invalid");
+const refused = (label: string) => `Subscription judge output was invalid: ${label}`;
+const usageLimit = "Claude usage limit reached";
+const childFailed = "Subscription judge child failed";
+const probeFailed = "Subscription judge probe failed";
+
+/** A refusal carries one of this file's labels, so a recorded reason never repeats the child's text. */
+class ScoreRefusal extends Error {
+  readonly label: string;
+  constructor(label: string, options?: ErrorOptions) {
+    super(label, options);
+    this.label = label;
+  }
+}
 const complete = (text: string) => ({ status: "reviewed", text, usage: null }) as const;
 
+function isObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
 function object(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidOutput();
-  return value as Record<string, unknown>;
+  if (!isObject(value)) throw invalidOutput();
+  return value;
 }
 
 function empty(value: unknown): boolean {
   return Array.isArray(value) && value.length === 0;
 }
 
-function parseAssistant(event: Record<string, unknown>): void {
-  const message = object(event.message);
-  if (message.model !== model || !Array.isArray(message.content) || message.content.length === 0 ||
-    !message.content.every((block: unknown) => {
-      const content = object(block);
-      return content.type === "text" ? typeof content.text === "string" : content.type === "thinking" && typeof content.thinking === "string";
-    })) throw invalidOutput();
-}
-
 function parseUniqueObject(line: string): Record<string, unknown> {
-  const value = object(JSON.parse(line));
+  let value: Record<string, unknown>;
+  try { value = object(JSON.parse(line)); }
+  catch (error) { throw new ScoreRefusal("a line was not a JSON object", { cause: error }); }
   const containers: (Set<string> | undefined)[] = [];
   // JSON.parse already validated syntax. Decode key tokens to catch escaped aliases.
   for (const [token] of line.matchAll(/"(?:[^"\\]|\\[\s\S])*"\s*:?|[{}[\]]/gu)) {
@@ -80,47 +89,97 @@ function parseUniqueObject(line: string): Record<string, unknown> {
     else if (token.endsWith(":")) {
       const keys = containers.at(-1)!;
       const key = JSON.parse(token.slice(0, -1)) as string;
-      if (keys.has(key)) throw invalidOutput();
+      if (keys.has(key)) throw new ScoreRefusal("a line repeated a key");
       keys.add(key);
     }
   }
   return value;
 }
 
+function scoredBlock(block: unknown): boolean {
+  if (!isObject(block)) return false;
+  return block.type === "text" ? typeof block.text === "string" : block.type === "thinking" && typeof block.thinking === "string";
+}
+
+function requireAssistant(event: Record<string, unknown>): void {
+  const message = event.message;
+  if (!isObject(message) || message.model !== model || !Array.isArray(message.content) || message.content.length === 0 ||
+    !message.content.every(scoredBlock)) throw new ScoreRefusal("bad assistant event");
+}
+
+function resultText(event: Record<string, unknown>, assistant: boolean): string {
+  const usage = event.modelUsage;
+  const models = isObject(usage) ? Object.keys(usage) : [];
+  if (!assistant || event.subtype !== "success" || event.is_error !== false ||
+    models.length !== 1 || models[0] !== model || typeof event.result !== "string") throw new ScoreRefusal("bad result");
+  return event.result;
+}
+
+function requireStart(event: Record<string, unknown>): void {
+  if (event.model !== model) throw new ScoreRefusal("wrong model at start");
+  for (const list of ["tools", "mcp_servers", "plugins", "skills"] as const) {
+    if (!empty(event[list])) throw new ScoreRefusal(`${list} not empty at start`);
+  }
+}
+
+function eventName(event: Record<string, unknown>): string {
+  const [type, subtype] = [event.type, event.subtype].map(part =>
+    typeof part === "string" && /^[a-z0-9_]+$/u.test(part) ? part : "unknown");
+  const name = `${type}/${subtype}`;
+  return name.length > 64 ? "unknown" : name;
+}
+
+function requireWithinLimit(event: Record<string, unknown>): void {
+  const limit = event.rate_limit_info;
+  if (!isObject(limit)) throw new ScoreRefusal("malformed rate limit data");
+  if (limit.isUsingOverage === true) throw new ScoreRefusal("overage is in use");
+  if ((limit.status !== "allowed" && limit.status !== "allowed_warning") ||
+    (limit.isUsingOverage !== undefined && limit.isUsingOverage !== false)) throw new ScoreRefusal("malformed rate limit data");
+}
+
+const reachedLimit = (event: Record<string, unknown>) => event.type === "rate_limit_event" &&
+  (event.rate_limit_info as { status?: unknown } | null | undefined)?.status === "rejected";
+
 export function captureScore(): CliSeatCapture {
   let initialized = false;
   let assistant = false;
   let answer: string | undefined;
-  let invalid = false;
+  let refusal: string | undefined;
+  let limited = false;
+
+  function accept(event: Record<string, unknown>): void {
+    const { type, subtype } = event;
+    const unexpected = () => new ScoreRefusal(`unexpected event ${eventName(event)}`);
+    if (answer !== undefined) throw unexpected();
+    if (!initialized) {
+      if (type !== "system" || subtype !== "init") throw unexpected();
+      requireStart(event);
+      initialized = true;
+    } else if (type === "rate_limit_event") {
+      requireWithinLimit(event);
+    } else if (type === "assistant") {
+      requireAssistant(event);
+      assistant = true;
+    } else if (type === "result") {
+      answer = resultText(event, assistant);
+    } else if (type !== "system" || subtype !== "thinking_tokens") throw unexpected();
+  }
+
   return {
     record(line) {
       try {
         const event = parseUniqueObject(line);
-        if (answer !== undefined) throw invalidOutput();
-        if (!initialized) {
-          if (event.type !== "system" || event.subtype !== "init" || event.model !== model ||
-            ![event.tools, event.mcp_servers, event.plugins, event.skills].every(empty)) throw invalidOutput();
-          initialized = true;
-        } else if (event.type === "rate_limit_event") {
-          const limit = object(event.rate_limit_info);
-          if ((limit.status !== "allowed" && limit.status !== "allowed_warning") ||
-              (limit.isUsingOverage !== undefined && limit.isUsingOverage !== false)) throw invalidOutput();
-        } else if (event.type === "assistant") {
-          parseAssistant(event);
-          assistant = true;
-        } else if (event.type === "result") {
-          const models = Object.keys(object(event.modelUsage));
-          if (!assistant || event.subtype !== "success" || event.is_error !== false ||
-            models.length !== 1 || models[0] !== model || typeof event.result !== "string") throw invalidOutput();
-          answer = event.result;
-        } else throw invalidOutput();
-      } catch { invalid = true; }
+        if (reachedLimit(event)) limited = true;
+        else accept(event);
+      } catch (error) {
+        refusal ??= refused(error instanceof ScoreRefusal ? error.label : "a line could not be read");
+      }
     },
     finish({ code, droppedRow }) {
-      if (code !== 0) return { status: "unavailable", reason: "Subscription judge child failed" };
-      return invalid || answer === undefined || droppedRow
-        ? { status: "no_output", reason: "Subscription judge output was invalid", usage: null }
-        : complete(answer);
+      if (code !== 0) return { status: "unavailable", reason: limited ? usageLimit : childFailed };
+      const reason = limited ? usageLimit : refusal ?? (droppedRow ? refused("a row was dropped") : undefined);
+      return reason === undefined && answer !== undefined ? complete(answer)
+        : { status: "no_output", reason: reason ?? refused("no result"), usage: null };
     },
   };
 }
@@ -137,7 +196,7 @@ function captureProbe(observe: (code: number | null) => void): CliSeatCapture {
       observe(code);
       return code === 0 && !duplicate && !droppedRow && output
         ? complete(output)
-        : { status: "unavailable", reason: "Subscription judge probe failed" };
+        : { status: "unavailable", reason: probeFailed };
     },
   };
 }
@@ -150,7 +209,7 @@ function captureAuth(observe: (code: number | null) => void): CliSeatCapture {
     finish({ code }) {
       observe(code);
       return code === 0 ? complete(Buffer.concat(stdout).toString("utf8"))
-        : { status: "unavailable", reason: "Subscription judge probe failed" };
+        : { status: "unavailable", reason: probeFailed };
     },
   };
 }
@@ -188,7 +247,7 @@ function inspectFixture(fixture: SubscriptionFixture, command: string): void {
 
 type QualifiedRound<Result> = (score: (prompt: string) => Promise<string>, signal: AbortSignal, prepare: EvidenceProcess,
   checkScore: (launches: number) => void, makeScratch: (prefix: string) => string) => Promise<Result>;
-type Launcher = Readonly<{ command: string; prefix: string[]; version: string; check(): void;
+type Launcher = Readonly<{ command: string; prefix: string[]; check(): void;
   profile?: string; defaultHome?: { path: string; username: string } }>;
 
 export async function withSubscriptionFixture<Result>(work: SubscriptionWork & { fixture: SubscriptionFixture }, scores: number,
@@ -201,7 +260,7 @@ export async function withSubscriptionFixture<Result>(work: SubscriptionWork & {
   inspectFixture(fixture, command);
   const script = lstatSync(fixture.script, { bigint: true });
   if (!script.isFile() || script.uid !== BigInt(fixture.uid) || (script.mode & 0o022n) !== 0n) throw unavailable();
-  return withSubscriptionLauncher(work, scores, { command, prefix: [fixture.script], version: fixtureVersion, check() {
+  return withSubscriptionLauncher(work, scores, { command, prefix: [fixture.script], check() {
     inspectFixture(work.fixture, command);
     if (work.fixture.script !== fixture.script || work.fixture.scriptFingerprint !== fixture.scriptFingerprint ||
       work.fixture.fingerprint !== fixture.fingerprint) throw unavailable();
@@ -239,7 +298,7 @@ export async function withNativeSubscriptionSeat<Result>(work: SubscriptionWork,
   nativeFile(registryPath, uid);
   requireNativeBinary(command);
   requireSubscriptionJudgeRegistry(registryPath);
-  if (reviewLauncherFingerprint(command) !== fingerprint) throw new Error("Subscription judge launcher fingerprint changed");
+  if (reviewLauncherFingerprint(command) !== fingerprint) throw new JudgeSeatFailure("transport_failed", "Subscription judge launcher fingerprint changed");
   if (reviewMachinePolicy("claude", homedir) !== "allowed") throw unavailable();
   if (!isAbsolute(profile) || realpathSync.native(profile) !== profile) throw unavailable();
   verifyCredentialAncestors(profile);
@@ -260,8 +319,24 @@ export async function withNativeSubscriptionSeat<Result>(work: SubscriptionWork,
       !settingsAllowed || !verifyReviewLauncher(command, fingerprint)) throw unavailable();
   };
   check();
-  return await withSubscriptionLauncher(work, scores, { command, prefix: [], version: nativeVersion, check,
+  return await withSubscriptionLauncher(work, scores, { command, prefix: [], check,
     ...(defaultHome ? { defaultHome } : { profile }) }, scoreRound);
+}
+
+function requireClaudeVersion(text: string): void {
+  const { version, cliVersion } = reviewCliQualification("claude", text);
+  if (version === "qualified") return;
+  const found = cliVersion !== undefined && text === `${cliVersion} (Claude Code)` ? cliVersion : "an unrecognized version";
+  throw new JudgeSeatFailure("transport_failed", `Subscription judge needs Claude Code ${claudeReviewFloor} or later, found ${found}`);
+}
+
+/** A failed probe keeps the generic error; every other reason is a fixed text that may reach the caller. */
+function launchFailure(outcome: SeatOutcome, scoring: boolean): Error {
+  if (!("reason" in outcome) || outcome.reason === probeFailed) return unavailable();
+  if (outcome.status === "no_output" || outcome.status === "truncated") {
+    return scoring ? new InvalidScorerOutputError(outcome.reason) : unavailable();
+  }
+  return outcome.status === "unavailable" ? new JudgeSeatFailure("transport_failed", outcome.reason) : unavailable();
 }
 
 function withSubscriptionLauncher<Result>(work: SubscriptionWork, scores: number,
@@ -273,7 +348,7 @@ function withSubscriptionLauncher<Result>(work: SubscriptionWork, scores: number
     const scratch = supervisor.makeScratch("cairn-judge-");
     const cwdPath = realpathSync(scratch);
     const directory = lstatSync(cwdPath, { bigint: true });
-    const { command, version, prefix, profile, defaultHome } = launcher;
+    const { command, prefix, profile, defaultHome } = launcher;
     const env = { HOME: defaultHome?.path ?? cwdPath, TMPDIR: cwdPath, PATH: "/usr/bin:/bin", XDG_CONFIG_HOME: cwdPath,
       ...(defaultHome ? { USER: defaultHome.username, LOGNAME: defaultHome.username } : { CLAUDE_CONFIG_DIR: profile ?? cwdPath }),
       DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
@@ -288,15 +363,14 @@ function withSubscriptionLauncher<Result>(work: SubscriptionWork, scores: number
       const result = await supervisor.run({ command, args: [...prefix, ...args], env, cwd: cwdPath, readProcessRows: work.readProcessRows,
         ...(input === undefined ? {} : { input }) }, capture, remaining,
         input === undefined ? "preparation" : "seat", supervisor.signal, checkLaunch);
-      if ((result.status === "no_output" || result.status === "truncated") && input !== undefined) throw invalidOutput();
-      if (result.status !== "reviewed") throw unavailable();
+      if (result.status !== "reviewed") throw launchFailure(result, input !== undefined);
       remaining--;
       return result.text;
     }
     const observe = (probe: "version" | "auth", start = work.now()) => (exitCode: number | null) =>
       work.onProbe?.({ probe, exitCode, elapsedMs: work.now() - start });
     work.onPhase?.("version probe");
-    if (await launch(["--version"], captureProbe(observe("version"))) !== version) throw unavailable();
+    requireClaudeVersion(await launch(["--version"], captureProbe(observe("version"))));
     work.onPhase?.("auth probe");
     const authArgs = ["auth", "status", "--json"];
     verifyLogin(await launch(defaultHome ? [...isolatedClaudeArgs, ...authArgs] : authArgs, captureAuth(observe("auth"))));

@@ -389,6 +389,7 @@ async function judgeWriterFixture(context: TestContext) {
 type RoundVariant = Readonly<{
   score?: (round: Parameters<SubscriptionRound>[0], onPhase: (phase: string) => void) => ReturnType<SubscriptionRound>;
   claimUnconfirmed?: true;
+  refusal?: Error;
 }>;
 
 /**
@@ -418,7 +419,7 @@ async function judgeSubscriptionRound(context: TestContext, findingCount: number
   const subscriptionJudge = createSubscriptionJudge(
     { command: "/unused", fingerprint: "unused", registryPath: "/unused", profile: "/unused" },
     {} as Parameters<typeof createSubscriptionJudge>[1],
-    { diagnostic: line => diagnostics.push(line), seat: (seat, run) => run(round => {
+    { diagnostic: line => diagnostics.push(line), seat: (seat, run) => variant.refusal ? Promise.reject(variant.refusal) : run(round => {
       scored.push(round.findings.length);
       if (variant.score) return variant.score(round, seat.onPhase);
       const judgments = round.findings.map(({ id }, rank) => ({ findingId: id, judgeVersion, rulesetVersion, reasoning: "Fixture",
@@ -1052,4 +1053,14 @@ void privateFixtureTest("every paid failure path reports a known cost only from 
     "claim refused before the operation ledger": { code: "HISTORY_DENIED", ...unknown },
     "settled completion": { code: "completed", costUsd: 0.0123, costStatus: "known" },
   });
+});
+
+void privateFixtureTest("a seat that refuses before it runs gives a failed reply the local reply parser accepts", options, async context => {
+  const message = "Subscription judge needs Claude Code 2.1.330 or later, found 2.1.320";
+  const { reply, historyCalls } = await judgeSubscriptionRound(context, 2, { refusal: new JudgeSeatFailure("transport_failed", message) });
+  assert.deepEqual(reply, { kind: "judge", invocationId: judgeRequest.invocationId, result: {
+    ok: false, status: "failed", code: "transport_failed", message, judgeRunId: null, costUsd: 0, costStatus: "known",
+  } });
+  assert.deepEqual(parseLocalReviewJudgeReply(JSON.stringify(reply)), reply);
+  assert.deepEqual(historyCalls.filter(name => name !== "judge.preflight"), []);
 });

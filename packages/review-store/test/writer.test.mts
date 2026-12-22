@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { ReviewHistoryOperation } from "@cairn/contract/fleet";
 import { judgeClaimReply, type JudgeOwner, type JudgeWriteRequest } from "@cairn/contract/judge-history";
 import { test } from "node:test";
+import { JudgeBudgetExhaustedError, JudgeSeatFailure } from "@cairn/critic-harness/judge-execution";
 import type { TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
 import { dispatchBackfillPreview, dispatchReviewHistoryTool, dispatchScorecardVerify, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readJudgePreflight, writeReviewMutation } from "../src/index.ts";
@@ -293,7 +294,7 @@ void test("an unverified subscription drain keeps an expired claim uncertain unt
     },
   };
   const refused: SubscriptionJudgeAdmission = { ...admission, withSeat() { return Promise.reject(new Error("Seat unavailable")); } };
-  assert.equal(await recoverSubscriptionJudgeRound(request, call, { ...options, admission: refused }), undefined);
+  assert.equal((await recoverSubscriptionJudgeRound(request, call, { ...options, admission: refused }))?.result.status, "failed");
   assert.equal(claims, 0);
   assert.equal(await recoverSubscriptionJudgeRound(request, call, { ...options, admission }), undefined);
   assert.equal(await recoverSubscriptionJudgeRound(request, call, options), undefined);
@@ -1533,4 +1534,69 @@ void test("a paid claim accepts only its own completion or failure, and a skip c
   assert.equal(writer.writeJudge("member", claim(skip, true)).ok, true);
   assert.deepEqual(writer.writeJudge("member", paidFail(skip, "skip-fail")), mismatch);
   assert.equal(writer.writeJudge("member", { ...skipJudge(skip), operationId: "skip-skip" }).ok, true);
+});
+
+function memberJudge(context: TestContext) {
+  const world = judgeFixture(context);
+  const reader = world.read();
+  const writes: ReviewHistoryOperation["name"][] = [];
+  let claimUnconfirmed = false;
+  const call: JudgeHistoryCall = operation => {
+    if (operation.name !== "judge.preflight" && operation.name !== "judge.runs") writes.push(operation.name);
+    if (claimUnconfirmed && operation.name === "judge.claim") return Promise.resolve({ outcome: "delivery-unconfirmed" });
+    const result = operation.name === "judge.preflight"
+      ? readJudgePreflight({ ...world.options, ...world.enabled }, "member", operation.arguments)
+      : operation.name === "judge.runs" ? { ok: true, runs: reader.queryJudgeRuns(expected.roundKey, timestamp) }
+        : world.writer.writeJudge("member", operation);
+    return Promise.resolve({ outcome: "judge-result", result });
+  };
+  const judge = (admission: SubscriptionJudgeAdmission) => recoverSubscriptionJudgeRound(
+    { roundKey: expected.roundKey, repoRoot: "/fixture" }, call,
+    { callerNodeId: "member", invocationId: "refusal", waitForHistoryRetry: () => Promise.resolve(), admission });
+  return { judge, reader, writes, loseClaimReceipt: () => { claimUnconfirmed = true; } };
+}
+
+const refusingSeat = (error: Error): SubscriptionJudgeAdmission =>
+  ({ settled: () => Promise.resolve(true), withSeat: () => Promise.reject(error) });
+const versionRefusal = "Subscription judge needs Claude Code 2.1.330 or later, found 2.1.320";
+
+void test("a subscription seat refused before its claim answers with a failed run and writes nothing", async context => {
+  const world = memberJudge(context);
+  const unreadable = Object.assign(new Error("ENOENT: no such file or directory, lstat '/home/someone/models.env'"), { code: "ENOENT" });
+  for (const [error, message] of [
+    [new JudgeSeatFailure("transport_failed", versionRefusal), versionRefusal],
+    [unreadable, "Subscription judge seat unavailable"],
+  ] as const) {
+    assert.deepEqual(await world.judge(refusingSeat(error)), { result: {
+      ok: false, status: "failed", code: "transport_failed", message, judgeRunId: null, costUsd: 0, costStatus: "known",
+    } }, message);
+  }
+  for (const error of [new JudgeSeatFailure("budget_exhausted", "budget_exhausted"), new DOMException("late", "TimeoutError")]) {
+    await assert.rejects(world.judge(refusingSeat(error)), JudgeBudgetExhaustedError, error.name);
+  }
+  assert.deepEqual(world.writes, []);
+});
+
+void test("a subscription claim sent without a receipt stays in doubt when the seat then fails", async context => {
+  const world = memberJudge(context);
+  world.loseClaimReceipt();
+  const outcome = await world.judge({ settled: () => Promise.resolve(true), async withSeat(_runId, _count, run) {
+    await run(() => assert.fail("No receipt authorizes scoring"), context.signal);
+    throw new JudgeSeatFailure("transport_failed", versionRefusal);
+  } });
+  assert.equal(outcome, undefined);
+  assert.deepEqual([...new Set(world.writes)], ["judge.claim"]);
+});
+
+void test("a seat refusal after the claim is stored on the run and returned with its code and text", async context => {
+  const world = memberJudge(context);
+  const message = "Subscription judge output was invalid: unexpected event system/hook_started";
+  const outcome = await world.judge({ settled: () => Promise.resolve(true), withSeat: (_runId, _count, run) =>
+    run(() => Promise.reject(new JudgeSeatFailure("invalid_scorer_output", message)), context.signal) });
+  assert.ok(outcome?.receipt?.status === "failed" && outcome.result.status === "failed");
+  assert.deepEqual([outcome.result.code, outcome.result.message], ["invalid_scorer_output", message]);
+  const [stored] = world.reader.queryJudgeRuns(expected.roundKey, timestamp);
+  assert.ok(stored?.status === "failed");
+  assert.deepEqual([stored.failureCode, stored.message], ["invalid_scorer_output", message]);
+  assert.deepEqual(world.writes, ["judge.claim", "judge.fail"]);
 });
