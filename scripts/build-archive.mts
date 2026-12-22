@@ -29,6 +29,8 @@ export const REQUIRED_FILES = [
 /** One archive carries every platform's native modules; pnpm installs only the host's unless told otherwise. */
 const PLATFORMS = ["--os", "darwin", "--os", "win32", "--os", "linux", "--cpu", "x64", "--cpu", "arm64"];
 export const KEEP_NEWEST = 20;
+/** Install runs download their build long after it is published, so busy days outrun the count alone (CAI-6462). */
+export const KEEP_HOURS = 24;
 
 /** Required files missing from an archive listing under `root/`. */
 export function missingFiles(entries: readonly string[], root: string): string[] {
@@ -48,15 +50,16 @@ export function checksumMatches(bytes: Uint8Array, name: string, line: string): 
 
 export type Build = Readonly<{ commit: string; createdAt: string }>;
 
-/** Commits to delete: everything except the newest `keep` builds and the pinned commits. */
-function buildsToDelete(builds: readonly Build[], pinned: ReadonlySet<string>, keep: number): string[] {
-  return builds.toSorted((left, right) => right.createdAt.localeCompare(left.createdAt))
-    .slice(keep).filter(build => !pinned.has(build.commit)).map(build => build.commit);
+/** Commits to delete: not pinned, not among the newest `keep`, and at least KEEP_HOURS old. A build with an unreadable date is kept. */
+function buildsToDelete(builds: readonly Build[], pinned: ReadonlySet<string>, keep: number, now: number): string[] {
+  return builds.map(({ commit, createdAt }) => ({ commit, created: Date.parse(createdAt) }))
+    .filter(build => !Number.isNaN(build.created)).toSorted((left, right) => right.created - left.created)
+    .slice(keep).filter(build => now - build.created >= KEEP_HOURS * 3_600_000 && !pinned.has(build.commit)).map(build => build.commit);
 }
 
-export function releasesToDelete(releases: readonly BuildRelease[], keep = KEEP_NEWEST): string[] {
+export function releasesToDelete(releases: readonly BuildRelease[], keep = KEEP_NEWEST, now = Date.now()): string[] {
   const builds = releases.filter(isWorkflowBuild).map(release => ({ commit: release.tag.slice(TAG_PREFIX.length), createdAt: release.createdAt }));
-  return buildsToDelete(builds, new Set(), keep).map(commit => `${TAG_PREFIX}${commit}`);
+  return buildsToDelete(builds, new Set(), keep, now).map(commit => `${TAG_PREFIX}${commit}`);
 }
 
 const BUCKET = "cairn-downloads";
@@ -91,8 +94,8 @@ export function publishStep(archive: boolean, checksum: boolean, archiveMatchesL
 }
 
 /** Public builds to delete under the shared rule; no build the page shows or records is ever one of them. */
-export function publicBuildsToDelete(builds: readonly Build[], pageBuilds: readonly string[], keep = KEEP_NEWEST): string[] {
-  return buildsToDelete(builds, new Set(pageBuilds), keep);
+export function publicBuildsToDelete(builds: readonly Build[], pageBuilds: readonly string[], keep = KEEP_NEWEST, now = Date.now()): string[] {
+  return buildsToDelete(builds, new Set(pageBuilds), keep, now);
 }
 
 /** Main's commits, newest first, read page by page until `build` appears or history ends. */
@@ -258,10 +261,10 @@ export function buildBootstrap(checkout: string, commit: string, out: string, do
 }
 
 /** Deletes build releases outside the retention rule and prints each tag it removes. */
-export function pruneReleases(repository: string, keep = KEEP_NEWEST, command = gh): string[] {
+export function pruneReleases(repository: string, keep = KEEP_NEWEST, command = gh, now = Date.now()): string[] {
   const releases = (JSON.parse(command(["api", "--paginate", "--slurp", `repos/${repository}/releases?per_page=100`])) as { tag_name: string; created_at: string; author: { login: string } | null }[][])
     .flat().map(release => ({ tag: release.tag_name, createdAt: release.created_at, author: release.author?.login ?? "" }));
-  const doomed = releasesToDelete(releases, keep);
+  const doomed = releasesToDelete(releases, keep, now);
   for (const tag of doomed) {
     try {
       command(["release", "delete", tag, "--repo", repository, "--cleanup-tag", "--yes"], "pipe");
@@ -366,7 +369,7 @@ export async function publishPublic(commit: string, directory: string, host: str
 }
 
 /** Deletes this publisher's public builds outside the retention rule, checksum first so a half-pruned build reads as unpublished. */
-export async function prunePublic(pageBuilds: readonly string[], keep = KEEP_NEWEST): Promise<string[]> {
+export async function prunePublic(pageBuilds: readonly string[], keep = KEEP_NEWEST, now = Date.now()): Promise<string[]> {
   const { s3, client } = await bucketClient();
   const objects: { key: string; modified: string }[] = [];
   let token: string | undefined;
@@ -380,7 +383,7 @@ export async function prunePublic(pageBuilds: readonly string[], keep = KEEP_NEW
     token = page.IsTruncated === true ? page.NextContinuationToken : undefined;
   } while (token !== undefined);
   const builds = publicBuilds(objects);
-  const doomed = publicBuildsToDelete(builds, pageBuilds, keep);
+  const doomed = publicBuildsToDelete(builds, pageBuilds, keep, now);
   for (const commit of doomed) {
     for (const key of publicBuildKeys(commit)) {
       await client.send(new s3.DeleteObjectCommand({ Bucket: BUCKET, Key: key })).catch((error: unknown) => {
