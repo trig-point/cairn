@@ -8,6 +8,7 @@
     "./CodeBlockCopy": "./src/CodeBlockCopy.tsx",
     "./GlossaryPopover": "./src/GlossaryPopover.tsx",
     "./glossarySource": "./src/glossarySource.ts",
+    "./hoverPopover": "./src/hoverPopover.ts",
     "./localLinks": "./src/localLinks.ts",
     "./markdownBudget": "./src/markdownBudget.ts",
     "./markdownImages": "./src/markdownImages.ts",
