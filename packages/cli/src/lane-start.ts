@@ -504,6 +504,8 @@ function failureDetail(error: unknown): string | undefined {
 
 type LaneStartOptions = ProgressContext & Readonly<{
   clock?: AdmissionClock;
+  /** When this invocation began, in epoch milliseconds; a start settled since then is replayed, not repeated. */
+  invokedAt?: number;
   environment: NodeJS.ProcessEnv; print(line: string): void; warn(line: string): void;
 }>;
 
@@ -694,7 +696,7 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
     case "set-parent": return runLaneSetParentCommand(args.slice(1), { ...options, connect: (signal, report) => connectLanePlane(options.environment, signal, report) });
   }
   const resume = args[0] === "resume";
-  const invokedAt = Math.floor(performance.timeOrigin);
+  const invokedAt = options.invokedAt ?? Math.floor(performance.timeOrigin);
   const started = process.hrtime.bigint();
   let exitCode = 1;
   let stage = "options";
