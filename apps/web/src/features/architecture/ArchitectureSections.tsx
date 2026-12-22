@@ -63,6 +63,7 @@ function SectionCanvas({ model, section, preset, onOpen }: { readonly model: Arc
 export function ArchitectureSections({ model, sections, onOpen }: SectionsProps): React.JSX.Element {
   const scroller = useRef<HTMLDivElement>(null);
   const preset = useArchitecturePreset();
+  const lastSpans = useRef<(readonly CardSpan[] | undefined)[]>([]);
   const [current, setCurrent] = useState(0);
   const [placed, setPlaced] = useState<Placement>({ gaps: [], ready: false });
 
@@ -75,7 +76,7 @@ export function ArchitectureSections({ model, sections, onOpen }: SectionsProps)
     return () => { canvas.removeEventListener("wheel", keepScrolling, { capture: true }); };
   }, []);
 
-  // The diagram gives no signal when it has fitted, so a change under the canvas looks for sections that now have. A
+  // Each fit is marked on its diagram (data-fit), so a change under the canvas looks for sections whose mark changed. A
   // section is measured once per fit: a pan or zoom by the person moves its cards on screen but must not move the sections.
   useEffect(() => {
     const canvas = scroller.current;
@@ -90,10 +91,12 @@ export function ArchitectureSections({ model, sections, onOpen }: SectionsProps)
         // A section is measured again once its diagram has fitted again, after the pane changed size or the cards did.
         if (pane === null || fitted[position]?.mark !== pane.dataset.fit || markedSize(fitted[position]?.mark) !== paneSize(pane)) fitted[position] = undefined;
         fitted[position] ??= fittedSpans(section, sections[position], preset.nodeWidth);
-        return { height: section.getBoundingClientRect().height, spans: fitted[position]?.spans ?? [] };
+        // Until a section's new fit is measured, its last positions keep the gaps from collapsing to nothing.
+        lastSpans.current[position] = fitted[position]?.spans ?? lastSpans.current[position];
+        return { height: section.getBoundingClientRect().height, spans: lastSpans.current[position] ?? [] };
       });
       const next: Placement = {
-        gaps: sectionGaps(measured, window.innerHeight).map(Math.round),
+        gaps: sectionGaps(measured, canvas.clientHeight).map(Math.round),
         ready: elements.length === sections.length && elements.every((_section, position) => fitted[position] !== undefined),
       };
       const unchanged = (previous: Placement) => previous.ready === next.ready

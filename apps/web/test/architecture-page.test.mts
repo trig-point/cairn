@@ -93,6 +93,7 @@ void test("the Architecture URL asks for a larger screen below 640 pixels", asyn
 });
 
 const PROGRAMS_LEVEL = "/architecture?level=cairn";
+const CONNECTOR_LEVEL = "/architecture?level=connector";
 const WINDOW = { width: 1440, height: 900 };
 // Cairn's programs level draws its five groups as 12, 11, 7, 10 and 9 boxes, stand-ins included.
 const PROGRAMS_SECTION_BOXES = [12, 11, 7, 10, 9];
@@ -103,9 +104,9 @@ async function settled(page: Page): Promise<void> {
   await page.locator('[role="region"][aria-label="Architecture map"][data-sections-ready="true"]').waitFor();
 }
 
-async function openPrograms(page: Page): Promise<void> {
+async function openPrograms(page: Page, path = PROGRAMS_LEVEL): Promise<void> {
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
-  await page.goto(`${sharedWebTestServerUrl()}${PROGRAMS_LEVEL}`, { waitUntil: "load" });
+  await page.goto(`${sharedWebTestServerUrl()}${path}`, { waitUntil: "load" });
   await mount(page);
   await settled(page);
 }
@@ -117,18 +118,30 @@ async function groupsOf(levelId: string): Promise<{ readonly name: string; reado
 
 const CANVAS = '[role="region"][aria-label="Architecture map"]';
 
-/** Runs a change, then waits for the page to report not ready and ready again, so the new measurement is what is read. */
-async function settleAfter(page: Page, change: () => Promise<void>): Promise<void> {
+/**
+ * Runs a change, then waits for the page to report not ready and ready again, so the new measurement is what is read.
+ * Returns each section's space above it (px) when the page first reported not ready.
+ */
+async function settleAfter(page: Page, change: () => Promise<void>): Promise<number[]> {
   await page.evaluate((selector) => {
     const canvas = document.querySelector(selector);
-    const seen = window as unknown as { sawNotReady: boolean };
-    seen.sawNotReady = false;
-    new MutationObserver(() => { if (canvas?.getAttribute("data-sections-ready") === "false") seen.sawNotReady = true; })
-      .observe(canvas ?? document, { attributes: true, attributeFilter: ["data-sections-ready"] });
+    const seen = window as unknown as { gapsWhenNotReady?: number[] };
+    seen.gapsWhenNotReady = undefined;
+    new MutationObserver(() => {
+      if (canvas?.getAttribute("data-sections-ready") !== "false" || seen.gapsWhenNotReady !== undefined) return;
+      seen.gapsWhenNotReady = [...document.querySelectorAll("section[data-section]")].map((section) => Number.parseFloat(getComputedStyle(section).marginTop));
+    }).observe(canvas ?? document, { attributes: true, attributeFilter: ["data-sections-ready"] });
   }, CANVAS);
   await change();
-  await page.waitForFunction((selector) => (window as unknown as { sawNotReady: boolean }).sawNotReady && document.querySelector(selector)?.getAttribute("data-sections-ready") === "true", CANVAS);
+  await page.waitForFunction((selector) => (window as unknown as { gapsWhenNotReady?: number[] }).gapsWhenNotReady !== undefined && document.querySelector(selector)?.getAttribute("data-sections-ready") === "true", CANVAS);
+  return page.evaluate(() => (window as unknown as { gapsWhenNotReady: number[] }).gapsWhenNotReady);
 }
+
+/** The same change another tab makes to the zoom setting. */
+const setZoom = (page: Page, percent: number) => settleAfter(page, () => page.evaluate((value) => {
+  localStorage.setItem("cairn.ui.zoom", String(value));
+  window.dispatchEvent(new StorageEvent("storage", { key: "cairn.ui.zoom", storageArea: localStorage }));
+}, percent));
 
 /** Each section's fit mark, "<fit number> <width>x<height>". */
 const fitMarks = (page: Page) => page.locator("section[data-section] .diagram").evaluateAll((panes) => panes.map((pane) => (pane as HTMLElement).dataset.fit ?? ""));
@@ -136,7 +149,7 @@ const markSize = (mark: string) => mark.split(" ").at(-1);
 
 const resizeTo = (page: Page, height: number) => settleAfter(page, () => page.setViewportSize({ width: WINDOW.width, height }));
 
-/** The most cards any window-height stretch of the canvas touches. */
+/** The most cards any stretch of the canvas as tall as its visible area touches. */
 const widestStretch = (page: Page) => page.evaluate((selector) => {
   const canvas = document.querySelector(selector);
   if (canvas === null) throw new Error("no canvas");
@@ -145,7 +158,7 @@ const widestStretch = (page: Page) => page.evaluate((selector) => {
     const rect = card.getBoundingClientRect();
     return { top: rect.top - origin, bottom: rect.bottom - origin };
   });
-  const stretch = window.innerHeight;
+  const stretch = canvas.clientHeight;
   const starts = spans.flatMap((span) => [span.top - stretch + 0.01, span.bottom - 0.01]);
   return Math.max(...starts.map((start) => spans.filter((span) => span.bottom > start && span.top < start + stretch).length));
 }, CANVAS);
@@ -167,7 +180,16 @@ const longestEmpty = (page: Page) => page.evaluate((selector) => {
   return { longest, view: canvas.clientHeight };
 }, CANVAS);
 
-void test("Cairn's programs level is drawn as its groups in order on one scrolling canvas with a section index, and no window-height stretch of it shows more than 12 boxes", async () => {
+/** Scrolls the canvas so the space between section `upper` and the next one sits in the middle of its view. */
+const scrollToBoundary = (page: Page, upper: number) => page.getByRole("region", { name: "Architecture map" }).evaluate((canvas, position) => {
+  const spans = [...canvas.querySelectorAll("section[data-section]")].map((section) => [...section.querySelectorAll(".react-flow__node")].map((card) => card.getBoundingClientRect()));
+  const origin = canvas.getBoundingClientRect().top - canvas.scrollTop;
+  const end = Math.max(...(spans[position] ?? []).map((rect) => rect.bottom)) - origin;
+  const start = Math.min(...(spans[position + 1] ?? []).map((rect) => rect.top)) - origin;
+  canvas.scrollTop = (end + start) / 2 - canvas.clientHeight / 2;
+}, upper);
+
+void test("Cairn's programs level is drawn as its groups in order on one scrolling canvas with a section index, and no stretch of it as tall as the canvas shows more than 12 boxes", async () => {
   const context = await browser.newContext({ viewport: WINDOW });
   const page = await context.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
@@ -179,16 +201,24 @@ void test("Cairn's programs level is drawn as its groups in order on one scrolli
     assert.equal(await page.locator("section[data-section]").count(), groups.length);
     const firstMarks = await fitMarks(page);
     const widest = await widestStretch(page);
-    assert.ok(widest > 0 && widest <= 12, `widest window-height stretch shows ${String(widest)} boxes`);
+    assert.ok(widest > 0 && widest <= 12, `widest canvas-height stretch shows ${String(widest)} boxes`);
     await capture(page, "programs-sections-top");
-    await resizeTo(page, 600);
+    const gapsWhileFitting = await resizeTo(page, 600);
     const shorter = await widestStretch(page);
-    assert.ok(shorter > 0 && shorter <= 12, `after the window shrinks to 600 high the widest window-height stretch shows ${String(shorter)} boxes`);
+    assert.ok(shorter > 0 && shorter <= 12, `after the window shrinks to 600 high the widest canvas-height stretch shows ${String(shorter)} boxes`);
+    // Until the new fit is ready each section keeps its last measured gap, so no screen briefly shows more boxes.
+    assert.ok(gapsWhileFitting.slice(1).every((gap) => gap > 0), `a section lost its gap while the window shrank: ${gapsWhileFitting.join(", ")}`);
     await capture(page, "programs-short-window");
     await resizeTo(page, WINDOW.height);
     const againMarks = await fitMarks(page);
     assert.deepEqual(againMarks.map(markSize), firstMarks.map(markSize), "the panes are back at their first size");
     assert.deepEqual(againMarks.filter((mark, position) => mark === firstMarks[position]), [], "two finished fits at one pane size leave different marks");
+    await setZoom(page, 150);
+    const zoomed = await widestStretch(page);
+    assert.ok(zoomed > 0 && zoomed <= 12, `at 150 percent zoom the widest canvas-height stretch shows ${String(zoomed)} boxes`);
+    await openPrograms(page, CONNECTOR_LEVEL);
+    const connector = await widestStretch(page);
+    assert.ok(connector > 0 && connector <= 12, `on the connector level at 150 percent zoom the widest canvas-height stretch shows ${String(connector)} boxes`);
   } finally {
     await context.close();
   }
@@ -207,6 +237,13 @@ void test("scrolling the programs level from top to bottom never passes a canvas
     await resizeTo(page, 600);
     const shorter = await longestEmpty(page);
     assert.ok(shorter.longest < shorter.view, `after the window shrinks to 600 high a stretch of ${String(Math.round(shorter.longest))} px has no card, and the canvas shows ${String(shorter.view)} px`);
+    await resizeTo(page, WINDOW.height);
+    await setZoom(page, 150);
+    const zoomed = await longestEmpty(page);
+    assert.ok(zoomed.longest < zoomed.view, `at 150 percent zoom a stretch of ${String(Math.round(zoomed.longest))} px has no card, and the canvas shows ${String(zoomed.view)} px`);
+    await openPrograms(page, CONNECTOR_LEVEL);
+    const connector = await longestEmpty(page);
+    assert.ok(connector.longest < connector.view, `on the connector level at 150 percent zoom a stretch of ${String(Math.round(connector.longest))} px has no card, and the canvas shows ${String(connector.view)} px`);
   } finally {
     await context.close();
   }
@@ -261,13 +298,13 @@ void test("every card on a sectioned level lies inside its section canvas and sh
       assert.deepEqual(cards.filter((card) => !card.inside).map((card) => card.id), [], `${when}: a card sits within 16 px of its canvas edge or past it`);
     };
     await checkCards("at 100 percent zoom");
-    // The same change another tab makes to the zoom setting.
-    await settleAfter(page, () => page.evaluate(() => {
-      localStorage.setItem("cairn.ui.zoom", "150");
-      window.dispatchEvent(new StorageEvent("storage", { key: "cairn.ui.zoom", storageArea: localStorage }));
-    }));
+    await setZoom(page, 80);
+    await checkCards("at 80 percent zoom");
+    await setZoom(page, 150);
     await checkCards("at 150 percent zoom");
     await capture(page, "programs-zoom-150");
+    await scrollToBoundary(page, 1);
+    await capture(page, "programs-boundary-2-3-zoom-150");
     await resizeTo(page, 600);
     await checkCards("at 150 percent zoom in a window 600 high");
   } finally {
@@ -295,13 +332,7 @@ void test("a section index button scrolls the canvas to its section and marks it
       assert.ok(Math.abs(offsets[position] ?? Number.NaN) < 1, `the chosen section heading sits at the top of the canvas, offset ${String(offsets[position])}`);
       await capture(page, `programs-jump-${String(position + 1)}`);
     }
-    await page.getByRole("region", { name: "Architecture map" }).evaluate((canvas) => {
-      const spans = [...canvas.querySelectorAll("section[data-section]")].map((section) => [...section.querySelectorAll(".react-flow__node")].map((card) => card.getBoundingClientRect()));
-      const origin = canvas.getBoundingClientRect().top - canvas.scrollTop;
-      const end = Math.max(...(spans[0] ?? []).map((rect) => rect.bottom)) - origin;
-      const start = Math.min(...(spans[1] ?? []).map((rect) => rect.top)) - origin;
-      canvas.scrollTop = (end + start) / 2 - canvas.clientHeight / 2;
-    });
+    await scrollToBoundary(page, 0);
     await index.locator('button[aria-current="location"]').filter({ hasText: /^[12]\./u }).waitFor();
     await capture(page, "programs-boundary-1-2");
   } finally {

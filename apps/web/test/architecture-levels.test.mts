@@ -114,7 +114,7 @@ void test("a level that draws 12 boxes or fewer stays one screen, and so does a 
 
 const cards = (tops: readonly number[]) => tops.map((top) => ({ top, bottom: top + 10 }));
 
-void test("each section is spaced just far enough from the ones above that no window-height stretch touches more than 12 cards", () => {
+void test("each section is spaced just far enough from the ones above that no stretch as tall as the view touches more than 12 cards", () => {
   const twelve = { height: 120, spans: cards([0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110]) };
   assert.deepEqual(sectionGaps([twelve, { height: 10, spans: cards([0]) }], 200), [0, 90]);
   assert.deepEqual(sectionGaps([{ height: 60, spans: cards([0, 10, 20, 30, 40, 50]) }, { height: 60, spans: cards([0, 10, 20, 30, 40, 50]) }], 200), [0, 0]);

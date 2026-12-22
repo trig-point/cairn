@@ -30,7 +30,7 @@ export type LevelLayout =
 
 export type ListedConnection = { readonly connection: Connection; readonly from: Box; readonly to: Box };
 
-/** The most boxes any window-height stretch of a level may show. */
+/** The most boxes any stretch of a level as tall as the canvas's visible area may show. */
 export const MAX_BOXES_PER_SCREEN = 12;
 
 export const GITHUB_MAIN = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/`;
@@ -108,30 +108,30 @@ export type CardSpan = { readonly top: number; readonly bottom: number };
 const WINDOW_EDGE = 0.01;
 
 /** The most cards any stretch of the given height can touch; it only changes where a stretch starts or ends at a card edge. */
-function mostInWindow(spans: readonly CardSpan[], windowHeight: number): number {
-  const starts = spans.flatMap((span) => [span.top - windowHeight + WINDOW_EDGE, span.bottom - WINDOW_EDGE]);
-  return Math.max(0, ...starts.map((start) => spans.filter((span) => span.bottom > start && span.top < start + windowHeight).length));
+function mostInWindow(spans: readonly CardSpan[], viewHeight: number): number {
+  const starts = spans.flatMap((span) => [span.top - viewHeight + WINDOW_EDGE, span.bottom - WINDOW_EDGE]);
+  return Math.max(0, ...starts.map((start) => spans.filter((span) => span.bottom > start && span.top < start + viewHeight).length));
 }
 
 /**
- * The space to leave above each section, the smallest that keeps every window-height stretch of the
- * stacked sections at or under the screen limit. The first section never takes space. A section that alone
- * holds more cards than the limit gets a full window of space, which is as far apart as it can be set.
+ * The space to leave above each section, the smallest that keeps every stretch as tall as the canvas's visible
+ * area at or under the screen limit. The first section never takes space. A section that alone holds more
+ * cards than the limit gets a full view of space, which is as far apart as it can be set.
  */
-export function sectionGaps(sections: readonly { readonly height: number; readonly spans: readonly CardSpan[] }[], windowHeight: number): number[] {
+export function sectionGaps(sections: readonly { readonly height: number; readonly spans: readonly CardSpan[] }[], viewHeight: number): number[] {
   const placed: CardSpan[] = [];
   let origin = 0;
   return sections.map((section, index) => {
     const at = (gap: number) => section.spans.map((span) => ({ top: origin + gap + span.top, bottom: origin + gap + span.bottom }));
-    const fits = (gap: number) => mostInWindow([...placed, ...at(gap)], windowHeight) <= MAX_BOXES_PER_SCREEN;
+    const fits = (gap: number) => mostInWindow([...placed, ...at(gap)], viewHeight) <= MAX_BOXES_PER_SCREEN;
     let gap = 0;
     if (index > 0 && !fits(0)) {
-      let high = Math.ceil(windowHeight + origin);
+      let high = Math.ceil(viewHeight + origin);
       while (gap + 1 < high) {
         const middle = Math.floor((gap + high) / 2);
         if (fits(middle)) high = middle; else gap = middle;
       }
-      gap = fits(high) ? high : Math.ceil(windowHeight);
+      gap = fits(high) ? high : Math.ceil(viewHeight);
     }
     placed.push(...at(gap));
     origin += gap + section.height;
