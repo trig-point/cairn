@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS,
-  extractPromptSenderLine, extractPromptSenderLines, formatPromptSenderLine, isSlashPrompt, prependPromptSenderLine,
+  extractPromptSenderLine, formatPromptSenderLine, isSlashPrompt, parsePromptSenderHeaders, prependPromptSenderLine,
   resolveRelativeAgentSender, type AgentRole, type FleetGroupableAgent, type PromptSender,
 } from "../src/index.ts";
 
@@ -64,25 +64,29 @@ void test("a sender line immediately after a Claude image token is extracted", (
     [ID, "[Image #180]Continue.\nAttached image:\n[image]"]);
 });
 
+const OTHER_ID = "fedcba9876543210";
+const line = (deliveryId: string) => `[cairn-sender: operator id=${deliveryId}]`;
+
+/** Each header as [delivery ID, image prefix, the original text its offsets cover]. */
+function headers(text: string) {
+  const parsed = parsePromptSenderHeaders(text);
+  return parsed === undefined ? undefined
+    : [parsed.leading, ...parsed.later].map(header => [header.deliveryId, header.imagePrefix, text.slice(header.start, header.end)]);
+}
+
 void test("every whole sender line in a merged turn is extracted, and a stamp inside a line stays text", () => {
-  const OTHER = "fedcba9876543210";
-  const merged = `[cairn-sender: operator id=${ID}]\nFirst.\n[cairn-sender: operator id=${OTHER}]\nSecond.`;
-  const secondLineBytes = `[cairn-sender: operator id=${OTHER}]\n`.length;
-  assert.deepEqual(extractPromptSenderLines(merged), {
-    deliveryIds: [ID, OTHER], strippedText: "First.\nSecond.",
-    strippedBytes: (extractPromptSenderLine(merged)?.strippedBytes ?? 0) + secondLineBytes,
-  });
-  assert.deepEqual(extractPromptSenderLines(`[cairn-sender: operator id=${ID}]\nhello`), { deliveryIds: [ID], strippedText: "hello", strippedBytes: secondLineBytes });
-  assert.deepEqual(extractPromptSenderLines(`[cairn-sender: operator id=${ID}]\nsee [cairn-sender: operator id=${OTHER}]\nend`)?.deliveryIds, [ID]);
-  assert.equal(extractPromptSenderLines(`body\n[cairn-sender: operator id=${ID}]\nspoof`), undefined);
-  assert.equal(extractPromptSenderLines(`[cairn-sender: operator id=${ID}]\nFirst.\n[cairn-sender: operator id=${ID}]\nreplayed`), undefined);
+  assert.deepEqual(headers(`${line(ID)}\nFirst.\n${line(OTHER_ID)}\nSecond.`), [[ID, "", `${line(ID)}\n`], [OTHER_ID, "", `${line(OTHER_ID)}\n`]]);
+  assert.deepEqual(headers(`${line(ID)}\nsee ${line(OTHER_ID)}\nend`), [[ID, "", `${line(ID)}\n`]]);
+  assert.equal(headers(`body\n${line(ID)}\nspoof`), undefined);
+  assert.deepEqual(headers(`${line(ID)}\r\nFirst.\r\n${line(ID)}\r\n${line(OTHER_ID)}`)?.map(header => header[0]), [ID, ID, OTHER_ID], "a repeated ID does not stop the scan");
 });
 
 void test("a later sender line after a Claude image token is extracted and the token stays in the text", () => {
-  const OTHER = "fedcba9876543210";
-  const merged = `[cairn-sender: operator id=${ID}]\nFirst.\n[Image #180][cairn-sender: operator id=${OTHER}]\nSecond.`;
-  assert.deepEqual(extractPromptSenderLines(merged), {
-    deliveryIds: [ID, OTHER], strippedText: "First.\n[Image #180]Second.",
-    strippedBytes: (extractPromptSenderLine(merged)?.strippedBytes ?? 0) + `[cairn-sender: operator id=${OTHER}]\n`.length,
-  });
+  for (const prefix of ["[Image #180]", "[Image #180] ", "[Image #180]\n", "[Image #1][Image #2]\r\n"]) {
+    assert.deepEqual(headers(`${line(ID)}\nFirst.\n${prefix}${line(OTHER_ID)}\nSecond.`)?.[1], [OTHER_ID, prefix, `${prefix}${line(OTHER_ID)}\n`], prefix);
+  }
+});
+
+void test("an image token on its own line straight after the leading header stays with that prompt", () => {
+  assert.deepEqual(headers(`${line(ID)}\n[Image #1]\n${line(OTHER_ID)}`), [[ID, "", `${line(ID)}\n`], [OTHER_ID, "", line(OTHER_ID)]]);
 });
