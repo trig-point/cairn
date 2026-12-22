@@ -102,6 +102,20 @@ void test("a start's role and Claude compaction window reach the agent's environ
   ]);
 });
 
+void test("a start with no role exports the role its name implies, directors included, and a given role wins", () => {
+  const starts = [
+    ["cairn-director", undefined, "director", "520000"],
+    ["x-director", null, "director", "520000"],
+    ["director-tier-orch", undefined, "orchestrator", "520000"],
+    ["night-orch-helper", undefined, "orchestrator", "520000"],
+    ["director-helper", undefined, "lane", "650000"],
+    ["fix-login", undefined, "lane", "650000"],
+    ["cairn-director", "lane", "lane", "650000"],
+  ] as const;
+  assert.deepEqual(starts.map(([name, agentRole]) => [name, agentRole, ...Object.values(agentStartEnvironment({ kind: "claude", name, agentRole }))]),
+    starts.map(start => [...start]));
+});
+
 void test("POSIX start environment text sets and clears the start's values in one shell", {
   skip: process.platform === "win32",
   timeout: CONNECTOR_TEST_HANG_CEILING_MS,

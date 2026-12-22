@@ -404,16 +404,22 @@ export type AgentStartEnvironment = Readonly<{
 
 /**
  * Claude Code compaction windows, in tokens: a director or orchestrator compacts sooner than a lane.
- * agent-config's lane-start.mts owns these values (CAI-6302) and sets the same ones until it is deleted.
+ * agent-config's lane-start.mts owns the lane's value (CAI-6302) and sets the same one until it is deleted.
  */
 const LEADER_COMPACT_WINDOW = "520000";
 const LANE_COMPACT_WINDOW = "650000";
+
+// The director test copies kindFromName in agent-config's claude/hooks/lib/agent-kind.mts; other directors stay with CAI-6304.
+// Not part of roleForAgentName: the roster uses that, and a name must not give an agent a director's rights.
+function exportedRoleForName(name: string): AgentRole {
+  return name.endsWith("-director") ? "director" : roleForAgentName(name);
+}
 
 /** A role that is none or unknown exports the role its name implies. */
 export function agentStartEnvironment(start: Readonly<{
   kind: string; name: string; agentRole?: AgentRole | null | undefined;
 }>): AgentStartEnvironment {
-  const role = start.agentRole ?? roleForAgentName(start.name);
+  const role = start.agentRole ?? exportedRoleForName(start.name);
   return {
     CAIRN_AGENT_KIND: role,
     CLAUDE_CODE_AUTO_COMPACT_WINDOW: start.kind !== "claude" ? undefined : isGroupLeader(role) ? LEADER_COMPACT_WINDOW : LANE_COMPACT_WINDOW,
