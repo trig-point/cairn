@@ -267,17 +267,20 @@ void test("a failed shared Windows lookup is shared, then asked again and counte
   await awaitWithDeadline(again, "asked again");
 });
 
-void test("joiners of a lookup that hit its starter's own limit share one new lookup", async () => {
+void test("joiners of a lookup that hit its starter's own limit end with it, and a new question starts one", async () => {
   const shared = sharedWindowsReads();
   const starter = shared.read(10);
   const joiners = [shared.read(100), shared.read(100)];
   await setImmediate();
   shared.timer.runDelay(10);
-  assert.deepEqual(await awaitWithDeadline(starter, "starter deadline"), TIMED_OUT);
+  await setImmediate();
+  assert.equal(shared.spawned.length, 1);
+  assert.deepEqual(await awaitWithDeadline(Promise.all([starter, ...joiners]), "shared timeout"), [TIMED_OUT, TIMED_OUT, TIMED_OUT]);
+  const again = shared.read(100);
   await setImmediate();
   assert.equal(shared.spawned.length, 2);
   shared.answerAbsent(1);
-  assert.deepEqual(await awaitWithDeadline(Promise.all(joiners), "joiner answers"), [ABSENT, ABSENT]);
+  assert.deepEqual(await awaitWithDeadline(again, "asked anew"), ABSENT);
 });
 
 void test("a version read joining a lookup reads its own timeout as timed out and starts no process", async () => {
@@ -295,28 +298,23 @@ void test("a version read joining a lookup reads its own timeout as timed out an
   assert.deepEqual(await awaitWithDeadline(starter, "starter answer"), ABSENT);
 });
 
-void test("a shutdown while a shared lookup runs starts no further process and both callers end", async () => {
-  const shared = sharedWindowsReads();
-  const harness = new AbortController();
-  const starter = shared.read(100, harness.signal);
-  const joined = shared.presence().probe("claude");
-  await setImmediate();
-  harness.abort();
-  await setImmediate();
-  assert.equal(shared.spawned.length, 1);
-  assert.deepEqual(await awaitWithDeadline(starter, "stopped starter"), TIMED_OUT);
-  assert.equal(await awaitWithDeadline(joined, "joined presence probe"), undefined);
-});
-
-void test("a sign-in read waiting on an aborted lookup ends and starts no process", async () => {
-  const shared = sharedWindowsReads();
-  const harness = new AbortController();
-  const starter = shared.read(100, harness.signal);
-  const joined = shared.signIn();
-  await setImmediate();
-  harness.abort();
-  await setImmediate();
-  assert.equal(shared.spawned.length, 1);
-  assert.deepEqual(await awaitWithDeadline(joined, "joined sign-in read"), { reading: "unknown", cause: "expired" });
-  await awaitWithDeadline(starter, "stopped starter");
+void test("a shutdown while a shared lookup runs starts no further process and both callers end", async (context) => {
+  const joiners = [
+    { name: "presence probe", join: (shared: ReturnType<typeof sharedWindowsReads>) => shared.presence().probe("claude"), expected: undefined },
+    { name: "sign-in read", join: (shared: ReturnType<typeof sharedWindowsReads>) => shared.signIn(), expected: { reading: "unknown", cause: "expired" } },
+  ];
+  for (const { name, join: joinLookup, expected } of joiners) {
+    await context.test(name, async () => {
+      const shared = sharedWindowsReads();
+      const harness = new AbortController();
+      const starter = shared.read(100, harness.signal);
+      const joined = joinLookup(shared);
+      await setImmediate();
+      harness.abort();
+      await setImmediate();
+      assert.equal(shared.spawned.length, 1);
+      assert.deepEqual(await awaitWithDeadline(starter, "stopped starter"), TIMED_OUT);
+      assert.deepEqual(await awaitWithDeadline<unknown>(joined, `joined ${name}`), expected);
+    });
+  }
 });
