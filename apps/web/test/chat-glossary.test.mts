@@ -61,7 +61,7 @@ const MESSAGE = [
 const ASTRAL_TERM = `${"y".repeat(79)}\u{1D400}z`;
 const REPEATED = `First \`dup\` here. ${FILLER}${FILLER}Second \`dup\` near the END.`;
 
-const DOCS = "https://example.com/docs";
+const DOCS = "https://localhost/docs";
 const LOCAL = "http://localhost:4000/status";
 const ADDRESSES = [
   `Open \`${DOCS}\` for the steps.`,
@@ -70,7 +70,7 @@ const ADDRESSES = [
   "",
   "The `owner/repo` checkout shows `38 agents across 5 machines` and `14 active · 24 waiting` on `\\\\.\\pipe\\example-ipc-0` and `$TMPDIR/example-ipc-0`.",
   "",
-  "Sign in at `https://someone:secret@example.com/` if asked.",
+  "Sign in at `https://someone:secret@localhost/` if asked.",
 ].join("\n");
 
 let browser: Browser;
@@ -210,10 +210,10 @@ async function lastRequestId(page: Page): Promise<string> {
 const SHAPES: ReadonlyArray<readonly [text: string, isTerm: boolean]> = [
   ["EBUSY", true], ["npm ci", true], ["worktree", true], ["git rebase", true], ["useEffect", true],
   ["windowsHide", true], ["--strict", true], ["idempotent", true], ["ELK", true], ["WebSocket", true],
-  ["https://example.com/docs", false], ["\\\\.\\pipe\\example-ipc-0", false], ["$TMPDIR/example-ipc-0", false],
+  ["https://localhost/docs", false], ["\\\\.\\pipe\\example-ipc-0", false], ["$TMPDIR/example-ipc-0", false],
   ["src/index.ts", false], ["index.ts", false], ["owner/repo", false], ["ABC-1234", false], ["9dc8a0ee3", false],
   ["v22.23.4", false], ["42", false], ["38 agents across 5 machines", false], ["14 active · 24 waiting", false],
-  ["View on GitHub", false], ["git worktree prune", false], ["name@example.com", false],
+  ["View on GitHub", false], ["git worktree prune", false], ["name@localhost", false],
 ];
 
 void test("only a code span that reads like a term gets the definition hover", () => {
@@ -476,7 +476,7 @@ void test("inline code inside a fenced block or a link, or in a message with no 
     [DOCS, DOCS, "_blank", "noopener noreferrer", "inline-link"],
     [LOCAL, LOCAL, "_blank", "noopener noreferrer", null],
   ]);
-  await page.context().route("https://example.com/**", (route) => route.fulfill({ status: 200, contentType: "text/plain", body: "docs" }));
+  await page.context().route("https://localhost/**", (route) => route.fulfill({ status: 200, contentType: "text/plain", body: "docs" }));
   const address = page.locator(`[data-test-surface=chat] a[href="${DOCS}"] code`);
   await address.hover();
   await harness.advance(page, 250);
