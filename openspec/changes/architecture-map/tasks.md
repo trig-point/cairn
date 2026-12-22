@@ -66,7 +66,8 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5, 4.6
 - [x] 4.8a Check a map in any repository with `cairn architecture check`
   Landed in #248, merged as `0efc436ce`.
   The command runs the model check on the committed files at HEAD, as GitHub serves them, and refuses what the host refuses: symlinks, binaries, too large files, too many pointer files. The map's path and the read limits get one owner in contract. Tests: a valid committed map passes from another repository's checkout; a pointer at a symlink fails and names the box; an uncommitted change is refused; a map over a limit fails with the host's limit; a missing map exits non-zero.
-- [ ] 4.8b Prove on one repository that a lane can draft its map from the fixed brief
+- [x] 4.8b Prove on one repository that a lane can draft its map from the fixed brief
+  Done on Dec 22: one lane opened a valid map of trig-point/agent-config in five minutes (agent-config #651, merged). Three review rounds then corrected untrue texts that the check cannot see, so the brief now asks who calls the code behind each sentence.
   One ordinary lane, started by hand with the brief that onboarding will use, drafts agent-config's map, passes the check and opens a pull request there. The result says whether the map is true, how many tries it took and what got in the way. If one lane cannot do it, 4.8 changes before more is built.
 - [ ] 4.8c Let a lane start name the repository it expects
   The machine compares the named repository with the folder's checkout before folder trust, identity, Git config or launch, and refuses another repository, a folder that is not a checkout and a missing GitHub lane setup. The check only reads. A start that names none is unchanged, and a member on an older version refuses with the update message. Tests: the named repository starts; another one is refused with nothing left behind; an older member refuses.
