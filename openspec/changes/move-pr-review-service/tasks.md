@@ -158,9 +158,12 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
   - cairn #173 merged (2df342cb5); done when the M5 runs the sweep and has caught up from Nov 25.
 - [x] 10.21 Cairn's review panel reviews a repository that has committed symlinks, instead of failing every CLI seat with "CLI review checkout or inputs could not be prepared" (CAI-6501, cairn #178 merged, 455742026)
 - [x] 10.22 agent-config: the panel runner stops calling the old cairn-aidb review tools, so they can be removed (CAI-6502, agent-config #633 merged, b79799e38)
-- [ ] 10.23 More than four `cairn review-request` calls at once each get an answer or "busy", instead of some exiting 13 with no reason (CAI-6518)
+- [x] 10.23 More than four `cairn review-request` calls at once each get an answer or "busy", instead of some exiting 13 with no reason (CAI-6518, cairn #204 merged, 68101625f)
+- [ ] 10.24 Cairn's review panel reviews a PR whose changed files exceed 128 KiB, by letting its CLI seats read the files with their tools instead of refusing every seat (CAI-6559)
+  - Judgment. Seen on jetragon on Dec 22: all three seats of the first real panel were refused for a 78-line PR. 10.18 waits on this.
+- [ ] 10.25 `cairn review-panel` pauses Gemini 4 Neon in its default review and approach seats, and refuses an explicit request for it (CAI-6562)
 
-Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 blocks CAI-6191). Blockers outside this keel: CAI-4171 blocks 10.1, and so do CAI-6190 and CAI-6182, both Done (CAI-6182 is in Web V1 fast follows). Task 10.4 (CAI-6211) is a container with no PR of its own; its children 10.5 to 10.7 are each one PR or OPS item, and 10.6 waits on 10.5 and 10.7 on 10.6 as their Linear blocks relations say. Task 10.3 (CAI-6221) blocks CAI-5066 in Linear, so 7.5 now waits on 10.3. Task 10.12 waits on 10.6 (CAI-6227 blocks CAI-6245 in Linear).
+Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 blocks CAI-6191). Blockers outside this keel: CAI-4171 blocks 10.1, and so do CAI-6190 and CAI-6182, both Done (CAI-6182 is in Web V1 fast follows). Task 10.4 (CAI-6211) is a container with no PR of its own; its children 10.5 to 10.7 are each one PR or OPS item, and 10.6 waits on 10.5 and 10.7 on 10.6 as their Linear blocks relations say. Task 10.3 (CAI-6221) blocks CAI-5066 in Linear, so 7.5 now waits on 10.3. Task 10.12 waits on 10.6 (CAI-6227 blocks CAI-6245 in Linear). Task 10.18 waits on 10.24 (CAI-6559 blocks CAI-6479 in Linear).
 
 ## Keel
 
@@ -267,12 +270,14 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.15", "ticket": "CAI-6325", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.16", "ticket": "CAI-6442", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "10.17", "ticket": "CAI-6478", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "10.18", "ticket": "CAI-6479", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.18", "ticket": "CAI-6479", "noPr": null, "dependsOn": ["10.24"], "complexity": "standard", "gate": "none"},
     {"task": "10.19", "ticket": "CAI-6487", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.20", "ticket": "CAI-6488", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.21", "ticket": "CAI-6501", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.22", "ticket": "CAI-6502", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "10.23", "ticket": "CAI-6518", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
+    {"task": "10.23", "ticket": "CAI-6518", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.24", "ticket": "CAI-6559", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "10.25", "ticket": "CAI-6562", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
   ]
 }
 ```
