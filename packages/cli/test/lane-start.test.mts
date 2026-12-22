@@ -392,20 +392,24 @@ void test("a ticketed standalone start has no parent", () => withSharedPowerShel
 
 // A caller pane with no herdr on PATH fails any caller-parent read, so a clean start proves none was made.
 void test("an unticketed standalone start skips the caller-parent read", () => withSharedPowerShell(async () => {
-  const { root, args, environment, requests, hooks, facts, options, output, warnings } = managedStarts();
+  const { root, args, environment, requests, hooks, facts, options, output, warnings, progress } = managedStarts();
   const relayHook = hooks.onRelay;
   hooks.onRelay = () => { hooks.reply = { ...facts, outcome: "started" }; };
   output.length = warnings.length = 0;
   try {
-    const callerOptions = { ...options, environment: { ...environment, HERDR_PANE_ID: "w1:p9", PATH: root } };
+    // A terminal shows warnings and progress together, so the checker's note must start a line of its own.
+    const terminal = progress.length;
+    const callerOptions = { ...options, environment: { ...environment, HERDR_PANE_ID: "w1:p9", PATH: root, CAIRN_TEST_APPROVAL_STDERR: "Cairn release: /opt/cairn/release\nnot checked: ZZZ-1\n" },
+      warn: (line: string) => progress.push(`${line}\n`) };
     assert.equal(await runLaneStartCommand([...args, "--standalone"], callerOptions), 0, warnings.join("\n"));
+    assert.match(progress.slice(terminal).join(""), /^cairn: lane check: not checked: ZZZ-1$/mu);
     assert.equal(requests.at(-1)?.parentName, undefined);
     assert.equal(output.at(-1), "No parent orchestrator");
   } finally { hooks.onRelay = relayHook; }
 }));
 
 void test("a managed standalone start makes no grouping read and has no parent", () => withSharedPowerShell(async () => {
-  const { requests, hooks, facts, plane, lastPlacement, placementOffer, callCli } = managedStarts();
+  const { requests, hooks, facts, plane, lastPlacement, placementOffer, args, environment, options, output, warnings, progress } = managedStarts();
   const relayHook = hooks.onRelay;
   const before = [requests.length, plane.handshakeHeaders.length];
   hooks.onRelay = () => {
@@ -415,10 +419,15 @@ void test("a managed standalone start makes no grouping read and has no parent",
       : { ...facts, outcome: "started" };
   };
   try {
-    const result = await callCli(["--managed", "--ticket", "CAI-4200", "--standalone"]);
-    assert.equal(result.exit, 0, result.stderr);
-    assert.match(result.stdout, /standalone/u);
-    assert.match(result.stdout, /No parent orchestrator/u);
+    // A terminal shows warnings and progress together, so the checker's note must start a line of its own.
+    output.length = warnings.length = 0;
+    const terminal = progress.length;
+    const noteOptions = { ...options, environment: { ...environment, CAIRN_TEST_APPROVAL_STDERR: "Cairn release: /opt/cairn/release\nnot checked: ZZZ-1\n" },
+      warn: (line: string) => progress.push(`${line}\n`) };
+    assert.equal(await runLaneStartCommand([...args, "--managed", "--ticket", "CAI-4200", "--standalone"], noteOptions), 0);
+    assert.match(progress.slice(terminal).join(""), /^cairn: lane check: not checked: ZZZ-1$/mu);
+    assert.match(output.join("\n"), /standalone/u);
+    assert.equal(output.at(-1), "No parent orchestrator");
     assert.equal(plane.handshakeHeaders.length, before[1]);
     assert.ok(requests.slice(before[0]).every(request => request.parentName === undefined));
   } finally { hooks.onRelay = relayHook; }

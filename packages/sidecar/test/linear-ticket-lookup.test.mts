@@ -4,12 +4,13 @@ import test from "node:test";
 import { LINEAR_TICKET_PATH, linearTicketResponseSchema, type LinearTicket } from "@cairn/contract";
 import { exportJWK, generateKeyPair, createLocalJWKSet, SignJWT } from "jose";
 import type { AccessAssertionVerifier } from "../src/access/index.ts";
-import { KeptReads, chooseTicketConnection, createLinearTicketHandler, createTicketLookUp, type LookUpTicket, type TicketRead } from "../src/linear-ticket-lookup.ts";
+import { KeptReads } from "../src/operator-lookup.ts";
+import { chooseTicketConnection, createLinearTicketHandler, createTicketLookUp, type LookUpTicket, type TicketRead } from "../src/linear-ticket-lookup.ts";
 import { LinearTeamKeys } from "../src/linear-team-keys.ts";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, UNTRUSTED_ORIGIN, VALID_TOKEN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar } from "./helpers.mts";
 
 const ticket: LinearTicket = { key: "CAI-1", title: "One", status: { name: "Todo", category: "unstarted" }, project: null, updatedAt: "2026-12-05T12:00:00.000Z" };
-const SCOPE = { connectionId: "work", workspace: "cairn" };
+const SCOPE = { holder: "work", context: "cairn" };
 const running = () => new AbortController().signal;
 const found: TicketRead = { kind: "read", ticket };
 
@@ -114,7 +115,7 @@ void test("the team list alone decides which connection reads, or why none does"
   const connections = ["first", "same-workspace", "other"].map((id) => [id, reader] as const);
   const chosen = (teamKey: string, settled = true, list: readonly (readonly [string, object])[] = connections) => {
     const choice = chooseTicketConnection(list, settled, keys, teamKey);
-    return "refusal" in choice ? choice.refusal : choice.scope.connectionId;
+    return "refusal" in choice ? choice.refusal : choice.scope.holder;
   };
   assert.deepEqual(
     [chosen("CAI"), chosen("ONLY"), chosen("BOTH"), chosen("NONE"), chosen("CAI", false), chosen("CAI", true, [...connections, ["unread", reader]])],
@@ -147,7 +148,7 @@ void test("a failed read is not kept, and a ticket in another workspace never ta
   const reads = new KeptReads<TicketRead>(60_000);
   const lookUpWith = (workspace: string, replies: TicketRead[]) => createTicketLookUp({
     reads, shutdown: running(), diagnostics: () => {},
-    choose: () => ({ scope: { connectionId: "work", workspace }, reader: { readTicket: () => Promise.resolve(replies.shift()!) } }),
+    choose: () => ({ scope: { holder: "work", context: workspace }, reader: { readTicket: () => Promise.resolve(replies.shift()!) } }),
   });
   const lookUp = lookUpWith("cairn", [{ kind: "failed", reason: "http-500" }, found]);
   const first = (await lookUp("CAI-1"))();
@@ -166,7 +167,7 @@ void test("a forgotten connection releases both waiting callers with no facts be
   });
   const waiting = Promise.all([lookUp("CAI-1"), lookUp("CAI-1")]);
   let ended = false;
-  const forgotten = reads.forget(SCOPE.connectionId).then(() => { ended = true; });
+  const forgotten = reads.forget(SCOPE.holder).then(() => { ended = true; });
   const replies = (await waiting).map((settle) => settle());
   const beforeItEnded = ended;
   answer.resolve(found);
@@ -183,7 +184,7 @@ void test("an answer decided before its connection was forgotten shows no facts 
   const settle = await lookUp("CAI-1");
   now = 9_000;
   assert.deepEqual(settle(), { outcome: "read", ticket, readAt: "1970-01-01T00:00:05.000Z" });
-  await reads.forget(SCOPE.connectionId);
+  await reads.forget(SCOPE.holder);
   assert.deepEqual(settle(), { outcome: "refused", reason: "failed" });
 });
 

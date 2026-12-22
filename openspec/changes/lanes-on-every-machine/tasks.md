@@ -353,6 +353,10 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
   - Done (agent-config #646 merged, 32aa47aaf).
 - [x] 8.13 CAI-5556 cairn lane start asks the installed checker about every new start and passes its name and pins (depends on: 8.11, 8.12)
   - Done (cairn #237 merged, 0c2a7ccb2).
+- [ ] 8.14 CAI-6560 agent-config: the lane start check lets listed teams of an unreadable Linear workspace through on one machine, and never says that their tickets do not exist (depends on: 8.12)
+  - Standard. agent-config #654.
+- [x] 8.15 CAI-6561 cairn lane start shows the note that the lane checker writes beside its approval (depends on: 8.13)
+  - Standard. Done in the pull request that added this row. agent-config writes the note from #654; an older Cairn discards it.
 
 ## 9. Gemini lane state and the Fleet restart menu
 
@@ -529,6 +533,8 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
     { "task": "8.11", "ticket": "CAI-6528", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "8.12", "ticket": "CAI-6530", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "8.13", "ticket": "CAI-5556", "noPr": null, "dependsOn": ["8.11", "8.12"], "complexity": "judgment", "gate": "none" },
+    { "task": "8.14", "ticket": "CAI-6560", "noPr": null, "dependsOn": ["8.12"], "complexity": "standard", "gate": "none" },
+    { "task": "8.15", "ticket": "CAI-6561", "noPr": null, "dependsOn": ["8.13"], "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6004", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6214", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-6215", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },

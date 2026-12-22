@@ -46,6 +46,15 @@ export async function assertGatewayClientPorts({ ports, owned, signal, platform 
   }
 }
 
+/** Why a port cannot be given to a new container, or undefined when nothing holds it. */
+export async function gatewayPortProblem(kind: "claude" | "codex" | "gemini", port: number): Promise<string | undefined> {
+  try { await assertGatewayClientPorts({ ports: { [kind]: port }, owned: () => Promise.resolve([]) }); return undefined; }
+  catch (error) {
+    if (error instanceof GatewayPortFailure) return error.message;
+    throw error;
+  }
+}
+
 function bindLoopback(port: number): Promise<boolean> {
   return new Promise((resolve, reject) => {
     const socket = createServer();

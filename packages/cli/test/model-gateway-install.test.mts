@@ -125,6 +125,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   /** How `image inspect --format {{.Id}}` answers per image: its stdout, a whole result, or a throw; an image not listed gets a fixed ID made from its name. */
   public readonly imageIds = new Map<string, string | DockerCommandResult | Error>();
   public malformedContainerInspection = false;
+  public readonly labelled = new Set<string>();
   public healthStatus = "healthy";
   public healthStatuses: string[] = [];
   public healthInspectExitCode = 0;
@@ -279,6 +280,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
       return { exitCode: this.healthInspectExitCode, stdout: this.healthInspectOutput ?? `true|${status}` };
     }
     if (this.malformedContainerInspection) return { exitCode: 0, stdout: "not-a-container-inspection" };
+    if (format.includes(".Config.Labels")) return { exitCode: 0, stdout: `${container.containerId} ${this.labelled.has(container.name) ? "1" : ""}\n` };
     const effectivePorts = JSON.stringify(container.effectivePorts);
     const mounts = [
       { Type: "volume", Name: container.volume, Destination: container.mountPath, RW: !container.volumeReadOnly },
@@ -387,6 +389,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     this.containers.set(name, { containerId: fakeContainerId(name), name, image, restart, ports, networkMode: "bridge", effectivePorts,
       volume: volumeName ?? "", mountPath: mountPath ?? "", volumeReadOnly: mode === "ro",
       running: argumentsList[0] === "run", restarting: false, command, entrypoint: effectiveEntrypoint });
+    if (argumentsList.includes("--label")) this.labelled.add(name);
     return { exitCode: 0, stdout: fakeContainerId(name) };
   }
 }
@@ -2487,6 +2490,118 @@ void test("Gemini login relists after an unconfirmed write and keeps the saved k
   assert.equal(await addGeminiLoginKey(pool, key), fingerprint);
   assert.equal(state.writes, 1);
   assert.equal(state.reads - reads, 2);
+});
+
+function losingCreateReply(adapter: ModelGatewayDockerAdapter, name: string): ModelGatewayDockerAdapter {
+  let lost = false;
+  return Object.create(adapter, { run: { value: async (...args: Parameters<ModelGatewayDockerAdapter["run"]>) => {
+    const result = await adapter.run(...args);
+    if (lost || !["create", "run"].includes(args[0][0]!) || args[0][args[0].indexOf("--name") + 1] !== name) return result;
+    lost = true;
+    return { exitCode: 1, stdout: "" };
+  } } }) as ModelGatewayDockerAdapter;
+}
+
+void test("one rerun adopts a container whose create reply was lost and leaves a foreign one alone", async () => {
+  for (const [kind, name] of [["gemini", "cliproxyapi"], ["codex", "codex-lb"]] as const) {
+    for (const foreign of [false, true]) {
+      const { adapter, docker } = fakeGemini("darwin");
+      const record = emptyRecord();
+      const output: string[] = [];
+      const options = { record, platform: "darwin", stateDirectory: geminiStateDirectory, clock: new SteppedAdmissionClock(),
+        balancers: [kind], rerunCommand: "finish-command", persist: async () => {}, print: (line: string) => { output.push(line); },
+        confirmCodexLogin: () => Promise.resolve(true), confirmExistingCodexLogin: () => Promise.resolve(true),
+        dashboardSessionTransport: () => Promise.resolve({ bootstrapRequired: false, localPasswordConfigured: true }) } as const;
+      assert.match(await installModelGatewayProduction({ ...options, adapter: losingCreateReply(adapter, name) }) ?? "", /could not create container/u);
+      assert.equal(record.modelGateway?.resources.some((entry) => entry.kind === "container"), false);
+      assert.equal(output.includes("Gemini is configured but not running. Finish it with: finish-command"), kind === "gemini");
+      output.length = 0;
+      const container = docker.containers.get(name)!;
+      if (foreign) docker.labelled.delete(name);
+      docker.calls.length = 0;
+      const problem = await installModelGatewayProduction({ ...options, adapter });
+      const recorded = record.modelGateway?.resources.find((entry) => entry.kind === "container");
+      if (!foreign) {
+        assert.equal(problem, undefined, name);
+        assert.deepEqual(recorded?.kind === "container" && [recorded.containerId, recorded.created], [container.containerId, true]);
+        assert.equal(docker.containers.get(name)?.running, true);
+        continue;
+      }
+      if (kind === "gemini") {
+        assert.equal(problem, "CLIProxyAPI container is not recorded as Cairn-owned.");
+        assert.equal(recorded, undefined);
+        assert.ok(output.includes("Gemini is configured but not running. Finish it with: finish-command"));
+      } else assert.deepEqual(recorded?.kind === "container" && recorded.created, false);
+      assert.equal(docker.containers.get(name)?.containerId, container.containerId);
+      assert.equal(docker.calls.some(({ argumentsList: args }) => args[1] === "rm" || args[1] === "start" || args[1] === "update"), false);
+    }
+  }
+});
+
+void test("adding Gemini leaves the Claude and Codex containers as they were", async () => {
+  await withTemporaryDirectory(async (directory) => {
+    const { adapter, docker } = fakeGemini("darwin");
+    const options = { adapter, record: emptyRecord(), platform: "darwin", stateDirectory: directory, rerunCommand: "unused",
+      persist: async () => {}, print: () => {}, confirmTeamClaudeCompany: () => Promise.resolve(false),
+      confirmCodexLogin: () => Promise.resolve(true), confirmExistingCodexLogin: () => Promise.resolve(true),
+      dashboardSessionTransport: () => Promise.resolve({ bootstrapRequired: false, localPasswordConfigured: true }) } as const;
+    assert.equal(await installModelGatewayProduction({ ...options, balancers: ["claude", "codex"] }), undefined);
+    const ids = () => ["teamclaude", "codex-lb"].map((name) => docker.containers.get(name)?.containerId);
+    const before = ids();
+    docker.calls.length = 0;
+    assert.equal(await installModelGatewayProduction({ ...options, balancers: ["claude", "codex", "gemini"] }), undefined);
+    assert.deepEqual(ids(), before);
+    assert.equal(docker.calls.some(({ argumentsList: args }) => args.includes("rm") && before.includes(args.at(-1))
+      || args[0] === "run" && ["teamclaude", "codex-lb"].includes(args[args.indexOf("--name") + 1]!)), false);
+  });
+});
+
+void test("the resource check refuses a taken port only for a container it would create", async () => {
+  const { adapter } = fakeGemini("darwin");
+  const record = emptyRecord();
+  const options = { adapter, record, platform: "darwin", stateDirectory: geminiStateDirectory, balancers: ["gemini"],
+    rerunCommand: "unused", persist: async () => {}, print: () => {} } as const;
+  const taken = () => Promise.resolve("held by another program");
+  assert.match(await checkModelGatewayResources({ ...options, portProblem: taken }) ?? "", /Port 8317, which container cliproxyapi needs, is not free/u);
+  assert.equal(await installModelGatewayProduction(options), undefined);
+  assert.equal(await checkModelGatewayResources({ ...options, portProblem: taken }), undefined);
+});
+
+void test("adoption keeps the recorded CA path for the check that refuses another one", async () => {
+  await withTemporaryDirectory(async (directory) => {
+    const { adapter, docker } = fakeGemini("darwin");
+    const record = emptyRecord();
+    const options = { adapter, record, platform: "darwin", stateDirectory: directory, rerunCommand: "unused", persist: async () => {}, print: () => {},
+      confirmCodexLogin: () => Promise.resolve(true), confirmExistingCodexLogin: () => Promise.resolve(true),
+      dashboardSessionTransport: () => Promise.resolve({ bootstrapRequired: false, localPasswordConfigured: true }) } as const;
+    assert.equal(await installModelGatewayProduction({ ...options, balancers: ["codex"] }), undefined);
+    assert.ok(docker.containers.has("codex-lb"));
+    record.modelGateway = { resources: [{ kind: "volume", name: "codex-lb-data", created: true }], publicCaPath: join(directory, "other-ca.pem") };
+    const mixed = { ...options, balancers: ["claude", "codex"] } as const;
+    assert.match(await checkModelGatewayResources(mixed) ?? "", /different TeamClaude CA path/u);
+    assert.match(await installModelGatewayProduction(mixed) ?? "", /different TeamClaude CA path/u);
+  });
+});
+
+void test("Gemini is reported as not running only when that is confirmed, and a thrown failure keeps its error", async () => {
+  const line = "Gemini is configured but not running. Finish it with: finish-command";
+  const failure = new Error("record write failed");
+  for (const inspect of ["absent", "failed", "hung"] as const) {
+    const { adapter } = fakeGemini("darwin");
+    const clock = new SteppedAdmissionClock();
+    const output: string[] = [];
+    let thrown = false;
+    const docker = Object.create(adapter, { run: { value: (...args: Parameters<ModelGatewayDockerAdapter["run"]>) => {
+      if (!thrown || args[0][1] !== "ls" || args[0][0] !== "container" || inspect === "absent") return adapter.run(...args);
+      if (inspect === "failed") return Promise.resolve({ exitCode: 1, stdout: "" });
+      queueMicrotask(() => clock.step(5_000));
+      return new Promise<never>(() => {});
+    } } }) as ModelGatewayDockerAdapter;
+    await assert.rejects(installModelGatewayProduction({ adapter: docker, record: emptyRecord(), platform: "darwin", stateDirectory: geminiStateDirectory, clock,
+      balancers: ["gemini"], rerunCommand: "finish-command", print: (text) => { output.push(text); },
+      persist: () => { thrown = true; return Promise.reject(failure); } }), (error) => error === failure);
+    assert.equal(output.includes(line), inspect === "absent", inspect);
+  }
 });
 
 void test("legacy install record still plans only Claude and Codex", async () => {

@@ -183,6 +183,14 @@ export {
   LINEAR_TICKET_PATH, linearTicketResponseSchema, requestLinearTicket,
   type LinearTicket, type LinearTicketRefusal, type LinearTicketResponse,
 } from "./linear-ticket.ts";
+export {
+  GITHUB_PULL_REQUEST_PATH, githubPullRequestRequestSchema, githubPullRequestResponseSchema, githubPullRequestSchema, requestGitHubPullRequest,
+  type GitHubLookupRefusal, type GitHubPullRequest, type GitHubPullRequestRequest, type GitHubPullRequestResponse,
+} from "./github-pull-request.ts";
+export {
+  GITHUB_COMMIT_PATH, githubCommitRequestSchema, githubCommitResponseSchema, githubCommitSchema, requestGitHubCommit,
+  type GitHubCommit, type GitHubCommitRequest, type GitHubCommitResponse,
+} from "./github-commit.ts";
 export { LINEAR_TEAM_KEYS_PATH, LINEAR_WEB_ORIGIN, linearTeamKeysResponseSchema, requestLinearTeamKeys, type LinearTeamKey, type LinearTeamKeysResponse } from "./linear-team-keys.ts";
 export { normalizeRepositoryKey } from "./repository-key.ts";
 export { architectureModelSchema } from "./architecture/model-check.ts";

@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdtempSync, ope
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
-  approachAnswerLimit, approachBriefLimit, approachLauncher, approachSeats, approachVerdict, createApproachView, launchApproachSeat, setViewDirectories,
+  approachAnswerLimit, approachBriefLimit, approachLauncher, approachSeats, approachVerdict, createApproachView, launchApproachSeat, refusePausedSeats, setViewDirectories,
   type ApproachAnswer, type ApproachRepository, type ApproachRound, type ApproachSeat, type ApproachView, type ReviewAdmission, type ReviewRequestResult,
   type SeatProcessGate, type SeatProviderRoute,
 } from "@cairn/critic-harness";
@@ -42,6 +42,7 @@ export function parseApproachOptions(args: string[]): ApproachOptions | "help" {
   if (!ticket || !/^[a-z0-9][a-z0-9._-]{0,79}$/iu.test(ticket)) throw new Error("Invalid --ticket");
   if (round !== "R1" && round !== "R2" && round !== "R3") throw new Error("--round must be R1, R2, or R3");
   const ids = values.include?.flatMap(value => value.split(",").map(id => id.trim())) ?? [];
+  refusePausedSeats(ids);
   const seats = approachSeats.filter(seat => ids.includes(seat.id));
   if (!seats.length || seats.length !== ids.length) throw new Error("--include requires unique approach seat IDs");
   if (ids.includes("claude-opus") && ids.includes("claude-fable")) throw new Error("Choose one Claude seat");

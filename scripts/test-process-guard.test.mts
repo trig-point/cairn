@@ -209,6 +209,30 @@ void test("CAI-6454: a counted synchronous launch gets the caller's arguments an
   assert.deepEqual(recorded, ["powershell.exe", "started-7", "returned-output", "powershell.exe", "cmd.exe"]);
 });
 
+// Node's error shapes: execFileSync and execSync throw this, and spawnSync returns it as its error.
+const failedStart = (code: string) => Object.assign(new Error(code), { code, pid: 7 });
+
+void test("CAI-6567: a synchronous start that ran out of its time limit is not counted, so only its retry is", () => {
+  const recorded: string[] = [];
+  const record = (program: string) => { recorded.push(program); };
+  const failure = failedStart("ETIMEDOUT");
+  assert.throws(() => countingSync(() => { throw failure; }, record)("timed-out"), (error) => error === failure);
+  const answer = { pid: 7, error: failure };
+  assert.equal(countingSync(() => answer, record)("timed-out"), answer);
+  countingSync(() => "output", record)("retry");
+  assert.deepEqual(recorded, ["retry"]);
+});
+
+void test("CAI-6567: a start that fails for any other reason is still counted, and so is its retry", () => {
+  const recorded: string[] = [];
+  const record = (program: string) => { recorded.push(program); };
+  const failure = failedStart("ENOBUFS");
+  assert.throws(() => countingSync(() => { throw failure; }, record)("threw"), (error) => error === failure);
+  countingSync(() => ({ pid: 7, error: failure }), record)("answered");
+  countingSync(() => "output", record)("retry");
+  assert.deepEqual(recorded, ["threw", "answered", "retry"]);
+});
+
 void test("CAI-6454: only powershell.exe counts, by its file name", () => {
   for (const program of ["powershell", "PowerShell.exe", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]) assert.equal(isPowerShell(program), true, program);
   for (const program of ["pwsh.exe", "cmd.exe", "powershell.exe.bak", "C:\\powershell\\node.exe"]) assert.equal(isPowerShell(program), false, program);

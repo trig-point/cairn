@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { dirname, join, posix } from "node:path";
 import { checkoutGit } from "./seat-checkout.ts";
 import { reviewPreparation, runReviewPreparation, type SeatProcessGate } from "./seat-cli-process.ts";
-import { FILE_READ_CAP } from "./seat-repo-tools.ts";
+import { FILE_READ_CAP, pageablePath } from "./seat-repo-tools.ts";
 
 const FILE_LIMIT = 20_000;
 const BLOB_LIMIT = 128 * 1024 * 1024;
@@ -20,6 +20,8 @@ export class CommittedPathError extends Error {
 const LINK_ROW = /^(?:120000 blob|160000 commit) /u;
 const LISTED_LINK_LIMIT = 50;
 const LISTED_PATH_LENGTH = 200;
+/** The most patch a local review seat reads from git, far above what a prompt holds, so a refusal can name the size. */
+const LOCAL_PATCH_BOUND = 8 * 1024 * 1024;
 
 // 8,000 bytes leaves room for MCP framing under the pinned model's 10,000-token tool-output budget.
 const PATCH_CHUNK_BYTES = Math.min(8_000, FILE_READ_CAP);
@@ -47,10 +49,25 @@ export function splitReviewPatch(patch: string): PatchChunk[] {
   return chunks;
 }
 
+export interface SnapshotFile {
+  readonly path: string;
+  readonly text: string;
+  readonly convention: boolean;
+  /** True when read_file can return it: text, at a path the pager accepts. */
+  readonly readable: boolean;
+}
+
 interface ReviewSnapshot {
   readonly patch: string;
-  readonly files: readonly { readonly path: string; readonly text: string }[];
+  readonly files: readonly SnapshotFile[];
   readonly omitted: readonly string[];
+  /** Set, with an empty patch and no files, when the patch is larger than this many bytes. */
+  readonly patchOver?: number;
+}
+
+/** One spelling per committed file, so a path a seat typed matches the tree's. */
+export function readPathKey(path: string): string {
+  return path.split(/[\\/]/u).filter(part => part !== "" && part !== ".").join("/").normalize("NFC").toLowerCase();
 }
 
 interface BlobEntry {
@@ -78,8 +95,10 @@ export function omittedNotice(omitted: readonly string[]): string[] {
   ...(unlisted > 0 ? [`and ${unlisted} more`] : [])].join("\n")];
 }
 
+const isText = (bytes: Buffer): boolean => isUtf8(bytes) && !bytes.includes(0);
+
 function committedText(bytes: Buffer): string {
-  return isUtf8(bytes) && !bytes.includes(0) ? decoder.decode(bytes) : `Base64-encoded bytes: ${bytes.toString("base64")}`;
+  return isText(bytes) ? decoder.decode(bytes) : `Base64-encoded bytes: ${bytes.toString("base64")}`;
 }
 
 export function readCommittedTree(tree: Buffer): BlobEntry[] {
@@ -117,7 +136,7 @@ export function snapshotGitEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEn
 
 export async function createReviewSnapshot(
   repo: string, scratch: string, head: string, baseRef: string, env: NodeJS.ProcessEnv, deadline: number, signal: AbortSignal, command: string,
-  budget: number, gate?: SeatProcessGate, gateway?: { unverifiedDrain: () => void },
+  patchBound = LOCAL_PATCH_BOUND, gate?: SeatProcessGate, gateway?: { unverifiedDrain: () => void },
 ): Promise<ReviewSnapshot> {
   const supervised = reviewPreparation(gate, signal, gateway?.unverifiedDrain);
   const base = await checkoutGit(repo, deadline, ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`], env, command, supervised);
@@ -135,7 +154,7 @@ export async function createReviewSnapshot(
         env: environment, input, maxBuffer, timeout: Math.max(1, deadline - Date.now()), windowsHide: true,
       });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOBUFS") throw new ReviewContextOverflow(gateway ? "Patch exceeds the review limit" : undefined);
+      if ((error as NodeJS.ErrnoException).code === "ENOBUFS") throw new ReviewContextOverflow();
       throw error;
     }
   };
@@ -148,8 +167,15 @@ export async function createReviewSnapshot(
   const entries = gateway ? [] : readCommittedTree(tree);
   const omitted = decoder.decode(tree).split("\0").filter(row => LINK_ROW.test(row)).map(row => row.slice(row.indexOf("\t") + 1));
   const range = gateway ? `${base}..${head}` : `${base}...${head}`;
-  const patch = await git(["diff", "--no-ext-diff", "--no-textconv", gateway ? "--find-renames" : "--no-renames",
-    "--binary", "--full-index", "--no-color", range, "--"], gateway ? GATEWAY_PATCH_BYTES : budget);
+  let patch: Buffer;
+  try {
+    patch = await git(["diff", "--no-ext-diff", "--no-textconv", gateway ? "--find-renames" : "--no-renames",
+      "--binary", "--full-index", "--no-color", range, "--"], gateway ? GATEWAY_PATCH_BYTES : patchBound);
+  } catch (error) {
+    if (!(error instanceof ReviewContextOverflow)) throw error;
+    if (gateway) throw new ReviewContextOverflow("Patch exceeds the review limit");
+    return { patch: "", files: [], omitted, patchOver: patchBound };
+  }
   const patchText = isUtf8(patch) ? decoder.decode(patch)
     : patch.toString("latin1").split("\n").map((line) => committedText(Buffer.from(line, "latin1"))).join("\n");
   if (gateway) return { patch: patchText, files: [], omitted };
@@ -162,9 +188,8 @@ export async function createReviewSnapshot(
     }
   }
   const selected = entries.filter(({ path }) => required.has(path));
-  const payloadSize = selected.reduce((size, entry) => size + entry.bytes, patch.length);
-  if (payloadSize > budget) throw new ReviewContextOverflow();
-  const files = (await readCommittedBlobs(selected, git)).map(({ path, bytes }) => ({ path, text: committedText(bytes) }));
+  const files = (await readCommittedBlobs(selected, git)).map(({ path, bytes }) => ({ path, text: committedText(bytes),
+    convention: conventionNames.includes(posix.basename(path)), readable: isText(bytes) && pageablePath(path) }));
   return { patch: patchText, files, omitted };
 }
 
