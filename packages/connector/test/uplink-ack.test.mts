@@ -146,6 +146,32 @@ void test("a knowledge read leaves only for a sidecar that acknowledged it", asy
   }
 });
 
+void test("a topic naming leaves only for a sidecar that acknowledged it", async () => {
+  for (const acknowledged of [false, true]) {
+    const socket = fakeSocket();
+    const sentWrites = () => socket.sent.map(text => parseConnectorFrame(text)).filter(frame => frame.type === "connector.corpus.write");
+    const connector = connectorOn(socket, []);
+    try {
+      connector.start();
+      socket.open();
+      assert.partialDeepStrictEqual(parseConnectorFrame(socket.sent[0] ?? ""), {type: "connector.hello", knowledgeNameTopic: true});
+      socket.receive(serializeFrame({type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+        nodeId: CREDENTIAL.nodeId, fence: 0, knowledgeRecord: true, ...(acknowledged ? {knowledgeNameTopic: true as const} : {})}));
+      const pending = connector.relayCorpusWrite({relay: 1, operationId: "knowledge:name", canonicalNodeId: "canonical", payload: {
+        kind: "knowledge-record", statement: {name: "Raft", operator_confirmed: true, new_topic_confirmed: true}}});
+      if (acknowledged) {
+        assert.ok(await waitUntil(() => sentWrites().length === 1, CONNECTOR_TEST_HANG_CEILING_MS), "the naming was not sent");
+        await connector.stop();
+        await pending;
+      } else {
+        assert.partialDeepStrictEqual(await pending, {sent: false, result: {code: "knowledge-record-upgrade-required",
+          message: "Upgrade the sidecar to record knowledge. Nothing was sent."}});
+        assert.deepEqual(sentWrites(), []);
+      }
+    } finally { await connector.stop(); }
+  }
+});
+
 void test("a topic list leaves only for a sidecar that acknowledged it", async () => {
   for (const acknowledged of [false, true]) {
     const socket = fakeSocket();
@@ -166,7 +192,7 @@ void test("a topic list leaves only for a sidecar that acknowledged it", async (
         await pending;
       } else {
         assert.partialDeepStrictEqual((await pending).result, {refusal: "knowledge-read-upgrade-required",
-          message: "Upgrade the sidecar to read knowledge. Nothing was sent."});
+          message: "Upgrade the sidecar to list topics. Nothing was sent."});
         assert.deepEqual(sentReads(), []);
       }
     } finally { await connector.stop(); }

@@ -15,6 +15,7 @@ import {
   type IdentityState,
   type TermId,
   type TopicId,
+  type TopicRecord,
 } from "./identity.ts";
 import {normalizeSurfaceForm} from "./normalization.ts";
 import type {
@@ -35,6 +36,7 @@ import {
   TopicNameHeldError,
   type IdentityEvent,
   type IdentityStore,
+  type TopicCreatedEvent,
   type TopicNamedEvent,
 } from "./store.ts";
 import type {SubjectLevel} from "./subject-level.ts";
@@ -100,6 +102,7 @@ export type KnowledgeRecorderErrorCode =
   | "unknown-topic"
   | "new-topic-unconfirmed"
   | "topic-name-held"
+  | "topic-name-not-held"
   | "ambiguous-term"
   | "unknown-term"
   | "term-in-topic-tombstoned"
@@ -157,7 +160,7 @@ function loadFailure(error: unknown): KnowledgeRecorderError {
 // A held name points the re-submission at the topic that holds it.
 function nameHeldFailure(error: TopicNameHeldError): KnowledgeRecorderError {
   const message = `${error.message}; nothing was written`;
-  return new KnowledgeRecorderError("topic-name-held", message, error.topicId, error);
+  return new KnowledgeRecorderError(error.code, message, error.topicId, error);
 }
 
 async function loadLogs(dependencies: KnowledgeRecorderDependencies): Promise<LoadedLogs> {
@@ -169,6 +172,17 @@ async function loadLogs(dependencies: KnowledgeRecorderDependencies): Promise<Lo
   } catch (error: unknown) {
     throw loadFailure(error);
   }
+}
+
+// A matched topic takes no names from a statement, so accepting one it lacks would drop it unseen.
+// A name a term holds is stored already, and may sit beside the topic's id or slug.
+function assertNamesHeld(state: IdentityState, held: TopicRecord, topic: RecordedTopic): void {
+  const named = topic.name === undefined || describeTermMatch(state, topic.name) !== null ? [] : [topic.name];
+  const missing = [...named, ...(topic.surfaceForms ?? [])]
+    .filter((name) => !topicMatches(held, normalizeSurfaceForm(name)));
+  if (missing.length === 0) return;
+  const message = `topic ${held.displayName} (${held.id}) does not hold the name ${missing.join(", ")}`;
+  refuse("topic-name-not-held", message, held.id);
 }
 
 function resolveTopic(
@@ -200,6 +214,7 @@ function resolveTopic(
     if (corpusSlug !== null && state.topics.get(matchedId)?.corpusSlug !== corpusSlug) {
       refuse("conflicting-topic-identity", `topic ${matchedId} does not hold corpus slug ${corpusSlug}`, matchedId);
     }
+    assertNamesHeld(state, state.topics.get(matchedId)!, topic);
     return {topicId: matchedId, events: []};
   }
   const termNote = topic.name === undefined ? null : describeTermMatch(state, topic.name);
@@ -502,23 +517,59 @@ export interface RecordedTopicName {
   readonly alreadyRecorded: boolean;
 }
 
+// A topic whose creation did not land has no id a re-submission could name.
 async function topicNameFailure(
   identityStore: IdentityStore,
-  event: TopicNamedEvent,
+  event: TopicNamedEvent | TopicCreatedEvent,
   cause: unknown,
 ): Promise<KnowledgeRecorderError> {
-  const {topicId} = event;
+  const existingId = event.type === "topic-named" ? event.topicId : null;
   let landed: boolean;
   try {
     landed = identityEventLanded(await identityStore.load(), event);
   } catch (readbackError: unknown) {
     const code = isCorrupt(readbackError) ? "knowledge-log-corrupt" : "delivery-unconfirmed";
     const causes = new AggregateError([cause, readbackError], "the name append and its readback both failed");
-    return new KnowledgeRecorderError(code, "the name write could not be confirmed", topicId, causes);
+    return new KnowledgeRecorderError(code, "the name write could not be confirmed", existingId, causes);
   }
   return landed
-    ? new KnowledgeRecorderError("delivery-unconfirmed", "the name write landed but was not confirmed durable", topicId, cause)
-    : new KnowledgeRecorderError("knowledge-append-failed", "the name write failed; the name was not recorded", topicId, cause);
+    ? new KnowledgeRecorderError("delivery-unconfirmed", "the name write landed but was not confirmed durable", event.topicId, cause)
+    : new KnowledgeRecorderError("knowledge-append-failed", "the name write failed; the name was not recorded", existingId, cause);
+}
+
+function loadIdentity(identityStore: IdentityStore): Promise<IdentityState> {
+  return identityStore.load().catch((error: unknown) => {
+    throw loadFailure(error);
+  });
+}
+
+async function syncRecordedName(identityStore: IdentityStore, topicId: TopicId): Promise<RecordedTopicName> {
+  try {
+    await identityStore.sync();
+  } catch (error: unknown) {
+    throw new KnowledgeRecorderError("delivery-unconfirmed", "the recorded name could not be confirmed durable", topicId, error);
+  }
+  return {topicId, alreadyRecorded: true};
+}
+
+async function appendName(
+  identityStore: IdentityStore,
+  state: IdentityState,
+  event: TopicNamedEvent | TopicCreatedEvent,
+): Promise<RecordedTopicName> {
+  try {
+    planIdentityEvents(state, [event]);
+  } catch (error: unknown) {
+    if (error instanceof TopicNameHeldError) throw nameHeldFailure(error);
+    const topicId = state.topics.has(event.topicId) ? event.topicId : null;
+    throw new KnowledgeRecorderError("invalid-statement", "the name was refused; nothing was written", topicId, error);
+  }
+  try {
+    await identityStore.append(event);
+  } catch (error: unknown) {
+    throw await topicNameFailure(identityStore, event, error);
+  }
+  return {topicId: event.topicId, alreadyRecorded: false};
 }
 
 /**
@@ -531,30 +582,46 @@ export async function recordTopicName(
   surfaceForm: string,
 ): Promise<RecordedTopicName> {
   const {identityStore} = dependencies;
-  const state = await identityStore.load().catch((error: unknown) => {
-    throw loadFailure(error);
-  });
+  const state = await loadIdentity(identityStore);
   const topic = state.topics.get(topicId);
   if (topic === undefined) refuse("unknown-topic", `topic ${topicId} does not exist`);
-  if (topicMatches(topic, normalizeSurfaceForm(surfaceForm))) {
-    try {
-      await identityStore.sync();
-    } catch (error: unknown) {
-      throw new KnowledgeRecorderError("delivery-unconfirmed", "the recorded name could not be confirmed durable", topicId, error);
-    }
-    return {topicId, alreadyRecorded: true};
+  if (topicMatches(topic, normalizeSurfaceForm(surfaceForm))) return syncRecordedName(identityStore, topicId);
+  return appendName(identityStore, state, {type: "topic-named", topicId, surfaceForm});
+}
+
+export interface NewTopic {
+  readonly name: string;
+  readonly corpusSlug: string | null;
+  readonly surfaceForms: readonly string[];
+}
+
+/**
+ * Creates one operator-confirmed topic with no observation. Callers hold the corpus write lock across
+ * the call. It converges only on a single topic holding the same name, slug and every other name.
+ */
+export async function recordNewTopic(
+  dependencies: Pick<KnowledgeRecorderDependencies, "identityStore" | "mintTopicId">,
+  topic: NewTopic,
+): Promise<RecordedTopicName> {
+  const {identityStore} = dependencies;
+  const state = await loadIdentity(identityStore);
+  const {name, corpusSlug, surfaceForms} = topic;
+  const named = [...state.topics.values()].filter((held) => topicMatches(held, normalizeSurfaceForm(name)));
+  const [first] = named;
+  if (named.length === 1 && first !== undefined && first.corpusSlug === corpusSlug
+    && surfaceForms.every((form) => topicMatches(first, normalizeSurfaceForm(form)))) {
+    return syncRecordedName(identityStore, first.id);
   }
-  const event: TopicNamedEvent = {type: "topic-named", topicId, surfaceForm};
-  try {
-    planIdentityEvents(state, [event]);
-  } catch (error: unknown) {
-    if (error instanceof TopicNameHeldError) throw nameHeldFailure(error);
-    throw new KnowledgeRecorderError("invalid-statement", "the name was refused; nothing was written", topicId, error);
+  const slugTopic = corpusSlug === null ? undefined : findTopicByCorpusSlug(state, corpusSlug);
+  if (slugTopic !== undefined && !named.includes(slugTopic)) {
+    const message = `corpus slug ${corpusSlug} belongs to topic ${slugTopic.displayName}, which does not hold the name ${name}`;
+    refuse("conflicting-topic-identity", message, slugTopic.id);
   }
-  try {
-    await identityStore.append(event);
-  } catch (error: unknown) {
-    throw await topicNameFailure(identityStore, event, error);
-  }
-  return {topicId, alreadyRecorded: false};
+  return appendName(identityStore, state, {
+    type: "topic-created",
+    topicId: dependencies.mintTopicId(),
+    displayName: name,
+    surfaceForms,
+    corpusSlug,
+  });
 }

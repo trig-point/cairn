@@ -5,7 +5,9 @@ import type {
   CorpusWriteRefusalReason,
   CorpusWrittenFacts,
 } from "@cairn/contract/fleet";
-import { knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema } from "@cairn/contract/fleet";
+import {
+  isTopicNaming, knowledgeNameReceiptSchema, knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema,
+} from "@cairn/contract/fleet";
 import {sanitizeFilesystemRefusalMessage} from "@cairn/corpus-core/errors";
 import type { PublisherToolCall } from "./mcp-stdio.ts";
 
@@ -16,7 +18,20 @@ const PUBLISHER_TOOL_BY_KIND = {
   "handoff-create": "create_handoff",
   "topic-proposal": "aidb_propose_topic",
   "knowledge-record": "knowledge_record",
-} as const satisfies Readonly<Record<CorpusWriteKind, string>>;
+  "knowledge-name": "knowledge_name_topic",
+} as const satisfies Readonly<Record<PublisherReplyKind, string>>;
+
+/** A reply is read by what was asked, and one wire kind carries both knowledge writes. */
+export type PublisherReplyKind = CorpusWriteKind | "knowledge-name";
+
+export function publisherReplyKind(payload: CorpusWriteActionPayload): PublisherReplyKind {
+  return payload.kind === "knowledge-record" && isTopicNaming(payload.statement) ? "knowledge-name" : payload.kind;
+}
+
+const KNOWLEDGE_REPLIES = {
+  "knowledge-record": {schema: knowledgeRecordReceiptSchema, outcome: "knowledge-recorded"},
+  "knowledge-name": {schema: knowledgeNameReceiptSchema, outcome: "knowledge-topic-named"},
+} as const;
 
 /**
  * The prose each guard refusal's tool text carries, keyed by its wire reason. Copied by hand from
@@ -122,7 +137,7 @@ export function publisherToolCall(payload: CorpusWriteActionPayload): Readonly<{
         }),
       };
     case "knowledge-record":
-      return {toolName: PUBLISHER_TOOL_BY_KIND[payload.kind], toolArguments: definedEntries({
+      return {toolName: PUBLISHER_TOOL_BY_KIND[isTopicNaming(payload.statement) ? "knowledge-name" : payload.kind], toolArguments: definedEntries({
         ...payload.statement, operation_id: payload.operationId,
       })};
   }
@@ -142,17 +157,17 @@ function unreadable(reason: string): CorpusWriteActionResult {
 
 /** Reads one publisher reply into the uplink result; anything it cannot read is unreadable. */
 export function interpretPublisherReply(
-  kind: CorpusWriteKind,
+  kind: PublisherReplyKind,
   reply: PublisherReply,
 ): CorpusWriteActionResult {
   if (reply.isError) {
     const rejection = interpretRejection(reply);
-    if (kind !== "knowledge-record" || rejection.outcome !== "publisher-rejected") return rejection;
+    if (!(kind === "knowledge-record" || kind === "knowledge-name") || rejection.outcome !== "publisher-rejected") return rejection;
     const refusal = knowledgeRecordRefusalSchema.safeParse(reply.structuredContent);
     if (!refusal.success || refusal.data.code !== rejection.code) return rejection;
     return { outcome: "knowledge-refused", refusal: {...refusal.data, message: rejection.message} };
   }
-  if (kind === "knowledge-record") return interpretKnowledgeReceipt(reply);
+  if (kind === "knowledge-record" || kind === "knowledge-name") return interpretKnowledgeReceipt(kind, reply);
   const facts = stagingFactsOf(kind, reply.text);
   if (facts === undefined) {
 		return unreadable(`The ${PUBLISHER_TOOL_BY_KIND[kind]} success text did not parse`);
@@ -167,24 +182,25 @@ export function interpretPublisherReply(
   return { outcome: "written", written: facts.written(audited.sha256) };
 }
 
-function interpretKnowledgeReceipt(reply: PublisherReply): CorpusWriteActionResult {
-  const receipt = knowledgeRecordReceiptSchema.safeParse(reply.structuredContent);
+function interpretKnowledgeReceipt(kind: keyof typeof KNOWLEDGE_REPLIES, reply: PublisherReply): CorpusWriteActionResult {
+  const {schema, outcome} = KNOWLEDGE_REPLIES[kind];
+  const receipt = schema.safeParse(reply.structuredContent);
   if (!receipt.success) return unreadable("The knowledge tool returned no valid receipt");
   const audit = reply.stderr.split("\n").filter(line => line.startsWith(AUDIT_LINE_PREFIX));
   const matches = audit.filter(line => {
     try {
       const entry: unknown = JSON.parse(line.slice(AUDIT_LINE_PREFIX.length));
       if (typeof entry !== "object" || entry === null || !("receipt" in entry)
-        || !("tool" in entry) || entry.tool !== PUBLISHER_TOOL_BY_KIND["knowledge-record"]
-        || !("outcome" in entry) || entry.outcome !== "knowledge-recorded") return false;
-      const audited = knowledgeRecordReceiptSchema.safeParse(entry.receipt);
+        || !("tool" in entry) || entry.tool !== PUBLISHER_TOOL_BY_KIND[kind]
+        || !("outcome" in entry) || entry.outcome !== outcome) return false;
+      const audited = schema.safeParse(entry.receipt);
       return audited.success && JSON.stringify(audited.data) === JSON.stringify(receipt.data);
     } catch {
       return false;
     }
   });
   if (matches.length !== 1) return unreadable("The knowledge receipt has no unique matching audit line");
-  return {outcome: "knowledge-recorded", receipt: receipt.data};
+  return {outcome, receipt: receipt.data} as CorpusWriteActionResult;
 }
 
 /** Whether a publisher-rejected code leaves the write unconfirmed because it may have landed. */
@@ -194,7 +210,8 @@ export function isUnconfirmedPublisherCode(code: string): boolean {
 
 /** Whether a reply settles the write either way: published, or refused with nothing published. */
 export function isDefinitePublisherReply(result: CorpusWriteActionResult): boolean {
-  return result.outcome === "written" || result.outcome === "knowledge-recorded" || result.outcome === "knowledge-refused" || result.outcome === "guard-refused"
+  return result.outcome === "written" || result.outcome === "knowledge-recorded" || result.outcome === "knowledge-topic-named"
+    || result.outcome === "knowledge-refused" || result.outcome === "guard-refused"
     || (result.outcome === "publisher-rejected" && !isUnconfirmedPublisherCode(result.code));
 }
 

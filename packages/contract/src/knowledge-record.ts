@@ -13,9 +13,11 @@ const identified = (value: {topic_id?: string | undefined; corpus_slug?: string 
   value.topic_id !== undefined || value.corpus_slug != null || value.name !== undefined;
 const UNIDENTIFIED = {message: "Supply a topic ID, corpus slug, or name."};
 
+const corpusSlug = z.string().max(256).regex(/^[a-z0-9][a-z0-9-]*$/u);
+
 const topicIdentity = {
   topic_id: knowledgeId.optional().describe("The topic ID returned by an earlier write."),
-  corpus_slug: z.string().max(256).regex(/^[a-z0-9][a-z0-9-]*$/u).nullable().optional(),
+  corpus_slug: corpusSlug.nullable().optional(),
   name: text.optional(),
 };
 
@@ -58,10 +60,44 @@ export const knowledgeStatementSchema = statement
     path: ["level"], message: "A lowering cannot set the top level, fluent.",
   });
 
-export const knowledgeRecordInputSchema = knowledgeStatementSchema.safeExtend({
-  operation_id: z.string().regex(new RegExp(CORPUS_OPERATION_ID_PATTERN, "u")).optional()
-    .describe("Use a fresh operation ID when re-submitting a statement."),
+const operationId = z.string().regex(new RegExp(CORPUS_OPERATION_ID_PATTERN, "u")).optional()
+  .describe("Use a fresh operation ID when re-submitting a statement.");
+
+export const knowledgeRecordInputSchema = knowledgeStatementSchema.safeExtend({operation_id: operationId});
+
+const naming = z.strictObject({
+  name: text,
+  operator_confirmed: z.literal(true).describe("True only if the operator confirmed this name for this subject."),
+  topic_id: knowledgeId.optional().describe("Adds the name to this topic. A name cannot be removed."),
+  new_topic_confirmed: z.literal(true).optional().describe("Creates a topic; the operator confirmed it is new."),
+  corpus_slug: corpusSlug.optional().describe("For a new topic only."),
+  surface_forms: z.array(text).max(32).optional().describe("Other names, for a new topic only."),
 });
+
+export const knowledgeNamingSchema = naming
+  .refine(({topic_id, new_topic_confirmed}) => (topic_id === undefined) !== (new_topic_confirmed === undefined), {
+    message: "Supply exactly one of topic_id or new_topic_confirmed.",
+  }).refine(({topic_id, corpus_slug, surface_forms}) =>
+    topic_id === undefined || corpus_slug === undefined && surface_forms === undefined, {
+    message: "A corpus slug and other names are accepted for a new topic only.",
+  });
+
+export const knowledgeNameTopicInputSchema = knowledgeNamingSchema.safeExtend({operation_id: operationId});
+
+/** Both knowledge writes cross the relay as one kind; a naming is the one without an event. */
+export const knowledgeWriteSchema = z.union([knowledgeStatementSchema, knowledgeNamingSchema]);
+
+export const isTopicNaming = (write: KnowledgeWrite): write is KnowledgeNaming => !("event" in write);
+
+export const knowledgeNameReceiptSchema = z.strictObject({
+  topicId: knowledgeId,
+  alreadyRecorded: z.boolean(),
+});
+
+export type KnowledgeNaming = z.infer<typeof knowledgeNamingSchema>;
+export type KnowledgeNameTopicInput = z.infer<typeof knowledgeNameTopicInputSchema>;
+export type KnowledgeWrite = z.infer<typeof knowledgeWriteSchema>;
+export type KnowledgeNameReceipt = z.infer<typeof knowledgeNameReceiptSchema>;
 
 export const knowledgeRecordReceiptSchema = z.strictObject({
   topicId: knowledgeId,

@@ -349,5 +349,7 @@ export { isSingleUseObservationId, singleUseObservationBase, singleUseObservatio
 export {
   KNOWLEDGE_READ_UPGRADE_REQUIRED, KNOWLEDGE_RECORD_TEXT_BYTES, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, KNOWLEDGE_RESUBMIT,
   knowledgeReadInputSchema, knowledgeRecordInputSchema, type KnowledgeReadInput,
+  isTopicNaming, knowledgeNameReceiptSchema, knowledgeNameTopicInputSchema,
+  type KnowledgeNameReceipt, type KnowledgeNameTopicInput, type KnowledgeNaming, type KnowledgeWrite,
   knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, type KnowledgeRecordInput, type KnowledgeRecordReceipt,
 } from "./knowledge-record.ts";

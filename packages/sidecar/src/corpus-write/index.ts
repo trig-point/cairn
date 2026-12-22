@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import { MAX_CONTENT_BYTES } from "@cairn/corpus-core/inbox-publisher";
 import {
+  isTopicNaming,
   KNOWLEDGE_RECORD_UPGRADE_REQUIRED,
   type ConnectorCorpusWriteFrame,
   type CorpusRelayErrorCode,
@@ -25,6 +26,7 @@ export type CorpusWriteHandlerOptions = Readonly<{
   canonicalNodeId: string;
   capabilitiesFor: (nodeId: string) => readonly UplinkActionName[] | undefined;
   supportsKnowledgeRecord?: (nodeId: string) => boolean;
+  supportsKnowledgeNameTopic?: (nodeId: string) => boolean;
   isConnectedFor: (nodeId: string) => boolean;
   callDeadlineMs: number;
   clock?: MonotonicClock | undefined;
@@ -105,6 +107,7 @@ export class CorpusWriteHandler {
   readonly #canonicalNodeId: string;
   readonly #capabilitiesFor: CorpusWriteHandlerOptions["capabilitiesFor"];
   readonly #supportsKnowledgeRecord: CorpusWriteHandlerOptions["supportsKnowledgeRecord"];
+  readonly #supportsKnowledgeNameTopic: CorpusWriteHandlerOptions["supportsKnowledgeNameTopic"];
   readonly #isConnectedFor: CorpusWriteHandlerOptions["isConnectedFor"];
   readonly #callDeadlineMs: number;
   readonly #clock: MonotonicClock;
@@ -118,6 +121,7 @@ export class CorpusWriteHandler {
     this.#canonicalNodeId = options.canonicalNodeId;
     this.#capabilitiesFor = options.capabilitiesFor;
     this.#supportsKnowledgeRecord = options.supportsKnowledgeRecord;
+    this.#supportsKnowledgeNameTopic = options.supportsKnowledgeNameTopic;
     this.#isConnectedFor = options.isConnectedFor;
     this.#callDeadlineMs = options.callDeadlineMs;
     this.#clock = options.clock ?? monotonicNowMs;
@@ -171,7 +175,7 @@ export class CorpusWriteHandler {
       deadline,
       timer: this.#timer,
       runReady: () => {
-        const refusal = this.#dispatchRefusal(nodeId, payload.kind);
+        const refusal = this.#dispatchRefusal(nodeId, payload);
         if (refusal !== undefined) return { kind: "completed", reply: refusal };
         return {
           kind: "dispatched",
@@ -227,9 +231,10 @@ export class CorpusWriteHandler {
     }
   }
 
-  #dispatchRefusal(nodeId: string, kind: CorpusWriteActionPayload["kind"]): CorpusRelayResult | undefined {
+  #dispatchRefusal(nodeId: string, payload: CorpusWriteActionPayload): CorpusRelayResult | undefined {
     if (!this.#isConnectedFor(nodeId)) return canonicalUnreachable(nodeId);
-    if (kind === "knowledge-record" && this.#supportsKnowledgeRecord?.(nodeId) !== true) {
+    if (payload.kind === "knowledge-record" && (this.#supportsKnowledgeRecord?.(nodeId) !== true
+      || isTopicNaming(payload.statement) && this.#supportsKnowledgeNameTopic?.(nodeId) !== true)) {
       return relayError(KNOWLEDGE_RECORD_UPGRADE_REQUIRED, `Upgrade the connector on corpus host ${nodeId} to record knowledge. Nothing was sent.`);
     }
     if (!(this.#capabilitiesFor(nodeId) ?? []).includes("corpus.write")) {
@@ -241,6 +246,7 @@ export class CorpusWriteHandler {
   #reply(payload: CorpusWriteActionPayload, result: CorpusWriteActionResult): CorpusRelayResult {
     switch (result.outcome) {
       case "knowledge-recorded":
+      case "knowledge-topic-named":
       case "knowledge-refused":
         return knowledgeReply(payload, result);
       case "written":
@@ -289,8 +295,12 @@ export class CorpusWriteHandler {
 }
 
 function knowledgeReply(payload: CorpusWriteActionPayload, result: Extract<CorpusWriteActionResult,
-  {outcome: "knowledge-recorded" | "knowledge-refused"}>): CorpusRelayResult {
+  {outcome: "knowledge-recorded" | "knowledge-topic-named" | "knowledge-refused"}>): CorpusRelayResult {
   if (payload.kind !== "knowledge-record") return relayError("internal", "The publisher returned a knowledge result for a document write");
-  return result.outcome === "knowledge-recorded" ? {outcome: result.outcome, receipt: result.receipt}
-    : {outcome: result.outcome, refusal: result.refusal};
+  if (result.outcome === "knowledge-refused") return {outcome: result.outcome, refusal: result.refusal};
+  if (isTopicNaming(payload.statement) !== (result.outcome === "knowledge-topic-named")) {
+    return relayError("delivery-unconfirmed", "The corpus host did not confirm the knowledge record.");
+  }
+  // Rebuilt field by field: the relay reply parser refuses the publisher's extra operation fields.
+  return {outcome: result.outcome, receipt: result.receipt} as CorpusRelayResult;
 }
