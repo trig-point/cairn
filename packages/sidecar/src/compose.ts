@@ -1567,7 +1567,7 @@ async function composeStartedSidecar(
   const terminalOperator = createTerminalOperator({
     record: terminalRecord, protection: paneProtection, authority: machineAuthority,
     resolveFolder: (nodeId, path, requestId) => folders.resolve(nodeId, path, { ownerId: "terminal", requestId }),
-    openDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+    openDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds, fenceTimer: options.fenceReadinessTimer,
   });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, timer: options.fenceReadinessTimer });
   let acceptingUsage = true;

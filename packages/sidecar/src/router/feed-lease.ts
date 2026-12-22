@@ -360,6 +360,7 @@ export class FeedLeaseRouterController {
       "fleet.rail-groups.request": { kind: "unsupported" },
       "terminal.open": { kind: "unsupported" },
       "terminal.close": { kind: "unsupported" },
+      "terminal.keys": { kind: "unsupported" },
       "terminal.list.subscribe": { kind: "unsupported" },
       "agent.roles.request": { kind: "unsupported" },
       "operator.ask.request": { kind: "unsupported" },
