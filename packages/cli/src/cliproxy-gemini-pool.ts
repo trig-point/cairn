@@ -7,6 +7,11 @@ const GEMINI_MODELS = GEMINI_GATEWAY_MODELS.map(name => ({ name }));
 
 export const GEMINI_POOL_CHANGED = "Gemini key pool changed. Retry the operation.";
 
+/** A failure whose line stands alone: repeating the command would not help. */
+export class GeminiNoRetry extends Error {}
+
+export const geminiKeyNotFound = () => new GeminiNoRetry("Gemini key fingerprint was not found. List keys: cairn model-gateway usage gemini");
+
 export type GeminiPoolChange =
   | Readonly<{ action: "add"; key: string }>
   | Readonly<{ action: "remove"; fingerprint: string; keepLast?: boolean }>
@@ -38,7 +43,7 @@ export function createCliproxyGeminiPool(manage: CliproxyManagement) {
       if (target !== undefined && !isGatewayKeyFingerprint(target)) throw new Error("Invalid Gemini key fingerprint.");
       if (change.action !== "remove" && !validUpstreamKey(change.key)) throw new Error("Invalid Gemini API key.");
       const { keys, etag } = await readPool(manage, signal);
-      if (target !== undefined && !keys.has(target)) throw new Error("Gemini key fingerprint was not found.");
+      if (target !== undefined && !keys.has(target)) throw geminiKeyNotFound();
       const fingerprint = change.action === "remove" ? change.fingerprint : machineSecretHash(change.key);
       if (change.action !== "remove" && keys.has(fingerprint)) throw new Error("Gemini API key is already in the pool.");
       // The caller saw other keys and was not asked about emptying the pool.

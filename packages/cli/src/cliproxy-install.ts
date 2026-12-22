@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { writeInitialCliproxyConfig } from "./cliproxy-config.ts";
-import { createCliproxyGeminiPool, GEMINI_POOL_CHANGED, validateCliproxyGeminiEntries, type GeminiPoolChange } from "./cliproxy-gemini-pool.ts";
+import { createCliproxyGeminiPool, GEMINI_POOL_CHANGED, GeminiNoRetry, validateCliproxyGeminiEntries, type GeminiPoolChange } from "./cliproxy-gemini-pool.ts";
 import { CONFIG_PROBLEM, SECRET_PROBLEM, STOPPED, VOLUME_FAILURE, openInstalledCliproxyManagement, readVolume, verifyConfig, volumeCommand } from "@cairn/host-service/cliproxy-install";
 import { CliproxyReadError, validCliproxyManagementSecret, CLIPROXY_CURL_IMAGE, CLIPROXY_HELPER_FAILURE, CLIPROXY_DEBUG_REFUSAL, cliproxyDeadline } from "@cairn/host-service/cliproxy-management";
 import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
@@ -79,14 +79,18 @@ export async function addGeminiLoginKey(pool: GeminiPool, key: string): Promise<
 }
 
 export async function changeGeminiKey(pool: GeminiPool, change: GeminiPoolChange): Promise<string> {
-  try { return await pool.change(change); }
-  catch (error) {
-    if (!(error instanceof Error) || error.message !== CLIPROXY_HELPER_FAILURE) throw error;
-    // The write's reply was lost, so the pool says whether it landed.
-    const keys = await pool.list();
-    const added = change.action === "remove" ? undefined : machineSecretHash(change.key);
-    const landed = (added === undefined || keys.includes(added)) && (change.action === "add" || !keys.includes(change.fingerprint));
-    if (!landed) return pool.change(change);
-    return change.action === "remove" ? change.fingerprint : machineSecretHash(change.key);
+  const fingerprint = change.action === "remove" ? change.fingerprint : machineSecretHash(change.key);
+  for (let attempt = 1; ; attempt += 1) {
+    try { return await pool.change(change); }
+    catch (error) {
+      if (!(error instanceof Error) || error.message !== CLIPROXY_HELPER_FAILURE) throw error;
+      // A reply was lost, so only the pool says whether the write landed.
+      const keys = await pool.list().catch(() => {
+        throw new GeminiNoRetry("Result unknown. Check with: cairn model-gateway usage gemini");
+      });
+      const added = change.action === "remove" || keys.includes(fingerprint);
+      if (added && (change.action === "add" || !keys.includes(change.fingerprint))) return fingerprint;
+      if (attempt === 2) throw error;
+    }
   }
 }

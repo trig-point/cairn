@@ -2191,7 +2191,7 @@ void test("CAI-3286 case 16: install records only the image it pulled, with the 
 
 function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
   const docker = new FakeDockerAdapter();
-  const state = { secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, uncertainWrite: false, owned: true, conflicts: 0, reads: 0, writes: 0, deadlines: 0 };
+  const state = { secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, uncertainWrite: false, owned: true, conflicts: 0, droppedWrites: 0, readsFailFrom: Infinity, onRead: () => {}, reads: 0, writes: 0, deadlines: 0 };
   let etag = `"${"a".repeat(64)}"`;
   const expectedProgram = platform === "win32" ? "wsl.exe" : "docker";
   const run: DockerProgramRunner = (program, raw, mode) => {
@@ -2243,6 +2243,10 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
         emit(`HTTP/1.1 412 Precondition Failed\r\n\r\n{"error":"precondition_failed"}`);
         return { exitCode: 0, stdout: "" };
       }
+      if (state.droppedWrites > 0) {
+        state.droppedWrites--;
+        return { exitCode: 1, stdout: "" };
+      }
       state.writes++;
       const data = stdin.split("\n").find(line => line.startsWith("data-binary = "))!;
       config["api-keys"].gemini = JSON.parse(JSON.parse(data.slice("data-binary = ".length)) as string) as unknown[];
@@ -2251,8 +2255,10 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
       if (state.uncertainWrite) return { exitCode: 1, stdout: "", stderr: state.secret };
       emit(`HTTP/1.1 200 OK\r\nETag: ${etag}\r\n\r\n{"status":"ok"}`);
     } else {
+      if (state.writes >= state.readsFailFrom) return { exitCode: 1, stdout: "" };
       state.reads++;
       emit(`HTTP/1.1 200 OK\r\nETag: ${etag}\r\n\r\n${JSON.stringify(config["api-keys"].gemini)}`);
+      state.onRead();
     }
     return { exitCode: 0, stdout: "" };
   };
@@ -2664,10 +2670,11 @@ async function geminiCommands(context: TestContext, directory: string) {
     argumentLists.push(args[0].join(" "));
     return gateway.adapter.runWithInput!(...args);
   } } }) as ModelGatewayDockerAdapter;
-  const run = (args: readonly string[], options: { typed?: string; answer?: string } = {}) => {
+  const run = (args: readonly string[], options: { typed?: string; keyInput?: ReadStream; answer?: string } = {}) => {
     output.length = 0;
     return runModelGatewayLoginCommand(args, { adapter, environment, platform: "darwin", print: line => output.push(line),
       ...(options.typed === undefined ? {} : { keyInput: typedKey(options.typed) }),
+      ...(options.keyInput === undefined ? {} : { keyInput: options.keyInput }),
       ...(options.answer === undefined ? {} : { loginPrompt: (question: string) => { output.push(question); return Promise.resolve(options.answer!); } }) });
   };
   const assertHidden = (secrets: readonly string[]) => {
@@ -2698,7 +2705,7 @@ void test("Gemini key commands refuse an unknown fingerprint or a typed key and 
     const writes = state.writes;
     for (const action of ["remove", "replace"] as const) {
       assert.equal(await run([action, "gemini", "0".repeat(64)]), 1);
-      assert.ok(output.includes("Gemini key fingerprint was not found."));
+      assert.ok(output.includes("Gemini key fingerprint was not found. List keys: cairn model-gateway usage gemini"));
       assert.equal(output.includes("Gemini API key: "), false);
       assert.equal(await run([action, "gemini", first]), 2);
       assert.deepEqual(output, ["Invalid Gemini key fingerprint."]);
@@ -2717,7 +2724,7 @@ void test("removing the last Gemini key needs a yes", async context => {
     const remove = ["remove", "gemini", fingerprintOf(second)];
     assert.equal(await run(["remove", "gemini", fingerprintOf(first)]), 0);
     const writes = state.writes;
-    const kept = "Key kept: removing it stops Gemini for every machine (--yes).";
+    const kept = "Last Gemini key kept. Add --yes to remove it.";
     for (const answer of [undefined, "", "n"]) {
       assert.equal(await run(remove, answer === undefined ? {} : { answer }), 1);
       assert.ok(output.includes(kept), String(answer));
@@ -2777,5 +2784,62 @@ void test("setup writes the current model list to stored Gemini keys once and re
     age();
     state.conflicts = 2;
     assert.equal(await setup(), "Gemini key pool changed. Retry the operation.");
+  });
+});
+
+void test("a Gemini key replace that landed with its reply lost is reported as done", async context => {
+  await withTemporaryDirectory(async directory => {
+    const { state, keys: [first, second], output, run } = await geminiCommands(context, directory);
+    const replacement = randomBytes(32).toString("base64url");
+    state.droppedWrites = 1;
+    state.uncertainWrite = true;
+    assert.equal(await run(["replace", "gemini", fingerprintOf(first)], { typed: replacement }), 0);
+    assert.ok(output.includes(`Gemini key replaced: ${fingerprintOf(replacement)}`));
+    assert.deepEqual(storedKeys(state.config), [second, replacement]);
+  });
+});
+
+void test("a Gemini key remove that cannot be read back reports an unknown result", async context => {
+  await withTemporaryDirectory(async directory => {
+    const { state, keys: [first], output, run } = await geminiCommands(context, directory);
+    state.uncertainWrite = true;
+    state.readsFailFrom = state.writes + 1;
+    assert.equal(await run(["remove", "gemini", fingerprintOf(first)]), 1);
+    assert.equal(output.at(-1), "Result unknown. Check with: cairn model-gateway usage gemini");
+    assert.equal(output.some(line => line.startsWith("Retry:")), false);
+  });
+});
+
+void test("an unknown Gemini fingerprint is not echoed back in a retry line", async context => {
+  await withTemporaryDirectory(async directory => {
+    const { output, run } = await geminiCommands(context, directory);
+    const typed = randomBytes(32).toString("hex");
+    for (const action of ["remove", "replace"] as const) {
+      assert.equal(await run([action, "gemini", typed]), 1);
+      assert.equal(output.some(line => line.includes(typed)), false);
+    }
+  });
+});
+
+void test("replacing a Gemini key without a terminal says it needs one", async context => {
+  await withTemporaryDirectory(async directory => {
+    const { keys: [first], output, run } = await geminiCommands(context, directory);
+    assert.equal(await run(["replace", "gemini", fingerprintOf(first)], { keyInput: new PassThrough() as unknown as ReadStream }), 1);
+    assert.equal(output.at(-1), "Replacing a Gemini key needs a terminal.");
+    assert.equal(output.some(line => line.startsWith("Retry:")), false);
+  });
+});
+
+void test("a Gemini key stays when another one goes away during its removal", async context => {
+  await withTemporaryDirectory(async directory => {
+    const { state, keys: [first], run } = await geminiCommands(context, directory);
+    state.onRead = () => {
+      state.onRead = () => {};
+      const config = JSON.parse(state.config) as StoredPool;
+      config["api-keys"].gemini.pop();
+      state.config = JSON.stringify(config);
+    };
+    assert.equal(await run(["remove", "gemini", fingerprintOf(first)]), 1);
+    assert.deepEqual(storedKeys(state.config), [first]);
   });
 });

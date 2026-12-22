@@ -16,6 +16,8 @@ import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contr
 import { createWindowsConfigWriteOperations } from "./windows-private-publication.ts";
 import { isGatewayKeyFingerprint } from "@cairn/contract/fleet";
 import type { ReadStream } from "node:tty";
+import { GeminiNoRetry, geminiKeyNotFound } from "./cliproxy-gemini-pool.ts";
+import { SigningRefusal } from "./herdr-signing/refusal.ts";
 import { readHiddenPassword } from "./herdr-signing/password.ts";
 
 export async function runModelGatewayLoginCommand(argumentsList: readonly string[], context: Readonly<{
@@ -121,7 +123,7 @@ function parseGatewayCommand(args: readonly string[]) {
 
 async function reportLoginFailure(variant: "default" | "gemini" | "gemini-key", error: unknown, print: (line: string) => void, retryLine: string, propagate: boolean): Promise<1> {
   if (propagate && error instanceof ConfigPublicationError) throw error;
-  if (error instanceof MemberHandoffPending) { print(error.message); return 1; }
+  if (error instanceof MemberHandoffPending || error instanceof GeminiNoRetry) { print(error.message); return 1; }
   // A refused record keeps the prior one, so a retry is safe; an unconfirmed one must be checked first.
   if (error instanceof ConfigPublicationError) { print(error.message); if (error.outcome === "unconfirmed") return 1; }
   else print(await loginFailure(variant, error));
@@ -162,11 +164,15 @@ async function changeInstalledGeminiKey(command: GeminiKeyCommand, record: Param
   const pool = await openGeminiPool(record, context, progress);
   if (pool === undefined) return 1;
   const keys = await installWait({ progress }, "reading Gemini keys", admissionClock, () => pool.list(context.signal));
-  if (!keys.includes(command.fingerprint)) throw new Error("Gemini key fingerprint was not found.");
+  if (!keys.includes(command.fingerprint)) throw geminiKeyNotFound();
   const { changeGeminiKey } = await import("./cliproxy-install.ts");
   if (command.action === "replace") {
     const fingerprint = await withHiddenGeminiKey(context, key => installWait({ progress }, "replacing Gemini API key", admissionClock,
-      () => changeGeminiKey(pool, { action: "rotate", fingerprint: command.fingerprint, key })));
+      () => changeGeminiKey(pool, { action: "rotate", fingerprint: command.fingerprint, key })))
+      .catch((error: unknown) => {
+        if (error instanceof SigningRefusal && error.code === "keychain-password-required") throw new GeminiNoRetry("Replacing a Gemini key needs a terminal.");
+        throw error;
+      });
     context.print(`Gemini key replaced: ${fingerprint}`);
     return 0;
   }
@@ -174,7 +180,7 @@ async function changeInstalledGeminiKey(command: GeminiKeyCommand, record: Param
   const { confirmLogin } = await import("./model-gateway-install.ts");
   if (last && !command.yes && !await confirmLogin("Remove the last Gemini key? Gemini then stops for every machine. [y/N] ",
     context.loginPrompt, context.signal, false)) {
-    context.print("Key kept: removing it stops Gemini for every machine (--yes).");
+    context.print("Last Gemini key kept. Add --yes to remove it.");
     return 1;
   }
   await installWait({ progress }, "removing Gemini API key", admissionClock,
