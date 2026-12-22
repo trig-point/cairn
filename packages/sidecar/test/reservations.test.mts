@@ -11,7 +11,7 @@ import { FeedConsumer, type DaemonFeedSource, type FeedDiagnostic, type FeedEven
 import type { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
-import { decideStartReplay, LaneReservations, ReservationRefused, type LaneReservation, type LiveFleetInventory } from "../src/spawn/reservations.ts";
+import { decideStartReplay, LaneReservations, OnboardingAlreadyStarted, ReservationRefused, StartIdUsed, type LaneReservation, type LiveFleetInventory, type OnboardingClaim } from "../src/spawn/reservations.ts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 
 const nodeId = "node-reservations";
@@ -1236,4 +1236,199 @@ void test("a start's row carries keepOpen only when the start set it", async (co
   } finally {
     database.close();
   }
+});
+
+const onboarding = { repository: "owner/name", newestPullRequest: null };
+
+function onboardingStart(pool: LaneReservations, sequence: number, claimed?: OnboardingClaim) {
+  const startId = `0d64dda8-17ab-4b62-85d7-726fb7ad72${String(sequence).padStart(2, "0")}`;
+  const logical = { requestId: startId, name: request.name, kind: request.kind };
+  const requester = { ...caller, ...(claimed === undefined ? {} : { onboarding: claimed }) };
+  const held = pool.claim(logical, requester, true);
+  assert.ok("reserve" in held);
+  return { logical, requester, held, reserve: () => held.reserve(nodeId, { label: "Own login", revision: "a".repeat(64) }) };
+}
+
+function sendOnboarding(pool: LaneReservations, sequence: number, claimed = onboarding) {
+  const attempt = onboardingStart(pool, sequence, claimed);
+  const hold = attempt.reserve();
+  hold.beforeCreate();
+  hold.bind(binding);
+  hold.beforeStart({ resumeSessionId: "session", cairnAgentId: "identity" });
+  hold.finish();
+  return { ...attempt, hold };
+}
+
+const openOnboardingPool = (path = ":memory:") => {
+  const pool: LaneReservations = LaneReservations.open(path, undefined, () => reading(pool, 0));
+  return pool;
+};
+
+void test("of two onboarding starts for one repository at once, one is reserved", () => {
+  const pool = openOnboardingPool();
+  try {
+    const first = onboardingStart(pool, 1, onboarding);
+    const second = onboardingStart(pool, 2, onboarding);
+    first.reserve();
+    assert.throws(second.reserve, OnboardingAlreadyStarted);
+    // Nothing was sent for the first one, so giving it up gives the repository up too.
+    first.held.finish();
+    second.reserve();
+  } finally { pool.close(); }
+});
+
+void test("an onboarding claim blocks only its own repository and newest pull request", () => {
+  const pool = openOnboardingPool();
+  try {
+    sendOnboarding(pool, 1);
+    onboardingStart(pool, 2, { ...onboarding, repository: "owner/other" }).reserve();
+    onboardingStart(pool, 3, { ...onboarding, newestPullRequest: 7 }).reserve();
+    onboardingStart(pool, 4).reserve();
+    assert.throws(onboardingStart(pool, 5, { ...onboarding, newestPullRequest: 7 }).reserve, OnboardingAlreadyStarted);
+  } finally { pool.close(); }
+});
+
+void test("a sent onboarding start keeps its claim after a lost reply and a host restart", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-onboarding-"));
+  const path = join(folder, "lane-attempts.sqlite");
+  let pool = openOnboardingPool(path);
+  context.after(async () => { pool.close(); await rm(folder, { recursive: true, force: true }); });
+  sendOnboarding(pool, 1);
+  assert.throws(onboardingStart(pool, 2, onboarding).reserve, OnboardingAlreadyStarted);
+  pool.close();
+  pool = openOnboardingPool(path);
+  assert.throws(onboardingStart(pool, 3, onboarding).reserve, OnboardingAlreadyStarted);
+});
+
+void test("a proven ended or released onboarding start frees the repository", () => {
+  const pool = openOnboardingPool();
+  try {
+    sendOnboarding(pool, 1);
+    observe(pool, 1, true);
+    observe(pool, 2, false);
+    const unsent = onboardingStart(pool, 2, onboarding);
+    const hold = unsent.reserve();
+    hold.beforeCreate();
+    hold.finish();
+    assert.equal(pool.releaseStart(nodeId, hold.id, "operator"), true);
+    onboardingStart(pool, 3, onboarding).reserve();
+  } finally { pool.close(); }
+});
+
+void test("a stamped close time alone keeps the onboarding claim", () => {
+  const pool = openOnboardingPool();
+  try {
+    sendOnboarding(pool, 1);
+    observe(pool, 1, true);
+    assert.deepEqual(pool.recordClose(nodeId, { agentId: binding.terminalId, paneId: binding.paneId,
+      occurrenceId: agent.occurrenceId, sessionId: agent.sessionId }, "2026-12-09T14:05:00.000Z"), { ok: true, updated: true });
+    assert.throws(onboardingStart(pool, 2, onboarding).reserve, OnboardingAlreadyStarted);
+  } finally { pool.close(); }
+});
+
+void test("a repeated start ID with another onboarding claim is a changed request", () => {
+  const pool = openOnboardingPool();
+  try {
+    const { logical, requester } = sendOnboarding(pool, 1);
+    assert.ok(pool.readManaged(logical, requester));
+    assert.throws(() => pool.readManaged(logical, { ...requester, onboarding: { ...onboarding, newestPullRequest: 7 } }), StartIdUsed);
+    assert.throws(() => pool.readManaged(logical, caller), StartIdUsed);
+  } finally { pool.close(); }
+});
+
+void test("an onboarding claim that could not be read back is not saved", () => {
+  const pool = openOnboardingPool();
+  try {
+    const attempt = onboardingStart(pool, 1, { ...onboarding, repository: "Owner/Name" });
+    assert.throws(attempt.reserve, ReservationRefused);
+    assert.equal(attempt.held.finish(), undefined);
+    assert.deepEqual(pool.readSavedAttempts(0), { kind: "rows", rows: [] });
+  } finally { pool.close(); }
+});
+
+void test("a saved onboarding claim that does not parse stops the store from opening", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-onboarding-invalid-"));
+  context.after(async () => { await rm(folder, { recursive: true, force: true }); });
+  for (const [index, invalid] of [null, { repository: "Owner/Name", newestPullRequest: null },
+    { ...onboarding, newestPullRequest: 0 }, { ...onboarding, newestPullRequest: "7" }].entries()) {
+    const path = join(folder, `${index}.sqlite`);
+    const seed = new DatabaseSync(path);
+    seed.exec("CREATE TABLE lane_attempts (request_id TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
+    seed.prepare("INSERT INTO lane_attempts VALUES (?, ?)").run("saved", JSON.stringify({
+      request: { requestId: "saved", nodeId, name: "lane", kind: "codex" }, principal: "p", digest: "d", id: "id", phase: "done", onboarding: invalid,
+    }));
+    seed.close();
+    assert.throws(() => openOnboardingPool(path), /Invalid lane attempt record/u, JSON.stringify(invalid));
+  }
+});
+
+function newSessionInPane(pool: LaneReservations, sequence: number) {
+  pool.observe(nodeId, { position: { sessionId: "feed", sequence }, panes: new Set([binding.paneId]), deferred: undefined,
+    agents: [{ ...anonymous, sessionId: "cleared", occurrenceId: "cleared" }] });
+}
+
+void test("a new session in the pane keeps the onboarding claim until the pane is gone", () => {
+  const pool = openOnboardingPool();
+  try {
+    sendOnboarding(pool, 1);
+    observe(pool, 1, true);
+    newSessionInPane(pool, 2);
+    const blocked = onboardingStart(pool, 2, onboarding);
+    assert.throws(blocked.reserve, OnboardingAlreadyStarted);
+    observe(pool, 3, false);
+    blocked.reserve();
+  } finally { pool.close(); }
+});
+
+void test("a new session in the pane still ends an attempt without a claim", () => {
+  const pool: LaneReservations = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+  try {
+    beginStart(pool, undefined, { resumeSessionId: "session", cairnAgentId: "identity" }).finish();
+    observe(pool, 1, true);
+    newSessionInPane(pool, 2);
+    assert.equal(pool.charge(nodeId), 0);
+  } finally { pool.close(); }
+});
+
+void test("a freed onboarding claim admits the next start, also after a host restart", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-onboarding-freed-"));
+  const path = join(folder, "lane-attempts.sqlite");
+  let pool = openOnboardingPool(path);
+  context.after(async () => { pool.close(); await rm(folder, { recursive: true, force: true }); });
+  // Stopped before launch: done, and still saved with its claim.
+  const stopped = onboardingStart(pool, 3, onboarding);
+  const stoppedHold = stopped.reserve();
+  stoppedHold.beforeCreate();
+  stoppedHold.closed();
+  stoppedHold.finish();
+  const saved = () => {
+    const store = new DatabaseSync(path, { readOnly: true });
+    try {
+      return store.prepare("SELECT state FROM lane_attempts WHERE request_id = ?").get(stoppedHold.id)?.["state"];
+    } finally { store.close(); }
+  };
+  const done = saved();
+  assert.match(String(done), /"onboarding"/u);
+  const { hold } = sendOnboarding(pool, 1);
+  observe(pool, 1, true);
+  const freed = pool.releaseOnboardingClaim(onboarding.repository);
+  assert.equal(saved(), done);
+  assert.equal(freed, 1);
+  assert.equal(pool.releaseOnboardingClaim(onboarding.repository), 0);
+  // The attempt itself runs on: its lane is still credited.
+  assert.equal(pool.credits(nodeId).has(hold.id), true);
+  pool.close();
+  pool = openOnboardingPool(path);
+  onboardingStart(pool, 2, onboarding).reserve();
+});
+
+void test("freeing one repository leaves the onboarding claim on another", () => {
+  const pool = openOnboardingPool();
+  try {
+    const other = { ...onboarding, repository: "owner/other" };
+    sendOnboarding(pool, 1);
+    sendOnboarding(pool, 2, other);
+    assert.equal(pool.releaseOnboardingClaim(onboarding.repository), 1);
+    assert.throws(onboardingStart(pool, 3, other).reserve, OnboardingAlreadyStarted);
+  } finally { pool.close(); }
 });
