@@ -158,7 +158,7 @@ void test("managed approval refuses before feed or relay", () => withSharedPower
 }));
 
 void test("managed starts report only observed grouping and brief delivery", () => withSharedPowerShell(async () => {
-  const { environment, root, cache, publishProfile, plane, requests, hooks, agents, parent, alternate, state, facts, clock, args, brief, callCli, placementOffer } = fixture();
+  const { environment, root, cache, publishProfile, plane, requests, hooks, agents, parent, alternate, state, facts, clock, args, brief, runCli, callCli, placementOffer } = fixture();
   const before = requests.length;
   environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\n";
   assert.match((await callCli(managed)).stderr, /profile-missing/u);
@@ -209,7 +209,8 @@ void test("managed starts report only observed grouping and brief delivery", () 
           value: mode === "wrong-parent" ? alternate.name : parent.name } });
       if (groupingUnconfirmed) plane.closePeers();
     };
-    const result = await callCli(managed, mode === "delivery-unconfirmed" ? args.map(value => value === "worker" ? "unconfirmed" : value) : args);
+    // A real launch after a settled start with the same intent covers the default invocation time.
+    const result = await (mode === "grouped" ? runCli : callCli)(managed, mode === "delivery-unconfirmed" ? args.map(value => value === "worker" ? "unconfirmed" : value) : args);
     if (mode === "target-parent") agents.unshift(parent);
     if (mode !== "late-target-parent") agents.pop();
     assert.equal(result.exit, expected, mode);
