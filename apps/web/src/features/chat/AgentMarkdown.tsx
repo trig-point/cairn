@@ -54,7 +54,7 @@ function rehypeInlineLinks(): (tree: TreeNode) => void {
 
 const GlossaryInMessage = createContext<GlossarySource | null>(null);
 
-// The sanitize schema lets a code element keep only its language class, so nothing else is passed on.
+// Only the class reaches the DOM; the definition mark is read from node data, which the agent cannot write.
 function InlineCode({ className, children, node }: ComponentProps<"code"> & ExtraProps): React.JSX.Element {
   const source = useContext(GlossaryInMessage);
   const mark = (node?.data as { glossary?: { term: string; context: string } } | undefined)?.glossary;

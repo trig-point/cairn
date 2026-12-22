@@ -261,22 +261,31 @@ void test("each kind of agent text becomes what the ordered list says", () => {
 });
 
 void test("text that two rules match goes to the first", () => {
-  const marking = (tagName: string): TextRule => ({
+  const marking = (tagName: string, pattern = /#\d+/gu): TextRule => ({
     kind: "parts",
     in: "both",
-    find: (run) => Array.from(run.matchAll(/#\d+/gu), (match) => ({ start: match.index, end: match.index + match[0].length, node: element(tagName, [text(match[0])]) })),
+    find: (run) => Array.from(run.matchAll(pattern), (match) => ({ start: match.index, end: match.index + match[0].length, node: element(tagName, [text(match[0])]) })),
   });
   const whole: TextRule = { kind: "span", wrap: (code) => element("kbd", [code]) };
-  const tree = paragraph(text("see #157 now"), element("code", [text("#158")]), element("code", [text("other")]));
-  applyTextRules(tree, [marking("abbr"), marking("cite"), whole]);
-  assert.deepEqual(tree, paragraph(text("see "), element("abbr", [text("#157")]), text(" now"),
-    element("code", [element("abbr", [text("#158")])]), element("kbd", [element("code", [text("other")])])));
+  const tree = paragraph(text("see #157 @2 now"), element("code", [text("#158 @3")]), element("code", [text("other")]));
+  applyTextRules(tree, [marking("abbr"), marking("cite"), marking("var", /@\d+/gu), whole]);
+  assert.deepEqual(tree, paragraph(text("see "), element("abbr", [text("#157")]), text(" "), element("var", [text("@2")]), text(" now"),
+    element("code", [element("abbr", [text("#158")]), text(" "), element("var", [text("@3")])]), element("kbd", [element("code", [text("other")])])));
+  // A whole-span rule still comes before a parts rule listed after it.
+  const ordered = paragraph(element("code", [text("@4")]));
+  applyTextRules(ordered, [marking("abbr"), whole, marking("var", /@\d+/gu)]);
+  assert.deepEqual(ordered, paragraph(element("kbd", [element("code", [text("@4")])])));
 });
 
 void test("text inside a link or a fenced block is left alone", () => {
   const inside = (): TreeNode[] => [text("docs/plan.md "), element("code", [text("EBUSY")]), element("code", [text("https://localhost/docs")])];
   const tree = paragraph(element("a", inside(), { href: "https://localhost/shown" }), element("pre", [element("code", [text("npm ci")])]));
   assert.deepEqual(outcomes(tree), ["link https://localhost/shown"]);
+  // Between raw tags and in a demoted link's label the text is not split.
+  const raw = (value: string): TreeNode => ({ type: "raw", value });
+  const asWritten = (): TreeNode[] => [text("docs/plan.md "), element("code", [text("design.md")])];
+  assert.deepEqual(outcomes(paragraph(raw("<a>"), ...asWritten(), raw("</a>"))), []);
+  assert.deepEqual(outcomes(paragraph(element("a", asWritten(), { href: "docs/x.md" }))), ["path docs/x.md"]);
 });
 
 void test("a definition mark written as an element attribute does not survive", () => {

@@ -112,14 +112,10 @@ function applyToCodeSpan(code: TreeNode, block: TreeNode | undefined, asWritten:
     if (rule.kind === "span") {
       const wrapped = rule.wrap(code, block);
       if (wrapped !== undefined) return wrapped;
-    } else if (!asWritten) {
-      let matched = false;
-      const children = (code.children ?? []).flatMap((child) => {
-        const pieces = child.type === "text" ? splitRun(child.value ?? "", true, [rule]) : null;
-        matched ||= pieces !== null;
-        return pieces ?? [child];
-      });
-      if (matched) return { ...code, children };
+    } else if (!asWritten && (code.children ?? []).some((child) => child.type === "text" && splitRun(child.value ?? "", true, [rule]) !== null)) {
+      // Later parts rules get what this one leaves; splitRun passes over span rules, so none of those applies.
+      const later = rules.slice(rules.indexOf(rule));
+      return { ...code, children: (code.children ?? []).flatMap((child) => (child.type === "text" ? splitRun(child.value ?? "", true, later) : null) ?? [child]) };
     }
   }
   return code;
