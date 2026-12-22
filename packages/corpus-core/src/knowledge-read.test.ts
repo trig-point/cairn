@@ -69,7 +69,8 @@ async function attest(evidence = "I work with Raft.") {
 }
 
 async function folderBytes() {
-	const names = (await readdir(directory)).sort();
+	// reads.jsonl is the only file a read appends to.
+	const names = (await readdir(directory)).filter((name) => name !== "reads.jsonl").sort();
 	return Promise.all(names.map(async (name) => [name, await readFile(join(directory, name), "utf8")]));
 }
 
@@ -308,4 +309,58 @@ it("redacts a secret in a listed name, other name and term", async () => {
 	const answer = await read({topic: {name: secret}, list_topics: true});
 	expect(answer).toMatchObject({topicsLeftOut: 0, termMatches: [{topics: [{topicId: topic.topicId}]}]});
 	expect(JSON.stringify(answer)).not.toContain("R".repeat(20));
+});
+
+async function recorded() {
+	const text = await readFile(join(directory, "reads.jsonl"), "utf8");
+	return text.trimEnd().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+it("records one line for each answered topic and term read, with ids, status and level", async () => {
+	const {topicId} = await attest();
+	const termId = await assertedTerm("quorum", topicId);
+	await read({topic: {name: "Raft"}});
+	await read({topic: {name: "Raft"}, written_form: "Quorum"});
+	const lines = await recorded();
+	const time = expect.stringMatching(/^\d{4}-\d\d-\d\dT/u) as unknown;
+	expect(lines).toEqual([
+		{time, subject: {topicId}, status: "measured", level: "fluent"},
+		{time, subject: {topicId, termId}, status: "measured", level: "fluent"},
+	]);
+	expect(JSON.stringify(lines)).not.toContain("I work with Raft.");
+});
+
+it("records what an unmatched read asked for, redacted and without a level", async () => {
+	await identity(topicCreated("Paxos"));
+	await read({topic: {name: "password=" + "R".repeat(20), corpus_slug: "raft"}, written_form: "ballot"});
+	const [line] = await recorded();
+	expect(line).toMatchObject({status: "no-data", subject: {corpusSlug: "raft", writtenForm: "ballot"}});
+	expect(line).not.toHaveProperty("level");
+	expect(line?.subject).toHaveProperty("name");
+	expect(JSON.stringify(line)).not.toContain("R".repeat(20));
+});
+
+it("records no line for a refused or failed read", async () => {
+	await attest();
+	await read({topic: {name: "Raft"}});
+	const lock = await new NodeCorpusWriteLock().acquire("other-corpus-write");
+	try {
+		await read({topic: {name: "Raft"}});
+	} finally {
+		await lock.release();
+	}
+	await writeFile(join(directory, "calibration.jsonl"), "{torn\n");
+	expect(await read({topic: {name: "Raft"}})).toEqual({error: "knowledge-log-corrupt"});
+	expect(await recorded()).toHaveLength(1);
+});
+
+it("answers the same and audits one line when the read cannot be recorded", async () => {
+	await attest();
+	await mkdir(join(directory, "reads.jsonl"));
+	const lines: string[] = [];
+	vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {lines.push(String(chunk)); return true;});
+	const answer = await read({topic: {name: "Raft"}});
+	vi.restoreAllMocks();
+	expect(answer).toMatchObject({status: "measured", level: "fluent"});
+	expect(lines.filter((line) => line.includes("knowledge-read-count-failed"))).toHaveLength(1);
 });

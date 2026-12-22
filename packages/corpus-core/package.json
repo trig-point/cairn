@@ -52,6 +52,10 @@
       "types": "./dist/backup-inputs.d.ts",
       "import": "./dist/backup-inputs.js"
     },
+    "./knowledge-read-count": {
+      "types": "./dist/knowledge-read-count.d.ts",
+      "import": "./dist/knowledge-read-count.js"
+    },
     "./corpus-write-guard": {
       "types": "./dist/corpus-write-guard.d.ts",
       "import": "./dist/corpus-write-guard.js"

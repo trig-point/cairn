@@ -10,6 +10,7 @@ import {shortHostname} from "./corpus-write-guard.ts";
 import {NodeCorpusWriteLock} from "./corpus-write-lock-node.ts";
 import {CorpusReadRefusedError, ReadError} from "./errors.ts";
 import {runInboxPromotion} from "./inbox-promotion-queue.ts";
+import {appendKnowledgeRead} from "./knowledge-read-count.ts";
 import {assertKnowledgeDirectory, KNOWLEDGE_DIRECTORY, knowledgeFailure, knowledgeStores} from "./knowledge-record.ts";
 import {redactSecrets} from "./redact.ts";
 import {auditLog} from "./stage.ts";
@@ -27,7 +28,7 @@ export const knowledgeReadConfig = {
 		"disagreeing readings return status \"conflict\" with each of them. " +
 		"A term also returns its familiarity. A no-data status means the log does not know: it is not a low level. " +
 		"list_topics adds the log's topics by name, to check whether an unknown subject is one of them. " +
-		"Writes nothing.",
+		"Writes only a read record.",
 	// The whole schema, not its shape: the shape alone drops an unknown key instead of refusing it.
 	inputSchema: knowledgeReadInputSchema,
 };
@@ -150,6 +151,34 @@ function listing(state: IdentityState, input: KnowledgeReadInput): object {
 	};
 }
 
+/** The ids a read matched, or what it asked for. */
+function readSubject(state: IdentityState, {topic, written_form}: KnowledgeReadInput): object {
+	const writtenForm = written_form === undefined ? {} : {writtenForm: redactText(written_form)};
+	const match = matchTopic(state, topic);
+	if (!("topicId" in match)) {
+		const asked = {topicId: topic.topic_id, corpusSlug: topic.corpus_slug, name: topic.name};
+		const given = Object.entries(asked)
+			.flatMap(([key, value]): [string, string][] => typeof value === "string" ? [[key, redactText(value)]] : []);
+		return {...Object.fromEntries(given), ...writtenForm};
+	}
+	const {topicId} = match;
+	if (written_form === undefined) return {topicId};
+	const term = resolveSurfaceFormAs(state, written_form, "term", topicId);
+	return term.status === "match" ? {topicId, termId: term.candidate.id} : {topicId, ...writtenForm};
+}
+
+async function recordRead(directory: string, state: IdentityState, input: KnowledgeReadInput, result: object): Promise<void> {
+	try {
+		const {status, level} = result as {status: string; level?: string};
+		await appendKnowledgeRead(directory, {
+			time: new Date().toISOString(), subject: readSubject(state, input), status,
+			...(level === undefined ? {} : {level}),
+		});
+	} catch (error) {
+		logReadFailure("knowledge-read-count-failed", error);
+	}
+}
+
 function noKnowledgeLog(input: KnowledgeReadInput): object {
 	return {
 		status: "no-data", reason: "no-knowledge-log",
@@ -157,7 +186,7 @@ function noKnowledgeLog(input: KnowledgeReadInput): object {
 	};
 }
 
-/** Creates nothing: a missing folder or identity log is the normal state before the first statement. */
+/** Creates nothing before the first statement: a missing folder or identity log is the normal state. */
 async function readOnHost(root: string, input: KnowledgeReadInput): Promise<object> {
 	// The lock refuses a second holder in one process at once, so this process's own users queue for it.
 	return runInboxPromotion(() => withCorpusWriteLock(new NodeCorpusWriteLock({busyTimeoutMs: LOCK_WAIT_MS}), `${KNOWLEDGE_DIRECTORY}/`, async () => {
@@ -169,7 +198,9 @@ async function readOnHost(root: string, input: KnowledgeReadInput): Promise<obje
 		const calibrationState = await calibrationStore.load(identityState);
 		const observationState = await observationStore.load();
 		const result = answer({identityState, calibrationState, observationState}, input, new Date());
-		return input.list_topics === true ? {...result, ...listing(identityState, input)} : result;
+		const reply = input.list_topics === true ? {...result, ...listing(identityState, input)} : result;
+		await recordRead(directory.path, identityState, input, result);
+		return reply;
 	}, (error, resource) => auditLog({
 		ts: new Date().toISOString(), tool: "knowledge_read", source: "self-report", requested: resource, resolved: null,
 		sha256: null, outcome: "lock-release-failed", error: error instanceof Error ? error.name : "unknown",
@@ -183,13 +214,13 @@ async function isMissing(path: string): Promise<boolean> {
 	});
 }
 
-function auditCause(error: unknown): void {
+function logReadFailure(outcome: "knowledge-log-read-failed" | "knowledge-read-count-failed", error: unknown): void {
 	const code = (error as {cause?: {code?: unknown}} | null)?.cause?.code;
 	const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 	const detail = typeof code === "string" ? `${message} (${code})` : message;
 	auditLog({
 		ts: new Date().toISOString(), tool: "knowledge_read", source: "self-report", requested: `${KNOWLEDGE_DIRECTORY}/`, resolved: null,
-		sha256: null, outcome: "knowledge-log-read-failed", error: redactSecrets(detail).text,
+		sha256: null, outcome, error: redactSecrets(detail).text,
 	});
 }
 
@@ -202,7 +233,7 @@ function readFailure(error: unknown) {
 		return knowledgeFailure("knowledge-read-refused",
 			`Corpus host ${shortHostname()} refused the knowledge read (${reason.toLowerCase().replaceAll("_", "-")}). Nothing was read.`);
 	}
-	auditCause(error);
+	logReadFailure("knowledge-log-read-failed", error);
 	if (error instanceof CorpusWriteLockError) {
 		return knowledgeFailure("knowledge-reader-unavailable", "The corpus write lock is unavailable. Nothing was read.");
 	}
