@@ -133,6 +133,14 @@ user's `gh` login. `terminal.list` is read-only: it takes `panes`, a list of rec
 `terminalId` pairs, and returns the panes of marked workspaces and each recorded pane as `live`,
 `replaced` or `gone`.
 
+`terminal.close` takes the terminal's `id`, `paneId` and `expectedTerminalId`, and ends the whole
+workspace that holds the pane. The connector reads that workspace from the pane, never from the
+message. It refuses with `not-found` and closes nothing when the pane holds another terminal, the
+terminal moved to another pane, the pane's workspace is not marked `cairn-terminal-<id>`, or the pane
+is gone while that marked workspace still has panes. When neither the terminal nor its marked
+workspace is left, it succeeds with `alreadyGone: true`. Closing drops the typing check of every pane
+it ended. A connector offers it with `terminalClose: true` in its hello, which `terminals` does not imply.
+
 `pane.input`, `pane.keys`, `pane.read`, `pane.resize`, `pane.close` and `connector.observe.open`
 MAY carry `expectedTerminalId`. The connector SHALL NOT use a pane that holds another terminal and
 refuses with `not-found`. Close, resize, read and observe check with Herdr each time; input and keys
@@ -181,6 +189,14 @@ of a session that departed a recorded pane stays closed to them for the grace pe
 #### Scenario: A replaced pane is never written to
 - **WHEN** an action names an `expectedTerminalId` that the pane no longer holds
 - **THEN** the connector writes nothing to the pane and refuses with `not-found`
+
+#### Scenario: A split terminal is closed
+- **WHEN** `terminal.close` names one pane of a marked workspace that holds two
+- **THEN** both panes end and every other workspace stays
+
+#### Scenario: A terminal is closed twice
+- **WHEN** `terminal.close` names a terminal that is already gone
+- **THEN** it succeeds and reports `alreadyGone`
 
 #### Scenario: An older connector
 - **WHEN** the target connector's hello has no `terminals` flag

@@ -8,6 +8,7 @@ import type { InitiativeRead, LinkReads, MembershipBaseline, MembershipRead, Rea
 import { LinearMirror, type Exchange } from "./tracked-work-linear-mirror.ts";
 import { LinearQuota, POINTS_BUDGET, REQUEST_BUDGET_CEILING, type Spend } from "./tracked-work-linear-quota.ts";
 import { REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
+import type { TeamKeysRead } from "./linear-team-keys.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { isOpen } from "./tracked-work-state.ts";
 
@@ -28,7 +29,7 @@ type GraphReply = Readonly<{ data: Fields | null; errors: readonly Fields[] }>;
 /** A send's raw outcome. `errors` is null when an error entry is not an object; `body` is undefined when the reply is not JSON. */
 type Sent = Readonly<{ kind: "no-reply"; reason: "timeout" | "unreachable" | "aborted" }>
   | Readonly<{ kind: "replied"; status: number; ok: boolean; cost: number | null; limited: boolean; body: Fields | undefined; errors: readonly Fields[] | null }>;
-type Session = { token: string; signal: AbortSignal; requests: number; sent: number; replied: number; budget: number; points: number; uncounted: boolean; refusal: string | null };
+type Session = { token: string; signal: AbortSignal; requests: number; sent: number; replied: number; budget: number; points: number; uncounted: boolean; refusal: string | null; keepReserve?: boolean };
 type Move = Readonly<{ fromCategory: WorkflowCategory | null; toCategory: WorkflowCategory; changedAt: string }>;
 type Swap = Exclude<ClassChange, { record: "unreadable" }>;
 type CommentRead = Readonly<{ outcome: "read"; comments: readonly Fields[] }> | Readonly<{ outcome: "not-read" | "truncated" }>;
@@ -62,6 +63,8 @@ const HISTORY_QUERY = `query IssueHistory($id: String!, $after: String) {
 const RELATIONS_QUERY = `query IssueBlockers($id: String!, $after: String) {
   issue(id: $id) { inverseRelations(first: 50, after: $after) { ${RELATION_PAGE} } } }`;
 const VIEWER_QUERY = "query SettingsCheck { viewer { organization { id urlKey } } }";
+const TEAM_KEYS_QUERY = `query WorkspaceTeams($first: Int!, $after: String) {
+  organization { urlKey } teams(first: $first, after: $after, includeArchived: true) { nodes { key } ${PAGE_INFO} } }`;
 const CLASS_LABELS_QUERY = `query ClassLabels($names: [String!]!, $after: String) {
   issueLabels(first: ${MAX_PAGE_SIZE}, after: $after, includeArchived: true, filter: { name: { in: $names } }) { nodes { id name } ${PAGE_INFO} } }`;
 const COMMENT_PAGE = `nodes { id body createdAt } ${PAGE_INFO}`;
@@ -436,6 +439,24 @@ export class LinearDriver implements TrackerDriver {
     }
   }
 
+  /** The workspace's address name and every team key, never from the share of the hour kept for follow-up reads. */
+  async readTeamKeys(signal: AbortSignal): Promise<TeamKeysRead> {
+    try {
+      const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, keepReserve: true };
+      let workspace: string | undefined;
+      const teams = await collectPages(async (after) => {
+        const reply = await this.#post(session, TEAM_KEYS_QUERY, { first: MAX_PAGE_SIZE, after });
+        if (reply.errors.length > 0) throw new ReadFailure("source-error");
+        const data = fields(reply.data);
+        workspace ??= text(fields(data.organization).urlKey);
+        return data.teams;
+      });
+      return { kind: "read", workspace: workspace ?? malformed(), teamKeys: teams.map((team) => text(team.key)) };
+    } catch (error) {
+      return { kind: "failed", reason: signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error" };
+    }
+  }
+
   /** Every listed issue as a member: the stored one where it is unchanged, otherwise read in detail. */
   async #members(session: Session, projectUuid: string, issues: readonly Fields[], baseline: MembershipBaseline | undefined): Promise<Member[]> {
     const earlier = new Map<string, StoredMember>();
@@ -665,7 +686,7 @@ export class LinearDriver implements TrackerDriver {
   static #admit(quota: LinearQuota, session: Session): Spend {
     if (session.refusal === null && ++session.requests > (session.uncounted ? Math.min(session.budget, UNCOUNTED_REQUEST_CEILING) : session.budget)) session.refusal = "request-budget";
     if (session.refusal !== null) throw new ReadFailure(session.refusal);
-    const admission = quota.admit();
+    const admission = quota.admit(session.keepReserve);
     if ("refusal" in admission) {
       session.refusal = admission.refusal;
       throw new ReadFailure(admission.refusal);

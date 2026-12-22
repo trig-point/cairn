@@ -297,6 +297,7 @@ function acceptsCorpusWrite(leg: AdmittedLeg, frame: ConnectorCorpusWriteFrame):
 function applyPromptAndPlacementFlags(leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.hello" }>): void {
   if (frame.boundPrompt === true) leg.boundPrompt = true;
   if (frame.terminals === true) leg.terminals = true;
+  if (frame.terminalClose === true) leg.terminalClose = true;
   if (frame.managedPlacement === 1) leg.managedPlacement = 1;
 }
 
@@ -316,6 +317,7 @@ function actionCapabilitiesOf(frame: ConnectorHelloFrame): UplinkActionName[] {
   const admitted: UplinkActionName[] = [...capabilities];
   if (frame.agentRename === true) admitted.push("agent.rename");
   if (frame.terminals === true) admitted.push("terminal.open", "terminal.list");
+  if (frame.terminalClose === true) admitted.push("terminal.close");
   if (frame.reviewRoundWrite === true) admitted.push("review-round.write");
   if (frame.reviewRoundCheckpoint === REVIEW_ROUND_CHECKPOINT_VERSION) admitted.push("review-round.checkpoint");
   return admitted;
@@ -419,6 +421,7 @@ type AdmittedLeg = {
   managedRouteCheck?: 1;
   boundPrompt?: true;
   terminals?: true;
+  terminalClose?: true;
   managedPlacement?: 1;
   bulkMoveHold?: string | null;
   launchEnvironment: LaunchEnvironment | undefined;
