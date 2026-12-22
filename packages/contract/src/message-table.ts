@@ -1269,6 +1269,10 @@ export const wireMessageTable = {
       endedRunId: { ...askIdField, optional: true },
     },
   },
+  "operator.ask.output": {
+    direction: "client-to-server",
+    fields: { type: { kind: "literal", value: "operator.ask.output" }, requestId: requestIdField, askId: askIdField },
+  },
   "operator.ask.result": {
     direction: "server-to-client",
     fields: {
@@ -1312,6 +1316,8 @@ export const wireMessageTable = {
           } } },
         },
         run: { askId: askIdField, run: { kind: "object", fields: askRunFields } },
+        // For a live operator only; no ask detail carries it.
+        output: { askId: askIdField, runId: askIdField, exitCode: { kind: "integer", optional: true }, output: { kind: "string" } },
       } },
     },
   },

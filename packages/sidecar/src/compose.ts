@@ -1622,8 +1622,8 @@ async function composeStartedSidecar(
       diagnostics, directorCopyCrews),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")),
-    nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId));
-  const askRuns = createAskRuns({ database: asks.openDatabase, record: terminalRecord, protection: paneProtection,
+    nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId), `${statePath}.operator-ask-output`);
+  const askRuns = createAskRuns({ database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
     diagnostics, timer: options.fenceReadinessTimer });
   paneProtection.useRunHolds(askRuns);

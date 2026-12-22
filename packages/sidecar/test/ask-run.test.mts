@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -71,7 +71,7 @@ function world(context: TestContext) {
       resolveFolder: (_node, path) => path === "/broken" ? Promise.reject(new Error("resolver broke")) : Promise.resolve({ absolutePath: path }) });
     const asks = operatorAskDisposition(join(root, "asks.sqlite"), "https://127.0.0.1", true, undefined, undefined, () => true);
     const timers = new Map<() => void, number>();
-    const runs = createAskRuns({ database: asks.openDatabase, record, protection, authority, terminal, deadlineMs: 50,
+    const runs = createAskRuns({ database: asks.openDatabase, outputs: asks.openOutputs, record, protection, authority, terminal, deadlineMs: 50,
       monotonicNow: () => clock.now, diagnostics: (message) => logs.push(message),
       timer: (expire, delayMs) => {
         const fire = () => { timers.delete(fire); expire(); };
@@ -109,6 +109,8 @@ function world(context: TestContext) {
         ...(endedRunId === undefined ? {} : { endedRunId }) }, caller);
     const state = async (id: string, caller: object = lane) => (await ask({ action: "get", id }, caller)).result!.ask!.run as Reply | undefined;
     const type = async (recordId: string) => call(terminal.dispositions["terminal.keys"], { type: "terminal.keys", id: recordId, data: "ls" }, operatorCaller);
+    const output = (askId: string, caller: object = operatorCaller) =>
+      call(runs.dispositions["operator.ask.output"], { type: "operator.ask.output", askId }, caller);
     /** Fires every armed timer once and lets the work it starts finish. */
     const tick = async () => {
       for (const fire of [...timers.keys()]) fire();
@@ -119,15 +121,18 @@ function world(context: TestContext) {
     const open = async (recordId: string) =>
       call(terminal.dispositions["terminal.open"], { type: "terminal.open", id: recordId, nodeId: NODE, workingDirectory: "/work/repo" }, operatorCaller);
     const close = async (recordId: string) => call(terminal.dispositions["terminal.close"], { type: "terminal.close", id: recordId }, operatorCaller);
-    return { record, protection, authority, asks, runs, ask, post, run, state, type, close, tick, delays, away, connect, stop, operatorCaller, open };
+    return { record, protection, authority, asks, runs, ask, post, run, state, type, close, output, tick, delays, away, connect, stop, operatorCaller, open };
   }
 
   const signedIn = { value: true };
   const actions = () => sent.map(({ action }) => action);
   const count = (action: string) => actions().filter((name) => name === action).length;
+  const filesHolding = (text: string) => readdirSync(root).filter((name) => readFileSync(join(root, name)).includes(text));
+  const mode = (name: string) => statSync(join(root, name)).mode & 0o777;
+  const breakOutput = () => writeFileSync(join(root, "asks.sqlite.output"), "not a database ".repeat(100));
   const breakDatabase = () => writeFileSync(join(root, "asks.sqlite"), "not a database ".repeat(100));
   const repairDatabase = () => rmSync(join(root, "asks.sqlite"));
-  return { start, sent, actions, count, answer, clock, logs, signedIn, breakDatabase, repairDatabase };
+  return { start, sent, actions, count, answer, clock, logs, signedIn, filesHolding, mode, breakOutput, breakDatabase, repairDatabase };
 }
 
 /** A clicked run whose terminal opened and whose line was answered by `line`. */
@@ -430,6 +435,87 @@ async function finishRun(state: Awaited<ReturnType<typeof clicked>>) {
   state.answer("terminal.list", gone);
   await state.sidecar.tick();
 }
+
+const otherMember = { operatorAuthenticated: false, laneNodeId: "other", laneAskOwner: "other-owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
+const endedSignIn = { accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "old", expiresAt: 0 } };
+
+/** A run whose command has exited with SECRET-OUTPUT. */
+async function exited(context: TestContext, before: (state: Awaited<ReturnType<typeof clicked>>) => Promise<unknown> = () => Promise.resolve()) {
+  const state = await clicked(context);
+  await before(state);
+  await finishRun(state);
+  return state;
+}
+
+void test("CAI-6546: the output of a run goes to a live operator only, in a reply of its own", async (context) => {
+  const state = await exited(context);
+  const { sidecar, posted, runId } = state;
+  assert.deepEqual((await sidecar.output(posted.id)).result, { kind: "output", askId: posted.id, runId, exitCode: 0, output: "SECRET-OUTPUT" });
+  assert.equal(LANE_MESSAGE_TYPES.has("operator.ask.output"), false);
+  const lane = { ...otherMember, laneNodeId: NODE, laneAskOwner: "owner" };
+  for (const [name, caller] of [["the posting machine", lane], ["another member", otherMember], ["an ended sign-in", endedSignIn]] as const) {
+    const replies = [await sidecar.output(posted.id, caller), await sidecar.ask({ action: "get", id: posted.id }, caller),
+      await sidecar.run(posted, runId, caller)];
+    assert.equal(replies[0]!.message, "Operator sign-in required", name);
+    assert.doesNotMatch(JSON.stringify(replies), /SECRET-OUTPUT/u, name);
+  }
+  assert.doesNotMatch(JSON.stringify(await sidecar.ask({ action: "get", id: posted.id })), /SECRET-OUTPUT/u, "the operator's detail");
+  // The tracked-work backup copies the whole ask database.
+  assert.equal(state.filesHolding("SECRET-OUTPUT").join(), "asks.sqlite.output");
+  if (process.platform !== "win32") assert.equal(state.mode("asks.sqlite.output"), 0o600);
+  assert.equal((await sidecar.output(randomUUID())).message, "Output not kept");
+});
+
+void test("CAI-6546: a broken output file stops nothing but the output", async (context) => {
+  const state = world(context);
+  state.breakOutput();
+  const sidecar = state.start();
+  sidecar.runs.resume();
+  state.answer("terminal.open", ok(pane));
+  state.answer("terminal.run", sentLine);
+  const posted = await sidecar.post();
+  await sidecar.run(posted, randomUUID());
+  await settle();
+  state.answer("terminal.run.read", exitedWith(0));
+  state.answer("terminal.close", closedOk);
+  state.answer("terminal.list", gone);
+  await sidecar.tick();
+  const run = (await sidecar.state(posted.id))!;
+  assert.deepEqual([run.state, run.exitCode, state.count("terminal.close"), sidecar.record.rows(), sidecar.delays()], ["exited", 0, 1, [], []]);
+  // The router turns what a handler throws into an `internal` error.
+  await assert.rejects(sidecar.output(posted.id), /not a database/u);
+  const answer = await sidecar.ask({ action: "answer", id: posted.id, updatedAt: posted.updatedAt, answer: "Yes" });
+  assert.equal(answer.result?.ask?.status, "answered");
+});
+
+void test("CAI-6546: output is kept only while its ask is open", async (context) => {
+  const lane = { ...otherMember, laneNodeId: NODE, laneAskOwner: "owner" };
+  const settlers: [string, (state: Awaited<ReturnType<typeof clicked>>) => Promise<unknown>][] = [
+    ["answered", ({ sidecar, posted }) => sidecar.ask({ action: "answer", id: posted.id, updatedAt: posted.updatedAt, answer: "Yes" })],
+    ["withdrawn", ({ sidecar, posted }) => sidecar.ask({ action: "withdraw", id: posted.id }, lane)],
+  ];
+  for (const [name, settleAsk] of settlers) {
+    const kept = await exited(context);
+    await settleAsk(kept);
+    assert.equal((await kept.sidecar.output(kept.posted.id)).message, "Output not kept", `${name}: removed`);
+    assert.deepEqual(kept.filesHolding("SECRET-OUTPUT"), [], `${name}: removed from the file`);
+
+    const late = await exited(context, settleAsk);
+    assert.deepEqual(late.filesHolding("SECRET-OUTPUT"), [], `${name}: not stored`);
+    assert.equal((await late.sidecar.state(late.posted.id))!.state, "exited", name);
+  }
+});
+
+void test("CAI-6546: a start removes output that a crash left behind a settled ask", async (context) => {
+  const state = await exited(context);
+  const { posted } = state;
+  // As a stop between the two files leaves it: the ask is settled, its output is not yet removed.
+  state.sidecar.asks.openDatabase()!.prepare("UPDATE asks SET record = json_set(record, '$.status', 'answered') WHERE id = ?").run(posted.id);
+  assert.equal((await state.sidecar.output(posted.id)).message, "Output not kept", "never served");
+  state.sidecar.stop();
+  state.start().runs.resume();
+  assert.deepEqual(state.filesHolding("SECRET-OUTPUT"), []);
+});
 
 void test("CAI-6526: a command runs again only for a click that names the run it saw end", async (context) => {
   const state = await clicked(context);

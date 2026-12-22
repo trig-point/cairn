@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import { operatorAskResultSchema, type ErrorMessage } from "@cairn/contract";
+import { askIsOpen, readOutput, saveOutput } from "./ask-output.ts";
 import { findRun, latestRun, runEnded, runView, saveRun, terminalRun, unfinishedRuns, type AskRun } from "./ask-run-store.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
@@ -15,6 +16,8 @@ type Command = NonNullable<ReturnType<typeof askSchema.parse>["command"]>;
 
 export type AskRunOptions = Readonly<{
   database: () => DatabaseSync | undefined;
+  /** The file that holds output, apart from the ask database. */
+  outputs: () => DatabaseSync | undefined;
   record: Pick<TerminalRecord, "rows">;
   protection: Pick<TerminalProtection, "reconcile">;
   authority: Pick<MachineAuthorityRegistry, "dispatch">;
@@ -121,6 +124,18 @@ export function createAskRuns(options: AskRunOptions) {
     later(terminalId, monotonicNow() - since < SLOW_AFTER_MS ? WATCH_MS : SLOW_MS);
   };
 
+  const output: Extract<RouterDispositionTable["operator.ask.output"], { kind: "handler" }> = { kind: "handler", handle({ requestId, askId }, context) {
+    const fail = (code: ErrorMessage["code"], message: string) => context.send({ type: "error", requestId, code, message });
+    if (!live(context)) return fail(SIGN_IN.code, SIGN_IN.message);
+    const asks = database();
+    const store = asks === undefined ? undefined : options.outputs();
+    if (asks === undefined || store === undefined) return fail("internal", "Operator asks unavailable");
+    const kept = askIsOpen(asks, askId) ? readOutput(store, askId) : undefined;
+    if (kept === undefined) return fail("not-found", "Output not kept");
+    const exitCode = findRun(asks, askId, kept.runId)?.exitCode;
+    context.send({ type: "operator.ask.result", requestId, result: { kind: "output", askId, ...kept, ...(exitCode === undefined ? {} : { exitCode }) } });
+  } };
+
   let lookupFailed = false;
   /** For the pane checks: a lookup that fails reads as "no run here", so an ordinary terminal never depends on this database. */
   const runOf = (terminalId: string): AskRun | undefined => {
@@ -162,6 +177,18 @@ export function createAskRuns(options: AskRunOptions) {
     if (next !== undefined) await closeTerminal(next);
   }
 
+  /** Output that arrives after the ask was settled is dropped. */
+  function keepOutput({ askId, runId }: AskRun, output: string): void {
+    // Only the output depends on this file: the exit code is stored and the terminal closed without it.
+    try {
+      const asks = database();
+      const store = asks === undefined ? undefined : options.outputs();
+      if (asks !== undefined && store !== undefined && askIsOpen(asks, askId)) saveOutput(store, askId, runId, output);
+    } catch (error: unknown) {
+      report(error);
+    }
+  }
+
   async function read(run: AskRun): Promise<void> {
     const rows = record.rows();
     if (rows === undefined) return watch(run.terminalId);
@@ -173,6 +200,8 @@ export function createAskRuns(options: AskRunOptions) {
     if (outcome.kind === "refused") return watch(run.terminalId);
     const { settlement } = await outcome.settled;
     if (settlement.outcome === "ok" && settlement.result.ended) {
+      // Before the state, so that a run shown as exited already has its output.
+      keepOutput(run, settlement.result.output);
       return finish(run, { state: "exited", exitCode: settlement.result.exitCode });
     }
     if (settlement.outcome === "refused" && reasonOf(settlement) === "not-found") {
@@ -250,7 +279,7 @@ export function createAskRuns(options: AskRunOptions) {
   } };
 
   return {
-    dispositions: { "operator.ask.run": run },
+    dispositions: { "operator.ask.run": run, "operator.ask.output": output },
     /** The line may still go out, so anything typed now could join it. */
     holds: (terminalId: string): boolean => {
       const state = runOf(terminalId)?.state;
@@ -263,6 +292,8 @@ export function createAskRuns(options: AskRunOptions) {
       try {
         const db = database();
         if (db === undefined) return;
+        // Opening the output file removes what a crash left behind a settled ask.
+        try { options.outputs(); } catch (error: unknown) { report(error); }
         for (const found of unfinishedRuns(db)) {
           if (found.state === "opening") givingUp.set(found.terminalId, "Cairn restarted");
           later(found.terminalId, WATCH_MS);

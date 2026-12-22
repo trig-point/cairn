@@ -216,6 +216,11 @@ Opening and typing need the operator who clicked. After that the run is the perm
 after its run was given up is closed. A close answered `not-found` is not repeated, and the run says
 "Close this terminal in Herdr".
 
+A run's output, at most 4 KB, is kept in a database file of its own (`<state>.operator-ask-output`,
+0600) that no backup copies. Only a live operator reads it, with `operator.ask.output` (`askId`); no
+ask detail and no lane reply carries it. It is removed when the ask is answered or withdrawn, and
+output that arrives after that is not stored. A start removes what a crash left behind.
+
 `pane.input`, `pane.keys`, `pane.read`, `pane.resize`, `pane.close` and `connector.observe.open`
 MAY carry `expectedTerminalId`. The connector SHALL NOT use a pane that holds another terminal and
 refuses with `not-found`. Close, resize, read and observe check with Herdr each time; input and keys

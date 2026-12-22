@@ -10,6 +10,7 @@ import {
   type AskOperation, type DirectorSnapshot, type OperatorAsk, type OperatorAskRequestMessage, type OperatorAskResultMessage, type ErrorMessage,
 } from "@cairn/contract";
 import { TERMINAL_RUN_COMMAND_CHARACTERS } from "@cairn/contract/fleet";
+import { openAskOutputs, removeOutput } from "./ask-output.ts";
 import { ASK_RUNS_SCHEMA, latestRun, runView, type AskRun } from "./ask-run-store.ts";
 import { askTransaction } from "./ask-transaction.ts";
 import type { AdmittedCredential } from "@cairn/contract/fleet-revocation";
@@ -278,6 +279,7 @@ type AskDisposition = AskHandler & {
   close(): void;
   disconnect(context: RouterHandlerContext): void;
   openDatabase: () => DatabaseSync | undefined;
+  openOutputs: () => DatabaseSync | undefined;
   readDirectorDesignation: () => DirectorDesignation | null;
   postInboxAsk(machine: string, owner: string, paneId: string, operation: Extract<AskOperation, { action: "post" }>): string | undefined;
 };
@@ -285,7 +287,7 @@ type AskDisposition = AskHandler & {
 type AskHandler = Extract<RouterDispositionTable[OperatorAskRequestMessage["type"]], { kind: "handler" }>;
 
 export function operatorAskDisposition(path: string, browserOrigin: string | undefined, hosted = true, delivery?: AskDelivery, review?: ReviewRoundPort,
-  knowsMachine: KnowsMachine = () => false): AskDisposition {
+  knowsMachine: KnowsMachine = () => false, outputPath = `${path}.output`): AskDisposition {
   const origin = browserOrigin === undefined ? undefined : new URL(browserOrigin);
   const lifetime = new AbortController();
   const sending = new Set<string>();
@@ -293,6 +295,8 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
   let db: DatabaseSync | undefined;
   let closed = !hosted;
   const store = () => db ??= openAsks(path);
+  let outputs: DatabaseSync | undefined;
+  const outputStore = () => outputs ??= openAskOutputs(outputPath, store());
 
   const pendingReviews = new Set<string>();
   function flushReviewReceipts(): void {
@@ -447,6 +451,11 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     const link = origin === undefined ? null : new URL(`${OPERATOR_ASKS_PATH}/${operation.id}`, origin).href;
     const outcome = persistAsk(database, operation, { operator, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine }, sending);
     if ("code" in outcome) return fail(outcome.code, outcome.message);
+    // A settled ask keeps no output.
+    if (outcome.changed && outcome.ask.status !== "open") {
+      // The answer is committed, so it is still delivered. The next start removes what stays.
+      try { removeOutput(outputStore(), outcome.ask.id); } catch (error: unknown) { delivery?.onError(new Error("Ask output not removed", { cause: error })); }
+    }
     if (outcome.changed) dispatchAskAnswer(outcome.ask, operation.action === "retry");
     const ask = outcome.ask;
     const run = askRunFor(latestRun(database, ask.id), operator);
@@ -471,7 +480,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     return "code" in outcome ? outcome.message : undefined;
   }
 
-  return { kind: "handler", disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), readDirectorDesignation: () => closed ? null : readDesignation(store()), postInboxAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; }, handle(request, context) {
+  return { kind: "handler", disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), postInboxAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director") return handleDirector(request.requestId, operation, context);
     if (!isAnswerOperation(operation)) return handleAsk({ ...request, operation }, context);
