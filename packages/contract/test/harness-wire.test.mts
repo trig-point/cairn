@@ -25,6 +25,13 @@ void test("the harness report survives the hello and heartbeat parsers", () => {
   assert.deepEqual(parsedHeartbeat.type === "connector.heartbeat" ? parsedHeartbeat.harness : undefined, harness);
 });
 
+void test("an agy reading survives the parsers, and a report without one stays without one", () => {
+  const agy = { status: "read", value: { version: "1.6.1" }, source: "pane", path: "C:\\tools\\agy\\bin\\agy.exe", alternates: [] } satisfies HarnessCliReading;
+  const parsed = parseConnectorFrame(JSON.stringify({ ...hello, harness: { ...harness, agy } }));
+  assert.deepEqual(parsed.type === "connector.hello" ? parsed.harness?.agy : undefined, agy);
+  assert.equal("agy" in parseHarnessReport(harness), false);
+});
+
 void test("a bad field reads unknown and nothing a sender adds is passed on", () => {
   const parsed = parseHarnessReport({
     ...harness,
@@ -44,6 +51,8 @@ void test("a bad field reads unknown and nothing a sender adds is passed on", ()
 void test("a CLI's version output yields its version, and output with none yields nothing", () => {
   assert.equal(harnessVersionIn("2.1.296 (Claude Code)\n"), "2.1.296");
   assert.equal(harnessVersionIn("codex-cli 0.161.0\n"), "0.161.0");
+  // The exact stdout of `agy --version`, read from agy.exe on Windows.
+  assert.equal(harnessVersionIn("1.6.1\n"), "1.6.1");
   assert.equal(harnessVersionIn("codex-cli 0.162.0-alpha.3"), "0.162.0-alpha.3");
   assert.equal(harnessVersionIn("error: not logged in"), undefined);
   assert.equal(harnessVersionIn(""), undefined);

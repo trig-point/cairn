@@ -471,6 +471,7 @@ const harnessField = {
         claudeCode: harnessCliReadingField,
         codex: harnessCliReadingField,
         muse: { ...harnessCliReadingField, optional: true },
+        agy: { ...harnessCliReadingField, optional: true },
         codexConfig: harnessReadingField(harnessRevisionFields),
         routing: { kind: "object", fields: { claude: harnessRouteReadingField, codex: harnessRouteReadingField } },
       },
