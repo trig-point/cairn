@@ -58,6 +58,8 @@ export type Host = {
   readonly rows: readonly RepositoryRow[] | undefined;
   /** What the list answers from its second request on, when that differs. */
   readonly later?: readonly RepositoryRow[];
+  /** What every list reply says about the host still looking. */
+  readonly refreshing?: boolean;
   /** A repository with no entry is one the host refuses; a list of replies is given out in order, the last one kept. */
   readonly maps: Readonly<Record<string, RepositoryMapResponse | readonly RepositoryMapResponse[]>>;
   /** Layouts the host holds; a save adds to them. */
@@ -82,7 +84,7 @@ export async function serveHost(page: Page, host: Host): Promise<string[]> {
     }
     if (url.pathname === REPOSITORY_LIST_PATH) {
       const rows = asked.filter((entry) => entry === REPOSITORY_LIST_PATH).length > 1 ? host.later ?? host.rows : host.rows;
-      return rows === undefined ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: { repositories: rows, refreshing: false } });
+      return rows === undefined ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: { repositories: rows, refreshing: host.refreshing ?? false } });
     }
     const replies = [host.maps[repository ?? ""] ?? []].flat();
     const reply = replies[Math.min(asked.filter((entry) => entry === asked.at(-1)).length, replies.length) - 1];
