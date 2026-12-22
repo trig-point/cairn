@@ -340,7 +340,8 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
   - Done (agent-config #644 merged, 8b4599d48).
 - [x] 8.5 CAI-6236 agent-config: delete lane-start.mts and its tests (depends on: 8.4, 8.7)
   - Done (agent-config #667 merged, fbeb5b5d2).
-- [ ] 8.6 CAI-6237 Source cut: Cairn drops what it kept only for agent-config's lane-start.mts (depends on: 8.5)
+- [x] 8.6 CAI-6237 Source cut: Cairn drops what it kept only for agent-config's lane-start.mts (depends on: 8.5)
+  - Standard. Done in the pull request that ticked this row.
 - [x] 8.7 CAI-6301 The connector sets CAIRN_AGENT_KIND and CLAUDE_CODE_AUTO_COMPACT_WINDOW at agent.start (depends on: 8.10)
   - Standard. Done (cairn #9 merged, 6e1aa2c2e). lane-start.mts sets the kind today, so 8.5 deletes it only after the connector sets it. The connector does not set CAIRN_PARENT_AGENT_ID: the roster owns the parent, and the two agent-config hooks that read the variable work without it.
 - [x] 8.8 CAI-6302 agent-config: lane-start.mts sets the same compaction window as the connector until it is deleted
@@ -539,7 +540,7 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
     { "task": "8.13", "ticket": "CAI-5556", "noPr": null, "dependsOn": ["8.11", "8.12"], "complexity": "judgment", "gate": "none" },
     { "task": "8.14", "ticket": "CAI-6560", "noPr": null, "dependsOn": ["8.12"], "complexity": "standard", "gate": "none" },
     { "task": "8.15", "ticket": "CAI-6561", "noPr": null, "dependsOn": ["8.13"], "complexity": "standard", "gate": "none" },
-    { "task": "8.16", "ticket": "CAI-6573", "noPr": null, "dependsOn": ["8.14"], "complexity": "mechanical", "gate": "none" },
+    { "task": "8.16", "ticket": "CAI-6573", "noPr": null, "dependsOn": ["8.14"], "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6004", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6214", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-6215", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
