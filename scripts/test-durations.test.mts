@@ -48,3 +48,24 @@ void test("captured package and web markers preserve owning jobs and measured se
     assert.deepEqual(parseCompletedFiles(`##[group]@cairn/fleet-settings test\n${logs[0]!.lines[0]!.replace("@cairn/fleet-settings:test: ", "")}`), parseCompletedFiles(logs[0]!.lines[0]!));
   }
 });
+function withoutMarkers(name: string): DurationInput {
+  const source = input(name);
+  const job = source.runs[0]!.attempts[0]!.jobs.find((entry) => entry.name === name)!;
+  source.runs[0]!.logs.find((entry) => entry.job_id === job.id)!.text = "No reporter output";
+  return source;
+}
+const measurementOf = (source: DurationInput, name: string) => buildDurations(source).durations.provenance.coverage.find((entry) => entry.job === name)!.measurement;
+void test("the typecheck leg of build-test-rest needs no test file markers", async () => {
+  const name = "build-test-rest (typecheck)";
+  assert.equal(measurementOf(withoutMarkers(name), name), "not-a-test-job");
+  let message = "";
+  await durationsCommand(() => Promise.resolve(withoutMarkers(name)), () => {}, (error) => { message = error; });
+  assert.ok(!message.includes(name), message);
+});
+void test("the test leg of build-test-rest without test file markers stays unmeasured", async () => {
+  const name = "build-test-rest (test)";
+  assert.equal(measurementOf(withoutMarkers(name), name), "unmeasured");
+  let message = "";
+  assert.equal(await durationsCommand(() => Promise.resolve(withoutMarkers(name)), () => {}, (error) => { message = error; }), 1);
+  assert.ok(message.includes(name), message);
+});

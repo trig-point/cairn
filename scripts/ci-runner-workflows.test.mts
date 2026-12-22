@@ -15,6 +15,8 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { parse } from "yaml";
 import {   selectPlatforms } from "./ci-package-selection.mts";
+import { checkCiResult } from "./ci-result.mts";
+import { requestedParts, REST_PARTS, turboRuns } from "./ci-test-selection.mts";
 import { parseNightlyEntries, readNightlyEntries, selectTestFiles } from "./ci-nightly-selection.mts";
 import {   shouldRunNightly } from "./ci-nightly-run.mts";
 import { packageTestOptions, readTestConcurrency, readTestTimeout } from "./run-package-tests.mts";
@@ -358,6 +360,52 @@ void test("pull_request workflows use only GitHub-hosted runners and no workflow
     assertPublicWorkflowSecurity(name, source, workflow);
   }
 });
+
+void test("build-test-rest splits tests and typecheck into two legs without dropping a step or a package", async () => {
+  const job = (await readWorkflow("ci.yml")).workflow.jobs["build-test-rest"]!;
+  assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { part: [...REST_PARTS] } });
+  const gate = job.steps.find(step => step.name === "Test and typecheck selected packages")!;
+  assert.equal(gate.run, "node scripts/ci-test-selection.mts --run --only=${{ matrix.part }}");
+  const cache = job.steps.find(step => step.name === "Cache Turbo build outputs")!;
+  assert.match(String(cache.with?.key), /matrix\.part/u);
+  const restoreKeys = String(cache.with?.["restore-keys"]).trim().split("\n");
+  assert.deepEqual(restoreKeys.map(key => key.includes("matrix.part")), [true, false, false, true, false, false]);
+
+  const legsRunning = (packages: string[]) => Object.fromEntries(job.steps.map(step => [step.name ?? step.uses!.split("@")[0]!, REST_PARTS.filter(part => {
+    const outcome = packages.length === 0 ? "skipped" : "success";
+    return evaluateCondition(step.if ?? "${{ true }}", { matrix: { part }, env: { CI_SELECTION: JSON.stringify({ packages }) }, steps: { test_packages: { outcome, outputs: packages.length === 0 ? {} : { mode: "full" } } } });
+  }).join(" ")]));
+  const selected = legsRunning(["@cairn/web"]);
+  for (const name of ["Install", "actions/setup-dotnet", "Build packages before tests", "Test and typecheck selected packages"]) assert.equal(selected[name], "test typecheck", name);
+  for (const name of ["Rebuild and compare Windows atomic assets", "Contract generated-artifact drift", "Static web build assertion", "Web boundary red proofs"]) assert.equal(selected[name], "typecheck", name);
+  for (const name of ["Check coverage reports", "Upload coverage reports", "Report unfinished package test files", "Send test file durations to Grafana"]) assert.equal(selected[name], "test", name);
+  assert.deepEqual(Object.entries(selected).filter(([, legs]) => legs === "").map(([name]) => name), ["Report unselected packages"]);
+  const empty = legsRunning([]);
+  assert.equal(empty["Report unselected packages"], "test typecheck");
+  assert.equal(empty["Test and typecheck selected packages"], "");
+});
+
+void test("a package that only typechecks still reaches the typecheck leg", () => {
+  const packages = ["@cairn/core", "@cairn/web", "@cairn/journeys"];
+  const budget = { packages: 2, filesPerPackage: 2 };
+  const runs = (only: string) => turboRuns(packages, requestedParts(["--run", only]), budget).map(run => run.arguments_);
+  assert.deepEqual(runs("--only=typecheck"), [["typecheck", ...packages.map(name => `--filter=${name}`)]]);
+  assert.deepEqual(runs("--only=test").map(([task]) => task), ["test"]);
+  assert.deepEqual(turboRuns(packages, requestedParts(["--run"]), budget).map(run => run.arguments_[0]), ["test", "typecheck"]);
+  for (const bad of ["--only=", "--only=lint"]) assert.throws(() => requestedParts(["--run", bad]), /Unknown part/u);
+});
+
+for (const part of REST_PARTS) {
+  void test(`a failed or cancelled ${part} leg of build-test-rest fails ci-result`, async () => {
+    const job = (await readWorkflow("ci.yml")).workflow.jobs["build-test-rest"]!;
+    assert.ok((job.strategy?.matrix?.part as string[] | undefined)?.includes(part), `no ${part} leg`);
+    assert.equal(job["continue-on-error"], undefined);
+    assert.equal(job.steps.find(step => step.name === "Test and typecheck selected packages")!["continue-on-error"], undefined);
+    const passed = Object.fromEntries(["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"].map(name => [name, { result: "success" }]));
+    // GitHub reports a matrix job as failed or cancelled when any of its legs is.
+    for (const result of ["failure", "cancelled"]) assert.deepEqual(checkCiResult({ ...passed, "build-test-rest": { result } }), [`build-test-rest: ${result} (no skip reason)`]);
+  });
+}
 
 void test("platform paths select native suites without selecting ordinary PRs", () => {
   assert.deepEqual(selectPlatforms(["apps/web/src/main.ts", "packages/notify/src/index.ts"]), { windows: false, macos: false });

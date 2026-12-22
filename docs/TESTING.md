@@ -88,7 +88,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 | `route` | The PR is ready | The PR is a draft |
 | `build-test-cli` | `@cairn/cli` is selected | It is not selected |
 | `build-test-sidecar` | `@cairn/sidecar` is selected | It is not selected |
-| `build-test-rest` | Any package is selected. It builds the whole workspace, checks that generated contract files have not drifted, checks the static web build, and runs the web boundary red proofs. It runs package tests only for selected packages other than `cli`, `sidecar`, `web` and `journeys` | Nothing is selected (docs-only, or only `scripts/lane-allowlist.json` changed) |
+| `build-test-rest` | Any package is selected. It runs as two legs on separate runners, each of which builds the whole workspace. The `test` leg runs package tests for selected packages other than `cli`, `sidecar`, `web` and `journeys`, and checks their coverage reports. The `typecheck` leg typechecks every package in this job's selection (`cli` and `sidecar` are typechecked in their own jobs), checks that generated contract files have not drifted, checks the static web build, and runs the web boundary red proofs | Nothing is selected (docs-only, or only `scripts/lane-allowlist.json` changed) |
 | `web-tests` | `@cairn/web` is selected (so any change to `apps/web`, or to a package it depends on, such as `contract`), or any path starts with `packages/journeys/` | Neither is true |
 | `storybook` | Every ready PR; it builds Storybook's module graph and runs only the story tests that the changed files reach. Stylesheets, assets, config and package files run every story test | `STORYBOOK_CI` is `off` |
 | `checks` | Every ready PR | `CI_PILOT` is `on` (Fast CI runs these instead). On a docs-only PR it runs only the config guard and the install guide command test |
@@ -167,7 +167,7 @@ A PR pulls them into Windows when it changes a listed file, or a source file in 
 
 ## What each package tests
 
-Package tests run through `scripts/run-package-tests.mts` (node:test with a per-test timeout and a process guard) unless noted. On the Linux `build-test-*` jobs a package's `typecheck` runs in the same step as its tests; the macOS jobs run it as their own step first. The Windows PR job and the Windows nightly have no typecheck.
+Package tests run through `scripts/run-package-tests.mts` (node:test with a per-test timeout and a process guard) unless noted. In `build-test-cli` and `build-test-sidecar` a package's `typecheck` runs in the same step as its tests; `build-test-rest` runs it in its own leg; the macOS jobs run it as their own step first. The Windows PR job and the Windows nightly have no typecheck.
 
 | Package | Where the tests are | What they cover |
 |---|---|---|
