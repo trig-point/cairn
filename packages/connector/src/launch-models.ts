@@ -308,7 +308,7 @@ function agentRunContext(
   };
 }
 
-type SharedLookup = Readonly<{ lookup: AgentCliResolution; failure: BoundedRun | undefined }>;
+type SharedLookup = Readonly<{ lookup: AgentCliResolution; failure: BoundedRun | undefined; aborted: boolean }>;
 /** Lookups in flight, scoped as the resolver scopes its cache: the environment object and its PATH. */
 const runningLookups = new WeakMap<NodeJS.ProcessEnv, Map<string, Promise<SharedLookup>>>();
 
@@ -327,7 +327,7 @@ async function waitWithin(running: Promise<SharedLookup>, milliseconds: number, 
   }
 }
 
-/** Callers at the same time share one lookup. A starter's expiry is its own limit, so a joiner then asks again. */
+/** Callers at the same time share one lookup. A starter's deadline is its own, so a joiner then asks again; an abort ends them all. */
 async function shareLookup(environment: NodeJS.ProcessEnv, command: string, context: RunContext, remaining: () => number,
   lookUp: () => Promise<SharedLookup>): Promise<SharedLookup | undefined> {
   const paths = Object.keys(environment).filter(name => name.toUpperCase() === "PATH").map(name => environment[name]);
@@ -338,7 +338,7 @@ async function shareLookup(environment: NodeJS.ProcessEnv, command: string, cont
     const other = running.get(key);
     if (other === undefined) break;
     const shared = await waitWithin(other, remaining(), context);
-    if (shared === undefined || shared.failure?.kind !== "expired") return shared;
+    if (shared === undefined || shared.aborted || shared.failure?.kind !== "expired") return shared;
   }
   const own = lookUp().finally(() => { running.delete(key); });
   running.set(key, own);
@@ -373,7 +373,8 @@ function agentCommandRunner(
       return { exitCode: 2, stdout: "", stderr: "" };
     }, context.env, "login", windowsCacheEnvironment);
     try {
-      const lookUp = async (): Promise<SharedLookup> => ({ lookup: await resolveCli(kind), failure: lookupFailure });
+      const lookUp = async (): Promise<SharedLookup> =>
+        ({ lookup: await resolveCli(kind), failure: lookupFailure, aborted: context.signal?.aborted === true });
       const shared = windowsCacheEnvironment === undefined ? await lookUp()
         : await shareLookup(windowsCacheEnvironment, kind, context, () => Math.ceil(deadline - now()), lookUp);
       if (shared === undefined) return { kind: "expired" };
@@ -527,19 +528,10 @@ export class AgentCliPresenceProbe {
   readonly #installed: readonly ("claude" | "codex")[];
   readonly #readings: Partial<Record<SupportedAgentKind, "present" | "missing">> = {};
   #inFlight: Promise<void> | undefined;
-  readonly #stop = new AbortController();
-  /** Aborted by stop(), for any other probe that shares lookups and ends with the connector. */
-  public readonly stopSignal: AbortSignal;
 
   public constructor(options: AgentCliPresenceOptions) {
-    this.stopSignal = options.signal === undefined ? this.#stop.signal : AbortSignal.any([options.signal, this.#stop.signal]);
-    this.#options = { ...options, signal: this.stopSignal };
+    this.#options = options;
     this.#installed = options.installedAgentKinds ?? ["claude", "codex"];
-  }
-
-  /** Ends probes in flight, so none waits on or repeats a lookup during shutdown. */
-  public stop(): void {
-    this.#stop.abort();
   }
 
   public current(): AgentCliPresence | undefined {

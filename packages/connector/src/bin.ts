@@ -384,10 +384,9 @@ export async function buildConnector(
   const geminiGateway = connectorConfig.modelGateway?.gemini !== undefined;
   const serviceProbeOptions = { ...installedAgentLookup(installed, environment), geminiGateway, onDiagnostic };
   const probeOptions = { ...serviceProbeOptions, ...agentCli, geminiGateway, onDiagnostic };
+  const launchModelProbe = new LaunchModelProbe({ runCodex: runCodex ?? codexCatalogRunner(serviceProbeOptions), agy: probeOptions, onDiagnostic });
   const agentCliPresence = new AgentCliPresenceProbe({ ...probeOptions,
     ...(installed === undefined ? {} : { installedAgentKinds: installed }) });
-  const launchModelProbe = new LaunchModelProbe({ agy: probeOptions, onDiagnostic,
-    runCodex: runCodex ?? codexCatalogRunner({ ...serviceProbeOptions, signal: agentCliPresence.stopSignal }) });
   const startupProbes = Promise.allSettled([launchModelProbe.refresh(), agentCliPresence.refresh()]);
   const onLockCompromised = (error: Error): void => {
     const reason = `this process lost the node lock at ${connectorConfig.paths.stateRoot}: ${describeError(error)}`;
@@ -710,7 +709,7 @@ export async function buildConnector(
     }),
     launchModels: () => launchModelProbe.current(),
     readLaunchModels: () => launchModelProbe.reading(),
-    stopLaunchModels: () => { agentCliPresence.stop(); launchModelProbe.stop(); },
+    stopLaunchModels: () => launchModelProbe.stop(),
     agentCliPresence: () => agentCliPresence.current(),
     probeAgentCliPresence: (kind) => agentCliPresence.probe(kind),
     laneCredentials,
