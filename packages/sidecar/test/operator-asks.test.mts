@@ -1319,7 +1319,10 @@ void test("an ask and an answer keep the repository of the posting agent after i
   const inbox = askPost();
   const posted = [await send(ask), await send(answer)];
   assert.equal(disposition.postInboxAsk("member", "owner", "pane-poster", inbox), undefined);
-  assert.deepEqual([...posted, await send({ action: "get", id: inbox.id })].map(record => record.githubRepo), ["Owner/Name", "Owner/Name", "Owner/Name"]);
+  assert.deepEqual([...posted, await send({ action: "get", id: inbox.id })].map(record => record.githubRepo), ["Owner/Name", "Owner/Name", undefined]);
+  const { pane, ...paneless } = answer;
+  assert.equal(pane, "pane-poster");
+  assert.deepEqual(await send(paneless), posted[1], "a repeat without the pane returns the saved answer");
   source.emit(agentList([rawAgent("poster", { github_repo: "other/repo" })]));
   assert.deepEqual([await send(ask), await send(answer)], posted, "a replay after the move is the same post");
   const updated = await send({ action: "update", id: ask.id, body: "Still #157" });
@@ -1327,6 +1330,14 @@ void test("an ask and an answer keep the repository of the posting agent after i
   const answered = await send({ action: "answer", id: ask.id, updatedAt: updated.updatedAt, answer: "Yes" }, operatorCaller);
   assert.deepEqual([updated, answered, await send({ action: "get-answer", id: answer.id })].map(record => record.githubRepo),
     ["Owner/Name", "Owner/Name", "Owner/Name"]);
+});
+
+void test("an agent relaunched without a checked repository posts none", async context => {
+  const { source, send } = await repositoryHost(context, [rawAgent("poster", { github_repo: "owner/name" })]);
+  const posted = async () => [await send(askPost("pane-poster")), await send(answerPost("pane-poster"))].map(record => record.githubRepo);
+  assert.deepEqual(await posted(), ["owner/name", "owner/name"]);
+  source.emit(agentList([rawAgent("poster")]));
+  assert.deepEqual(await posted(), [undefined, undefined]);
 });
 
 void test("an ask and an answer have no repository unless a live posting agent had a checked one", async context => {

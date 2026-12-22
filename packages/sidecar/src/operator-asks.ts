@@ -621,7 +621,9 @@ function postAsk(db: DatabaseSync, { id, crew, title, body, options, pane, ticke
   const choices = verified === undefined ? options : [...new Set([APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, ...options])];
   if (!askSchema.shape.options.safeParse(choices).success) return { code: "validation-failed", message: "Too many review options" };
   const now = new Date().toISOString();
-  const ask: StoredAsk = { id, machine, owner, postHash, crew, title, body, options: choices, ...(ticket === undefined ? {} : { ticket }), ...repositoryField(bound?.githubRepo),
+  const ask: StoredAsk = { id, machine, owner, postHash, crew, title, body, options: choices, ...(ticket === undefined ? {} : { ticket }), 
+    // A pane-less post came through the inbox: its pane is the director's, and the text is the sender's.
+    ...repositoryField(pane === undefined ? undefined : bound?.githubRepo),
     ...(verified === undefined ? {} : { reviewRound: verified.reviewRound, reviewAnswers, reviewDestination: verified.destinationDigest }),
     status: "open", createdAt: now, updatedAt: now, answer: null, target,
     deliveryPane: target?.paneId, deliveryAgent: target?.name };

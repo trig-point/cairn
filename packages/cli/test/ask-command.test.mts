@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { type OperatorAnswer, type OperatorAsk, type OperatorAskRequestMessage, type ServerMessage } from "@cairn/contract";
+import { type ErrorMessage, type OperatorAnswer, type OperatorAsk, type OperatorAskRequestMessage, type ServerMessage } from "@cairn/contract";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
@@ -192,11 +192,12 @@ void test("an ask waits out a restarting plane, keeps its id, and never resends 
   assert.deepEqual([opens, sent, errors], [1, ["operator.ask.request"],
     ["cairn ask: plane connection closed (1012)", `Post unconfirmed. Retry with the same input and --id ${id}.`]]);
 });
-void test("answer post sends the Herdr pane and posts again without it only to a host that refuses the pane", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
-  let refusal: string | undefined;
+void test("answer post sends the Herdr pane and posts again once without it after any refusal", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  let refusal: Pick<ErrorMessage, "code" | "message"> | undefined;
+  let refusesBoth = false;
   const { plane, root } = await lanePlane(context, { askReplies: ({ requestId, operation }) => {
     if (operation.action !== "post-answer") return [];
-    if (refusal !== undefined && operation.pane !== undefined) return [{ type: "error", requestId, code: "validation-failed", message: refusal }];
+    if (refusal !== undefined && (refusesBoth || operation.pane !== undefined)) return [{ type: "error", requestId, ...refusal }];
     const { id, crew, title, question, body } = operation;
     return [{ type: "operator.ask.result", requestId, result: { kind: "answer", link: `https://host/operator-answers/${id}`,
       answer: { id, crew, title, question, body, machine: REMOTE_NODE, createdAt: new Date(0).toISOString(), readAt: null } } }];
@@ -207,22 +208,44 @@ void test("answer post sends the Herdr pane and posts again without it only to a
   const errors = context.mock.method(console, "error", () => undefined);
   const id = "6f1d2c3b-4a59-4e6d-8c7b-0a1b2c3d4e5f";
   const post = ["post", "--crew", "build", "--title", "Status", "--question", "Where?", "--body-file", body, "--id", id];
-  async function run(pane: string | undefined, hostRefusal?: string) {
+  const inherited = process.env.HERDR_PANE_ID;
+  context.after(() => {
+    if (inherited === undefined) delete process.env.HERDR_PANE_ID;
+    else process.env.HERDR_PANE_ID = inherited;
+  });
+  async function run(pane: string | undefined, hostRefusal?: typeof refusal, open?: OpenPlaneConnection) {
     refusal = hostRefusal;
     if (pane === undefined) delete process.env.HERDR_PANE_ID;
     else process.env.HERDR_PANE_ID = pane;
     const before = plane.received.length;
-    const code = await runAskCommand(post, undefined, "answer");
+    const code = await runAskCommand(post, undefined, "answer", open === undefined ? {} : { open });
     return [code, plane.received.slice(before).flatMap(message => message.type === "operator.ask.request" && message.operation.action === "post-answer"
       ? [message.operation.pane ?? "no pane"] : [])];
   }
   assert.deepEqual(await run(" pane-caller "), [0, ["pane-caller"]]);
   assert.deepEqual(await run("  "), [0, ["no pane"]]);
   assert.deepEqual(await run(undefined), [0, ["no pane"]]);
-  assert.deepEqual(await run("pane-caller", 'Unrecognized key: "pane"'), [0, ["pane-caller", "no pane"]], "an older host");
-  assert.equal(logs.mock.calls.at(-1)?.arguments[0], `https://host/operator-answers/${id}`);
+  const refusals: readonly NonNullable<typeof refusal>[] = [
+    { code: "validation-failed", message: 'Unrecognized key: "pane"' },
+    { code: "unauthorized", message: "Operator sign-in required" },
+    { code: "unauthorized", message: "Terminal record unreadable" },
+  ];
+  for (const hostRefusal of refusals) {
+    assert.deepEqual(await run("pane-caller", hostRefusal), [0, ["pane-caller", "no pane"]], hostRefusal.message);
+    assert.equal(logs.mock.calls.at(-1)?.arguments[0], `https://host/operator-answers/${id}`);
+  }
   assert.equal(errors.mock.callCount(), 0);
-  assert.deepEqual(await run("pane-caller", "Too many unread answers"), [1, ["pane-caller"]], "another refusal is final");
+  refusesBoth = true;
+  assert.deepEqual(await run("pane-caller", { code: "validation-failed", message: "Too many unread answers" }), [1, ["pane-caller", "no pane"]]);
+  assert.equal(errors.mock.calls.at(-1)?.arguments[0], "cairn answer: Too many unread answers", "the second reply is the result");
+  const sent: string[] = [];
+  const dropped: OpenPlaneConnection = async (endpoint, signal) => {
+    const opened = await openPlaneConnection(endpoint, signal);
+    return { ...opened, send: message => { sent.push(message.type); },
+      waitFor: () => Promise.reject(new PlaneConnectionError("plane connection closed (1012)", { close: 1012 })) };
+  };
+  assert.equal((await run("pane-caller", undefined, dropped))[0], 1);
+  assert.deepEqual(sent, ["operator.ask.request"], "a lost connection is not a refusal");
 });
 function receiptHost(statuses: Map<string, OperatorAsk["status"]>) {
   const asks = new Map<string, OperatorAsk>();

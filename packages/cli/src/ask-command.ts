@@ -218,9 +218,8 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
           return connection.waitFor(message => {
           if (!("requestId" in message) || message.requestId !== frame.requestId) return undefined;
           if (message.type === "error") {
-            // A host from an older release refuses the whole answer for its pane, and saves nothing.
-            if (operation.action === "post-answer" && "pane" in frame.operation && message.code === "validation-failed" &&
-                message.message === 'Unrecognized key: "pane"') return "older-host" as const;
+            // The pane only finds the repository, so a host that refuses it still gets the answer.
+            if (frame.operation.action === "post-answer" && frame.operation.pane !== undefined) return "refused-with-pane" as const;
             if (message.code !== "internal") retryId = undefined;
             if (request.data.operation.action === "post" && request.data.operation.pane === undefined &&
                 message.code === "validation-failed" && message.message === "Posting pane required") {
@@ -232,14 +231,13 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
           return undefined;
           }, replySignal, history.length);
         };
-        let reply = await exchange(request.data);
-        if (reply === "older-host" && operation.action === "post-answer") {
-          const { pane, ...paneless } = operation;
-          void pane;
-          reply = await exchange({ ...request.data, operation: paneless });
+        let frame = request.data;
+        for (;;) {
+          const answered = await exchange(frame);
+          if (answered !== "refused-with-pane") return answered;
+          // Serializing drops the undefined key, and the next refusal is final.
+          frame = { ...frame, operation: { ...frame.operation, pane: undefined } };
         }
-        if (reply === "older-host") throw new Error("Unrecognized key: \"pane\"");
-        return reply;
       } finally { connection.close("terminate"); }
     });
     console.log(replyLine(request.data.operation.action, reply, deliveryOnly));
