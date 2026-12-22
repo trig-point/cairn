@@ -175,7 +175,7 @@ export class TerminalProtection {
   public requestRefusal(message: ClientMessage, context: RouterHandlerContext): PaneRefusal | undefined {
     if (isLiveOperator(context)) {
       if (message.type === "agent.feed.subscribe") {
-        for (const row of this.#options.record.rows() ?? []) void this.reconcile(row.nodeId);
+        for (const nodeId of new Set(this.#options.record.rows()?.map((row) => row.nodeId))) void this.reconcile(nodeId);
       }
       return undefined;
     }
@@ -275,7 +275,7 @@ export class TerminalProtection {
         const { settlement } = await outcome.settled;
         if (settlement.outcome === "ok") record.applyList(asked, startedAt, settlement.result);
         else if (settlement.outcome === "unsupported") reportFailure(`Update Cairn on ${nodeId}`);
-        else reportFailure(settlement.outcome === "unknown" ? settlement.cause : String(settlement.reason));
+        else reportFailure(settlement.outcome === "unknown" ? settlement.cause : reasonCode(settlement.reason));
       }
     } catch (error: unknown) {
       reportFailure(causeOf(error));
@@ -285,6 +285,9 @@ export class TerminalProtection {
     if (again) await this.reconcile(nodeId);
   }
 }
+
+/** A connector's refusal reason is a code, or an object that carries one. */
+const reasonCode = (reason: unknown): string => typeof reason === "string" ? reason : (reason as { code: string }).code;
 
 /** Whether a message names a pane at all, whether or not the name resolves. */
 function namesAPane({ paneId, sessionId, occurrenceId, agentId, parentAgentId, senderRef, operation }: PaneNames): boolean {

@@ -105,7 +105,7 @@ void test("a queued write or ask answer to a terminal's pane is refused as it is
 
 void test("the list goes out once the machine acknowledges its fence", async (context) => {
   const { record, feed, diagnostics } = world(context);
-  const replies = [{ outcome: "unsupported" }, { outcome: "ok", result: { terminals: [listed], panes: [] } }];
+  const replies = [{ outcome: "unsupported" }, { outcome: "refused", reason: { code: "not-found" } }, { outcome: "ok", result: { terminals: [listed], panes: [] } }];
   const settled: Promise<unknown>[] = [];
   const dispatcher = {
     dispatch: (_node: string, action: string) => {
@@ -132,7 +132,10 @@ void test("the list goes out once the machine acknowledges its fence", async (co
   assert.equal(diagnostics.at(-1), `Terminal list on ${NODE} failed: Update Cairn on ${NODE}`);
   acknowledge();
   await passed();
-  assert.equal(settled.length, 2);
+  assert.equal(diagnostics.at(-1), `Terminal list on ${NODE} failed: not-found`);
+  acknowledge();
+  await passed();
+  assert.equal(settled.length, 3);
   assert.deepEqual(record.rows()?.map((row) => row.state), ["open"]);
 });
 
@@ -197,7 +200,7 @@ void test("every identifier a client message can carry has a decision about pane
     const { fields, variants } = node as { fields?: object; variants?: Record<string, object> };
     for (const group of [fields ?? {}, ...Object.values(variants ?? {})]) {
       for (const name of Object.keys(group)) {
-        if (/(?:Id|Ids|Ref|Key|Token)$|^(?:id|pane|parent|target|sender|agent|session|ref|value|name|node)$/u.test(name)) found.add(name);
+        if (/(?:Id|Ids|Ref|Key|Token|Name|Pane)$|^(?:id|pane|parent|target|sender|agent|session|ref|value|name|node)$/u.test(name)) found.add(name);
       }
     }
     for (const child of Object.values(node)) walk(child);
@@ -215,6 +218,7 @@ void test("every identifier a client message can carry has a decision about pane
     questionId: "a question of the agent the sessionId names", id: "an ask or inbox entry", itemId: "a transcript item of the named session",
     reportId: "an inbox report", saveId: "a corpus save", storeId: "a corpus store", rootId: "a directory root",
     canonicalNodeId: "the corpus machine", memberIds: "rail group members, no pane action",
+    agentName: "confirms the agent the agentId and paneId name", checkPane: "a yes or no, names no pane",
   };
   assert.deepEqual([...found].sort(), Object.keys(decisions).sort());
 });
