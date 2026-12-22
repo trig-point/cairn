@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { corpusDocumentHref } from "@cairn/contract";
 import test, { after, before, type TestContext } from "node:test";
 import type { ReactNode } from "react";
 import { chromium, type Browser, type Page } from "playwright";
+import rehypeSanitize from "rehype-sanitize";
 
-import { codeSpanAddress, isGlossaryTerm } from "../src/features/chat/codeSpans.ts";
+import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "../src/features/chat/localLinks.ts";
+import { applyTextRules, type TextRule, type TreeNode } from "../src/features/chat/textRules.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
@@ -209,28 +212,79 @@ async function lastRequestId(page: Page): Promise<string> {
   return sent.at(-1)?.requestId ?? "";
 }
 
-const SHAPES: ReadonlyArray<readonly [text: string, isTerm: boolean]> = [
-  ["EBUSY", true], ["npm ci", true], ["worktree", true], ["git rebase", true], ["useEffect", true],
-  ["windowsHide", true], ["--strict", true], ["idempotent", true], ["ELK", true], ["WebSocket", true],
-  ["https://localhost/docs", false], ["\\\\.\\pipe\\example-ipc-0", false], ["$TMPDIR/example-ipc-0", false],
-  ["src/index.ts", false], ["index.ts", false], ["owner/repo", false], ["ABC-1234", false], ["9dc8a0ee3", false],
-  ["v22.23.4", false], ["42", false], ["38 agents across 5 machines", false], ["14 active · 24 waiting", false],
-  ["View on GitHub", false], ["git worktree prune", false], ["name@localhost", false], ["afa4298", false],
+const text = (value: string): TreeNode => ({ type: "text", value });
+const element = (tagName: string, children: TreeNode[], properties: Record<string, unknown> = {}): TreeNode => ({ type: "element", tagName, properties, children });
+const paragraph = (...children: TreeNode[]): TreeNode => ({ type: "root", children: [element("p", children)] });
+const sanitize = (tree: TreeNode): TreeNode => (rehypeSanitize as unknown as (schema: unknown) => (tree: TreeNode) => TreeNode)(CHAT_SANITIZE_SCHEMA)(tree);
+
+/** What the chat's rules and then its sanitizer make of the tree: every link, path and term, in document order. */
+function outcomes(tree: TreeNode): string[] {
+  rehypeLocalLinksAsText()(tree);
+  const found: string[] = [];
+  const visit = (node: TreeNode): void => {
+    const glossary = node.data?.["glossary"] as { term: string } | undefined;
+    if (node.tagName === "a") found.push(`link ${String(node.properties?.["href"])}`);
+    if (node.properties?.["dataChatPath"] !== undefined) found.push(`path ${String(node.properties["dataChatPath"])}`);
+    if (glossary !== undefined) found.push(`term ${glossary.term}`);
+    node.children?.forEach(visit);
+  };
+  visit(sanitize(tree));
+  return found;
+}
+
+type Row = readonly [where: "code" | "text", text: string, outcome: string];
+const definedRow = (value: string): Row => ["code", value, `term ${value}`];
+const plain = (value: string, where: Row[0] = "code"): Row => [where, value, ""];
+const address = (value: string): Row => ["code", value, `link ${value}`];
+const CORPUS_NOTE = "_global/example/report.md";
+
+const OUTCOMES: readonly Row[] = [
+  ...["EBUSY", "npm ci", "worktree", "git rebase", "useEffect", "windowsHide", "--strict", "idempotent", "ELK", "WebSocket"].map(definedRow),
+  address("https://localhost/docs"), address("http://localhost:4000/status"),
+  ...["\\\\.\\pipe\\example-ipc-0", "$TMPDIR/example-ipc-0", "src/index.ts", "index.ts", "owner/repo", "ABC-1234", "9dc8a0ee3",
+    "v22.23.4", "42", "38 agents across 5 machines", "14 active · 24 waiting", "View on GitHub", "git worktree prune", "name@localhost", "afa4298",
+    "javascript:alert(1)", "data:text/html,x", "ftp://localhost/x", "https://someone:secret@localhost/", "https://l\u043ecalhost/docs",
+    " https://localhost/docs", "https://localhost/docs "].map((value) => plain(value)),
+  ["code", "design.md", "path design.md"],
+  ["code", "docs/plan.md", "path docs/plan.md"],
+  ["code", CORPUS_NOTE, `path ${CORPUS_NOTE}`],
+  ["text", "see docs/plan.md now", "path docs/plan.md"],
+  ["text", CORPUS_NOTE, `link ${corpusDocumentHref(CORPUS_NOTE)}`],
+  ...["EBUSY", "design.md", "https://localhost/docs"].map((value) => plain(value, "text")),
 ];
 
-void test("only a code span that reads like a term gets the definition hover", () => {
-  assert.deepEqual(SHAPES.map(([text]) => [text, isGlossaryTerm(text)]), SHAPES);
+void test("each kind of agent text becomes what the ordered list says", () => {
+  assert.deepEqual(OUTCOMES.map(([where, value]) => {
+    const child = where === "code" ? element("code", [text(value)]) : text(value);
+    return [where, value, outcomes(paragraph(child)).join(", ")];
+  }), OUTCOMES);
 });
 
-const ADDRESS_SHAPES: ReadonlyArray<readonly [text: string, address: string | undefined]> = [
-  ["https://localhost/docs", "https://localhost/docs"], ["http://localhost:4000/status", "http://localhost:4000/status"],
-  ["javascript:alert(1)", undefined], ["data:text/html,x", undefined], ["ftp://localhost/x", undefined],
-  ["https://someone:secret@localhost/", undefined], ["https://l\u043ecalhost/docs", undefined],
-  [" https://localhost/docs", undefined], ["https://localhost/docs ", undefined],
-];
+void test("text that two rules match goes to the first", () => {
+  const marking = (tagName: string): TextRule => ({
+    kind: "parts",
+    in: "both",
+    find: (run) => Array.from(run.matchAll(/#\d+/gu), (match) => ({ start: match.index, end: match.index + match[0].length, node: element(tagName, [text(match[0])]) })),
+  });
+  const whole: TextRule = { kind: "span", wrap: (code) => element("kbd", [code]) };
+  const tree = paragraph(text("see #157 now"), element("code", [text("#158")]), element("code", [text("other")]));
+  applyTextRules(tree, [marking("abbr"), marking("cite"), whole]);
+  assert.deepEqual(tree, paragraph(text("see "), element("abbr", [text("#157")]), text(" now"),
+    element("code", [element("abbr", [text("#158")])]), element("kbd", [element("code", [text("other")])])));
+});
 
-void test("only a web address that opens as written becomes a link", () => {
-  assert.deepEqual(ADDRESS_SHAPES.map(([text]) => [text, codeSpanAddress(text)]), ADDRESS_SHAPES);
+void test("text inside a link or a fenced block is left alone", () => {
+  const inside = (): TreeNode[] => [text("docs/plan.md "), element("code", [text("EBUSY")]), element("code", [text("https://localhost/docs")])];
+  const tree = paragraph(element("a", inside(), { href: "https://localhost/shown" }), element("pre", [element("code", [text("npm ci")])]));
+  assert.deepEqual(outcomes(tree), ["link https://localhost/shown"]);
+});
+
+void test("a definition mark written as an element attribute does not survive", () => {
+  const forged = element("code", [text("not a term at all")], { dataGlossaryTerm: "forged", dataGlossaryContext: "forged" });
+  const tree = paragraph(forged);
+  rehypeLocalLinksAsText()(tree);
+  const code = sanitize(tree).children?.[0]?.children?.[0];
+  assert.deepEqual([code?.properties, code?.data], [{}, undefined]);
 });
 
 void test("hover opens the popover after 250 ms of continuous hover; leaving sooner opens nothing", () => withPage(async (page) => {
