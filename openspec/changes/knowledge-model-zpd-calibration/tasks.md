@@ -26,7 +26,7 @@
 
 ## 4. Consumption
 
-- [ ] 4.1 Write the calibrated-explanation contract into the global agent rules, and narrow the existing plain-terms rule to the `NO_DATA` case. Decide whether a recorder refusal is an exchange-only case in the explanation spec. The contract text stays in this change; its implementation ticket lives in trig-point/agent-config
+- [ ] 4.1 Write the calibrated-explanation contract into the global agent rules, and let it replace the existing plain-terms rule for explanations addressed to the operator; the plain-terms rule keeps names, tickets, briefs and every other reader. The spec settles an unrecorded correction: it holds for the exchange, and the operator is told. The contract text stays in this change; its implementation ticket lives in trig-point/agent-config
 - [ ] 4.2 Add the estimate read step to the four explain skills, gated on the artifact's audience rather than on which skill is running
 - [ ] 4.3 Adherence logging, reporting demonstrated consultations and stating that the denominator is unknown
 - [ ] 4.4 A manual command that opens the surface for the subject under discussion, running placement where it is unknown
