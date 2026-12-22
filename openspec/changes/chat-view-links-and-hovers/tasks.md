@@ -13,6 +13,8 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
   The connector adds the `owner/repo` it saved at the start to the agent's state, and leaves it out when it verified none or cannot match the agent to its start, as with Muse today. Contract, connector and sidecar only; 1.4 reads it on the page. Tests: a verified agent's state carries it, an unverified one's does not; an older peer on either side keeps working.
 - [ ] 1.3b Send each connected Linear workspace's team keys to the page
   The host reads the workspace's `urlKey` and every team key of each connection, at start, when a connection changes, and with Tracked Work's refresh. A live operator's page gets one list of key and workspace, without connection names. Tests: two connections give one list; more teams than one page of the answer all arrive; a key two workspaces share is marked shared; a connection with no workspace in the config uses the `urlKey` Linear gives; a failed read keeps the last list; while one connection has never been read, the list says it is incomplete; removing a connection drops its keys from the list.
+- [ ] 1.3c Send only the repository the current launch verified
+  The review of 1.3 found that a saved record keeps its repository when a later launch replaces its launch fields, so an agent registered again in another folder sends the old one. The repository is sent only for the launch that verified it; the resume check still reads the saved one. Lands before 1.4 and 3.2 use the field. Tests: a conversation registered again in another terminal sends none until that launch verifies one; a resume that verifies sends the new one; the resume check still reads the saved one; a later process in the same terminal on the host sends none.
 - [ ] 1.4 Link ticket keys, pull request numbers and commit hashes
   Three entries in the list from 1.2, using the repository from 1.3 and the team keys from 1.3b. The page keeps both in its own state and passes them to the renderer: both on Chat View, the team keys only on the Asks and Answers pages. Tests: each kind links to the right address in running text and in code text; a named repository wins; an unknown repository or team, a shared team key and an incomplete list stay plain text; `defaced` and `1234567` stay plain, `f373c26` and a full 40-character hash are links.
 
@@ -56,12 +58,13 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
     { "task": "1.2", "ticket": "CAI-6482", "noPr": null, "dependsOn": ["1.1"], "complexity": "standard", "gate": "none" },
     { "task": "1.3", "ticket": "CAI-6489", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "1.3b", "ticket": "CAI-6490", "noPr": null, "dependsOn": ["1.3"], "complexity": "standard", "gate": "none" },
-    { "task": "1.4", "ticket": "CAI-6483", "noPr": null, "dependsOn": ["1.2", "1.3b"], "complexity": "judgment", "gate": "none" },
+    { "task": "1.3c", "ticket": "CAI-6512", "noPr": null, "dependsOn": ["1.3"], "complexity": "standard", "gate": "none" },
+    { "task": "1.4", "ticket": "CAI-6483", "noPr": null, "dependsOn": ["1.2", "1.3b", "1.3c"], "complexity": "judgment", "gate": "none" },
     { "task": "2.1", "ticket": "CAI-6491", "noPr": null, "dependsOn": ["1.4"], "complexity": "judgment", "gate": "none" },
     { "task": "2.2", "ticket": "CAI-6492", "noPr": null, "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" },
     { "task": "2.3", "ticket": "CAI-6500", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-6493", "noPr": null, "dependsOn": ["1.3b"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.2", "ticket": "CAI-6494", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.2", "ticket": "CAI-6494", "noPr": null, "dependsOn": ["3.1", "1.3c"], "complexity": "judgment", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-6495", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6496", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-6497", "noPr": null, "dependsOn": ["2.2", "3.1", "4.1"], "complexity": "standard", "gate": "none" },
