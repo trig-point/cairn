@@ -251,6 +251,8 @@ export interface MachineFeed {
   actionCapabilities?: readonly string[];
   /** True when this machine's connector and this connection's sidecar both take prompt images. */
   promptAttachments?: boolean;
+  /** True when this machine's connector takes plain terminals. */
+  terminals?: boolean;
   /** Whether the machine's config allows a bypass spawn; absent when its connector cannot start one. */
   bypass?: "allowed" | "not-allowed";
   /** Absent until this machine's connector reports; a kind it could not list is absent too. */

@@ -586,6 +586,7 @@ function reduceFeedStatus(
       ? {}
       : { actionCapabilities: [...message.actionCapabilities] }),
     ...(message.promptAttachments === true ? { promptAttachments: true } : {}),
+    ...(message.terminals === true ? { terminals: true } : {}),
     ...(message.bypass === undefined ? {} : { bypass: message.bypass }),
     ...(message.launchModels === undefined ? {} : { launchModels: launchModelsOf(message.launchModels) }),
     ...agentPresenceField(message.agentCliPresence),

@@ -5,6 +5,7 @@ import type {
   AgentFeedStatusMessage,
   AgentStateMessage,
 } from "@cairn/contract";
+import { parseServerMessage } from "@cairn/contract";
 
 import {
   mapAgentStateMessage,
@@ -635,4 +636,15 @@ void test("machine command revisions survive unrelated statuses and clear explic
   snapshot = reduceFleetMessage(snapshot, { ...feedStatus("mac", "feed-available"), slashCommands: null }, secondObservedAt);
   assert.equal(snapshot.feeds.find((feed) => feed.machine === "mac")?.slashCommands, undefined);
   assert.deepEqual(snapshot.feeds.find((feed) => feed.machine === "remote")?.slashCommands, remoteCommands);
+});
+
+void test("a feed keeps the terminal support it was told of until the connection drops", () => {
+  const parsed = parseServerMessage({ type: "agent.feed.status", nodeId: "mac", status: "feed-available",
+    actionCapabilities: ["pane.input"], terminals: true });
+  assert.equal(parsed.type, "agent.feed.status");
+  const source = new LiveFleetSource({ now: () => firstObservedAt });
+  source.receive(parsed);
+  assert.equal(source.snapshot().feeds[0]?.terminals, true);
+  source.setTransportState("reconnecting");
+  assert.equal(source.snapshot().feeds[0]?.terminals, undefined);
 });
