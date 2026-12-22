@@ -3,6 +3,9 @@ import { canonicalBrowserOrigin, type CairnConfig } from "@cairn/contract/config
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import { readSettingsJson, replySettings, verifySettingsOperator } from "./settings-http.ts";
 
+/** How long a lookup's answer is kept, counted from when it arrived. */
+export const LOOKUP_ANSWER_KEPT_MS = 60_000;
+
 export type KeptScope = Readonly<{ holder: string; context: string }>;
 /** `dropped` turns true once the scope's holder is forgotten, after which the value must not be shown. */
 type KeptAnswer<Value> = Readonly<{ value: Value; readAt: number; dropped: () => boolean }>;

@@ -6,9 +6,6 @@ import type { AccessAssertionVerifier } from "./access/index.ts";
 import type { LinearTeamKeys } from "./linear-team-keys.ts";
 import { createOperatorLookupHandler, type KeptReads, type KeptScope } from "./operator-lookup.ts";
 
-/** How long an answer is kept, counted from when it arrived. */
-export const TICKET_ANSWER_KEPT_MS = 60_000;
-
 export type TicketRead =
   | Readonly<{ kind: "read"; ticket: LinearTicket }>
   | Readonly<{ kind: "not-found" }>

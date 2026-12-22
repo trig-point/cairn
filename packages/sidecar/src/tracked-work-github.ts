@@ -66,6 +66,8 @@ type PointsShare = "status" | "map";
 const SUB_SHARES: Readonly<Record<PointsShare, number>> = { status: STATUS_POINTS_SHARE, map: MAP_POINTS_SHARE };
 /** `refused` is terminal (no access, or a rejected credential generation); `deferred` is temporary (an unchecked row or an unreadable vault). */
 type Resolved = Readonly<{ kind: "ready"; token: string; generation: string }> | Readonly<{ kind: "refused" | "deferred"; reason: string }>;
+/** One owner's key as read from the vault, with the generation it was saved under. */
+export type ReadKey = Extract<Resolved, { kind: "ready" }>;
 export type AccessDecision = Readonly<{ kind: "allowed" }> | Exclude<Resolved, { kind: "ready" }>;
 type Fields = Record<string, unknown>;
 type OwnerState = Readonly<{ gated: GatedRead; access: Resolved }>;
@@ -140,6 +142,11 @@ export class GitHubMergeReader {
     return access.kind === "ready" ? { kind: "allowed" } : access;
   }
 
+  /** The owner's key for one `sendCall`, or why there is none. */
+  keyFor(owner: string): Promise<Resolved> {
+    return this.#resolveAccess(owner.toLowerCase());
+  }
+
   /** Reads one project's tasks.md at its repository's default branch, queued behind every other read. */
   readKeelFile(source: KeelSource, signal: AbortSignal): Promise<KeelFileRead> {
     const run = this.#tail.then(() => this.#readKeelFile(source, signal));
@@ -159,11 +166,12 @@ export class GitHubMergeReader {
    * so a repository refusal fails here and never latches the owner's merge reads. A rate limit or a rejected credential
    * still reaches the owner's shared gate.
    */
-  sendCall(owner: string, call: SingleCall, signal: AbortSignal, share?: PointsShare): Promise<SingleReply> {
+  sendCall(owner: string, call: SingleCall, signal: AbortSignal, share?: PointsShare, held?: ReadKey): Promise<SingleReply> {
     const key = owner.toLowerCase();
     return this.#inSlot(key, signal, async (): Promise<SingleReply> => {
       // Resolved inside the slot, so a credential rejected by the send ahead is not sent again.
-      const access = await this.#resolveAccess(key);
+      const access = held ?? await this.#resolveAccess(key);
+      if (held !== undefined && this.#deniedGeneration.get(key) === held.generation) return { failure: GITHUB_NO_ACCESS, record: true };
       if (access.kind !== "ready") return { failure: access.reason, record: access.kind === "refused" };
       const gated: GatedRead = { refusal: null };
       const refusal = this.#gateFor(key).admit(gated, () => signal.aborted ? "aborted" : this.#overBudget(key, 0, 0, share));
