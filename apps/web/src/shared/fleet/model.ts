@@ -35,7 +35,7 @@ export type AgentAssignment = "waiting" | "working" | "blocked" | "question" | "
 
 /**
  * Why an agent's input state is unknown (CAI-2040). The wire reasons come from the sidecar's
- * screen inference; inference-unavailable is the page's own, for a sidecar too old to infer.
+ * screen inference; inference-unavailable is the page's own, while it is not connected.
  */
 export type InputUnknownReason =
   | NonNullable<AgentStateMessage["unknownReason"]>

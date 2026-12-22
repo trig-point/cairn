@@ -2,7 +2,7 @@
 /*
  * Publication lag across the real boundaries (CAI-2069): git subprocesses against a scratch clone
  * and bare remote, the connector's reporter on a real uplink, the composed sidecar, a browser
- * socket at protocol 20 and 19, and the MCP reader in its own process on both sides of the fleet.
+ * socket at the newest protocol, and the MCP reader in its own process on both sides of the fleet.
  * Nothing here reads the operator's corpus: every path is under one scratch directory.
  */
 import assert from "node:assert/strict";
@@ -27,6 +27,8 @@ import { decodeSocketText, type MachineCredential } from "@cairn/contract/fleet"
 import {
   SIDECAR_AUTH_SUBPROTOCOL,
   SIDECAR_TOKEN_SUBPROTOCOL_PREFIX,
+  PROTOCOL_VERSION_MAX,
+  PROTOCOL_VERSION_MIN,
   SIDECAR_WEBSOCKET_PATH,
 } from "@cairn/contract/protocol";
 import { CORPUS_CONFIG_ENV, shortHostname } from "@cairn/corpus-core/corpus-write-guard";
@@ -242,7 +244,7 @@ async function openBrowser(versions: { min: number; max: number }): Promise<Brow
   };
 }
 
-/** Reads the sidecar's evidence at protocol 20 until `accept` takes it; polling is this smoke's wait on the collection event. */
+/** Reads the sidecar's evidence until `accept` takes it; polling is this smoke's wait on the collection event. */
 async function evidenceWhen(
   browser: Browser,
   what: string,
@@ -326,16 +328,13 @@ async function mcpBoth(step: string): Promise<{ member: CorpusPublicationState; 
   return { member, canonical };
 }
 
-let modern: Browser | undefined;
-let older: Browser | undefined;
+let page: Browser | undefined;
 try {
   connector.start();
-  modern = await openBrowser({ min: 19, max: 20 });
-  older = await openBrowser({ min: 19, max: 19 });
-  assert.equal(modern.version, 20);
-  assert.equal(older.version, 19);
+  page = await openBrowser({ min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX });
+  assert.equal(page.version, PROTOCOL_VERSION_MAX);
 
-  const first = await evidenceWhen(modern, "the first clean sample", (evidence) => evidence.kind === "sample" && evidence.result.kind === "clean");
+  const first = await evidenceWhen(page, "the first clean sample", (evidence) => evidence.kind === "sample" && evidence.result.kind === "clean");
   emit("baseline: clean and pushed", { evidence: first.evidence, afterMs: first.afterMs, derived: derived(first.evidence) });
   const baselineMcp = await mcpBoth("baseline");
   assert.equal(baselineMcp.member.state, "current");
@@ -344,17 +343,15 @@ try {
   // Check 1: a new file, not committed, reports lag dated by its modification time.
   await writeFile(join(authoring, "topics", "new.md"), "# new\n");
   const editedAt = Date.now();
-  const lag = await evidenceWhen(modern, "lag for the new file", (evidence) => evidence.kind === "sample" && evidence.result.kind === "lag");
+  const lag = await evidenceWhen(page, "lag for the new file", (evidence) => evidence.kind === "sample" && evidence.result.kind === "lag");
   emit("check 1: new file reads lag", { evidence: lag.evidence, afterMs: Date.now() - editedAt, derived: derived(lag.evidence) });
   assert.equal(lag.evidence.kind === "sample" && lag.evidence.result.kind === "lag" ? lag.evidence.result.basis : undefined, "file-time");
   const lagMcp = await mcpBoth("check 1");
   assert.equal(lagMcp.member.state, "lag");
   assert.equal(lagMcp.canonical.state, "lag");
   // Listings no longer carry the axis (CAI-3937); corpus.publication is how a page asks for it.
-  const oldAsk = await older.request({ type: "corpus.publication", canonicalNodeId: credential.nodeId });
-  const foreignAsk = await modern.request({ type: "corpus.publication", canonicalNodeId: "another-canonical" });
-  emit("check 1: protocol 19 against 20", { version19Ask: oldAsk, askNamingAnotherNode: foreignAsk });
-  assert.equal(oldAsk.code, "unknown-message-type");
+  const foreignAsk = await page.request({ type: "corpus.publication", canonicalNodeId: "another-canonical" });
+  emit("check 1: an ask naming another node", { askNamingAnotherNode: foreignAsk });
   assert.deepEqual(foreignAsk.evidence, { kind: "no-sample", reason: "report-foreign" });
   assert.equal(foreignAsk.canonicalNodeId, credential.nodeId);
 
@@ -362,8 +359,8 @@ try {
   await commitAll(authoring, "new file");
   await git(authoring, "push", "-q", "origin", "HEAD:main");
   const pushedAt = Date.now();
-  const idAtPush = sampleId((await evidenceWhen(modern, "any sample", (evidence) => evidence.kind === "sample")).evidence);
-  const afterPush = await evidenceWhen(modern, "current after the push", (evidence) => sampleId(evidence) > idAtPush && evidence.kind === "sample" && evidence.result.kind === "clean");
+  const idAtPush = sampleId((await evidenceWhen(page, "any sample", (evidence) => evidence.kind === "sample")).evidence);
+  const afterPush = await evidenceWhen(page, "current after the push", (evidence) => sampleId(evidence) > idAtPush && evidence.kind === "sample" && evidence.result.kind === "clean");
   const pushToCurrentMs = Date.now() - pushedAt;
   emit("check 2: push reads current", { evidence: afterPush.evidence, pushToCurrentMs, boundMs: PUSH_TO_CURRENT_BOUND_MS, derived: derived(afterPush.evidence) });
   assert.ok(pushToCurrentMs <= PUSH_TO_CURRENT_BOUND_MS, `push to current took ${String(pushToCurrentMs)} ms`);
@@ -379,8 +376,8 @@ try {
   await git(peer, "push", "-q", "origin", "HEAD:main");
   await git(authoring, "fetch", "-q", "origin");
   await git(authoring, "-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", "merge", "-q", "--no-ff", "--no-edit", "origin/main");
-  const idAtMerge = sampleId((await evidenceWhen(modern, "any sample", (evidence) => evidence.kind === "sample")).evidence);
-  const merged = await evidenceWhen(modern, "current after the local merge", (evidence) => sampleId(evidence) > idAtMerge && evidence.kind === "sample");
+  const idAtMerge = sampleId((await evidenceWhen(page, "any sample", (evidence) => evidence.kind === "sample")).evidence);
+  const merged = await evidenceWhen(page, "current after the local merge", (evidence) => sampleId(evidence) > idAtMerge && evidence.kind === "sample");
   emit("check 3: treesame local merge", {
     evidence: merged.evidence,
     derived: derived(merged.evidence),
@@ -392,19 +389,18 @@ try {
 
   // Check 4: a remote that cannot be read names its failure, and the axis recovers when it returns.
   await rename(remote, `${remote}.away`);
-  const idAtCut = sampleId((await evidenceWhen(modern, "any sample", (evidence) => evidence.kind === "sample")).evidence);
-  const failed = await evidenceWhen(modern, "the named remote failure", (evidence) => sampleId(evidence) > idAtCut && evidence.kind === "sample");
+  const idAtCut = sampleId((await evidenceWhen(page, "any sample", (evidence) => evidence.kind === "sample")).evidence);
+  const failed = await evidenceWhen(page, "the named remote failure", (evidence) => sampleId(evidence) > idAtCut && evidence.kind === "sample");
   emit("check 4: failed ls-remote", { evidence: failed.evidence, derived: derived(failed.evidence) });
   assert.equal(failed.evidence.kind === "sample" ? failed.evidence.result.kind : undefined, "failed");
   await mcpBoth("check 4");
   await rename(`${remote}.away`, remote);
-  const idAtRestore = sampleId((await evidenceWhen(modern, "any sample", (evidence) => evidence.kind === "sample")).evidence);
-  const restored = await evidenceWhen(modern, "current once the remote returns", (evidence) => sampleId(evidence) > idAtRestore && evidence.kind === "sample" && evidence.result.kind === "clean");
+  const idAtRestore = sampleId((await evidenceWhen(page, "any sample", (evidence) => evidence.kind === "sample")).evidence);
+  const restored = await evidenceWhen(page, "current once the remote returns", (evidence) => sampleId(evidence) > idAtRestore && evidence.kind === "sample" && evidence.result.kind === "clean");
   emit("check 4: remote restored", { evidence: restored.evidence, derived: derived(restored.evidence) });
   emit("report file", { path: join(stateRoot, PUBLICATION_REPORT_FILENAME) });
 } finally {
-  modern?.close();
-  older?.close();
+  page?.close();
   void connector.stop();
   await sidecar.close();
   await daemon.close();
