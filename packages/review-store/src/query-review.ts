@@ -8,7 +8,6 @@ import { readDisposition, isDispositionAction, isDispositionSeverity } from "./w
 import type { JudgeClock } from "./history-path.ts";
 import { hostJudgeClock, judgeLeaseAge, judgeLeaseMilliseconds } from "./judge-owner.ts";
 import { isPrNumber } from "./round/format.ts";
-import { holdsSkipLabels } from "./write-judge.ts";
 
 export function selectRepo(database: DatabaseSync, repo: string): readonly string[] {
   const result = resolveRepoSpellings(repo, [...storedRepoCounts(database).keys()]);
@@ -80,6 +79,10 @@ export function judgeClaimAge(recordedAt: string, now: string) {
   const ageSeconds = Math.max(0, Date.parse(now) - recordedMilliseconds) / 1000;
   if (Number.isNaN(ageSeconds)) throw new Error("judge run now must be a valid timestamp");
   return { ageSeconds, stale: ageSeconds > judgeLeaseMilliseconds / 1000 };
+}
+
+export function holdsSkipLabels(model: unknown, effort: unknown): boolean {
+  return model === "operator-skip" && effort === "none";
 }
 
 function judgeState(run: JudgeRun | undefined, now: string, lease?: ReturnType<typeof judgeLeaseAge>) {

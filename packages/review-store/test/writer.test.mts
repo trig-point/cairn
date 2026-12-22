@@ -1076,7 +1076,7 @@ function queryTool(reader: ReturnType<ReturnType<typeof fixture>["read"]>, round
   const reply = dispatchReviewHistoryTool({ name: "review_query", arguments: { roundId } }, store, timestamp);
   assert.equal(reply.outcome, "tool-result");
   return JSON.parse(reply.result.content[0]!.text as string) as {
-    judgeState: { latestRun: { model?: unknown; effort?: unknown } };
+    judgeState: { latestRun: Record<string, unknown> };
     findings: { routingProvenance: { judgeVersion: string } }[];
   }[];
 }
@@ -1117,7 +1117,7 @@ void test("leaves the model and effort off a settled or claimed skip run", (cont
     assert.equal(writer.writeJudge("member", claim(judgeOwner, true)).ok, true);
     if (settled) assert.equal(writer.writeJudge("member", skipJudge(judgeOwner)).ok, true);
     const [row] = queryTool(read(), input.correlationId);
-    const latestRun = row!.judgeState.latestRun as Record<string, unknown>;
+    const latestRun = row!.judgeState.latestRun;
     assert.deepEqual([latestRun.judgeRunId, latestRun.status], [judgeOwner.judgeRunId, status]);
     assert.deepEqual([Object.hasOwn(latestRun, "model"), Object.hasOwn(latestRun, "effort")], [false, false], status);
   }
