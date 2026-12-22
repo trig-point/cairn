@@ -226,14 +226,15 @@ const ref = (externalId: string, connectionId = "linear"): ExternalRef => ({ con
 const at = "2026-12-22T10:00:00.000Z";
 
 /** A real store holding one tracked project; each row says what it stores there. */
-function tracked(context: TestContext, stored: Readonly<{ keel?: string; link?: string; projectAbsent?: boolean; reopened?: boolean }>, connections = ["linear"]) {
+function tracked(context: TestContext, stored: Readonly<{ keel?: string; savedKeel?: string; link?: string; projectAbsent?: boolean; reopened?: boolean }>, connections = ["linear"]) {
   const directory = mkdtempSync(join(tmpdir(), "pull-request-lookup-"));
   const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"));
   assert.equal(opened.kind, "opened");
   if (opened.kind !== "opened") return assert.fail();
   const store = opened.store;
   context.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
-  assert.equal(store.register({ projectRef: ref("project-1"), words: "Ship", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
+  const savedKeel = stored.savedKeel === undefined ? {} : { keelSource: { repository: stored.savedKeel, changeId: "change" } };
+  assert.equal(store.register({ projectRef: ref("project-1"), words: "Ship", tier: "now", doneCheck: { kind: "merged-prs" }, ...savedKeel }).kind, "registered");
   const write = <Role extends EvidenceRole>(subject: ExternalRef, scope: RefreshScope & { role: Role }, snapshot: SourceSnapshot<Role> | null) => {
     const begun = store.beginRefresh(subject, scope, at);
     assert.equal(begun.kind, "begun");
@@ -277,9 +278,11 @@ void test("a Keel source or a completed ticket's pull request link allows its re
     linkOnly: allowed({ link: "Trig-Point/Cairn#7" }),
     another: allowed({ keel: "trig-point/other", link: "trig-point/other#7" }),
     reopened: allowed({ link: "trig-point/cairn#7", reopened: true }),
+    savedKeelAbsentProject: allowed({ savedKeel: "trig-point/cairn", projectAbsent: true }),
+    savedKeel: allowed({ savedKeel: "trig-point/cairn" }),
     absentProject: allowed({ keel: "trig-point/cairn", link: "trig-point/cairn#7", projectAbsent: true }),
     removedConnection: allowed({ keel: "trig-point/cairn", link: "trig-point/cairn#7" }, []),
-  }, { keelOnly: true, linkOnly: true, another: false, reopened: false, absentProject: false, removedConnection: false });
+  }, { keelOnly: true, linkOnly: true, another: false, reopened: false, savedKeelAbsentProject: false, savedKeel: true, absentProject: false, removedConnection: false });
 });
 
 const post = (body: string): RequestInit =>
