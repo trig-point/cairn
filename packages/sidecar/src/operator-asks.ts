@@ -10,6 +10,8 @@ import {
   type AskOperation, type DirectorSnapshot, type OperatorAsk, type OperatorAskRequestMessage, type OperatorAskResultMessage, type ErrorMessage,
 } from "@cairn/contract";
 import { TERMINAL_RUN_COMMAND_CHARACTERS } from "@cairn/contract/fleet";
+import { ASK_RUNS_SCHEMA, latestRun, runView, type AskRun } from "./ask-run-store.ts";
+import { askTransaction } from "./ask-transaction.ts";
 import type { AdmittedCredential } from "@cairn/contract/fleet-revocation";
 import { reviewRoundTarget, sendReviewReceipt, type ReviewRoundPort } from "./operator-review-round.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
@@ -60,17 +62,6 @@ const pageSize = 50;
 const maxOpen = 256;
 const maxUnread = 256;
 
-function askTransaction<Result>(db: DatabaseSync, run: () => Result): Result {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const result = run();
-    db.exec("COMMIT");
-    return result;
-  } finally {
-    if (db.isTransaction) db.exec("ROLLBACK");
-  }
-}
-
 function rebindAskOwner(db: DatabaseSync, ask: StoredAsk, owner: string): void {
   if (ask.owner === owner) return;
   // Review receipts still require the credential that verified the checkpoint.
@@ -96,7 +87,7 @@ export function openAsks(path: string): DatabaseSync {
       "CREATE TABLE IF NOT EXISTS answers (id TEXT PRIMARY KEY, position INTEGER NOT NULL UNIQUE, unread INTEGER NOT NULL, record TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS rail_groups (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS director_designation (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
-      "CREATE TABLE IF NOT EXISTS rail_group_imports (id TEXT PRIMARY KEY);" +
+      "CREATE TABLE IF NOT EXISTS rail_group_imports (id TEXT PRIMARY KEY);" + ASK_RUNS_SCHEMA +
       "CREATE INDEX IF NOT EXISTS review_pending ON asks (id) WHERE json_extract(record, '$.reviewReceipt') = 'pending'; COMMIT");
     migrateReviewClaims(db);
     return db;
@@ -190,6 +181,10 @@ function listAnswers(db: DatabaseSync, offset: number): OperatorAskResultMessage
   return { kind: "answers", unreadCount: unreadCount(db), nextOffset: total > offset + pageSize ? offset + pageSize : null,
     answers: rows.map(row => answerSummarySchema.parse(readAnswer(row.record))) };
 }
+
+/** Lanes get the state and the exit code; the note is for the operator. */
+const askRunFor = (run: AskRun | undefined, operator: boolean) =>
+  run === undefined ? undefined : runView(operator ? run : { ...run, note: undefined });
 
 const isAnswerOperation = (operation: AskOperation): operation is AnswerOperation =>
   operation.action === "post-answer" || operation.action === "get-answer" || operation.action === "open-answer" || operation.action === "list-answers";
@@ -454,7 +449,8 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     if ("code" in outcome) return fail(outcome.code, outcome.message);
     if (outcome.changed) dispatchAskAnswer(outcome.ask, operation.action === "retry");
     const ask = outcome.ask;
-    const detail = askSchema.parse({ ...ask, deliveryPane: ask.deliveryPane ?? ask.target?.paneId });
+    const run = askRunFor(latestRun(database, ask.id), operator);
+    const detail = askSchema.parse({ ...ask, run, deliveryPane: ask.deliveryPane ?? ask.target?.paneId });
     if (detail.directorDelivery?.delivery === "not-delivered" && delivery?.copiesCrew(ask.crew) !== true) {
       detail.directorDelivery.retryableDelivery = false;
     }

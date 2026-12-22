@@ -1,0 +1,419 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { serverMessageSchema, type ServerMessage } from "@cairn/contract";
+import { LANE_MESSAGE_TYPES } from "@cairn/contract/fleet";
+import { MachineAuthorityRegistry, type AuthorityDispatcherPort } from "../src/connector-uplink/machine-authority.ts";
+import { TerminalProtection, TerminalRecord } from "../src/terminal-record.ts";
+import { createTerminalOperator } from "../src/terminal-operator.ts";
+import { operatorAskDisposition } from "../src/operator-asks.ts";
+import { createAskRuns } from "../src/ask-run.ts";
+import type { RouterHandlerContext } from "../src/router/router.ts";
+
+const NODE = "member-a";
+const pane = { workspaceId: "w1", paneId: "p1", terminalId: "t1" };
+const command = { nodeId: NODE, folder: "/work/repo", text: "git push origin SECRET-COMMAND" };
+type Reply = Record<string, unknown>;
+type Sent = Readonly<{ action: string; payload: Record<string, unknown> }>;
+
+const ok = (result: object) => ({ outcome: "ok", cause: "reply", result });
+const lost = { outcome: "unknown", cause: "deadline" };
+const refused = (code: string) => ({ outcome: "refused", cause: "reply", reason: { code } });
+const sentLine = ok({ sent: true });
+const quiet = ok({ ended: false });
+const exitedWith = (exitCode: number) => ok({ ended: true, exitCode, output: "SECRET-OUTPUT" });
+const closedOk = ok({ alreadyGone: false });
+const gone = ok({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] });
+const settle = () => new Promise<void>((resolve) => { setImmediate(resolve); });
+
+/** One machine, one terminal record and one ask database, which outlive every restarted sidecar. */
+function world(context: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), "ask-run-"));
+  const cleanups: (() => void)[] = [];
+  context.after(() => {
+    for (const cleanup of cleanups.toReversed()) cleanup();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const sent: Sent[] = [];
+  const logs: string[] = [];
+  const replies = new Map<string, (Reply | Promise<Reply>)[]>();
+  const answer = (action: string, ...queued: (Reply | Promise<Reply>)[]) => { replies.set(action, [...replies.get(action) ?? [], ...queued]); };
+  const dispatcher: AuthorityDispatcherPort = {
+    dispatch: (_node, action, payload, options) => {
+      sent.push({ action, payload });
+      const reply = replies.get(action)?.shift() ?? lost;
+      options.onSent?.("r");
+      return Promise.resolve(reply).then((settled) => ({ requestId: "r", action, ...settled }) as never);
+    },
+    resolveMutations: () => undefined,
+    unresolvedMutations: () => [],
+  };
+  const clock = { now: 0 };
+
+  function start() {
+    const record = new TerminalRecord({ path: join(root, "terminals.sqlite"), diagnostics: () => undefined, nowMs: () => clock.now });
+    const authority = new MachineAuthorityRegistry({ dispatcher, sendOnControlLeg: () => true });
+    const feed = { subscribe: () => () => undefined, getRoster: () => [], locateSession: () => undefined, locateOccurrence: () => undefined } as never;
+    const protection = new TerminalProtection({ record, feed, authority, listDeadlineMs: 1_000, nowMs: () => clock.now,
+      holdsLiveOperator: (ownerId) => ownerId === "operator" && signedIn.value, diagnostics: () => undefined, timer: () => () => undefined });
+    authority.usePaneWriteCheck((nodeId, paneId, ownerId, action) => protection.writeAllowed(nodeId, paneId, ownerId, action));
+    const leg = {};
+    const connect = () => {
+      authority.controlAdmitted(NODE, leg);
+      authority.fenceAcknowledged(NODE, leg, { type: "connector.fence.ack", fence: authority.inspect(NODE).fence, legId: "leg", daemonGeneration: 1 });
+    };
+    connect();
+    const terminal = createTerminalOperator({ record, protection, authority, openDeadlineMs: 50, inputDeadlineMs: () => 20,
+      fenceTimer: () => () => undefined, nowMs: () => clock.now, monotonicNow: () => clock.now,
+      resolveFolder: (_node, path) => path === "/broken" ? Promise.reject(new Error("resolver broke")) : Promise.resolve({ absolutePath: path }) });
+    const asks = operatorAskDisposition(join(root, "asks.sqlite"), "https://127.0.0.1", true, undefined, undefined, () => true);
+    const timers = new Map<() => void, number>();
+    const runs = createAskRuns({ database: asks.openDatabase, record, protection, authority, terminal, deadlineMs: 50,
+      nowMs: () => clock.now, monotonicNow: () => clock.now, diagnostics: (message) => logs.push(message),
+      timer: (expire, delayMs) => {
+        const fire = () => { timers.delete(fire); expire(); };
+        timers.set(fire, delayMs);
+        return () => timers.delete(fire);
+      } });
+    protection.useRunHolds(runs);
+    let stopped = false;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      runs.close();
+      asks.close();
+      record.close();
+    };
+    cleanups.push(stop);
+
+    const call = async (handler: unknown, message: object, caller: object) => {
+      const frames: ServerMessage[] = [];
+      await (handler as { handle(message: unknown, context: unknown, at: number): unknown }).handle({ requestId: "r", ...message },
+        { nodeIdDefault: "host", version: 99, ownerId: "operator", ...caller,
+          send: (frame: ServerMessage) => { frames.push(serverMessageSchema.parse(frame)); } } as unknown as RouterHandlerContext, 0);
+      return frames.at(-1) as Reply & { result?: Reply & { run?: Reply; ask?: Reply }; message?: string };
+    };
+    const operatorCaller = { get operatorAuthenticated() { return signedIn.value; }, socketOpen: () => signedIn.value };
+    const lane = { operatorAuthenticated: false, laneNodeId: NODE, laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
+    const ask = (operation: object, caller: object = operatorCaller) => call(asks, { type: "operator.ask.request", operation }, caller);
+    const post = async (extra: object = { command }) => {
+      const id = randomUUID();
+      const reply = await ask({ action: "post", id, crew: "build", title: "Push?", body: "Run it.", options: [], ...extra }, lane);
+      return { id, updatedAt: String(reply.result!.ask!.updatedAt) };
+    };
+    const run = (posted: { id: string; updatedAt: string }, runId: string, caller: object = operatorCaller) =>
+      call(runs.dispositions["operator.ask.run"], { type: "operator.ask.run", askId: posted.id, runId, updatedAt: posted.updatedAt }, caller);
+    const state = async (id: string, caller: object = lane) => (await ask({ action: "get", id }, caller)).result!.ask!.run as Reply | undefined;
+    const type = async (recordId: string) => call(terminal.dispositions["terminal.keys"], { type: "terminal.keys", id: recordId, data: "ls" }, operatorCaller);
+    /** Fires every armed timer once and lets the work it starts finish. */
+    const tick = async () => {
+      for (const fire of [...timers.keys()]) fire();
+      await settle();
+    };
+    const delays = () => [...timers.values()];
+    const away = () => authority.legGone(NODE, leg);
+    const close = async (recordId: string) => call(terminal.dispositions["terminal.close"], { type: "terminal.close", id: recordId }, operatorCaller);
+    return { record, protection, authority, asks, runs, ask, post, run, state, type, close, tick, delays, away, connect, stop, operatorCaller };
+  }
+
+  const signedIn = { value: true };
+  const actions = () => sent.map(({ action }) => action);
+  const count = (action: string) => actions().filter((name) => name === action).length;
+  return { start, sent, actions, count, answer, clock, logs, signedIn };
+}
+
+/** A clicked run whose terminal opened and whose line was answered by `line`. */
+async function clicked(context: TestContext, line: Reply | Promise<Reply> = sentLine) {
+  const state = world(context);
+  const host = state.start();
+  state.answer("terminal.open", ok(pane));
+  state.answer("terminal.run", line);
+  const posted = await host.post();
+  const runId = randomUUID();
+  await host.run(posted, runId);
+  await settle();
+  const recordId = () => host.record.rows()?.[0]?.id ?? "no terminal";
+  return { ...state, host, posted, runId, recordId };
+}
+
+void test("CAI-6526: a clicked command is typed once, its exit code is stored and its terminal closed", async (context) => {
+  const state = await clicked(context);
+  const { host, posted, runId } = state;
+  assert.deepEqual(await host.state(posted.id), { id: runId, state: "running" });
+  const typed = state.sent.find((entry) => entry.action === "terminal.run")!.payload;
+  assert.deepEqual([typed.folder, typed.command, typed.paneId, typed.expectedTerminalId], [command.folder, command.text, "p1", "t1"]);
+  assert.match(String(typed.nonce), /^[A-Za-z0-9]{32}$/u);
+  state.answer("terminal.run.read", quiet, exitedWith(3));
+  state.answer("terminal.close", closedOk);
+  state.answer("terminal.list", gone);
+  await host.tick();
+  await host.tick();
+  assert.deepEqual(await host.state(posted.id), { id: runId, state: "exited", exitCode: 3 });
+  assert.deepEqual(state.actions(), ["terminal.open", "terminal.run", "terminal.run.read", "terminal.run.read", "terminal.close", "terminal.list"]);
+  assert.deepEqual([host.record.rows(), host.delays()], [[], []]);
+  const ask = (await host.ask({ action: "get", id: posted.id })).result!.ask!;
+  assert.deepEqual([ask.status, ask.updatedAt], ["open", posted.updatedAt], "a run changes nothing on the ask");
+  const stored = JSON.stringify(host.asks.openDatabase()!.prepare("SELECT * FROM ask_runs").all());
+  assert.doesNotMatch(stored, /SECRET/u);
+  assert.doesNotMatch(state.logs.join("\n"), /SECRET/u);
+  assert.match(state.logs.at(-1)!, new RegExp(`${posted.id}.*${NODE}.*exited.*3`, "u"));
+});
+
+void test("CAI-6526: only a live operator runs a command, and only an open unchanged ask that holds one", async (context) => {
+  const state = world(context);
+  const host = state.start();
+  const posted = await host.post();
+  assert.equal(LANE_MESSAGE_TYPES.has("operator.ask.run"), false);
+  const callers: [string, object][] = [
+    ["a lane", { laneNodeId: NODE, operatorAuthenticated: true }],
+    ["automation", { inputOrigin: "automation", operatorAuthenticated: true }],
+    ["the setup host", { setupHostCurrent: () => true, operatorAuthenticated: true }],
+    ["an ended sign-in", { accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "old", expiresAt: 0 } }],
+  ];
+  for (const [name, caller] of callers) assert.equal((await host.run(posted, randomUUID(), caller)).message, "Operator sign-in required", name);
+  const plain = await host.post({});
+  const changed = await host.post();
+  await host.ask({ action: "update", id: changed.id, body: "Run it now." }, { laneNodeId: NODE, laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true });
+  const answered = await host.post();
+  const answer = await host.ask({ action: "answer", id: answered.id, updatedAt: answered.updatedAt, answer: "Yes" });
+  const withdrawn = await host.post();
+  await host.ask({ action: "withdraw", id: withdrawn.id }, { laneNodeId: NODE, laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true });
+  assert.ok(answer.result);
+  const refusals: [string, { id: string; updatedAt: string }, string][] = [
+    ["no command", plain, "Ask has no command"],
+    ["changed", changed, "Ask changed. Review it again."],
+    ["answered", answered, "Ask is closed"],
+    ["withdrawn", withdrawn, "Ask is closed"],
+    ["unknown", { ...posted, id: randomUUID() }, "Ask not found"],
+  ];
+  for (const [name, target, message] of refusals) assert.equal((await host.run(target, randomUUID())).message, message, name);
+  await settle();
+  assert.deepEqual(state.actions(), []);
+});
+
+void test("CAI-6526: a second click joins the run, and a new run starts only after it ended", async (context) => {
+  const state = await clicked(context);
+  const { host, posted, runId } = state;
+  assert.equal((await host.run(posted, randomUUID())).result!.run!.id, runId, "another click while it runs");
+  assert.equal((await host.run(posted, runId)).result!.run!.id, runId, "the same click again");
+  state.answer("terminal.run.read", exitedWith(0));
+  state.answer("terminal.close", closedOk);
+  state.answer("terminal.list", gone);
+  await host.tick();
+  assert.equal((await host.run(posted, runId)).result!.run!.state, "exited", "the same click after the end");
+  assert.equal(state.count("terminal.open"), 1);
+  state.answer("terminal.open", ok({ ...pane, paneId: "p2", terminalId: "t2" }));
+  state.answer("terminal.run", sentLine);
+  const next = randomUUID();
+  assert.equal((await host.run(posted, next)).result!.run!.state, "opening");
+  await settle();
+  assert.deepEqual([state.count("terminal.open"), state.count("terminal.run"), (await host.state(posted.id))!.id], [2, 2, next]);
+});
+
+void test("CAI-6526: a line proven unsent ends the run as not started and closes its terminal", async (context) => {
+  const cases: [string, Reply, string][] = [
+    ["a shell without a line", ok({ sent: false, shell: "fish" }), "No command line for fish"],
+    ["busy", refused("busy"), "The shell was busy"],
+    ["not found", refused("not-found"), "Machine unavailable"],
+    ["an old Cairn", { outcome: "unsupported", cause: "reply", reason: {}, message: "Update Cairn on member-a" }, "Update Cairn on member-a"],
+  ];
+  for (const [name, line, note] of cases) {
+    const state = await clicked(context, line);
+    const { host, posted, runId } = state;
+    assert.deepEqual(await host.state(posted.id, host.operatorCaller), { id: runId, state: "not-started", note }, name);
+    assert.equal(state.count("terminal.close"), 1, name);
+    assert.equal((await host.state(posted.id))!.note, undefined, "a lane gets the state only");
+  }
+});
+
+void test("CAI-6526: a line that may have been typed is watched, never typed again, and typing stays refused", async (context) => {
+  const state = await clicked(context, lost);
+  const { host, posted, runId, recordId } = state;
+  assert.deepEqual(await host.state(posted.id), { id: runId, state: "sending" });
+  state.answer("terminal.run.read", quiet);
+  await host.tick();
+  assert.equal((await host.type(recordId())).message, "Terminal input not sent");
+  assert.equal(state.count("pane.input"), 0);
+  state.answer("terminal.run.read", exitedWith(0));
+  await host.tick();
+  assert.deepEqual([(await host.state(posted.id))!.state, state.count("terminal.run")], ["exited", 1]);
+});
+
+void test("CAI-6526: nothing types into a run's terminal before its line is out", async (context) => {
+  const line = Promise.withResolvers<Reply>();
+  const state = await clicked(context, line.promise);
+  const { host, recordId } = state;
+  assert.equal((await host.type(recordId())).message, "Terminal input not sent");
+  assert.equal(host.protection.writeAllowed(NODE, "p1", "operator", "pane.resize"), false);
+  assert.equal(state.count("pane.input"), 0);
+  line.resolve(sentLine);
+  await settle();
+  state.answer("pane.input", ok({ accepted: true }));
+  assert.equal((await host.type(recordId())).type, "terminal.keys.accepted", "a running command takes input");
+});
+
+void test("CAI-6526: the run closes its terminal after the page and the sign-in are gone, and does nothing else", async (context) => {
+  const state = await clicked(context);
+  const { host, posted } = state;
+  state.signedIn.value = false;
+  for (const action of ["pane.input", "terminal.run", "terminal.close"] as const) {
+    assert.equal(host.protection.writeAllowed(NODE, "p1", "ask-run", action), false, `${action} while the command runs`);
+  }
+  state.answer("terminal.run.read", exitedWith(0));
+  state.answer("terminal.close", lost);
+  await host.tick();
+  assert.equal(host.protection.writeAllowed(NODE, "p1", "ask-run", "terminal.close"), true);
+  for (const action of ["pane.input", "terminal.run"] as const) {
+    assert.equal(host.protection.writeAllowed(NODE, "p1", "ask-run", action), false, `${action} after the exit`);
+  }
+  assert.deepEqual(host.delays(), [5_000], "a failed close is tried again on the slow tick");
+  state.answer("terminal.close", closedOk);
+  state.answer("terminal.list", gone);
+  await host.tick();
+  assert.deepEqual([host.record.rows(), host.delays(), (await host.state(posted.id))!.state], [[], [], "exited"]);
+});
+
+void test("CAI-6526: a restart never types again, whatever the state it finds", async (context) => {
+  for (const [name, line, found, after] of [
+    ["sending", lost, "sending", "exited"],
+    ["running", sentLine, "running", "exited"],
+  ] as const) {
+    const state = await clicked(context, line);
+    state.host.stop();
+    state.signedIn.value = false;
+    const host = state.start();
+    host.runs.resume();
+    assert.equal((await host.state(state.posted.id))!.state, found, name);
+    state.answer("terminal.run.read", exitedWith(0));
+    state.answer("terminal.close", closedOk);
+    state.answer("terminal.list", gone);
+    await host.tick();
+    assert.deepEqual([(await host.state(state.posted.id))!.state, state.count("terminal.run"), state.count("terminal.open")], [after, 1, 1], name);
+  }
+});
+
+void test("CAI-6526: a terminal that opens after its run was given up is closed and never typed into", async (context) => {
+  for (const restart of [false, true]) {
+    const state = world(context);
+    let host = state.start();
+    const open = Promise.withResolvers<Reply>();
+    state.answer("terminal.open", restart ? open.promise : lost);
+    state.answer("terminal.list", ok({ terminals: [], panes: [] }));
+    const posted = await host.post();
+    await host.run(posted, randomUUID());
+    await settle();
+    if (restart) {
+      assert.equal((await host.state(posted.id))!.state, "opening");
+      host.stop();
+      host = state.start();
+      host.runs.resume();
+      await host.tick();
+    }
+    assert.equal((await host.state(posted.id))!.state, "not-started", `restart ${String(restart)}`);
+    const recordId = host.record.rows()![0]!.id;
+    state.answer("terminal.list", ok({ terminals: [{ id: recordId, ...pane }], panes: [] }), gone);
+    state.answer("terminal.close", closedOk);
+    await host.tick();
+    await host.tick();
+    assert.deepEqual([host.record.rows(), state.count("terminal.close"), state.count("terminal.run")], [[], 1, 0], `restart ${String(restart)}`);
+  }
+});
+
+void test("CAI-6526: a run that never started leaves typing to the operator", async (context) => {
+  const state = await clicked(context, refused("busy"));
+  state.answer("pane.input", ok({ accepted: true }));
+  assert.equal((await state.host.type(state.recordId())).type, "terminal.keys.accepted");
+});
+
+void test("CAI-6526: a machine that is away keeps the run, and a terminal that is gone ends it", async (context) => {
+  const state = await clicked(context);
+  const { host, posted } = state;
+  host.away();
+  await host.tick();
+  await host.tick();
+  assert.deepEqual([(await host.state(posted.id))!.state, state.count("terminal.run.read"), host.delays()], ["running", 0, [1_000]]);
+  host.connect();
+  state.answer("terminal.run.read", lost, refused("busy"));
+  await host.tick();
+  await host.tick();
+  assert.equal((await host.state(posted.id))!.state, "running");
+  state.clock.now = 60_000;
+  await host.tick();
+  assert.deepEqual(host.delays(), [5_000], "slower after the first minute");
+  state.answer("terminal.run.read", refused("not-found"));
+  state.answer("terminal.list", lost);
+  await host.tick();
+  assert.equal((await host.state(posted.id))!.state, "running", "a failed list proves nothing");
+  state.answer("terminal.run.read", refused("not-found"));
+  state.answer("terminal.list", gone);
+  await host.tick();
+  assert.deepEqual([(await host.state(posted.id))!.state, host.delays(), state.count("terminal.close")], ["ended", [], 0]);
+
+  const own = await clicked(context);
+  own.answer("terminal.close", closedOk);
+  own.answer("terminal.list", gone);
+  await own.host.close(own.recordId());
+  await own.host.tick();
+  assert.deepEqual([(await own.host.state(own.posted.id))!.state, own.host.delays(), own.count("terminal.run.read")], ["ended", [], 0], "the operator closed it");
+});
+
+void test("CAI-6526: a replaced pane and a refused close say to close the terminal in Herdr", async (context) => {
+  const replaced = await clicked(context);
+  replaced.answer("terminal.run.read", refused("not-found"));
+  replaced.answer("terminal.list", ok({ terminals: [], panes: [{ paneId: "p1", state: "replaced" }] }));
+  await replaced.host.tick();
+  const stuck = await clicked(context);
+  stuck.answer("terminal.run.read", exitedWith(0));
+  stuck.answer("terminal.close", refused("not-found"));
+  stuck.answer("terminal.list", ok({ terminals: [], panes: [{ paneId: "p1", state: "replaced" }] }));
+  await stuck.host.tick();
+  const note = "Close this terminal in Herdr";
+  for (const [name, state, expected] of [["replaced", replaced, "ended"], ["refused close", stuck, "exited"]] as const) {
+    const run = (await state.host.state(state.posted.id, state.host.operatorCaller))!;
+    assert.deepEqual([run.state, run.note, state.host.delays()], [expected, note, []], name);
+  }
+});
+
+void test("CAI-6526: an answer or a withdrawal during a run leaves it to end and close", async (context) => {
+  const line = Promise.withResolvers<Reply>();
+  const state = await clicked(context, line.promise);
+  const { host, posted } = state;
+  await host.ask({ action: "answer", id: posted.id, updatedAt: posted.updatedAt, answer: "Yes" });
+  line.resolve(sentLine);
+  await settle();
+  state.answer("terminal.run.read", exitedWith(0));
+  state.answer("terminal.close", closedOk);
+  state.answer("terminal.list", gone);
+  await host.tick();
+  assert.deepEqual([(await host.state(posted.id))!.state, state.count("terminal.close")], ["exited", 1]);
+});
+
+void test("CAI-6526: a sign-in that ends while the terminal opens types nothing", async (context) => {
+  const state = world(context);
+  const host = state.start();
+  const open = Promise.withResolvers<Reply>();
+  state.answer("terminal.open", open.promise);
+  const posted = await host.post();
+  await host.run(posted, randomUUID());
+  await settle();
+  state.signedIn.value = false;
+  state.answer("terminal.close", closedOk);
+  state.answer("terminal.list", gone);
+  open.resolve(ok(pane));
+  await settle();
+  assert.deepEqual([(await host.state(posted.id))!.state, state.count("terminal.run"), state.count("terminal.close")], ["not-started", 0, 1]);
+});
+
+void test("CAI-6526: a launch that fails unexpectedly still ends the run", async (context) => {
+  const state = world(context);
+  const host = state.start();
+  const posted = await host.post({ command: { ...command, folder: "/broken" } });
+  await host.run(posted, randomUUID());
+  await settle();
+  assert.equal((await host.state(posted.id))!.state, "not-started");
+  assert.equal(state.count("terminal.run"), 0);
+  assert.deepEqual(host.delays(), []);
+});

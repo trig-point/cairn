@@ -29,6 +29,7 @@ import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDes
 import { createAgentRolesDisposition, SenderIdentityStore, storedRoleLookup } from "./sender-identity.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
+import { createAskRuns } from "./ask-run.ts";
 import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
@@ -1593,7 +1594,7 @@ async function composeStartedSidecar(
     listDeadlineMs: config.input.recentReadDeadlineMilliseconds, timer: options.fenceReadinessTimer });
   terminals.current = paneProtection;
   controller.useTerminalProtection(paneProtection);
-  machineAuthority.usePaneWriteCheck((nodeId, paneId, ownerId) => paneProtection.writeAllowed(nodeId, paneId, ownerId));
+  machineAuthority.usePaneWriteCheck((nodeId, paneId, ownerId, action) => paneProtection.writeAllowed(nodeId, paneId, ownerId, action));
   consumer.onPaneEnded(event => { void paneProtection.reconcile(event.nodeId); });
   const folders = createSpawnDirectoryResolver({ directoryResolver: directoryResolverPort });
   const terminalOperator = createTerminalOperator({
@@ -1619,6 +1620,11 @@ async function composeStartedSidecar(
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")),
     nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId));
+  const askRuns = createAskRuns({ database: asks.openDatabase, record: terminalRecord, protection: paneProtection,
+    authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+    diagnostics, timer: options.fenceReadinessTimer });
+  paneProtection.useRunHolds(askRuns);
+  askRuns.resume();
   const rulings = operatorRulingDisposition(statePath, uplink !== undefined);
   const inbox = directorInboxDisposition({
     path: `${statePath}.director-inbox.sqlite`,
@@ -1641,6 +1647,7 @@ async function composeStartedSidecar(
     dispositions: {
       ...controller.createDispositionTable(inbox),
       "operator.ask.request": asks,
+      ...askRuns.dispositions,
       "operator.ruling.request": rulings,
       "fleet.machine.name.set": { kind: "handler", async handle({ nodeId, name, requestId }, context) {
         const localHost = context.setupHostCurrent?.() === true;
@@ -1808,6 +1815,7 @@ async function composeStartedSidecar(
   } catch (error: unknown) {
     inbox.close();
     rulings.close();
+    askRuns.close();
     asks.close();
     senderIdentity.close();
     terminalRecord.close();
@@ -1866,6 +1874,7 @@ async function composeStartedSidecar(
         acceptingUsage = false;
         inbox.close();
         rulings.close();
+        askRuns.close();
         asks.close();
         senderIdentity.close();
         terminalRecord.close();
