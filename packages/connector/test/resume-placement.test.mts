@@ -44,6 +44,9 @@ const rows: ReadonlyArray<readonly [string, WirePlacement, SavedPlacement, Reado
     ["Saved parent unavailable for lane-a (no settings); orch has no known Cairn ID."]],
   ["a new conversation has nothing saved and reports nothing", { parentName: "orch" }, { kind: "new" },
     { parentName: "orch", parentNode: null, roster: "set" }, []],
+  ["a new conversation with no parent sent clears the roster and saves no parent", {}, { kind: "new" }, { roster: "clear" }, []],
+  ["a new conversation with only a parent ID clears the roster and saves the ID alone", { parentAgentId: WIRE_ID }, { kind: "new" },
+    { parentAgentId: WIRE_ID, roster: "clear" }, []],
 ];
 
 for (const [row, wire, saved, placement, diagnostics] of rows) {

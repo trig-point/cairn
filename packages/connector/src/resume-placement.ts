@@ -40,7 +40,7 @@ export function resolveResumePlacement(name: string, wire: WirePlacement, saved:
   const diagnostics: string[] = [];
   const agentRole = wire.agentRole !== undefined ? wire.agentRole : fields.agentRole;
   if (agentRole === undefined && report) diagnostics.push(`Saved role unavailable for ${name} (${gap}). Using the role its name implies.`);
-  const parent = resolveParent(name, wire, fields, report ? gap : undefined);
+  const parent = saved.kind === "new" ? newParent(wire) : resolveParent(name, wire, fields, report ? gap : undefined);
   if (parent.diagnostic !== undefined) diagnostics.push(parent.diagnostic);
   return { placement: { ...(agentRole === undefined ? {} : { agentRole }), ...parent.placement }, diagnostics };
 }
@@ -66,6 +66,13 @@ function resolveParent(name: string, wire: WirePlacement, saved: PlacementFields
     return { placement: named, ...(gap === undefined ? {} : { diagnostic: `Parent of ${name} changed to ${label}; its Cairn ID is unknown.` }) };
   }
   return { placement: { ...named, ...(saved.parentAgentId === undefined ? {} : { parentAgentId: saved.parentAgentId }) } };
+}
+
+// A new conversation has no roster entry of its own, so an entry under its name belongs to an older agent.
+function newParent(wire: WirePlacement): Readonly<{ placement: Omit<ResumePlacement, "agentRole">; diagnostic?: string }> {
+  if (wire.parentName !== undefined) return resolveParent("", wire, {}, undefined);
+  if (wire.parentAgentId === null) return { placement: { parentName: null, parentNode: null, parentAgentId: null, roster: "clear" } };
+  return { placement: { ...(wire.parentAgentId === undefined ? {} : { parentAgentId: wire.parentAgentId }), roster: "clear" } };
 }
 
 function savedParent(saved: PlacementFields): PlacementFields {

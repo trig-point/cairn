@@ -1934,7 +1934,7 @@ void test("a parentless agent.start clears a same-pane roster link after start",
 
   world.executor.receive(actionRequest(
     "agent.start",
-    { paneId: "pane-a", name: "lane-a", kind: "codex", args: [], parentAgentId: null },
+    { paneId: "pane-a", name: "lane-a", kind: "codex", args: [] },
     "agent-start-standalone",
   ), world.link);
   await flushActionWork();

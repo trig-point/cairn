@@ -36,6 +36,7 @@ import { FleetConnector, readLegacyLaunchSettings } from "../src/index.ts";
 import { claudeProjectKey } from "../src/sessions/claude.ts";
 import { createSessionLister, SessionListRefusal, type SessionLister } from "../src/sessions/index.ts";
 import { clearDispatchRosterParent, forgetDispatchRosterAgent, readWritableDispatchRoster, restoreDispatchRosterParent, setDispatchRosterParent } from "../src/roster-mutation.ts";
+import { mergeDispatchRoster, parseDispatchRoster } from "../src/dispatch-roster.ts";
 import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSocket } from "./support/fake-socket.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
@@ -738,6 +739,19 @@ const resumeRows: ReadonlyArray<readonly [string, ResumeRow]> = [
   ["a saved none role uses the name rule without a diagnostic", { saved: { agentRole: null, parentName: null, parentNode: null, parentAgentId: null },
     wire: { parentAgentId: null }, env: ["lane", ""], roster: "cleared", record: { agentRole: null, parentName: null, parentNode: null, parentAgentId: null } }],
 ];
+
+void test("a new agent that reuses a name is not grouped under the older agent's parent", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", recordRoster: true });
+  const older = { parentName: "old-orch", pane: "w0:p1", parentLabel: "old-orch", parentAgentId: SAVED_PARENT } as const;
+  await setDispatchRosterParent({ rosterPath: harness.rosterPath }, { ...older, agentName: "resume-claude" });
+  harness.receive(startPayload("claude", { workingDirectory: harness.directory }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  const entries = parseDispatchRoster(await readFile(harness.rosterPath, "utf8"));
+  const shown = mergeDispatchRoster({ event: "agent.list", agents: [{ name: "resume-claude", pane_id: "w1:p1", terminal_id: "term-w1:p1" }] } as never,
+    entries, NODE_ID);
+  assert.deepEqual([entries.get("resume-claude")?.pane, shown.event === "agent.list" ? shown.agents[0]?.parent_name : "no list"], ["w0:p1", undefined]);
+});
 
 for (const [title, row] of resumeRows) {
   void test(`resume placement: ${title}`, async (context) => {
