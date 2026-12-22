@@ -64,6 +64,7 @@ export type TerminalOpenMessage = {
   id: string;
   nodeId: string;
   workingDirectory: string;
+  label?: string | undefined;
 };
 
 export type TerminalCloseMessage = {

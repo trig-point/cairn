@@ -161,11 +161,12 @@ never when it is `replaced`, because a restarted Herdr keeps the pane ID under a
 pending row goes only after a list that began once its open could no longer be running. Removing a
 machine keeps its rows: its shells keep running, so the protection SHALL hold when it is added again.
 
-A browser asks with `terminal.open` (`id`, `nodeId`, `workingDirectory`), `terminal.close` (`id`) and
+A browser asks with `terminal.open` (`id`, `nodeId`, `workingDirectory`, optional `label`), `terminal.close` (`id`) and
 `terminal.list.subscribe`; the answers are `terminal.opened`, `terminal.closed` and `terminal.list`. Each
 needs a live operator, checked before dispatch and on every frame, and none is a lane's to send. The
 folder resolves as for `agent.spawn`. A second open of an ID joins the running one or returns its row.
-An open that was never sent leaves no row; one with no usable reply is settled by `terminal.list`. The
+An open that was never sent leaves no row; one with no usable reply is settled by `terminal.list`, and a
+refusal reply ends it, so the next list without its marker removes the row. The
 sidecar sends an open or close only under a per-request operator grant, with no lease authority. A close
 names the recorded pane and terminal, and a connector's `not-found` reaches the operator as "Close this
 terminal in Herdr". A list covers every machine and is sent again when the record changes.

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { serverMessageSchema, type ClientMessage, type ServerMessage } from "@cairn/contract";
+import { clientMessageSchema, serverMessageSchema, type ClientMessage, type ServerMessage } from "@cairn/contract";
 import { LANE_MESSAGE_TYPES } from "@cairn/contract/fleet";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { MachineAuthorityRegistry, type AuthorityDispatcherPort } from "../src/connector-uplink/machine-authority.ts";
@@ -50,8 +50,10 @@ function world(context: TestContext) {
     authority.fenceAcknowledged(NODE, leg, { type: "connector.fence.ack", fence: authority.inspect(NODE).fence, legId: "leg", daemonGeneration: 1 });
   };
   connect();
+  /** Lookups a case holds back; any other folder resolves at once. */
+  const held: Promise<{ absolutePath: string }>[] = [];
   const operator = createTerminalOperator({ record, protection, authority, openDeadlineMs: 50, nowMs: () => 0,
-    resolveFolder: (_node, path) => Promise.resolve(path === "missing" ? { reason: "not_found" } : { absolutePath: `/work/${path}` }) });
+    resolveFolder: (_node, path) => held.shift() ?? Promise.resolve(path === "missing" ? { reason: "not_found" } : { absolutePath: `/work/${path}` }) });
   const page = (access: Partial<RouterHandlerContext> = { operatorAuthenticated: true }) => {
     const frames: ServerMessage[] = [];
     const caller = { nodeIdDefault: "host", ownerId: "operator", ...access,
@@ -75,7 +77,15 @@ function world(context: TestContext) {
   };
   const rows = () => record.rows()?.map((row) => [row.state, row.paneId]);
   const actions = () => sent.map(({ action }) => action);
-  return { record, operator, page, rows, actions, sent, sendChecks, answer, clock };
+  /** Holds the next folder lookup until the case lets it go. */
+  const holdFolder = () => {
+    const lookup = Promise.withResolvers<{ absolutePath: string }>();
+    held.push(lookup.promise);
+    return () => lookup.resolve({ absolutePath: "/work/repo" });
+  };
+  /** The machine keeps its leg but has not acknowledged the fence. */
+  const unready = () => authority.credentialGenerationChanged([NODE]);
+  return { record, operator, protection, page, rows, actions, sent, sendChecks, answer, clock, holdFolder, unready };
 }
 
 const ok = (result: object) => ({ outcome: "ok", cause: "reply", result });
@@ -136,7 +146,7 @@ void test("a lost create reply is recovered from the list", async (context) => {
 void test("an unconfirmed open keeps its row until a list after the open deadline", async (context) => {
   const state = world(context);
   state.clock.now = 10;
-  state.answer("terminal.open", { outcome: "refused", cause: "reply", reason: { code: "not-found" } }, ok(pane));
+  state.answer("terminal.open", lost, ok(pane));
   state.answer("terminal.list", listed([]), listed([]), listed([]));
   const operator = state.page();
   assert.deepEqual(await operator.open(), refusal("delivery-unconfirmed", "Terminal open not confirmed"));
@@ -246,4 +256,136 @@ void test("subscribing lists what each recorded machine still runs", async (cont
   assert.equal(state.actions().at(-1), "terminal.list");
   await new Promise<void>((resolve) => { state.record.onChange(resolve); });
   assert.deepEqual(operator.take().at(-1), { type: "terminal.list", requestId: "r", terminals: [] });
+});
+
+/** Lets everything already queued run; the fakes answer without any I/O. */
+const settle = () => new Promise<void>((resolve) => { setImmediate(resolve); });
+const opening = { type: "terminal.open", id: "one", nodeId: NODE, workingDirectory: "repo" };
+/** A signed-in page whose sign-in expires at 2000 on the mocked clock. */
+const expiring = { accessRequired: true,
+  operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 2_000 } };
+
+void test("a machine that cannot be asked is named, not the folder", async (context) => {
+  const state = world(context);
+  state.unready();
+  assert.deepEqual(await state.page().open("missing"), refusal("machine-not-connected", "Machine unavailable"));
+});
+
+void test("a page that closed or signed out during the folder lookup opens nothing", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  let connected = true;
+  for (const [access, end] of [
+    [{ operatorAuthenticated: true, socketOpen: () => connected }, () => { connected = false; }],
+    [expiring, () => { context.mock.timers.tick(1_001); }],
+  ] as const) {
+    const state = world(context);
+    let changes = 0;
+    state.record.onChange(() => { changes += 1; });
+    const release = state.holdFolder();
+    const page = state.page(access);
+    const sent = page.send(opening);
+    end();
+    release();
+    await sent;
+    assert.deepEqual([state.actions(), state.rows(), changes], [[], [], 0]);
+  }
+});
+
+void test("a sign-in that ends while the machine answers gets no terminal and no close result", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  for (const action of ["terminal.open", "terminal.close"] as const) {
+    context.mock.timers.setTime(1_000);
+    const state = world(context);
+    const page = state.page(expiring);
+    if (action === "terminal.close") {
+      state.answer("terminal.open", ok(pane));
+      await page.open();
+    }
+    const reply = Promise.withResolvers<Reply>();
+    state.answer(action, reply.promise);
+    const answered = action === "terminal.open" ? page.open() : page.close();
+    await settle();
+    assert.equal(state.actions().at(-1), action, "it was sent while signed in");
+    context.mock.timers.tick(1_001);
+    reply.resolve(ok(action === "terminal.open" ? pane : { alreadyGone: false }));
+    assert.deepEqual(await answered, refusal("unauthorized", "Operator sign-in required"), action);
+  }
+});
+
+void test("a queued open goes out only while the operator is live", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  const state = world(context);
+  state.answer("terminal.open", Promise.withResolvers<Reply>().promise);
+  void state.page(expiring).send(opening);
+  await Promise.resolve();
+  const check = state.sendChecks.at(-1)!;
+  assert.equal(check(), undefined);
+  context.mock.timers.tick(1_001);
+  assert.equal(check(), "not-authorized");
+});
+
+void test("an open the machine authority refuses leaves no row", async (context) => {
+  const state = world(context);
+  state.unready();
+  assert.deepEqual(await state.page().open(), refusal("internal", "Machine unavailable"));
+  assert.deepEqual([state.actions(), state.rows()], [[], []]);
+});
+
+void test("an open that arrives while a list runs waits for a list that began after it", async (context) => {
+  const state = world(context);
+  state.clock.now = 10;
+  state.record.insertPending({ id: "earlier", nodeId: NODE, folder: "/work", label: "work", openDeadline: 50 });
+  const running = Promise.withResolvers<Reply>();
+  state.answer("terminal.open", lost);
+  state.answer("terminal.list", running.promise, listed([marker]));
+  void state.protection.reconcile(NODE);
+  const answered = state.page().open();
+  await settle();
+  running.resolve(listed([]));
+  assert.equal((await answered).type, "terminal.opened");
+});
+
+void test("a refusal reply ends the open, and only a list asked after it drops the row", async (context) => {
+  const state = world(context);
+  state.clock.now = 10;
+  const busy = { outcome: "refused", cause: "reply", reason: { code: "busy" } };
+  const reply = Promise.withResolvers<Reply>();
+  const running = Promise.withResolvers<Reply>();
+  const after = Promise.withResolvers<Reply>();
+  state.answer("terminal.open", reply.promise);
+  state.answer("terminal.list", running.promise, after.promise);
+  const answered = state.page().open();
+  await settle();
+  void state.protection.reconcile(NODE);
+  reply.resolve(busy);
+  await settle();
+  running.resolve(listed([]));
+  await settle();
+  assert.deepEqual(state.rows(), [["pending", null]]);
+  after.resolve(listed([]));
+  await answered;
+  assert.deepEqual(state.rows(), []);
+});
+
+void test("a second tab that joins a running open is not refused for the first tab's sign-in", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  const state = world(context);
+  state.answer("terminal.open", ok(pane));
+  const release = state.holdFolder();
+  const first = state.page(expiring);
+  const second = state.page();
+  const both = [first.send(opening), second.send(opening)];
+  context.mock.timers.tick(1_001);
+  release();
+  await Promise.all(both);
+  assert.deepEqual([first.take().at(-1)!.type, second.take().at(-1)!.type], ["error", "terminal.opened"]);
+});
+
+void test("open takes a trimmed label up to the ask label's length", async (context) => {
+  const state = world(context);
+  state.answer("terminal.open", ok(pane));
+  await state.page().send({ ...opening, label: "  Build box " });
+  assert.equal(state.record.rows()![0]!.label, "Build box");
+  const accepted = (label: string) => clientMessageSchema.safeParse({ ...opening, requestId: "r", label }).success;
+  assert.deepEqual([accepted("x".repeat(120)), accepted("x".repeat(121)), accepted("   ")], [true, false, false]);
 });

@@ -65,6 +65,7 @@ export const terminalOpenSchema = zod.object({
   "id": zod.string().regex(new RegExp("^[A-Za-z0-9-]{1,64}$", "u")),
   "nodeId": zod.string().min(1),
   "workingDirectory": zod.string().min(1),
+  "label": zod.string().regex(new RegExp("^(?=.{1,120}$).*\\S.*$", "u")).optional(),
 }).strip();
 export const terminalCloseSchema = zod.object({
   "type": zod.literal("terminal.close"),

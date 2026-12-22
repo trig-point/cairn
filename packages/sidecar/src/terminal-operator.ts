@@ -8,7 +8,7 @@ import type { TerminalProtection, TerminalRecord, TerminalRow } from "./terminal
 export type TerminalOperatorOptions = Readonly<{
   record: TerminalRecord;
   protection: Pick<TerminalProtection, "reconcile">;
-  authority: Pick<MachineAuthorityRegistry, "dispatch">;
+  authority: Pick<MachineAuthorityRegistry, "dispatch" | "controlReadiness">;
   resolveFolder: (nodeId: string, path: string, requestId: string) =>
     Promise<Readonly<{ absolutePath: string }> | Readonly<{ reason: string }>>;
   openDeadlineMs: number;
@@ -17,10 +17,13 @@ export type TerminalOperatorOptions = Readonly<{
 
 type Failure = Readonly<{ code: ErrorMessage["code"]; message: string }>;
 type Terminal = TerminalOpenedMessage["terminal"];
-type OpenRequest = Readonly<{ id: string; nodeId: string; workingDirectory: string; requestId: string }>;
+type OpenRequest = Readonly<{ id: string; nodeId: string; workingDirectory: string; requestId: string; label?: string | undefined }>;
 
 const SIGN_IN: Failure = { code: "unauthorized", message: "Operator sign-in required" };
 const UNREADABLE: Failure = { code: "internal", message: "Terminal record unreadable" };
+
+/** A connection that has closed is no operator's, however long its sign-in still runs. */
+const live = (context: RouterHandlerContext): boolean => isLiveOperator(context) && context.socketOpen?.() !== false;
 
 const callerOf = (nodeId: string, context: RouterHandlerContext) =>
   ({ sessionKey: { nodeId, sessionId: "terminal" }, ownerId: context.ownerId, epoch: 0 });
@@ -46,30 +49,36 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     if (record.rows() === undefined) return UNREADABLE;
     const existing = find(id);
     if (existing !== undefined) {
-      // A row left pending by a lost reply is asked about, never opened a second time.
+      // A recorded ID is not opened again until a list has removed its row.
       if (existing.state === "pending") await protection.reconcile(existing.nodeId);
       const row = find(id);
       if (row !== undefined) return wireRow(row);
     }
     const folder = await options.resolveFolder(nodeId, request.workingDirectory, request.requestId);
-    if ("reason" in folder) return { code: "validation-failed", message: "Folder is invalid" };
-    if (!isLiveOperator(context)) return SIGN_IN;
-    const label = folder.absolutePath.split(/[\\/]/u).filter(Boolean).at(-1) ?? folder.absolutePath;
+    if ("reason" in folder) {
+      // The resolver also answers "invalid" for a machine it cannot ask.
+      return authority.controlReadiness(nodeId).acknowledgedFence === undefined
+        ? { code: "machine-not-connected", message: "Machine unavailable" }
+        : { code: "validation-failed", message: "Folder is invalid" };
+    }
+    if (!live(context)) return SIGN_IN;
+    const label = request.label?.trim() ?? folder.absolutePath.split(/[\\/]/u).filter(Boolean).at(-1) ?? folder.absolutePath;
     record.insertPending({ id, nodeId, folder: folder.absolutePath, label, openDeadline: nowMs() + openDeadlineMs });
     const outcome = authority.dispatch(nodeId, callerOf(nodeId, context), "terminal.open",
       { id, workingDirectory: folder.absolutePath },
-      { deadline: deadline(), mutation: true, operatorGrant: () => isLiveOperator(context) });
-    if (outcome.kind === "refused") {
+      { deadline: deadline(), mutation: true, operatorGrant: () => live(context) });
+    const unsent = (message: string): Failure => {
       record.discardPending(id);
-      return { code: "internal", message: "Machine unavailable" };
-    }
+      return live(context) ? { code: "internal", message } : SIGN_IN;
+    };
+    if (outcome.kind === "refused") return unsent("Machine unavailable");
     const { settlement } = await outcome.settled;
     if (settlement.outcome === "ok") {
       record.markOpen(id, settlement.result);
     } else if (settlement.outcome === "unsupported" || (settlement.outcome === "refused" && settlement.cause !== "reply")) {
-      record.discardPending(id);
-      return { code: "internal", message: notSentText(settlement) };
+      return unsent(notSentText(settlement));
     } else {
+      if (settlement.outcome === "refused") record.endOpen(id);
       await protection.reconcile(nodeId);
     }
     const row = find(id);
@@ -77,9 +86,13 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
   };
 
   /** A second request for an ID joins the open that is running. */
-  const openOnce = (request: OpenRequest, context: RouterHandlerContext) => {
+  const openOnce = (request: OpenRequest, context: RouterHandlerContext): Promise<Terminal | Failure> => {
     const running = opening.get(request.id);
-    if (running !== undefined) return running;
+    if (running !== undefined) {
+      // Another page's sign-in is no answer for this one, which then opens for itself.
+      return running.then((result): Terminal | Failure | Promise<Terminal | Failure> =>
+        result === SIGN_IN && live(context) ? openOnce(request, context) : result);
+    }
     const started = open(request, context).finally(() => opening.delete(request.id));
     opening.set(request.id, started);
     return started;
@@ -101,7 +114,7 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
         deadline: deadline(), mutation: true,
         operatorGrant: () => {
           const current = find(id);
-          return isLiveOperator(context) && current?.paneId === paneId && current.terminalId === terminalId;
+          return live(context) && current?.paneId === paneId && current.terminalId === terminalId;
         },
       });
     if (outcome.kind === "refused") return { code: "internal", message: "Machine unavailable" };
@@ -123,7 +136,7 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     lists.get(context)?.();
     let stop: () => void = () => undefined;
     const push = (): void => {
-      if (!isLiveOperator(context)) {
+      if (!live(context)) {
         stop();
         return;
       }
@@ -141,7 +154,7 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     context.send("code" in result ? { type: "error", requestId, ...result as Failure } : message());
   };
   const permitted = (requestId: string, context: RouterHandlerContext): boolean => {
-    if (isLiveOperator(context)) return true;
+    if (live(context)) return true;
     context.send({ type: "error", requestId, ...SIGN_IN });
     return false;
   };

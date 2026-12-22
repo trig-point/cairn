@@ -995,6 +995,7 @@ export const wireMessageTable = {
       id: terminalIdField,
       nodeId: nodeIdField,
       workingDirectory: nonEmptyStringField,
+      label: { ...askLabelField, optional: true },
     },
   },
   "terminal.close": {
