@@ -5,6 +5,7 @@ import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { ghApiText, isCiTestJob, percentile } from "./ci-timing-report.mts";
 import { commandOptions, latestJobs, recentRuns, runEvidence, timestamp, type ActionJob, type RunEvidence } from "./ci-timing.mts";
 import { isMainModule } from "./main-module.mts";
+import { REST_PARTS } from "./ci-test-selection.mts";
 
 type JobLog = { job_id: number; endpoint: string; text: string };
 export type DurationInput = { captured_at: string; repository: string; runs: (RunEvidence & { logs: JobLog[] })[] };
@@ -61,10 +62,13 @@ function stageSample(job: ActionJob, stage: Stage) {
 type FileGroup = { file: string; job: string; samples: (FileObservation & { run_id: number; run_attempt: number; job_id: number })[] };
 type JobSample = { run_id: number; run_attempt: number; job_id: number; stages: Record<Stage, ReturnType<typeof stageSample>> };
 type Coverage = { run_id: number; run_attempt: number; job_id: number; job: string; conclusion: string | null; log: string; measurement: string; completed_files: number; formats: string[] };
+const TYPECHECK_LEG = `build-test-rest (${REST_PARTS[1]})`;
 function measurementOutcome(job: ActionJob, text: string | undefined, completedFiles: number): string {
   if (job.conclusion === "skipped") return "skipped";
   if (job.status !== "completed") return "unmeasured";
   if (completedFiles > 0) return "measured";
+  // This leg runs no tests, so it has no markers to measure.
+  if (job.name === TYPECHECK_LEG) return "not-a-test-job";
   if (job.steps.some((step) => step.name === "Root script tests skipped" && step.conclusion === "success")
     || text?.includes("No package has a test task in the selection.")) return "no-tests-selected";
   const testSteps = new Set(["Root script tests", "Web package tests", "Test by package", "Test and typecheck selected packages", "Test and typecheck", "Test and typecheck full workspace"]);

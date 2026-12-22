@@ -370,14 +370,16 @@ void test("build-test-rest splits tests and typecheck into two legs without drop
   assert.equal(gate.run, "node scripts/ci-test-selection.mts --run --only=${{ matrix.part }}");
   const cache = job.steps.find(step => step.name === "Cache Turbo build outputs")!;
   assert.match(String(cache.with?.key), /matrix\.part/u);
+  const restoreKeys = String(cache.with?.["restore-keys"]).trim().split("\n");
+  assert.deepEqual(restoreKeys.map(key => key.includes("matrix.part")), [true, false, false, true, false, false]);
 
   const legsRunning = (packages: string[]) => Object.fromEntries(job.steps.map(step => [step.name ?? step.uses!.split("@")[0]!, REST_PARTS.filter(part => {
     const outcome = packages.length === 0 ? "skipped" : "success";
     return evaluateCondition(step.if ?? "${{ true }}", { matrix: { part }, env: { CI_SELECTION: JSON.stringify({ packages }) }, steps: { test_packages: { outcome, outputs: packages.length === 0 ? {} : { mode: "full" } } } });
   }).join(" ")]));
   const selected = legsRunning(["@cairn/web"]);
-  for (const name of ["Install", "Build packages before tests", "Test and typecheck selected packages"]) assert.equal(selected[name], "test typecheck", name);
-  for (const name of ["actions/setup-dotnet", "Rebuild and compare Windows atomic assets", "Contract generated-artifact drift", "Static web build assertion", "Web boundary red proofs"]) assert.equal(selected[name], "typecheck", name);
+  for (const name of ["Install", "actions/setup-dotnet", "Build packages before tests", "Test and typecheck selected packages"]) assert.equal(selected[name], "test typecheck", name);
+  for (const name of ["Rebuild and compare Windows atomic assets", "Contract generated-artifact drift", "Static web build assertion", "Web boundary red proofs"]) assert.equal(selected[name], "typecheck", name);
   for (const name of ["Check coverage reports", "Upload coverage reports", "Report unfinished package test files", "Send test file durations to Grafana"]) assert.equal(selected[name], "test", name);
   assert.deepEqual(Object.entries(selected).filter(([, legs]) => legs === "").map(([name]) => name), ["Report unselected packages"]);
   const empty = legsRunning([]);
