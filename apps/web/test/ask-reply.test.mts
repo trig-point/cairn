@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { after, before } from "node:test";
 import { Children, isValidElement, type FormEvent, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, glossaryDefinitionSchema, type DirectorSnapshot, type OperatorAnswer, type OperatorAsk } from "@cairn/contract";
+import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, GITHUB_WEB_ORIGIN, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, glossaryDefinitionSchema, type DirectorSnapshot, type OperatorAnswer, type OperatorAsk } from "@cairn/contract";
 import { chromium, type Browser, type Page } from "playwright";
 import type { AskReply, DirectorRow } from "../src/app/pages/OperatorAsksPage.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
@@ -274,15 +274,15 @@ void test("an open hover stays through the delivery poll and sends no second loo
     await ticketLink(page).hover();
     await advance(page, 250);
     await ticketBox(page).filter({ hasText: TITLE }).waitFor();
-    await page.evaluate((ask) => window.storyAsks!.replace(ask), { ...answeredAsk, delivery: "not-delivered", deliveryReason: "No posting agent" });
+    await page.evaluate((ask) => window.storyAsks!.replace(ask), { ...answeredAsk, delivery: "not-delivered" as const, deliveryReason: "No posting agent" });
     await page.getByText("No posting agent").waitFor();
     assert.equal(await ticketBox(page).filter({ hasText: TITLE }).count(), 1);
     assert.deepEqual(await lookups(page), [[], ["CAI-6476"]]);
   }));
 
 const REFERENCES = "See #157, octo/other#9 and commit a1b2c3d4.";
-const NAMED = "https://github.com/octo/other/pull/9";
-const LINKED = ["https://github.com/Owner/Name/pull/157", NAMED, "https://github.com/Owner/Name/commit/a1b2c3d4"];
+const NAMED = `${GITHUB_WEB_ORIGIN}/octo/other/pull/9`;
+const LINKED = [`${GITHUB_WEB_ORIGIN}/Owner/Name/pull/157`, NAMED, `${GITHUB_WEB_ORIGIN}/Owner/Name/commit/a1b2c3d4`];
 
 async function textLinks(page: Page): Promise<(string | null)[]> {
   const text = page.locator("[data-chat-markdown]", { hasText: "See #157" });

@@ -193,6 +193,12 @@ function listAnswers(db: DatabaseSync, offset: number): OperatorAskResultMessage
 const isAnswerOperation = (operation: AskOperation): operation is AnswerOperation =>
   operation.action === "post-answer" || operation.action === "get-answer" || operation.action === "open-answer" || operation.action === "list-answers";
 
+// The pane only finds the repository, so one that names no live agent never refuses the answer.
+function repositoryAtPosting(delivery: AskDelivery | undefined, machine: string, pane: string | undefined) {
+  const resolved = pane === undefined ? undefined : delivery?.resolve(machine, pane);
+  return repositoryField(resolved === "starting" ? undefined : resolved?.githubRepo);
+}
+
 function answerOperation(db: DatabaseSync, operation: Exclude<AnswerOperation, { action: "list-answers" }>, { operator, machine, owner, link, delivery }: AskAccess):
   OperatorAskResultMessage["result"] | Pick<ErrorMessage, "code" | "message"> {
   const existing = db.prepare("SELECT record FROM answers WHERE id = ?").get(operation.id)?.record;
@@ -217,10 +223,8 @@ function answerOperation(db: DatabaseSync, operation: Exclude<AnswerOperation, {
       return detail(answer);
     }
     if (unreadCount(db) >= maxUnread) return { code: "validation-failed", message: "Too many unread answers" };
-    // The pane only finds the repository, so one that names no live agent never refuses the answer.
-    const resolved = operation.pane === undefined ? undefined : delivery?.resolve(machine, operation.pane);
     const posted: StoredAnswer = { id, machine, owner, postHash, crew, title, question, body, createdAt: new Date().toISOString(), readAt: null,
-      ...repositoryField(resolved === "starting" ? undefined : resolved?.githubRepo) };
+      ...repositoryAtPosting(delivery, machine, operation.pane) };
     db.prepare("INSERT INTO answers SELECT ?, coalesce(max(position), 0) + 1, 1, ? FROM answers").run(id, JSON.stringify(posted));
     return detail(posted);
   }
