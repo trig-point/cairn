@@ -373,6 +373,7 @@ void test("only the agent still in its verified launch carries that launch's rep
   };
   const table: ReadonlyArray<readonly [string, RawAgentSnapshot, readonly AgentIdentityRecord[], Readonly<Record<string, Reading>>, string | undefined]> = [
     ["verified launch", launched, [launch], {}, "owner/name"],
+    ["started without bypass", launched, [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { launchTerminalId: "term-1", launchProcess: LAUNCH_PROCESS, githubRepo: "owner/name" })], {}, "owner/name"],
     ["after a /clear", cleared, [launch], read(LAUNCH_PROCESS, CLEARED_SESSION), "owner/name"],
     ["nothing verified", launched, [record(CLAUDE_ID, "claude", CLAUDE_SESSION, PROCESS_LAUNCH)], {}, undefined],
     ["no launch terminal recorded", launched, [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { githubRepo: "owner/name" })], {}, undefined],
