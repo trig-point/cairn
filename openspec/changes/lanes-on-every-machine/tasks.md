@@ -290,8 +290,8 @@ Lane GitHub access:
   - Standard. Done (cairn #180 merged, 8a5533281). Split from CAI-6305: the CLI cannot see roster completeness in the plane's current replies, so this needs a reply field that tells an incomplete roster from a completed empty one.
 - [ ] 4.38 CAI-6332 The check that a typed brief was submitted waits long enough for a long brief, and ends as soon as the lane has started (depends on: 4.34)
   - Standard. Follow-up from the CAI-6306 round 4 panel; same confirm loop as 4.34. Linear: CAI-6306 blocks CAI-6332. #185 is paused for a rewrite.
-- [ ] 4.39 CAI-6520 On Windows, a Codex lane whose request is refused by Cairn's local listener gets the refusal, instead of a dropped connection while it is still uploading
-  - Standard. Found while CAI-6511 was measured; it builds on that fix. Linear: CAI-6511 blocks CAI-6520.
+- [x] 4.39 CAI-6520 On Windows, a Codex lane whose request is refused by Cairn's local listener gets the refusal, instead of a dropped connection while it is still uploading
+  - Standard. Done (cairn #228 merged, e27102149). Found while CAI-6511 was measured; it builds on that fix.
 
 ## 5. Wave 5: after the prompt-handling tickets
 

@@ -282,6 +282,23 @@ void test("status reads stop at their sub-cap while merge reads can still use th
   assert.equal(calls.length, 2);
 });
 
+void test("with the map share spent a map read is refused and a merge read still runs", async () => {
+  const { reader, read, calls } = setup({ respond: (call) => Response.json(answer(call, (body) => body, { cost: 51 })) });
+  const signal = new AbortController().signal;
+  const call = { query: "query Single { rateLimit { cost } }", variables: {} };
+  assert.equal(failureIn(await reader.sendCall("trig-point", call, signal, "map")), null);
+  assert.equal(failureIn(await reader.sendCall("trig-point", call, signal, "map")), "points-budget");
+  assert.equal(outcomeOf(await read([cairn(2710)]), cairn(2710)).result.outcome, "read");
+  assert.equal(calls.length, 2);
+});
+
+void test("a followed refresh interval sets how many calls one read sends", async () => {
+  const { reader, read, calls } = setup({ caps: { aliasesPerCall: 1 } });
+  reader.followRefreshInterval(() => REQUEST_TIMEOUT_MS);
+  await read([cairn(2708), cairn(2710)]);
+  assert.equal(calls.length, 1);
+});
+
 const limits: readonly (readonly [string, () => Response, number])[] = [
   ["a 429 with Retry-After", () => new Response("{}", { status: 429, headers: { "retry-after": "120" } }), 120_000],
   ["a rate-limit error inside a 200 reply", () => Response.json({ data: null, errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] }), SECONDARY_LIMIT_MINIMUM_MS],

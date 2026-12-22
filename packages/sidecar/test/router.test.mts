@@ -838,14 +838,14 @@ class PropertyRegistryModel {
     if (message.type === "pane.attached" || message.type === "pane.snapshot") {
       return this.recordsByRequestId.get(propertyRequestKey(ownerIndex, message.requestId));
     }
-    if (message.type !== "pane.output" && message.type !== "pane.resync-required") {
+    if ((message.type !== "pane.output" && message.type !== "pane.resync-required") || !("paneId" in message)) {
       return undefined;
     }
     return this.recordsByEpoch.get(propertyEpochKey(ownerIndex, message.paneId, message.epoch));
   }
 
   public observeResync(ownerIndex: PropertyOwnerIndex, message: ServerMessage): void {
-    if (message.type !== "pane.resync-required") return;
+    if (message.type !== "pane.resync-required" || !("paneId" in message)) return;
     const targetIndex = PROPERTY_TARGETS.findIndex((target) => target.paneId === message.paneId) as PropertyTargetIndex;
     const record = this.current(ownerIndex, targetIndex);
     const epoch = this.nextEpochByTarget[targetIndex];

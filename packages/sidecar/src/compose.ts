@@ -29,6 +29,7 @@ import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDes
 import { createAgentRolesDisposition, SenderIdentityStore, storedRoleLookup } from "./sender-identity.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
+import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { homedir } from "node:os";
@@ -69,6 +70,7 @@ import {
 } from "@cairn/connector";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
+import { githubMapSource } from "./architecture-map-source.ts";
 import { RepositoryMaps } from "./architecture-maps.ts";
 import { ArchitectureStore, seedRepositories, startSightings } from "./architecture-store.ts";
 import { composeFleetModelGateway, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
@@ -97,6 +99,8 @@ import { countLiveLanes, laneLoadAllowsStart, readFleetOccupancy, type FleetOccu
 import { GitHubActionsActivity } from "./github-actions.ts";
 import { createTrackedWorkDispositions } from "./tracked-work-read.ts";
 import { readFleet, stampCheck } from "./tracked-work-owners.ts";
+import { GitHubMergeReader } from "./tracked-work-github.ts";
+import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { startTrackedWork } from "./tracked-work-refresh.ts";
 import { LinearQuota } from "./tracked-work-linear-quota.ts";
 import { QuestionAnswerHandler, QuestionIdentityTracker } from "./answer/index.ts";
@@ -766,6 +770,15 @@ function movedMachines(stated: Map<string, HarnessStatusField>, statuses: Readon
 
 const ownerAccessFor = (vault: CredentialVault | undefined) => (vault === undefined ? undefined : (owner: string) => readOwnerAccess(vault, owner));
 const readyOwnersFor = (vault: CredentialVault | undefined) => (vault === undefined ? undefined : () => readReadyOwners(vault));
+/** One reader, so merge, status, keel and map reads share each key's send slot, cooldown and budget. */
+function githubReaderFor(vault: CredentialVault | undefined): GitHubMergeReader | undefined {
+  const access = ownerAccessFor(vault);
+  const readyOwners = readyOwnersFor(vault);
+  return access === undefined || readyOwners === undefined ? undefined
+    : new GitHubMergeReader({ access, readyOwners, refreshIntervalMs: SETTINGS_REFRESH_INTERVAL_SECONDS * 1000 });
+}
+
+const mapSourceFor = (github: GitHubMergeReader | undefined) => (github === undefined ? undefined : githubMapSource(github));
 
 function createGitHubAccessRoutes(config: CairnConfig, vault: CredentialVault | undefined, uplink: ConnectorUplinkServer | undefined,
   admittedGeneration: (nodeId: string) => number | undefined): GitHubAccessRoutes | undefined {
@@ -881,8 +894,11 @@ async function composeStartedSidecar(
     const reading = uplink?.laneCalibrationFor(nodeId, generation);
     return reading?.kind === "current" ? reading.record.maxVerifiedLanes : undefined;
   });
+  const cairnStateDirectory = dirname(resolveFleetStatePath(undefined, options.stateEnvironment ?? process.env));
+  const githubVault = githubAccessVault(cairnStateDirectory);
+  const github = githubReaderFor(githubVault);
   const { reservations, repositories, repositoryMaps, onStartReply, close: closeFleetState } = composeLaneReservations({
-    config, statePath, diagnostics, policy: lanePolicyFor(config), closeLock: closeRevocationStore,
+    github, config, statePath, diagnostics, policy: lanePolicyFor(config), closeLock: closeRevocationStore,
     uplinkConfigured: configuredUplink !== undefined, injectedStore, fleetStateReadable,
     inventory: () => composedConsumer.current?.occupancyInventory() ?? [],
   });
@@ -912,7 +928,6 @@ async function composeStartedSidecar(
     registry: machineRegistry,
     onDiagnostic: (message) => diagnostics(message),
   });
-  const cairnStateDirectory = dirname(resolveFleetStatePath(undefined, options.stateEnvironment ?? process.env));
   const caDirectoryPrivate = await secureFleetGatewayCaDirectory(cairnStateDirectory, config.modelRelay?.gatewayNodeId, (message) => diagnostics(message));
   const fleetModelGateway = composeFleetModelGateway({
     cairnState: cairnStateDirectory, localNodeId: config.daemon.nodeId, gatewayNodeId: config.modelRelay?.gatewayNodeId,
@@ -1489,7 +1504,7 @@ async function composeStartedSidecar(
   });
   const transcripts = composedTranscriptReader({ config, consumer, uplink, machineAuthority, senderIdentity,
     // Before the record's check is composed, a departure's pane is unknown, so it stays the operator's.
-    hidesPane: (nodeId, paneId) => terminals.current?.hidesPane(nodeId, paneId) ?? true });
+    hidesPane: (nodeId, paneId, agentId) => terminals.current?.hidesPane(nodeId, paneId, agentId) ?? true });
   const corpusReading = composedCorpusReading(config, diagnostics);
   const killPort = composedKillPort({ config, consumer, uplink, machineAuthority, timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
   const killHandler = new SessionKillHandler({
@@ -1523,7 +1538,14 @@ async function composeStartedSidecar(
     diagnostics, departureDeadlineMs: config.kill.deadlineMilliseconds, timer: options.fenceReadinessTimer }, config.sidecar.laneAutoClose);
   const checkStartPane = composeStartPaneCheck(machineAuthority, launchGeneration, config.input.deliveryTimeoutMilliseconds,
     options.fenceReadinessClock, options.fenceReadinessTimer);
+  const terminalView = createTerminalView({ record: terminalRecord, authority: machineAuthority, paneSources,
+    stream: { maxQueueBytes: config.attach.maxQueueBytes,
+      stalledSendTimeoutMs: config.attach.stalledSendTimeoutMilliseconds,
+      maxFrameRingBytes: config.attach.maxFrameRingBytes,
+      rebaselineTimeoutMs: config.attach.rebaselineTimeoutMilliseconds },
+    readDeadlineMs: config.input.recentReadDeadlineMilliseconds, diagnostics });
   const controller = new FeedLeaseRouterController(consumer, leases, diagnostics, {
+    terminalView,
     leaseResumeWindowMs: config.lease.resumeWindowMilliseconds,
     paneSources,
     paneAttachOptions: {
@@ -1559,7 +1581,7 @@ async function composeStartedSidecar(
   });
   const paneProtection = new TerminalProtection({ record: terminalRecord, feed: consumer, authority: machineAuthority,
     holdsLiveOperator: ownerId => controller.holdsLiveOperator(ownerId), diagnostics,
-    listDeadlineMs: config.input.recentReadDeadlineMilliseconds });
+    listDeadlineMs: config.input.recentReadDeadlineMilliseconds, timer: options.fenceReadinessTimer });
   terminals.current = paneProtection;
   controller.useTerminalProtection(paneProtection);
   machineAuthority.usePaneWriteCheck((nodeId, paneId, ownerId) => paneProtection.writeAllowed(nodeId, paneId, ownerId));
@@ -1598,12 +1620,11 @@ async function composeStartedSidecar(
   const railGroups = createRailGroupsDisposition(asks.openDatabase);
   const agentRoles = createAgentRolesDisposition(senderIdentity);
   const vaultDirectory = cairnStateDirectory;
-  const githubVault = githubAccessVault(vaultDirectory);
   const linearVault = linearConnectionsVault(vaultDirectory);
   const linearQuota = new LinearQuota(() => new Date());
   const stampsTickets = stampCheck({ hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) });
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
-  const trackedWork = await startTrackedWork({ onKeelSource: recordKeelSource, config, statePath, diagnostics, ownerAccess: ownerAccessFor(githubVault), readyOwners: readyOwnersFor(githubVault), quota: linearQuota, linearVault,
+  const trackedWork = await startTrackedWork({ onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault,
     keelNotices: { reports: reportPrompts, fleet: () => readFleet(consumer, stampsTickets, machineNameFor), director: () => directorNoticeTarget(consumer, readDesignatedDirector()) } });
   seedRepositories(repositories, trackedWork.access?.store());
   const router = new MessageRouter({
@@ -1643,6 +1664,7 @@ async function composeStartedSidecar(
       } },
       "fleet.rail-groups.request": railGroups.disposition,
       ...terminalOperator.dispositions,
+      ...terminalView.dispositions,
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
         diagnostics, fleet: () => readFleet(consumer, stampsTickets, machineNameFor),
@@ -1875,7 +1897,7 @@ function composedTranscriptReader(options: Readonly<{
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
   senderIdentity: SenderIdentityStore;
-  hidesPane: (nodeId: string, paneId: string) => boolean;
+  hidesPane: (nodeId: string, paneId: string, agentId: string) => boolean;
 }>): Readonly<{ reader: SessionTranscriptReader; removeSubscription: () => void }> {
   const { config, consumer, uplink } = options;
   const reader = new SessionTranscriptReader({
@@ -1891,7 +1913,7 @@ function composedTranscriptReader(options: Readonly<{
   const removeSubscription = consumer.subscribe((observation) => {
     const message = observation.message;
     if (message.type === "agent.gone" && message.sessionId !== null) {
-      reader.noteDeparture(observation.nodeId, message.paneId, message.sessionId, options.hidesPane(observation.nodeId, message.paneId));
+      reader.noteDeparture(observation.nodeId, message.paneId, message.sessionId, options.hidesPane(observation.nodeId, message.paneId, message.agentId));
     }
   });
   return { reader, removeSubscription };
@@ -2149,6 +2171,8 @@ function composeLaneReservations(options: Readonly<{
   uplinkConfigured: boolean;
   injectedStore: RevocationStore | undefined;
   fleetStateReadable: boolean;
+  /** Reads the repository maps. */
+  github: GitHubMergeReader | undefined;
   inventory(): Parameters<typeof readFleetOccupancy>[0];
 }>) {
   const { config, policy, statePath, closeLock } = options;
@@ -2159,7 +2183,7 @@ function composeLaneReservations(options: Readonly<{
   } else if (policy !== undefined) throw new Error("Lane admission requires the fleet-state lock");
   // Only the holder of the fleet-state lock may write the store beside it.
   const store = reservations === undefined ? undefined : new ArchitectureStore(resolveArchitectureStorePath(statePath), options.diagnostics);
-  const maps = store === undefined ? undefined : new RepositoryMaps({ store, diagnostics: options.diagnostics });
+  const maps = store === undefined ? undefined : new RepositoryMaps({ store, source: mapSourceFor(options.github), diagnostics: options.diagnostics });
   return {
     reservations,
     repositories: store,

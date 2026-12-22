@@ -44,11 +44,22 @@ export const repositoryMapResponseSchema = z.union([
 export type RepositoryRow = z.infer<typeof repositoryRowSchema>;
 export type RepositoryMapResponse = z.infer<typeof repositoryMapResponseSchema>;
 
+async function readFromHost(path: string, what: string, accessToken: string | undefined, signal: AbortSignal | undefined): Promise<unknown> {
+  const headers = new Headers(accessToken === undefined ? undefined : { authorization: `Bearer ${accessToken}` });
+  const response = await fetch(path, { headers, cache: "no-store", mode: "same-origin", redirect: "error", signal: signal ?? null });
+  if (!response.ok) throw new Error(`${what} request failed (${response.status})`);
+  return response.json();
+}
+
 export async function requestRepositoryList({ accessToken, signal }: Readonly<{
   accessToken: string | undefined; signal?: AbortSignal;
 }>): Promise<RepositoryRow[]> {
-  const headers = new Headers(accessToken === undefined ? undefined : { authorization: `Bearer ${accessToken}` });
-  const response = await fetch(REPOSITORY_LIST_PATH, { headers, cache: "no-store", mode: "same-origin", redirect: "error", signal: signal ?? null });
-  if (!response.ok) throw new Error(`Repository list request failed (${response.status})`);
-  return repositoryListResponseSchema.parse(await response.json()).repositories;
+  return repositoryListResponseSchema.parse(await readFromHost(REPOSITORY_LIST_PATH, "Repository list", accessToken, signal)).repositories;
+}
+
+export async function requestRepositoryMap({ repository, accessToken, signal }: Readonly<{
+  repository: string; accessToken: string | undefined; signal?: AbortSignal;
+}>): Promise<RepositoryMapResponse> {
+  const path = `${REPOSITORY_MAP_PATH}?${new URLSearchParams({ repo: repository }).toString()}`;
+  return repositoryMapResponseSchema.parse(await readFromHost(path, "Repository map", accessToken, signal));
 }

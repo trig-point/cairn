@@ -628,10 +628,10 @@ async function attach(
   stamp(attached.raw.slice(0, 400));
 }
 
-type PaneFrameMessage = PaneOutputMessage | PaneSnapshotMessage;
+type PaneFrameMessage = Extract<PaneOutputMessage | PaneSnapshotMessage, { paneId: string }>;
 
 function paneFrameOf(frame: ConsumerFrame): PaneFrameMessage | undefined {
-  return frame.message.type === "pane.output" || frame.message.type === "pane.snapshot"
+  return (frame.message.type === "pane.output" || frame.message.type === "pane.snapshot") && "paneId" in frame.message
     ? frame.message
     : undefined;
 }
@@ -1319,7 +1319,7 @@ async function smokeFour(): Promise<void> {
     await pokePane(floodingPaneId, "echo CAI-1418-S4-BEFORE");
     const beforeDiff = await consumer.waitFor(
       (message) =>
-        message.type === "pane.output" && !message.full && message.paneId === floodingPaneId,
+        message.type === "pane.output" && !message.full && "paneId" in message && message.paneId === floodingPaneId,
       "a diff on the live terminal before the shutdown",
     );
     stamp(`S4 live diff before shutdown: ${beforeDiff.raw.slice(0, 200)}`);
@@ -1380,7 +1380,7 @@ async function smokeFour(): Promise<void> {
       await pokePane(floodingPaneId, "echo CAI-1418-S4-AFTER");
       const afterDiff = await secondConsumer.waitFor(
         (message) =>
-          message.type === "pane.output" && !message.full && message.paneId === floodingPaneId,
+          message.type === "pane.output" && !message.full && "paneId" in message && message.paneId === floodingPaneId,
         "a diff on the reattached terminal",
       );
       stamp(`S4 live diff after restart: ${afterDiff.raw.slice(0, 200)}`);

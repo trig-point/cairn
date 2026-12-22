@@ -81,9 +81,9 @@ The check's cases SHALL run on pull requests with the contract package's tests, 
 - **WHEN** a merged change renames a file the model points at
 - **THEN** the next nightly run fails the check's step and names the broken pointer
 
-### Requirement: The architecture page starts at the system level
+### Requirement: The page opens on the repository list, and a map starts at its system level
 
-Cairn Web SHALL have an Architecture page, reached from the main navigation, that draws the system level first: the operator, the Cairn system, and the outside services Cairn talks to, with the connections between them. On a phone-width screen (narrower than 640 pixels, the app shell's phone range) the navigation SHALL not offer the page, and opening its URL SHALL show one line asking for a larger screen instead of the map.
+Cairn Web SHALL have an Architecture page, reached from the main navigation, that opens on the list of repositories. A repository's map SHALL draw the system level first: for Cairn, the operator, the Cairn system, and the outside services Cairn talks to, with the connections between them. On a phone-width screen (narrower than 640 pixels, the app shell's phone range) the navigation SHALL not offer the page, and opening its URL SHALL show one line asking for a larger screen instead of the map.
 
 #### Scenario: Opening the page on a phone
 
@@ -92,8 +92,18 @@ Cairn Web SHALL have an Architecture page, reached from the main navigation, tha
 
 #### Scenario: Opening the page
 
-- **WHEN** the operator opens the Architecture page with no level in the URL
-- **THEN** the page shows the system level and its connections
+- **WHEN** the operator opens the Architecture page with nothing in the URL
+- **THEN** the page shows the repository list with Cairn first
+
+#### Scenario: Opening a map
+
+- **WHEN** the operator opens a repository's map with no level in the URL
+- **THEN** the page shows that map's system level and its connections
+
+#### Scenario: A link from before the list
+
+- **WHEN** the URL names a level or a box and no repository
+- **THEN** the page shows Cairn's map
 
 ### Requirement: The operator can move between levels
 
@@ -111,7 +121,7 @@ Opening the Cairn system SHALL show the programs and stores level, and opening a
 
 ### Requirement: Selecting a box shows its details
 
-Choosing any box SHALL select it. A details panel SHALL show the selected box, or, when nothing is selected, the box whose level is shown. A summary SHALL stay at the top of the panel: the name, kind, technology and description. Under it, a Details tab SHALL show the box's Details text, the libraries it uses and a link for each of its own code pointers, and a Connections tab SHALL show its connections in and out with their labels (including its parts' connections) and a link for each code pointer to that file on the repository's main branch. A box that has parts SHALL show its open action in the panel ("View <name> parts"), and after it is used the breadcrumb SHALL return to the level the action came from with that box selected. When a program is opened from a stand-in on another program's parts level, the breadcrumb SHALL name the opened program's own coarser levels, and the browser's Back SHALL return to the level it was opened from with that box selected.
+Choosing any box SHALL select it. A details panel SHALL show the selected box, or, when nothing is selected, the box whose level is shown. A summary SHALL stay at the top of the panel: the name, kind, technology and description. Under it, a Details tab SHALL show the box's Details text, the libraries it uses and a link for each of its own code pointers, and a Connections tab SHALL show its connections in and out with their labels (including its parts' connections) and a link for each code pointer to that file at the commit of the stored copy, or for Cairn's bundled map on its default branch. A box that has parts SHALL show its open action in the panel ("View <name> parts"), and after it is used the breadcrumb SHALL return to the level the action came from with that box selected. When a program is opened from a stand-in on another program's parts level, the breadcrumb SHALL name the opened program's own coarser levels, and the browser's Back SHALL return to the level it was opened from with that box selected.
 
 #### Scenario: Selecting the connector's uplink part
 

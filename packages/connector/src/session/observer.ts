@@ -41,7 +41,7 @@ export type SessionObserverOptions = Readonly<{
   queue: BoundedFrameQueue;
   budget: ReobserveBudget;
   onFailure: (reason: string) => void;
-  /** Read before every observe, overflow ones included; a reason fails the session unobserved. */
+  /** Read before every observe and on a daemon close; a reason is what the session fails with. */
   refusal?: () => Promise<string | undefined>;
   /** Where an overflow reports the depth it actually reached, which is otherwise unobservable. */
   onDiagnostic?: (message: string) => void;
@@ -376,7 +376,16 @@ export class SessionObserver {
     if (this.closed || epochAtOpen !== this.observationEpoch) {
       return;
     }
-    this.failLoudly(`observation of ${this.options.target} closed: ${closeReason}`);
+    const closed = `observation of ${this.options.target} closed: ${closeReason}`;
+    const { refusal } = this.options;
+    if (refusal === undefined) {
+      this.failLoudly(closed);
+      return;
+    }
+    // A shell that exits closes its observation, and only the check can say the pane is gone.
+    void refusal().then((refused) => {
+      if (epochAtOpen === this.observationEpoch) this.failLoudly(refused ?? closed);
+    });
   }
 
   private failLoudly(reason: string): void {

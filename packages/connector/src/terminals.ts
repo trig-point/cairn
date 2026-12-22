@@ -77,7 +77,11 @@ export function listTerminals(workspaces: unknown, panes: unknown, asked: readon
     }),
     panes: asked.map(({ paneId, terminalId }) => {
       const found = live.find((pane) => pane.paneId === paneId);
-      return { paneId, state: found === undefined ? "gone" as const : found.terminalId === terminalId ? "live" as const : "replaced" as const };
+      if (found?.terminalId === terminalId) return { paneId, state: "live" as const };
+      // A moved pane takes a new ID and keeps its terminal ID, so only that says the shell still runs.
+      const moved = live.find((pane) => pane.terminalId === terminalId);
+      return { paneId, state: found === undefined ? "gone" as const : "replaced" as const,
+        ...(moved === undefined ? {} : { movedTo: { paneId: moved.paneId, workspaceId: moved.workspaceId } }) };
     }),
   };
 }

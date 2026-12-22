@@ -1,0 +1,110 @@
+import { Link } from "@tanstack/react-router";
+import { BookMarked, ChevronRight, Circle, CircleCheck, CircleDashed, Contrast, type LucideIcon } from "lucide-react";
+import { useState } from "react";
+
+import { formatEastern } from "../../shared/easternTime.ts";
+import { useRepositoryList, withCairn, type HostAccess, type ListedRepository } from "./repositoryQueries.ts";
+
+type State = ListedRepository["onboarding"]["state"];
+
+const STATUS: Record<State, { readonly word: string; readonly icon: LucideIcon; readonly tone: string }> = {
+  onboarded: { word: "Onboarded", icon: CircleCheck, tone: "text-[var(--color-ok)]" },
+  onboarding: { word: "Onboarding", icon: Contrast, tone: "text-[var(--color-caution)]" },
+  "not-onboarded": { word: "Not onboarded", icon: Circle, tone: "text-ink-2" },
+  unread: { word: "Not read yet", icon: CircleDashed, tone: "text-ink-2" },
+};
+
+const FILTERS = ["all", "onboarded", "onboarding", "not-onboarded"] as const;
+
+const LINK = "text-accent underline underline-offset-4";
+
+const HEADING = "px-3 py-2 text-left font-normal [font-variant-caps:all-small-caps] tracking-wide text-ink-2";
+const CELL = "border-t border-border px-3 py-3 align-top";
+
+const pullRequestText = (url: string): string => {
+  const number = /\/pull\/(\d+)$/u.exec(url)?.[1];
+  return number === undefined ? "Pull request" : `#${number}`;
+};
+
+function Status({ row }: { readonly row: ListedRepository }): React.JSX.Element {
+  const { onboarding } = row;
+  const { word, icon: Icon, tone } = STATUS[onboarding.state];
+  return (
+    <div className="grid justify-items-start gap-1">
+      <span className={`inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-0.5 ${tone}`}>
+        <Icon aria-hidden size={14} />{word}
+      </span>
+      {onboarding.state !== "onboarding" ? null : (
+        <div className="text-ink-2">
+          {onboarding.step}
+          {onboarding.pullRequest === undefined ? null : <> <a className={LINK} href={onboarding.pullRequest} target="_blank" rel="noreferrer">{pullRequestText(onboarding.pullRequest)}</a></>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Row({ row }: { readonly row: ListedRepository }): React.JSX.Element {
+  const [owner, name] = row.repository.split("/");
+  return (
+    <tr data-repository={row.repository}>
+      <td className={CELL}>
+        <div className="flex gap-2">
+          <BookMarked aria-hidden size={16} className="mt-1 shrink-0 text-ink-2" />
+          <div className="min-w-0 break-words">
+            <div className="font-mono text-ink-2">{owner}</div>
+            <div className="text-step-1 font-semibold">{name}</div>
+            {row.lastSeenAt === null ? null : <div className="text-ink-2">Last used {formatEastern(row.lastSeenAt)}</div>}
+          </div>
+        </div>
+      </td>
+      <td className={CELL}><Status row={row} /></td>
+      <td className={CELL}>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="grid gap-1">
+            {row.lastReadAt === null ? null : <span className="font-mono">Read {formatEastern(row.lastReadAt)}</span>}
+            {row.map.state === "could-not-check" ? <span className="text-ink-2">Could not check the map</span> : null}
+            {row.map.state === "invalid" ? <details><summary>Map invalid</summary>{row.map.reason}</details> : null}
+          </div>
+          <Link className={`inline-flex items-center ${LINK}`} to="/architecture" search={{ repo: row.repository }} aria-label={`Open map of ${row.repository}`}>Open map<ChevronRight aria-hidden size={14} /></Link>
+        </div>
+      </td>
+    </tr>
+  );
+}
+
+/** Every repository the host has on record, in the host's order. */
+export function RepositoryList({ access }: { readonly access: HostAccess }): React.JSX.Element {
+  // Its own reader of the list, so coming back from a map reads the list again.
+  const { data, isPending, isError } = useRepositoryList(access);
+  const rows = withCairn(data);
+  const [filter, setFilter] = useState<(typeof FILTERS)[number]>("all");
+  const matching = (wanted: (typeof FILTERS)[number]) => rows.filter((row) => wanted === "all" || row.onboarding.state === wanted);
+  return (
+    <div className="grid gap-3">
+      <h1 className="m-0 text-step-2 font-semibold">Repository maps <span className="font-normal text-ink-2">{rows.length}</span></h1>
+      {isPending ? <p className="m-0">Loading repositories.</p> : null}
+      {isError ? <p className="m-0" role="status">Repository list unavailable.</p> : null}
+      <div role="group" aria-label="Status" className="flex flex-wrap gap-2">
+        {FILTERS.map((wanted) => (
+          <button key={wanted} type="button" aria-pressed={filter === wanted} className={filter === wanted ? "border-accent!" : ""} onClick={() => { setFilter(wanted); }}>
+            {wanted === "all" ? "All" : STATUS[wanted].word} <span className="text-ink-2">{matching(wanted).length}</span>
+          </button>
+        ))}
+      </div>
+      <div className="overflow-x-auto rounded border border-border">
+        <table className="w-full border-collapse">
+          <thead>
+            <tr>
+              <th className={HEADING}>Repository</th>
+              <th className={HEADING}>Map status</th>
+              <th className={HEADING}>Map</th>
+            </tr>
+          </thead>
+          <tbody>{matching(filter).map((row) => <Row key={row.repository} row={row} />)}</tbody>
+        </table>
+      </div>
+      <p className="m-0 text-ink-2">Not counted: earlier work, and starts without a checked GitHub repository.</p>
+    </div>
+  );
+}

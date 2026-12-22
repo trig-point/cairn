@@ -15,6 +15,8 @@
       "@cairn/chat-view/markdownSanitize": ["packages/chat-view/src/markdownSanitize.ts"],
       "@cairn/chat-view/references": ["packages/chat-view/src/references.ts"],
       "@cairn/chat-view/textRules": ["packages/chat-view/src/textRules.ts"],
+      "@cairn/chat-view/ticketFactsSource": ["packages/chat-view/src/ticketFactsSource.ts"],
+      "@cairn/chat-view/TicketLink": ["packages/chat-view/src/TicketLink.tsx"],
       "@cairn/cli": ["packages/cli/src/bin.ts"],
       "@cairn/connector": ["packages/connector/src/index.ts"],
       "@cairn/contract": ["packages/contract/src/index.ts"],

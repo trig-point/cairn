@@ -105,6 +105,19 @@ function resolveNodeModule(importerPath: string, specifier: string): NodeModuleR
   return { kind: "file", filePath: targetPath };
 }
 
+const FOLLOWED_PACKAGE = { name: "@cairn/chat-view", directory: "packages/chat-view" };
+
+// Node tests load this package's source through its exports map, so its subpaths belong to the closure.
+function resolvePackageSubpath(repositoryRoot: string, specifier: string): NodeModuleResolution {
+  const packageRoot = resolve(repositoryRoot, FOLLOWED_PACKAGE.directory);
+  const manifest = JSON.parse(readFileSync(resolve(packageRoot, "package.json"), "utf8")) as { exports?: Record<string, string> };
+  const target = manifest.exports?.[`.${specifier.slice(FOLLOWED_PACKAGE.name.length)}`];
+  if (target === undefined) return { kind: "missing", reason: "The package exports no such subpath" };
+  const targetPath = resolve(packageRoot, target);
+  if (!existsSync(targetPath) || !statSync(targetPath).isFile()) return { kind: "missing", reason: "The exported file does not exist" };
+  return { kind: "file", filePath: targetPath };
+}
+
 function addFinding(
   findings: NodeImportClosureFinding[],
   importerPath: string,
@@ -124,6 +137,7 @@ function addFinding(
 }
 
 function inspectNodeModule(
+  repositoryRoot: string,
   importerPath: string,
   moduleQueue: string[],
   findings: NodeImportClosureFinding[],
@@ -138,10 +152,11 @@ function inspectNodeModule(
   );
   for (const reference of collectRuntimeModuleReferences(sourceFile)) {
     const specifier = reference.moduleSpecifier.text;
-    if (!specifier.startsWith("./") && !specifier.startsWith("../")) {
+    const followed = specifier.startsWith(`${FOLLOWED_PACKAGE.name}/`);
+    if (!followed && !specifier.startsWith("./") && !specifier.startsWith("../")) {
       continue;
     }
-    const resolution = resolveNodeModule(importerPath, specifier);
+    const resolution = followed ? resolvePackageSubpath(repositoryRoot, specifier) : resolveNodeModule(importerPath, specifier);
     if (resolution.kind === "missing") {
       addFinding(findings, importerPath, sourceFile, reference.moduleSpecifier, resolution.reason);
       continue;
@@ -188,7 +203,7 @@ export function inspectNodeTestEntry(
     }
     if (!existsSync(importerPath) || !statSync(importerPath).isFile()) continue;
 
-    inspectNodeModule(importerPath, moduleQueue, findings);
+    inspectNodeModule(absoluteRepositoryRoot, importerPath, moduleQueue, findings);
   }
 
   return findings.map((finding) => ({

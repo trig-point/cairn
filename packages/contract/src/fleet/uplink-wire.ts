@@ -1067,7 +1067,9 @@ export const TERMINAL_RUN_OUTPUT_BYTES = 4_096;
 export type TerminalListActionResult = Readonly<{
   terminals: readonly (TerminalOpenActionResult & Readonly<{ id: string }>)[];
   /** One entry per asked pane: "replaced" means another terminal now holds the pane ID. */
-  panes: readonly Readonly<{ paneId: string; state: (typeof TERMINAL_PANE_STATES)[number] }>[];
+  /** `movedTo` sits beside the state, so a sidecar that does not read it treats the pane as it did before. */
+  panes: readonly Readonly<{ paneId: string; state: (typeof TERMINAL_PANE_STATES)[number];
+    movedTo?: Readonly<{ paneId: string; workspaceId: string }> }>[];
 }>;
 const TERMINAL_PANE_STATES = ["live", "replaced", "gone"] as const;
 export { TERMINAL_ID_PATTERN };
@@ -2443,13 +2445,19 @@ function parseTerminalListPayload(value: unknown): TerminalListActionPayload {
   }) };
 }
 
+function movedPaneOf(value: unknown): { paneId: string; workspaceId: string } {
+  const moved = asRecord(value, "Uplink terminal.list moved pane");
+  return { paneId: requiredString(moved, "paneId"), workspaceId: requiredString(moved, "workspaceId") };
+}
+
 function parseTerminalListResult(value: unknown): TerminalListActionResult {
   const result = asRecord(value, "Uplink terminal.list result");
   return {
     terminals: listOf(result.terminals).map((entry) => ({ id: terminalIdOf(asRecord(entry, "Uplink terminal")), ...terminalRefOf(entry) })),
     panes: listOf(result.panes).map((entry) => {
       const pane = asRecord(entry, "Uplink terminal.list pane");
-      return { paneId: requiredString(pane, "paneId"), state: oneOf(pane, "state", TERMINAL_PANE_STATES, "Uplink terminal.list pane") };
+      return { paneId: requiredString(pane, "paneId"), state: oneOf(pane, "state", TERMINAL_PANE_STATES, "Uplink terminal.list pane"),
+        ...(pane.movedTo === undefined ? {} : { movedTo: movedPaneOf(pane.movedTo) }) };
     }),
   };
 }
