@@ -50,7 +50,7 @@ export async function createApproachView(repository: ApproachRepository, scratch
   const type = (await git(["cat-file", "-t", repository.commit], 128)).toString("utf8").trim();
   if (type !== "commit") throw new Error("Repository pin is not a commit");
   const tree = await git(["ls-tree", "-rlz", "--full-tree", "--end-of-options", repository.commit], 8 * 1024 * 1024);
-  const entries = readCommittedTree(tree, true).filter(entry => !entry.path.split("/").some(part => {
+  const entries = readCommittedTree(tree).filter(entry => !entry.path.split("/").some(part => {
     const name = part.toLowerCase();
     return metadata.has(name) && !(reviewChunks && (name === "agents.md" || name === "claude.md"));
   }));
