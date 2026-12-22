@@ -2338,18 +2338,15 @@ function optionalAgentRenameOf(record: Record<string, unknown>): true | undefine
   return value;
 }
 
-function optionalTerminalsOf(record: Record<string, unknown>): true | undefined {
-  const value = record.terminals;
-  if (value === undefined) return undefined;
-  if (value !== true) throw new UplinkWireError("Uplink frame field terminals must be true when present");
-  return value;
-}
-
-function optionalTerminalCloseOf(record: Record<string, unknown>): true | undefined {
-  const value = record.terminalClose;
-  if (value === undefined) return undefined;
-  if (value !== true) throw new UplinkWireError("Uplink frame field terminalClose must be true when present");
-  return value;
+function terminalFlagsOf(record: Record<string, unknown>): { terminals?: true; terminalClose?: true } {
+  const flags: { terminals?: true; terminalClose?: true } = {};
+  for (const field of ["terminals", "terminalClose"] as const) {
+    const value = record[field];
+    if (value === undefined) continue;
+    if (value !== true) throw new UplinkWireError(`Uplink frame field ${field} must be true when present`);
+    flags[field] = true;
+  }
+  return flags;
 }
 
 function parseTerminalClosePayload(value: unknown): TerminalCloseActionPayload {
@@ -5073,8 +5070,7 @@ function parseHelloFrame(
   const capabilities = optionalCapabilitiesOf(record);
   const grouping = optionalGroupingOf(record);
   const agentRename = optionalAgentRenameOf(record);
-  const terminals = optionalTerminalsOf(record);
-  const terminalClose = optionalTerminalCloseOf(record);
+  const terminalFlags = terminalFlagsOf(record);
   const bypass = optionalBypassOf(record);
   const resume = optionalResumeOf(record);
   const gatewayKey = optionalGatewayKeyReportOf(record);
@@ -5095,8 +5091,7 @@ function parseHelloFrame(
     ...(capabilities === undefined ? {} : { capabilities }),
     ...(grouping === undefined ? {} : { grouping }),
     ...(agentRename === undefined ? {} : { agentRename }),
-    ...(terminals === undefined ? {} : { terminals }),
-    ...(terminalClose === undefined ? {} : { terminalClose }),
+    ...terminalFlags,
     ...corpusHelloFlags(record),
     ...managedPlacementFlags(record),
     ...startLaunchProofField(record),

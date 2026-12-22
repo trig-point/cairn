@@ -44,7 +44,7 @@ export async function startHarness() {
     } });
   const tablePlatform = processTablePlatformFor(process.platform);
   const fleet = new FleetConnector({
-    // As the installed connector does, so a Windows close ends the processes it would.
+    // As the installed connector does, so a Windows close ends the same processes.
     ...(tablePlatform === undefined ? {} : { processTable: { platform: tablePlatform,
       identityPlatform: identityPlatformFor(process.platform), maxBufferBytes: connector.uplink.processTableMaxBufferBytes } }),
     uplinkUrl: "ws://127.0.0.1:1/connector",

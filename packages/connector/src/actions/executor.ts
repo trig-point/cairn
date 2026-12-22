@@ -970,8 +970,10 @@ export class ActionExecutor {
     const bulkMoveHold = control ? this.bulkMoveHold() : undefined;
     return {
       capabilities: this.advertisedActions(),
-      terminals: this.supportedActions.has("terminal.open"),
-      terminalClose: this.supportedActions.has("terminal.close"),
+      terminals: {
+        ...(this.supportedActions.has("terminal.open") ? { terminals: true as const } : {}),
+        ...(this.supportedActions.has("terminal.close") ? { terminalClose: true as const } : {}),
+      },
       reviewRoundCheckpoint: control && this.supportedActions.has("review-round.checkpoint"),
       reviewRoundWrite: control && this.supportedActions.has("review-round.write") && (this.reviewRoundWrite?.available?.() ?? true),
       supportsManagedStarts: this.supportedActions.has("agent.start.attempt"),
@@ -1627,7 +1629,7 @@ export class ActionExecutor {
     if ("refusal" in found) throw new ActionRefusalError("not-found", found.refusal);
     const { workspaceId, paneIds } = found;
     const processTable = this.processTable;
-    // Ending a workspace leaves the same Windows survivors a pane close does.
+    // Ending a workspace leaves the same surviving Windows processes as a pane close.
     const trees = processTable?.platform === "windows"
       ? await Promise.all(paneIds.map(async (id) => ({ id, tree: (await this.paneTreeBeforeClose(entry, id, processTable, undefined))?.tree })))
       : [];
