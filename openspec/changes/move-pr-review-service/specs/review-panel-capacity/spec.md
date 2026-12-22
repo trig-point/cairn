@@ -34,6 +34,14 @@ The service SHALL enforce the node's measured concurrency and spacing across all
 - **WHEN** the service restarts with a reservation whose launch outcome is unresolved
 - **THEN** it recovers the live run if found, releases the slot if evidence proves no live panel can still own it, or keeps it reserved and reports unknown ownership
 
+#### Scenario: Unrelated processes run while a launch ends
+- **WHEN** a launch's recorded processes, their process groups and their sessions are gone, and no process descends from them
+- **THEN** the launch counts as terminated, also while other processes run whose origin cannot be traced
+
+#### Scenario: A process of the launch is still running
+- **WHEN** a process is in a recorded group or session of the launch, or descends from one that is
+- **THEN** the launch does not count as terminated until that process has ended
+
 ### Requirement: Fleet consumers receive panel capacity and activity
 The review service SHALL publish calibration and active panel count through the authenticated connector and sidecar, keyed by stable fleet node ID. Calibration SHALL include maximum concurrent panels, minimum start spacing, measurement time, expiry, workload and roster versions, and evidence reference. Calibration SHALL be unknown when absent, invalid, expired or incompatible with the node, workload or roster. Activity SHALL carry its own sender timestamp and be unknown when absent, unreadable, stale or disconnected. The receiver SHALL evaluate calibration expiry using its own clock. Each value SHALL be evaluated independently. The single-panel fallback SHALL publish unknown calibration. A consumer SHALL derive no headroom from an unknown value. The receiver SHALL stamp activity arrival using its own clock. If the sender timestamp is later than arrival or the sample is at least 30 seconds old, activity SHALL be unknown. Otherwise, its remaining lifetime SHALL be 30 seconds minus its age at arrival. The receiver SHALL verify node identity, workload and roster versions on reconnect and on every accepted update.
 
