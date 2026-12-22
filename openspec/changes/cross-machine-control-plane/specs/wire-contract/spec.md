@@ -124,3 +124,33 @@ orchestrator ruling 2026-09-29). As with version 8, a mixed pair is refused in b
 version 11 sidecar closes a version 10 connector's leg with "connector protocol version 10 is not
 11", and a version 10 sidecar cannot parse a version 11 hello that advertises the transcript names
 and closes the leg with "malformed connector frame".
+
+A plain terminal is a Herdr pane with no agent in it. `terminal.open` uses `id` and
+`workingDirectory`, creates a workspace labelled `cairn-terminal-<id>` and returns `workspaceId`,
+`paneId` and `terminalId`. The GitHub relay check and the bulk-move hold do not apply to it, and it
+sets no Cairn environment; on Windows it sets `GH_CONFIG_DIR` when the pane would otherwise miss the
+user's `gh` login. `terminal.list` is read-only: it takes `panes`, a list of recorded `paneId` and
+`terminalId` pairs, and returns the panes of marked workspaces and each recorded pane as `live`,
+`replaced` or `gone`.
+
+`pane.input`, `pane.keys`, `pane.read`, `pane.resize`, `pane.close` and `connector.observe.open`
+MAY carry `expectedTerminalId`. The connector SHALL NOT use a pane that holds another terminal and
+refuses with `not-found`. Close, resize, read and observe check with Herdr each time; input and keys
+check once per daemon generation until the pane ends. A resize that carries it names no `occupant`
+and keeps no applied-geometry record.
+
+A connector offers this with `terminals: true` in its hello, never with names in `capabilities`,
+which an older sidecar would refuse with the whole hello. The sidecar SHALL NOT send a terminal
+action or an `expectedTerminalId` to a connector without the flag.
+
+#### Scenario: A terminal opens while the GitHub relay is down
+- **WHEN** the relay is unavailable and the sidecar sends `terminal.open`
+- **THEN** the connector opens the terminal, and still refuses to create a workspace for an agent
+
+#### Scenario: A replaced pane is never written to
+- **WHEN** an action names an `expectedTerminalId` that the pane no longer holds
+- **THEN** the connector writes nothing to the pane and refuses with `not-found`
+
+#### Scenario: An older connector
+- **WHEN** the target connector's hello has no `terminals` flag
+- **THEN** the sidecar sends it nothing and reports "Update Cairn on" that machine

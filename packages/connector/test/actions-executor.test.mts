@@ -4570,8 +4570,8 @@ void test("a pane whose terminal_id changed is never written to", async () => {
     let applied = 0;
     let flush = (): void => undefined;
     const resize = new PaneResizeDebouncer({
-      apply: async () => { applied += 1; return { kind: "applied" }; },
-      readTerminalId: async () => "term-b",
+      apply: () => { applied += 1; return Promise.resolve({ kind: "applied" }); },
+      readTerminalId: () => Promise.resolve("term-b"),
       timer: (callback) => { flush = callback; return () => undefined; },
     });
     const world = actionWorld(client, { resizePane: (request, admission) => resize.resize(request, admission) });

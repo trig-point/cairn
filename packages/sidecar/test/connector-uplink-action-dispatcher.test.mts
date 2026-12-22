@@ -1004,10 +1004,11 @@ void test("an old connector is never sent a terminal action or an expected termi
     (register) => buildActionRig(register),
     async ({ server, control }) => {
       const oldConnector = control(["pane.input"]);
+      const dispatcher = server.actionDispatcher;
       const options = { deadline: Deadline.after(10_000, Date.now), fence: 3, daemonGeneration: 7, mutation: true };
       for (const settlement of [
-        server.actionDispatcher.dispatch(CREDENTIAL.nodeId, "terminal.open", { id: "one", workingDirectory: "/work" }, options),
-        server.actionDispatcher.dispatch(CREDENTIAL.nodeId, "pane.input", { paneId: "pane-a", text: "ls", expectedTerminalId: "term-a" }, options),
+        dispatcher.dispatch(CREDENTIAL.nodeId, "terminal.open", { id: "one", workingDirectory: "/work" }, options),
+        dispatcher.dispatch(CREDENTIAL.nodeId, "pane.input", { paneId: "pane-a", text: "ls", expectedTerminalId: "term-a" }, options),
       ]) {
         const refused = await awaitUplinkOperation(settlement, "old connector");
         assert.equal(refused.outcome, "unsupported");
@@ -1036,7 +1037,8 @@ void test("a hello's terminals flag offers the terminal actions on that machine"
       while (server.offeredCapabilitiesFor(CREDENTIAL.nodeId).length === 0) {
         await new Promise((resolve) => setImmediate(resolve));
       }
-      assert.deepEqual(server.offeredCapabilitiesFor(CREDENTIAL.nodeId), ["pane.input", "terminal.open", "terminal.list"]);
+      const offered = server.offeredCapabilitiesFor(CREDENTIAL.nodeId);
+      assert.deepEqual(offered, ["pane.input", "terminal.open", "terminal.list"]);
     },
     "terminals flag offered",
   );

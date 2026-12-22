@@ -248,7 +248,7 @@ void test("observe.open for a pane whose terminal_id changed fails without obser
   const dialled: FakeSocket[] = [];
   const world = fakeObservations();
   const connector = supersedeConnector(dialled, world, {
-    daemonClient: { request: async () => ({ pane: { terminal_id: "term-b" } }) },
+    daemonClient: { request: () => Promise.resolve({ pane: { terminal_id: "term-b" } }) },
   });
   try {
     connector.start();

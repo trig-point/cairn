@@ -1044,7 +1044,7 @@ export type KeysInputActionPayload = Readonly<{
 }> & ExpectedTerminal;
 
 /** When set, the pane is used only while Herdr still reports this terminal in it. */
-export type ExpectedTerminal = Readonly<{ expectedTerminalId?: string }>;
+type ExpectedTerminal = Readonly<{ expectedTerminalId?: string }>;
 
 export type TerminalOpenActionPayload = Readonly<{ id: string; workingDirectory: string }>;
 export type TerminalOpenActionResult = Readonly<{ workspaceId: string; paneId: string; terminalId: string }>;
