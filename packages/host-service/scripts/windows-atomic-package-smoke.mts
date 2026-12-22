@@ -44,7 +44,8 @@ export async function withAtomicPackage(inspect: (fixture: AtomicPackageFixture)
     assert.equal(archives.length, 1);
     const archive = archives[0];
     assert.ok(archive);
-    await execute("tar", ["-xf", archive, "-C", extracted], { cwd: packed, windowsHide: true });
+    // Relative, because Git's GNU tar reads backslash sequences such as \a in a -C folder as escapes.
+    await execute("tar", ["-xf", archive, "-C", "../extracted"], { cwd: packed, windowsHide: true });
     const fixture = { packageRoot: join(extracted, "package"), indexUrl: pathToFileURL(join(extracted, "package/dist/index.js")) };
     await assert.rejects(readPackagedAsset(fixture), /ERR_MODULE_NOT_FOUND/);
     console.log("RED CONFIRMED extracted package without dependency links: ERR_MODULE_NOT_FOUND");

@@ -1,10 +1,11 @@
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
+import { windowsShortPath } from "../../../test-support/fixture-privacy.mts";
 import assert from "node:assert/strict";
 import { realpathSync } from "node:fs";
 import { lstat, mkdir, readFile, rm, writeFile, realpath, symlink } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
-import { dirname, join, normalize, relative, toNamespacedPath } from "node:path";
+import { basename, join, normalize, toNamespacedPath } from "node:path";
 import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
@@ -109,14 +110,14 @@ async function seedPair(fixture: Fixture): Promise<void> {
 void test("fresh host install writes one lexical corpus root to both independent config files", async () => {
   await sandbox(async (fixture) => {
     const operatorHome = realpathSync.native(userInfo().homedir);
-    const temp = tmpdir();
-    const fromHome = relative(operatorHome, realpathSync.native(temp));
-    let alternateHome = temp;
-    for (const segment of fromHome.split(/[\\/]/u).filter(Boolean)) {
-      if (segment === "..") break;
-      alternateHome = dirname(alternateHome);
+    // Another spelling of the operator HOME: its 8.3 short name on Windows, else a link to it.
+    let alternateHome = operatorHome;
+    if (process.platform === "win32") {
+      alternateHome = windowsShortPath(operatorHome);
+      // Windows gives only a name over eight characters a short form; on CI its absence means this check weakened.
+      assert.ok(!process.env.CI || basename(operatorHome).length <= 8 || alternateHome !== operatorHome, `no 8.3 short name for ${operatorHome}`);
     }
-    if (alternateHome === operatorHome || realpathSync.native(alternateHome) !== operatorHome) {
+    if (alternateHome === operatorHome) {
       alternateHome = join(fixture.root, "operator-home-alias");
       await symlink(operatorHome, alternateHome, process.platform === "win32" ? "junction" : "dir");
     }

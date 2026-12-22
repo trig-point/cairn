@@ -9,6 +9,7 @@ import { provisionReviewAdmission, ReviewAdmission } from "../src/review-admissi
 import { privateReviewFile, reviewProcessIdentity, withReviewLaunchLock } from "../src/review-admission/admission-host.ts";
 import { currentCredentialBoot } from "../src/seat-credential.ts";
 import { startToolProcess } from "../src/seat-stdio.ts";
+import { profileScratchParent } from "../../../test-support/fixture-privacy.mts";
 
 const windows = { skip: process.platform !== "win32" };
 const nodeId = "review-fixture";
@@ -19,8 +20,8 @@ void test("Windows credential boot preserves the platform boot identity", window
   assert.match(currentCredentialBoot(), /^[1-9]\d*\/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/u);
 });
 
-function scratch(context: TestContext) {
-  const root = mkdtempSync(join(tmpdir(), "cairn-review-windows-"));
+function scratch(context: TestContext, parent = tmpdir()) {
+  const root = mkdtempSync(join(parent, "cairn-review-windows-"));
   const controllers: Array<{ close(): void; exited: Promise<void> }> = [];
   context.after(async () => {
     for (const controller of controllers) controller.close();
@@ -242,11 +243,13 @@ void test("Windows leaves a hard-killed holder unresolved after a launch", windo
 });
 
 void test("Windows admission accepts canonical temp aliases and refuses a junction ancestor", windows, async context => {
-  const { root, directory } = scratch(context);
+  // The system drive keeps 8.3 short names; a CI temp folder on another drive does not.
+  const { root, directory } = scratch(context, profileScratchParent());
   const alias = await shortPath(context, root);
   assert.equal(realpathSync.native(alias), realpathSync.native(root));
-  context.diagnostic(alias.toLowerCase() === realpathSync.native(root).toLowerCase()
-    ? "NTFS short names unavailable for this temp folder" : "Opened an NTFS 8.3 temp alias");
+  const aliased = alias.toLowerCase() !== realpathSync.native(root).toLowerCase();
+  assert.ok(aliased || !process.env.CI, `no 8.3 short name for ${root}`);
+  context.diagnostic(aliased ? "Opened an NTFS 8.3 temp alias" : "NTFS short names unavailable for this temp folder");
   const mixedCase = join(alias, "ADmission");
   await provisionReviewAdmission(nodeId, mixedCase);
   const canonical = realpathSync.native(mixedCase);

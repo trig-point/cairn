@@ -8,6 +8,7 @@
     "scripts/bootstrap-tools.mts",
     "scripts/command-launch.mts",
     "scripts/main-module.mts",
+    "scripts/run-package-tests.mts",
     "scripts/story-test-selection.mts"
   ],
   "cacheDir": ".turbo/cache",

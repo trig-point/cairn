@@ -13,11 +13,11 @@ import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { ghApiJson, ghApiText, readPages } from "./ci-timing-report.mts";
 import { recentRuns, type ActionRun } from "./ci-timing.mts";
 import { parseCompletedFiles } from "./test-durations.mts";
-import { readTestTimeout } from "./run-package-tests.mts";
+import { readTestTimeout, testEnvironment } from "./run-package-tests.mts";
 import { isMainModule } from "./main-module.mts";
 
 type Execution = { code: number; log: string };
-type Launch = (args: string[], cwd: string) => Promise<Execution>;
+type Launch = (args: string[], cwd: string, env?: NodeJS.ProcessEnv) => Promise<Execution>;
 export type Failure = { file: string; step?: string; reason?: string; assertion?: string | undefined; expected?: string | undefined; actual?: string | undefined; command?: string[];
   rerun?: { outcome: "passed" | "failed"; commit: string; machine: string } };
 export type Job = { name: string; runner_name: string | null; conclusion: string | null;
@@ -55,7 +55,7 @@ type CurrentAttempt = { run: ActionRun; jobs: CurrentJob[]; noTests?: NoTests };
 
 export function fingerprint(file: string, assertion: string): string {
   return `${file}: ${assertion}`.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/gu, "<time>")
-    .replace(/(?:[A-Za-z]:[\\/]Users[\\/][^\s'"<>]*[\\/]Temp[\\/]|\/(?:private\/)?(?:tmp|var\/folders)\/)[^\s'"<>]*/gu, "<temp>")
+    .replace(/(?:[A-Za-z]:(?:[\\/]+Users[\\/][^\s'"<>]*[\\/]+Temp|[\\/][^\s'"<>]*_temp)[\\/]+|\/(?:private\/)?(?:tmp|var\/folders)\/)[^\s'"<>]*/gu, "<temp>")
     .replace(/:\d{1,5}\b/gu, ":<port>");
 }
 export function failedFiles(log: string): string[] {
@@ -108,7 +108,7 @@ export async function rerunFiles(job: string, log: string, launch: Launch = exec
     const args = ["--import", pathToFileURL(resolve(root, "scripts/test-process-guard.mts")).href, "--experimental-test-module-mocks", "--test",
       `--test-timeout=${readTestTimeout()}`, "--test-reporter=spec", local];
     process.stdout.write(`\n${marker}${JSON.stringify({ failures: [{ file, step: process.argv[3], reason: "rerun pending" }] })}\n`);
-    const result = await launch(args, directory);
+    const result = await launch(args, directory, testEnvironment());
     failures.push({ file, ...assertionEvidence(log, file), command: ["node", ...args],
       rerun: { outcome: result.code === 0 ? "passed" : "failed", commit: process.env.GITHUB_SHA ?? "", machine: process.env.RUNNER_NAME ?? "" } });
     process.stdout.write(`\n${marker}${JSON.stringify({ failures: [{ ...failures.at(-1), step: process.argv[3] }] })}\n`);
