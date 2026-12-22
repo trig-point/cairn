@@ -133,7 +133,7 @@ void test("a knowledge read leaves only for a sidecar that acknowledged it", asy
       const pending = connector.relayCorpusRead({relay: 1, type: "connector.corpus.read", requestId: "read-knowledge",
         canonicalNodeId: "canonical", tool: "knowledge_read", arguments: {topic: {name: "Consensus"}}});
       if (acknowledged) {
-        await waitUntil(() => sentReads().length === 1, "the knowledge read was not sent");
+        assert.ok(await waitUntil(() => sentReads().length === 1, CONNECTOR_TEST_HANG_CEILING_MS), "the knowledge read was not sent");
         await connector.stop();
         await pending;
       } else {
