@@ -556,6 +556,21 @@ void test("a background page whose shell changed its size sends nothing", async 
   await page.close();
 });
 
+void test("a focus that has ended by the time the page attaches puts no size on the wire", async () => {
+  const { page, size } = await sizedPage();
+  await unfocus(page);
+  await page.evaluate(() => window.terminalPage.drop());
+  await nthSent(page, "pane.attach", 2);
+  await focus(page);
+  await unfocus(page);
+  await answerAttach(page, 2, "missed", size.width, size.height);
+  assert.equal((await sentOf(page, "pane.resize")).length, 1);
+  await focus(page);
+  assert.deepEqual((await nthSent(page, "pane.resize", 2)).geometry, size);
+  assert.equal((await sentOf(page, "pane.resize")).length, 2);
+  await page.close();
+});
+
 void test("a page that gets the focus during its re-attach sends once, after the first frame", async () => {
   const { page, size } = await sizedPage();
   await unfocus(page);
@@ -729,8 +744,10 @@ void test("a machine not yet back ends nothing, and saying so takes no rows from
   await page.evaluate(() => window.terminalPage.drop());
   const attach = await nthSent(page, "pane.attach", 2);
   await emit(page, { type: "error", requestId: attach.requestId, code: "machine-not-connected", message: "Machine unavailable" });
-  await page.getByRole("button", { name: "Retry" }).click();
+  const retry = page.getByRole("button", { name: "Retry" });
+  await retry.waitFor();
   assert.equal(await height(), before);
+  await retry.click();
   await nthSent(page, "pane.attach", 3);
   await page.close();
 });

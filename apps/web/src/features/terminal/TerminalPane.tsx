@@ -635,7 +635,11 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   }, []);
 
   const sendClientMessage = useCallback((message: ClientMessage): boolean => {
-    return socketSendRef.current(wireRef.current?.outgoing(message) ?? message);
+    const wire = wireRef.current;
+    if (wire === undefined) return socketSendRef.current(message);
+    // A queued view can go out after the operator left. Dropped here, the next focus sends it.
+    if (message.type === "pane.resize" && (document.visibilityState !== "visible" || !document.hasFocus())) return true;
+    return socketSendRef.current(wire.outgoing(message));
   }, []);
 
   const closeSocketForReconnect = useCallback((): void => {
@@ -778,12 +782,12 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     terminalAdapterRef.current?.setNativeRows(nativeRows);
   }, [nativeRows]);
 
-  // A page that is looked at takes back a shell that another page or a restart left at its size,
+  // A re-attach takes back a shell that another page or a restart left at its size,
   // unless the frame already brought a send or the re-attach follows a "reverted" answer.
   const followAttach = useCallback((message: ServerMessage, before: PaneMachineState | undefined): void => {
     const state = terminalControllerRef.current?.getState();
     if (wireRef.current?.resized(message) === true && state?.resizeCount === before?.resizeCount
-      && state?.resizeReverted !== true && document.visibilityState === "visible" && document.hasFocus()) {
+      && state?.resizeReverted !== true) {
       handleMachineEvent({ type: "viewed" });
     }
   }, [handleMachineEvent]);
