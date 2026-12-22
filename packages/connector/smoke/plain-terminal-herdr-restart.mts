@@ -4,7 +4,9 @@
  * that holds no live work. It reports what a restart does to a plain terminal's label, pane ID and
  * terminal_id, then closes the workspace it made.
  *
- *   node packages/connector/smoke/plain-terminal-herdr-restart.mts --test-machine <this hostname>
+ *   node packages/connector/smoke/plain-terminal-herdr-restart.mts --test-machine <this hostname> [--server-pid <pid>]
+ *
+ * --server-pid (macOS and Linux) stops nothing unless that process alone holds the socket to be stopped.
  */
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -33,20 +35,35 @@ export async function restartRun(argv: readonly string[], host: string,
     delete env.HERDR_CLIENT_SOCKET_PATH;
     env.HERDR_SOCKET_PATH = decodeUnixSocketPath(config.daemon.stateFeedUrl);
   }
-  process.stdout.write(`INFO stopping the Herdr at ${env.HERDR_SOCKET_PATH ?? "its default socket"}\n`);
+  const holders = process.platform === "win32" || env.HERDR_SOCKET_PATH === undefined ? "unread"
+    : execFileSync("lsof", ["-t", env.HERDR_SOCKET_PATH], { windowsHide: true, encoding: "utf8" }).trim().split("\n").join(",");
+  process.stdout.write(`INFO stopping the Herdr at ${env.HERDR_SOCKET_PATH ?? "its default socket"}, held by process ${holders}\n`);
+  const expected = argv.indexOf("--server-pid");
+  if (expected !== -1 && argv[expected + 1] !== holders) {
+    process.stderr.write("Refused: another process holds that socket.\n");
+    return 2;
+  }
 
   async function withHarness<Value>(run: (harness: Harness) => Promise<Value>): Promise<Value> {
     const harness = await startHarness();
     try { return await run(harness); } finally { await harness.stop(); }
   }
 
-  const id = randomUUID();
-  const pane = await withHarness(async (harness) => {
+  type Pane = { workspaceId: string; paneId: string; terminalId: string };
+  const openTerminal = async (harness: Harness, id: string): Promise<Pane> => {
     const reply = await harness.action("terminal.open", { id, workingDirectory: homedir() });
     if (reply.result === undefined) throw new Error(`terminal.open: ${JSON.stringify(reply.reason)}`);
-    return reply.result as { workspaceId: string; paneId: string; terminalId: string };
+    return reply.result as Pane;
+  };
+  const renamed = "cairn-smoke-renamed";
+  const id = randomUUID();
+  const before = await withHarness(async (harness) => {
+    const plain = await openTerminal(harness, id);
+    const other = await openTerminal(harness, randomUUID());
+    execFileSync("herdr", ["workspace", "rename", other.workspaceId, renamed], { env, windowsHide: true });
+    return [{ name: "plain", label: `cairn-terminal-${id}`, pane: plain }, { name: "renamed", label: renamed, pane: other }];
   });
-  process.stdout.write(`INFO before restart: pane ${pane.paneId} terminal ${pane.terminalId}\n`);
+  for (const { name, pane } of before) process.stdout.write(`INFO before restart, ${name}: pane ${pane.paneId} terminal ${pane.terminalId}\n`);
   execFileSync("herdr", ["server", "stop"], { env, windowsHide: true, stdio: "inherit" });
 
   const running = () => {
@@ -59,15 +76,22 @@ export async function restartRun(argv: readonly string[], host: string,
   if (await waitFor(running) === undefined) throw new Error("Herdr did not come back");
 
   await withHarness(async (harness) => {
-    const listed = await harness.action("terminal.list", { panes: [{ paneId: pane.paneId, terminalId: pane.terminalId }] });
-    const terminals = (listed.result?.terminals ?? []) as Row[];
-    const restored = terminals.find((terminal) => terminal.id === id);
-    process.stdout.write(`INFO label after restart: ${restored === undefined ? "gone" : "kept"}\n`);
-    process.stdout.write(`INFO pane ID after restart: ${restored === undefined ? "none" : restored.paneId === pane.paneId ? "same" : `new ${String(restored.paneId)}`}\n`);
-    process.stdout.write(`INFO terminal_id after restart: ${restored === undefined ? "none" : restored.terminalId === pane.terminalId ? "same" : "new"}\n`);
-    process.stdout.write(`INFO the recorded pane reads: ${JSON.stringify(listed.result?.panes ?? listed.reason)}\n`);
-    if (restored !== undefined) {
-      await harness.daemonClient.request(harness.nodeId, "workspace.close", { workspace_id: restored.workspaceId }, "ok");
+    const list = async (method: "workspace.list" | "pane.list", type: string, key: string) =>
+      (await harness.daemonClient.request(harness.nodeId, method, {}, type))[key] as Row[];
+    const listed = await harness.action("terminal.list", { panes: before.map(({ pane }) => ({ paneId: pane.paneId, terminalId: pane.terminalId })) });
+    process.stdout.write(`INFO the recorded panes read: ${JSON.stringify(listed.result?.panes ?? listed.reason)}\n`);
+    for (const { name, label, pane } of before) {
+      const workspace = (await list("workspace.list", "workspace_list", "workspaces")).find((row) => row.label === label);
+      const restored = (await list("pane.list", "pane_list", "panes")).find((row) => row.workspace_id === workspace?.workspace_id);
+      const shell = restored === undefined ? undefined : await waitFor(async () => {
+        const { process_info } = await harness.daemonClient.request(harness.nodeId, "pane.process_info", { pane_id: restored.pane_id }, "pane_process_info");
+        const names = ((process_info as { foreground_processes?: Row[] } | undefined)?.foreground_processes ?? []).map((row) => String(row.name));
+        return names.length === 0 ? undefined : names.join(",");
+      });
+      const same = (now: unknown, then: string) => now === undefined ? "none" : now === then ? "same" : `new ${typeof now === "string" ? now : JSON.stringify(now)}`;
+      process.stdout.write(`INFO after restart, ${name}: label ${workspace === undefined ? "gone" : "kept"}, pane ID ${same(restored?.pane_id, pane.paneId)}, `
+        + `terminal_id ${same(restored?.terminal_id, pane.terminalId)}, foreground ${shell ?? "none"}\n`);
+      if (workspace !== undefined) await harness.daemonClient.request(harness.nodeId, "workspace.close", { workspace_id: workspace.workspace_id }, "ok");
     }
   });
   return 0;

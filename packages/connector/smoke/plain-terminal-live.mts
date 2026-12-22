@@ -43,8 +43,10 @@ export async function runLive(harness: Harness, print: (text: string) => void): 
     if (pane === undefined) throw new Error("no terminal to check");
     const target = { paneId: pane.paneId, expectedTerminalId: pane.terminalId };
     const input = async (text: string) => (await harness.action("pane.input", { ...target, text })).outcome;
-    const read = async (source: "visible" | "recent", lines: number) =>
-      String((await harness.action("pane.read", { ...target, source, lines })).result?.text ?? "");
+    const read = async (source: "visible" | "recent", lines: number) => {
+      const text = (await harness.action("pane.read", { ...target, source, lines })).result?.text;
+      return typeof text === "string" ? text : "";
+    };
     // A marker counts only on a line of its own, so the typed command never passes for its output.
     const line = async (marker: string) => await waitFor(async () =>
       (await read("recent", 500)).split(/\r?\n/u).some((row) => row.trimEnd() === marker) ? true : undefined) === true;
