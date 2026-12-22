@@ -5,7 +5,6 @@ import { withCurrentFenceReadiness, type FenceReadinessTimer } from "../connecto
 import type { AuthorityCaller, MachineAuthorityRegistry } from "../connector-uplink/machine-authority.ts";
 
 type ApprovalCaller = Readonly<{
-  version: number;
   ownerId: string;
   operatorAccess?: VerifiedOperatorAccess;
   signal: AbortSignal;

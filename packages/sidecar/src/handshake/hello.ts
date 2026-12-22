@@ -26,7 +26,7 @@ const INTERNAL_ERROR_CLOSE_CODE = 1011;
 export type ServerHelloOptions = Readonly<{
   protocolVersions: ProtocolVersionRange;
   capabilities: readonly string[];
-  capabilitiesForHello?: (hello: HelloMessage, version: number) => readonly string[];
+  capabilitiesForHello?: (hello: HelloMessage) => readonly string[];
   timeoutMilliseconds: number;
   nodeId?: string | undefined;
   usageConnectionCurrent?: () => boolean;
@@ -142,7 +142,7 @@ export async function runServerHello(
         ?? (options.resolveIdentity === undefined
           ? { ownerId: randomUUID(), resumeToken: undefined }
           : options.resolveIdentity(hello.resumeToken));
-      const capabilities = options.capabilitiesForHello?.(hello, negotiation.version) ?? options.capabilities;
+      const capabilities = options.capabilitiesForHello?.(hello) ?? options.capabilities;
       const acknowledgement: HelloAckMessage = {
         type: "hello.ack",
         requestId: hello.requestId,

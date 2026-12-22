@@ -11,7 +11,7 @@ import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { spawnHarness, steppedTimers, withheldFenceOnStart } from "./fleet-spawn-harness.mts";
 import { SpawnRelay } from "../src/spawn-relay.ts";
 import type { ReadSpawnProfile } from "../src/connector-uplink/agent-profile.ts";
-import { CODEX_RESUME_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, parseSpawnRelayReply, START_SETTLEMENT_PROTOCOL_VERSION, type ConnectorAgentSpawnFrame } from "@cairn/contract/fleet";
+import { CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, parseSpawnRelayReply, type ConnectorAgentSpawnFrame } from "@cairn/contract/fleet";
 import { LaneReservations } from "../src/spawn/reservations.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { TEST_HANG_CEILING_MILLISECONDS, waitForTestCondition } from "./helpers.mts";
@@ -453,7 +453,7 @@ void test("managed relay replay keeps the stored profile refusal request ID", as
   const { nodeId, ...request } = frame;
   const route = { label: "Own login", revision: "a".repeat(64) };
   const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: route.revision };
-  const world = spawnHarness(nodeId, { managedRouteFor: () => route, protocolFor: () => CODEX_RESUME_PROTOCOL_VERSION });
+  const world = spawnHarness(nodeId, { managedRouteFor: () => route, protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
   world.capabilities.add("agent.start.attempt");
   world.dispatcher.queue("workspace.create", { outcome: "refused", reason: { code: "profile-unverified" } });
   const reservations = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
@@ -547,7 +547,7 @@ void test("a pending remote start timeout reports the pane that remains open", {
 });
 
 void test("a fenced launch closes its empty pane and reports a safe retry", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
-  const world = spawnHarness("target", { protocolFor: () => START_SETTLEMENT_PROTOCOL_VERSION });
+  const world = spawnHarness("target", { protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
   world.capabilities.add("agent.start.attempt");
   world.offered.add("agent.start.attempt");
   const reservations = LaneReservations.open(":memory:", { ceilings: { target: 1 }, loadAllowsStart: () => true },

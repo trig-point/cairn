@@ -141,8 +141,6 @@ type InternalAgentRecord = {
   generation: number | undefined;
   state: InternalAgentState;
   message: AgentStateMessage | undefined;
-  // Beside a background frame only: the same record mapped without the session file, for pages below 32.
-  olderMessage: AgentStateMessage | undefined;
   // False after a status change: its stamp belonged to the previous list, so refreshes map without it until the next list.
   mappedWithSessionStatus: boolean;
   paneId: string;
@@ -607,7 +605,6 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
           this.deliverToListener(listenerId, attributedState(
             machine.source.nodeId,
             refreshAgentStateSidecarNow(record.message, this.now()),
-            record.olderMessage === undefined ? undefined : refreshAgentStateSidecarNow(record.olderMessage, this.now()),
           ));
         }
       }
@@ -777,7 +774,6 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
           roster.push(attributedState(
             machine.source.nodeId,
             refreshAgentStateSidecarNow(record.message, this.now()),
-            record.olderMessage === undefined ? undefined : refreshAgentStateSidecarNow(record.olderMessage, this.now()),
           ));
         }
       }
@@ -1621,19 +1617,18 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const hasWorked = (sameOccupant && previousRecord.hasWorked)
       || snapshot.agent_status === WORKED_STATUS;
     const readOutcome = this.updateQuestionState(machine, agentId, snapshot, occurrenceId, previousRecord);
-    const { message, olderMessage } = mapAgentStateFrames(
+    const message = mapAgentStateFrame(
       snapshot, occurrenceId, readOutcome, hasWorked, replaces, mappingContext,
       startsLaunch ? undefined : previousRecord?.message, receivedAt,
     );
     const publishesState = message !== undefined
-      && (!sameAgentState(previousRecord?.message, message) || !sameOlderMessage(previousRecord?.olderMessage, olderMessage));
+      && !sameAgentState(previousRecord?.message, message);
     machine.agents.set(agentId, {
       snapshot,
       occurrenceId,
       generation: machine.generation,
       state,
       message,
-      olderMessage,
       mappedWithSessionStatus: mappingContext.readsClaudeSessionStatus === true,
       paneId: snapshot.pane_id,
       // Never carried forward from the previous record, so the retained session and the
@@ -1649,7 +1644,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         : unchangedSeat(previousRecord, startsLaunch),
     });
     if (publishesState && message !== undefined) {
-      this.publish(attributedState(machine.source.nodeId, message, olderMessage));
+      this.publish(attributedState(machine.source.nodeId, message));
     }
     if (
       snapshot.native_columns !== undefined
@@ -2077,22 +2072,21 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const mappingContext = record.mappedWithSessionStatus
       ? this.mappingContextFor(machine)
       : withoutSessionStatus(this.mappingContextFor(machine));
-    const { message, olderMessage } = mapAgentStateFrames(
+    const message = mapAgentStateFrame(
       record.snapshot, record.occurrenceId, this.currentReadOutcome(state), record.hasWorked,
       record.replaces, mappingContext, record.message, refreshedAt,
     );
     if (message === undefined
-      || (sameAgentState(record.message, message) && sameOlderMessage(record.olderMessage, olderMessage))) {
+      || sameAgentState(record.message, message)) {
       return;
     }
     machine.agents.set(state.agentId, {
       ...record,
       message,
-      olderMessage,
       announced: true,
       publishedSeat: frameSeat(machine, message),
     });
-    this.publish(attributedState(machine.source.nodeId, message, olderMessage));
+    this.publish(attributedState(machine.source.nodeId, message));
   }
 
   private notifyRawObservers(machine: MachineState, observation: RawRecordObservation): void {
@@ -2423,12 +2417,11 @@ function resetInventory(
 function attributedState(
   nodeId: string,
   message: AgentStateMessage,
-  olderMessage: AgentStateMessage | undefined,
 ): AttributedAgentStateMessage {
-  return olderMessage === undefined ? { nodeId, message } : { nodeId, message, olderMessage };
+  return { nodeId, message };
 }
 
-function mapAgentStateFrames(
+function mapAgentStateFrame(
   snapshot: RawAgentSnapshot,
   occurrenceId: string,
   readOutcome: ScreenReadOutcome,
@@ -2437,23 +2430,15 @@ function mapAgentStateFrames(
   mappingContext: SnapshotMappingContext,
   previousMessage: AgentStateMessage | undefined,
   observedAt: string,
-): Pick<InternalAgentRecord, "message" | "olderMessage"> {
-  const mapWith = (context: SnapshotMappingContext, changedAt?: string) => withReplacedLaunch(withWorkedMark(
-    mapRawAgentSnapshot(snapshot, occurrenceId, readOutcome, changedAt, observedAt, context), hasWorked,
+): AgentStateMessage | undefined {
+  const candidate = withReplacedLaunch(withWorkedMark(
+    mapRawAgentSnapshot(snapshot, occurrenceId, readOutcome, undefined, observedAt, mappingContext), hasWorked,
   ), replaces);
-  const candidate = mapWith(mappingContext);
-  if (candidate === undefined) return { message: undefined, olderMessage: undefined };
+  if (candidate === undefined) return undefined;
   const changedAt = previousMessage?.state === candidate.state
     ? previousMessage.changedAt ?? observedAt
     : observedAt;
-  return {
-    message: { ...candidate, changedAt },
-    olderMessage: candidate.background === true ? mapWith(withoutSessionStatus(mappingContext), changedAt) : undefined,
-  };
-}
-
-function sameOlderMessage(previous: AgentStateMessage | undefined, current: AgentStateMessage | undefined): boolean {
-  return previous === undefined || current === undefined ? previous === current : sameAgentState(previous, current);
+  return { ...candidate, changedAt };
 }
 
 export function sameAgentState(
