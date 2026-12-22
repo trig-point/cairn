@@ -1748,6 +1748,7 @@ async function composeStartedSidecar(
         reservations === undefined ? [] : readRecentClosedLanes(reservations.closedLaneCandidates(), consumer)
       ),
       readTeamKeys: trackedWork.teamKeys,
+      linearTickets: { lookUp: trackedWork.lookUpTicket, diagnostics },
       onConnection: (connection) => router.onConnection(connection),
       resolveIdentity: (presentedResumeToken) => controller.resolveIdentity(presentedResumeToken),
       ...(options.accessKeySet === undefined ? {} : { accessKeySet: options.accessKeySet }),
@@ -1800,6 +1801,8 @@ async function composeStartedSidecar(
       closePromise ??= (async () => {
         // Readiness drops first, so a deploy check sees 503 for the whole drain.
         shuttingDown = true;
+        // A lookup may run longer than the whole shutdown has, so its waiters are released before the server closes.
+        trackedWork.stopLookups();
         laneAutoClose?.close();
         const drained = await drainWithin(drainRouterThenReports(router, reportPrompts), options.drainTimer);
         if (drained === "timed-out") diagnostics(`shutdown drain passed ${String(SIDECAR_DRAIN_MS)} ms with work still running`);
