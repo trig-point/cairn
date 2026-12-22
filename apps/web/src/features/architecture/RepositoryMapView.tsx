@@ -1,4 +1,6 @@
-import type { RepositoryRow } from "@cairn/contract";
+import { useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { saveRepositoryLayout, type RepositoryLayout, type RepositoryRow } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
 import { formatEastern } from "../../shared/easternTime.ts";
@@ -12,8 +14,33 @@ type MapProps = {
   readonly onNavigate: (search: ArchitectureSearch) => void;
 };
 
-export function CairnMap({ search, onNavigate }: MapProps): React.JSX.Element {
-  return <ArchitectureMap model={cairnArchitecture} search={search} onNavigate={onNavigate} fileHref={fileOnMain} />;
+/** The chosen layout applies at once; a save that fails puts back the last one the host took. */
+function useLayoutSetting(repository: string, accessToken: string | undefined, stored: RepositoryLayout | undefined) {
+  const [chosen, setChosen] = useState<RepositoryLayout>();
+  const confirmed = useRef<RepositoryLayout>(undefined);
+  const save = useMutation({
+    // Saves of one repository are sent in the order chosen.
+    scope: { id: `repository-layout ${repository}` },
+    mutationFn: (layout: RepositoryLayout) => saveRepositoryLayout({ repository, layout, accessToken }),
+    onSuccess: (_reply, layout) => { confirmed.current = layout; },
+  });
+  const choose = (layout: RepositoryLayout) => {
+    setChosen(layout);
+    save.mutate(layout, { onError: () => { setChosen(confirmed.current); } });
+  };
+  return { layout: chosen ?? stored ?? "layered", choose, failed: save.isError };
+}
+
+function LayoutSelect({ layout, choose, failed }: ReturnType<typeof useLayoutSetting>): React.JSX.Element {
+  return (
+    <div className="ml-auto flex items-center gap-2">
+      {failed ? <span role="status">Layout not saved</span> : null}
+      <select aria-label="Repository layout" className="border border-border-strong bg-bg px-2 py-1 text-ink" value={layout} onChange={(event) => { choose(event.target.value === "force" ? "force" : "layered"); }}>
+        <option value="layered">Layered</option>
+        <option value="force">Force</option>
+      </select>
+    </div>
+  );
 }
 
 function missingMapLine(status: RepositoryRow["map"] | undefined, refreshing: boolean): string {
@@ -34,10 +61,14 @@ export function RepositoryMapView({ repository, row, access, onReply, search, on
   readonly onReply: () => void;
 }): React.JSX.Element {
   const { data, isError } = useRepositoryMap(repository, access, onReply);
-  if (data === undefined && !isError) return <p>Loading the map.</p>;
+  const setting = useLayoutSetting(repository, access.accessToken, data?.layout);
+  const drawn = { search, onNavigate, layout: setting.layout, controls: <LayoutSelect {...setting} /> };
+  const bundled = repository === CAIRN_SOURCE_REPOSITORY;
+  // Nothing is drawn before the host says which layout; with no host to ask, Cairn's map is Layered.
+  if (data === undefined && !isError && (access.enabled || !bundled)) return <p>Loading the map.</p>;
   if (data === undefined || data.model === null) {
     // The host holds only a marker for Cairn's map, which ships with the page.
-    if (repository === CAIRN_SOURCE_REPOSITORY) return <CairnMap search={search} onNavigate={onNavigate} />;
+    if (bundled) return <ArchitectureMap model={cairnArchitecture} fileHref={fileOnMain} {...drawn} />;
     if (data === undefined) return <p>Map unavailable.</p>;
     return (
       <>
@@ -53,7 +84,7 @@ export function RepositoryMapView({ repository, row, access, onReply, search, on
           Read {formatEastern(row.lastReadAt)}{row.map.state === "could-not-check" || row.map.state === "invalid" ? ". Latest check failed" : ""}
         </p>
       )}
-      <ArchitectureMap model={data.model} search={search} onNavigate={onNavigate} fileHref={fileAtCommit(repository, data.commit)} />
+      <ArchitectureMap model={data.model} fileHref={fileAtCommit(repository, data.commit)} {...drawn} />
     </div>
   );
 }

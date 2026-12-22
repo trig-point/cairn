@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { normalizeRepositoryKey } from "@cairn/contract";
+import { normalizeRepositoryKey, type RepositoryLayout } from "@cairn/contract";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import type { StartReply } from "./connector-uplink/machine-authority.ts";
 import { REPOSITORY_SOURCES, type TrackedWorkStore } from "./tracked-work-store.ts";
@@ -104,6 +104,32 @@ export class ArchitectureStore {
     this.#update(document => ({ ...document, maps: { ...(isRecord(document.maps) ? document.maps : {}), [repository]: map } }));
   }
 
+  /** A repository whose stored setting is missing or unknown has none. Undefined when the store cannot be read. */
+  public async layouts(): Promise<ReadonlyMap<string, RepositoryLayout> | undefined> {
+    await this.#queue;
+    const document = await this.#current();
+    if (document === undefined) return undefined;
+    const layouts = isRecord(document.layouts) ? Object.entries(document.layouts) : [];
+    return new Map(layouts.filter((entry): entry is [string, RepositoryLayout] => entry[1] === "layered" || entry[1] === "force"));
+  }
+
+  /** False when the setting did not reach disk; it is then not held for a later write either. */
+  public saveLayout(repository: string, layout: RepositoryLayout): Promise<boolean> {
+    const saved = this.#queue.then(async () => {
+      const current = await this.#current();
+      if (current === undefined) return false;
+      const next = { ...current, layouts: { ...(isRecord(current.layouts) ? current.layouts : {}), [repository]: layout } };
+      await this.#write(next);
+      this.#document = next;
+      return true;
+    }).catch((error: unknown) => {
+      this.#diagnostics(`Architecture store write failed: ${String(error)}`);
+      return false;
+    });
+    this.#queue = saved.then(() => undefined);
+    return saved;
+  }
+
   /** Resolves once every change recorded so far is on disk or given up. */
   public written(): Promise<void> { return this.#queue; }
 
@@ -126,7 +152,11 @@ export class ArchitectureStore {
     if (next === undefined) return;
     // Held before the write: a failed one then goes out with the next, keeping its first time.
     this.#document = next;
-    await writeConfigFileAtomically(this.#path, `${JSON.stringify(next)}\n`, { replaceExisting: true });
+    await this.#write(next);
+  }
+
+  async #write(document: ArchitectureDocument): Promise<void> {
+    await writeConfigFileAtomically(this.#path, `${JSON.stringify(document)}\n`, { replaceExisting: true });
   }
 
   // Undefined keeps the file as it is: overwriting one this version cannot read would lose it.

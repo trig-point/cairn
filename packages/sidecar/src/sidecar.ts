@@ -4,7 +4,7 @@ import { keepBrowserSocketAlive } from "./browser-socket-keepalive.ts";
 import { createLaneTemplatesHandler } from "./lane-templates.ts";
 import { createProviderSettingsHandler, type ProviderSettingsPaths } from "./provider-settings.ts";
 import { createLinearTeamKeysHandler } from "./linear-team-keys.ts";
-import { createRepositoryMapHandler, type RepositoryMapRead } from "./architecture-map-route.ts";
+import { createRepositoryLayoutHandler, createRepositoryMapHandler, type RepositoryLayoutSave, type RepositoryMapRead } from "./architecture-map-route.ts";
 import { createRepositoryListHandler, type RepositoryRecordRead } from "./architecture-repositories.ts";
 import { createLinearTicketHandler, type TicketRoute } from "./linear-ticket-lookup.ts";
 import { createRecentLanesHandler } from "./recent-lanes.ts";
@@ -133,6 +133,7 @@ export type StartSidecarOptions = Readonly<{
   readTeamKeys?: (() => LinearTeamKeysResponse) | undefined;
   readRepositories?: RepositoryRecordRead | undefined;
   readRepositoryMap?: RepositoryMapRead | undefined;
+  saveRepositoryLayout?: RepositoryLayoutSave | undefined;
   linearTickets?: TicketRoute | undefined;
   authenticateSetupHost?: (secret: string) => (() => boolean) | undefined;
   onConnection?: (connection: SidecarConnection) => void | Promise<void>;
@@ -175,6 +176,8 @@ export async function startSidecar(
     : createRepositoryListHandler(validatedConfig, options.readRepositories, accessVerifier);
   const repositoryMap = options.readRepositoryMap === undefined ? undefined
     : createRepositoryMapHandler(validatedConfig, options.readRepositoryMap, accessVerifier, message => process.stderr.write(`${message}\n`));
+  const repositoryLayout = options.saveRepositoryLayout === undefined ? undefined
+    : createRepositoryLayoutHandler(validatedConfig, options.saveRepositoryLayout, accessVerifier, message => process.stderr.write(`${message}\n`));
   const linearTickets = options.linearTickets === undefined ? undefined
     : createLinearTicketHandler(validatedConfig, options.linearTickets, accessVerifier);
   const operatorEmailMissing = validatedConfig.access !== undefined && validatedConfig.access.operatorEmail === undefined;
@@ -233,6 +236,7 @@ export async function startSidecar(
     if (teamKeys?.(request, response) === true) return;
     if (repositories?.(request, response) === true) return;
     if (repositoryMap?.(request, response) === true) return;
+    if (repositoryLayout?.(request, response) === true) return;
     if (linearTickets?.(request, response) === true) return;
     if (options.agentProfile?.handleHttp(request, response, accessVerifier) === true) return;
     if (laneTemplates?.(request, response) === true) return;

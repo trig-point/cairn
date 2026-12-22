@@ -6,6 +6,11 @@ export const REPOSITORY_LIST_PATH = "/api/architecture/repositories";
 /** Takes exactly one `repo=owner/name`. */
 export const REPOSITORY_MAP_PATH = "/api/architecture/map";
 
+/** Takes a repository and its layout as a JSON body. */
+export const REPOSITORY_LAYOUT_PATH = "/api/architecture/layout";
+
+export const repositoryLayoutSchema = z.enum(["layered", "force"]);
+
 const repositoryKeySchema = z.string().refine((value) => normalizeRepositoryKey(value) === value);
 
 const onboardingStatusSchema = z.discriminatedUnion("state", [
@@ -35,12 +40,15 @@ export const repositoryListResponseSchema = z.strictObject({ repositories: z.arr
 
 const commitSchema = z.string().regex(/^[0-9a-f]{40}$/);
 
+export const repositoryLayoutSaveSchema = z.strictObject({ repository: repositoryKeySchema, layout: repositoryLayoutSchema });
+
 /** The model and its commit are both null when the host holds no copy to draw. */
 export const repositoryMapResponseSchema = z.union([
-  z.strictObject({ model: architectureModelSchema, commit: commitSchema, refreshing: z.boolean() }),
-  z.strictObject({ model: z.null(), commit: z.null(), refreshing: z.boolean() }),
+  z.strictObject({ model: architectureModelSchema, commit: commitSchema, refreshing: z.boolean(), layout: repositoryLayoutSchema }),
+  z.strictObject({ model: z.null(), commit: z.null(), refreshing: z.boolean(), layout: repositoryLayoutSchema }),
 ]);
 
+export type RepositoryLayout = z.infer<typeof repositoryLayoutSchema>;
 export type RepositoryRow = z.infer<typeof repositoryRowSchema>;
 export type RepositoryMapResponse = z.infer<typeof repositoryMapResponseSchema>;
 
@@ -55,6 +63,15 @@ export async function requestRepositoryList({ accessToken, signal }: Readonly<{
   accessToken: string | undefined; signal?: AbortSignal;
 }>): Promise<RepositoryRow[]> {
   return repositoryListResponseSchema.parse(await readFromHost(REPOSITORY_LIST_PATH, "Repository list", accessToken, signal)).repositories;
+}
+
+export async function saveRepositoryLayout({ repository, layout, accessToken }: Readonly<{
+  repository: string; layout: RepositoryLayout; accessToken: string | undefined;
+}>): Promise<void> {
+  const headers = new Headers({ "content-type": "application/json" });
+  if (accessToken !== undefined) headers.set("authorization", `Bearer ${accessToken}`);
+  const response = await fetch(REPOSITORY_LAYOUT_PATH, { method: "POST", headers, body: JSON.stringify({ repository, layout }), cache: "no-store", mode: "same-origin", redirect: "error" });
+  if (!response.ok) throw new Error(`Repository layout save failed (${response.status})`);
 }
 
 export async function requestRepositoryMap({ repository, accessToken, signal }: Readonly<{

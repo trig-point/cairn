@@ -82,10 +82,10 @@ void test("an accepted map is served with its commit and read time, behind an an
   const { remote, open, maps, row, at } = await setup(context);
   let release = () => {};
   remote.gate = new Promise(resolve => { release = resolve; });
-  assert.deepEqual(await open(), { model: null, commit: null, refreshing: true });
+  assert.deepEqual(await open(), { model: null, commit: null, refreshing: true, layout: "layered" });
   release();
   await maps.settled();
-  assert.deepEqual(await open(), { model: model(), commit: FIRST, refreshing: false });
+  assert.deepEqual(await open(), { model: model(), commit: FIRST, refreshing: false, layout: "layered" });
   assert.deepEqual(await row(), { repository: REPOSITORY, onboarding: { state: "onboarded" }, map: { state: "accepted" },
     lastReadAt: at(0), lastSeenAt: at(0) });
 });
@@ -205,7 +205,7 @@ void test("a stored map that fails the current check is not drawn, says why, and
 
 void test("Cairn's bundled map has no read time and is never read, and the reader takes it over in the same shape", async context => {
   const bundled = await setup(context, { repository: CAIRN });
-  assert.deepEqual(await bundled.open(), { model: null, commit: null, refreshing: false });
+  assert.deepEqual(await bundled.open(), { model: null, commit: null, refreshing: false, layout: "layered" });
   assert.deepEqual(await bundled.row(), { repository: CAIRN, onboarding: { state: "onboarded" }, map: { state: "accepted" },
     lastReadAt: null, lastSeenAt: bundled.at(0) });
   await bundled.maps.settled();
@@ -216,7 +216,7 @@ void test("Cairn's bundled map has no read time and is never read, and the reade
   await swapped.settled();
   const opened = await swapped.open(CAIRN);
   assert.ok(opened.kind === "map");
-  assert.deepEqual(repositoryMapResponseSchema.parse(opened.response), { model: model(), commit: FIRST, refreshing: false });
+  assert.deepEqual(repositoryMapResponseSchema.parse(opened.response), { model: model(), commit: FIRST, refreshing: false, layout: "layered" });
   const listed = await swapped.list();
   assert.ok(listed.kind === "read");
   assert.deepEqual(repositoryListResponseSchema.parse({ repositories: listed.repositories }).repositories,
@@ -285,4 +285,19 @@ void test("Cairn never seen has no row", async context => {
   const listed = await maps.list();
   assert.ok(listed.kind === "read");
   assert.deepEqual(listed.repositories.map(row => row.repository), [REPOSITORY]);
+});
+
+void test("a repository's layout is answered with its map, Cairn's with no sighting, and an unrecorded repository is refused", async context => {
+  const { maps, store } = await setup(context);
+  const layoutOf = async (repository: string) => {
+    const opened = await maps.open(repository);
+    return opened.kind === "map" ? opened.response.layout : opened.kind;
+  };
+  assert.equal(await maps.setLayout(REPOSITORY, "force"), "saved");
+  assert.deepEqual([await layoutOf(REPOSITORY), await layoutOf(CAIRN)], ["force", "layered"]);
+  assert.equal(await maps.setLayout(CAIRN, "force"), "saved");
+  assert.equal(await layoutOf(CAIRN), "force");
+  assert.equal(await maps.setLayout("owner/other", "force"), "unknown");
+  assert.equal((await store.layouts())?.has("owner/other"), false);
+  await maps.settled();
 });

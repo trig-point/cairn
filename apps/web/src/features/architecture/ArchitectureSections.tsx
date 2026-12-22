@@ -4,10 +4,12 @@ import { Diagram } from "../../shared/diagram/index.tsx";
 import { toNode, useArchitecturePreset } from "./architectureDiagram.ts";
 import { sectionGaps, type CardSpan, type DrawnSection } from "./levels.ts";
 import type { ArchitectureModel } from "@cairn/contract/architecture";
+import type { RepositoryLayout } from "@cairn/contract";
 
 type SectionsProps = {
   readonly model: ArchitectureModel;
   readonly sections: readonly DrawnSection[];
+  readonly layout: RepositoryLayout;
   readonly onSelect: (id: string) => void;
   readonly onViewParts: (id: string) => void;
 };
@@ -61,9 +63,9 @@ function SectionCanvas({ model, section, preset, onSelect, onViewParts }: Pick<S
  * A level's groups stacked as sections on one scrolling canvas, with an index that jumps to each. Once a
  * section's diagram has laid out, the space above each section is set from where its cards ended up.
  */
-export function ArchitectureSections({ model, sections, onSelect, onViewParts }: SectionsProps): React.JSX.Element {
+export function ArchitectureSections({ model, sections, layout, onSelect, onViewParts }: SectionsProps): React.JSX.Element {
   const scroller = useRef<HTMLDivElement>(null);
-  const preset = useArchitecturePreset();
+  const preset = useArchitecturePreset(layout);
   const lastSpans = useRef<(readonly CardSpan[] | undefined)[]>([]);
   const [current, setCurrent] = useState(0);
   const [placed, setPlaced] = useState<Placement>({ gaps: [], ready: false });
@@ -149,7 +151,8 @@ export function ArchitectureSections({ model, sections, onSelect, onViewParts }:
               {index + 1}. {section.name} <span className="font-normal text-ink-2">{countText(section)}</span>
             </h2>
             <div className="h-[calc(100cqh-2rem)] min-h-60">
-              <SectionCanvas model={model} section={section} preset={preset} onSelect={onSelect} onViewParts={onViewParts} />
+              {/* A new layout needs a new diagram: a fit asked for when only positions change never finishes. */}
+              <SectionCanvas key={layout} model={model} section={section} preset={preset} onSelect={onSelect} onViewParts={onViewParts} />
             </div>
           </section>
         ))}

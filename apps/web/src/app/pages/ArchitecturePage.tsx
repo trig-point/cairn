@@ -1,14 +1,17 @@
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useCallback, useMemo } from "react";
 import { normalizeRepositoryKey } from "@cairn/contract";
+import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
 import { validateArchitectureSearch, type ArchitectureSearch } from "../../features/architecture/levels.ts";
 import { RepositoryList } from "../../features/architecture/RepositoryList.tsx";
-import { CairnMap, RepositoryMapView } from "../../features/architecture/RepositoryMapView.tsx";
+import { RepositoryMapView } from "../../features/architecture/RepositoryMapView.tsx";
 import { useRepositoryList, withCairn } from "../../features/architecture/repositoryQueries.ts";
 import { useLayoutRange } from "../../shared/layoutRange.ts";
 import { isAuthenticatedContext, useOptionalAuth } from "../auth.ts";
 import { Shell } from "../layout/Shell.tsx";
+
+const ignoreReply = () => {};
 
 export function ArchitecturePage(): React.JSX.Element {
   const phone = useLayoutRange() === "phone";
@@ -35,7 +38,8 @@ export function ArchitecturePage(): React.JSX.Element {
   const row = rows.find((entry) => entry.repository === key);
   const unlisted = search.repo !== undefined && row === undefined && (list.data !== undefined || key === undefined);
   const map = (): React.JSX.Element => {
-    if (oldLink || unlisted) return <CairnMap search={search} onNavigate={onNavigate} />;
+    // Cairn's map standing in still asks the host for Cairn's layout; the list has nothing to learn from that reply.
+    if (oldLink || unlisted) return <RepositoryMapView key={CAIRN_SOURCE_REPOSITORY} repository={CAIRN_SOURCE_REPOSITORY} row={undefined} access={access} onReply={ignoreReply} search={search} onNavigate={onNavigate} />;
     // Until the list says whether it has this repository, the host is not asked for its map.
     if (key === undefined || (row === undefined && !list.isFetched)) return <p>Loading the map.</p>;
     return <RepositoryMapView key={key} repository={key} row={row} access={access} onReply={readList} search={search} onNavigate={onNavigate} />;

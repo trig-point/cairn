@@ -164,6 +164,26 @@ void test("a sighting that cannot be written is reported and never thrown", asyn
   assert.deepEqual(await repositories(file), { ...seen(EARLY), [unwritten]: { firstSeenAt: LATE, lastSeenAt: latest } });
 });
 
+void test("a layout setting is kept per repository, and one that cannot be written is refused and not held", async context => {
+  const { path, report, diagnostics } = await scratch(context);
+  const folder = join(dirname(path), "layouts");
+  const file = join(folder, "store.json");
+  const store = new ArchitectureStore(file, report);
+  store.record(REPOSITORY, EARLY);
+  assert.deepEqual([await store.saveLayout(REPOSITORY, "force"), await store.saveLayout("octo/other", "layered")], [true, true]);
+  const reopened = new ArchitectureStore(file, report);
+  assert.deepEqual([...(await reopened.layouts()) ?? []], [[REPOSITORY, "force"], ["octo/other", "layered"]]);
+  assert.deepEqual(await repositories(file), seen(EARLY));
+  await rm(folder, { recursive: true });
+  await writeFile(folder, "a file, so nothing can be made under it");
+  assert.equal(await reopened.saveLayout(REPOSITORY, "layered"), false);
+  assert.equal(diagnostics.length, 1);
+  assert.equal((await reopened.layouts())?.get(REPOSITORY), "force");
+  await writeFile(path, "{");
+  assert.equal(await new ArchitectureStore(path, report).saveLayout(REPOSITORY, "force"), false);
+  assert.equal(await readFile(path, "utf8"), "{");
+});
+
 /** A real tracked-work store whose reads are committed as the refresher commits them. */
 async function trackedWork(context: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-architecture-tracked-"));
