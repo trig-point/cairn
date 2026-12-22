@@ -308,7 +308,7 @@ function agentRunContext(
   };
 }
 
-type SharedLookup = Readonly<{ lookup: AgentCliResolution; failure: BoundedRun | undefined; aborted: boolean }>;
+type SharedLookup = Readonly<{ lookup: AgentCliResolution; failure: BoundedRun | undefined }>;
 /** Lookups in flight, scoped as the resolver scopes its cache: the environment object and its PATH. */
 const runningLookups = new WeakMap<NodeJS.ProcessEnv, Map<string, Promise<SharedLookup>>>();
 
@@ -327,19 +327,15 @@ async function waitWithin(running: Promise<SharedLookup>, milliseconds: number, 
   }
 }
 
-/** Callers at the same time share one lookup. A starter's deadline is its own, so a joiner then asks again; an abort ends them all. */
+/** Callers at the same time share one lookup: a joiner takes its result, expiry included, and never starts another. */
 async function shareLookup(environment: NodeJS.ProcessEnv, command: string, context: RunContext, remaining: () => number,
   lookUp: () => Promise<SharedLookup>): Promise<SharedLookup | undefined> {
   const paths = Object.keys(environment).filter(name => name.toUpperCase() === "PATH").map(name => environment[name]);
   const key = JSON.stringify([command, paths]);
   const running = runningLookups.get(environment) ?? new Map<string, Promise<SharedLookup>>();
   runningLookups.set(environment, running);
-  for (;;) {
-    const other = running.get(key);
-    if (other === undefined) break;
-    const shared = await waitWithin(other, remaining(), context);
-    if (shared === undefined || shared.aborted || shared.failure?.kind !== "expired") return shared;
-  }
+  const other = running.get(key);
+  if (other !== undefined) return await waitWithin(other, remaining(), context);
   const own = lookUp().finally(() => { running.delete(key); });
   running.set(key, own);
   return await own;
@@ -373,8 +369,7 @@ function agentCommandRunner(
       return { exitCode: 2, stdout: "", stderr: "" };
     }, context.env, "login", windowsCacheEnvironment);
     try {
-      const lookUp = async (): Promise<SharedLookup> =>
-        ({ lookup: await resolveCli(kind), failure: lookupFailure, aborted: context.signal?.aborted === true });
+      const lookUp = async (): Promise<SharedLookup> => ({ lookup: await resolveCli(kind), failure: lookupFailure });
       const shared = windowsCacheEnvironment === undefined ? await lookUp()
         : await shareLookup(windowsCacheEnvironment, kind, context, () => Math.ceil(deadline - now()), lookUp);
       if (shared === undefined) return { kind: "expired" };
