@@ -1627,7 +1627,8 @@ async function composeStartedSidecar(
     onError: error => diagnostics(error),
   });
   readDesignatedDirector = () => asks.readDirectorDesignation();
-  const railGroups = createRailGroupsDisposition(asks.openDatabase);
+  const railGroups = createRailGroupsDisposition(asks.openDatabase, consumer,
+    configuredUplink !== undefined, diagnostics);
   const agentRoles = createAgentRolesDisposition(senderIdentity);
   const vaultDirectory = cairnStateDirectory;
   const linearVault = linearConnectionsVault(vaultDirectory);

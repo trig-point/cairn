@@ -2,18 +2,103 @@ import { fleetRailGroupsSnapshotSchema, RAIL_GROUP_NAME_MAX_LENGTH, type FleetRa
 import type { DatabaseSync } from "node:sqlite";
 
 import { isLiveOperator } from "./access/index.ts";
+import type { FeedConsumer } from "./feed/index.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 
 type Groups = FleetRailGroupsSnapshotMessage["groups"];
 
-function readGroups(db: DatabaseSync): Groups {
+type Feed = Pick<FeedConsumer, "getRoster" | "absenceProvenFor" | "onRosterComplete">;
+type Memory = Readonly<{ id: string; node: string; name: string; former?: string | undefined; replaced: readonly string[] }>;
+/** What the host remembers is keyed by member ID and never leaves the host. */
+type Stored = Readonly<{ groups: Groups; memory: Map<string, Memory> }>;
+
+// A page is minutes behind at most, so only the newest replaced IDs can still arrive from one.
+const REPLACED_IDS_KEPT = 5;
+
+function readStored(db: DatabaseSync): Stored {
   const row = db.prepare("SELECT record FROM rail_groups WHERE id = 1").get();
-  return row === undefined ? [] : fleetRailGroupsSnapshotSchema.shape.groups.parse(JSON.parse(String(row.record)));
+  if (row === undefined) return { groups: [], memory: new Map() };
+  const record = JSON.parse(String(row.record)) as readonly { remembered?: readonly Memory[] }[];
+  return {
+    groups: fleetRailGroupsSnapshotSchema.shape.groups.parse(record),
+    memory: new Map(record.flatMap(group => group.remembered ?? []).map(memory => [memory.id, memory])),
+  };
 }
 
-function writeGroups(db: DatabaseSync, groups: Groups): void {
-  db.prepare("INSERT INTO rail_groups VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET record = excluded.record")
-    .run(JSON.stringify(groups));
+function serialize({ groups, memory }: Stored): string {
+  return JSON.stringify(groups.map(group => ({ ...group, remembered: group.memberIds.flatMap(id => memory.get(id) ?? []) })));
+}
+
+/** A page that has not seen a swap writes the old ID back; one that removes the agent sends neither ID. */
+function followSuccessors(incoming: Groups, stored: Stored): Groups {
+  const current = new Set(stored.groups.flatMap(group => group.memberIds));
+  const sent = new Set(incoming.flatMap(group => group.memberIds));
+  const successors = new Map([...current].flatMap(id => (stored.memory.get(id)?.replaced ?? []).map(old => [old, id] as const)));
+  const follow = (id: string) => {
+    const successor = current.has(id) ? undefined : successors.get(id);
+    if (successor === undefined || sent.has(successor)) return id;
+    sent.add(successor);
+    return successor;
+  };
+  return incoming.map(group => ({ ...group, memberIds: group.memberIds.map(follow) }));
+}
+
+/** Records each listed member's machine and name, then gives a free member's place to the agent now under its name. */
+function followRoster({ groups, memory }: Stored, feed: Feed): Stored {
+  const listed = new Map(feed.getRoster().flatMap(({ nodeId, message }) =>
+    message.cairnAgentIdStatus === "bound" && message.cairnAgentId
+      ? [[message.cairnAgentId, { id: message.cairnAgentId, node: nodeId, name: message.agentName,
+        topLevel: message.parentRef === undefined && message.parentLinksUnavailable !== true }] as const]
+      : []));
+  const members = new Set(groups.flatMap(group => group.memberIds));
+  for (const id of members) {
+    const agent = listed.get(id);
+    if (agent?.name === undefined) continue;
+    const known = memory.get(id);
+    const former = known === undefined || known.name === agent.name ? known?.former : known.name;
+    memory.set(id, { id, node: agent.node, name: agent.name, former, replaced: known?.replaced ?? [] });
+  }
+  const newcomers = [...listed.values()].filter(agent => agent.topLevel && !members.has(agent.id));
+  const successors = new Map<string, string>();
+  for (const { id, node, name } of newcomers) {
+    if (name === undefined || newcomers.some(other => other.id !== id && other.node === node && other.name === name)) continue;
+    const free = [...members].flatMap(member => memory.get(member) ?? []).filter(known => {
+      if (known.node !== node) return false;
+      const holder = listed.get(known.id);
+      if (holder === undefined) return feed.absenceProvenFor(node);
+      return holder.name !== undefined && holder.name !== name;
+    });
+    const named = free.filter(known => known.name === name);
+    const [match, ...others] = named.length > 0 ? named : free.filter(known => known.former === name);
+    if (match === undefined || others.length > 0) continue;
+    successors.set(match.id, id);
+    members.delete(match.id);
+    memory.set(id, { id, node, name, replaced: [match.id, ...match.replaced].slice(0, REPLACED_IDS_KEPT) });
+  }
+  return { memory, groups: groups.map(group => ({ ...group, memberIds: group.memberIds.map(id => successors.get(id) ?? id) })) };
+}
+
+/**
+ * Every write of the record goes through here. It reads, changes and writes without yielding, inside one
+ * transaction, so a list and a page's write cannot overwrite each other.
+ */
+function updateStored(db: DatabaseSync, feed: Feed, change: (stored: Stored) => Stored): { groups: Groups; changed: boolean } {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const stored = readStored(db);
+    const before = serialize(stored);
+    const groupsBefore = JSON.stringify(stored.groups);
+    const next = followRoster(change(stored), feed);
+    const record = serialize(next);
+    if (record !== before) {
+      db.prepare("INSERT INTO rail_groups VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET record = excluded.record").run(record);
+    }
+    db.exec("COMMIT");
+    return { groups: next.groups, changed: JSON.stringify(next.groups) !== groupsBefore };
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 function validGroups(groups: Groups): boolean {
@@ -24,28 +109,38 @@ function validGroups(groups: Groups): boolean {
       && group.name.length > 0 && group.name.length <= RAIL_GROUP_NAME_MAX_LENGTH);
 }
 
-function importGroups(db: DatabaseSync, incoming: Groups): Groups {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const groups = readGroups(db);
-    const ids = new Set(groups.map(group => group.id));
-    const members = new Set(groups.flatMap(group => group.memberIds));
-    const recordImport = db.prepare("INSERT INTO rail_group_imports VALUES (?) ON CONFLICT(id) DO NOTHING");
-    for (const group of incoming) {
-      if (recordImport.run(group.id).changes === 0 || ids.has(group.id)) continue;
-      groups.push({ ...group, memberIds: group.memberIds.filter(memberId => !members.has(memberId)) });
-    }
-    writeGroups(db, groups);
-    db.exec("COMMIT");
-    return groups;
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
+function importGroups(db: DatabaseSync, { groups: kept, memory }: Stored, incoming: Groups): Stored {
+  const groups = [...kept];
+  const ids = new Set(groups.map(group => group.id));
+  const members = new Set(groups.flatMap(group => group.memberIds));
+  const recordImport = db.prepare("INSERT INTO rail_group_imports VALUES (?) ON CONFLICT(id) DO NOTHING");
+  for (const group of incoming) {
+    if (recordImport.run(group.id).changes === 0 || ids.has(group.id)) continue;
+    groups.push({ ...group, memberIds: group.memberIds.filter(memberId => !members.has(memberId)) });
   }
+  return { groups, memory };
 }
 
-export function createRailGroupsDisposition(openDatabase: () => DatabaseSync | undefined) {
+export function createRailGroupsDisposition(
+  openDatabase: () => DatabaseSync | undefined, feed: Feed, hosted: boolean, onError: (message: string) => void,
+) {
   const subscribers = new Set<RouterHandlerContext>();
+  const publish = (groups: Groups, except?: RouterHandlerContext) => {
+    for (const subscriber of subscribers) {
+      if (subscriber !== except && isLiveOperator(subscriber)) subscriber.send({ type: "fleet.rail-groups.snapshot", groups });
+    }
+  };
+  // A host with no uplink serves no groups, and following would create its ask store.
+  if (hosted) feed.onRosterComplete(() => {
+    try {
+      const db = openDatabase();
+      if (db === undefined) return;
+      const { groups, changed } = updateStored(db, feed, stored => stored);
+      if (changed) publish(groups);
+    } catch (error) {
+      onError(`Rail groups did not follow the agent list: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  });
   const disposition: RouterDispositionTable["fleet.rail-groups.request"] = {
     kind: "handler",
     handle({ requestId, operation }, context) {
@@ -58,21 +153,13 @@ export function createRailGroupsDisposition(openDatabase: () => DatabaseSync | u
         context.send({ type: "error", requestId, code: "validation-failed", message: "Invalid groups" });
         return;
       }
-      let groups: Groups;
-      if (operation.action === "replace") {
-        groups = operation.groups;
-        writeGroups(db, groups);
-      } else {
-        groups = operation.action === "import" ? importGroups(db, operation.groups) : readGroups(db);
-      }
+      const groups = operation.action === "read" ? readStored(db).groups : updateStored(db, feed, stored =>
+        operation.action === "replace"
+          ? { groups: followSuccessors(operation.groups, stored), memory: stored.memory }
+          : importGroups(db, stored, operation.groups)).groups;
       subscribers.add(context);
-      const snapshot = { type: "fleet.rail-groups.snapshot", groups } as const;
-      context.send({ ...snapshot, requestId });
-      if (operation.action !== "read") {
-        for (const subscriber of subscribers) {
-          if (subscriber !== context && isLiveOperator(subscriber)) subscriber.send(snapshot);
-        }
-      }
+      context.send({ type: "fleet.rail-groups.snapshot", groups, requestId });
+      if (operation.action !== "read") publish(groups, context);
     },
   };
   return { disposition, disconnect: (context: RouterHandlerContext) => subscribers.delete(context) };

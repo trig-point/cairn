@@ -116,7 +116,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     feed.close();
     await rm(directory, { recursive: true, force: true });
   });
-  const railGroups = createRailGroupsDisposition(() => asks.openDatabase());
+  const railGroups = createRailGroupsDisposition(() => asks.openDatabase(), feed, true, error => assert.fail(error));
   const router = new MessageRouter({ nodeIdDefault: "host", onConnectionClose: caller => { railGroups.disconnect(caller); asks.disconnect(caller); }, dispositions: {
     "fleet.rail-groups.request": railGroups.disposition,
     "operator.ask.request": { kind: "handler", handle: (frame, caller) => asks.handle(frame, caller) },
@@ -1432,4 +1432,113 @@ void test("an ask and an answer have no repository unless a live posting agent h
   for (const table of ["asks", "answers"]) disposition.openDatabase()!.exec(`UPDATE ${table} SET record = json_remove(record, '$.githubRepo')`);
   assert.deepEqual([await send({ action: "get", id: ask.id }), await send({ action: "get-answer", id: answer.id })]
     .map(record => [record.body, record.githubRepo]), [["See #157", undefined], ["See #157", undefined]], "stored before the field existed");
+});
+
+const [first, second, third, lane] = [1, 2, 3, 4].map(digit => `00000000-0000-4000-8000-00000000000${digit}`) as [string, string, string, string];
+const bound = (id: string, name: string, extra: Parameters<typeof agentSnapshot>[1] = {}) =>
+  rawAgent(id, { name, cairn_agent_id: id, cairn_agent_id_status: "bound", ...extra });
+
+async function railHost(context: TestContext, agents: Parameters<typeof agentList>[0]) {
+  const directory = await mkdtemp(join(tmpdir(), "rail-groups-"));
+  const file = join(directory, "asks.sqlite");
+  const open = () => {
+    const [source, other] = [new ScriptedFeedSource("member"), new ScriptedFeedSource("other")];
+    const feed = new FeedConsumer([source, other], { heartbeatSilenceMs: ceiling });
+    source.open(1);
+    other.open(1);
+    const db = openAsks(file);
+    const { disposition } = createRailGroupsDisposition(() => db, feed, true, error => assert.fail(error));
+    const close = () => { feed.close(); db.close(); };
+    return { source, other, disposition, close };
+  };
+  let rail = open();
+  rail.source.emit(agentList(agents));
+  context.after(() => { rail.close(); return rm(directory, { recursive: true, force: true }); });
+  function groups(operation: FleetRailGroupsRequestMessage["operation"] = { action: "read" }) {
+    let reply: ServerMessage | undefined;
+    void rail.disposition.handle({ type: "fleet.rail-groups.request", requestId: "r", operation },
+      { ...operatorCaller, send: (message: ServerMessage) => { reply = message; } } as unknown as RouterHandlerContext);
+    assert.equal(reply?.type, "fleet.rail-groups.snapshot");
+    return reply.groups;
+  }
+  const members = () => groups().map(group => group.memberIds);
+  const list = (...next: Parameters<typeof agentList>[0]) => rail.source.emit(agentList(next));
+  const listOther = (...next: Parameters<typeof agentList>[0]) => rail.other.emit(agentList(next));
+  const restartHost = () => { rail.close(); rail = open(); };
+  const group = (id: string, ...memberIds: string[]) => ({ id, name: id, expanded: true, memberIds });
+  return { groups, members, list, listOther, restartHost, group };
+}
+
+void test("a new agent under a member's name on that machine takes its place", async context => {
+  const rail = await railHost(context, [bound(first, "boss"), bound(third, "peer")]);
+  rail.groups({ action: "replace", groups: [rail.group("build", first, third)] });
+  rail.list(bound(third, "peer"));
+  rail.listOther(bound(lane, "boss"));
+  assert.deepEqual(rail.members(), [[first, third]], "another machine");
+  rail.list(bound(third, "peer"), bound(second, "boss"));
+  assert.deepEqual(rail.members(), [[second, third]]);
+});
+
+void test("a restart without a gap moves the place from the renamed member, across a host restart", async context => {
+  const rail = await railHost(context, [bound(first, "boss")]);
+  rail.groups({ action: "replace", groups: [rail.group("build", first)] });
+  rail.list(bound(first, "boss-old"));
+  rail.restartHost();
+  rail.list(bound(first, "boss-old"), bound(second, "boss"));
+  assert.deepEqual(rail.members(), [[second]]);
+  rail.list(bound(second, "boss"));
+  assert.deepEqual(rail.members(), [[second]]);
+});
+
+void test("a member renamed for good is followed under its new name", async context => {
+  const rail = await railHost(context, [bound(first, "boss")]);
+  rail.groups({ action: "replace", groups: [rail.group("build", first)] });
+  rail.list(bound(first, "chief"));
+  rail.list();
+  rail.list(bound(second, "chief"));
+  assert.deepEqual(rail.members(), [[second]]);
+});
+
+void test("only a single top-level newcomer takes a free place", async context => {
+  const rail = await railHost(context, [bound(first, "boss")]);
+  rail.groups({ action: "replace", groups: [rail.group("build", first)] });
+  rail.list(bound(first, "boss"), bound(second, "boss"));
+  assert.deepEqual(rail.members(), [[first]], "the member still holds the name");
+  rail.list(bound(lane, "boss", { parent_node: "member", parent_name: "lead" }));
+  assert.deepEqual(rail.members(), [[first]], "a lane");
+  rail.list(bound(second, "boss"), bound(third, "boss"));
+  assert.deepEqual(rail.members(), [[first]], "two candidates");
+});
+
+void test("a stale page keeps the successor, and a removal stays", async context => {
+  const rail = await railHost(context, [bound(first, "boss")]);
+  const stale = [rail.group("build", first), rail.group("spare")];
+  rail.groups({ action: "replace", groups: stale });
+  rail.list(bound(second, "boss"));
+  rail.groups({ action: "replace", groups: stale });
+  assert.deepEqual(rail.members(), [[second], []]);
+  rail.groups({ action: "replace", groups: [rail.group("build"), rail.group("spare", first)] });
+  assert.deepEqual(rail.members(), [[], [second]], "a stale move carries the successor");
+  rail.groups({ action: "replace", groups: [rail.group("build"), rail.group("spare")] });
+  rail.list(bound(third, "boss"));
+  assert.deepEqual(rail.members(), [[], []]);
+});
+
+void test("a reopened member added beside its successor is left as the operator put it", async context => {
+  const rail = await railHost(context, [bound(first, "boss")]);
+  rail.groups({ action: "replace", groups: [rail.group("build", first)] });
+  rail.list(bound(second, "boss"));
+  rail.list(bound(second, "boss"), bound(first, "back"));
+  rail.groups({ action: "replace", groups: [rail.group("build", second, first)] });
+  assert.deepEqual(rail.members(), [[second, first]]);
+  rail.groups({ action: "replace", groups: [rail.group("build", first)] });
+  assert.deepEqual(rail.members(), [[first]]);
+});
+
+void test("a group stored without names learns them from the list", async context => {
+  const rail = await railHost(context, []);
+  rail.groups({ action: "replace", groups: [rail.group("build", first, third)] });
+  rail.list(bound(first, "boss"));
+  rail.list(bound(second, "boss"));
+  assert.deepEqual(rail.members(), [[second, third]]);
 });
