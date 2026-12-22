@@ -3,7 +3,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, sep, win32 } from "node:path";
+import { dirname, isAbsolute, join, sep, win32 } from "node:path";
 import type { HarnessReading, HarnessVersion } from "@cairn/contract/fleet";
 import { serviceCommandPolicy, serviceCommandIdentity, withServiceCommandIdentity, type ToolRun, type ToolRunner } from "./command-policy.ts";
 
@@ -204,7 +204,7 @@ async function runNamedScript(runTool: ToolRunner, operation: string, body: stri
   if (signal?.aborted) return { failure: { step: operation, message: "the Windows script was cancelled" } };
   const invocation = scriptInvocation(operation, body);
   if ("failure" in invocation) return invocation;
-  const shared = !standalone && runTool === runToolProcess ? sharedPowerShell.getStore() : undefined;
+  const shared = !standalone && runTool === runToolProcess ? currentSharedPowerShell() : undefined;
   if (shared !== undefined) {
     const run = await shared.run(operation, invocation.script, report, signal);
     return "failure" in run ? run : readScriptResult(operation, run);
@@ -316,11 +316,18 @@ type ScriptProcess = Readonly<{
   stderr: NodeJS.ReadableStream;
   on(event: "exit" | "error", listener: () => void): unknown;
   kill(): boolean;
+  ref?(): void;
+  unref?(): void;
 }>;
 type ScriptProcessStarter = (executable: string, argumentList: readonly string[]) => ScriptProcess;
 /** Calls `expire` after `milliseconds` unless the returned cancel callback runs first. */
 type ScriptCeiling = (milliseconds: number, expire: () => void) => () => void;
-export type ScriptSessionDependencies = Readonly<{ startProcess?: ScriptProcessStarter; ceiling?: ScriptCeiling }>;
+export type ScriptSessionDependencies = Readonly<{
+  startProcess?: ScriptProcessStarter;
+  ceiling?: ScriptCeiling;
+  /** The helper holds Node open only while a call is outstanding; receives the synchronous way to end it at exit. */
+  background?: (dispose: () => void) => void;
+}>;
 
 /** One long-lived script answering requests in order; once it fails, every later request fails too. */
 export type ScriptSession = Readonly<{
@@ -344,8 +351,14 @@ export function systemPowerShell(): string {
   return windowsScriptExecutable(POWERSHELL);
 }
 
-function startScriptProcess(executable: string, argumentList: readonly string[]): ScriptProcess {
-  return spawn(windowsScriptExecutable(executable), [...argumentList], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+function startScriptProcess(executable: string, argumentList: readonly string[], cwd?: string): ScriptProcess {
+  return spawn(windowsScriptExecutable(executable), [...argumentList], { cwd, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+}
+
+/** The script host starts here, so it never holds a caller's folder open against deletion. */
+function startScriptHost(executable: string, argumentList: readonly string[]): ScriptProcess {
+  const systemRoot = process.env.SystemRoot;
+  return startScriptProcess(executable, argumentList, systemRoot ? join(systemRoot, "System32") : undefined);
 }
 
 export function startWindowsScriptProcess(script: string) {
@@ -438,6 +451,13 @@ export function openScriptSession(operation: string, body: string, dependencies:
   let nextId = 0;
   let queue: Promise<unknown> = Promise.resolve();
   let stderrTail = "";
+  let outstanding = 0;
+  const hold = (held: boolean) => {
+    if (dependencies.background === undefined || child === undefined) return;
+    for (const handle of [child, child.stdin, child.stdout, child.stderr] as { ref?(): void; unref?(): void }[]) {
+      if (held) handle.ref?.(); else handle.unref?.();
+    }
+  };
 
   const fail = (reason: string) => {
     broken ??= reason;
@@ -460,8 +480,14 @@ export function openScriptSession(operation: string, body: string, dependencies:
     const invocation = encodedInvocation(operation, `# cairn-operation: ${operation}\n${PRELUDE}${SESSION_PRELUDE}${body}`);
     if ("failure" in invocation) { broken = invocation.failure.message; return undefined; }
     let started: ScriptProcess;
-    try { started = startPowerShellScript(invocation.script, (argumentList) => startProcess(invocation.executable, argumentList)); }
+    let scriptPath = "";
+    try { started = startPowerShellScript(invocation.script, (argumentList) => { scriptPath = argumentList.at(-1) ?? ""; return startProcess(invocation.executable, argumentList); }); }
     catch (error) { broken = `could not start ${POWERSHELL}: ${error instanceof Error ? error.message : String(error)}`; return undefined; }
+    dependencies.background?.(() => {
+      started.kill();
+      try { rmSync(dirname(scriptPath), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
+      catch { process.emitWarning("Could not remove temporary PowerShell script directory", { code: "CAIRN_POWERSHELL_CLEANUP" }); }
+    });
     exited = new Promise((settle) => {
       started.on("exit", () => { fail(`the ${operation} helper exited`); settle(); });
       started.on("error", () => { fail(`the ${operation} helper could not run`); settle(); });
@@ -529,9 +555,12 @@ export function openScriptSession(operation: string, body: string, dependencies:
       const policy = serviceCommandPolicy();
       const identity = serviceCommandIdentity();
       const argumentsList = identity.length > 0 ? identity : [operation, ...[payload.path, payload.name].filter((value): value is string => typeof value === "string")];
+      outstanding += 1;
+      hold(true);
       const outcome = queue.then(() => policy === undefined ? send(payload, signal, true, onDispatch)
         : policy.session(argumentsList, (policySignal) => send(payload, signal === undefined ? policySignal : AbortSignal.any([signal, policySignal]), false, onDispatch)))
-        .catch((error: unknown) => ({ failure: { step: operation, message: error instanceof Error ? error.message : "Script request failed" } }));
+        .catch((error: unknown) => ({ failure: { step: operation, message: error instanceof Error ? error.message : "Script request failed" } }))
+        .finally(() => { outstanding -= 1; if (outstanding === 0) hold(false); });
       queue = outcome;
       return outcome;
     },
@@ -541,6 +570,7 @@ export function openScriptSession(operation: string, body: string, dependencies:
       closed = broken === undefined;
       broken ??= `the ${operation} helper was closed`;
       if (child === undefined) return;
+      hold(true);
       end();
       await exited;
     },
@@ -623,7 +653,7 @@ while ($null -ne ($line = $realIn.ReadLine())) {
   } catch {
     [Console]::SetIn($realIn); [Console]::SetOut($realOut); [Console]::SetError($realError)
     Emit @{ status = 'failed'; step = 'script-host'; message = $_.Exception.Message }
-  }
+  } finally { [Environment]::CurrentDirectory = [Environment]::SystemDirectory }
 }
 `;
 
@@ -642,32 +672,69 @@ export type SharedPowerShellDependencies = ScriptSessionDependencies & Readonly<
   now?: () => number;
   report?: (report: SharedPowerShellReport) => void;
 }>;
-const sharedPowerShell = new AsyncLocalStorage<SharedPowerShell>();
+/** A null store is an isolated scope: no outer scope and no default session. */
+const sharedPowerShell = new AsyncLocalStorage<SharedPowerShell | null>();
+let defaultPowerShell: SharedPowerShell | undefined;
+let endDefaultHelper: (() => void) | undefined;
 
-function openSharedPowerShell(dependencies: SharedPowerShellDependencies): SharedPowerShell {
+/** A service policy starts its own programs, and a simulated platform has no System32 to start one from. */
+function defaultSessionServes(): boolean {
+  return process.platform === "win32" && sep === win32.sep && serviceCommandPolicy() === undefined;
+}
+
+/** The open scope's session, else the process's own one; undefined when a script must start its own process. */
+function currentSharedPowerShell(): SharedPowerShell | undefined {
+  const scope = sharedPowerShell.getStore();
+  if (scope !== undefined) return scope ?? undefined;
+  if (!defaultSessionServes()) return undefined;
+  return defaultPowerShell ??= openSharedPowerShell({}, (dispose) => {
+    // Prepended, so the helper is gone before an earlier listener removes folders it could be using.
+    if (endDefaultHelper === undefined) process.prependListener("exit", () => endDefaultHelper?.());
+    endDefaultHelper = dispose;
+  });
+}
+
+/** Whether a default-runner script already has a session to run in. */
+export function hasSharedPowerShell(): boolean {
+  const scope = sharedPowerShell.getStore();
+  return scope === undefined ? defaultSessionServes() : scope !== null;
+}
+
+/** For tests of PowerShell startup, crashes and timeouts: each call starts its own process unless `work` opens a scope. */
+export function withIsolatedPowerShell<Result>(work: () => Promise<Result>): Promise<Result> {
+  return sharedPowerShell.run(null, work);
+}
+
+function openSharedPowerShell(dependencies: SharedPowerShellDependencies, background?: (dispose: () => void) => void): SharedPowerShell {
   const now = dependencies.now ?? (() => performance.now());
   const sessionDependencies = {
-    ...(dependencies.startProcess === undefined ? {} : { startProcess: dependencies.startProcess }),
+    startProcess: dependencies.startProcess ?? startScriptHost,
     ...(dependencies.ceiling === undefined ? {} : { ceiling: dependencies.ceiling }),
+    ...(background === undefined ? {} : { background }),
   };
   let session: ScriptSession | undefined;
-  const retired: Promise<void>[] = [];
+  const retired = new Set<Promise<void>>();
+  const retire = (ended: ScriptSession) => {
+    const closing = ended.close();
+    retired.add(closing);
+    void closing.finally(() => retired.delete(closing));
+  };
   let queue: Promise<unknown> = Promise.resolve();
   let requests = 0;
   let starts = 0;
   let longestWait = 0;
 
-  const send = async (operation: string, script: string, queuedAt: number, report: ((timing: ScriptTransportTiming) => void) | undefined,
+  const send = async (operation: string, request: Readonly<Record<string, unknown>>, queuedAt: number, report: ((timing: ScriptTransportTiming) => void) | undefined,
     signal: AbortSignal | undefined, onDispatch: () => void, drain: boolean | undefined): Promise<SharedScriptRun> => {
     const queueWaitMilliseconds = now() - queuedAt;
     longestWait = Math.max(longestWait, queueWaitMilliseconds);
     requests += 1;
     // A faulted helper answers nothing more, so the next request gets a new one and only the faulted request fails.
-    if (session?.fault() !== undefined) { retired.push(session.close()); session = undefined; }
+    if (session?.fault() !== undefined) { retire(session); session = undefined; }
     const startsHelper = session === undefined;
     if (session === undefined) { session = openScriptSession(SCRIPT_HOST_OPERATION, SCRIPT_HOST_BODY, sessionDependencies); starts += 1; }
     reportTransport(report, { starts: startsHelper ? 1 : 0, queueWaitMilliseconds });
-    const outcome = await session.request({ script, environment: Object.entries(process.env).flatMap(([name, value]) => value === undefined ? [] : [{ name, value }]), directory: process.cwd() }, signal, onDispatch);
+    const outcome = await session.request(request, signal, onDispatch);
     if ("failure" in outcome) {
       if (drain && session.fault() !== undefined) {
         await session.close();
@@ -688,8 +755,15 @@ function openSharedPowerShell(dependencies: SharedPowerShellDependencies): Share
       let dispatched = false;
       const cancelled = { failure: { step: operation, message: "the shared PowerShell request was cancelled" }, beforeDispatch: true };
       if (signal?.aborted) return Promise.resolve(cancelled);
+      // Read now, not when the queue reaches it: the caller may change either before then.
+      let request: Readonly<Record<string, unknown>>;
+      try {
+        request = { script, environment: Object.entries(process.env).flatMap(([name, value]) => value === undefined ? [] : [{ name, value }]), directory: process.cwd() };
+      } catch (error) {
+        return Promise.resolve({ failure: { step: operation, message: `could not read the calling folder: ${error instanceof Error ? error.message : String(error)}` } });
+      }
       // A rejection must not poison the queue for later requests, and runScript never throws.
-      const outcome = queue.then(() => signal?.aborted ? cancelled : send(operation, script, queuedAt, report, signal, () => { dispatched = true; }, drain)).catch((error: unknown) =>
+      const outcome = queue.then(() => signal?.aborted ? cancelled : send(operation, request, queuedAt, report, signal, () => { dispatched = true; }, drain)).catch((error: unknown) =>
         ({ failure: { step: operation, message: `could not reach the ${SCRIPT_HOST_OPERATION} helper: ${error instanceof Error ? error.message : String(error)}` } }));
       queue = outcome;
       if (signal === undefined) return outcome;
@@ -717,7 +791,7 @@ function openSharedPowerShell(dependencies: SharedPowerShellDependencies): Share
  * Calls with their own runner still start their own process. Elsewhere than Windows it just runs `work`.
  */
 export async function withSharedPowerShell<T>(work: () => Promise<T>, dependencies: SharedPowerShellDependencies = {}): Promise<T> {
-  if ((dependencies.platform ?? process.platform) !== "win32" || sharedPowerShell.getStore() !== undefined) return work();
+  if ((dependencies.platform ?? process.platform) !== "win32" || sharedPowerShell.getStore()) return work();
   const shared = openSharedPowerShell(dependencies);
   try {
     return await sharedPowerShell.run(shared, work);
@@ -727,9 +801,9 @@ export async function withSharedPowerShell<T>(work: () => Promise<T>, dependenci
   }
 }
 
-/** Runs a whole script in the open shared session, answering as its own powershell.exe would; undefined when none is open. */
+/** Runs a whole script in the shared session, answering as its own powershell.exe would; undefined when there is none. */
 export function runInSharedPowerShell(operation: string, script: string, drain?: boolean): Promise<SharedScriptRun> | undefined {
-  return sharedPowerShell.getStore()?.run(operation, script, undefined, currentWindowsScriptSignal(), drain);
+  return currentSharedPowerShell()?.run(operation, script, undefined, currentWindowsScriptSignal(), drain);
 }
 
 // One definition for every script: Add-Type refuses a second, different definition of the same type in a shared session.

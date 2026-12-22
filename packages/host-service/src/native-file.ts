@@ -601,7 +601,9 @@ export async function measureNativeFileReads<Result>(work: () => Promise<Result>
 
 export async function inspectNativeFile(path: string, kind: "file" | "directory", dependencies: NativeReadDependencies = {}): Promise<NativeFileReading> {
   const measurements = nativeFileMeasurements.getStore();
-  const helper = dependencies.platform === undefined && dependencies.runTool === undefined ? nativeFileHelper.getStore() : undefined;
+  // Naming the real platform overrides nothing; an injected runner or another platform does.
+  const overridden = dependencies.runTool !== undefined || (dependencies.platform !== undefined && dependencies.platform !== process.platform);
+  const helper = overridden ? undefined : nativeFileHelper.getStore();
   if (helper !== undefined) {
     if (measurements !== undefined) { measurements.requests += 1; measurements.incomplete += 1; }
     const finishTiming = startWindowsScriptTiming(NATIVE_FILE_OPERATION);

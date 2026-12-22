@@ -672,13 +672,10 @@ ${script}
   Set-Location -LiteralPath ${quote(process.cwd())}
   [Environment]::CurrentDirectory = ${quote(process.cwd())}
 }`;
-  const shared = runInSharedPowerShell("task-test", body);
-  if (shared !== undefined) {
-    const result = await shared;
-    if ("failure" in result) throw new Error(result.failure.message);
-    return result;
-  }
-  return runToolProcess("pwsh", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(body, "utf16le").toString("base64")]);
+  if (process.platform !== "win32") return runToolProcess("pwsh", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(body, "utf16le").toString("base64")]);
+  const result = await runInSharedPowerShell("task-test", body);
+  if (result === undefined || "failure" in result) throw new Error(result?.failure.message ?? "no shared PowerShell session");
+  return result;
 }
 
 void test("managed Herdr takes precedence only after User Path exposure", { skip: !hasPowerShell }, () => withSharedPowerShell(async () => {
