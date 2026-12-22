@@ -1558,6 +1558,51 @@ export type AgentFeedStatusMessage = {
           total: number;
         } | undefined;
       }) | undefined;
+      agy?: ({
+        status: "read";
+        value: {
+          version: string;
+        };
+        source?: "pane" | "service" | undefined;
+        path?: string | undefined;
+        alternates?: Array<{
+          path: string;
+          origin: "pane" | "service" | "both";
+          version: ({
+            status: "read";
+            value: {
+              version: string;
+            };
+          } | {
+            status: "unknown";
+            reason: string;
+          });
+        }> | undefined;
+        alternatesTruncated?: {
+          total: number;
+        } | undefined;
+      } | {
+        status: "unknown";
+        reason: string;
+        source?: "pane" | "service" | undefined;
+        path?: string | undefined;
+        alternates?: Array<{
+          path: string;
+          origin: "pane" | "service" | "both";
+          version: ({
+            status: "read";
+            value: {
+              version: string;
+            };
+          } | {
+            status: "unknown";
+            reason: string;
+          });
+        }> | undefined;
+        alternatesTruncated?: {
+          total: number;
+        } | undefined;
+      }) | undefined;
       codexConfig: ({
         status: "read";
         value: {
