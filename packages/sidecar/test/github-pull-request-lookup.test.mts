@@ -242,9 +242,9 @@ function tracked(context: TestContext, stored: Readonly<{ keel?: string; link?: 
     assert.equal(store.commitRefresh(begun.ticket, result).kind, "accepted");
   };
   const keelSource = stored.keel === undefined ? {} : { keelSource: { repository: stored.keel, changeId: "change" } };
-  write(ref("project-1"), { role: "project" }, { name: "Board", url: "https://linear.app/cairn/project/board", ...keelSource });
+  write(ref("project-1"), { role: "project" }, { name: "Board", url: "https://example.test/project/board", ...keelSource });
   write(ref("project-1"), { role: "membership" }, { members: [{
-    issueRef: ref("ISSUE-1"), presence: "present", identifier: "CAI-1", title: "One", url: "https://linear.app/cairn/issue/CAI-1",
+    issueRef: ref("ISSUE-1"), presence: "present", identifier: "CAI-1", title: "One", url: "https://example.test/issue/CAI-1",
     teamId: "team", workflowStateId: "done", workflowStateName: "Done", category: stored.reopened === true ? "started" : "completed",
     priorityRank: 1, transitions: [], blockedBy: [], sourceChangedAt: at, completedAt: stored.reopened === true ? null : at,
   }] });
