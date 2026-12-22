@@ -47,6 +47,7 @@ import { SETUP_USAGE, runSetupCommand } from "./setup-command.ts";
 import { repointStaleMcpRegistrations } from "./setup-mcp.ts";
 import { createConfiguredGatewayDockerAdapter } from "./gateway-docker-endpoint.ts";
 import { KEEL_USAGE, runKeelCommand } from "./keel-command.ts";
+import { ARCHITECTURE_USAGE, runArchitectureCommand } from "./architecture-command.ts";
 import { TRACKED_WORK_USAGE, runTrackedWorkCommand } from "./tracked-work-command.ts";
 
 const USAGE = [
@@ -83,6 +84,7 @@ const USAGE = [
   MCP_USAGE,
   SETUP_USAGE,
   MACHINE_RENAME_USAGE,
+  ARCHITECTURE_USAGE,
   KEEL_USAGE,
   TRACKED_WORK_USAGE,
   "  cairn bot-round-sweep (--since <YYYY-MM-DD> | --rolling-days <n>) --operator <login> [--until <YYYY-MM-DD>] [--repo <owner/name>] [--dry-run]",
@@ -340,6 +342,11 @@ async function runCli(): Promise<number> {
     }
     case "keel": return runKeelCommand(argumentList.slice(1), {
       environment: process.env, stdin: process.stdin,
+      print: line => { process.stdout.write(`${line}\n`); },
+      warn: line => { process.stderr.write(`${line}\n`); },
+    });
+    case "architecture": return runArchitectureCommand(argumentList.slice(1), {
+      environment: process.env, directory: process.cwd(),
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });
