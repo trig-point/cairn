@@ -1021,7 +1021,6 @@ void test("Cairn is listed and draws its bundled map when the host's list cannot
   }, true);
 });
 
-// 2
 const NEVER_READ = listed("octo/fresh", { state: "unread" }, { state: "unread" }, null);
 
 void test("a map reply newer than the list is shown with the time the list then gives it", async () => {
