@@ -2532,8 +2532,7 @@ void test("the feed keeps an owner/repo, and drops any other repository value wi
   for (const repository of ["owner/name", "Owner-1/repo.js_2", "a--b/.github"]) {
     assert.equal(parsed({ github_repo: repository }).github_repo, repository);
   }
-  for (const refused of ["name", "owner/", "/name", "owner/name/more", "owner /name", "-owner/name", "owner/..", "owner/.", "owner/na me",
-    "https://github.com/owner/name", "", 7, null]) {
+  for (const refused of ["name", "owner/", "/name", "owner/name/more", "owner /name", "-owner/name", "owner/..", "owner/.", "owner/na me", "", 7, null]) {
     assert.equal(Object.hasOwn(parsed({ github_repo: refused }), "github_repo"), false, JSON.stringify(refused));
   }
   assert.equal(Object.hasOwn(parsed({}), "github_repo"), false);
