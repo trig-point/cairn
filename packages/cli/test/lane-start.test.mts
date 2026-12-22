@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { renameSync } from "node:fs";
-import { readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { resolveConfigFilePath, resolveDispatchRosterPath, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
+import { loadConfig, resolveConfigFilePath, resolveDispatchRosterPath, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import type { SpawnRelayReply } from "@cairn/contract/fleet";
 import { withSharedPowerShell } from "@cairn/host-service";
 import { parseLaneStartArguments, runLaneStartCommand, undoGitBashPathConversion } from "../src/lane-start.ts";
+import { runLaneCanaryCommand } from "../src/lane-canary.ts";
 // scripts/ci-nightly-selection.mts picks this file for a source change only through direct ../src imports.
 import "../src/managed-lane-start.ts";
 import "../src/lane-placement.ts";
@@ -416,4 +417,44 @@ void test("a managed standalone start makes no grouping read and has no parent",
     assert.equal(plane.handshakeHeaders.length, before[1]);
     assert.ok(requests.slice(before[0]).every(request => request.parentName === undefined));
   } finally { hooks.onRelay = relayHook; }
+}));
+
+void test("lane canary prints one JSON receipt without creating a journal or roster", context => withSharedPowerShell(async () => {
+  const fixture = await startLaneStartFixture();
+  try {
+    const before = (await readdir(fixture.stateRoot)).sort();
+    const args = ["canary", "--kind", "claude", "--json", "--request-id", "caller"];
+    fixture.hooks.onRelay = () => undefined;
+    const facts = { relay: 1, outcome: "start-only", dispatch: "request=start", paneId: "pane", occurrenceId: "occurrence" } as const;
+    fixture.hooks.reply = { ...facts, ok: true, closed: true, stage: "complete" };
+    const success = await fixture.runCli([], args);
+    assert.equal(success.exit, 0, success.stderr);
+    assert.partialDeepStrictEqual(JSON.parse(success.stdout), { ...fixture.hooks.reply, requestId: "caller", name: "cairn-lane-canary" });
+    fixture.hooks.reply = { ...facts, ok: false, closed: false, stage: "pane.close", code: "close-unconfirmed" };
+    const failed = await fixture.runCli([], args);
+    assert.equal(failed.exit, 1);
+    assert.partialDeepStrictEqual(JSON.parse(failed.stdout), fixture.hooks.reply);
+    const timeout = new AbortController();
+    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+    context.mock.method(AbortSignal, "timeout", (milliseconds: number) => milliseconds === 1234 ? timeout.signal : originalTimeout(milliseconds));
+    fixture.hooks.onRelay = () => timeout.abort();
+    assert.equal(await runLaneCanaryCommand([...args.slice(1), "--timeout-ms", "1234"], { ...fixture.options,
+      readConfig: () => loadConfig({ environment: fixture.environment }),
+      loadRelayIdentity: () => Promise.resolve({ credential: { nodeId: "host" }, key: fixture.key }),
+    }), 1);
+    assert.partialDeepStrictEqual(JSON.parse(fixture.output[0]!), { code: "canary-timeout", closed: false });
+    assert.match(success.stderr, /canary \(0s\)/iu);
+    const malformed = await fixture.runCli(["--timeout-ms", "0"], args);
+    assert.equal(malformed.exit, 2);
+    assert.partialDeepStrictEqual(JSON.parse(malformed.stdout), { stage: "arguments", code: "invalid-canary-arguments" });
+    fixture.hooks.canarySupported = false;
+    const unsupported = await fixture.runCli([], args);
+    assert.equal(unsupported.exit, 1);
+    assert.partialDeepStrictEqual(JSON.parse(unsupported.stdout), { code: "start-only-unsupported", dispatch: "not dispatched" });
+    const fields = ["keepOpen", "kind", "name", "nodeId", "relay", "requestId", "startOnly", "workingDirectory"];
+    assert.deepEqual(fixture.requests.map(value => Object.keys(value).sort()), [fields, fields, ["deadlineAt", ...fields]]);
+    const deadlineRequest = fixture.requests[2];
+    assert.equal(Number.isSafeInteger(deadlineRequest?.startOnly === true ? deadlineRequest.deadlineAt : undefined), true);
+    assert.deepEqual((await readdir(fixture.stateRoot)).sort(), before);
+  } finally { await fixture.close(); }
 }));

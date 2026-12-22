@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { buildGo, classifyReading, decide, factsScript, gateProblems, isMainModule, LAUNCHER_HERDR, LAUNCHER_SOCKET, pickAsset, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, retireScript, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
-import { parseGo } from "./host-deploy-runner.mts";
+import { parseGo, sha256 } from "./host-deploy-runner.mts";
+import { releasePublication } from "./deploy-release.mts";
 import { readSpawnEvidence, type SpawnEvidenceReceipt } from "./spawn-evidence.mts";
 import * as hostDeploy from "./host-deploy-go.mts";
 
@@ -253,7 +254,7 @@ void test("a missing release or pruned target archive gives the operator a build
   const notFound = () => { throw new Error("gh api exited 1: gh: Not Found (HTTP 404)"); };
   const pruned = () => JSON.stringify({ ...release(), assets: [] });
   const valid = () => JSON.stringify(release());
-  const expected = `build-${target} has no release archive. Pick one of the newest 20 builds or a build pinned by a nightly run.`;
+  const expected = `build-${target} has no release archive. Pick one of the newest 20 builds.`;
   assert.deepEqual({
     missing: readTargetArchive(target, notFound),
     pruned: readTargetArchive(target, pruned),
@@ -294,7 +295,6 @@ void test("a clean fleet passes the gates, and each condition the operator used 
     ["an installing watchdog", { watchdog: { ...watchdog, deploy: { ...watchdog.deploy!, mode: "installing" } } }, /not a live deploy/u],
     ["a served build that is not the live release", { served: "f".repeat(40) }, /served build/u],
     ["target already live", { target: live, spawnEvidence: facts(live).spawnEvidence }, /already the live release/u],
-    ["a start-guard Herdr on the cairn track", { track: "cairn", agents: [], launcher: startGuard }, /set "track": "herdr"/u],
   ];
   for (const [name, change, expected] of cases) {
     const problems = gateProblems({ ...facts(), ...change });
@@ -310,9 +310,15 @@ void test("the host facts read Herdr and its socket from either launcher shape",
   assert.deepEqual([pick(startGuard, LAUNCHER_HERDR), pick(startGuard, LAUNCHER_SOCKET)], [String.raw`D:\tools\herdr.exe`, String.raw`D:\tools\herdr.sock`]);
 });
 
-void test("the cairn track skips the agent gate, and the herdr track takes the start guard", () => {
+void test("both tracks refuse a legacy launcher and require readable launcher arguments", () => {
   assert.deepEqual(gateProblems({ ...facts(), track: "cairn", agents: [{ ...idle, sessionId: undefined, status: "working" }] }), []);
-  assert.deepEqual(gateProblems({ ...facts(), launcher: startGuard }), []);
+  for (const track of ["cairn", "herdr"] as const) {
+    const legacy = gateProblems({ ...facts(), track, launcher: startGuard });
+    assert.equal(legacy.length, 1, track);
+    assert.match(legacy[0]!, /Close its lanes and stop Herdr before running cairn install --role host --restart-herdr/u, track);
+    const malformed = gateProblems({ ...facts(), track, launcher: direct.replace("$programArguments", "$other") });
+    assert.deepEqual(malformed, ["cairn.herdr launcher has no readable $programArguments line"], track);
+  }
 });
 
 void test("--track is required, with no default", () => {
@@ -412,6 +418,7 @@ void test("publish-only retries the pinned live receipt with its original rollba
     { ...reading, receipt: { ...receipt, digest: "f".repeat(64) } },
     { ...reading, receipt: { ...receipt, mode: "dry" } },
     { ...reading, receipt: { ...receipt, outcome: "ROLLED-BACK" } },
+    { ...reading, receipt: { ...receipt, outcome: "RESUME-UNCONFIRMED" } },
     { ...reading, receipt: { ...receipt, rollback: { ...receipt.rollback, sha: "f".repeat(40) } } },
   ]) {
     assert.throws(() => hostDeploy.retryDeployPublication(state, digest, invalid, publish), /live deploy receipt/u);
@@ -458,27 +465,36 @@ void test("the poll reads the claim, then the task state, then the receipt", () 
   assert.deepEqual([...order].sort((left, right) => left - right), order);
 });
 
-// The same table as the PR body, written out by hand: U untouched, R restore, K keep, L live, then the exit code.
+// The same table as the PR body, written out by hand: U untouched, R restore, K keep, L live, A alert-only, then the exit code.
 // Columns are the retire's reading: confirmed, contradicted, unread. Receipt rows are split by the receipt's outcome.
 const UNWIND_SPEC: Record<"run" | "dry", Record<string, [string, string, string]>> = {
   run: {
     "not-started": ["U2", "U2", "U2"], staged: ["U1", "U1", "U1"], placed: ["U1", "U1", "U1"],
     armed: ["R1", "K1", "K1"], published: ["R2", "K1", "K1"], started: ["R1", "K1", "K1"], claimed: ["K1", "K1", "K1"],
     "receipt DONE": ["L0", "L0", "L1"], "receipt REFUSED": ["R2", "R2", "R2"], "receipt FAILED": ["K1", "K1", "K1"], "receipt DRY": ["K1", "K1", "K1"],
-    "receipt ROLLED-BACK": ["R1", "R1", "R1"],
+    "receipt ROLLED-BACK": ["R1", "R1", "R1"], "receipt RESUME-UNCONFIRMED": ["L5", "L5", "L5"],
+    "receipt EXTERNAL-OUTAGE": ["A3", "A3", "A3"], "receipt ROLLBACK-UNSAFE": ["A3", "A3", "A3"],
   },
   dry: {
     "not-started": ["U2", "U2", "U2"], staged: ["U1", "U1", "U1"], placed: ["U1", "U1", "U1"],
     armed: ["U1", "U1", "U1"], published: ["U2", "U1", "U1"], started: ["U1", "U1", "U1"], claimed: ["U1", "U1", "U1"],
     "receipt DONE": ["U1", "U1", "U1"], "receipt REFUSED": ["U2", "U2", "U2"], "receipt FAILED": ["U1", "U1", "U1"], "receipt DRY": ["U0", "U0", "U1"],
-    "receipt ROLLED-BACK": ["U1", "U1", "U1"],
+    "receipt ROLLED-BACK": ["U1", "U1", "U1"], "receipt RESUME-UNCONFIRMED": ["U1", "U1", "U1"],
+    "receipt EXTERNAL-OUTAGE": ["U3", "U3", "U3"], "receipt ROLLBACK-UNSAFE": ["U3", "U3", "U3"],
   },
 };
 
 void test("every step reached and host reading has one watchdog result and exit code", () => {
-  const letter: Record<Plan["watchdog"], string> = { untouched: "U", restore: "R", keep: "K", live: "L" };
+  const letter: Record<Plan["watchdog"], string> = { untouched: "U", restore: "R", keep: "K", live: "L", "alert-only": "A" };
   const readings: Reading[] = ["confirmed", "contradicted", "unread"];
-  const rows = [...STEPS.filter((step) => step !== "receipt"), ...["DONE", "REFUSED", "FAILED", "DRY", "ROLLED-BACK"].map((outcome) => `receipt ${outcome}`)];
+  const outcomes = ["DONE", "REFUSED", "FAILED", "DRY", "ROLLED-BACK", "RESUME-UNCONFIRMED", "EXTERNAL-OUTAGE", "ROLLBACK-UNSAFE"];
+  const rows = [...STEPS.filter((step) => step !== "receipt"), ...outcomes.map((outcome) => `receipt ${outcome}`)];
+  for (const outcome of outcomes) {
+    assert.deepEqual(pollNext({ reached: "claimed" }, { claimed: true, taskState: "Ready", receipt: { outcome } }, 0, 0),
+      { progress: { reached: "receipt", outcome }, done: true });
+    assert.deepEqual(unwindFrom({ reached: "claimed" }, { claimed: true, taskState: "Ready", receipt: { outcome } }),
+      { step: "receipt", reading: "confirmed", outcome });
+  }
   for (const mode of ["run", "dry"] as const) {
     assert.deepEqual(Object.keys(UNWIND_SPEC[mode]).sort(), [...rows].sort(), mode);
     for (const row of rows) {
@@ -492,6 +508,97 @@ void test("every step reached and host reading has one watchdog result and exit 
   }
   // A dry go with M5 problems cannot pass, though its outcome stays DRY.
   assert.deepEqual(decide("dry", "receipt", "confirmed", "DRY", 1), { watchdog: "untouched", exitCode: 2 });
+});
+
+void test("a held outcome clears watchdog rollback in run mode and never publishes", async (context) => {
+  const folder = mkdtempSync(join(tmpdir(), "deploy-hold-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  const statePath = join(folder, "state.json");
+  const beforePath = join(folder, "watchdog-before.json");
+  const originalState = Buffer.from(JSON.stringify(watchdog));
+  for (const outcome of ["EXTERNAL-OUTAGE", "ROLLBACK-UNSAFE"]) {
+    writeFileSync(statePath, originalState);
+    const details = { statePath, originalState, outcome, target, digest, folder, receiptDir: "kit" };
+    const makeLive = () => { throw new Error("a held outcome must never build a live record"); };
+    const dry = decide("dry", "receipt", "confirmed", outcome, 0);
+    assert.deepEqual(dry, { watchdog: "untouched", exitCode: 3 });
+    assert.equal(hostDeploy.applyWatchdogPlan(dry, details, makeLive), undefined);
+    assert.deepEqual(readFileSync(statePath), originalState);
+    const plan = decide("run", "receipt", "unread", outcome, 0);
+    assert.deepEqual(plan, { watchdog: "alert-only", exitCode: 3 });
+    assert.equal(hostDeploy.applyWatchdogPlan(plan, details, makeLive), undefined);
+    const held = JSON.parse(readFileSync(statePath, "utf8")) as WatchdogState;
+    assert.deepEqual(held, { expected: target, deploy: null });
+    assert.deepEqual(JSON.parse(readFileSync(`${statePath}.held.json`, "utf8")), { outcome, target, digest, beforePath, receiptDir: "kit" });
+    for (const args of [["--publish-only", digest], ["--target", target, "--track", "cairn", "--mode", "run", "--node-id", "host-a", "--kit", "kit"]]) {
+      assert.throws(() => hostDeploy.readDeployRequest([...args, "--ssh-host", "host", "--watchdog-state", statePath]),
+        (error: Error) => error.message.includes(digest) && error.message.includes(beforePath));
+    }
+    let published = false;
+    const publish = () => { published = true; return "v0.24.1"; };
+    assert.equal(await releasePublication("run", plan.exitCode, outcome, publish), undefined);
+    assert.throws(() => hostDeploy.retryDeployPublication(held, digest, {}, publish), /live deploy receipt/u);
+    assert.equal(published, false);
+  }
+});
+
+void test("a held restore with stopped tasks names the recovery steps", (context) => {
+  const folder = mkdtempSync(join(tmpdir(), "deploy-restore-hold-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  const statePath = join(folder, "state.json");
+  const originalState = Buffer.from(JSON.stringify(watchdog));
+  const outcome = "ROLLBACK-UNSAFE";
+  const details = { statePath, originalState, outcome, target, digest, folder, receiptDir: "kit",
+    receipt: { outcome, rollbackFailure: { step: "rollback-restore", reason: "tracked-work restore timed out" } } };
+  hostDeploy.applyWatchdogPlan(decide("run", "receipt", "confirmed", outcome, 0), details, () => assert.fail("unexpected live record"));
+  const args = ["--publish-only", digest, "--ssh-host", "host", "--watchdog-state", statePath];
+  const recovery = `Verify the tracked-work stores and start the stopped Cairn tasks before running --adopt-held ${digest}.`;
+  assert.throws(() => hostDeploy.readDeployRequest(args), (error: Error) => {
+    assert.match(error.message, new RegExp(`${recovery}$`, "u"));
+    return true;
+  });
+  hostDeploy.applyWatchdogPlan(decide("run", "receipt", "confirmed", outcome, 0), {
+    ...details, receipt: { ...details.receipt, rollbackRestart: { healthy: false } },
+  }, () => assert.fail("unexpected live record"));
+  assert.throws(() => hostDeploy.readDeployRequest(args), (error: Error) => {
+    assert.ok(!error.message.includes(recovery), error.message);
+    return true;
+  });
+});
+
+void test("adopt-held requires the pinned receipt and served build and leaves publication disabled", (context) => {
+  const folder = mkdtempSync(join(tmpdir(), "deploy-adopt-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  const statePath = join(folder, "state.json");
+  const targetStage = `cairn-stage-${target.slice(0, 8)}-fixture`;
+  const outcome = "ROLLBACK-UNSAFE";
+  const originalState = Buffer.from(JSON.stringify(watchdog));
+  const go = buildGo({ mode: "run", track: "cairn", nodeId: "host-a", now: Date.now(), target, targetStage,
+    digest, watchdog, rollbackArchiveSha256: digest, kit: [{ path: `${targetStage}/kit/launch-host-rollback.ps1`, sha256: digest }],
+    agents: [], tasks: { "cairn.herdr": "Running" }, runnerSha256: digest });
+  const goBytes = Buffer.from(JSON.stringify(go));
+  const goDigest = sha256(goBytes);
+  writeFileSync(join(folder, "go.json"), goBytes);
+  writeFileSync(join(folder, "watchdog-before.json"), originalState);
+  const plan = decide("run", "receipt", "confirmed", outcome, 0);
+  assert.equal(plan.watchdog, "alert-only");
+  hostDeploy.applyWatchdogPlan(plan, { statePath, originalState, outcome, target, digest: goDigest, folder, receiptDir: "kit" }, () => assert.fail("unexpected live record"));
+  const held = readFileSync(statePath);
+  const receipt = { digest: goDigest, mode: "run", outcome, target: { sha: target, stage: targetStage },
+    rollback: { sha: live, stage: "cairn-stage-1642a099-20261208" } };
+  const reading = { served: target, claimed: true, taskState: "Ready", receipt };
+  assert.throws(() => hostDeploy.adoptHeld(statePath, held, digest, () => assert.fail("unexpected host read")), /held deployment/u);
+  for (const wrong of [{ ...reading, served: live }, { ...reading, receipt: { ...receipt, digest } },
+    { ...reading, receipt: { ...receipt, outcome: "DONE" } }, { ...reading, taskState: "Running" }]) {
+    assert.throws(() => hostDeploy.adoptHeld(statePath, held, goDigest, () => wrong), /matching held receipt/u);
+    assert.deepEqual(readFileSync(statePath), held);
+    assert.equal(existsSync(`${statePath}.held.json`), true);
+  }
+  hostDeploy.adoptHeld(statePath, held, goDigest, () => reading);
+  const adopted = JSON.parse(readFileSync(statePath, "utf8")) as WatchdogState;
+  assert.deepEqual([adopted.expected, adopted.deploy?.previous, adopted.deploy?.mode], [target, live, "live"]);
+  assert.equal(existsSync(`${statePath}.held.json`), false);
+  assert.throws(() => hostDeploy.retryDeployPublication(adopted, goDigest, reading, () => assert.fail("unexpected publication")), /live deploy receipt/u);
 });
 
 void test("the retire reading confirms only a host that shows the runner went no further and is not running", () => {

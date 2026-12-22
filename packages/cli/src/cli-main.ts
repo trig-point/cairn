@@ -35,6 +35,7 @@ import { REVOKE_USAGE, runRevokeCommand } from "./revoke-command.ts";
 import { LANE_START_USAGE, runLaneStartCommand } from "./lane-start.ts";
 import { runLaneDirectCommand } from "./lane-direct.ts";
 import { LANE_STARTS_USAGE, runLaneStartsCommand } from "./lane-starts.ts";
+import { LANE_CANARY_USAGE } from "./lane-canary.ts";
 import { PROFILE_USAGE, runProfileCommand } from "./profile-command.ts";
 import { USAGE_COMMAND_HELP, runUsageCommand } from "./usage-command.ts";
 import { ANSWER_USAGE, ASK_USAGE, runAskCommand } from "./ask-command.ts";
@@ -64,6 +65,7 @@ const USAGE = [
   REVOKE_USAGE,
   LANE_START_USAGE,
   LANE_STARTS_USAGE,
+  LANE_CANARY_USAGE,
   "  cairn agent report",
   PROFILE_USAGE,
   USAGE_COMMAND_HELP,
@@ -416,7 +418,7 @@ async function runCli(): Promise<number> {
 function runLaneHelpOrStarts(args: readonly string[], options: Parameters<typeof runLaneStartsCommand>[1]): number | Promise<number> | undefined {
   if (args[0] === "starts") return runLaneStartsCommand(args.slice(1), options);
   if (!isLaneHelp(args)) return undefined;
-  options.print(args.length === 1 ? `${LANE_START_USAGE}\n${LANE_STARTS_USAGE}` : LANE_START_USAGE);
+  options.print(args.length === 1 ? `${LANE_START_USAGE}\n${LANE_STARTS_USAGE}\n${LANE_CANARY_USAGE}` : LANE_START_USAGE);
   return 0;
 }
 

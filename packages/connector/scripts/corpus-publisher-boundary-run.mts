@@ -25,6 +25,13 @@ type Expectation = Readonly<{
 const command = publisherCommandFrom(process.argv);
 let failures = 0;
 
+function summarizeDocumentResult(result: CorpusWriteActionResult, landed: boolean | undefined): string {
+  if (result.outcome === "written") return `${result.written.stagedRelativePath} bytes=${String(result.written.bytesWritten)} sha256=${result.written.contentSha256} on-disk=${String(landed)}`;
+  if (result.outcome === "guard-refused") return result.refusal;
+  if (result.outcome === "publisher-rejected") return `${result.code}: ${result.message.split("\n")[0] ?? ""}`;
+  return "detail" in result ? result.detail.slice(0, 200) : "unexpected knowledge result";
+}
+
 async function run(sandboxOptions: SandboxOptions, expectations: readonly Expectation[]): Promise<void> {
   const sandbox = createPublisherSandbox(sandboxOptions);
   const publisher = new McpStdioCorpusPublisher(command, sandbox.environment);
@@ -39,13 +46,7 @@ async function run(sandboxOptions: SandboxOptions, expectations: readonly Expect
         && (expectation.refusal === undefined || expectation.refusal === refusal)
         && landed !== false;
       failures += passed ? 0 : 1;
-      const summary = result.outcome === "written"
-        ? `${result.written.stagedRelativePath} bytes=${String(result.written.bytesWritten)} sha256=${result.written.contentSha256} on-disk=${String(landed)}`
-        : result.outcome === "guard-refused"
-          ? result.refusal
-          : result.outcome === "publisher-rejected"
-            ? `${result.code}: ${result.message.split("\n")[0] ?? ""}`
-            : result.detail.slice(0, 200);
+      const summary = summarizeDocumentResult(result, landed);
       process.stdout.write(`${passed ? "PASS" : "FAIL"} ${expectation.label}: ${result.outcome} ${summary}\n`);
     }
   } finally {

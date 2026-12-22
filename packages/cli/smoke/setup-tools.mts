@@ -10,6 +10,7 @@ import { createSetupToolRuntime } from "../src/setup-tool-runtime.ts";
 import { checkSetupTool, installSetupTool } from "../src/setup-tools.ts";
 import { snapshotUserPath, restoreUserPath } from "./setup-tool-path.ts";
 import { HERDR_DIRECTORY, type SetupTool, type SetupToolContext } from "../src/setup-tool-spec.ts";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
 
 async function fingerprint(path: string): Promise<string> {
@@ -20,7 +21,7 @@ async function fingerprint(path: string): Promise<string> {
 const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-setup-tools-smoke-")));
 const home = join(root, "home");
 await mkdir(home);
-const environment: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "AppData", "Local"), APPDATA: join(home, "AppData", "Roaming"), ZDOTDIR: home, SHELL: "/bin/zsh", PATH: process.platform === "win32" ? process.env.PATH : "/usr/bin:/bin:/usr/sbin:/sbin", SystemRoot: process.env.SystemRoot, OS: process.env.OS, PATHEXT: process.env.PATHEXT, ComSpec: process.env.ComSpec, PROCESSOR_ARCHITECTURE: process.env.PROCESSOR_ARCHITECTURE, PROCESSOR_ARCHITEW6432: process.env.PROCESSOR_ARCHITEW6432, TEMP: root, TMP: root };
+const environment: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "AppData", "Local"), APPDATA: join(home, "AppData", "Roaming"), ZDOTDIR: home, SHELL: "/bin/zsh", PATH: process.platform === "win32" ? process.env.PATH : "/usr/bin:/bin:/usr/sbin:/sbin", ...windowsChildVariables(process.env), OS: process.env.OS, PATHEXT: process.env.PATHEXT, ComSpec: process.env.ComSpec, PROCESSOR_ARCHITECTURE: process.env.PROCESSOR_ARCHITECTURE, PROCESSOR_ARCHITEW6432: process.env.PROCESSOR_ARCHITEW6432, TEMP: root, TMP: root };
 await mkdir(environment.LOCALAPPDATA!, { recursive: true });
 await mkdir(environment.APPDATA!, { recursive: true });
 const context: SetupToolContext = { platform: process.platform, architecture: process.arch, environment, signal: new AbortController().signal };

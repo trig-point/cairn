@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import { dirname, join } from "node:path";
@@ -7,6 +7,7 @@ import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runWindowsServiceTool } from "@cairn/host-service";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { createCredentialDirectory, credentialOwnerRoot, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
 import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
 import { executeRecordedJudgeRound } from "../src/judge-execution.ts";
@@ -14,6 +15,8 @@ import { resolveJudgeScorer } from "../src/judge-scorer.ts";
 import type { SeatProcessGate } from "../src/seat-cli-process.ts";
 import { credentialEndpoint, HEADER_NAME, openCredentialHeader, readCredentialReceipt, RECEIPT_NAME } from "../src/seat-credential.ts";
 import { openSeatTransport, SeatRequestNotSent, windowsCurlDirectory } from "../src/seat-transport.ts";
+// The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
+const scratchBase = process.platform === "win32" ? realpathSync.native(os.tmpdir()) : os.tmpdir();
 
 const windows = { skip: process.platform !== "win32" };
 const provider = new URL("/v1beta/openai", "https://" + ["generativelanguage", "googleapis", "com"].join("."));
@@ -23,7 +26,7 @@ const owner = fileURLToPath(new URL("../src/credential-owner.mts", import.meta.u
 const token = "fixture-only-token-for-windows";
 
 function isolatedHome(context: TestContext) {
-  const home = mkdtempSync(join(os.tmpdir(), "cairn-credential-"));
+  const home = mkdtempSync(join(scratchBase, "cairn-credential-"));
   context.after(() => rmSync(home, { recursive: true, force: true }));
   return home;
 }
@@ -73,9 +76,9 @@ void test("Credential receipts reject the other platform's boot pattern", { skip
   assert.throws(() => readCredentialReceipt(directory), /credential metadata is invalid/u);
 });
 
-function invokeOwner(context: TestContext, options: string[], env: NodeJS.ProcessEnv, child?: string) {
+function invokeOwner(context: TestContext, options: string[], env: NodeJS.ProcessEnv, child?: string, scriptName = "consumer.mjs") {
   const home = isolatedHome(context);
-  const script = join(home, "consumer.mjs");
+  const script = join(home, scriptName);
   writeFileSync(script, "console.log(JSON.stringify(Object.keys(process.env).sort()));");
   const shim = "import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; const account = os.userInfo(); os.userInfo = () => ({ ...account, homedir: " + JSON.stringify(home) + " }); syncBuiltinESMExports();";
   return runWindowsServiceTool(process.execPath,
@@ -96,9 +99,24 @@ void test("Windows owner refuses a token inherited through PATH before spawning 
 
 void test("Windows consumer receives exactly the documented environment keys", windows, async context => {
   const env = Object.fromEntries(environmentKeys.map(key => [key, process.env[key] ?? "fixture"]));
-  const result = await invokeOwner(context, ["--google", baseUrl], { ...env, TMPDIR: "forbidden", UNRELATED: "forbidden" });
+  // The owner's boot probe starts PowerShell, which rescans every module without the image's prebuilt cache path.
+  const result = await invokeOwner(context, ["--google", baseUrl], { ...env, ...windowsChildVariables(process.env), TMPDIR: "forbidden", UNRELATED: "forbidden" });
   assert.equal(result.exitCode, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), environmentKeys.toSorted());
+});
+
+void test("Windows owner failure names its step and error instead of a generic line", windows, async context => {
+  const result = await invokeOwner(context, ["--google", baseUrl], { ...process.env, GEMINI_API_KEY: token }, join(scratchBase, "absent", "node" + ".exe"));
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr.trim(), /^Review credential owner failed at run consumer: Error ENOENT: spawn .*node\.exe ENOENT$/u);
+  assert.equal(result.stderr.includes(token), false);
+});
+
+void test("Windows owner failure names the launch check when the consumer path holds a credential", windows, async context => {
+  const result = await invokeOwner(context, ["--google", baseUrl], { ...process.env, GEMINI_API_KEY: token }, undefined, token + ".mjs");
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr.trim(), /^Review credential owner failed at check launch data: /u);
+  assert.equal(result.stderr.includes(token), false);
 });
 
 void test("Windows owner refuses unsupported routes and shell consumers by name", windows, async context => {
@@ -107,7 +125,7 @@ void test("Windows owner refuses unsupported routes and shell consumers by name"
     [["--openrouter", baseUrl], undefined, /--openrouter is unavailable on Windows/u],
     [["--fleet-gateway", "http://127.0.0.1:4141/v1"], undefined, /--fleet-gateway is unavailable on Windows/u],
     [["--google", baseUrl], "node", /Windows consumer requires an absolute node.exe and JavaScript entry/u],
-    [["--google", baseUrl], join(os.tmpdir(), "consumer" + ".cmd"), /Windows consumer requires an absolute node.exe and JavaScript entry/u],
+    [["--google", baseUrl], join(scratchBase, "consumer" + ".cmd"), /Windows consumer requires an absolute node.exe and JavaScript entry/u],
   ] as const) {
     const result = await invokeOwner(context, [...flags], process.env, child);
     assert.equal(result.exitCode, 1);

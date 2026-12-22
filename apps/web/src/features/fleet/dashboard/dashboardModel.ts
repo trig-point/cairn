@@ -8,6 +8,7 @@ import { statusWord, type StatusTone } from "../../../shared/fleet/statusWord.ts
 import type { RailGroupsDocument } from "../railGroups.ts";
 import { placeRailGroups, type RailUnit } from "../railGroupsPlacement.ts";
 import { groupAgents, workingLanesStatus } from "../rollup.ts";
+import type { AgentGroup } from "../types.ts";
 import { feedAsOfText, NO_ORCHESTRATOR_LABEL } from "../rowReadings.ts";
 import { isReadyWithoutSession, isRunningWithoutSession, isStartingAgentStuck, startingAgeText } from "../startingAge.ts";
 
@@ -34,6 +35,8 @@ export interface OrchestratorBlock {
   readonly key: string;
   readonly head: DashboardCard;
   readonly cards: readonly DashboardCard[];
+  readonly childGroups?: readonly OrchestratorBlock[];
+  readonly descendantLanes: readonly DashboardCard[];
 }
 
 /** Agents with no orchestrator, shown together. */
@@ -148,8 +151,10 @@ export function laneCountText(count: number): string {
   return count === 1 ? "1 lane" : `${String(count)} lanes`;
 }
 
-function blocksOf(box: DashboardBox): readonly (OrchestratorBlock | StandaloneBlock)[] {
-  return box.kind === "named" ? box.blocks : [box];
+function blocksOf(box: DashboardBox | StandaloneBlock): readonly (OrchestratorBlock | StandaloneBlock)[] {
+  if (box.kind === "named") return box.blocks.flatMap(blocksOf);
+  if (box.kind === "standalone") return [box];
+  return [box, ...(box.childGroups ?? []).flatMap(blocksOf)];
 }
 
 /**
@@ -187,6 +192,21 @@ function rowKey(row: AgentRow): string {
   return `${row.machine}\u0000${row.id}`;
 }
 
+function orchestratorBlock(group: AgentGroup, feeds: readonly MachineFeed[]): OrchestratorBlock | undefined {
+  const head = group.orchestrator;
+  if (head === null) return undefined;
+  const childGroups = group.childGroups?.flatMap((child) => orchestratorBlock(child, feeds) ?? []);
+  const cards = cardsWaitingFirst(group.lanes, feeds);
+  return {
+    kind: "orchestrator",
+    key: group.id,
+    head: { row: head, needsYou: needsYouItemFor(head, feeds) },
+    cards,
+    descendantLanes: [...cards, ...(childGroups ?? []).flatMap((child) => child.descendantLanes)],
+    ...(childGroups === undefined ? {} : { childGroups }),
+  };
+}
+
 function blocksFromUnits(units: readonly RailUnit[], feeds: readonly MachineFeed[]): (OrchestratorBlock | StandaloneBlock)[] {
   const blocks: (OrchestratorBlock | StandaloneBlock)[] = [];
   let standalone: AgentRow[] = [];
@@ -197,20 +217,16 @@ function blocksFromUnits(units: readonly RailUnit[], feeds: readonly MachineFeed
     }
   };
   for (const unit of units) {
-    const head = unit.kind === "orchestrator" ? unit.group.orchestrator : null;
     if (unit.kind === "standalone") {
       standalone.push(unit.row);
-    } else if (head === null) {
-      // A unit without a head still shows its lanes, as agents with no orchestrator.
+      continue;
+    }
+    const block = orchestratorBlock(unit.group, feeds);
+    if (block === undefined) {
       standalone.push(...unit.group.lanes);
     } else {
       flushStandalone();
-      blocks.push({
-        kind: "orchestrator",
-        key: unit.group.id,
-        head: { row: head, needsYou: needsYouItemFor(head, feeds) },
-        cards: cardsWaitingFirst(unit.group.lanes, feeds),
-      });
+      blocks.push(block);
     }
   }
   flushStandalone();
@@ -218,7 +234,7 @@ function blocksFromUnits(units: readonly RailUnit[], feeds: readonly MachineFeed
 }
 
 function isSmall(box: DashboardBox): box is OrchestratorBlock {
-  return box.kind === "orchestrator" && box.cards.length <= SMALL_GROUP_LANES;
+  return box.kind === "orchestrator" && box.childGroups === undefined && box.cards.length <= SMALL_GROUP_LANES;
 }
 
 /**
@@ -231,7 +247,7 @@ export function dashboardLines(
   feeds: readonly MachineFeed[],
   railGroups: RailGroupsDocument | null,
 ): DashboardLine[] {
-  const placement = placeRailGroups(groupAgents([...rows]), railGroups);
+  const placement = placeRailGroups(groupAgents([...rows], true), railGroups);
   const boxes: DashboardBox[] = placement.named.map((placed) => ({
     kind: "named",
     key: `named-${placed.group.id}`,
@@ -239,16 +255,8 @@ export function dashboardLines(
     blocks: blocksFromUnits(placed.units, feeds),
   }));
   for (const group of placement.ungrouped) {
-    if (group.orchestrator === null) {
-      boxes.push({ kind: "standalone", key: group.id, label: NO_ORCHESTRATOR_LABEL, cards: cardsWaitingFirst(group.lanes, feeds) });
-      continue;
-    }
-    boxes.push({
-      kind: "orchestrator",
-      key: group.id,
-      head: { row: group.orchestrator, needsYou: needsYouItemFor(group.orchestrator, feeds) },
-      cards: cardsWaitingFirst(group.lanes, feeds),
-    });
+    boxes.push(orchestratorBlock(group, feeds)
+      ?? { kind: "standalone", key: group.id, label: NO_ORCHESTRATOR_LABEL, cards: cardsWaitingFirst(group.lanes, feeds) });
   }
 
   const lines: DashboardLine[] = [];

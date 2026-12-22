@@ -1,7 +1,7 @@
 import {readFile} from "node:fs/promises";
 
 import {isAbsentLog} from "./absent-log.ts";
-import {appendSynced} from "./synced-append.ts";
+import {appendSynced, syncLog} from "./synced-append.ts";
 
 import {
   freezeTermRecord,
@@ -69,6 +69,8 @@ export type IdentityEvent =
 export interface IdentityStore {
   load(): Promise<IdentityState>;
   append(event: IdentityEvent): Promise<void>;
+  /** Flushes the log, so identity read back from it is durable before a record depends on it. */
+  sync(): Promise<void>;
 }
 
 export class IdentityStoreReadError extends Error {
@@ -453,5 +455,9 @@ export class JsonLinesIdentityStore implements IdentityStore {
     } catch (error: unknown) {
       throw new IdentityStoreAppendError(this.#filePath, error);
     }
+  }
+
+  async sync(): Promise<void> {
+    await syncLog(this.#filePath);
   }
 }

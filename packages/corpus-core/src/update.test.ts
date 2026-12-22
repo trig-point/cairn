@@ -124,6 +124,27 @@ describe("aidbUpdate: staging + markers", () => {
 });
 
 describe("aidbUpdate: guards", () => {
+	it("refuses live and staged updates to the reserved knowledge folder", async () => {
+		for (const directory of ["_knowledge", "_Knowledge", "_KNOWLEDGE"]) {
+			for (const prefix of ["", "./_inbox/"]) {
+				await expect(aidbUpdate({relativePath: `${prefix}${directory}/record.md`, mode: "replace",
+					content: "# Edited\n", source: "mcp:test", aidbRoot: root, now: NOW})).rejects.toMatchObject({
+					code: "INVALID_PATH", message: "_knowledge/ is reserved for the knowledge log",
+				});
+			}
+		}
+	});
+
+	it("refuses an update whose path resolves into the reserved knowledge folder", async () => {
+		const privatePath = await seedLive("_Knowledge/record.md", LIVE);
+		await linkDirectory(dirname(privatePath), join(root, "knowledge-alias"));
+		await expect(aidbUpdate({relativePath: "knowledge-alias/record.md", mode: "replace",
+			content: "# Edited\n", source: "mcp:test", aidbRoot: root, now: NOW})).rejects.toMatchObject({
+			code: "INVALID_PATH", message: "_knowledge/ is reserved for the knowledge log",
+		});
+		expect(await readFile(privatePath, "utf8")).toBe(LIVE);
+	});
+
 	it("refuses a generic update that resolves to a profile document", async () => {
 		const profile = await seedLive(`${AGENT_PROFILE_DIRECTORY}/private.md`, "# Private\n");
 		await linkDirectory(join(root, AGENT_PROFILE_DIRECTORY), join(root, "profile-alias"));

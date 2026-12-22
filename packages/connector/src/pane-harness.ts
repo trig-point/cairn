@@ -15,7 +15,7 @@ import { resolveServiceAgentCli } from "@cairn/host-service";
 import { readExecutableVersion } from "./launch-models.ts";
 import { buildPaneCliProbe, paneCliCopyIdentity, readPaneCliProbe } from "./pane-cli-probe.ts";
 
-const HARNESS_CLIS = ["claude", "codex", "muse"] as const satisfies readonly HarnessCli[];
+export const HARNESS_CLIS = ["claude", "codex", "muse"] as const satisfies readonly HarnessCli[];
 /** Each copy's own `--version` limit, so one hung copy times out alone. */
 const PANE_VERSION_LIMIT_MS = 3_000;
 /** Alternates share one deadline that starts after the primaries are written. */
@@ -23,8 +23,8 @@ const PANE_ALTERNATES_LIMIT_MS = 4_000;
 const PRIMARY_FILE = "primary.json";
 const ALTERNATES_FILE = "alternates.json";
 
-type CopyReading = Readonly<{ path: string; identity: string; version: HarnessReading<HarnessVersion> }>;
-type PanePrimary = Readonly<{ kind: "absent" | "non-file" }> | (Readonly<{ kind: "file" }> & CopyReading);
+export type CopyReading = Readonly<{ path: string; identity: string; version: HarnessReading<HarnessVersion> }>;
+export type PanePrimary = Readonly<{ kind: "absent" | "non-file" }> | (Readonly<{ kind: "file" }> & CopyReading);
 export type PaneCliCopies = Readonly<{ primary: PanePrimary; alternates?: Readonly<{ copies: readonly CopyReading[]; total: number }> }>;
 /** One completed pane probe: what the pane's PATH resolves, and that PATH for the 10-minute re-runs. */
 export type PaneHarness = Readonly<{ path: string; clis: Readonly<Record<HarnessCli, PaneCliCopies>> }>;
@@ -135,6 +135,7 @@ export function mergeCliReading(
   pane: PaneCliCopies,
   primaryVersion: HarnessReading<HarnessVersion> | undefined,
   service: readonly CopyReading[],
+  serviceWinner?: CopyReading,
 ): HarnessCliReading {
   const { primary } = pane;
   const reading: HarnessReading<HarnessVersion> = primary.kind !== "file"
@@ -143,9 +144,15 @@ export function mergeCliReading(
   if (pane.alternates === undefined) return { ...reading, source: "pane", ...primaryPath };
   const serviceIdentities = new Set(service.map(copy => copy.identity));
   const paneIdentities = new Set(pane.alternates.copies.map(copy => copy.identity));
+  const distinctWinner = serviceWinner !== undefined && (primary.kind !== "file"
+    || primary.path.toLowerCase() !== serviceWinner.path.toLowerCase()) ? serviceWinner : undefined;
   const copies: HarnessCliCopy[] = [
-    ...pane.alternates.copies.map(copy => ({ path: copy.path, origin: serviceIdentities.has(copy.identity) ? "both" as const : "pane" as const, version: copy.version })),
-    ...service.filter(copy => !paneIdentities.has(copy.identity) && (primary.kind !== "file" || copy.identity !== primary.identity))
+    ...(distinctWinner === undefined ? [] : [{ path: distinctWinner.path,
+      origin: paneIdentities.has(distinctWinner.identity) ? "both" as const : "service" as const, version: distinctWinner.version }]),
+    ...pane.alternates.copies.filter(copy => copy.identity !== distinctWinner?.identity)
+      .map(copy => ({ path: copy.path, origin: serviceIdentities.has(copy.identity) ? "both" as const : "pane" as const, version: copy.version })),
+    ...service.filter(copy => copy.identity !== distinctWinner?.identity
+      && !paneIdentities.has(copy.identity) && (primary.kind !== "file" || copy.identity !== primary.identity))
       .map(copy => ({ path: copy.path, origin: "service" as const, version: copy.version })),
   ].filter(copy => isHarnessCliPath(copy.path, cli));
   const total = Math.max(copies.length, pane.alternates.total + copies.length - pane.alternates.copies.length);

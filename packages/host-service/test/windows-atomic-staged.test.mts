@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
@@ -15,7 +15,8 @@ const BUDGET: SessionBudget = { runMs: 20_000, callerRemainingMs: 20_000, graceM
 
 let production: BuiltGuardian | undefined;
 const live = new Set<ChildProcess>();
-const scratch = join(tmpdir(), `cairn-staged-${randomUUID()}`);
+// The guardian names its staged folder by its long spelling; tmpdir() can be an 8.3 short spelling.
+const scratch = join(realpathSync.native(tmpdir()), `cairn-staged-${randomUUID()}`);
 
 before(async () => {
   mkdirSync(scratch, { recursive: true });

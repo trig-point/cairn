@@ -5,7 +5,7 @@ import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { JUDGE_HANDOFF_ENV } from "@cairn/contract/review-history-tools";
 import {
-  createCredentialDirectory, credentialOwnerRoot, credentialToken, ownerRoutes, prepareOwnerCredential, sweepOwnerCredentials,
+  createCredentialDirectory, credentialOwnerRoot, credentialToken, ownerFailure, ownerRoutes, prepareOwnerCredential, sweepOwnerCredentials,
   type OwnerRoute,
 } from "./credential-owner-files.ts";
 import { readFleetCredential, withFleetCredentialDirectory } from "./fleet-credential-source.ts";
@@ -14,6 +14,9 @@ import { credentialRouteVariables, directoryStamp, HANDOFF_LIFETIME_MS, HEADER_N
 const shutdownSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const windows = process.platform === "win32";
 class WindowsOwnerRefusal extends Error {}
+// The last step entered; a failure names it (see ownerFailure).
+let ownerStep = "start";
+
 
 const windowsEnvironment = {
   SystemRoot: "Windows system directory",
@@ -220,10 +223,14 @@ async function ownerLaunch(arguments_: string[], environment: NodeJS.ProcessEnv,
 }
 
 async function runOwner(arguments_: string[], environment: NodeJS.ProcessEnv, fleet: boolean, tokens: string[]): Promise<number> {
+  ownerStep = "read routes";
   const { command, childArgs, routes, stateRoot } = await ownerLaunch(arguments_, environment, fleet);
+  ownerStep = "check consumer environment";
   if (windows) windowsConsumerEnvironment(tokens);
+  ownerStep = "read fleet credential";
   const fleetToken = fleet ? readFleetCredential() : undefined;
   if (fleetToken) tokens.push(fleetToken);
+  ownerStep = "check launch data";
   const argv = [command, ...childArgs];
   verifyLaunchData(argv, tokens);
   const handoffEnv: NodeJS.ProcessEnv = {};
@@ -236,19 +243,24 @@ async function runOwner(arguments_: string[], environment: NodeJS.ProcessEnv, fl
   const signals = ownerSignal(signal => ownerProcessSignal(child, signal), shutdownGrace(command, childArgs));
   try {
     const verifyPath = (path: string) => verifyLaunchData([path], tokens);
+    ownerStep = "find credential root";
     const root = credentialOwnerRoot(verifyPath, stateRoot);
     if (!windows && stateRoot === undefined) handoffEnv.TMPDIR = dirname(root);
     const pending: PendingCredential[] = [];
     const prepare = (kind: CredentialKind, route: OwnerRoute, token: string) => {
+      ownerStep = "create credential directory";
       const directory = createCredentialDirectory(root, verifyPath);
       const stamp = directoryStamp(lstatSync(directory, { bigint: true }));
       owned.set(directory, stamp);
       const reference = stateRoot === undefined ? undefined : basename(directory);
       Object.assign(handoffEnv, handoffVariables(kind, route, directory, reference));
       if (fleet) {
+        ownerStep = "check fleet launch data";
         verifyLaunchData([route.endpoint.href, ...argv, ...Object.values(handoffEnv)], tokens);
+        ownerStep = "verify fleet publication";
         verifyFleetPublication(directory, stamp);
       }
+      ownerStep = "prepare credential";
       const publish = prepareOwnerCredential(directory, kind, route.endpoint, token, Date.now(),
         receipt => verifyLaunchData([receipt], tokens), stamp, reference);
       pending.push({ directory, stamp, publish });
@@ -257,29 +269,38 @@ async function runOwner(arguments_: string[], environment: NodeJS.ProcessEnv, fl
       prepare("gateway", routes.get("gateway")!, fleetToken);
       configureFleetPublication(routes, environment, tokens);
     }
+    ownerStep = "sweep expired credentials";
     sweepOwnerCredentials(root);
     for (const [kind, route] of routes) {
       if (!route || (fleet && kind === "gateway")) continue;
+      ownerStep = "read route credential";
       const token = routeCredential(kind, environment, tokens, stateRoot !== undefined);
       if (!token) continue;
       tokens.push(token);
       prepare(kind, route, token);
     }
+    ownerStep = "check launch data";
     const childEnv = windows ? handoffEnv : { ...credentialFreeValues(consumerEnvironment(environment), tokens), ...handoffEnv };
     verifyLaunchData([...argv, ...Object.keys(childEnv), ...Object.values(childEnv)], tokens);
     await setImmediate();
+    ownerStep = "wait for launch";
     if (signals.stopping()) throw new Error("Credential owner stopped before launch");
+    ownerStep = "publish credentials";
     publishOwnerCredentials(pending, fleet, () => {
       expiry ??= setTimeout(cleanup, HANDOFF_LIFETIME_MS).unref();
     });
     const env = windows ? windowsConsumerEnvironment(tokens, childEnv) : childEnv;
+    ownerStep = "run consumer";
     exitCode = await waitForConsumer(command, childArgs, env, started => { child = started; }, signals.consumerClosed);
   } finally {
     clearTimeout(expiry);
     signals.close();
     cleanup();
   }
-  if (windows ? owned.size > 0 : cleanupFailed) throw new Error("Seat credential cleanup failed");
+  if (windows ? owned.size > 0 : cleanupFailed) {
+    ownerStep = "clean up credentials";
+    throw new Error("Seat credential cleanup failed");
+  }
   return exitCode;
 }
 
@@ -318,7 +339,7 @@ try {
   process.exitCode = await runOwner(args, process.env, fleet, tokens);
   emitOwnerRun(started, process.exitCode, tokens);
 } catch (error) {
-  process.stderr.write(error instanceof WindowsOwnerRefusal ? error.message + "\n" : "Review credential owner failed\n");
+  process.stderr.write(error instanceof WindowsOwnerRefusal ? error.message + "\n" : ownerFailure(ownerStep, error, tokens) + "\n");
   process.exitCode = 1;
   if (!fleet) emitOwnerRun(started, 1, tokens);
 }

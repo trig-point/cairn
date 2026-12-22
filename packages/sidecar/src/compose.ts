@@ -5,11 +5,12 @@ import { LinearConnectionRoutes } from "./linear-connections-route.ts";
 import { githubAccessVault, linearConnectionsVault, type CredentialVault } from "./credential-vault.ts";
 import { createFleetHealthReader, fleetLaneCredentials, fleetReviewCredentials } from "./fleet-health.ts";
 import { BulkMoves, managedStartRefusal } from "./bulk-moves.ts";
-import { LaneReservations, type ReservationPolicy } from "./spawn/reservations.ts";
+import { LaneReservations, ReservationRefused, type ReservationPolicy } from "./spawn/reservations.ts";
+import type { LaunchTarget } from "./spawn/launches.ts";
 import { readRecentClosedLanes } from "./recent-lanes.ts";
 import { createSpawnProfileReader, createAgentProfileStore, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
 import { SpawnRelay } from "./spawn-relay.ts";
-import { LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
+import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
 import { ProviderUsageReadings } from "./connector-uplink/provider-usage.ts";
 import { AgentProfileRoutes, profileStoreSeparation } from "./agent-profile.ts";
 import { createJoinAdmitter } from "./connector-uplink/join-admission.ts";
@@ -24,7 +25,7 @@ import { isLiveOperator } from "./access/index.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
-import { askOwner, openTicketAsks, operatorAskDisposition, type DirectorDesignation } from "./operator-asks.ts";
+import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, type DirectorDesignation } from "./operator-asks.ts";
 import { createAgentRolesDisposition, SenderIdentityStore } from "./sender-identity.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
@@ -136,7 +137,7 @@ import { PaneResizeHandler, PaneSizeReconciler, type PaneSizeReconcilerOptions }
 import { AgentForgetHandler } from "./forget/index.ts";
 import { AgentRenameHandler } from "./rename/index.ts";
 import { AgentParentHandler } from "./parent/index.ts";
-import { AgentRestartHandler, RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS } from "./restart/index.ts";
+import { AgentRestartHandler, RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS, type RestartHandlerOptions } from "./restart/index.ts";
 import { RemoteRestartPort } from "./restart/remote-port.ts";
 import { CorpusWriteHandler } from "./corpus-write/index.ts";
 import { CorpusReadRouter } from "./corpus-read/index.ts";
@@ -147,7 +148,7 @@ import {
   type PaneSourceProvider,
 } from "./attach/pane-sources.ts";
 import { serveBrowserSocket, startSidecar, type SidecarHandle, type StartSidecarOptions } from "./sidecar.ts";
-import { drainRouterThenReports, drainWithin, SIDECAR_DRAIN_MS } from "./shutdown.ts";
+import { drainRouterThenReports, drainWithin, SIDECAR_DRAIN_MS, type ShutdownTimer } from "./shutdown.ts";
 import { ConnectorUplinkServer, type ConnectorUplinkServerOptions, type UplinkLane } from "./connector-uplink/server.ts";
 import { reportReviewCapacity } from "./connector-uplink/review-capacity.ts";
 import { LaneFinishedNotices } from "./router/lane-finished-notices.ts";
@@ -155,7 +156,7 @@ import { LaneAutoClose } from "./router/lane-auto-close.ts";
 import { ReportPrompts } from "./router/report-prompts.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
-import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
+import { withCurrentFenceReadiness, type FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import {
   MemoryRevocationStore,
   RevocableMachineRegistry,
@@ -215,6 +216,8 @@ export type ComposeSidecarOptions = Readonly<{
   readPushChecks?: ReadPushChecks;
   signInPair?: NonNullable<ConnectorUplinkServerOptions["signInPair"]>["pair"];
   laneLoadAllowsStart?: ReservationPolicy["loadAllowsStart"];
+  /** Ends the shutdown drain window; absent uses the real SIDECAR_DRAIN_MS timer. */
+  drainTimer?: ShutdownTimer;
 }>;
 
 /**
@@ -771,6 +774,24 @@ export async function composeSidecar(
   config: CairnConfig,
   options: ComposeSidecarOptions = {},
 ): Promise<ComposedSidecar> {
+  // A throw after the fleet-state lock opens returns no handle, so nothing else could release the lock or the lane
+  // store. The caller sees the original error; a failed close is only reported (CAI-6354).
+  const startup: { close?: () => Promise<void> } = {};
+  try { return await composeStartedSidecar(config, options, startup); }
+  catch (error) {
+    await startup.close?.().catch((closeError: unknown) => {
+      try { (options.onDiagnostic ?? console.error)(`could not close the fleet state after a failed start: ${closeError instanceof Error ? closeError.message : String(closeError)}`); }
+      catch { /* A failing sink must not replace the original error. */ }
+    });
+    throw error;
+  }
+}
+
+async function composeStartedSidecar(
+  config: CairnConfig,
+  options: ComposeSidecarOptions,
+  startup: { close?: () => Promise<void> },
+): Promise<ComposedSidecar> {
   const diagnostics = options.onDiagnostic ?? ((error: unknown): void => {
     console.error(error);
   });
@@ -818,6 +839,7 @@ export async function composeSidecar(
     revocationStore = injectedStore;
     closeRevocationStore = (): Promise<void> => Promise.resolve();
   }
+  startup.close = () => closeRevocationStore();
   // Read before the uplink listens. A document this sidecar cannot read must never become a
   // listening socket, because the reload would then be deciding admission from a revoked set it
   // could not load. The browser is unaffected: only the fleet leg is closed.
@@ -854,7 +876,7 @@ export async function composeSidecar(
     const reading = uplink?.laneCalibrationFor(nodeId, generation);
     return reading?.kind === "current" ? reading.record.maxVerifiedLanes : undefined;
   });
-  const { reservations, close: closeFleetState } = await composeLaneReservations({
+  const { reservations, close: closeFleetState } = composeLaneReservations({
     config, statePath, policy: lanePolicyFor(config), closeLock: closeRevocationStore,
     uplinkConfigured: configuredUplink !== undefined, injectedStore, fleetStateReadable,
     inventory: () => composedConsumer.current?.occupancyInventory() ?? [],
@@ -999,9 +1021,8 @@ export async function composeSidecar(
   // The epoch is stamped into every questionId on the wire, so it is minted once for the process
   // here and nowhere else: a later rotation would refuse every answer already in flight.
   questionIdentityTracker.beginSession();
-  // One store, written by the spawn handler and read by the feed, so a spawn's model and effort
-  // reach every later agent.state for that agent (CAI-1879).
-  const launchRecords = new LaunchRecordStore();
+  const { launchGeneration, launchRecords, launchTarget, reconcileRegistryLaunches } =
+    composeLaunchRecords(reservations, hostNodeId, machineRegistry, admittedGeneration);
   const machineNameFor = (nodeId: string): string | undefined => {
     const { admitted } = machineRegistry.snapshot;
     const member = admitted.find(row => row.nodeId === nodeId);
@@ -1012,7 +1033,54 @@ export async function composeSidecar(
     path: `${statePath}.turn-completions.sqlite`,
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
+  const asksPath = `${statePath}.operator-asks`;
+  let readDesignatedDirector: () => DirectorDesignation | null = () => {
+    const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
+    readDesignatedDirector = () => designation;
+    return designation;
+  };
+  const senderIdentity = new SenderIdentityStore({
+    path: `${statePath}.sender-identity.sqlite`,
+    readDesignatedDirector: () => readDesignatedDirector(),
+    onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
+  });
+  let loggedDirectorReadFailure = false;
+  let loggedParentRoleReadFailure = false;
+  const readParentRoles = (): ReadonlyMap<string, AgentRole> => {
+    const roles = new Map<string, AgentRole>();
+    try {
+      const director = readDesignatedDirector();
+      if (director !== null) roles.set(fleetParentRefKey(fleetParentRefFromWire(director.ref)), "director");
+      loggedDirectorReadFailure = false;
+    } catch (error: unknown) {
+      if (!loggedDirectorReadFailure) {
+        loggedDirectorReadFailure = true;
+        const detail = error instanceof Error ? error.message : "store error";
+        diagnostics(`Director designation failed to load for spawn parents: ${detail}`);
+      }
+    }
+    try {
+      const entries = senderIdentity.listRoles().map(({ ref, role }) =>
+        [fleetParentRefKey(fleetParentRefFromWire(ref)), role] as const);
+      for (const [key, role] of entries) roles.set(key, role);
+      loggedParentRoleReadFailure = false;
+    } catch (error: unknown) {
+      if (!loggedParentRoleReadFailure) {
+        loggedParentRoleReadFailure = true;
+        const detail = error instanceof Error ? error.message : "store error";
+        diagnostics(`Sender identity store failed to read spawn parent roles: ${detail}`);
+      }
+    }
+    return roles;
+  };
   const consumer = new FeedConsumer([source, ...(options.feedSources ?? [])], {
+    roleForRef: (ref) => {
+      try {
+        return senderIdentity.roleForRef(ref);
+      } catch {
+        return readParentRoles().get(fleetParentRefKey(fleetParentRefFromWire(ref)));
+      }
+    },
     heartbeatSilenceMs: config.feed.heartbeatSilenceMilliseconds,
     machineNameFor,
     launchRecords,
@@ -1056,6 +1124,7 @@ export async function composeSidecar(
   // never live here; tearing down feed state it never built is what the consumer refuses (F5).
   const locallyRegisteredMachines = new Set<string>();
   const fleetReloadEffects: FleetReloadEffects = {
+    reconcileLaunches: reconcileRegistryLaunches,
     removeMachine: (nodeId) => {
       if (!locallyRegisteredMachines.delete(nodeId)) {
         // Revoked before this process registered it: only its saved turn state is left to delete. The local
@@ -1176,7 +1245,7 @@ export async function composeSidecar(
     // This reload IS the startup reconciliation: every secret the document still calls admitted but
     // the configured rows no longer name is moved to the revoked set by the commit, so a machine
     // removed while the sidecar was stopped is revoked before its first dial can be answered.
-    const initialLoad = await reloadFleet();
+    const initialLoad = await reloadFleet().catch((error: unknown) => ({ kind: "refused" as const, reason: String(error) }));
     if (initialLoad.kind === "refused") {
       // Loud at startup, unlike a later reload: there is no previous registry to keep, so a sidecar
       // that came up anyway would serve an empty fleet and look healthy doing it.
@@ -1184,7 +1253,6 @@ export async function composeSidecar(
       fleetDefaultsSource?.close();
       consumer.close();
       turnCheckpoint.close();
-      await closeRevocationStore();
       throw new FleetCompositionError(`the fleet registry could not be loaded: ${initialLoad.reason}`);
     }
     // The store remembers admissions across a restart, so a machine carried unchanged or rotated
@@ -1226,12 +1294,6 @@ export async function composeSidecar(
     ) {
       daemonClient.setFeedGeneration(undefined);
     }
-  });
-  let readDesignatedDirector: () => DirectorDesignation | null = () => null;
-  const senderIdentity = new SenderIdentityStore({
-    path: `${statePath}.sender-identity.sqlite`,
-    readDesignatedDirector: () => readDesignatedDirector(),
-    onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
   const resolvePromptSender = (message: SessionPromptMessage, context: RouterHandlerContext): PromptSender | undefined =>
     senderIdentity.resolvePromptSender({
@@ -1344,7 +1406,8 @@ export async function composeSidecar(
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId, fleetModelGateway.modelGatewayFor())?.gemini,
     holdManagedRestart: (nodeId, occurrenceId) => consumer.holdManagedRestart(nodeId, occurrenceId),
-    launchRecordFor: (nodeId, paneId, agentName) => launchRecords.lookup(nodeId, paneId, agentName),
+    launchRecordFor: (...agent) => launchRecords.lookupDurable?.(...agent),
+    ...composeRestartLaunches(reservations, launchTarget),
     wrapUpWaitMs: RESTART_WRAP_UP_WAIT_MS,
     stopWaitMs: RESTART_STOP_WAIT_MS,
     startWaitMs: config.spawn.startTimeoutMilliseconds,
@@ -1361,11 +1424,11 @@ export async function composeSidecar(
   });
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
     reservations,
+    launchTarget,
     bulkMoves,
     config,
     consumer,
-    senderIdentity,
-    readDesignatedDirector: () => readDesignatedDirector(),
+    readParentRoles,
     launchRecords,
     diagnostics,
     uplink,
@@ -1381,6 +1444,7 @@ export async function composeSidecar(
     fenceReadinessClock: options.fenceReadinessClock,
   });
   uplink?.useSpawnRelay(new SpawnRelay({ spawn: spawnHandler, input: inputHandler, feed: consumer, leases, onDiagnostic: diagnostics,
+    canarySpawnRoot: config.connector?.paths.spawnRoot,
     readSpawnProfile,
     observer: composedInputObserver({ config, daemonClient, uplink, machineAuthority }),
   }));
@@ -1440,6 +1504,8 @@ export async function composeSidecar(
     diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
   laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, reservations, leases, input: inputHandler, port: killPort,
     diagnostics, departureDeadlineMs: config.kill.deadlineMilliseconds, timer: options.fenceReadinessTimer }, config.sidecar.laneAutoClose);
+  const checkStartPane = composeStartPaneCheck(machineAuthority, launchGeneration, config.input.deliveryTimeoutMilliseconds,
+    options.fenceReadinessClock, options.fenceReadinessTimer);
   const controller = new FeedLeaseRouterController(consumer, leases, diagnostics, {
     leaseResumeWindowMs: config.lease.resumeWindowMilliseconds,
     paneSources,
@@ -1463,18 +1529,7 @@ export async function composeSidecar(
     killHandler,
     startRelease: reservations,
     listStuckStarts: reservations?.listStuckStarts.bind(reservations),
-    checkStartPane: async (nodeId, paneId) => {
-      const read = machineAuthority.dispatch(nodeId, {
-        sessionKey: { nodeId, sessionId: "pane.occupancy" }, ownerId: "pane.occupancy", epoch: 0,
-      }, "pane.occupancy", { paneId },
-      { deadline: Deadline.after(config.input.deliveryTimeoutMilliseconds, monotonicNowMs), mutation: false });
-      if (read.kind === "refused") return "unknown";
-      const { settlement } = await read.settled;
-      if (settlement.outcome === "ok") return startPaneStatus(settlement.result.status);
-      if (settlement.outcome === "refused" && typeof settlement.reason === "object"
-        && settlement.reason !== null && "code" in settlement.reason && settlement.reason.code === "not-found") return "missing";
-      return "unknown";
-    },
+    checkStartPane,
     answerHandler,
     directoryListingPort,
     directoryResolverPort,
@@ -1495,7 +1550,7 @@ export async function composeSidecar(
   };
   const currentAskOwner = (nodeId: string) => currentReviewAdmission(nodeId)?.owner;
   const directorCopyCrews = configuredDirectorCopyCrews(config.sidecar, diagnostics);
-  const asks = operatorAskDisposition(`${statePath}.operator-asks`, askOrigin, configuredUplink !== undefined,
+  const asks = operatorAskDisposition(asksPath, askOrigin, configuredUplink !== undefined,
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
       diagnostics, directorCopyCrews),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
@@ -1692,12 +1747,12 @@ export async function composeSidecar(
     fleetDefaultsSource?.close();
     consumer.close();
     turnCheckpoint.close();
-    await closeRevocationStore();
     throw error;
   }
 
   void hostPushChecks.refresh();
-  const recoverLaneReservations = () => { void recoverReservations().catch(diagnostics); };
+  const recoverLaunches = composeLaunchRecovery(reservations, consumer, machineRegistry, launchGeneration, checkStartPane, () => acceptingUsage);
+  const recoverLaneReservations = () => { void recoverReservations().then(recoverLaunches).catch(diagnostics); };
   reservations?.refreshRecoveryOnInventory(recoverLaneReservations);
   recoverLaneReservations();
   const loadTimer = setInterval(() => {
@@ -1721,7 +1776,7 @@ export async function composeSidecar(
         // Readiness drops first, so a deploy check sees 503 for the whole drain.
         shuttingDown = true;
         laneAutoClose?.close();
-        const drained = await drainWithin(drainRouterThenReports(router, reportPrompts));
+        const drained = await drainWithin(drainRouterThenReports(router, reportPrompts), options.drainTimer);
         if (drained === "timed-out") diagnostics(`shutdown drain passed ${String(SIDECAR_DRAIN_MS)} ms with work still running`);
         // Before acceptingUsage drops and the uplink closes, or the drain logs a revoked sender instead of the shutdown.
         // The checkpoint freezes first, so a list arriving after the notices close cannot consume a finish that will not be delivered.
@@ -1875,7 +1930,10 @@ function composedCorpusHandlers(options: Readonly<{
     timer: options.timer,
     clock: options.clock,
   };
-  options.uplink?.useCorpusRelay(new CorpusWriteHandler(routing));
+  options.uplink?.useCorpusRelay(new CorpusWriteHandler({
+    ...routing,
+    supportsKnowledgeRecord: (nodeId) => options.uplink?.supportsKnowledgeRecord(nodeId) === true,
+  }));
   options.uplink?.useCorpusReadRouter(new CorpusReadRouter({ canonicalNodeId }));
   return {
     corpusInboxHandler: new CorpusInboxHandler(routing),
@@ -2032,7 +2090,7 @@ function laneReservationPolicy(
     : { ...policy, mode: mode ?? "configured" };
 }
 
-async function composeLaneReservations(options: Readonly<{
+function composeLaneReservations(options: Readonly<{
   config: CairnConfig;
   statePath: string;
   policy: ReservationPolicy | undefined;
@@ -2044,15 +2102,10 @@ async function composeLaneReservations(options: Readonly<{
 }>) {
   const { config, policy, statePath, closeLock } = options;
   let reservations: LaneReservations | undefined;
-  try {
-    if (options.uplinkConfigured && options.injectedStore === undefined && options.fleetStateReadable) {
-      reservations = LaneReservations.open(`${statePath}.lane-attempts.sqlite`, policy, () =>
-        readFleetOccupancy(options.inventory(), [], performance.now(), config.feed.heartbeatSilenceMilliseconds, 0));
-    } else if (policy !== undefined) throw new Error("Lane admission requires the fleet-state lock");
-  } catch (error) {
-    await closeLock();
-    throw error;
-  }
+  if (options.uplinkConfigured && options.injectedStore === undefined && options.fleetStateReadable) {
+    reservations = LaneReservations.open(`${statePath}.lane-attempts.sqlite`, policy, () =>
+      readFleetOccupancy(options.inventory(), [], performance.now(), config.feed.heartbeatSilenceMilliseconds, 0));
+  } else if (policy !== undefined) throw new Error("Lane admission requires the fleet-state lock");
   return {
     reservations,
     close: async () => {
@@ -2062,13 +2115,123 @@ async function composeLaneReservations(options: Readonly<{
   };
 }
 
+function composeLaunchRecords(reservations: LaneReservations | undefined, hostNodeId: string, registry: RevocableMachineRegistry,
+  admittedGeneration: (nodeId: string) => number | undefined) {
+  let ready = false;
+  const launchGeneration = (nodeId: string) => ready ? admittedGeneration(nodeId) : undefined;
+  reservations?.useLaunchGeneration(launchGeneration);
+  const launchRecords = new LaunchRecordStore(reservations === undefined ? undefined : (nodeId, ...agent) => {
+    const generation = launchGeneration(nodeId);
+    return generation === undefined ? undefined : reservations.withLaunchStore(false, launches => launches.lookup(nodeId, generation, ...agent));
+  });
+  const launchTarget = (nodeId: string): LaunchTarget | null | undefined => {
+    const generation = launchGeneration(nodeId);
+    const role = effectiveFleetRole(hostNodeId, nodeId, registry.snapshot.admitted);
+    const management = role === "director" || role === "orchestrator";
+    return generation === undefined ? (management ? null : undefined) : { nodeId, generation, management };
+  };
+  const reconcileRegistryLaunches = () => {
+    ready = false;
+    const generations = registry.admittedGenerations();
+    reservations?.launches.transaction(() => reservations.launches.reconcile(nodeId => generations.get(nodeId)));
+    ready = true;
+  };
+  return { launchGeneration, launchRecords, launchTarget, reconcileRegistryLaunches };
+}
+
+export function composeRestartLaunches(reservations: LaneReservations | undefined, targetFor: (nodeId: string) => LaunchTarget | null | undefined):
+  Pick<RestartHandlerOptions, "requireLaunchSlot" | "trackLaunch"> {
+  const requireLaunchStore = (nodeId: string) => {
+    const target = targetFor(nodeId);
+    if (target === null || (reservations === undefined && target?.management)) throw new ReservationRefused("Launch storage unavailable");
+    return reservations === undefined || target === undefined ? undefined : { store: reservations, target };
+  };
+  return {
+    requireLaunchSlot: nodeId => {
+      const tracking = requireLaunchStore(nodeId);
+      if (tracking?.target.management) tracking.store.requireLaunchSlot(tracking.target);
+    },
+    trackLaunch: (nodeId, payload, terminalId, priorOccurrence) => {
+      const tracking = requireLaunchStore(nodeId);
+      if (tracking === undefined) return undefined;
+      const { store, target } = tracking;
+      const { paneId, name, kind, model, effort, cairnAgentId } = payload;
+      const launch = store.beginLaunch(target, { agentName: name, harness: kind,
+        ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) });
+      if (launch === undefined) return undefined;
+      const bound = store.withLaunchStore(target.management, launches =>
+        launches.bind(launch, paneId, terminalId) && launches.arm(launch, paneId, cairnAgentId, priorOccurrence));
+      if (bound !== true && target.management) {
+        throw new ReservationRefused("Launch changed");
+      }
+      return identity => {
+        store.withLaunchStore(false, launches => identity === undefined
+          ? launches.finish(launch) : launches.live(launch, paneId, terminalId, identity));
+      };
+    },
+  };
+}
+
+function composeLaunchRecovery(reservations: LaneReservations | undefined, consumer: FeedConsumer, registry: RevocableMachineRegistry,
+  generationFor: (nodeId: string) => number | undefined, checkStartPane: ReturnType<typeof composeStartPaneCheck>, acceptingUsage: () => boolean) {
+  let reconciling = false;
+  return async () => {
+    if (reservations === undefined || reconciling || !acceptingUsage()) return;
+    reconciling = true;
+    try {
+      for (const nodeId of registry.admittedGenerations().keys()) {
+        const inventory = consumer.liveFleetInventory(nodeId);
+        if (inventory === undefined || inventory === "stale") continue;
+        for (const launch of reservations.withLaunchStore(false, launches => launches.held(nodeId)) ?? []) {
+          if ((launch.phase !== "live" && launch.phase !== "ended") || launch.paneId === null
+            || generationFor(nodeId) !== launch.generation || inventory.agents.some(agent => agent.paneId === launch.paneId)) continue;
+          if (await checkStartPane(nodeId, launch.paneId, launch.phase === "ended", launch.generation) === "missing"
+            && acceptingUsage() && generationFor(nodeId) === launch.generation) {
+            reservations.withLaunchStore(false, launches => launches.end(launch, launch.paneId, true));
+          }
+        }
+      }
+    } finally { reconciling = false; }
+  };
+}
+
+function composeStartPaneCheck(authority: MachineAuthorityRegistry, generationFor: (nodeId: string) => number | undefined, budget: number,
+  clock = monotonicNowMs, timer: FenceReadinessTimer = (callback, delayMs) => {
+    const timeout = setTimeout(callback, delayMs);
+    return () => clearTimeout(timeout);
+  },
+) {
+  return async (nodeId: string, paneId: string, fence = false, generation?: number): Promise<"live" | "missing" | "unknown"> => {
+    if (generation !== undefined && generationFor(nodeId) !== generation) return "unknown";
+    const deadline = Deadline.after(budget, clock);
+    const readPane = async () => {
+      const { leg, acknowledgedFence, daemonGeneration } = authority.controlReadiness(nodeId);
+      if (leg === undefined || acknowledgedFence === undefined || daemonGeneration === undefined) return "unknown" as const;
+      const read = authority.dispatch(nodeId, { sessionKey: { nodeId, sessionId: "pane.occupancy" }, ownerId: "pane.occupancy", epoch: 0 },
+        "pane.occupancy", { paneId }, { deadline, mutation: false });
+      if (read.kind === "refused") return "unknown" as const;
+      const { settlement } = await read.settled;
+      if (!authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration)
+        || (generation !== undefined && generationFor(nodeId) !== generation)) return "unknown" as const;
+      if (settlement.outcome === "ok") return startPaneStatus(settlement.result.status);
+      return settlement.outcome === "refused" && typeof settlement.reason === "object" && settlement.reason !== null
+        && "code" in settlement.reason && settlement.reason.code === "not-found" ? "missing" as const : "unknown" as const;
+    };
+    if (!fence) return await readPane();
+    // An empty pane can still have a start waiting for the daemon.
+    authority.flushUnresolvedMutations(nodeId);
+    return await withCurrentFenceReadiness<ReturnType<typeof readPane> | "unknown">({ authority, nodeId, deadline, timer,
+      runReady: readPane, onTimedOut: () => "unknown", onWaitRejected: () => "unknown" });
+  };
+}
+
 function composedSpawnHandler(options: Readonly<{
   reservations: LaneReservations | undefined;
+  launchTarget(nodeId: string): LaunchTarget | null | undefined;
   bulkMoves: BulkMoves | undefined;
   config: CairnConfig;
   consumer: FeedConsumer;
-  senderIdentity: SenderIdentityStore;
-  readDesignatedDirector: () => DirectorDesignation | null;
+  readParentRoles: () => ReadonlyMap<string, AgentRole>;
   diagnostics: (message: unknown) => void;
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
@@ -2080,8 +2243,6 @@ function composedSpawnHandler(options: Readonly<{
   fenceReadinessClock?: MonotonicClock | undefined;
 }>) {
   options.reservations?.useLiveFleet(nodeId => options.consumer.liveFleetInventory(nodeId));
-  let loggedDirectorReadFailure = false;
-  let loggedParentRoleReadFailure = false;
   const uplink = options.uplink;
   const machineAuthority = options.machineAuthority;
   const isManagedKind = (kind: string) => kind === "claude" || kind === "codex" || kind === "muse";
@@ -2093,6 +2254,7 @@ function composedSpawnHandler(options: Readonly<{
   };
   const remotePort = new RemoteSpawnPort({
     managedRouteFor: managedRoute,
+    launchTracking: { reservations: options.reservations, target: options.launchTarget },
     authority: machineAuthority,
     records: options.consumer,
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
@@ -2162,30 +2324,7 @@ function composedSpawnHandler(options: Readonly<{
       options.launchRecords.forget(nodeId, paneId);
     },
     parentRoster: () => {
-      const roles = new Map<string, AgentRole>();
-      try {
-        const director = options.readDesignatedDirector();
-        if (director !== null) roles.set(fleetParentRefKey(fleetParentRefFromWire(director.ref)), "director");
-        loggedDirectorReadFailure = false;
-      } catch (error: unknown) {
-        if (!loggedDirectorReadFailure) {
-          loggedDirectorReadFailure = true;
-          const detail = error instanceof Error ? error.message : "store error";
-          options.diagnostics(`Director designation failed to load for spawn parents: ${detail}`);
-        }
-      }
-      try {
-        const entries = options.senderIdentity.listRoles().map(({ ref, role }) =>
-          [fleetParentRefKey(fleetParentRefFromWire(ref)), role] as const);
-        for (const [key, role] of entries) roles.set(key, role);
-        loggedParentRoleReadFailure = false;
-      } catch (error: unknown) {
-        if (!loggedParentRoleReadFailure) {
-          loggedParentRoleReadFailure = true;
-          const detail = error instanceof Error ? error.message : "store error";
-          options.diagnostics(`Sender identity store failed to read spawn parent roles: ${detail}`);
-        }
-      }
+      const roles = options.readParentRoles();
       return options.consumer.getRoster().map(({ nodeId, message: { parentRef, role, ...message } }) => {
         // Parent lookup uses the raw Herdr name instead of the row's display label.
         const agent = { ...message, nodeId, name: message.agentName ?? "" };

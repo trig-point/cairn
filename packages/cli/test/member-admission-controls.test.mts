@@ -17,6 +17,7 @@ import { parseAdmitArguments } from "../src/admit-arguments.ts";
 import { runMemberInstall, memberAdmitLine } from "./support/isolated-install-commands.mts";
 import { bashEnvironment, bashExecutable } from "../../../test-support/bash.mts";
 import { memberFixture, memberRequest, treeBytes } from "./member-install-fixture.mts";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
 const flagShapedSecret = "--private-machine-credential";
 
@@ -61,7 +62,7 @@ void test("member's printed admit command preserves the flag-shaped secret throu
     // Git Bash stands in for the POSIX shell on Windows.
     const shell = spawnSync(process.platform === "win32" ? bashExecutable : "/bin/sh", ["-c", command], {
       cwd: scratch,
-      env: bashEnvironment({ PATH: scratch, CAIRN_TEST_ARGV: capture, ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot ?? "" } : {}) }),
+      env: bashEnvironment({ PATH: scratch, CAIRN_TEST_ARGV: capture, ...(process.platform === "win32" ? windowsChildVariables(process.env) : {}) }),
       encoding: "utf8",
       windowsHide: true,
     });

@@ -32,7 +32,27 @@ type ArchitectureConnection = {
   readonly pointers: readonly CodePointer[];
 };
 
+/** What the level rule reads: boxes and connections only. */
 export type ArchitectureModel = {
   readonly boxes: readonly ArchitectureBox[];
   readonly connections: readonly ArchitectureConnection[];
+};
+
+/** A named group of boxes on one level, drawn as one section of that level. */
+type ArchitectureGroup = {
+  readonly name: string;
+  readonly boxes: readonly string[];
+};
+
+/** The groups of one level, in order. A null level is the system level; otherwise it is the id of the box whose children it shows. */
+type ArchitectureLevelGroups = {
+  readonly level: string | null;
+  readonly groups: readonly ArchitectureGroup[];
+};
+
+/** The full checked-in model: every box has a Details text and every level is split into groups. */
+export type GroupedArchitectureModel = {
+  readonly boxes: readonly (ArchitectureBox & { readonly details: string })[];
+  readonly connections: readonly ArchitectureConnection[];
+  readonly levels: readonly ArchitectureLevelGroups[];
 };

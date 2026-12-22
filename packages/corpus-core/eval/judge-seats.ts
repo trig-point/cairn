@@ -30,7 +30,7 @@ export interface Invocation {
 }
 
 /** Muse's standard tier: the contributor tier lets Meta train on prompts, and the corpus holds client and employer documents. */
-export const SEAT_MODELS: Readonly<Record<SeatName, string>> = {claude: "opus", sonnet: "claude-sonnet-5-5", codex: "gpt-6.1-sol", grok: "grok-4.7", muse: "muse-spark-1.3"};
+export const SEAT_MODELS: Readonly<Record<SeatName, string>> = {claude: "opus", sonnet: "claude-sonnet-5-6", codex: "gpt-6.1-sol", grok: "grok-4.7", muse: "muse-spark-1.3"};
 /** Hooks off as well as user settings off: a user Stop hook that fails closed makes the model answer the hook, not the prompt. */
 export const CLAUDE_SEAT_SETTINGS: Readonly<Record<"claude" | "sonnet", string>> = {
 	claude: JSON.stringify({disableAllHooks: true}),
