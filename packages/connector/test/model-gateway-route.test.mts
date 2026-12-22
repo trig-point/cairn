@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { createConnection, createServer, type AddressInfo, type Socket } from "node:net";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -9,6 +10,8 @@ import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { readClientKey } from "../src/model-gateway/client-key.ts";
 import { launchArgsWith, launchRoutesWith, ModelGateway } from "../src/model-gateway/index.ts";
+import { GEMINI_BODY_LIMIT } from "../src/model-gateway/gemini-ingress.ts";
+import { openLaneIngress } from "../src/model-gateway/lane-ingress.ts";
 import { RELAY_HANDSHAKE_MILLISECONDS } from "../src/model-gateway/bridge.ts";
 import { GatewayStreamPool } from "../src/model-gateway/gateway-pool.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
@@ -17,7 +20,7 @@ import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.
 import { powershellPrivacy } from "../src/model-gateway/windows-privacy.ts";
 import type { WindowsPrivacy } from "../src/model-gateway/windows-privacy.ts";
 import { answering } from "./support/answering-balancer.mts";
-import { echo, FLEET_SECRET, GATEWAY_SECRET, startBalancer, startRelay, until } from "./support/relay-harness.mts";
+import { echo, FLEET_SECRET, freePort, GATEWAY_SECRET, startBalancer, startRelay, StepClock, until } from "./support/relay-harness.mts";
 
 const KEY = "clk-gateway-key-0123456789";
 const posixOnly = { skip: process.platform === "win32" ? "POSIX owner and mode checks" : false };
@@ -977,4 +980,136 @@ void test("on a real Windows host a pinned settings file in the private director
   const { verify } = pinnedOutcome(outcome);
   assert.doesNotThrow(verify);
   if (outcome.accepted) outcome.release?.();
+});
+
+const MIB = 1024 * 1024;
+
+function codexHead(framing: string, path = `${CODEX_PATH}/responses`): string {
+  return `POST ${path} HTTP/1.1\r\nHost: x\r\n${framing}\r\n\r\n`;
+}
+
+/** One lane against a Codex ingress, with the ingress's own end of it to show what it had read when it closed. */
+async function codexLane(context: TestContext, upstreamPort: number, key: string | undefined = KEY) {
+  const clock = new StepClock();
+  const ingress = await openLaneIngress({ protocol: "codex", upstreamPort, readKey: () => key, clock });
+  context.after(ingress.close);
+  const accepted = Promise.withResolvers<Socket>();
+  const observe = (message: unknown): void => {
+    const { socket } = message as { socket: Socket };
+    if (socket.localPort === ingress.port) accepted.resolve(socket);
+  };
+  channel("net.server.socket").subscribe(observe);
+  context.after(() => { channel("net.server.socket").unsubscribe(observe); });
+  // Half open, so that the lane never closes first and only the ingress decides when to stop.
+  const lane = createConnection({ host: "127.0.0.1", port: ingress.port, allowHalfOpen: true });
+  context.after(() => { lane.destroy(); });
+  const seen: { reply: string; error: string | undefined } = { reply: "", error: undefined };
+  lane.on("error", (error: NodeJS.ErrnoException) => { seen.error = error.code; });
+  lane.on("data", (chunk: Buffer) => { seen.reply += chunk.toString("latin1"); });
+  const laneClosed = new Promise<void>((resolve) => { lane.once("close", () => resolve()); });
+  const socket = await accepted.promise;
+  const ingressClosed = new Promise<number>((resolve) => { socket.once("close", () => resolve(socket.bytesRead)); });
+  const replied = (text: string): Promise<void> => until(() => seen.reply.includes(text) || lane.closed);
+  return { clock, lane, seen, socket, replied, ingressClosed, laneClosed };
+}
+
+void test("a refused Codex request is answered while its upload still runs, and the ingress closes only after reading it", async (context) => {
+  const rows: unknown[] = [];
+  const unreachable = await freePort();
+  const whole = Buffer.alloc(MIB);
+  const chunked = Buffer.from(`${MIB.toString(16)}\r\n${"x".repeat(MIB)}\r\n0\r\n\r\n`);
+  for (const [label, key, head, body] of [
+    ["no key", "", codexHead(`Content-Length: ${MIB}`), whole],
+    ["other path", KEY, codexHead(`Content-Length: ${MIB}`, "/v1/models"), whole],
+    ["upstream unreachable", KEY, codexHead(`Content-Length: ${MIB}`), whole],
+    ["no key, chunked", "", codexHead("Transfer-Encoding: chunked"), chunked],
+  ] as const) {
+    const { lane, seen, replied, ingressClosed, laneClosed } = await codexLane(context, unreachable, key || undefined);
+    lane.write(head);
+    lane.write(body.subarray(0, MIB / 2));
+    await replied("\r\n\r\n");
+    lane.end(body.subarray(MIB / 2));
+    const read = await ingressClosed;
+    await laneClosed;
+    rows.push([label, seen.reply.slice(9, 12), read - head.length === body.length, seen.error]);
+  }
+  assert.deepEqual(rows, [
+    ["no key", "503", true, undefined], ["other path", "403", true, undefined],
+    ["upstream unreachable", "502", true, undefined], ["no key, chunked", "503", true, undefined],
+  ]);
+});
+
+void test("a refused upload that stalls is cut ten seconds after the refusal", async (context) => {
+  const { clock, lane, socket, replied, ingressClosed } = await codexLane(context, 9, undefined);
+  lane.write(codexHead(`Content-Length: ${MIB}`));
+  lane.write(Buffer.alloc(MIB / 2));
+  await replied("\r\n\r\n");
+  await until(() => clock.pending() > 0 || socket.destroyed);
+  clock.advance(9_999);
+  assert.equal(socket.destroyed, false, "still reading just before the limit");
+  clock.advance(1);
+  assert.equal(socket.destroyed, true);
+  await ingressClosed;
+});
+
+void test("a valid Codex upload just under the body limit is not cut by an early reply, running or ended", async (context) => {
+  const size = GEMINI_BODY_LIMIT - 64;
+  const rows: unknown[] = [];
+  for (const [label, endsEarly] of [["reply still running", false], ["reply ended", true]] as const) {
+    const head = codexHead(`Content-Length: ${size}`);
+    let received = "";
+    let length = 0;
+    const upstream = createServer({ allowHalfOpen: true }, (socket) => {
+      context.after(() => { socket.destroy(); });
+      socket.once("data", () => {
+        socket.write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nfirst, ");
+        if (endsEarly) socket.end("then the rest");
+      });
+      socket.on("data", (chunk: Buffer) => {
+        if (!received.includes("\r\n\r\n")) received += chunk.toString("latin1");
+        length += chunk.length;
+        const headEnd = received.indexOf("\r\n\r\n");
+        if (!endsEarly && headEnd >= 0 && length === headEnd + 4 + size) socket.end("then the rest");
+      });
+    });
+    upstream.listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    context.after(() => { upstream.close(); });
+    const { lane, seen, replied } = await codexLane(context, (upstream.address() as AddressInfo).port);
+    lane.write(head);
+    lane.write(Buffer.alloc(size / 2));
+    await replied(endsEarly ? "then the rest" : "first, ");
+    if (endsEarly && !lane.readableEnded) await once(lane, "end");
+    lane.end(Buffer.alloc(size / 2));
+    await until(() => (length === received.indexOf("\r\n\r\n") + 4 + size && seen.reply.endsWith("then the rest")) || seen.error !== undefined);
+    rows.push([label, seen.reply.split("\r\n\r\n")[1], length - received.indexOf("\r\n\r\n") - 4 === size, seen.error]);
+  }
+  assert.deepEqual(rows, [
+    ["reply still running", "first, then the rest", true, undefined],
+    ["reply ended", "first, then the rest", true, undefined],
+  ]);
+});
+
+void test("a refused upload past the body limit is closed without waiting for the time limit", async (context) => {
+  const chunked = Buffer.concat([Buffer.from(`${(GEMINI_BODY_LIMIT + 4 * MIB).toString(16)}\r\n`), Buffer.alloc(GEMINI_BODY_LIMIT + 2 * MIB)]);
+  const declared = `Content-Length: ${64 * MIB}`;
+  const rows: unknown[] = [];
+  // Past the limit the ingress closes with bytes unread, so no row promises the lane its reply.
+  for (const [label, framing, body, readsReplyFirst] of [
+    ["chunked, sent with the refusal", "Transfer-Encoding: chunked", chunked, false],
+    ["declared, sent with the refusal", declared, Buffer.alloc(24 * MIB), false],
+    ["chunked, sent after the refusal", "Transfer-Encoding: chunked", chunked, true],
+    ["declared, nothing sent", declared, Buffer.alloc(0), true],
+  ] as const) {
+    const { lane, replied, ingressClosed } = await codexLane(context, 9, undefined);
+    lane.write(codexHead(framing));
+    if (readsReplyFirst) await replied("\r\n\r\n");
+    lane.write(body);
+    const read = await ingressClosed;
+    rows.push([label, read > GEMINI_BODY_LIMIT ? "read to the limit" : read < 8 * MIB ? "not waited for" : read]);
+  }
+  assert.deepEqual(rows, [
+    ["chunked, sent with the refusal", "read to the limit"], ["declared, sent with the refusal", "not waited for"],
+    ["chunked, sent after the refusal", "read to the limit"], ["declared, nothing sent", "not waited for"],
+  ]);
 });
