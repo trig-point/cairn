@@ -90,9 +90,13 @@ export class PaneFrameTooLargeError extends Error {
 }
 
 export class PaneSourceFailedError extends Error {
+  /** As the source said it. */
+  public readonly reason: string;
+
   public constructor(reason: string) {
     super(`Pane observation failed at its source: ${reason}`);
     this.name = "PaneSourceFailedError";
+    this.reason = reason;
   }
 }
 
@@ -293,7 +297,8 @@ export type PaneStreamMessage = Extract<
 >;
 
 export interface PaneAttachClient {
-  send(message: PaneStreamMessage): void | Promise<void>;
+  /** `cause` comes with the resync of a failed feed: what ended this stream. It is never on the wire. */
+  send(message: PaneStreamMessage, cause?: unknown): void | Promise<void>;
   close(reason: string): void;
 }
 
@@ -327,6 +332,7 @@ type MessageFactory = () => PaneStreamMessage;
 type PendingFrame = Readonly<{
   message: PaneStreamMessage;
   byteCost: number;
+  cause?: unknown;
 }>;
 
 function validateOutboundMessage(message: PaneStreamMessage): void {
@@ -353,6 +359,7 @@ type PaneFeedFrameEvent = Readonly<{
 type PaneFeedFailureEvent = Readonly<{
   kind: "failure";
   reason: PaneResyncReason;
+  error: unknown;
 }>;
 
 type PaneFeedEvent = PaneFeedFrameEvent | PaneFeedFailureEvent;
@@ -411,6 +418,7 @@ class BoundedClientQueue {
     message: Extract<PaneStreamMessage, { type: "pane.resync-required" }>,
     stalledSendTimeoutMs: number,
     closeReason: string,
+    cause: unknown,
   ): void {
     if (this.resyncQueued) {
       return;
@@ -421,7 +429,7 @@ class BoundedClientQueue {
     this.stalledCloseReason = closeReason;
     this.frames.length = 0;
     this.pendingByteCount = this.inFlightByteCount;
-    this.frames.push({ message, byteCost: 0 });
+    this.frames.push({ message, byteCost: 0, cause });
     this.pump();
     this.armStalledSendTimer();
   }
@@ -450,7 +458,7 @@ class BoundedClientQueue {
       let sendResult: void | Promise<void>;
       try {
         validateOutboundMessage(nextFrame.message);
-        sendResult = this.client.send(nextFrame.message);
+        sendResult = this.client.send(nextFrame.message, nextFrame.cause);
       } catch (error: unknown) {
         this.handleFailure(error);
         return;
@@ -997,7 +1005,7 @@ class SharedPaneFrameFeed {
     this.clearBaselineTimer();
     this.ring.invalidate();
     this.clearBuffer();
-    const failure: PaneFeedFailureEvent = { kind: "failure", reason };
+    const failure: PaneFeedFailureEvent = { kind: "failure", reason, error };
     for (const record of [...this.listenerRecords]) {
       if (!this.listenerRecords.includes(record)) {
         continue;
@@ -1261,7 +1269,7 @@ export async function attachPane(
       ? "resize"
       : "resubscribe";
 
-  const stopWithResync = (reason: PaneResyncReason): void => {
+  const stopWithResync = (reason: PaneResyncReason, cause?: unknown): void => {
     if (detached) {
       return;
     }
@@ -1275,7 +1283,7 @@ export async function attachPane(
       sequence,
       epochReason: resyncEpochReason(reason),
       reason,
-    }, options.stalledSendTimeoutMs, reason);
+    }, options.stalledSendTimeoutMs, reason, cause);
   };
 
   /** Only a full frame from a greater observation opens an epoch. */
@@ -1346,7 +1354,7 @@ export async function attachPane(
         return;
       }
       if (event.kind === "failure") {
-        stopWithResync(event.reason);
+        stopWithResync(event.reason, event.error);
         return;
       }
       if (snapshotPending) {

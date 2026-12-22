@@ -186,7 +186,8 @@ included. A write or close of a terminal that is still opening is answered `not-
 A browser watches a terminal with `pane.attach` and stops with `pane.detach`, naming only
 `operatorTerminalId`, with no size. `pane.attached`, `pane.snapshot`, `pane.output`, `pane.resync-required`
 and `pane.detached` then carry that ID in place of the pane. A stream takes no lease and never enters the
-roster. When the machine ends it, the attach's `requestId` gets an error carrying the machine's reason,
+roster. An attach to a machine that is away is answered `machine-not-connected`. When the machine ends a
+stream, the attach's `requestId` gets an error carrying the machine's reason,
 such as "The terminal's pane is gone". `terminal.recent.read` (`id`) answers `terminal.recent` with the
 pane's recent rows. Each needs a live operator, checked before dispatch and on every pushed frame. A
 stream whose access ended is released at its next frame, and nothing is sent after the access ended.

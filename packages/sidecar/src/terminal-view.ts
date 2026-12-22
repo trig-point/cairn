@@ -4,18 +4,19 @@ import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-clie
 import {
   attachPane,
   PaneAttachCancelledError,
-  type PaneSourceFailure,
+  PaneSourceFailedError,
   type PaneStreamMessage,
 } from "./attach/index.ts";
 import type { PaneSourceOpenResult, PaneSourceProvider } from "./attach/pane-sources.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
+import { ObservationUnavailableError } from "./connector-uplink/server.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { live, notSentText, SIGN_IN, UNREADABLE, type Failure } from "./terminal-operator.ts";
 import type { TerminalRecord, TerminalRow } from "./terminal-record.ts";
 
 export type TerminalViewOptions = Readonly<{
   record: Pick<TerminalRecord, "rows">;
-  authority: Pick<MachineAuthorityRegistry, "dispatch">;
+  authority: Pick<MachineAuthorityRegistry, "dispatch" | "controlReadiness">;
   paneSources: PaneSourceProvider;
   stream: Readonly<{ maxQueueBytes: number; stalledSendTimeoutMs: number; maxFrameRingBytes: number; rebaselineTimeoutMs: number }>;
   readDeadlineMs: number;
@@ -31,14 +32,17 @@ type Stream = {
   readonly requestId: string;
   readonly terminalId: string;
   readonly abort: AbortController;
-  unwatch: () => void;
-  /** Why the source ended, for the ends that a resync frame cannot say. */
-  failure?: PaneSourceFailure;
   acknowledged: boolean;
   released: boolean;
 };
 
 const RETRY_ATTACH = "The pane stream reset before the attach completed. Attach again.";
+
+/** What the source said when it ended a stream; the sidecar's own ends have none. */
+const sourceReason = (cause: unknown): string | undefined => {
+  if (cause instanceof PaneSourceFailedError) return cause.reason;
+  return cause instanceof ObservationUnavailableError ? cause.message : undefined;
+};
 
 /** The operator's view of a plain terminal: its stream and scrollback, never leased or listed. */
 export function createTerminalView(options: TerminalViewOptions) {
@@ -62,29 +66,23 @@ export function createTerminalView(options: TerminalViewOptions) {
     stream.released = true;
     const own = streams.get(stream.context);
     if (own?.get(stream.terminalId) === stream) own.delete(stream.terminalId);
-    // The pane listener leaves first, so the last watcher is what closes the observation.
     stream.abort.abort();
-    stream.unwatch();
   };
 
   /** Says why the stream ended. Whether the terminal is gone is the terminal list's to say. */
-  const endWithSourceFailure = (stream: Stream, { reason }: PaneSourceFailure): void => {
+  const endWithSourceReason = (stream: Stream, reason: string): void => {
     release(stream);
     if (live(stream.context)) refuse(stream.context, stream.requestId, { code: "feed-unavailable", message: reason });
   };
 
-  const push = async (stream: Stream, message: PaneStreamMessage): Promise<void> => {
-    // The source tells all of its listeners in one turn, so the reason is in by the next one.
-    if (message.type === "pane.resync-required" && message.reason === "stream-closed") await Promise.resolve();
+  const push = async (stream: Stream, message: PaneStreamMessage, cause?: unknown): Promise<void> => {
     if (stream.released) return;
     if (!live(stream.context)) {
       release(stream);
       return;
     }
-    if (message.type === "pane.resync-required" && message.reason === "stream-closed" && stream.failure !== undefined) {
-      endWithSourceFailure(stream, stream.failure);
-      return;
-    }
+    const reason = sourceReason(cause);
+    if (reason !== undefined) return endWithSourceReason(stream, reason);
     const { context, requestId, terminalId: operatorTerminalId } = stream;
     if (message.type === "pane.snapshot" && !stream.acknowledged) {
       stream.acknowledged = true;
@@ -93,8 +91,6 @@ export function createTerminalView(options: TerminalViewOptions) {
     }
     const { paneId, ...frame } = message;
     void paneId;
-    // Output means the stream came back, so an earlier lost leg is no reason for a later end.
-    if (message.type === "pane.output") delete stream.failure;
     await context.sendWithCompletion({ ...frame, operatorTerminalId });
     // Nothing follows a resync, and the pane is observed for as long as the stream is held.
     if (message.type === "pane.resync-required") release(stream);
@@ -104,13 +100,14 @@ export function createTerminalView(options: TerminalViewOptions) {
     const fail = (error: unknown): void => {
       if (stream.released) return;
       diagnostics(error);
-      if (stream.failure !== undefined) return endWithSourceFailure(stream, stream.failure);
+      const reason = sourceReason(error);
+      if (reason !== undefined) return endWithSourceReason(stream, reason);
       release(stream);
       if (live(stream.context)) refuse(stream.context, stream.requestId, { code: "resync-required", message: RETRY_ATTACH });
     };
     try {
       await attachPane(opened.source, opened.ring, {
-        send: (message) => push(stream, message),
+        send: (message, cause) => push(stream, message, cause),
         close: (reason) => {
           release(stream);
           stream.context.terminate(reason);
@@ -126,8 +123,6 @@ export function createTerminalView(options: TerminalViewOptions) {
       });
     } catch (error: unknown) {
       if (error instanceof PaneAttachCancelledError) return;
-      // The reason reaches the other listeners in the same turn as this rejection.
-      await Promise.resolve();
       fail(error);
     }
   };
@@ -138,6 +133,10 @@ export function createTerminalView(options: TerminalViewOptions) {
     const row = openRow(operatorTerminalId);
     if ("code" in row) return refuse(context, requestId, row);
     const { nodeId, paneId, terminalId: expectedTerminalId } = row;
+    // A source kept for this target would only wait for the machine to come back.
+    if (authority.controlReadiness(nodeId).leg === undefined) {
+      return refuse(context, requestId, { code: "machine-not-connected", message: "Machine unavailable" });
+    }
     const opened = paneSources.open(
       { nodeId, sessionId: `terminal:${row.id}`, paneId, expectedTerminalId }, options.stream.maxFrameRingBytes);
     if (opened.kind === "not-implemented") return refuse(context, requestId, { code: "not-implemented", message: "Terminal streams unavailable" });
@@ -146,8 +145,7 @@ export function createTerminalView(options: TerminalViewOptions) {
     if (own === undefined) streams.set(context, own = new Map<string, Stream>());
     const predecessor = own.get(row.id);
     const stream: Stream = { context, requestId, terminalId: row.id, abort: new AbortController(),
-      unwatch: () => undefined, acknowledged: false, released: false };
-    stream.unwatch = opened.source.subscribe(() => undefined, (failure) => { stream.failure = failure; });
+      acknowledged: false, released: false };
     own.set(row.id, stream);
     // attachPane joins the shared feed before its first await, so the observation stays open.
     void run(stream, opened, paneId);
@@ -155,10 +153,11 @@ export function createTerminalView(options: TerminalViewOptions) {
   };
 
   const detach = ({ requestId, operatorTerminalId }: TerminalDetach, context: RouterHandlerContext): void => {
-    if (!live(context)) return refuse(context, requestId, SIGN_IN);
     const stream = streams.get(context)?.get(operatorTerminalId);
-    if (stream === undefined) return refuse(context, requestId, { code: "not-found", message: "Terminal is not attached" });
+    // A detach ends this connection's own stream, whatever became of its sign-in.
     release(stream);
+    if (!live(context)) return refuse(context, requestId, SIGN_IN);
+    if (stream === undefined) return refuse(context, requestId, { code: "not-found", message: "Terminal is not attached" });
     context.send({ type: "pane.detached", requestId, operatorTerminalId });
   };
 
