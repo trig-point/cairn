@@ -550,6 +550,7 @@ export type OperatorAskRequestMessage = {
     title: string;
     question: string;
     body: string;
+    pane?: string | undefined;
   } | {
     action: "get-answer";
     id: string;
@@ -600,6 +601,7 @@ export type OperatorAskResultMessage = {
         checkpoint: number;
       } | undefined;
       reviewAnswers?: Array<string> | undefined;
+      githubRepo?: string | undefined;
       reviewReceipt?: "pending" | "saved" | "unavailable" | "already-approved" | undefined;
       delivery?: "sending" | "delivered" | "not-delivered" | "unconfirmed" | undefined;
       deliveryPane?: string | undefined;
@@ -642,6 +644,7 @@ export type OperatorAskResultMessage = {
       question: string;
       readAt: string | null;
       body: string;
+      githubRepo?: string | undefined;
     };
   } | {
     kind: "director";
