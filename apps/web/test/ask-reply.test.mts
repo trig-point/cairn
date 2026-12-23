@@ -525,7 +525,7 @@ void test("Run keeps its place while a run goes and after it ends", () =>
 
 void test("an orchestrator under a director says that its lanes work, as its Fleet row does", () => {
   const working = workingLanesFleet("lanes-working");
-  const director = { ...working.agents.find((row) => row.name === laneOrchestrator)!, id: "release-director", name: "release-director",
+  const director = { ...working.agents.find((row) => row.name === laneOrchestrator)!, id: "release-director", name: "release-director", agentName: "release-director",
     role: "director" as const, sessionId: "session-release-director", occurrenceId: "release-director" };
   const under = { parentId: "name:release-director", parentRef: { kind: "name" as const, node: director.machine, name: director.name } };
   const snapshot = { ...working, agents: [director, ...working.agents.map((row) => (row.name === laneOrchestrator ? { ...row, ...under } : row))] };
