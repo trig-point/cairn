@@ -904,7 +904,7 @@ export const configSchemaForHome = (home?: string) => zod
       judgeWrites: zod.boolean().optional(),
       subscriptionJudge: zod.strictObject({
         command: zod.string().refine(isAbsoluteLocalFilePath),
-        fingerprint: zod.string().regex(/^[0-9a-f]{64}$/u),
+        fingerprint: zod.string().regex(/^[0-9a-f]{64}$/u).optional(),
         profile: zod.string().refine(isAbsoluteLocalFilePath),
         registryPath: zod.string().refine(isAbsoluteLocalFilePath),
       }).optional(),

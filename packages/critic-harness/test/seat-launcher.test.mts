@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { scoreBucket } from "@cairn/contract/review-panel";
-import type { ChildProcess } from "node:child_process";
+import { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
@@ -8,7 +8,7 @@ import fsPromises from "node:fs/promises";
 import { accessSync, chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createConnection, createServer as createSocketServer, type Socket } from "node:net";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, delimiter, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -2488,6 +2488,7 @@ async function subscriptionRig(context: TestContext) {
   const launched = () => readFileSync(trace, "utf8").split("\n").filter(Boolean);
   return {
     launched,
+    prepare,
     /** One probe pair and one score, without an evidence checkout. */
     async score(seat: SeatScript) {
       try {
@@ -2983,6 +2984,108 @@ void test("native judge refuses a drifting registry or launcher before releasing
     writeFileSync(registryPath, registry, { mode: 0o600 });
     await assert.rejects(withNativeSubscriptionSeat(work, { command, fingerprint: digest, registryPath, profile: root }, 1,
       () => assert.fail("Released the judge before readiness")), typeof message === "string" ? { message } : message);
+  }
+});
+
+/** A judge whose configured command is a real link; the script fixture runs where the resolved binary would. */
+async function linkedJudge(context: TestContext) {
+  const { withNativeSubscriptionSeat } = await import("../src/judge-subscription-seat.ts");
+  const judge = await subscriptionRig(context);
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-linked-judge-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const [home, profile, links, versions] = ["home", "profile", "links", "versions"].map(name => {
+    mkdirSync(join(root, name), { mode: 0o700 });
+    return join(root, name);
+  }) as [string, string, string, string];
+  const account = os.userInfo();
+  const userInfo = context.mock.method(os, "userInfo", () => ({ ...account, homedir: home }));
+  syncBuiltinESMExports();
+  context.after(() => { userInfo.mock.restore(); syncBuiltinESMExports(); });
+  const registryPath = join(root, "models.env");
+  writeFileSync(registryPath, "MODEL_JUDGE_SONNET=claude-sonnet-5-6\nEFFORT_JUDGE_SONNET=high\nPOOL_JUDGE_SONNET=claude-cap\n", { mode: 0o600 });
+  const header = process.platform === "darwin" ? [0xcf, 0xfa, 0xed, 0xfe] : [0x7f, 0x45, 0x4c, 0x46];
+  const install = (name: string) => {
+    const path = join(versions, name);
+    writeFileSync(path, Buffer.concat([Buffer.from(header), Buffer.from(name)]), { mode: 0o700 });
+    return path;
+  };
+  const first = install("first"), second = install("second"), link = join(links, "claude");
+  const point = (target: string) => { rmSync(link, { force: true }); symlinkSync(target, link); };
+  point(first);
+  let script = "";
+  const binaries: string[] = [];
+  const spawn = ChildProcess.prototype as unknown as { spawn(options: { args: string[] }): unknown };
+  const original = spawn.spawn;
+  context.mock.method(spawn, "spawn", function (this: unknown, options: { args: string[] }) {
+    // The permit wrapper is /bin/sh -c <script> cairn <binary> ...; only the binary is replaced.
+    if (options.args[0] === "/bin/sh" && options.args[3] === "cairn") binaries.push(...options.args.splice(4, 1, process.execPath, script));
+    return original.call(this, options);
+  });
+  return {
+    root, profile, registryPath, links, first, second, link, point,
+    launched: judge.launched,
+    async score(launcher: { command: string; fingerprint?: string }, beforeLaunch: (launch: number) => void = () => {}) {
+      const { fixture, gate, ...work } = judge.prepare({});
+      script = fixture.script;
+      binaries.length = 0;
+      let launches = 0;
+      const changingGate: SeatProcessGate = (start, role) => { beforeLaunch(++launches); return gate(start, role); };
+      try {
+        const text = await withNativeSubscriptionSeat({ ...work, gate: changingGate }, { ...launcher, registryPath, profile }, 1,
+          score => score("prompt"));
+        return { text, binaries: [...binaries] };
+      } catch (error) {
+        const { code, message } = error as { code?: string; message: string };
+        return { code, message, binaries: [...binaries] };
+      }
+    },
+  };
+}
+
+const scored = (binary: string) => ({ text: '{"arrival":"19:04"}', binaries: [binary, binary, binary] });
+
+void test("native judge launches the file Claude Code's link names, with or without a configured fingerprint",
+  { skip: process.platform === "win32" }, async context => {
+    const judge = await linkedJudge(context);
+    const fingerprint = reviewLauncherFingerprint(judge.first);
+    for (const [name, launcher] of [
+      ["no fingerprint", { command: judge.link }],
+      ["a matching fingerprint through a link", { command: judge.link, fingerprint }],
+      ["a matching fingerprint on a direct path", { command: judge.first, fingerprint }],
+    ] as const) assert.deepEqual(await judge.score(launcher), scored(judge.first), name);
+  });
+
+void test("native judge refuses a wrong fingerprint, a missing link target and a writable link folder before any launch",
+  { skip: process.platform === "win32" }, async context => {
+    const judge = await linkedJudge(context);
+    assert.deepEqual(await judge.score({ command: judge.link, fingerprint: "a".repeat(64) }),
+      { code: "transport_failed", message: "Subscription judge launcher fingerprint changed", binaries: [] });
+    chmodSync(judge.links, 0o777);
+    assert.deepEqual(await judge.score({ command: judge.link }),
+      { code: undefined, message: "Seat credential temp directory is inaccessible", binaries: [] });
+    chmodSync(judge.links, 0o700);
+    judge.point(join(judge.root, "removed"));
+    const missing = await judge.score({ command: judge.link });
+    assert.deepEqual([missing.code, missing.binaries], ["ENOENT", []]);
+  });
+
+void test("native judge keeps a round on the binary it resolved when the link moves", { skip: process.platform === "win32" }, async context => {
+  const judge = await linkedJudge(context);
+  const moveAfterVersion = (launch: number) => { if (launch === 2) judge.point(judge.second); };
+  assert.deepEqual(await judge.score({ command: judge.link }, moveAfterVersion), scored(judge.first));
+  assert.deepEqual(await judge.score({ command: judge.link }), scored(judge.second));
+});
+
+void test("native judge releases nothing more once its binary is replaced or removed", { skip: process.platform === "win32" }, async context => {
+  const judge = await linkedJudge(context);
+  for (const [name, target, change] of [
+    ["replaced", judge.first, () => writeFileSync(judge.first, readFileSync(judge.second))],
+    ["removed", judge.second, () => rmSync(judge.second)],
+  ] as const) {
+    judge.point(target);
+    assert.deepEqual(await judge.score({ command: judge.link }, launch => { if (launch === 2) change(); }),
+      { code: "transport_failed", message: "Review launcher changed", binaries: [target] }, name);
+    assert.deepEqual(judge.launched(), ["--version"], name);
   }
 });
 
