@@ -543,6 +543,7 @@ const RECENT_READ_REPLY_RESERVE_MS = 250;
 
 const CLOSE_REPLY_RESERVE_MS = 250;
 const TERMINAL_RUN_REPLY_RESERVE_MS = 250;
+const shellNotAtPrompt = () => new ActionRefusalError("busy", "The terminal's shell is not at its prompt");
 // Herdr's one send refusal known to have typed nothing: the shell was not at its prompt yet.
 const TERMINAL_RUN_NOTHING_TYPED = "canonical mode with a 1024-byte limit";
 const GATEWAY_KEY_REPLY_RESERVE_MS = 1_000;
@@ -1682,7 +1683,6 @@ export class ActionExecutor {
   private async executeTerminalRun(entry: PendingAction, payload: TerminalRunActionPayload): Promise<TerminalRunActionResult> {
     const { paneId, folder, command, nonce } = payload;
     const deadline = Deadline.at(entry.deadline.atMs - TERMINAL_RUN_REPLY_RESERVE_MS, this.clock);
-    const busy = () => new ActionRefusalError("busy", "The terminal's shell is not at its prompt");
     for (;;) {
       const lookedAt = this.clock();
       const found = await this.readTerminalRunShell(entry, paneId, deadline);
@@ -1694,7 +1694,7 @@ export class ActionExecutor {
       const tryMs = this.clock() - lookedAt;
       await this.waitForLaunchPoll(deadline);
       // A try with less time than the last one took fails as unreadable, which would hide "busy".
-      if (deadline.remainingMs() <= tryMs) throw busy();
+      if (deadline.remainingMs() <= tryMs) throw shellNotAtPrompt();
     }
   }
 
@@ -1702,7 +1702,7 @@ export class ActionExecutor {
   private async sendTerminalRunLine(entry: PendingAction, { paneId, expectedTerminalId }: TerminalRunActionPayload,
     { shell, text }: Readonly<{ shell: TerminalRunShell; text: string }>, deadline: Deadline): Promise<boolean> {
     // A shell still running its startup files can leave the prompt between the wait's look and this one.
-    const leftPrompt = new ActionRefusalError("busy", "The terminal's shell is not at its prompt");
+    const leftPrompt = shellNotAtPrompt();
     try {
       await this.requestDaemon(entry, "pane.send_input", { pane_id: paneId, text, keys: ["Enter"] }, "ok", deadline, {
         beforeWrite: async () => {
