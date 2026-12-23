@@ -97,7 +97,6 @@ void test('a batch gives the same evidence as the seven calls', async () => {
   const client = fixture({request: async endpoint => endpoint === 'graphql' ? {data: {p0: {pullRequest: graphqlPull()}}} : restAnswer(endpoint)});
   const [batched] = await client.batch([entry]);
   const single = await client.detail(entry);
-  // REST check runs carry more fields than the recorder reads; these are the ones it does.
   assert.deepEqual(batched, single);
 });
 void test('a further page or a reaction leaves the pull request to detail()', async () => {
