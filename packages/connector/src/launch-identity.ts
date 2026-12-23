@@ -116,9 +116,9 @@ async function initialLaunchFields(request: LaunchIdentityRequest) {
     ...(request.paneId === undefined ? {} : { launchPaneId: request.paneId }),
     ...(launchTerminalId === undefined ? {} : { launchTerminalId }),
     ...(request.bypass === undefined ? {} : { permissionMode: "bypass" as const }),
-    ...(request.settings === undefined || launchTerminalId === undefined ? {} : {
-      launchId: randomUUID(), launchSettings: request.settings,
-    }),
+    // Every start keeps its settings for a later resume; only a known terminal names the launch.
+    ...(request.settings === undefined ? {} : { launchSettings: request.settings }),
+    ...(request.settings === undefined || launchTerminalId === undefined ? {} : { launchId: randomUUID() }),
   };
 }
 

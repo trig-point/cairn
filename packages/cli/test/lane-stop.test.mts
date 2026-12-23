@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentFeedStatusMessage, AgentKillAckMessage, AgentKillReportMessage, AgentStateMessage, ClientMessage, ServerMessage } from "@cairn/contract";
 import { LANE_STOP_USAGE, runLaneStopCommand, type LaneStopRuntime } from "../src/lane-stop.ts";
-import type { PlaneConnection } from "../src/setup-plane-client.ts";
+import type { PlaneConnection } from "@cairn/host-service/plane-client";
 
 const HERE = "machine-a";
 const THERE = "machine-b";

@@ -6,6 +6,7 @@ import { CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, scopeKey, type DerivePolicy, type 
 import {
   deriveSourceStatuses,
   failedSourceReads,
+  GITHUB_NO_ACCESS,
   KEEL_NOTE_FAILURE_MAX,
   MAX_RETAINED_CROSS_PROJECT_MEMBERS,
   type FreeLanes,
@@ -26,7 +27,7 @@ import {
   type PageClassChanges,
 } from "@cairn/contract/tracked-work-page";
 import { findOrchestrator, type FleetReading } from "./tracked-work-owners.ts";
-import { checkKeel, currentKeelReads, currentKeelSnapshot } from "./tracked-work-keel-notes.ts";
+import { checkKeel, currentKeelReads, currentKeelSnapshot, keelObservation, keelSnapshot } from "./tracked-work-keel-notes.ts";
 import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention } from "./tracked-work-attention.ts";
 import { deriveTrackedWork, isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
@@ -318,14 +319,6 @@ function keelNotMerged(item: TrackedItem, evidence: ItemEvidence): ProjectDetail
   return waiting && item.keelSource ? { changeId: item.keelSource.changeId } : undefined;
 }
 
-/** The stored read of the item's current keel source: unread when none landed yet, undefined when the item has no source. */
-function keelObservation(item: TrackedItem, evidence: KeelEvidence): Observation<"keel"> | undefined {
-  const source = keelSourceOf(item, newestConfirmed(evidence.project));
-  if (!source) return undefined;
-  const wanted = scopeKey({ role: "keel", ...source });
-  return evidence.keel?.find((row) => scopeKey(row.scope) === wanted) ?? { outcome: "unread" };
-}
-
 function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets): Selected {
   const selection = selectProject(derived.item, derived.evidence, input.freeLanes, input.fleetReporting === true ? derived.attention.assignments : null, tickets);
   return { ...selection, derived, namedElsewhere: tickets.namedElsewhere,
@@ -381,12 +374,6 @@ function keelNoteOnPage(note: KeelNote): Extract<PageNote, { code: KeelNote["cod
   }
 }
 
-/** The last accepted keel of the item's current source; a failed attempt leaves it in place. */
-function keelSnapshot(item: TrackedItem, evidence: KeelEvidence): StoredSnapshot<"keel"> | null {
-  const observation = keelObservation(item, evidence);
-  return observation !== undefined && "latest" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot : null;
-}
-
 /**
  * Local lane and PR claims can only warn about local members. A resolved prerequisite can still change whether a
  * task has an open-prerequisite warning.
@@ -429,6 +416,7 @@ function keelView(snapshot: StoredSnapshot<"keel"> | null, present: readonly Pre
   const tasks = snapshot.tasks.map((entry) => ({
     task: entry.task, section: entry.section, wave: planned.get(entry.task)!.wave, line: entry.text, title: entry.title,
     flag: entry.noPr === null ? null : entry.noPr === "OPS" ? "ops" : "spike", complexity: entry.complexity, dependsOn: entry.dependsOn, state: state(entry),
+    ...(entry.waitsFor === undefined || state(entry) === "done" ? {} : { waitsFor: entry.waitsFor }),
     ...ticketOf(entry.ticket),
     ...(state(entry) === "in-flight" ? warning(entry) : {}),
   } as const));
@@ -502,7 +490,7 @@ function sharedDetail(selected: Selected) {
     keel: selected.keel,
     ...selected.keelNotMerged === undefined ? {} : { keelNotMerged: selected.keelNotMerged },
     notInKeel: selected.notInKeel,
-    ...noAccessField(selected.delivery),
+    ...noAccessField(selected),
     ...selected.keelLink,
     taskMapping: selected.taskMapping,
     asks: [...derived.asks] as ProjectDetail["asks"],
@@ -742,14 +730,15 @@ function mergeView(confirmed: StoredObservation<"merge">["confirmed"]): Pick<Pul
   return title === undefined ? { merge } : { merge, title };
 }
 
-/** Sorted owners with a refused read, as the page's optional field; absent when every owner is readable. */
-function noAccessField(delivery: readonly Delivery[]): Pick<ProjectDetail, "noAccess"> {
-  const owners = [...new Set(delivery.flatMap(({ noAccess = [] }) => noAccess))].sort(compareText);
-  return owners.length === 0 ? {} : { noAccess: owners };
+/** Sorted owners with a refused PR or plan read; absent when every owner is readable. */
+function noAccessField({ item, delivery, derived }: Selected): Pick<ProjectDetail, "noAccess"> {
+  const owners = new Set(delivery.flatMap(({ noAccess = [] }) => noAccess));
+  const keel = keelObservation(item, derived.evidence);
+  if (keel !== undefined && "latest" in keel && keel.latest.failure === GITHUB_NO_ACCESS) {
+    owners.add(keelSourceOf(item, newestConfirmed(derived.evidence.project))!.repository.split("/")[0]!.toLowerCase());
+  }
+  return owners.size === 0 ? {} : { noAccess: [...owners].sort(compareText) };
 }
-
-/** The failed-read reason stored for a PR whose GitHub owner has no readable access in Settings. */
-export const GITHUB_NO_ACCESS = "no-access";
 
 /** The failed-read reason the source statuses count for a read the store dropped as busy; it is never stored. */
 export const STORE_BUSY = "store-busy";

@@ -159,7 +159,7 @@ void test("unset and lane roles cannot post and a name does not grant a role", {
   roles.clearRole(sender);
   for (const [node, pane] of [[host, "orch"], [member, "director"]] as const) {
     assert.deepEqual(await request(report(), "error", node, pane),
-      { kind: "error", code: "unauthorized", detail: "Set the agent's role on the Fleet page" });
+      { kind: "error", code: "unauthorized", detail: "Set the agent's role from its menu in the agent list" });
   }
   roles.setRole(sender, "lane");
   assert.deepEqual(await request(report(), "error"), { kind: "error", code: "unauthorized", detail: "Orchestrator or director role required" });

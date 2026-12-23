@@ -27,7 +27,7 @@ function member(identifier: string, category: WorkflowCategory, blockers: readon
   };
 }
 
-function task(number: string, ticket: string | null, options: Partial<Pick<Task, "checked" | "dependsOn" | "noPr">> = {}): Task {
+function task(number: string, ticket: string | null, options: Partial<Pick<Task, "checked" | "dependsOn" | "noPr" | "waitsFor">> = {}): Task {
   return { task: number, section: 1, title: `Task ${number}`, text: `Task ${number}`, checked: false, ticket, noPr: null, dependsOn: [], complexity: "standard", ...options };
 }
 
@@ -48,6 +48,14 @@ void test("CAI-5430: a keel and project that agree give no notes", () => {
 void test("CAI-5430: an open task with no ticket gives task-without-ticket, and a ticked, OPS or SPIKE task without one does not", () => {
   const tasks = [...AGREED_TASKS, task("1.3", null), task("1.4", null, { checked: true }), task("1.5", null, { noPr: "OPS" }), task("1.6", null, { noPr: "SPIKE" })];
   assert.deepEqual(check(tasks, AGREED_MEMBERS), [{ code: "task-without-ticket", task: "1.3" }]);
+});
+
+void test("CAI-6069: a task without a ticket gives no note while it waits for an event, and a ticket without a row is still named", () => {
+  const tasks = (waitsFor?: string) => [...AGREED_TASKS, task("1.3", null, waitsFor === undefined ? {} : { waitsFor })];
+  const members = [...AGREED_MEMBERS, member("CAI-9", "unstarted")];
+  const unkeeled = { code: "ticket-not-in-keel", issueRef: ref("CAI-9") };
+  assert.deepEqual(check(tasks("three green nights"), members), [unkeeled]);
+  assert.deepEqual(check(tasks(), members), [{ code: "task-without-ticket", task: "1.3" }, unkeeled]);
 });
 
 void test("CAI-5430: a keel ticket that is not a project member gives keel-ticket-not-member naming the task and ticket", () => {

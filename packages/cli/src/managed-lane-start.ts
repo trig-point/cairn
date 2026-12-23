@@ -13,7 +13,7 @@ import {
 } from "@cairn/contract/fleet";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS } from "@cairn/contract/connect-retry";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
-import { openPlaneConnectionWithRetry, type PlaneConnection, type PlaneRetryOptions } from "./setup-plane-client.ts";
+import { openPlaneConnectionWithRetry, type PlaneConnection, type PlaneRetryOptions } from "@cairn/host-service/plane-client";
 
 const execute = promisify(execFile);
 const APPROVAL_TIMEOUT_MS = 45_000;

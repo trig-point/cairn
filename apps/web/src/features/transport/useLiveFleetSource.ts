@@ -66,6 +66,8 @@ import { createGlossaryClient } from "./glossary.ts";
 import { createUsageReader, type UsageReader } from "./usage.ts";
 import { RAIL_GROUPS_CAPABILITY } from "@cairn/contract";
 import { createStuckStartsTransport } from "./stuck-starts.ts";
+import { createAgentRolesTransport } from "./agent-roles.ts";
+import type { AgentRolesClient } from "../../shared/fleet/agent-roles.ts";
 import type { StuckStartsClient } from "../../shared/fleet/stuck-starts.ts";
 import { createOperatorAskTransport, type OperatorAskClient } from "./operator-asks.ts";
 import { createTerminalTransport } from "./terminals.ts";
@@ -149,6 +151,7 @@ export interface UseLiveFleetSourceResult {
   operatorAsks: OperatorAskClient;
   terminals: TerminalClient;
   stuckStarts: StuckStartsClient | undefined;
+  agentRoles: AgentRolesClient;
   saveMachineName: SaveMachineName;
   fleetHealth: FleetHealthReader;
   publishApproval: PublishApprovalControl;
@@ -260,6 +263,7 @@ export interface LiveFleetSocketBridge {
   operatorAsks: OperatorAskClient;
   saveMachineName: SaveMachineName;
   stuckStarts: Pick<ReturnType<typeof createStuckStartsTransport>, "request" | "subscribe" | "available">;
+  agentRoles: AgentRolesClient;
   fleetHealth: FleetHealthReader;
   publishApproval: PublishApprovalControl;
   answerJoin: (joinRequestId: string, decision: "approve" | "deny") => boolean;
@@ -384,6 +388,7 @@ export function createLiveFleetSocketBridge(
   const operatorAsks = createOperatorAskTransport((payload) => refs.sendRef.current(payload));
   const stuckStarts = createStuckStartsTransport((payload) => refs.sendRef.current(payload));
   const terminals = createTerminalTransport((payload) => refs.sendRef.current(payload));
+  const agentRoles = createAgentRolesTransport((payload) => refs.sendRef.current(payload));
   let helloExchange: ReturnType<typeof createClientHelloExchange> | null = null;
   let helloFailure: ClientHelloFailure | null = null;
   const wakeProbe = createFleetWakeProbe(
@@ -477,6 +482,7 @@ export function createLiveFleetSocketBridge(
     operatorAsks.disconnect();
     stuckStarts.disconnect();
     terminals.disconnect();
+    agentRoles.disconnect();
     fleetHealth.disconnect();
     if (!authenticatedSocket) {
       helloFailure = failure;
@@ -527,6 +533,7 @@ export function createLiveFleetSocketBridge(
       operatorAsks.disconnect();
       stuckStarts.disconnect();
       terminals.disconnect();
+      agentRoles.disconnect();
       fleetHealth.disconnect();
     }
     helloExchange?.cancel();
@@ -591,6 +598,7 @@ export function createLiveFleetSocketBridge(
           operatorAsks.connect();
           stuckStarts.connect();
           terminals.connect();
+          agentRoles.connect();
           fleetHealth.connect(acknowledgement.nodeId);
         }
         return subscribed;
@@ -682,6 +690,7 @@ export function createLiveFleetSocketBridge(
 
   const receiveRequestReply = (message: ServerMessage): boolean => stuckStarts.receive(message) || operatorAsks.receive(message)
     || terminals.receive(message)
+    || agentRoles.receive(message)
     || (authenticatedSocket && railGroups?.receive(message) === true)
     || answerStore.receive(message)
     || directoryStore.receive(message)
@@ -806,6 +815,7 @@ export function createLiveFleetSocketBridge(
     operatorAsks.disconnect();
     stuckStarts.disconnect();
     terminals.disconnect();
+    agentRoles.disconnect();
     fleetHealth.disconnect();
     listingTransport.closeEpoch();
     for (const requestId of [...terminalInputRequests.keys()]) {
@@ -1686,6 +1696,7 @@ export function createLiveFleetSocketBridge(
     operatorAsks: operatorAsks.client,
     terminals: terminals.client,
     stuckStarts,
+    agentRoles: agentRoles.client,
     saveMachineName(nodeId, name, settled) {
       const requestId = createClientRequestId("machine-name");
       const message: FleetMachineNameSetMessage = { type: "fleet.machine.name.set", requestId, nodeId, name };
@@ -1898,6 +1909,7 @@ export function useLiveFleetSource(
     terminals: bridge.terminals,
     saveMachineName: bridge.saveMachineName,
     stuckStarts: stuckStartsAvailable ? bridge.stuckStarts.request : undefined,
+    agentRoles: bridge.agentRoles,
     fleetHealth: bridge.fleetHealth,
     publishApproval: bridge.publishApproval,
     nodeId,

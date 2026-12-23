@@ -1,5 +1,5 @@
 import { useNavigate, useParams } from "@tanstack/react-router";
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 import {
   applyFeeds,
@@ -16,6 +16,7 @@ import { PaneRecentProvider } from "../../features/recent-history/index.ts";
 import { createTerminalWire, TERMINAL_PANE, useTerminalPane } from "../../features/terminal/index.ts";
 import { resolveSidecarWebSocketUrl } from "../../features/transport/index.ts";
 import { machineUnavailablePredicate } from "../../shared/chromeFormat.ts";
+import { usePaneHeightHold } from "../../shared/usePaneHeightHold.ts";
 import type { MachineFeed } from "../../shared/fleet/model.js";
 import { needsTerminalUpdate, terminalName, useTerminalClient, useTerminalView, type Terminal, type TerminalView } from "../../shared/fleet/terminals.ts";
 import { useOptionalAuth } from "../auth.js";
@@ -23,8 +24,6 @@ import { Shell } from "../layout/Shell.tsx";
 import { agentNavigator, fleetShellChrome } from "./AgentPage.tsx";
 
 const SIGN_IN_AGAIN = "Sign in again";
-// A browser zoom leaves less than a pixel between the two heights; a keyboard takes far more.
-const KEYBOARD_MIN_COVER_PX = 2;
 
 function machineBlocker(feed: MachineFeed | undefined, machine: string): string | undefined {
   if (feed?.unavailable === "version-mismatch") {
@@ -110,28 +109,25 @@ function shownLine({ signedOut, gone, reason, current, paneError }: Readonly<{
   return current ?? reason ?? paneError ?? undefined;
 }
 
-/**
- * The part of the window that an on-screen keyboard leaves, at any width. Safari keeps the window's
- * height and shrinks only the visual viewport; a pinch zoom is not a keyboard.
- */
-function useVisibleArea(): CSSProperties | undefined {
-  const [area, setArea] = useState<Readonly<{ top: number; height: number }> | undefined>(undefined);
-  useEffect(() => {
-    const viewport = window.visualViewport;
-    if (viewport === null) return undefined;
-    const update = (): void => {
-      const covered = viewport.scale === 1 && window.innerHeight - viewport.height >= KEYBOARD_MIN_COVER_PX;
-      setArea(covered ? { top: viewport.offsetTop, height: viewport.height } : undefined);
-    };
-    update();
-    viewport.addEventListener("resize", update);
-    viewport.addEventListener("scroll", update);
-    return () => {
-      viewport.removeEventListener("resize", update);
-      viewport.removeEventListener("scroll", update);
-    };
-  }, []);
-  return area !== undefined ? { position: "fixed", insetInline: 0, zIndex: 30, ...area } : undefined;
+function TerminalBody({ pane, notice, pageRef, onArea }: Readonly<{
+  pageRef: React.RefObject<HTMLElement | null>;
+  pane: React.ReactNode;
+  notice: React.ReactNode;
+  onArea: (area: CSSProperties | undefined) => void;
+}>): React.JSX.Element {
+  const regionRef = useRef<HTMLDivElement>(null);
+  const paneBoxRef = useRef<HTMLDivElement>(null);
+  const area = usePaneHeightHold(regionRef, paneBoxRef, false, pageRef);
+  useLayoutEffect(() => onArea(area), [area, onArea]);
+  return (
+    // Laid over the terminal: a line that took height would resize the shell.
+    <div className="relative min-h-0 flex-1" ref={regionRef}>
+      <div className="absolute inset-0 overflow-y-auto overscroll-contain">
+        <div className="h-full" ref={paneBoxRef}>{pane}</div>
+      </div>
+      {notice}
+    </div>
+  );
 }
 
 function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
@@ -174,21 +170,24 @@ function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
   const paneRetry = pane.notConnected ? pane.retry : undefined;
   const retry = signedOut || gone || current !== undefined ? undefined : stop === undefined ? paneRetry : restart;
 
-  const visibleArea = useVisibleArea();
+  const pageRef = useRef<HTMLElement>(null);
+  const [visibleArea, setVisibleArea] = useState<CSSProperties | undefined>(undefined);
 
   const center = (
-    <section className="flex h-full min-h-0 flex-col gap-2 bg-bg p-2" style={visibleArea} aria-label="Terminal">
+    <section className="flex h-full min-h-0 flex-col gap-2 bg-bg p-2 has-[[data-terminal-key-row]]:pb-0" style={visibleArea} aria-label="Terminal" ref={pageRef}>
       <div className="flex items-center gap-2">
         <button type="button" className="button-quiet pointer-coarse:min-h-[44px] sm:hidden"
           onClick={() => void navigate({ to: "/" })}>Back</button>
         <h1 className="m-0 min-w-0 flex-1 truncate text-step-0 font-semibold text-ink">{shownName ?? "Terminal"}</h1>
       </div>
-      {/* Laid over the terminal: a line that took height would resize the shell. */}
-      <div className="relative min-h-0 flex-1">
-        {started ? pane.paneContent : null}
-        <TerminalNotice line={line ?? pane.scrollbackLabel}
-          onRetry={retry} />
-      </div>
+      <TerminalBody
+        pageRef={pageRef}
+        pane={started ? pane.paneContent : null}
+        notice={<TerminalNotice line={line ?? pane.scrollbackLabel} onRetry={retry} />}
+        onArea={setVisibleArea}
+      />
+      {/* From the first frame: a bar that arrived later would leave the held box its height too tall. */}
+      {pane.keyRow}
     </section>
   );
 

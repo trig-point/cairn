@@ -2,8 +2,10 @@ import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
 import { createSetupFinalRuntime } from "./setup-final-runtime.ts";
 import { parseSetupPlaneReport, SETUP_PROBE_DIRECTORY, type SetupFinalRuntime, type SetupPlaneReport } from "./setup-final-types.ts";
-import { lstat } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import { inspectNativeFile, planPrivateDirectory, protectPrivateDirectory } from "@cairn/host-service";
+import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import { qualifyProtectedDirectory } from "./admission-files.ts";
 import { SetupStepFailed, publicSetupFailureReason } from "./setup-types.ts";
 import { installHome, receiptSite, recordNewFolders } from "./install-receipt-writes.ts";
@@ -16,20 +18,46 @@ export interface SetupFinalOptions {
   progress?: InstallProgress | false;
   clock?: Pick<AdmissionClock, "now" | "schedule">;
 }
-export function setupProbeDirectoryStep(): SetupStep<SetupAnswers> {
+/** Replaceable in tests; production reads and protects the real folder. */
+type ProbeFolderAccess = Readonly<{ inspect?: typeof inspectNativeFile; protect?: typeof protectPrivateDirectory }>;
+
+export function setupProbeDirectoryStep(access: ProbeFolderAccess = {}): SetupStep<SetupAnswers> {
+  const inspect = access.inspect ?? inspectNativeFile;
   const path = (context: SetupContext<SetupAnswers>): string => {
     const home = context.environment.HOME;
     if (home === undefined || !isAbsolute(home)) throw new SetupStepFailed("Home directory missing.");
     return join(home, SETUP_PROBE_DIRECTORY);
   };
+  const qualify = (context: SetupContext<SetupAnswers>, create: boolean): Promise<void> =>
+    qualifyProtectedDirectory(path(context), create, { platform: context.platform, inspect });
+  // Only a folder the receipt says Cairn made is narrowed, and the plan refuses any explicit entry of another account.
+  const needsNarrowing = async (context: SetupContext<SetupAnswers>): Promise<boolean> => {
+    const folder = path(context).toLowerCase();
+    const receipt = context.platform === "win32" ? receiptPath(context.environment, context.platform) : undefined;
+    const entries = receipt === undefined ? [] : (await readReceipt(receipt))?.entries ?? [];
+    if (!entries.some(entry => entry.kind === "folder" && entry.ownership === "created" && entry.path.toLowerCase() === folder)) return false;
+    // A missing folder has nothing to narrow, so the caller keeps its own refusal; a redirected one is never changed.
+    const real = await realpath(path(context)).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return ""; throw error; });
+    if (real.toLowerCase() !== folder) return false;
+    return planPrivateDirectory(await inspect(path(context), "directory")).kind === "protect";
+  };
   return { id: "setup-probe-directory", applies: () => true,
     check: async context => {
-      try { await lstat(path(context)); await qualifyProtectedDirectory(path(context), false, { platform: context.platform }); return { state: "done-and-ours" }; }
-      catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? { state: "absent" } : { state: "unknown", reason: publicSetupFailureReason(error, "Cannot verify setup probe directory.") }; }
+      try { await lstat(path(context)); await qualify(context, false); return { state: "done-and-ours" }; }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return { state: "absent" };
+        if (!(error instanceof SetupStepFailed) && await needsNarrowing(context)) return { state: "absent" };
+        return { state: "unknown", reason: publicSetupFailureReason(error, "Cannot verify setup probe directory.") };
+      }
     },
     action: async (context) => {
       await recordNewFolders(receiptSite(context.environment, context.platform, "setup"), path(context), installHome(context.environment, context.platform));
-      await qualifyProtectedDirectory(path(context), true, { platform: context.platform });
+      try { await qualify(context, true); }
+      catch (error) {
+        if (!await needsNarrowing(context)) throw error;
+        await (access.protect ?? protectPrivateDirectory)(path(context), { platform: context.platform });
+        await qualify(context, false);
+      }
     },
   };
 }

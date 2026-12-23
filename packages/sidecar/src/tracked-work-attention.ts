@@ -1,5 +1,6 @@
 import type { ExternalRef, StoredSnapshot } from "@cairn/contract/tracked-work";
 import type { RailEntry, RowState } from "@cairn/contract/tracked-work-page";
+import { keelSnapshot } from "./tracked-work-keel-notes.ts";
 import { isOpen, isReviewState, newestConfirmed, refKey, type DeriveInput } from "./tracked-work-state.ts";
 
 type Member = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
@@ -102,7 +103,8 @@ export function confirmedMembers(evidence: Pick<DeriveInput["evidence"], "projec
   return membership.snapshot.members.filter((member): member is Member => member.presence === "present");
 }
 
-function work({ evidence, claims }: AttentionInput): Attention["work"] {
+/** The next step skips an unstarted ticket whose task waits for an outside event, since nobody can start it. */
+function work({ item, evidence, claims }: AttentionInput): Attention["work"] {
   const members = confirmedMembers(evidence);
   if (members === null) return null;
   const open = members.filter((member) => isOpen(member.category));
@@ -110,7 +112,9 @@ function work({ evidence, claims }: AttentionInput): Attention["work"] {
     const blockers = member.blockedBy.filter((blocker) => isOpen(blocker.category));
     return blockers.length === 0 ? [] : [{ issueRef: member.issueRef, identifier: member.identifier, blockedBy: blockers }];
   });
-  const [next] = [...open].sort((left, right) => (left.priorityRank ?? Infinity) - (right.priorityRank ?? Infinity) || byIdentifier(left, right));
+  const held = new Set((keelSnapshot(item, evidence)?.tasks ?? []).flatMap(({ ticket, waitsFor }) => (ticket === null || waitsFor === undefined ? [] : [ticket.toUpperCase()])));
+  const startable = open.filter(({ category, identifier }) => category === "started" || !held.has(identifier.toUpperCase()));
+  const [next] = startable.sort((left, right) => (left.priorityRank ?? Infinity) - (right.priorityRank ?? Infinity) || byIdentifier(left, right));
   return { blocked, nextStep: next === undefined ? null : { issueRef: next.issueRef, identifier: next.identifier, owner: ownerOf(next, claims) } };
 }
 

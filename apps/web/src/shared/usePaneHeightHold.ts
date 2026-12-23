@@ -1,0 +1,183 @@
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+
+import { beginLayoutMove } from "./layoutSettling.ts";
+
+/**
+ * A window this much shorter than the tallest it has been at the same width reads as a soft
+ * keyboard. A phone keyboard takes well over this; a browser's address bar collapsing takes less.
+ */
+const SOFT_KEYBOARD_MIN_HEIGHT_PX = 150;
+
+const COARSE_POINTER_QUERY = "(pointer: coarse)";
+
+/** The window's tallest height at its current width, reset whenever the width changes. */
+interface WindowBaseline {
+  width: number;
+  height: number;
+}
+
+function softKeyboardOpen(baseline: WindowBaseline, width: number, height: number): boolean {
+  if (width !== baseline.width) {
+    baseline.width = width;
+    baseline.height = height;
+    return false;
+  }
+  baseline.height = Math.max(baseline.height, height);
+  return height < baseline.height - SOFT_KEYBOARD_MIN_HEIGHT_PX;
+}
+
+/**
+ * The height the page can show. Safari keeps the window's height when its keyboard opens and
+ * shrinks only the visual viewport; the scale keeps a pinch zoom from reading as a keyboard.
+ */
+function visibleHeight(): number {
+  const viewport = window.visualViewport;
+  return viewport === null || viewport === undefined
+    ? window.innerHeight
+    : Math.min(window.innerHeight, viewport.height * viewport.scale);
+}
+
+/** Where the line in use ends inside the pane: the cursor's or the last written one, whichever is lower. */
+function lineInUseBottom(pane: HTMLElement): number {
+  const rows = [...pane.querySelectorAll(".xterm-rows > div")];
+  const written = rows.findLast((row) => (row.textContent ?? "").trim() !== "");
+  const marks = [written, pane.querySelector(".xterm-helper-textarea")]
+    .flatMap((mark) => mark === null || mark === undefined ? [] : [mark.getBoundingClientRect().bottom]);
+  const box = pane.getBoundingClientRect();
+  return marks.length === 0 ? box.height : Math.max(...marks) - box.top;
+}
+
+/**
+ * The height that ends `page` at the keyboard's edge, where the window itself did not shrink. Only
+ * its height is set, so whatever stands beside and above the page stays in sight.
+ */
+function heightAboveKeyboard(page: HTMLElement | null): number | undefined {
+  const viewport = window.visualViewport;
+  if (page === null || viewport === null || viewport === undefined || window.innerHeight - visibleHeight() < 1) {
+    return undefined;
+  }
+  return viewport.offsetTop + viewport.height - page.getBoundingClientRect().top;
+}
+
+/**
+ * On a touch screen, holds the page's layout while the soft keyboard is open, so the terminal
+ * sends no resize until it closes. The pane box keeps the region's height in pixels while the
+ * keyboard is open or `holdWhile` is true, and scrolls to keep the line in use in sight.
+ * Returns the style that ends the page above a keyboard that left the window's height alone.
+ */
+export function usePaneHeightHold(
+  regionRef: RefObject<HTMLElement | null>,
+  paneRef: RefObject<HTMLElement | null>,
+  holdWhile: boolean,
+  pageRef: RefObject<HTMLElement | null>,
+): CSSProperties | undefined {
+  const [pageHeight, setPageHeight] = useState<number | undefined>(undefined);
+  const baselineRef = useRef<WindowBaseline | null>(null);
+  // Kept across effect runs, so toggling chat with the keyboard open never ends the hold briefly.
+  const endKeyboardHoldRef = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    const region = regionRef.current;
+    const pane = paneRef.current;
+    if (region === null || pane === null || typeof window.matchMedia !== "function") {
+      return undefined;
+    }
+    // The window's own height, so a page that opens under a keyboard that left it alone still reads it.
+    baselineRef.current ??= { width: window.innerWidth, height: window.innerHeight };
+    const baseline = baselineRef.current;
+    let shownLine: number | undefined;
+    let clearedBox: string | undefined;
+    // A page too short for all its parts overflows, and its sticky key bar then lies over the terminal.
+    const clearKeyBar = (): void => {
+      const page = pageRef.current;
+      const barTop = page?.querySelector("[data-terminal-key-row]")?.getBoundingClientRect().top;
+      if (page === null || barTop === undefined) {
+        return;
+      }
+      const hidden = pane.getBoundingClientRect().top + lineInUseBottom(pane) - barTop;
+      if (hidden > 0) {
+        page.scrollTop += Math.ceil(hidden);
+      }
+    };
+    const showLineInUse = (): void => {
+      const scroller = pane.parentElement;
+      if (scroller === null || region.getAttribute("data-soft-keyboard") !== "open") {
+        return;
+      }
+      const bottom = lineInUseBottom(pane);
+      const top = Math.max(0, bottom - scroller.clientHeight);
+      // Only a move of the line or the room scrolls, so a reader's own scroll is left alone.
+      if (top !== shownLine) {
+        shownLine = top;
+        scroller.scrollTop = top;
+      }
+    };
+    const update = (): void => {
+      const measuredOpen = softKeyboardOpen(baseline, window.innerWidth, visibleHeight());
+      const coarse = window.matchMedia(COARSE_POINTER_QUERY).matches;
+      const keyboardOpen = coarse && measuredOpen;
+      if (keyboardOpen) {
+        endKeyboardHoldRef.current ??= beginLayoutMove();
+      } else {
+        endKeyboardHoldRef.current?.();
+        endKeyboardHoldRef.current = null;
+        shownLine = undefined;
+        clearedBox = undefined;
+      }
+      setPageHeight(keyboardOpen ? heightAboveKeyboard(pageRef.current) : undefined);
+      if (!coarse) {
+        region.removeAttribute("data-soft-keyboard");
+        pane.style.removeProperty("height");
+        return;
+      }
+      region.setAttribute("data-soft-keyboard", keyboardOpen ? "open" : "closed");
+      if (!keyboardOpen && !holdWhile) {
+        pane.style.height = `${String(region.clientHeight)}px`;
+        return;
+      }
+      if (pane.style.height === "") {
+        pane.style.height = `${String(pane.getBoundingClientRect().height)}px`;
+      }
+      showLineInUse();
+      // Only a changed box scrolls the page, never new output, so a reader who scrolled away stays there.
+      const box = `${String(pageRef.current?.clientHeight)}:${String(pageRef.current?.scrollHeight)}`;
+      if (keyboardOpen && box !== clearedBox) {
+        clearedBox = box;
+        clearKeyBar();
+      }
+    };
+    update();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
+    observer?.observe(region);
+    // The page's own height changes after this effect, when the style it returns is drawn.
+    if (pageRef.current !== null) observer?.observe(pageRef.current);
+    // Output moves the cursor while the keyboard stays open.
+    const output = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(showLineInUse);
+    output?.observe(pane, { subtree: true, childList: true, attributes: true, attributeFilter: ["style"] });
+    window.addEventListener("resize", update);
+    window.visualViewport?.addEventListener("resize", update);
+    window.visualViewport?.addEventListener("scroll", update);
+    return () => {
+      observer?.disconnect();
+      output?.disconnect();
+      window.removeEventListener("resize", update);
+      window.visualViewport?.removeEventListener("resize", update);
+      window.visualViewport?.removeEventListener("scroll", update);
+    };
+  }, [holdWhile, pageRef, paneRef, regionRef]);
+
+  useLayoutEffect(() => {
+    const region = regionRef.current;
+    const pane = paneRef.current;
+    return () => {
+      region?.removeAttribute("data-soft-keyboard");
+      pane?.style.removeProperty("height");
+    };
+  }, [paneRef, regionRef]);
+
+  useLayoutEffect(() => () => {
+    endKeyboardHoldRef.current?.();
+    endKeyboardHoldRef.current = null;
+  }, []);
+
+  return useMemo(() => pageHeight === undefined ? undefined : { height: pageHeight }, [pageHeight]);
+}

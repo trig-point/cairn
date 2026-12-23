@@ -656,7 +656,7 @@ const selectedDetail = (reply: Reply) => {
   return { page: decoded.value, detail: decoded.value.selection.detail };
 };
 
-void test("CAI-5426: the real 304-task Web V1 keel on a 147-member project fits the summary cap, and a row over 1,000 characters keeps its full text", (t) => {
+void test("CAI-5426: the real 304-task Web V1 keel on a 147-member project fits the summary cap, also with waits on a third of its tasks, and a row over 1,000 characters keeps its full text", (t) => {
   const source = { repository: "trig-point/cairn", changeId: "cross-machine-control-plane" };
   let reading: () => FreeLanes = () => ({ kind: "unknown" });
   let reads = 0;
@@ -687,16 +687,20 @@ void test("CAI-5426: the real 304-task Web V1 keel on a 147-member project fits 
   const partsOf = (tasks: readonly { task: string; part?: string }[] | undefined) => (tasks ?? []).flatMap(({ task, part }) => (part === undefined ? [] : [`${task}:${part}`]));
   const reopened = store.beginRefresh({ connectionId: "linear", externalId: "project-1" }, { role: "keel", ...source }, at(3000));
   assert.ok(reopened.kind === "begun");
-  const unchecked = { ...snapshot, tasks: snapshot.tasks.map((task) => ({ ...task, checked: false })) };
+  const unchecked = { ...snapshot, tasks: snapshot.tasks.map((task, index) => ({ ...task, checked: false,
+    ...(index % 3 === 0 ? { waitsFor: `three nights in a row with a green install check on both test machines (${index})` } : {}) })) };
   assert.equal(store.commitRefresh(reopened.ticket, { outcome: "read", readAt: at(4000), sourceChangedAt: null, snapshot: unchecked }).kind, "accepted");
   reading = () => ({ kind: "known", count: 1 });
   reads = 0;
   const splitReply = call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId }), operator, MAX_REQUEST_ID);
   const split = summaryOf(splitReply);
-  const splitParts = partsOf(split.selection.kind === "project" ? split.selection.detail.keel?.tasks : assert.fail(split.selection.kind));
+  assert.ok(split.selection.kind === "project");
+  const splitParts = partsOf(split.selection.detail.keel?.tasks);
   assert.ok(innerOf(splitReply) <= TRACKED_WORK_SUMMARY_MAX_BYTES && bytes(JSON.stringify(splitReply)) <= TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, `${innerOf(splitReply)} inner bytes`);
   assert.ok(splitParts.some((entry) => /:[A-Z]{2,}$/u.test(entry)), "count 1 gives multi-letter parts");
-  assert.deepEqual(partsOf(selectedDetail(projectPage(call, registered.itemId)).detail.keel?.tasks), splitParts, "the page and the summary agree");
+  const full = selectedDetail(projectPage(call, registered.itemId)).detail.keel?.tasks;
+  assert.deepEqual(partsOf(full), splitParts, "the page and the summary agree");
+  assert.deepEqual([split.selection.detail.keel?.tasks, full].map((tasks) => tasks?.filter(({ waitsFor }) => waitsFor !== undefined).length), [102, 102]);
   assert.equal(reads, 2, "one reading per reply");
   reading = () => { throw new Error("ledger closed"); };
   const failed = selectedDetail(projectPage(call, registered.itemId));
@@ -720,7 +724,7 @@ void test("CAI-5691: a read lost to a busy store is not counted over a stored fa
   fail(projectRef, { role: "keel", ...source }, KEEL_NOT_FOUND);
   const page = () => call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId }));
   const before = page();
-  assert.deepEqual([selectedDetail(before).detail.noAccess, selectedDetail(before).page.sources.github.failedOrUnread], [["trig-point"], 1]);
+  assert.deepEqual([selectedDetail(before).detail.noAccess, selectedDetail(before).page.sources.github.failedOrUnread], [["trig-point"], 0]);
   const holder = new DatabaseSync(path);
   holder.exec("BEGIN IMMEDIATE");
   const earlierCompletion = { sourceChangedAt: at(5), sequence: 1, startedAt: at(0) };

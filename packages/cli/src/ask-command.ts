@@ -10,7 +10,7 @@ import { ASK_RECEIPT_EXIT, ASK_RECEIPT_WRITE_FAILED, askReceiptDirectory, paneFo
 import { readBody } from "./body-file.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
-import { loadLanePlaneEndpoint, openPlaneConnectionWithRetry, type PlaneRetryOptions } from "./setup-plane-client.ts";
+import { loadLanePlaneEndpoint, openPlaneConnectionWithRetry, type PlaneRetryOptions } from "@cairn/host-service/plane-client";
 
 export const ASK_USAGE = [
   "  cairn ask post --crew <crew> --title <title> --body-file <path> [--pane <name-or-id>] [--ticket <KEY>] [--option <label>...] [--id <uuid>]",

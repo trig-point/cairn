@@ -5,6 +5,7 @@
     "paths": {
       "@/*": ["apps/web/src/*"],
       "@cairn/agent-environment": ["packages/agent-environment/src/index.ts"],
+      "@cairn/chat-view/agentHover": ["packages/chat-view/src/agentHover.tsx"],
       "@cairn/chat-view/AgentMarkdown": ["packages/chat-view/src/AgentMarkdown.tsx"],
       "@cairn/chat-view/CodeBlockCopy": ["packages/chat-view/src/CodeBlockCopy.tsx"],
       "@cairn/chat-view/GlossaryPopover": ["packages/chat-view/src/GlossaryPopover.tsx"],
@@ -45,6 +46,7 @@
       "@cairn/host-service": ["packages/host-service/src/index.ts"],
       "@cairn/host-service/cliproxy-install": ["packages/host-service/src/cliproxy-install.ts"],
       "@cairn/host-service/cliproxy-management": ["packages/host-service/src/cliproxy-management.ts"],
+      "@cairn/host-service/plane-client": ["packages/host-service/src/plane-client.ts"],
       "@cairn/host-service/access-assertion": ["packages/host-service/src/access-assertion.ts"],
       "@cairn/host-service/native-file/testing": ["packages/host-service/src/native-file.testing.ts"],
       "@cairn/knowledge-model": ["packages/knowledge-model/src/index.ts"],
