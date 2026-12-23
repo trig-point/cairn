@@ -41,6 +41,7 @@ function linear(source: Source, options: Options = {}) {
     initiative: () => driver.readInitiative("a1b2c3d4e5f6", new AbortController().signal),
     teamKeys: () => driver.readTeamKeys(new AbortController().signal),
     ticket: (key: string) => driver.readTicket(key, new AbortController().signal),
+    webhook: () => driver.readWebhook("webhook-1", new AbortController().signal),
   };
 }
 
@@ -803,6 +804,23 @@ void test("a team key read sends nothing once only the follow-up reserve is left
   for (let sent = 0; sent < HOURLY_REQUEST_BUDGET - POLL_RESERVE_REQUESTS; sent += 1) quota.settle((quota.admit() as { spend: Spend }).spend, 1);
   const { calls, teamKeys } = linear({ issues: [], workspace: { urlKey: "cairn", teams: ["CAI"] } }, { quota });
   assert.deepEqual([await teamKeys(), calls.length], [{ kind: "failed", reason: "hourly-request-budget" }, 0]);
+});
+
+void test("a webhook read tells off or archived from on, leaves one Linear lacks or hides unknown, and sends nothing without room in the hour", async () => {
+  const state = (enabled: boolean, archivedAt: string | null = null) => ({ data: { webhook: { enabled, archivedAt } } });
+  const refused = (type: string) => ({ errors: [{ message: "Refused", extensions: { type }, path: ["webhook"] }], data: null });
+  const rows = [
+    [state(true), { kind: "read", paused: false }], [state(false), { kind: "read", paused: true }], [state(true, "2026-12-20T00:00:00.000Z"), { kind: "read", paused: true }],
+    [{ errors: [notFound("webhook", "Webhook")], data: null }, { kind: "unknown" }], [refused("forbidden"), { kind: "unknown" }],
+    [Response.json({ errors: [] }, { status: 403 }), { kind: "unknown" }], [Response.json({ errors: [] }, { status: 401 }), { kind: "unknown" }],
+    [refused("internal error"), { kind: "failed", reason: "source-error" }], [Response.json({}, { status: 500 }), { kind: "failed", reason: "http-500" }],
+    [{ data: { webhook: {} } }, { kind: "failed", reason: "malformed-response" }],
+  ] as const;
+  for (const [reply, expected] of rows) assert.deepEqual(await linear({ issues: [], respond: () => reply }).webhook(), expected);
+  const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  for (let sent = 0; sent < HOURLY_REQUEST_BUDGET - POLL_RESERVE_REQUESTS; sent += 1) quota.settle((quota.admit() as { spend: Spend }).spend, 1);
+  const { calls, webhook } = linear({ issues: [] }, { quota });
+  assert.deepEqual([await webhook(), calls.length], [{ kind: "quota", reason: "hourly-request-budget" }, 0]);
 });
 
 const ticketReply = (extra: Record<string, unknown> = {}) => () => ({ data: { issue: {

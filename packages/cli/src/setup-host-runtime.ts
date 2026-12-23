@@ -18,6 +18,7 @@ import { runModelGatewayLoginCommand } from "./commands.ts";
 import { inspectGatewayContainers, recordHoldsGemini } from "./model-gateway-install.ts";
 import type { ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { checkSetupGateway, setupGatewayTools, type SetupDockerContext } from "./setup-gateway-runtime.ts";
+import { CODEX_SIGN_IN_OWED, GATEWAY_SIGN_IN_COMPLETE } from "./model-gateway-record.ts";
 import { GATEWAY_KINDS_DIFFER, gatewaySignInCompletionCheck } from "./setup-gateway.ts";
 import { prepareHostInstallConfig, runInstall } from "./install.ts";
 import { herdrResumeLines } from "./install-herdr-lanes.ts";
@@ -266,7 +267,7 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
   let proof: SetupCheck | undefined;
   let completions: string[] = [];
   const printInstall = (line: string): void => {
-    if (line === "Gateway sign-in complete.") completions.push(line);
+    if (line === GATEWAY_SIGN_IN_COMPLETE || line.startsWith(CODEX_SIGN_IN_OWED)) completions.push(line);
     if (!line.startsWith("Sidecar passphrase:") && !line.startsWith("stdout is not a terminal; the sidecar passphrase")) print(line);
   };
   const installContext = setupInstallContext(context, printInstall, legacySetup);

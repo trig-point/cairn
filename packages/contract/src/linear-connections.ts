@@ -53,3 +53,23 @@ export const linearVaultRowsSchema = z.array(z.object({
 }).strict()).max(LINEAR_VAULT_MAX_ROWS)
   .refine((rows) => new Set(rows.map((row) => row.name)).size === rows.length && new Set(rows.map((row) => row.workspace)).size === rows.length);
 export type LinearVaultRows = z.infer<typeof linearVaultRowsSchema>;
+
+const linearWebhookRowSchema = z.object({
+  organizationId: z.string().uuid(),
+  workspace: linearWorkspaceSchema,
+  webhookId: z.string().uuid(),
+  secret: z.string().regex(/^[0-9a-f]{64}$/u),
+  createdAt: z.string().datetime(),
+}).strict();
+export type LinearWebhookRow = z.infer<typeof linearWebhookRowSchema>;
+
+/**
+ * The host's webhook vault: the active webhook of each organization, and cleanup rows, without a secret, for webhooks
+ * still to delete in Linear. A cleanup row may stand beside its organization's new active row.
+ */
+export const linearWebhookRowsSchema = z.array(z.union([linearWebhookRowSchema, linearWebhookRowSchema.pick({ organizationId: true, webhookId: true }).strict()]))
+  .max(LINEAR_VAULT_MAX_ROWS)
+  .refine((rows) => {
+    const active = rows.filter((row) => "secret" in row);
+    return new Set(rows.map((row) => row.webhookId)).size === rows.length && new Set(active.map((row) => row.organizationId)).size === active.length;
+  });

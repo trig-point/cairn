@@ -47,6 +47,25 @@ await test("host installation hands off the terminal and resumes only gateway lo
   assert.deepEqual([waited, joins], [true, 1]);
 });
 
+await test("an install that leaves the Codex sign-in owed makes setup ask for it", options, async (testContext) => {
+  const root = await mkdtemp(join(tmpdir(), "setup-gateway-owed-")); testContext.after(() => rm(root, { recursive: true, force: true }));
+  const context = { docker: ABSENT_DOCKER, answers, environment: { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") }, platform: "darwin" as const, repositoryRoot: root };
+  let line = "codex-lb sign-in is not confirmed. Finish it with: cairn model-gateway login"; let logins = 0;
+  await writeInstallRecord(resolveHostInstallPaths(context.environment, "host").recordPath, { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null,
+    modelGateway: { balancers: ["claude"], publicCaPath: join(root, "ca.pem"), resources: [{ kind: "volume", name: "accounts", created: true }] } });
+  const runtime = createSetupHostRuntime(context, () => undefined, { hostCheck: () => Promise.resolve(done), gatewayCheck: () => Promise.resolve(done),
+    install: (_request, installation) => { installation.print?.(line); return Promise.resolve({ status: "written", configPath: "/fixture", role: "host", nodeId: "host" }); },
+    login: (_args, login) => { logins += 1; login.print(line); return Promise.resolve(0); } });
+  const request = setupHostRequest(answers, cloud);
+  await runtime.install(request, () => undefined, signal);
+  assert.deepEqual(await runtime.gateway!.check(request, signal), { state: "absent" });
+  await assert.rejects(runtime.gateway!.login(request, signal), /did not finish/u);
+  assert.deepEqual(await runtime.gateway!.check(request, signal), { state: "absent" });
+  line = "Gateway sign-in complete.";
+  await runtime.gateway!.login(request, signal);
+  assert.deepEqual([await runtime.gateway!.check(request, signal), logins], [done, 2]);
+});
+
 await test("real runtime retains only completion lines, requires proof before readiness, and recovers an interrupted record", options, async (testContext) => {
   const root = await mkdtemp(join(tmpdir(), "setup-gateway-proof-")); testContext.after(() => rm(root, { recursive: true, force: true }));
   const context = { docker: ABSENT_DOCKER, answers, environment: { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") }, platform: "darwin" as const, repositoryRoot: root };

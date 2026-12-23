@@ -161,8 +161,8 @@ export function commitCount(checkout: string, commit: string, runGit = (args: re
   const git = (...args: string[]) => runGit(args).trim();
   const shallow = () => git("rev-parse", "--is-shallow-repository") !== "false";
   try {
-    // The archive job's clone is shallow and counts 1; commits alone are enough to count.
-    if (shallow()) git("fetch", "--quiet", "--unshallow", "--filter=tree:0", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main");
+    // The archive job's clone is shallow and counts 1. With --filter=tree:0, git 2.56 crashes here once main has moved past the commit.
+    if (shallow()) git("fetch", "--quiet", "--unshallow", "--filter=blob:none", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main");
     if (git("rev-list", "--count", `origin/main..${commit}`, "--") !== "0") {
       process.stderr.write(`${commit} is not on main, so the archive carries no commit count\n`);
       return undefined;

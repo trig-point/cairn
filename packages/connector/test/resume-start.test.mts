@@ -38,7 +38,7 @@ import { GITHUB_HOST, resolveSpawnRelaySocketPath, type CairnConfig } from "@cai
 import { createTrustSeeder } from "../src/bin.ts";
 import { FleetConnector, readLegacyLaunchSettings } from "../src/index.ts";
 import { claudeProjectKey } from "../src/sessions/claude.ts";
-import { createSessionLister, SessionListRefusal, type SessionLister } from "../src/sessions/index.ts";
+import { CodexSessionElsewhere, createSessionLister, SessionListRefusal, type SessionLister } from "../src/sessions/index.ts";
 import { clearDispatchRosterParent, forgetDispatchRosterAgent, readWritableDispatchRoster, restoreDispatchRosterParent, setDispatchRosterParent } from "../src/roster-mutation.ts";
 import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSocket } from "./support/fake-socket.mts";
@@ -173,7 +173,7 @@ class ResumeDaemon {
   }
 }
 
-type FindAnswer = boolean | SessionListRefusal | HerdrDaemonClientError;
+type FindAnswer = boolean | SessionListRefusal | HerdrDaemonClientError | CodexSessionElsewhere;
 
 function startRecords(directory: string, daemon: ResumeDaemon, options: Readonly<{ startAttempts?: true; socketIdentity?: string | undefined }>,
   clock: () => number, diagnostics: string[]) {
@@ -188,6 +188,12 @@ function startRecords(directory: string, daemon: ResumeDaemon, options: Readonly
     processStartResolutionMs: 1, clock: clock, timer: () => undefined, diagnose: message => diagnostics.push(message),
   });
   return { attempts, unrouted };
+}
+
+function admission(options: Readonly<{ admitted?: true; startAttempts?: true }>, unanswered: () => boolean) {
+  if (options.admitted !== true) return {};
+  const fence = { admit: () => ({ kind: "ok" as const }), outstandingChanged: () => undefined };
+  return { isAdmittedLink: unanswered, ...(options.startAttempts === true ? { fence } : {}) };
 }
 
 async function world(t: test.TestContext, options: Readonly<{
@@ -343,7 +349,7 @@ async function world(t: test.TestContext, options: Readonly<{
     maxOutstandingActions: 8,
     isCurrentLink: (candidate) => candidate === link,
     // Only the workspace create is admitted: an admitted agent.start would need a real pane shell.
-    ...(options.admitted === true ? { isAdmittedLink: () => frames.length === 0 } : {}),
+    ...admission(options, () => frames.length === 0),
     timer: (callback) => { timers.add(callback); return () => timers.delete(callback); },
     ...(options.identities === "absent" ? {} : { identities }),
     ...(options.recordRoster === true ? { rosterMutation: {
@@ -1464,6 +1470,23 @@ void test("a conversation the machine cannot find is refused session-not-found, 
 
     assert.equal(harness.reply().reason?.code, code);
     assert.deepEqual(harness.log, ["find"], "nothing reaches herdr or the store");
+  }
+});
+
+void test("a Codex conversation recorded elsewhere is refused with its folder, which the connector neither stores nor logs", async (t) => {
+  for (const [folder, lastFolder] of [["/srv/work/elsewhere", "/srv/work/elsewhere"], ["/srv/work/two\nlines", undefined]] as const) {
+    const harness = await world(t, { startAttempts: true, admitted: true, find: new CodexSessionElsewhere(folder) });
+    const pane = { workspaceId: "work", paneId: "w1:p1", terminalId: "term-w1:p1" };
+    harness.attempts!.consumeCreate("elsewhere", 0);
+    harness.attempts!.bind("elsewhere", 0, pane);
+    harness.receive(resumePayload("codex", { attempt: { id: "elsewhere", terminalId: pane.terminalId } }));
+    await harness.replied();
+
+    assert.deepEqual(harness.reply().reason,
+      { code: "session-not-found", cause: "session-not-found", ...(lastFolder === undefined ? {} : { lastFolder }) });
+    assert.deepEqual(harness.daemon.starts, []);
+    assert.deepEqual(harness.attempts!.read("elsewhere", false, 0), { kind: "bound", pane, start: "revoked", refusal: "session-not-found" });
+    assert.equal(harness.diagnostics.some(line => line.includes("/srv/work/")), false, harness.diagnostics.join("\n"));
   }
 });
 

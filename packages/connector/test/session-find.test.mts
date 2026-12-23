@@ -10,7 +10,7 @@ import { directoryAliases } from "../src/sessions/aliases.ts";
 import { claudeProjectKey, findClaudeSession, listClaudeSessions, type ClaudeSessionFileSystem } from "../src/sessions/claude.ts";
 import { findCodexSession } from "../src/sessions/codex.ts";
 import { createSessionLister } from "../src/sessions/index.ts";
-import { SessionListRefusal } from "../src/sessions/types.ts";
+import { CodexSessionElsewhere, SessionListRefusal } from "../src/sessions/types.ts";
 import { CodexAppServerError, type CodexAppServerCall } from "../src/transcript/codex/app-server.ts";
 
 const CHOSEN = "/srv/work/project";
@@ -213,8 +213,16 @@ void test("a Codex conversation is found by thread/read, metadata only, when its
   assert.deepEqual(calls[0]?.params, { threadId: THREAD, includeTurns: false });
 });
 
-void test("a Codex conversation recorded in another folder is not found; an alias of the folder is", async () => {
-  assert.equal(await findCodex(codexServer(() => Promise.resolve({ thread: { id: THREAD, cwd: "/srv/work/other" } }))), false);
+void test("a Codex conversation recorded in another folder names that folder, and an alias of the folder is found", async (t) => {
+  const existing = await mkdtemp(join(tmpdir(), "cairn-find-elsewhere-"));
+  t.after(() => rm(existing, { recursive: true, force: true }));
+  for (const cwd of [existing, "/srv/work/removed/"]) {
+    await assert.rejects(
+      findCodex(codexServer(() => Promise.resolve({ thread: { id: THREAD, cwd } }))),
+      (error: unknown) => error instanceof CodexSessionElsewhere && !(error instanceof SessionListRefusal) && error.recordedFolder === cwd,
+      cwd,
+    );
+  }
   const aliases = directoryAliases("/private/tmp/project", "/private/tmp/project", "darwin");
   assert.equal(await findCodexSession({
     server: codexServer(() => Promise.resolve({ thread: { id: THREAD, cwd: "/tmp/project" } })),

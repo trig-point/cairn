@@ -1,6 +1,7 @@
 import { configSchema, DEFAULT_MODEL_BALANCER_IDS } from "@cairn/contract/config";
 import type { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { admissionClock } from "./admission-probe.ts";
+import { configuredCodexGatewayImage } from "./gateway-docker-endpoint.ts";
 import { gatewayPortProblem } from "./gateway-client-preflight.ts";
 import { readInstallRecord } from "./host-install-record.ts";
 import { installWait } from "./install-progress.ts";
@@ -19,8 +20,9 @@ export async function checkAddedGatewayResources(request: HostInstallRequest, co
   const addsKind = installed !== undefined && (request.modelGatewayKinds ?? []).some(kind => !installed.includes(kind));
   if (record.fleetModelGateway !== "own-logins" && !addsKind) return undefined;
   const sidecarPort = request.sidecarPort ?? await savedSidecarPort(paths.configPath);
+  const codexGatewayImage = configuredCodexGatewayImage(context.environment);
   const portProblem = context.modelGatewayRuntime?.portProblem ?? gatewayPortProblem;
-  return installWait(context, "checking gateway Docker resources", context.clock ?? admissionClock, () => checkModelGatewayResources({ adapter: context.docker, stateDirectory: paths.cairnState, record,
+  return installWait(context, "checking gateway Docker resources", context.clock ?? admissionClock, () => checkModelGatewayResources({ adapter: context.docker, codexGatewayImage, stateDirectory: paths.cairnState, record,
     ...(request.modelGatewayKinds === undefined ? {} : { balancers: request.modelGatewayKinds }),
     ...(sidecarPort === undefined ? {} : { sidecarPort }),
     portProblem,

@@ -254,6 +254,8 @@ export function ed25519PublicKey(fill: number, comment: string): string {
   return `ssh-ed25519 ${blob.toString("base64")} ${comment}`;
 }
 
+export const fakeContainerId = (name: string) => createHash("sha256").update(name).digest("hex");
+
 export function fakeDocker(containers: Map<string, string>, volumes: Set<string>, images: Set<string>, available = true, installed?: ModelGatewayDockerAdapter["installed"]): ModelGatewayDockerAdapter {
   const reply = (exitCode: number, stdout = "") => Promise.resolve({ exitCode, stdout });
   // A name filter argument is `name=^<name>$`.
@@ -264,10 +266,10 @@ export function fakeDocker(containers: Map<string, string>, volumes: Set<string>
     : filter.startsWith("volume=") ? mounted(name) === filter.slice("volume=".length) : image === filter.slice("ancestor=".length));
   const commands = new Map<string, (name: string) => ReturnType<typeof reply>>([
     ["info --format", () => available ? reply(0, "27.0.0\n") : reply(1)],
-    ["container inspect", (name) => containers.has(name) ? reply(0, `${"c".repeat(64)} ${containers.get(name)!} ${mounted(name)}\n`) : reply(1)],
+    ["container inspect", (name) => containers.has(name) ? reply(0, `${fakeContainerId(name)} ${containers.get(name)!} ${mounted(name)}\n`) : reply(1)],
     ["container ls", (filter) => reply(0, users(filter).map(() => "id\n").join(""))],
     ["image ls", (repository) => reply(0, [...images].filter((image) => image.startsWith(`${repository}:`)).map((image) => `${image}\n`).join(""))],
-    ["container rm", (name) => reply(containers.delete(name) ? 0 : 1)],
+    ["container rm", (id) => reply(containers.delete([...containers.keys()].find((name) => fakeContainerId(name) === id) ?? id) ? 0 : 1)],
     ["volume rm", (name) => reply(volumes.delete(name) ? 0 : 1)],
     ["volume ls", (name) => reply(0, volumes.has(filtered(name)) ? `${filtered(name)}\n` : "")],
     ["image rm", (name) => reply(images.delete(name) ? 0 : 1)],
