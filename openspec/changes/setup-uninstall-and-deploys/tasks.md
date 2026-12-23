@@ -35,9 +35,10 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - 16 of them were on the host on Dec 22, 212 to 864 MB each.
 - [x] 2.8 CAI-3845 An upgrade on a Mac or a member deletes old release folders and keeps the live and the previous one
   - About 632 MB each. The Windows host already does this; use the same code.
-- [ ] 2.9 CAI-5232 The fleet page shows the command that updates a machine which is behind the host
+- [ ] 2.9 CAI-5232 The fleet page shows the command that updates a machine which is behind the host (depends on: 2.11)
 - [ ] 2.10 CAI-6702 Deleting old releases reads all three launchers, and old Codex hook files no longer keep a release (depends on: 2.8)
   - Waits for a Mac that keeps more than two release folders after an upgrade, or a process that lost its release folder.
+- [x] 2.11 CAI-6723 An installed release says which build is newer, so the fleet page reads behind or ahead
 
 ## 3. Setup and install say what is wrong
 
@@ -49,7 +50,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - A member's last step then starts no agents on other machines.
 - [x] 3.4 CAI-3494 A passing setup check records no false lease warning
 - [ ] 3.5 CAI-4589 A failed Mac install, setup or health stage shows its first error line in the run summary
-- [ ] 3.6 CAI-6705 An install says nothing about the corpus registration of an agent that is not installed (depends on: 3.1)
+- [x] 3.6 CAI-6705 An install says nothing about the corpus registration of an agent that is not installed (depends on: 3.1)
 
 ## 4. The install pages
 
@@ -165,8 +166,9 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "2.6", "ticket": "CAI-5999", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.7", "ticket": "CAI-3167", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.8", "ticket": "CAI-3845", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.9", "ticket": "CAI-5232", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.9", "ticket": "CAI-5232", "noPr": null, "dependsOn": ["2.11"], "complexity": "judgment", "gate": "none" },
     { "task": "2.10", "ticket": "CAI-6702", "noPr": null, "dependsOn": ["2.8"], "complexity": "standard", "gate": "none" },
+    { "task": "2.11", "ticket": "CAI-6723", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-4986", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
