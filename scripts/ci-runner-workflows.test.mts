@@ -379,7 +379,7 @@ void test("a readiness refusal on either side stops the Mac host and Windows mem
 void test("the nightly runs every install harness test and the archive build stays callable", async () => {
   const { workflow: nightly } = await readWorkflow("nightly.yml");
   const harness = nightly.jobs.journeys!.steps.find(step => step.name === "Journey harness")!.run!;
-  for (const file of ["install-inventory.test.mts", "install-macos.test.mts", "install-macos-host-guest.test.mts", "install-member.test.mts", "install-macos-member.test.mts", "install-windows-member.test.mts"]) assert.ok(harness.includes(`test/${file}`), file);
+  for (const file of ["install-inventory.test.mts", "install-macos.test.mts", "install-macos-host-guest.test.mts", "install-member.test.mts", "install-macos-member.test.mts", "install-guests.test.mts", "install-windows-member.test.mts"]) assert.ok(harness.includes(`test/${file}`), file);
   const { workflow: build } = await readWorkflow("build-archive.yml");
   assert.deepEqual([Object.hasOwn(build.on, "workflow_call"), build.concurrency.group, build.jobs.archive!.steps.some(step => step.id === "published")],
     [true, "build-archive-${{ inputs.release-tag && 'release-notes' || github.sha }}", true]);

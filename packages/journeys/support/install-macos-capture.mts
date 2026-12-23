@@ -22,17 +22,6 @@ export async function captureResults(folder: string): Promise<Record<Stage, Stag
 }
 
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
-// SHA-256 of the CAI-4536 guest tool deployed on the runner.
-const deployedToolDigest = "d6c10ae5f5726f3cce389cf030b36a74bca8cc73dcd30cd8b9a1bcf49cf3e4d1";
-
-export async function requireCaptureTool(tool: string): Promise<void> {
-  const refusal = () => new Error("Mac capture requires the verified CAI-4536 guest tool on this runner");
-  const info = await lstat(tool).catch(() => undefined);
-  if (!info?.isFile() || info.uid !== userInfo().uid || info.nlink !== 1 || (info.mode & 0o077) !== 0 ||
-      await realpath(tool).catch(() => undefined) !== tool) throw refusal();
-  const bytes = await readFile(tool).catch(() => undefined);
-  if (!bytes || digest(bytes) !== deployedToolDigest) throw refusal();
-}
 
 const localImageName = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 
