@@ -38,6 +38,11 @@ messages instead of a terminal picture (`apps/web/src/features/chat/`).
 
 The composer under the terminal or chat sends a prompt to the agent.
 
+The host keeps its own copy of each image you send, up to 2 GB total. When it needs room, the images of
+the oldest message go first. To keep none from a machine, list its node ID in the host's machine config
+and restart Cairn: `"sidecar": { "sentImages": { "notKeptOn": ["<node ID>"] } }`. The agent still gets
+the images.
+
 - Type `/` at the start of an empty composer to open a command picker headed `<kind> commands`. It
   lists the agent's built-in and custom commands that match what you type. Use the arrow keys and
   Enter to pick one, or Esc to close it.

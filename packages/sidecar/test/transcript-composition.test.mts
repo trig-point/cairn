@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +26,7 @@ import { CompositionFeedServer } from "./composition-daemon-server.mts";
 import { openUplinkSocket } from "./connector-uplink-harness.mts";
 import {
   closeWebSocket,
+  waitForTestCondition,
   COMPOSE_TEST_HANG_CEILING_MILLISECONDS,
   withTestDeadline,
 } from "./helpers.mts";
@@ -171,6 +173,7 @@ async function openBrowserSocket(
 type TranscriptWorld = Readonly<{
   browser: WebSocket;
   sidecarPort: number;
+  statePath: string;
   connector: WebSocket;
   /** Every frame the sidecar sent the connector after the leg was admitted. */
   connectorFrames: ReturnType<typeof parseSidecarFrame>[];
@@ -255,7 +258,7 @@ async function withTranscriptWorld(
       },
     }));
     await listedPromise;
-    await run({ browser, sidecarPort: sidecar.address.port, connector, connectorFrames });
+    await run({ browser, sidecarPort: sidecar.address.port, statePath, connector, connectorFrames });
   } finally {
     if (browser !== undefined) {
       await closeWebSocket(browser);
@@ -336,6 +339,12 @@ void test("a machine that does not advertise transcript.read is answered not-imp
     const reply = await replyPromise;
     assert.equal(reply.type === "error" && reply.code, "not-implemented");
     assert.deepEqual(transcriptRequests(world), []);
+  });
+});
+
+void test("the folder for sent images is made when the host starts, before any prompt", async () => {
+  await withTranscriptWorld(["pane.read"], async ({ statePath }) => {
+    await waitForTestCondition(() => existsSync(`${statePath}.sent-images`), "the sent images folder");
   });
 });
 
