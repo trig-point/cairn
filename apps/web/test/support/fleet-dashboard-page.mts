@@ -64,8 +64,6 @@ export interface StoryRestart {
 export interface StoryWire {
   /** Session ids the page asked a lease for, in order. */
   readonly claims: string[];
-  /** Releases the page sent, in order. */
-  readonly releases: Array<{ sessionId: string; epoch: number }>;
   /** Agent ids the page sent a restart for, in order. */
   readonly restarts: string[];
   readonly keys: SessionKeysMessage[];
@@ -204,14 +202,12 @@ export async function openDashboardPage(
     const leaseStore = new leases.LeaseStateStore();
     leaseStore.setConnectionIdentity("story-operator");
     const claims: string[] = [];
-    const releases: StoryWire["releases"] = [];
     const sentRestarts: string[] = [];
     const keys: SessionKeysMessage[] = [];
     let receive: StoryWire["replyToKey"] | undefined;
     const claimRequests = new Map<string, { nodeId: string; requestId: string }>();
     window.storyWire = {
       claims,
-      releases,
       restarts: sentRestarts,
       keys,
       replyToKey: (reply) => receive?.(reply),
@@ -274,10 +270,7 @@ export async function openDashboardPage(
             claimRequests.set(key.sessionId, { nodeId: key.nodeId, requestId });
             return leaseStore.beginClaim(key, requestId);
           },
-          releaseLease: (key: { sessionId: string }, epoch: number) => {
-            releases.push({ sessionId: key.sessionId, epoch });
-            return true;
-          },
+          releaseLease: () => false,
         }
       : undefined;
     const restartTransport = {

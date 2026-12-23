@@ -8,7 +8,6 @@ export {
   LeaseKeepaliveController,
   LeaseKeepaliveRuntimeProvider,
   useLeaseKeepalive,
-  useLeaseReleaseOnLeave,
 } from "./keepalive.ts";
 export type {
   LeaseKeepaliveCancel,

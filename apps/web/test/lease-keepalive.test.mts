@@ -8,7 +8,7 @@ import {
   type LeaseKeepaliveCancel,
   type LeaseKeepaliveScheduler,
 } from "../src/features/lease/index.ts";
-import { closeDashboardPage, openDashboardPage, type DashboardPageOptions } from "./support/fleet-dashboard-page.mts";
+import { closeDashboardPage, openDashboardPage } from "./support/fleet-dashboard-page.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 interface ScheduledKeepalive {
@@ -309,7 +309,7 @@ void test("a page that comes back replaces the renewal timer it throttled while 
   assert.equal(keepalive.clock.tasks.at(-1)?.dueAt, 60_000);
 });
 
-/** The cases below open the real agent page on a held lease and leave it. */
+/** The case below renders the app's own restart driver on a stepped clock. */
 let browser: Browser;
 before(async () => {
   browser = await chromium.launch({ headless: true });
@@ -318,45 +318,69 @@ after(async () => {
   await browser.close();
 });
 
-const AGENT = "cairn-web-cai-2566";
-const SESSION = `session-${AGENT}`;
-
-async function onHeldAgent(options: DashboardPageOptions, body: (page: Page) => Promise<void>): Promise<void> {
-  const page = await openDashboardPage(browser, { width: 390, height: 844 }, {
-    route: `/agents/${SESSION}`, wire: true, heldLeases: [{ nodeId: "mac", sessionId: SESSION, ownerId: "story-operator" }], ...options,
+/** Renders the restart provider with one switch that never gets its answer, and returns when it renewed. */
+async function renewalsOfAnUnansweredRestart(page: Page): Promise<number[]> {
+  return page.evaluate(async () => {
+    const origin = window.location.origin;
+    const harness = await import(`${origin}/session-replacement-browser-harness.js`) as unknown as typeof import("react") &
+      { createRoot: typeof import("react-dom/client").createRoot };
+    const leases = await import(`${origin}/src/features/lease/index.ts`) as typeof import("../src/features/lease/index.ts");
+    const restarts = await import(`${origin}/src/features/restart/index.ts`) as typeof import("../src/features/restart/index.ts");
+    let now = 0;
+    const timers: Array<{ at: number; run: () => void }> = [];
+    const runtime = {
+      now: () => now,
+      schedule: (delay: number, run: () => void) => {
+        const timer = { at: now + delay, run };
+        timers.push(timer);
+        return () => { timers.splice(timers.indexOf(timer) >>> 0, 1); };
+      },
+    };
+    const key = { nodeId: "mac", sessionId: "session-a" };
+    const store = new leases.LeaseStateStore({ now: () => new Date(now).toISOString() });
+    store.setConnectionIdentity("operator-a");
+    const grant = (requestId: string) => store.receive({ type: "lease.granted", ...key, requestId, ownerId: "operator-a", epoch: 1,
+      expiresAt: new Date(now + 60_000).toISOString() });
+    store.beginClaim(key, "claim");
+    grant("claim");
+    const renewedAt: number[] = [];
+    const transport = { store, claimLease: () => false, releaseLease: () => false, renewLease: () => {
+      renewedAt.push(now);
+      store.beginRenewal(key, `renew-${String(renewedAt.length)}`, 1);
+      grant(`renew-${String(renewedAt.length)}`);
+      return true;
+    } };
+    const restartStore = new restarts.RestartStateStore();
+    const target = { nodeId: "mac", agentId: "term-a", occurrenceId: "occurrence-a" };
+    restartStore.begin(target, "default", "claude", "lane", key);
+    restartStore.markSending(target, "restart-1");
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    await harness.act(async () => {
+      harness.createRoot(document.createElement("div")).render(
+        harness.createElement(leases.LeaseProvider, { value: transport },
+          harness.createElement(leases.LeaseKeepaliveRuntimeProvider, { value: runtime },
+            harness.createElement(restarts.RestartProvider,
+              { value: { store: restartStore, sendRestart: () => true, restartAvailable: () => true } }, null))));
+      await Promise.resolve();
+    });
+    while (now < 1_800_000 && timers.length > 0) {
+      await harness.act(async () => {
+        const timer = timers.sort((first, second) => first.at - second.at).shift()!;
+        now = timer.at;
+        timer.run();
+        await Promise.resolve();
+      });
+    }
+    return renewedAt;
   });
+}
+
+void test("an unanswered restart stops renewing its lease after the wrap-up and stop waits", async () => {
+  const page = await openDashboardPage(browser, { width: 390, height: 844 });
   try {
-    await page.locator("#agent-send-prompt").waitFor();
-    await body(page);
+    const renewedAt = await renewalsOfAnUnansweredRestart(page);
+    assert.deepEqual([renewedAt.length, renewedAt.at(-1)], [32, 640_000]);
   } finally {
     await closeDashboardPage(page);
   }
-}
-
-const releases = (page: Page) => page.evaluate(() => window.storyWire!.releases);
-const leave = async (page: Page) => {
-  await page.evaluate(() => window.dashboardHistory!.push("/"));
-  await page.locator("#agent-send-prompt").waitFor({ state: "detached" });
-};
-
-void test("leaving an agent's page releases its lease at the held epoch", () =>
-  onHeldAgent({}, async (page) => {
-    assert.deepEqual(await releases(page), []);
-    await leave(page);
-    assert.deepEqual(await releases(page), [{ sessionId: SESSION, epoch: 1 }]);
-  }));
-
-void test("a page refresh releases nothing", () =>
-  onHeldAgent({}, async (page) => {
-    await page.evaluate(() => {
-      for (const name of ["beforeunload", "pagehide"]) window.dispatchEvent(new Event(name));
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    assert.deepEqual(await releases(page), []);
-  }));
-
-void test("leaving the page of an agent that is restarting keeps its lease", () =>
-  onHeldAgent({ restart: { nodeId: "mac", agentId: `term-${AGENT}`, occurrenceId: "occurrence-restarting", agentName: AGENT } }, async (page) => {
-    await leave(page);
-    assert.deepEqual(await releases(page), []);
-  }));
+});

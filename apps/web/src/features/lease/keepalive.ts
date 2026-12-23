@@ -3,7 +3,6 @@ import {
   createElement,
   useContext,
   useEffect,
-  useRef,
   type ReactNode,
 } from "react";
 
@@ -206,29 +205,4 @@ export function useLeaseKeepalive(key: LeaseKey | null, renewWhenHidden = false,
     sessionId,
     store,
   ]);
-}
-
-/**
- * Gives a lease back when the page that held it is left for good. A refresh unloads without unmounting,
- * and a key that is only missing for a moment is still the page's own. `keep` is asked at release time.
- */
-export function useLeaseReleaseOnLeave(key: LeaseKey | null, keep: () => boolean): void {
-  const { store, releaseLease } = useLeaseTransport();
-  const held = useRef<Readonly<{ key: LeaseKey; keep: () => boolean }> | null>(null);
-  const release = useRef<() => void>(() => undefined);
-  release.current = () => {
-    if (held.current === null || held.current.keep()) return;
-    const state = store.get(held.current.key);
-    if (state.kind === "yours") releaseLease(held.current.key, state.epoch);
-  };
-  const { nodeId, sessionId, occurrenceId, agentId } = key ?? {};
-  useEffect(() => {
-    if (nodeId === undefined || sessionId === undefined) return;
-    if (held.current !== null && (held.current.key.nodeId !== nodeId || held.current.key.sessionId !== sessionId)) release.current();
-    held.current = {
-      key: { nodeId, sessionId, ...(occurrenceId === undefined ? {} : { occurrenceId }), ...(agentId === undefined ? {} : { agentId }) },
-      keep,
-    };
-  });
-  useEffect(() => () => release.current(), []);
 }

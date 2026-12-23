@@ -26,10 +26,8 @@ chat before sending it again.
 
 ## When a lease ends
 
-Leaving an agent's page gives its lease back at once, unless that agent is restarting. A page refresh
-keeps it. In a duplicated browser tab, leaving either copy gives it back for both, and your next
-keystroke takes it again. If `cairn lane stop` still reads `Open in Cairn Web, maybe on another
-device. Leave that page, then retry.`, do that.
+A page you have left keeps the agent for at most a minute, or longer while that agent is restarting.
+If `cairn lane stop` reads `Open in Cairn Web. Leave that page, then retry in a minute.`, do that.
 
 A lease also ends when its session leaves the feed: the pane closes, the agent is killed, or a new
 session replaces it in the same pane, for example after `/clear`. The sidecar releases it and

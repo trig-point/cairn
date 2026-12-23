@@ -136,12 +136,6 @@ export function useRestartTransport(): RestartTransportContextValue {
   return value;
 }
 
-/** Whether this agent's restart is under way, which still needs the lease after its page is left. */
-export function useRestartingAgent(nodeId: string | undefined, agentId: string | undefined): () => boolean {
-  const { store } = useRestartTransport();
-  return () => nodeId !== undefined && agentId !== undefined && restartInFlight(store.get({ nodeId, agentId }));
-}
-
 /** The agent a switch names: its launch and its session, which picks the lease. */
 export interface RestartSubject {
   readonly machine: string;

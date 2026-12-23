@@ -14,7 +14,6 @@ import {
   leaseStateMap,
   occurrenceLeaseKey,
   useLeaseKeepalive,
-  useLeaseReleaseOnLeave,
   useLeaseStates,
   useResumeSettling,
   useLeaseTransport,
@@ -98,7 +97,6 @@ import { pinnedOccurrenceView } from "../../features/spawn/index.ts";
 import { useLayoutRange } from "../../shared/layoutRange.ts";
 import { formatTransportNotice } from "../../shared/fleet/transport.js";
 import { isReadyWithoutSession, isRunningWithoutSession } from "../../features/fleet/startingAge.js";
-import { useRestartingAgent } from "../../features/restart/index.ts";
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { useStuckAgentActions } from "./useStuckAgentActions.ts";
 import { useLinearTeamKeys } from "../linear-team-keys.ts";
@@ -860,7 +858,6 @@ export function PreSessionAgentPage(): React.JSX.Element {
     ? null
     : leaseKey;
   useLeaseKeepalive(activeLeaseKey);
-  useLeaseReleaseOnLeave(activeLeaseKey, useRestartingAgent(nodeId, agent?.id));
   useLegacyInputClaim(activeLeaseKey, sendTransport.takeoverAvailable?.() === false, agent?.feed);
   const stopControl = useStopControl({
     agent: null,
@@ -1056,7 +1053,6 @@ export function AgentPage(): React.JSX.Element {
     ? null
     : { nodeId: paneAgent.machine, sessionId: paneAgent.sessionId };
   useLeaseKeepalive(activeLeaseKey);
-  useLeaseReleaseOnLeave(activeLeaseKey, useRestartingAgent(paneAgent?.machine, paneAgent?.id));
   useLegacyInputClaim(activeLeaseKey, sendTransport.takeoverAvailable?.() === false, paneAgent?.feed, overviewViewRequested);
   const stopControl = useStopControl({ agent: paneAgent, leaseState: paneLeaseState }, sendTransport);
   const handleSendKeys = useCallback((input: string, source: TerminalDataSource = "user"): boolean => {
