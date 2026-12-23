@@ -28,7 +28,7 @@ import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
-import { requestLocalResume } from "../src/local-resume.ts";
+import { LocalResumeRefusal, requestLocalResume } from "../src/local-resume.ts";
 import { deriveLaneStartKey } from "../src/local-socket.ts";
 import { launchArgsWith } from "../src/model-gateway/index.ts";
 import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.ts";
@@ -940,6 +940,9 @@ void test("a deploy restore distinguishes a gateway outage from missing configur
     harness.daemon.cwd = harness.directory;
     await assert.rejects(harness.resume(restoreTarget(harness.directory), 0), (error: Error) => {
       refusals.push(error.message);
+      // What the restart sweep reads to tell waiting from final.
+      assert.ok(error instanceof LocalResumeRefusal);
+      assert.deepEqual([error.code, error.unwritten, error.routeMissing], ["gateway-unreachable", true, gatewayMember === "missing"]);
       return true;
     });
     assert.doesNotMatch(harness.diagnostics.join("\n"), /fixture-user|fixture-key|fixture-token/u);

@@ -37,6 +37,7 @@ import type { SpawnRelayRequest, SpawnRelayReply } from "@cairn/contract/fleet";
 import type { SlashCommandReader } from "./slash-commands.ts";
 import type { LivePermissionModeReader } from "./live-permission-mode.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { stat } from "node:fs/promises";
 import { ShutdownBudget, SHUTDOWN_KEY_DRAIN_MS } from "./shutdown.ts";
 import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes } from "@cairn/contract";
 import type { AgentParentLink, ConnectorCorpusServeFrame, ConnectorCorpusWriteReplyFrame, CorpusReadLocalRequest, CorpusReadLocalReply, CorpusReadResult, CorpusRelayLocalReply, CorpusRelayLocalRequest, DaemonFeedSource, FeedUnsubscribe, RawFeedEvent } from "@cairn/contract/fleet";
@@ -48,7 +49,7 @@ import {
   DEFAULT_TRANSCRIPT_INLINE_CLIP_BYTES,
   MAX_TRANSCRIPT_REPLY_FRAME_BYTES,
 } from "@cairn/contract/config";
-import { Deadline, HerdrDaemonResponseError, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
+import { Deadline, HerdrDaemonResponseError, monotonicNowMs, type ListedPane, type MonotonicClock } from "@cairn/herdr-client";
 import type { AppliedPaneGeometry, DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import type { ObserverGeometry } from "./daemon/client-protocol.ts";
 import type { ObservationSocketFactory } from "./daemon/observation.ts";
@@ -87,7 +88,10 @@ import type { AgentParentLinks } from "./agent-parent-links.ts";
 import type { ActiveRunReader } from "./active-runs.ts";
 import type { ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import type { LaunchReadback } from "./launch-readback.ts";
-import { stampFeedEvent, type GoneCounts, type ListedPane } from "./agent-identity-binder.ts";
+import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
+import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
+import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
+import { RestartSweep } from "./restart-sweep.ts";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
 import {
   TranscriptReaderRegistry,
@@ -340,6 +344,8 @@ export type FleetConnectorOptions = Readonly<{
   sessionLister?: ActionExecutorOptions["sessionLister"];
   /** The machine config's `connector.allowBypass`; absent refuses every bypass start. */
   allowBypass?: boolean;
+  /** The machine config's `connector.restartResume`; absent, no agent is started after a Herdr restart. */
+  restartResume?: HerdrConfigBinding;
   processTable?: ActionExecutorOptions["processTable"];
   maxObservationActions?: number;
   corpusMcpFlags?: ActionExecutorOptions["corpusMcpFlags"];
@@ -575,6 +581,7 @@ export class FleetConnector {
   private feedUnsubscribe: FeedUnsubscribe | undefined;
   private daemonGeneration: number | undefined;
   /** The pane list read with the newest agent list; absent when it could not be read whole. */
+  private readonly restartSweep: RestartSweep | undefined;
   private listedPanes: readonly ListedPane[] | undefined;
   private goneCounts: GoneCounts = { since: new Map() };
   private observeStarts: ReturnType<ActionExecutor["advertisedHelloActions"]>["observeManagedStarts"] | undefined;
@@ -776,6 +783,7 @@ export class FleetConnector {
           onDiagnostic: (message, error) => this.onDiagnostic(message, error),
         });
     this.actionExecutor = actionExecutor;
+    this.restartSweep = this.createRestartSweep(actionExecutor);
     this.reviewSeats = new ReviewSeatClient(options.reviewSeatWorker);
     this.reviewHistory = new ReviewHistoryClient(options.reviewHistory, options.credential.nodeId,
       link => this.judgeHistoryAckLink === link && this.reviewHistoryLink() === link && link.outcome.kind === "held" && link.socket.isOpen());
@@ -923,6 +931,7 @@ export class FleetConnector {
     this.receiptAdmittedLink = undefined;
     this.options.laneCredentials?.bind(undefined, undefined);
     budget.attempt(() => this.fence.controlLinkChanged());
+    budget.attempt(() => this.restartSweep?.stop());
     budget.attempt(() => this.actionExecutor?.stop());
     budget.attempt(() => { if (control !== undefined) this.corpusRelay?.linkGone(control); });
     budget.attempt(() => { if (control !== undefined) this.profileLinkGone(control); });
@@ -1016,6 +1025,37 @@ export class FleetConnector {
 
 
   private placementAck: { link: OwnedSocket | undefined; version: number | undefined } | undefined;
+
+  private createRestartSweep(executor: ActionExecutor | undefined): RestartSweep | undefined {
+    const { restartResume: binding, agentIdentities: identities, daemonClient, agentProfileStateRoot } = this.options;
+    if (binding === undefined || identities === undefined || daemonClient === undefined || executor === undefined) return undefined;
+    const nodeId = this.options.credential.nodeId;
+    return new RestartSweep({
+      gate: new HerdrRestoreGate(() => binding),
+      herdrSession: identities.port.herdrSession,
+      read: async () => await identities.port.read(),
+      write: (decision) => identities.hintWriter.write([decision]),
+      idle: async () => await identities.hintWriter.idle(),
+      ready: () => this.resumeReady(),
+      resume: async (target) => await this.resumeInPane(target),
+      processInfo: async (paneId) =>
+        (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
+      checkProfile: async (sessionId) => {
+        if (agentProfileStateRoot !== undefined) await refuseClaudeProfileResume(agentProfileStateRoot, nodeId, sessionId);
+      },
+      folderExists: async (path) => await stat(path).then((found) => found.isDirectory(),
+        (error: NodeJS.ErrnoException) => {
+          // Only a missing folder is gone; one that cannot be read is left for the pane to answer.
+          if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+          this.onDiagnostic("restart sweep: folder unread", error);
+          return true;
+        }),
+      allowBypass: executor.bypassSetting() === "allowed",
+      platform: process.platform,
+      now: this.options.actionClock ?? monotonicNowMs,
+      log: (message, error) => this.onDiagnostic(message, error),
+    });
+  }
 
   public resumeReady(): boolean {
     return !this.stopped && this.actionExecutor !== undefined && this.receiptAdmittedLink !== undefined
@@ -1728,6 +1768,7 @@ export class FleetConnector {
     if (changed) {
       this.latestAgentList = undefined;
       this.goneCounts = { since: new Map() };
+      this.restartSweep?.reset();
       this.unroutedGemini?.generationChanged();
     }
     this.options.laneCredentials?.bind(this.receiptAdmittedLink, generation);
@@ -1994,6 +2035,7 @@ export class FleetConnector {
     this.latestAgentList = undefined;
     this.listedPanes = undefined;
     this.goneCounts = { since: new Map() };
+    this.restartSweep?.reset();
     this.slashCommandsUnsubscribe = undefined;
     this.options.agentIdentities?.processes?.reader.resetFeed();
     try {
@@ -2133,6 +2175,10 @@ export class FleetConnector {
             this.latestAgentList = { ...this.latestAgentList, agents: this.latestAgentList.agents.map((agent) => agent.pane_id === event.data.pane_id ? { ...agent, agent_status: event.data.agent_status, ...(event.data.agent === undefined ? {} : { agent: event.data.agent }) } : agent) };
           }
           const decorated = this.decorateFeedEvent(event, this.listedPanes);
+          // After the decoration, which queues this list's own record writes ahead of the sweep's read.
+          if (event.event === "agent.list" && this.listedPanes !== undefined && this.daemonGeneration !== undefined) {
+            this.restartSweep?.listed({ generation: this.daemonGeneration, panes: this.listedPanes, agents: event.agents });
+          }
           this.sendFeedFrame(link, {
             type: "connector.feed",
             event: decorated.event === "agent.list" ? { ...decorated, fresh: true } : decorated,

@@ -21,7 +21,7 @@ import { GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, gi
 import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
-import { LOCAL_RESUME_BUDGET_MS, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "../local-resume.ts";
+import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "../local-resume.ts";
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
@@ -1055,9 +1055,11 @@ export class ActionExecutor {
 
   public async resumeInPane(target: LocalResume, fence: number): Promise<void | LocalResumeNotice> {
     const connection = this.currentLaunchConnection?.();
-    if (!this.accepting || connection === undefined) throw new Error("Connector resume is unavailable.");
+    if (!this.accepting || connection === undefined) {
+      throw new LocalResumeRefusal("Connector resume is unavailable.", "not-connected", true);
+    }
     if ([...this.localResumes.values()].some(local => local.target.paneId === target.paneId)) {
-      throw new Error("Session resume refused (busy).");
+      throw new LocalResumeRefusal("Session resume refused (busy).", "busy", true);
     }
     const { link, generation } = connection;
     if (this.fence?.admit({ fence, daemonGeneration: generation }, link).kind === "stale-fence") {
@@ -1090,7 +1092,8 @@ export class ActionExecutor {
     const { reason } = reply;
     if (reason.code === "stale-fence" && unwritten === true) throw new UnwrittenResumeFenceError();
     const refusal = resumeRefusalLine(target.kind, reason);
-    throw new Error(withRecordWarning(refusal, local));
+    const routeMissing = reason.code === "gateway-unreachable" && reason.cause === GATEWAY_CONFIGURATION_CAUSE;
+    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten === true, routeMissing);
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
@@ -7090,7 +7093,7 @@ function idlePaneCliShell(platform: NodeJS.Platform, info: Record<string, unknow
 
 type WindowsPaneShell = Readonly<{ pid: number; name: string; kind: "ps" | "cmd" }>;
 
-function windowsPaneShell(info: Record<string, unknown> | undefined): WindowsPaneShell | undefined {
+export function windowsPaneShell(info: Record<string, unknown> | undefined): WindowsPaneShell | undefined {
   const pid = info?.shell_pid;
   const foreground = info?.foreground_processes;
   if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 || !Array.isArray(foreground) || foreground.length !== 1) return;
