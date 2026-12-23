@@ -118,7 +118,7 @@ function startupFinalLineClass(text: string): StartupShape["finalLineClass"] {
 }
 function unmatchedStartupShape(text: string): StartupShape {
   return {
-    lineCount: Math.min(text.length === 0 ? 0 : text.split(/\r?\n/u).length, 80),
+    lineCount: Math.min(text.length === 0 ? 0 : text.split(/\r?\n/u).length, STARTUP_SCREEN_LINES),
     finalLineClass: startupFinalLineClass(text),
     knownFragments: {
       claude: /claude/iu.test(text), codex: /codex/iu.test(text), welcome: /welcome/iu.test(text),
@@ -132,7 +132,9 @@ function isStartupShellPrompt(text: string): boolean {
   const lastLine = text.trimEnd().split("\n").at(-1);
   return lastLine !== undefined && /^(?:[\w.-]+@[\w.-]+(?:[ \t:]+[^\r\n]*)?[$%#]|[\w.-]+:[^\r\n]+\s[\w.-]+\$|PS [^\r\n]+>)\s*$/u.test(lastLine);
 }
-const startupClassifiers: readonly Readonly<{ code: StartupReason; matches: (text: string) => boolean }>[] = [
+/** How far back a start-up screen is read. */
+export const STARTUP_SCREEN_LINES = 80;
+export const startupClassifiers: readonly Readonly<{ code: StartupReason; matches: (text: string) => boolean }>[] = [
   { code: "hooks-review", matches: text => /hooks need review/iu.test(text) },
   { code: "custom-api-key", matches: text => /detected a custom api key/iu.test(text) && /use this (?:api )?key/iu.test(text) },
   { code: "folder-trust", matches: text => /trust (?:this folder|the files in this folder|this workspace)/iu.test(text) || /(?:trust|safety check)[\s\S]*yes, i trust this folder/iu.test(text) },
@@ -471,7 +473,7 @@ export class SpawnRelay {
     try {
       // Fixed public fields keep pane contents and read errors out of diagnostics.
       const text = await Promise.race([
-        observer.readRecent(nodeId, paneId, 80),
+        observer.readRecent(nodeId, paneId, STARTUP_SCREEN_LINES),
         new Promise<never>((_resolve, reject) => {
           expired = () => { reject(new Error("pane-read-unavailable")); };
           deadline.addEventListener("abort", expired, { once: true });

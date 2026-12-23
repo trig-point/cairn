@@ -94,7 +94,8 @@ const agentRoute = createRoute({
 const preSessionAgentRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: "/agents/on/$nodeId/$agentId",
-  validateSearch: (search: Record<string, unknown>): { occurrence: string | undefined; cairnAgent?: string | undefined } => ({
+  validateSearch: (search: Record<string, unknown>): { occurrence: string | undefined; cairnAgent?: string | undefined; view?: "ask-terminal" | undefined } => ({
+    view: search.view === "ask-terminal" ? "ask-terminal" : undefined,
     occurrence: typeof search.occurrence === "string" ? search.occurrence : undefined,
     cairnAgent: typeof search.cairnAgent === "string" && search.cairnAgent.trim().length > 0 ? search.cairnAgent : undefined,
   }),
