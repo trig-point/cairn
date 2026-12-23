@@ -187,6 +187,15 @@ void test("CAI-5714: an ask on a started ticket opens the oldest ask over its bl
   assert.deepEqual(eligible, ["ask_OLD", "ask_OLD", "ask_OLD", "ask_OLD", null, null], "a closed ticket's ask gives no chip, as the sidecar's rule");
 });
 
+void test("CAI-6644: a lane waiting on its run shows Waiting on run with the Working dot, also on a ticket In Review", () => {
+  const detail = selected(webV1WorstCasePage);
+  const assignments = detail.assignments.map((assignment) => (assignment.issueRef?.externalId === "CAI-2024" ? { ...assignment, rowState: "waiting-on-run" as const } : assignment));
+  const members = (detail.members ?? []).map((member) => (member.identifier === "CAI-2024" ? { ...member, workflowStateName: "In Review" } : member));
+  const found = row(render({ ...detail, assignments, members, asks: [] }), "CAI-2024");
+  assert.equal(chip(found)?.[2], "waiting-on-run");
+  assert.match(found, /class="overview-dot overview-dot--working"><\/span>Waiting on run<\/span>/u);
+});
+
 void test("CAI-6173: a stalled keel task shows Stalled beside its task with the reason as a tooltip", () => {
   const detail = selected(webV1WorstCasePage);
   // CAI-2024 is a started ticket outside the keel; mapping it to the first task gives it a keel cell.

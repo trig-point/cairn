@@ -314,6 +314,7 @@ function gracefulHerdrStopLines(taskName: WindowsTaskName, { launcherPath, resta
       }
       $server = $servers[0]
       $server.Handle | Out-Null
+      $serverName = $server.ProcessName
       if ($running) {
         $launcher = $launchers[0]
         $launcher.Handle | Out-Null
@@ -352,13 +353,20 @@ function gracefulHerdrStopLines(taskName: WindowsTaskName, { launcherPath, resta
         $currentIds = [CairnTaskJobProcesses]::List($job)
         $currentMembers = @(if ($currentIds.Count -gt 0) { Get-Process -Id $currentIds -ErrorAction SilentlyContinue })
         try {
+          # Pane programs exit with Herdr; one that has left the job by this second listing cannot be a Herdr that came back.
+          $laterIds = [CairnTaskJobProcesses]::List($job)
+          $newIds = @($laterIds | Where-Object { $currentIds -notcontains $_ })
+          $currentMembers += @(if ($newIds.Count -gt 0) { Get-Process -Id $newIds -ErrorAction SilentlyContinue })
           $memberPaths = @{}
-          foreach ($member in $currentMembers) { $memberPaths[[long]$member.Id] = $member.Path }
-          $restarted = @($currentIds | Where-Object { [string]::Equals($memberPaths[$_], ${quote(identity.executable)}, [StringComparison]::OrdinalIgnoreCase) })
+          $memberNames = @{}
+          foreach ($member in $currentMembers) { $memberPaths[[long]$member.Id] = $member.Path; $memberNames[[long]$member.Id] = $member.ProcessName }
+          $restarted = @(@($currentIds) + $newIds | Where-Object { [string]::Equals($memberPaths[$_], ${quote(identity.executable)}, [StringComparison]::OrdinalIgnoreCase) })
           if ($restarted.Count -gt 0) { throw "Herdr restarted before task stop (PID $($restarted -join ', ')). Stop Herdr and retry." }
-          # A respawn can be visible to the job before its executable path is readable.
-          $unverified = @($currentIds | Where-Object { $_ -ne $launcherId -and !$memberPaths[$_] })
-          if ($unverified.Count -gt 0) { throw "Herdr job member unverified (PID $($unverified -join ', ')). Stop Herdr and retry." }
+          # A respawn can be visible to the job before its path is readable; any other program ends with the job.
+          $unverified = @($laterIds | Where-Object { $_ -ne $launcherId -and !$memberPaths[$_] -and
+            (!$memberNames[$_] -or $memberNames[$_] -ieq $serverName) } |
+            ForEach-Object { ("PID $_ " + $memberNames[$_]).TrimEnd() })
+          if ($unverified.Count -gt 0) { throw "Herdr job member unverified ($($unverified -join ', ')). Stop Herdr and retry." }
           $taskStopAttempted = $true
           Stop-ScheduledTask -TaskPath '\\' -TaskName $name
         } finally {

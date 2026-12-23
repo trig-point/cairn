@@ -1,4 +1,5 @@
 import { LiveAgentsProvider, type LiveAgent } from "@cairn/chat-view/agentHover";
+import { waitingOnRun } from "@cairn/contract";
 import { useRouter } from "@tanstack/react-router";
 import { useMemo, type ReactNode } from "react";
 
@@ -20,8 +21,9 @@ function pageOf(row: AgentRow): string | undefined {
 function doingOf(row: AgentRow, lanes: readonly AgentRow[]): string {
   const status = statusWord(row);
   const lanesStatus = workingLanesStatus(row, lanes);
-  if (lanesStatus === null && status.word === "idle" && row.activeRun !== undefined) {
-    const { label, elapsedSeconds } = row.activeRun;
+  const run = waitingOnRun(lanesStatus === null && status.word === "idle", row.activeRun);
+  if (run !== undefined) {
+    const { label, elapsedSeconds } = run;
     return `waiting on run: ${label}${elapsedSeconds === null ? "" : `, ${formatQuietAge(elapsedSeconds)}`}`;
   }
   const age = row.liveness === "starting" ? startingAgeText(row)

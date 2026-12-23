@@ -142,10 +142,12 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Only the operator and the director named on the Operator asks page may do it, and the board records who did. Removing a project stays with the operator alone. The approach review approved three pull requests: 6.28, 6.29, then this one with the tools.
 - [x] 6.27 agent-config: the keel and flotilla skills leave a task with `waitsFor` out of the ready set they hand on (CAI-6665) (merged: agent-config #696)
   Skill text in four places. It lands before 6.25.
-- [ ] 6.28 The connection a cairn command uses to reach the host moves to a shared place, for the MCP server (CAI-6669)
+- [x] 6.28 The connection a cairn command uses to reach the host moves to a shared place, for the MCP server (CAI-6669) (merged: #369)
   A move without a change of behaviour. The commands and the tools then use one implementation.
 - [ ] 6.29 The host accepts a new project and an orchestrator's name from the named director, and records who made the change (CAI-6670)
   Tests: an orchestrator, a lane and an unknown pane are refused and nothing is stored; removal is refused for the director; a repeated add changes nothing.
+- [ ] 6.30 A lane that goes on with a second ticket shows on that ticket, not on the finished one it was started for (CAI-6677)
+  A new command changes the ticket on the lane's record, beside the one that changes its parent. Today the ticket is written once for each launch, so the board shows the lane idle on a Done ticket and no lane on the open one. An approach review comes before the build. Tests: the new ticket shows and the old one no longer claims the lane; a ticket that is not approved, or a lane of another orchestrator, is refused with nothing changed; a restart of the host keeps the new ticket.
   6.11 to 6.21, 6.24 and 6.27 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
@@ -258,6 +260,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.27", "ticket": "CAI-6665", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
     { "task": "6.28", "ticket": "CAI-6669", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.29", "ticket": "CAI-6670", "noPr": null, "dependsOn": ["6.4", "6.28"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.30", "ticket": "CAI-6677", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
