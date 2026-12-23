@@ -3557,7 +3557,7 @@ function gatewayListingOf(value: unknown, field: string): GatewayBalancerListing
   }
   const details: Pick<GatewayBalancerListing, "cleanup" | "failure"> = { ...(cleanup === undefined ? {} : { cleanup }), ...(failure === undefined ? {} : { failure }) };
   if (record.available === false) {
-    if (cleanup?.some((entry) => entry.storeAbsent || entry.liveRejected)) throw new UplinkWireError("Unreadable balancer cannot confirm removal");
+    if (cleanup?.some((entry) => entry.storeAbsent === true || entry.liveRejected === true)) throw new UplinkWireError("Unreadable balancer cannot confirm removal");
     return { available: false, ...details };
   }
   if (record.available !== true || !Array.isArray(record.keys)) {
