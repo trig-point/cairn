@@ -96,7 +96,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
 - [x] 5.9 Show tool calls and step results of an agy lane (CAI-5687) (merged: #368)
   Tests: a recorded transcript gives the same kinds of rows as a Claude lane.
 - [ ] 5.10 Keep an image that was sent with a prompt viewable in the chat (CAI-3253)
-  The files are deleted after a day today, so storage is part of it. Needs an approach review.
+  The page part: a small picture in its message that opens in full size, and "Image not available" when it is gone. It follows 5.16, which keeps the images, and 5.2, which changes the same file. Tests: the picture is there after a reload and after switching agents; loading one does not move the reader.
 - [x] 5.11 Settle the echo model comparison that failed on a resent prompt (CAI-3443) (closed without a change: it does not fail any more)
   Replay the recorded seeds first; if the store is wrong, the case joins the property.
 - [ ] 5.12 Open a Markdown file from an agent's machine in the reader (CAI-2444)
@@ -107,6 +107,8 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   The log stays at the top then, so nothing asks for the next page. Start it when the operator meets it, or a check on a long chat shows it. Tests: a second request at the top loads the next page.
 - [ ] 5.15 Send no message while the agent's own input holds a half-typed line (CAI-6724)
   Both go out as one message today, and the chat says "Sent". Start it when that happens to the operator. Tests: the message is refused by name and the line stays; an empty input sends as today.
+- [ ] 5.16 Keep each image the operator sends on the host, and serve it to his browser only (CAI-6733)
+  The agents' own histories hold only the image's path. The host keeps a copy, 2 GB in all, the oldest message's images out first; a full store never stops a message. A setting leaves a machine out. Tests: saved before typing; refused to every other reader; uninstall removes the folder.
 
 ## Keel
 
@@ -143,12 +145,13 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.7", "ticket": "CAI-6016", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
     { "task": "5.8", "ticket": "CAI-6017", "noPr": null, "dependsOn": ["5.7"], "complexity": "judgment", "gate": "none" },
     { "task": "5.9", "ticket": "CAI-5687", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.10", "ticket": "CAI-3253", "noPr": null, "dependsOn": ["5.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.10", "ticket": "CAI-3253", "noPr": null, "dependsOn": ["5.2", "5.16"], "complexity": "judgment", "gate": "none" },
     { "task": "5.11", "ticket": "CAI-3443", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.12", "ticket": "CAI-2444", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.13", "ticket": "CAI-6674", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
     { "task": "5.14", "ticket": "CAI-6722", "noPr": null, "dependsOn": ["5.2"], "complexity": "standard", "gate": "none" },
-    { "task": "5.15", "ticket": "CAI-6724", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
+    { "task": "5.15", "ticket": "CAI-6724", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.16", "ticket": "CAI-6733", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
