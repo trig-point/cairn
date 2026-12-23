@@ -139,6 +139,7 @@ export {
   CORPUS_WRITE_REFUSAL_REASONS,
   UPLINK_ACTION_NAMES,
   UPLINK_REFUSAL_CODES,
+  SIGN_IN_START_REFUSALS,
   type AgentSessionsListActionResult,
   CAIRN_AGENT_ID_PATTERN,
   type AgentIdentityRecordOutcome,
