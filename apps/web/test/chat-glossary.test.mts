@@ -903,6 +903,20 @@ const chat = {
       const log = row.closest("[data-chat-log]") as HTMLElement;
       log.scrollTop += row.getBoundingClientRect().top - log.getBoundingClientRect().top + 5;
     }))),
+  /** Scrolls until this share of the message is above the top edge, and returns where it is then. */
+  scrollInto: async (page: Page, itemId: string, share: number) => {
+    await page.locator(`[data-chat-item="${itemId}"]`).last().evaluate((row, above) => window.chatHarness.scrolledBy(() => {
+      const log = row.closest("[data-chat-log]") as HTMLElement;
+      const box = row.getBoundingClientRect();
+      log.scrollTop += box.top - log.getBoundingClientRect().top + above * box.height;
+    }), share);
+    return chat.reading(page, itemId);
+  },
+  /** Sets the width of the chat, and returns once the browser has painted it. */
+  width: (page: Page, pixels: number) => page.evaluate(async (width) => {
+    (document.body.firstElementChild as HTMLElement).style.width = `${String(width)}px`;
+    await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); });
+  }, pixels),
   /** The message at the top edge, or the newest session's named one, with its distance from that edge once the page has painted. */
   reading: (page: Page, itemId?: string) => page.evaluate(async (wanted) => {
     await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); });
@@ -911,7 +925,8 @@ const chat = {
     const row = wanted === undefined
       ? rows.find((element) => element.getBoundingClientRect().bottom > top)
       : rows.findLast((element) => element.dataset["chatItem"] === wanted);
-    return { itemId: row?.dataset["chatItem"] ?? "none", offset: (row?.getBoundingClientRect().top ?? Number.NaN) - top };
+    const box = row?.getBoundingClientRect();
+    return { itemId: row?.dataset["chatItem"] ?? "none", offset: (box?.top ?? Number.NaN) - top, height: box?.height ?? Number.NaN };
   }, itemId),
 };
 
@@ -943,12 +958,32 @@ void test("the message being read stays in place when older pages load", async (
     assert.deepEqual(await chat.olderReads(page), []);
     await chat.advance(page, 500);
     assert.deepEqual(await chat.olderReads(page), ["before 350"]);
-    await chat.scrollTo(page, 400);
-    const first = await chat.reading(page);
-    await page.evaluate(() => { (document.body.firstElementChild as HTMLElement).style.width = "500px"; });
-    await assertStillReading(page, first, "after the log got narrower");
+    // A long message, read well past its start: its share above the edge stays, not the pixels.
+    const long = await chat.scrollInto(page, "message-362", 0.75);
+    await chat.width(page, 500);
+    const narrow = await chat.reading(page, "message-362");
+    assert.ok(narrow.height > long.height + 20, "the message is higher in a narrow log");
+    assert.ok(Math.abs(narrow.offset + 0.75 * narrow.height) <= 1, `in a narrow log ${String(-narrow.offset / narrow.height)} of the message is above the edge`);
     await chat.answer(page);
-    await assertStillReading(page, first, "after the first page");
+    await assertStillReading(page, narrow, "after the first page");
+    await chat.width(page, 800);
+    await assertStillReading(page, long, "after the log got its first width back");
+    await chat.width(page, 500);
+
+    // A new height moves no text, so a smooth scroll that is under way goes on to its end.
+    const missed = await page.evaluate(async () => {
+      const log = document.querySelector("[data-chat-log]") as HTMLElement;
+      const target = log.scrollTop - 900;
+      const ended = new Promise((resolve) => { log.addEventListener("scrollend", resolve, { once: true }); });
+      const moving = new Promise((resolve) => { log.addEventListener("scroll", resolve, { once: true }); });
+      log.scrollTo({ top: target, behavior: "smooth" });
+      await moving;
+      window.chatHarness.resize(560);
+      await ended;
+      window.chatHarness.resize(600);
+      return log.scrollTop - target;
+    });
+    assert.ok(Math.abs(missed) <= 1, `the smooth scroll ended ${String(missed)} px from its end`);
     for (let poll = 0; poll < 4; poll += 1) {
       await chat.advance(page, 1_000);
       await chat.answer(page);

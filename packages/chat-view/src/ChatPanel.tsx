@@ -401,8 +401,12 @@ interface RowPlace {
   readonly offsetPx: number;
 }
 
+interface MeasuredRow extends RowPlace {
+  readonly heightPx: number;
+}
+
 /** The row being read at the last scroll or commit, with what was above it then. */
-interface SeenRow extends RowPlace {
+interface SeenRow extends MeasuredRow {
   readonly above: string | null;
 }
 
@@ -415,11 +419,13 @@ function segmentKeyOf(segment: ChatSegmentView): string {
   return segment.segmentKey ?? segment.sessionId;
 }
 
-function rowPlace(log: HTMLElement, row: HTMLElement): RowPlace {
+function rowPlace(log: HTMLElement, row: HTMLElement): MeasuredRow {
+  const box = row.getBoundingClientRect();
   return {
     segmentKey: row.closest<HTMLElement>("[data-chat-segment]")?.dataset.chatSegment ?? "",
     itemId: row.dataset.chatItem ?? "",
-    offsetPx: row.getBoundingClientRect().top - log.getBoundingClientRect().top,
+    offsetPx: box.top - log.getBoundingClientRect().top,
+    heightPx: box.height,
   };
 }
 
@@ -476,11 +482,15 @@ function scrollLog(log: HTMLElement, top: number, ownScrollTopRef: { current: nu
   }
 }
 
-function putRowBack(log: HTMLElement, place: RowPlace, ownScrollTopRef: { current: number | null }): void {
-  const now = Array.from(log.querySelectorAll<HTMLElement>("[data-chat-item]"))
+function placeNow(log: HTMLElement, place: RowPlace): MeasuredRow | undefined {
+  return Array.from(log.querySelectorAll<HTMLElement>("[data-chat-item]"))
     .filter((row) => row.dataset.chatItem === place.itemId)
     .map((row) => rowPlace(log, row))
     .find((row) => row.segmentKey === place.segmentKey);
+}
+
+function putRowBack(log: HTMLElement, place: RowPlace, ownScrollTopRef: { current: number | null }): void {
+  const now = placeNow(log, place);
   if (now !== undefined) {
     scrollLog(log, log.scrollTop + now.offsetPx - place.offsetPx, ownScrollTopRef);
   }
@@ -650,13 +660,14 @@ const ChatThread = memo(function ChatThread({
   }, [segments, echoes, tailKey, toolCalls, githubRepo, teamKeys]);
 
   // Any row growing below the log (status line, attachments, a taller composer) shrinks it without a
-  // scroll event, so a follower is pinned on the log's own size change rather than on each cause. A new
-  // width rewraps the messages above, so any other reader's row is put back then too.
+  // scroll event, so a follower is pinned on the log's own size change rather than on each cause. For any
+  // other reader only a new width moves the text, because it rewraps the messages.
   useEffect(() => {
     const log = logRef.current;
     if (log === null) {
       return;
     }
+    let width = log.clientWidth;
     const observer = new ResizeObserver(() => {
       if (log.clientHeight === 0) {
         wasHiddenRef.current = true;
@@ -664,9 +675,15 @@ const ChatThread = memo(function ChatThread({
       }
       if (followRef.current) {
         scrollLog(log, log.scrollHeight, ownScrollTopRef);
-      } else if (seenRef.current !== null) {
+      } else if (seenRef.current !== null && (wasHiddenRef.current || log.clientWidth !== width)) {
+        const seen = seenRef.current;
+        const heightPx = placeNow(log, seen)?.heightPx ?? seen.heightPx;
+        // A message that starts above the edge keeps the same share of itself there, so the line being read stays.
+        const offsetPx = seen.offsetPx < 0 ? seen.offsetPx * heightPx / seen.heightPx : seen.offsetPx;
+        seenRef.current = { ...seen, offsetPx, heightPx };
         putRowBack(log, seenRef.current, ownScrollTopRef);
       }
+      width = log.clientWidth;
       wasHiddenRef.current = false;
     });
     observer.observe(log);
