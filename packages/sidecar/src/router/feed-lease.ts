@@ -38,6 +38,7 @@ import type {
   AgentRestartMessage,
   GlossaryDefineMessage,
 } from "@cairn/contract";
+import { isSetupCheckAgentName } from "@cairn/contract";
 import {
   leaseRejectedSchema,
   LEASE_RENEW_CAPABILITY,
@@ -179,7 +180,7 @@ type TranscriptReaderPort = Pick<SessionTranscriptReader, "read"> & Partial<Pick
 
 function isSetupSpawn(message: AgentSpawnMessage): boolean {
   return (message.kind === "claude" || message.kind === "codex")
-    && /^setup-check-[a-f0-9]{20}$/u.test(message.name)
+    && isSetupCheckAgentName(message.name)
     && message.workingDirectory === SETUP_PROBE_DIRECTORY
     && message.parentAgentId === null && message.parentNodeId === undefined
     && message.resumeSessionId === undefined && message.model === undefined

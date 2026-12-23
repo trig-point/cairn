@@ -10,7 +10,7 @@ import {
 } from "@cairn/contract";
 import type { FeedConsumer } from "./feed/index.ts";
 import { checkNamedDirector, type DirectorRefusal } from "./named-director.ts";
-import { isCurrentLane, type operatorAskDisposition } from "./operator-asks.ts";
+import { isCurrentLane, UNNAMED_CREW, type operatorAskDisposition } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { AgentRoleRef, SenderIdentityStore } from "./sender-identity.ts";
 
@@ -171,7 +171,7 @@ function updateEntry(db: DatabaseSync, operation: Extract<Operation, { action: "
     const askId = String(row.ask_key);
     // An asks restore can remove the original ask while leaving the link intact.
     const failure = options.asks.postInboxAsk(lane.node, lane.owner, lane.paneId, {
-      action: "post", id: askId, crew: typeof row.crew === "string" ? row.crew : "Director inbox",
+      action: "post", id: askId, crew: typeof row.crew === "string" ? row.crew : UNNAMED_CREW,
       title: `${entry.body.ticket} ${entry.body.kind}`, ticket: entry.body.ticket,
       body: askBody(entry.body), options: entry.body.kind === "decision" ? entry.body.options ?? [] : [],
     });

@@ -49,7 +49,7 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
 - [x] 5.13 A guard in Codex answers and ends before its telemetry is sent, so a refusal is not lost when time runs out (CAI-6709) (merged: agent-config #708). A guard that fails now blocks the command (CAI-4231, listed under 2.4)
 - [x] 5.14 The Claude status line on native Windows starts node directly (CAI-6712) (merged: agent-config #710)
 - [x] 5.15 The local telemetry log stays under a size limit instead of growing without end (CAI-6716) (merged: agent-config #712)
-- [ ] 5.16 The reminder to write a handoff ends once the session has written it, also on the machine that holds the corpus (CAI-6687). Merged in agent-config #715; open until one live session there shows it
+- [x] 5.16 The reminder to write a handoff ends once the session has written it, also on the machine that holds the corpus (CAI-6687) (merged: agent-config #715)
 
 ## Keel
 

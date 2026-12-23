@@ -1517,12 +1517,13 @@ void test("browser router accepts direct agent.spawn for gemini without reading 
 });
 
 void test("a pane closes while another agent's lease is held, and not while its own agent's is", async () => {
-  for (const [held, feedUp, closes] of [["another-session", true, true], ["own-session", true, false], ["another-session", false, false]] as const) {
+  for (const [held, feedUp, closes, recorded] of [["another-session", true, true, true], ["own-session", true, false, true],
+    ["another-session", false, false, true], ["another-session", true, true, false]] as const) {
     const harness = spawnHarness();
     const leases = new LeaseRegistry({ ttlMs: 60_000, schedule: () => () => undefined });
     harness.authority.observeLeases(leases);
     const pane = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, SPAWN_REQUESTER);
-    harness.records.emit(harness.observation({ agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "own-session" } }));
+    if (recorded) harness.records.emit(harness.observation({ agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "own-session" } }));
     leases.claim({ nodeId: SPAWN_NODE_ID, sessionId: held }, "operator", "claim");
     harness.authority.fenceAcknowledged(SPAWN_NODE_ID, harness.currentLeg(), { type: "connector.fence.ack",
       fence: harness.authority.inspect(SPAWN_NODE_ID).fence, legId: "spawn-leg", daemonGeneration: 1 });

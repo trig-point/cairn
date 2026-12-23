@@ -20,7 +20,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read", "gateway_keys_read"];
 const USAGE = {name: "account_usage_read", arguments: {}};
 const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: 60_000, providers: {
 	claude: {status: "fresh", observedAt: "2026-09-21T14:13:20.000Z", accounts: [{provider: "claude", displayLabel: "Personal", observedAt: "2026-09-21T14:13:20.000Z", accountState: "active",
@@ -28,6 +28,11 @@ const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:1
 	codex: {status: "unconfigured"},
 }} satisfies UsageSnapshot;
 const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join("."), snapshot});
+const KEYS = {name: "gateway_keys_read", arguments: {}};
+const FAILURES = [{nodeId: "gateway", balancer: "codex", reason: "container-mismatch", removedNodeIds: ["alpha"], withoutKeyNodeIds: ["beta"]}];
+const healthReply = (gatewayKeyFailures?: typeof FAILURES) => ({type: ["fleet", "health", "snapshot"].join("."), version: "1",
+	readings: [{kind: "host", nodeId: "host", source: "host-reply", state: "live", ageMs: 0, expiresInMs: 15_000}],
+	...(gatewayKeyFailures === undefined ? {} : {gatewayKeyFailures})});
 type FakeOptions = Parameters<typeof fakeSidecar>[1];
 
 /** A machine with a lane credential for `port`, and a client on the two tools in this process. */
@@ -50,7 +55,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	await server.connect(far);
 	await client.connect(near);
 	context.after(() => client.close());
-	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE) => {
+	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS) => {
 		const {content, isError} = await client.callTool(request);
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
@@ -169,6 +174,22 @@ void test("a usage read with no readable snapshot fails by name and never says a
 	}
 });
 
+void test("the gateway keys read returns the host's list, and says so when the host reports none", async context => {
+	context.mock.method(console, "error", () => undefined);
+	for (const [reply, text, isError] of [
+		[healthReply(FAILURES), JSON.stringify(FAILURES), false],
+		[healthReply([]), "[]", false],
+		[healthReply(), "The host reports no gateway key check: it has no gateway, has not checked yet, or runs an older Cairn.", false],
+		[{type: "error", code: "unknown-message-type", message: "Fleet Health unavailable"}, "[host-too-old] Update Cairn on the host to use this tool.", true],
+		[{type: "error", code: "internal", message: "detail"}, "[health-unreadable] The host could not read Fleet Health.", true],
+	] as const) {
+		const sidecar = await host(context, () => reply);
+		const {call} = await machine(context, sidecar.port, {});
+		assert.deepEqual(await call(KEYS), {text, isError});
+		assert.partialDeepStrictEqual(sidecar.connections[0]?.frames.at(-1), {type: "fleet.health.get", version: "1"});
+	}
+});
+
 void test("only a session started as a lane hides the tools that do not name lanes", async context => {
 	for (const kind of ["lane", "orchestrator", "director", "Lane", "", undefined]) {
 		const server = new McpServer({name: "role-test", version: "1"});
@@ -220,15 +241,16 @@ void test("an agent session lists the director tools, and the publisher child an
 	const home = await configHome();
 	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
 	const environment = {HOME: home.XDG_CONFIG_HOME, USERPROFILE: home.XDG_CONFIG_HOME, PATH: process.env.PATH ?? "", CAIRN_DISABLE_DENSE: "1", XDG_CONFIG_HOME: home.XDG_CONFIG_HOME};
-	for (const [name, extra, offered] of [["an-agent", {}, 3], ["an-agent", {CAIRN_PUBLISHER_LIFETIME_FD: "3"}, 0], [CORPUS_READER_MCP_CLIENT_NAME, {}, 0]] as const) {
+	for (const [name, extra, offered] of [["an-agent", {}, 4], ["an-agent", {CAIRN_PUBLISHER_LIFETIME_FD: "3"}, 0], [CORPUS_READER_MCP_CLIENT_NAME, {}, 0]] as const) {
 		const client = new Client({name, version: "1"});
 		context.after(() => client.close());
 		await client.connect(new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "ignore"}));
 		const {tools} = await client.listTools();
 		const marked = tools.filter(tool => tool.description?.startsWith("[director] ") === true).map(tool => tool.name);
-		assert.deepEqual(marked, offered === 3 ? DIRECTOR_TOOLS : []);
-		assert.equal(tools.filter(tool => tool.name.startsWith("tracked_work_") || tool.name === "account_usage_read").length, offered);
-		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === 3 ? true : undefined);
+		assert.deepEqual(marked, offered === 4 ? DIRECTOR_TOOLS : []);
+		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
+		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === 4 ? true : undefined);
+		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === 4 ? true : undefined);
 		assert.ok(tools.some(tool => tool.name === "aidb_get"));
 	}
 });

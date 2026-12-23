@@ -30,7 +30,7 @@ export async function dispatchGatewayKeyAction<TAction extends GatewayKeyAction>
   const { settlement } = await outcome.settled;
   if (settlement.outcome === "ok") return { kind: "ok", result: settlement.result as never };
   if (settlement.outcome === "unknown") return { kind: "failed", reason: `unknown after ${settlement.cause}` };
-  return { kind: "failed", reason: refusalWord(settlement.reason) };
+  return { kind: "failed", reason: refusalWord(settlement.reason), ...(settlement.cause === "reply" ? { refused: true as const } : {}) };
 }
 
 function refusalWord(reason: unknown): string {
