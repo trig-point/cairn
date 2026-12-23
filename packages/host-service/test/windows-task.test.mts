@@ -256,6 +256,9 @@ void test("Windows upgrades Herdr with a PowerShell pane in its job", herdrScena
 void test("a packaged upgrade goes on past a suspended node.exe member with no readable path", herdrScenarioOptions,
   () => checkHerdrReplacement("packaged-suspended", ["verify-pipe", "disable", "send-stop", "wait-server", "stop-task"], undefined, true));
 
+void test("a packaged upgrade goes on past a nameless member that has left the job when listed again", herdrScenarioOptions,
+  () => checkHerdrReplacement("packaged-exited", ["verify-pipe", "disable", "send-stop", "wait-server", "stop-task"], undefined, true));
+
 async function checkHerdrReplacement(mode: string, expectedEvents: string[], reason?: RegExp, restartHerdr = false) {
   return withSharedPowerShell(async () => {
     const root = await mkdtemp(join(tmpdir(), "cairn-herdr-replace-"));
@@ -310,6 +313,7 @@ $global:serverAlive = $true
 $global:replacementAlive = $false
 $global:jobProtected = $false
 $global:stopSent = $false
+$global:listings = 0
 $global:enabled = !$global:fixtureMode.Contains('disabled')
 class FixtureProcess {
   [string]$Path
@@ -352,6 +356,10 @@ class CairnTaskJobProcesses {
   static [long[]] List([IntPtr]$job) {
     if ($global:fixtureMode -eq 'powershell-pane') { return @(11, 12, 13) }
     if ($global:replacementAlive) { return @(11, 14) }
+    if (!$global:serverAlive -and $global:fixtureMode -eq 'packaged-exited') {
+      $global:listings++
+      if ($global:listings -eq 1) { return @(11, 15) }
+    }
     if (!$global:serverAlive) { return @(@(11) + @(if ($global:fixtureMode -eq 'packaged-suspended') { 15 })) }
     return @(11, 12)
   }
@@ -382,7 +390,7 @@ function Get-Process {
     [FixtureProcess]::new(14, $path, 'herdr')
   }
   if ($Id -contains 13) { [FixtureProcess]::new(13, 'powershell.exe', 'powershell') }
-  if ($Id -contains 15) { [FixtureProcess]::new(15, $null, 'node') }
+  if ($global:fixtureMode -eq 'packaged-suspended' -and $Id -contains 15) { [FixtureProcess]::new(15, $null, 'node') }
 }
 function Get-CimInstance {
   param($ClassName, $Filter)
