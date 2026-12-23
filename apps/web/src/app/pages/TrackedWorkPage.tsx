@@ -26,7 +26,7 @@ import { loginRedirectTarget, useOptionalAuth } from "../auth.ts";
 import { UnauthenticatedState } from "../components/RouteStates.tsx";
 import { Shell } from "../layout/Shell.tsx";
 
-/** A ticket the URL asks to open in the selected project; `onUsed` runs once it is opened or known to be absent. */
+/** A ticket the URL asks to open in the selected project; `onUsed` runs once, when the lookup ends. */
 interface TicketArrival {
   readonly ticket: string;
   readonly onUsed: () => void;

@@ -47,7 +47,7 @@ export const withoutKeys = (search: object, ...keys: string[]) => Object.fromEnt
 
 export type TicketLookup = Readonly<{ kind: "wait" | "show" | "more" | "absent" }> | Readonly<{ kind: "open"; request: TaskOpenRequest }>;
 
-/** The next step for an arriving ticket. Only an unread membership keeps it: a failed Completed slice ends the lookup, with the list open so its Retry shows. */
+/** The next step for an arriving ticket. It stays while the project, its membership or a slice is still being read. A failed Completed slice ends the lookup, with the list open so its Retry shows. */
 export function ticketLookup(detail: ProjectDetail, ticket: string, completed?: ListControl<unknown>): TicketLookup {
   if (detail.members === null) return { kind: "wait" };
   const issueRef = detail.members.find((member) => member.identifier.toUpperCase() === ticket)?.issueRef;
