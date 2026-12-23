@@ -181,6 +181,11 @@ async function readAt(source: RepositoryMapSource, repository: string, commit: s
   return { kind: "accepted", model: architectureModelSchema.parse(model), outdated };
 }
 
+/** A limit is the map's own fault, so it is decided for the commit and not retried as a failed read. */
+function limitAsFault(read: Awaited<ReturnType<typeof readAt>>) {
+  return read.kind === "could-not-check" && read.overLimit ? { kind: "invalid" as const, reason: read.reason } : read;
+}
+
 /** Every recorded repository's stored map, the one refresh each may have running, and the one pull request lookup. */
 export class RepositoryMaps {
   readonly #options: RepositoryMapsOptions;
@@ -389,8 +394,7 @@ export class RepositoryMaps {
       && (before.decided.outcome !== "invalid" || before.decided.linksAllowed === true)
       && (before.decided.outcome !== "accepted" || before.accepted === undefined || storedCopy(before.accepted.model).problem === undefined);
     const read = head.kind !== "commit" ? head : unchanged ? undefined : await readAt(source, repository, head.commit, signal).catch(thrown);
-    // A limit is the map's own fault, so it is decided for the commit and not retried as a failed read.
-    const found = read?.kind === "could-not-check" && read.overLimit ? { kind: "invalid" as const, reason: read.reason } : read;
+    const found = read === undefined ? undefined : limitAsFault(read);
     if (signal.aborted) return;
     const at = this.#now().toISOString();
     const { failure, ...kept } = before ?? { checkedAt: at };

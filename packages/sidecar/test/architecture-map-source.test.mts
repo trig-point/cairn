@@ -111,7 +111,6 @@ void test("a map and its files are read at the default branch's one commit with 
 });
 
 void test("each GitHub read that cannot finish is could-not-check with its reason and keeps the accepted copy", async context => {
-  const big = (bytes: number) => ({ ...goodFiles(), [CODE]: blob("function run() {}", { byteSize: bytes }) });
   const rows: readonly (readonly [string, (remote: Awaited<ReturnType<typeof setup>>["remote"]) => void, RegExp])[] = [
     ["truncated", remote => { remote.files = { ...goodFiles(), [CODE]: blob("run", { isTruncated: true }) }; }, /truncated/u],
     ["binary", remote => { remote.files = { ...goodFiles(), [CODE]: blob("run", { isBinary: true }) }; }, /binary/u],
