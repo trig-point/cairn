@@ -27,6 +27,7 @@ export interface RestartRecord extends RestartTarget {
   readonly requestId?: string;
   readonly outcome?: AgentRestartOutcome;
   readonly errorCode?: RestartErrorCode;
+  readonly errorMessage?: string;
   readonly sessionId?: string;
   readonly startCode?: string;
   readonly droppedFlags?: readonly string[];
@@ -44,7 +45,7 @@ export const RESTART_MENU_LABELS = {
   default: "Switch to default permissions",
 } as const satisfies Readonly<Record<AgentPermissionMode, string>>;
 
-/** The operator's words for each outcome. A totality test writes every row out by hand. */
+/** The operator's words for each outcome; the Record type refuses a missing or extra one. */
 const RESTART_OUTCOME_WORDS = {
   restarted: "Restarted",
   "unsent-text": "Input box has unsent text",
@@ -52,6 +53,10 @@ const RESTART_OUTCOME_WORDS = {
   "no-conversation": "No conversation to resume",
   "bypass-not-allowed": "Bypass not allowed here",
   unsupported: "Can't restart this agent",
+  "no-name": "Give it a name first",
+  "not-read-yet": "Not read yet, try again",
+  "profile-pinned": "Pinned to a profile",
+  "exit-not-entered": "/exit left in the input box",
   "in-progress": "Already restarting",
   "wrap-up-timeout": "Agent kept working",
   "stop-timeout": "Agent did not stop",
@@ -101,7 +106,7 @@ export function restartNotice(record: RestartRecord | undefined): string | null 
   }
 }
 
-/** What the label's tooltip adds: the flags a relaunch dropped, or how to resume a stopped agent by hand. */
+/** What the label's tooltip adds: a failure's message, dropped flags, or how to resume by hand. */
 export function restartDetail(record: RestartRecord | undefined): string | undefined {
   if (record === undefined) {
     return undefined;
@@ -109,6 +114,9 @@ export function restartDetail(record: RestartRecord | undefined): string | undef
   if (record.status === "restarted") {
     const dropped = record.droppedFlags ?? [];
     return dropped.length === 0 ? undefined : `Relaunched without: ${dropped.join(", ")}`;
+  }
+  if (record.status === "failed") {
+    return record.errorMessage;
   }
   if (record.sessionId === undefined) {
     return undefined;
@@ -205,7 +213,7 @@ export class RestartStateStore {
       return false;
     }
     if (message.type === "error") {
-      this.set({ ...record, status: "failed", errorCode: message.code });
+      this.set({ ...record, status: "failed", errorCode: message.code, errorMessage: message.message });
       return true;
     }
     this.set({

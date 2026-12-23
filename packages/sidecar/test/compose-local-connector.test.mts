@@ -2477,6 +2477,7 @@ function settlesSpawn(message: Readonly<{ type: string; requestId?: string }>, r
 
 void test("a switch to bypass for the host's own Claude agent is not refused as unsupported", async () => {
   await withLocalWorld(async (world) => {
+    const cleanups: (() => unknown)[] = [];
     const sessionId = "88da7fb0-deae-48f4-b825-84330a299c75";
     const daemon = new CompositionFeedServer(world.daemonSocketPath, {
       harnessArgv: ["claude", "--model", "claude-opus-4-1"],
@@ -2486,58 +2487,67 @@ void test("a switch to bypass for the host's own Claude agent is not refused as 
         agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: sessionId },
       }],
     });
-    await inPhase("daemon.ready", async () => (daemon.ready()));
-    const base = world.configWith([world.localRow]);
-    // The host reads its own agents with its connector section, as a machine set up as a host has one.
-    const connectorSection = configSchema.parse({ ...base, sidecar: { ...base.sidecar, authToken: null }, connector: {
-      paths: { stateRoot: world.root },
-      uplink: {
-        url: "ws://127.0.0.1:1/connector", bindHost: "127.0.0.1", port: 1, credentialPath: world.localRow.credentialPath,
-        helloTimeoutMilliseconds: 5_000, keepaliveIntervalMilliseconds: 25_000, keepaliveTimeoutMilliseconds: 10_000,
-        reconnectInitialDelayMilliseconds: 250, reconnectMaxDelayMilliseconds: 1_000,
-      },
-      daemon: { clientSocketUrl: world.daemonSocketUrl, protocolVersion: 20, forkCommit: "0000000",
-        helloTimeoutMilliseconds: 5_000, maxFrameBytes: 4_194_304 },
-      session: { defaultGeometryWidth: 120, defaultGeometryHeight: 40, maxPendingFrames: 256, maxPendingBytes: 1_048_576,
-        reobserveBudget: 8, reobserveWindowMilliseconds: 60_000, baselineTimeoutMilliseconds: 10_000 },
-      transcript: { claudeHome: join(world.root, "claude-home") },
-    } }).connector;
-    const composed = await inPhase("composeSidecar", async () => (composeSidecar(world, {
-      ...base, connector: connectorSection,
-      fleet: { ...base.fleet, dispatchRosterPath: join(world.root, "roster.json") },
-    }, { onDiagnostic: (message) => world.diagnostics.push(message) })));
-    const connector = localActionConnector(world, join(world.root, "roster.json"), undefined, undefined, undefined,
-      () => Promise.resolve([]));
-    const browser = await inPhase("openBrowser", async () => (openBrowser(composed.address.port, "host-restart-hello")));
+    cleanups.unshift(() => inPhase("daemon.close", async () => (daemon.close())));
     try {
-      connector.start();
-      await waitForLocalActionCapability(composed, "workspace.create");
-      browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "host-restart-feed" }));
-      const hostRow = () => browser.messages.findLast(message => message.type === "agent.state" && message.nodeId === LOCAL_NODE_ID);
-      await waitForCondition(() => {
-        daemon.emitEvent({ event: "pane.agent_detected",
-          data: { pane_id: LOCAL_PANE_ID, workspace_id: "local-workspace", agent: "claude" } });
+      await inPhase("daemon.ready", async () => (daemon.ready()));
+      const base = world.configWith([world.localRow]);
+      // The host reads its own agents with its connector section, as a machine set up as a host has one.
+      const connectorSection = configSchema.parse({ ...base, sidecar: { ...base.sidecar, authToken: null }, connector: {
+        paths: { stateRoot: world.root },
+        uplink: {
+          url: "ws://127.0.0.1:1/connector", bindHost: "127.0.0.1", port: 1, credentialPath: world.localRow.credentialPath,
+          helloTimeoutMilliseconds: 5_000, keepaliveIntervalMilliseconds: 25_000, keepaliveTimeoutMilliseconds: 10_000,
+          reconnectInitialDelayMilliseconds: 250, reconnectMaxDelayMilliseconds: 1_000,
+        },
+        daemon: { clientSocketUrl: world.daemonSocketUrl, protocolVersion: 20, forkCommit: "0000000",
+          helloTimeoutMilliseconds: 5_000, maxFrameBytes: 4_194_304 },
+        session: { defaultGeometryWidth: 120, defaultGeometryHeight: 40, maxPendingFrames: 256, maxPendingBytes: 1_048_576,
+          reobserveBudget: 8, reobserveWindowMilliseconds: 60_000, baselineTimeoutMilliseconds: 10_000 },
+        transcript: { claudeHome: join(world.root, "claude-home") },
+      } }).connector;
+      const composed = await inPhase("composeSidecar", async () => (composeSidecar(world, {
+        ...base, connector: connectorSection,
+        fleet: { ...base.fleet, dispatchRosterPath: join(world.root, "roster.json") },
+      }, { onDiagnostic: (message) => world.diagnostics.push(message) })));
+      cleanups.unshift(() => inPhase("composed.close", async () => (composed.close())));
+      const connector = localActionConnector(world, join(world.root, "roster.json"), undefined, undefined, undefined,
+        () => Promise.resolve([]));
+      const browser = await inPhase("openBrowser", async () => (openBrowser(composed.address.port, "host-restart-hello")));
+      cleanups.unshift(() => inPhase("browser.close", async () => (browser.close())));
+        cleanups.unshift(() => inPhase("connector.stop", async () => (connector.stop())));
+        connector.start();
+        await waitForLocalActionCapability(composed, "workspace.create");
+        browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "host-restart-feed" }));
+        const hostRow = () => browser.messages.findLast(message => message.type === "agent.state" && message.nodeId === LOCAL_NODE_ID);
+        await waitForCondition(() => {
+          daemon.emitEvent({ event: "pane.agent_detected",
+            data: { pane_id: LOCAL_PANE_ID, workspace_id: "local-workspace", agent: "claude" } });
+          const row = hostRow();
+          // Many lists without a launch mean none is coming; the refusal below then names it.
+          return row?.type === "agent.state" && (row.model === "claude-opus-4-1" || daemon.requestsFor("agent.list").length > 200);
+        }, "the host row's launch");
         const row = hostRow();
-        // Many lists without a launch mean none is coming; the refusal below then names it.
-        return row?.type === "agent.state" && (row.model === "claude-opus-4-1" || daemon.requestsFor("agent.list").length > 200);
-      }, "the host row's launch");
-      const row = hostRow();
-      assert.ok(row?.type === "agent.state");
-      browser.socket.send(JSON.stringify({ type: "lease.claim", requestId: "host-claim", nodeId: LOCAL_NODE_ID, sessionId }));
-      await waitForCondition(() => browser.messages.some(message => message.type === "lease.granted"), "the lease");
-      const lease = browser.messages.find(message => message.type === "lease.granted");
-      assert.ok(lease?.type === "lease.granted");
-      browser.socket.send(JSON.stringify({ type: "agent.restart", requestId: "host-restart", nodeId: LOCAL_NODE_ID,
-        agentId: row.agentId, occurrenceId: row.occurrenceId, epoch: lease.epoch, permissionMode: "bypass" }));
-      const reply = () => browser.messages.find(message => "requestId" in message && message.requestId === "host-restart");
-      await waitForCondition(() => reply() !== undefined, "the restart reply");
-      // This connector allows no bypass, so the refusal after the launch check is what a read launch reaches.
-      assert.equal((reply() as Readonly<{ outcome?: string }>).outcome, "bypass-not-allowed", JSON.stringify(reply()));
+        assert.ok(row?.type === "agent.state");
+        browser.socket.send(JSON.stringify({ type: "lease.claim", requestId: "host-claim", nodeId: LOCAL_NODE_ID, sessionId }));
+        await waitForCondition(() => browser.messages.some(message => message.type === "lease.granted"), "the lease");
+        const lease = browser.messages.find(message => message.type === "lease.granted");
+        assert.ok(lease?.type === "lease.granted");
+        browser.socket.send(JSON.stringify({ type: "agent.restart", requestId: "host-restart", nodeId: LOCAL_NODE_ID,
+          agentId: row.agentId, occurrenceId: row.occurrenceId, epoch: lease.epoch, permissionMode: "bypass" }));
+        const reply = () => browser.messages.find(message => "requestId" in message && message.requestId === "host-restart");
+        await waitForCondition(() => reply() !== undefined, "the restart reply");
+        // This connector allows no bypass, so the refusal after the launch check is what a read launch reaches.
+        assert.equal((reply() as Readonly<{ outcome?: string }>).outcome, "bypass-not-allowed", JSON.stringify(reply()));
     } finally {
-      await inPhase("connector.stop", async () => (connector.stop()));
-      await inPhase("browser.close", async () => (browser.close()));
-      await inPhase("composed.close", async () => (composed.close()));
-      await inPhase("daemon.close", async () => (daemon.close()));
+      const failed: unknown[] = [];
+      for (const close of cleanups) {
+        try {
+          await close();
+        } catch (error) {
+          failed.push(error);
+        }
+      }
+      if (failed.length > 0) assert.fail(new AggregateError(failed, "cleanup failed"));
     }
   });
 });

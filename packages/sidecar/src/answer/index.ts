@@ -1648,9 +1648,8 @@ function isClaudeCommandMenuDraft(rows: readonly PromptRow[], draft: string): bo
     || upperBorder.renderedWidth !== lowerBorder.renderedWidth) {
     return false;
   }
-  const menu = rows.slice(draftIndex + 2).map(({ raw }) => ({ raw, plain: stripAnsi(raw) }));
-  return !menu.some(({ plain }) => CLAUDE_RULE_RUN_PATTERN.test(plain))
-    && commandMenuHighlights(menu, rows[draftIndex]?.raw ?? "", draft);
+  const menu = rows.slice(draftIndex + 2).map(({ raw }) => stripAnsi(raw));
+  return !menu.some((plain) => CLAUDE_RULE_RUN_PATTERN.test(plain)) && commandMenuHighlights(menu, draft);
 }
 
 export function recognizeClaudeDraft(paneText: string, draft: string): boolean {

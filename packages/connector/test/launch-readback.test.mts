@@ -517,6 +517,7 @@ void test("a Windows process folder with a separator at its end gives the model 
     `${JSON.stringify({ type: "assistant", effort: "high", message: { model: "claude-opus-4-1" } })}\n`);
   let answered: Promise<unknown> = Promise.resolve();
   const readback = new LaunchReadback({
+    platform: "win32",
     readProcessInfo: () => Promise.resolve(processInfoIn("E:\\Developer\\cairn\\")),
     readSessionLaunch: (target) => {
       const reading = readClaudeSessionLaunch(target, { claudeHome });
@@ -534,10 +535,12 @@ void test("a Windows process folder with a separator at its end gives the model 
 });
 
 void test("separators at the end of a process folder are dropped, and a root keeps its own", async () => {
-  const folders = [["/work/cairn/", "/work/cairn"], ["E:/Developer/cairn//", "E:/Developer/cairn"], ["C:\\", "C:\\"], ["/", "/"]] as const;
-  for (const [reported, expected] of folders) {
+  const folders = [["linux", "/work/cairn/", "/work/cairn"], ["linux", "/work/cairn\\", "/work/cairn\\"],
+    ["win32", "E:/Developer/cairn//", "E:/Developer/cairn"], ["win32", "C:\\", "C:\\"], ["linux", "/", "/"]] as const;
+  for (const [platform, reported, expected] of folders) {
     const seen: (string | undefined)[] = [];
     const readback = new LaunchReadback({
+      platform,
       readProcessInfo: () => Promise.resolve(processInfoIn(reported)),
       readSettingsLaunch: (target) => { seen.push(target.cwd); return Promise.resolve({}); },
     });

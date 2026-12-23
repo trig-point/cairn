@@ -285,14 +285,11 @@ void test("Claude's captured exit draft matches across the nonbreaking separator
 
 const CLAUDE_EXIT_MENU = readPromptFixture("claude-2.1.355-mac-exit-menu-ansi.txt");
 const CLAUDE_WINDOWS_EXIT_MENU = readPromptFixture("claude-2.1.357-windows-exit-menu-plain.txt");
-// The highlighted row told apart by its paint alone, with no marker glyph.
-const CLAUDE_COLOUR_ONLY_EXIT_MENU = CLAUDE_EXIT_MENU.replace("\u276f /", "  /");
 
 void test("Claude's exit draft is recognised while its command menu stands in place of the footer", () => {
-  assert.notEqual(CLAUDE_COLOUR_ONLY_EXIT_MENU, CLAUDE_EXIT_MENU);
   const aliased = CLAUDE_WINDOWS_EXIT_MENU.replace("/exit                    Exit", "/exit (quit)             Exit");
   assert.notEqual(aliased, CLAUDE_WINDOWS_EXIT_MENU);
-  for (const screen of [CLAUDE_EXIT_MENU, CLAUDE_WINDOWS_EXIT_MENU, CLAUDE_COLOUR_ONLY_EXIT_MENU, aliased]) {
+  for (const screen of [CLAUDE_EXIT_MENU, CLAUDE_WINDOWS_EXIT_MENU, aliased]) {
     assert.equal(recognizeClaudeDraft(screen, "/exit"), true, screen);
     assert.equal(recognizeEmptyPrompt(screen, "claude"), false, screen);
   }
@@ -300,14 +297,9 @@ void test("Claude's exit draft is recognised while its command menu stands in pl
 
 void test("a command menu that would run another command or does not end the screen is no draft", () => {
   const otherMarked = CLAUDE_WINDOWS_EXIT_MENU.replace("\u276f /exit ", "  /exit ").replace("  /context", "\u276f /context");
-  // Only the menu's paints swap, so the typed command keeps the highlight's colour.
-  const menuStart = CLAUDE_COLOUR_ONLY_EXIT_MENU.lastIndexOf("\u2500") + 1;
-  const otherPainted = CLAUDE_COLOUR_ONLY_EXIT_MENU.slice(0, menuStart) + CLAUDE_COLOUR_ONLY_EXIT_MENU.slice(menuStart).replaceAll("38;2;177;185;249", "PAINT")
-    .replaceAll("38;2;168;168;168", "38;2;177;185;249").replaceAll("PAINT", "38;2;168;168;168");
-  assert.notEqual(otherPainted, CLAUDE_COLOUR_ONLY_EXIT_MENU);
   const [upperRule = "", draftRow = ""] = CLAUDE_WINDOWS_EXIT_MENU.split("\n");
   const unmarked = CLAUDE_WINDOWS_EXIT_MENU.replace("\u276f /exit ", "  /exit ");
-  for (const screen of [otherMarked, otherPainted, unmarked,
+  for (const screen of [otherMarked, unmarked,
     CLAUDE_WINDOWS_EXIT_MENU.replace("\u276f\u00a0/exit", "\u276f\u00a0/exit now"),
     `${CLAUDE_WINDOWS_EXIT_MENU}${upperRule}\n`,
     `${CLAUDE_WINDOWS_EXIT_MENU}${upperRule}\n${draftRow}\n${upperRule}\n`,

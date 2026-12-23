@@ -370,7 +370,11 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
   const connector = config.connector;
   if (connector === undefined) return undefined;
   const nodeId = config.daemon.nodeId;
-  const onDiagnostic = (message: string, error?: unknown): void => diagnostics(error ?? message);
+  // The message names the pane, which the error alone does not.
+  const onDiagnostic = (message: string, error?: unknown): void => {
+    diagnostics(message);
+    if (error !== undefined) diagnostics(error);
+  };
   return createPaneReaders({
     transcript: connector.transcript,
     stateRoot: connector.paths.stateRoot,
