@@ -8,6 +8,7 @@ import {
   failedSourceReads,
   GITHUB_NO_ACCESS,
   KEEL_NOTE_FAILURE_MAX,
+  MAX_MEMBER_PULL_REQUESTS,
   MAX_RETAINED_CROSS_PROJECT_MEMBERS,
   type FreeLanes,
   type PageMember,
@@ -32,6 +33,8 @@ import { checkKeel, currentKeelReads, currentKeelSnapshot, keelObservation, keel
 import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention } from "./tracked-work-attention.ts";
 import { deriveTrackedWork, isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
+import { PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
+import { confirmedPrStatus, type StartedPrReads } from "./tracked-work-pr-status.ts";
 import type { LostAttempt, StoredObservation } from "./tracked-work-store.ts";
 
 /** The V1 tiers in display order. Registration accepts only these; a stored item on any other tier is listed after them. */
@@ -60,6 +63,7 @@ export type PageInput = Readonly<{
   /** Epoch milliseconds, one instant for every item, the sources and `readAt`. */
   evaluatedAt: number;
   items: readonly Readonly<{ item: TrackedItem; evidence: ItemEvidence }>[];
+  startedPrReads?: StartedPrReads;
   policyFor: (connectionId: string) => ConnectionPolicy;
   neglectWindowMs: ReadonlyMap<string, number>;
   claims: readonly AssignmentClaim[];
@@ -172,6 +176,8 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
   // No item records a director until directors are assigned, so a named director has none and every item is unassigned.
   const inScope = request.directors.scope === "director" ? [] : ordered;
   const selected = request.project === null ? inScope[0] : inScope.find(({ item }) => item.itemId === request.project);
+  const statusReads = new Map(inScope.flatMap(({ evidence }) => (confirmedMembers(evidence) ?? []).flatMap((member) =>
+    startedPrReadsFor(member, input.startedPrReads).map(({ prRef, row }) => [refKey(prRef), row] as const))));
   const mergeSetUp = input.mergeReader === true && derived.some(({ evidence }) => evidence.merges.some(({ rows }) => rows.some((row) => row.confirmed !== null)));
   const keelSetUp = derived.some(({ item, evidence }) => keelSnapshot(item, evidence) !== null);
   const fleetSections: readonly TrackedWorkSection[] = input.fleetReporting === true ? ["lanes", "assignments"] : [];
@@ -181,7 +187,7 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
     frame: {
       request,
       readAt: new Date(evaluatedAt).toISOString(),
-      sources: deriveSourceStatuses(sourceEvidence(inScope, input.policyFor, input.lostAttempts), { now: evaluatedAt, staleAfterMs: { project: null, membership: null, links: null, merge: null, keel: null } }),
+      sources: deriveSourceStatuses(sourceEvidence(inScope, input.policyFor, input.lostAttempts), { now: evaluatedAt, staleAfterMs: { project: null, membership: null, links: null, merge: null, keel: null } }, [...statusReads.values()]),
       tiers,
       rail: inScope.map((entry) => railEntry(entry, input.fleet)),
       selection: { kind: request.project === null ? "none" : "missing" },
@@ -270,6 +276,25 @@ type Delivery = Readonly<{ stage: PageMember["stage"]; pullRequests: PullRequest
 type Rows<Role extends EvidenceRole> = ReadonlyMap<string, ReadonlyMap<string, StoredObservation<Role>>>;
 
 type PageKeel = NonNullable<ProjectDetail["keel"]>;
+type StartedPrRow = NonNullable<PageMember["pullRequests"]>[number];
+
+function startedPrReadsFor(member: PresentMember, reads: StartedPrReads | undefined) {
+  return member.category === "started" ? reads?.get(refKey(member.issueRef)) ?? [] : [];
+}
+
+function startedPrRows(reads: ReturnType<typeof startedPrReadsFor>, now: number): StartedPrRow[] {
+  const rank = ({ state, draft, checks }: StartedPrRow) => {
+    if (state !== "open") return 3;
+    return draft ? 2 : checks === "failed" ? 0 : checks === "pending" ? 1 : 2;
+  };
+  return reads.flatMap(({ prRef, row }): StartedPrRow[] => {
+    const confirmed = confirmedPrStatus(row);
+    if (confirmed === null) return [];
+    const { state, draft, checks } = confirmed.snapshot;
+    return [{ prRef, state, draft, checks: now - Date.parse(confirmed.readAt) > PR_STATUS_MAX_AGE_MS ? "unknown" : checks,
+      name: prRef.externalId.slice(0, 200), url: pullRequestUrl(prRef.externalId) }];
+  }).sort((left, right) => rank(left) - rank(right) || compareText(left.prRef.externalId, right.prRef.externalId) || compareText(left.prRef.connectionId, right.prRef.connectionId));
+}
 
 /**
  * The selected project's confirmed members, each with its delivery, and the lookups every formatter shares. The keel
@@ -279,6 +304,8 @@ type Selection = Readonly<{
   item: TrackedItem;
   present: readonly PresentMember[] | null;
   delivery: readonly Delivery[];
+  startedPrRows: ReadonlyMap<string, StartedPrRow[]>;
+  startedNoAccess: readonly string[];
   byRef: ReadonlyMap<string, PresentMember>;
   keel: PageKeel | null;
   keelNotMerged: ProjectDetail["keelNotMerged"];
@@ -290,7 +317,8 @@ type Selection = Readonly<{
 type Selected = Selection & Readonly<{ derived: Derived; keelCheck: readonly KeelNote[]; failedReads: Pick<ProjectDetail, "failedReads">; namedElsewhere: ReadonlySet<string> }>;
 
 /** Indexes the link and merge rows once, so each member's delivery is a lookup rather than a scan. */
-function selectProject(item: TrackedItem, evidence: ItemEvidence, freeLanes: FreeLanes | undefined, lanes: Derived["attention"]["assignments"] | null, tickets?: KeelTickets): Selection {
+function selectProject(item: TrackedItem, evidence: ItemEvidence, freeLanes: FreeLanes | undefined, lanes: Derived["attention"]["assignments"] | null, tickets?: KeelTickets,
+  statuses?: Pick<PageInput, "startedPrReads" | "evaluatedAt">): Selection {
   const present = confirmedMembers(evidence);
   const links = indexRows(evidence.links);
   const merges = indexRows(evidence.merges);
@@ -304,9 +332,19 @@ function selectProject(item: TrackedItem, evidence: ItemEvidence, freeLanes: Fre
     if (resolved !== undefined) resolvedTickets.set(key, resolved);
   }
   const openPullRequests = delivery.flatMap(({ pullRequests }) => pullRequests.filter(({ merge }) => merge?.state === "open").map(({ issueRef }) => issueRef));
+  const started = (present ?? []).flatMap((member) => {
+    const reads = startedPrReadsFor(member, statuses?.startedPrReads);
+    return reads.length === 0 ? [] : [{ issueRef: member.issueRef, reads, rows: startedPrRows(reads, statuses!.evaluatedAt) }];
+  });
+  for (const { issueRef, rows } of started) if (rows.some(({ state }) => state === "open")) openPullRequests.push(issueRef);
+  const startedNoAccess = started.flatMap(({ reads }) => reads.flatMap(({ prRef, row }) => {
+    const owner = PULL_REQUEST_REF.exec(prRef.externalId)?.[1]?.toLowerCase();
+    return owner !== undefined && "latest" in row && row.latest.failure === GITHUB_NO_ACCESS ? [owner] : [];
+  }));
   const worked = lanes === null ? null : new Set([...lanes.map(({ issueRef }) => issueRef), ...openPullRequests].map(refKey));
   return {
-    item, present, delivery, byRef: new Map((present ?? []).map((member) => [refKey(member.issueRef), member])),
+    item, present, delivery, startedNoAccess, byRef: new Map((present ?? []).map((member) => [refKey(member.issueRef), member])),
+    startedPrRows: new Map(started.map(({ issueRef, rows }) => [refKey(issueRef), rows.slice(0, MAX_MEMBER_PULL_REQUESTS)])),
     keelNotMerged: snapshot === null ? keelNotMerged(item, evidence) : undefined,
     resolvedTickets, ...keelView(snapshot, present, freeLanes?.kind === "known" ? freeLanes.count : null, worked, resolvedTickets, tickets?.namedElsewhere),
     keelLink: keelLinkUnreadable(item, newestConfirmed(evidence.project)) ? { keelLinkUnreadable: true } : {},
@@ -321,7 +359,7 @@ function keelNotMerged(item: TrackedItem, evidence: ItemEvidence): ProjectDetail
 }
 
 function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets): Selected {
-  const selection = selectProject(derived.item, derived.evidence, input.freeLanes, input.fleetReporting === true ? derived.attention.assignments : null, tickets);
+  const selection = selectProject(derived.item, derived.evidence, input.freeLanes, input.fleetReporting === true ? derived.attention.assignments : null, tickets, input);
   return { ...selection, derived, namedElsewhere: tickets.namedElsewhere,
     keelCheck: keelCheck(derived, input, new Set(selection.resolvedTickets.keys()), tickets.namedElsewhere), failedReads: failedReadsOf(selection, derived, input) };
 }
@@ -522,7 +560,8 @@ function projectDetail(selected: Selected): ProjectDetail {
 }
 
 function selectedMember(selected: Selected, member: PresentMember, stage: PageMember["stage"]): PageMember {
-  const row = pageMember(member, stage, selected.byRef);
+  const pullRequests = selected.startedPrRows.get(refKey(member.issueRef));
+  const row = { ...pageMember(member, stage, selected.byRef), ...pullRequests?.length ? { pullRequests } : {} };
   return selected.keel !== null && isOpen(member.category) && selected.namedElsewhere.has(member.identifier.toUpperCase())
     ? { ...row, inAnotherKeel: true }
     : row;
@@ -736,8 +775,8 @@ function mergeView(confirmed: StoredObservation<"merge">["confirmed"]): Pick<Pul
 }
 
 /** Sorted owners with a refused PR or plan read; absent when every owner is readable. */
-function noAccessField({ item, delivery, derived }: Selected): Pick<ProjectDetail, "noAccess"> {
-  const owners = new Set(delivery.flatMap(({ noAccess = [] }) => noAccess));
+function noAccessField({ item, delivery, startedNoAccess, derived }: Selected): Pick<ProjectDetail, "noAccess"> {
+  const owners = new Set([...startedNoAccess, ...delivery.flatMap(({ noAccess = [] }) => noAccess)]);
   const keel = keelObservation(item, derived.evidence);
   if (keel !== undefined && "latest" in keel && keel.latest.failure === GITHUB_NO_ACCESS) {
     owners.add(keelSourceOf(item, newestConfirmed(derived.evidence.project))!.repository.split("/")[0]!.toLowerCase());

@@ -49,15 +49,15 @@ void test("install kind selection accepts explicit Gemini alongside legacy kinds
   assert.throws(() => parseGatewayKinds("gemini,gemini"), /comma-separated/u);
 });
 
-void test("public host install refuses Gemini before probing Docker", async () => {
-  const request = parseInstallArguments(["install", "--role", "host", "--model-gateway",
-    "--model-gateway-machine", "fixture", "--relay-hostname", ["relay", "example", "test"].join("."), "--model-gateway-kinds", "gemini"], "fixture");
-  assert.equal(request.role, "host");
-  const docker = { ...ABSENT_DOCKER, run: () => assert.fail("Docker was probed") };
-  const result = await runInstall(request, { platform: "linux", repositoryRoot,
-    runningNodeVersion: process.version, environment: {}, docker });
-  assert.equal(result.status, "refused");
-  if (result.status === "refused") assert.match(result.reason, /^gemini-gateway-parser-rollout-pending/u);
+void test("public host install accepts Gemini and goes on to check Docker", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "gateway-gemini-"));
+  try {
+    const request = parseInstallArguments(["install", "--role", "host", "--model-gateway",
+      "--model-gateway-machine", "fixture", "--relay-hostname", ["relay", "example", "test"].join("."), "--model-gateway-kinds", "gemini"], "fixture");
+    const environment = { HOME: directory, XDG_CONFIG_HOME: join(directory, "config"), XDG_STATE_HOME: join(directory, "state") };
+    assert.deepEqual(await runInstall(request, { platform: "linux", repositoryRoot, runningNodeVersion: process.version, environment, docker: ABSENT_DOCKER }),
+      { status: "refused", reason: "Docker is missing or unreachable." });
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
 

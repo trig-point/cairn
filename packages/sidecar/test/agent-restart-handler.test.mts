@@ -624,6 +624,7 @@ void test("Gemini requires an explicit direct route before contacting the connec
   }
 });
 
+// Test contract corrected because: the operator ruled that old versions never count, so no peer gets a shortened list.
 // Test contract corrected because: a none report stands for every member; the switch is decided by the conversation's own login.
 void test("Gemini restart keeps a member's none report whether or not it acknowledged the fleet gateway", async () => {
   const gateway = { mode: "gateway", relayUrl: "ws://127.0.0.1", gatewayNodeId: "gateway" } as const;
@@ -645,7 +646,7 @@ void test("Gemini restart keeps a member's none report whether or not it acknowl
       }));
       await waitForUplinkCondition(() => replies.some(frame => frame.type === "connector.hello.ack"), "gateway acknowledgement");
       const ack = replies.find((frame): frame is ConnectorHelloAckFrame => frame.type === "connector.hello.ack");
-      assert.deepEqual(ack?.modelGateway, capable ? configured : { ...gateway, balancers: ["claude"] });
+      assert.deepEqual(ack?.modelGateway, configured);
       socket.send(JSON.stringify({ type: "connector.feed.status", status: "feed-available" }));
       await waitForUplinkCondition(() => server.hasControlLeg(NODE_ID), "the member takes control");
       return server;

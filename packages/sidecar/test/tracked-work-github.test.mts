@@ -282,6 +282,15 @@ void test("status reads stop at their sub-cap while merge reads can still use th
   assert.equal(calls.length, 2);
 });
 
+void test("merge reads alone stop before the lookups' part, so a lookup still sends", async () => {
+  // Ten percent of 100 points is 10, and one of them is the lookups'.
+  const { reader, read, calls } = setup({ respond: (call) => Response.json(answer(call, (body) => body, { limit: 100, remaining: 90 })) });
+  for (let count = 0; count < 11; count++) await read([cairn(2710)]);
+  assert.equal(calls.length, 9);
+  const call = { query: "query Single { rateLimit { cost } }", variables: {} };
+  assert.equal(failureIn(await reader.sendCall("trig-point", call, new AbortController().signal, "lookup")), null);
+});
+
 void test("with the map share spent a map read is refused and a merge read still runs", async () => {
   const { reader, read, calls } = setup({ respond: (call) => Response.json(answer(call, (body) => body, { cost: 51 })) });
   const signal = new AbortController().signal;
@@ -616,7 +625,7 @@ void test("a single call asked for during a sweep of three chunks is sent after 
 });
 
 void test("with the points window unknown, two calls for one owner go one after the other and both costs count against the share", async () => {
-  const { calls, settle, release, single, concurrent } = heldSetup({}, { cost: 5, limit: 100, remaining: 90 });
+  const { calls, settle, release, single, concurrent } = heldSetup({}, { cost: 4, limit: 100, remaining: 90 });
   const first = single(1);
   const second = single(2);
   await settle();

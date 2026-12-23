@@ -82,7 +82,7 @@ async function readOne<Facts>(
   reader: Reader, key: Key, owner: string, call: Readonly<{ query: string; variables: Fields }>, signal: AbortSignal,
   interpret: (entry: unknown, errors: readonly Fields[]) => Read<Facts>,
 ): Promise<Read<Facts>> {
-  const reply = await reader.sendCall(owner, call, signal, "status", key);
+  const reply = await reader.sendCall(owner, call, signal, "lookup", key);
   if (!("failure" in reply)) return interpret(reply.data.repository, reply.errors);
   if (QUOTA_FAILURES.has(reply.failure)) return { kind: "quota", reason: reply.failure };
   return reply.failure === GITHUB_NO_ACCESS || reply.failure === "http-403" ? { kind: "no-access" } : { kind: "failed", reason: reply.failure };

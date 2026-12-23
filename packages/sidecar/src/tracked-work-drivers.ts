@@ -61,7 +61,7 @@ export type TrackerMirror = Readonly<{
 export type TrackerDriver = Readonly<{
   refreshIntervalMs: number;
   readMembership(projectId: string, signal: AbortSignal, baseline?: MembershipBaseline): Promise<MembershipRead>;
-  readLinks(issueIds: readonly string[], signal: AbortSignal): Promise<LinkReads>;
+  readLinks(issueIds: readonly string[], signal: AbortSignal, keepReserve?: boolean): Promise<LinkReads>;
   readInitiative(initiativeId: string, signal: AbortSignal): Promise<InitiativeRead>;
   mirror?: TrackerMirror;
 }>;

@@ -32,7 +32,7 @@ import { installHome, markInstallReceipt, receiptSite, newFolderRecords, recordI
 import { parseSetupAnswers, requireSetup, retainGatewayClientPorts, setupObject, SetupInputError, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
 import { createSetupHandoffs, desktopPasteFiles, HumanStepRequired } from "./setup-handoffs.ts";
 import { SetupCancelled, SetupStepFailed, setupCommandName } from "./setup-types.ts";
-import { readSavedSetupAnswers, readSetupDocument, setupAnswersStep } from "./setup-answers.ts";
+import { followInstalledGemini, readSavedSetupAnswers, readSetupDocument, setupAnswersStep } from "./setup-answers.ts";
 import { decodeSetupJoin, hostSetupDestination, printedHostDestination, retainMemberRepository, setupJoinCommand, setupJoinPrinter } from "./setup-join.ts";
 import { askAddedGatewayAnswers, askMachineName, askSetupQuestions, askYesNo, setupSummary, type SetupPrompt, type SetupCloudflareQuestions } from "./setup-questions.ts";
 import type { ToolClock } from "./herdr-signing/mac-tools.ts";
@@ -164,7 +164,7 @@ async function confirmSetupAnswers(values: SetupValues, previous: SetupAnswers |
   catch { options.print("Cannot read machine name."); }
   for (;;) {
     if (askName) machineName = await askMachineName(prompt, options.print, signal, answers.nodeId, machineName);
-    answers = applyGatewayPortFlags(answers, values);
+    answers = await followInstalledGemini(applyGatewayPortFlags(answers, values), options.environment, values.answers !== undefined);
     printSetupConfirmationSummary(answers, previous, savedName ?? machineName, options);
     if (values.answers !== undefined) break;
     confirmed = await askYesNo(prompt, `Continue with host ${answers.destination.hostNodeId}?`, false, signal);
