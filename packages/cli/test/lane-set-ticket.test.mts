@@ -5,7 +5,7 @@ import os from "node:os";
 import { join } from "node:path";
 import test, { after, mock } from "node:test";
 import type { AgentTicketSetMessage, ClientMessage, ErrorMessage, ServerMessage } from "@cairn/contract";
-import { runLaneSetTicketCommand } from "../src/lane-set-ticket.ts";
+import { LANE_SET_TICKET_USAGE, runLaneSetTicketCommand } from "../src/lane-set-ticket.ts";
 import { agent, fakePlane, feed, HERE, ROSTER, THERE, under, type Script } from "./fake-lane-plane.mts";
 
 // The approval check runs the tooling under the account's home, so the tests give it a home of their own.
@@ -53,6 +53,8 @@ void test("a ticket change is refused before connecting for bad usage, a lane as
     const usage = await run(args);
     assert.deepEqual([usage.code, usage.connects, usage.check], [2, 0, "not asked"], JSON.stringify(args));
   }
+  const help = await run(["--help"], { CAIRN_AGENT_KIND: "lane" });
+  assert.deepEqual([help.code, help.connects, help.printed, help.warned], [0, 0, [LANE_SET_TICKET_USAGE], []]);
   const missing = await run(["build-1", "CAI-2"]);
   assert.deepEqual([missing.code, missing.connects, missing.warned], [1, 0, ["cairn: lane check: Update agent-config to install lane-ticket-check.mts"]]);
   await installChecker();

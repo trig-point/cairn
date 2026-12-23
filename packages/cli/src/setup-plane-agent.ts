@@ -125,8 +125,10 @@ async function killAndObserve(plane: PlaneConnection, target: Target, progress: 
     progress.request = { id: `check-kill-${randomUUID()}`, fromIndex: plane.history().length };
     plane.send({ type: "agent.kill", requestId: progress.request.id, ...target, sessionId, epoch: grant.epoch });
     await observeKill(plane, target, progress, signal, stage, evidence);
-  } finally {
+  } catch (error) {
+    // Only without agent.gone: departure ends the lease, and closing the plane drops any it leaves held.
     await releaseKillLease(plane, target, grant.epoch, signal, evidence, note);
+    throw error;
   }
 }
 
