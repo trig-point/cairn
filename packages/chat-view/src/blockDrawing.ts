@@ -1,6 +1,11 @@
-// Three rows of nothing but block characters and spaces: a QR code or block art, not a progress bar in a log.
-const DRAWN_ROWS = /(?:^[^\S\n]*[\u2580-\u259F](?:[\u2580-\u259F]|[^\S\n])*$\n?){3}/mu;
+// The smallest QR code in half blocks is 11 rows; a few stacked progress bars are ordinary output.
+const DRAWING_ROWS = 8;
 
+// A drawing is that many rows in a row, each only block characters and spaces with at least one block.
 export function holdsBlockDrawing(text: string): boolean {
-  return DRAWN_ROWS.test(text);
+  let rows = 0;
+  return text.split(/\r\n|\n|\r/u).some((line) => {
+    rows = /^[\s\u2580-\u259F]*$/u.test(line) && /[\u2580-\u259F]/u.test(line) ? rows + 1 : 0;
+    return rows >= DRAWING_ROWS;
+  });
 }

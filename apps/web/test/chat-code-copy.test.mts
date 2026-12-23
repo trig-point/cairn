@@ -130,9 +130,9 @@ void test("every fenced block has a Copy button that writes exactly the block's 
   }
 });
 
-// The full row between the half rows makes one unbroken bar, if and only if the three rows touch.
+// The full rows between the half rows make one unbroken bar, if and only if the rows touch.
 // Wide enough to overflow the window.
-const HALF_BLOCK_ROWS = ["▄", "█", "▀"].map((glyph) => glyph.repeat(200));
+const HALF_BLOCK_ROWS = ["▄", ..."██████", "▀"].map((glyph) => glyph.repeat(200));
 
 /** Ink pixels down one column through the second character of the block: their count, and the height they span. */
 async function inkColumn(page: Page): Promise<{ readonly ink: number; readonly span: number }> {
@@ -161,8 +161,11 @@ void test("rows of half blocks in a code block touch each other and a wide drawi
   const page = await mountAgentMessage(["```", drawing, "```"].join("\n"), "works");
   try {
     const column = await inkColumn(page);
-    assert.ok(column.ink > 20, `three rows are drawn: ${JSON.stringify(column)}`);
+    assert.ok(column.ink > 60, `the rows are drawn: ${JSON.stringify(column)}`);
     assert.equal(column.ink, column.span, "no gap between the rows");
+    // A font with a taller block hides a loose line height from the pixels.
+    const { fontSize, lineHeight } = await page.locator("[data-chat-code-block] pre").evaluate((element) => ({ fontSize: getComputedStyle(element).fontSize, lineHeight: getComputedStyle(element).lineHeight }));
+    assert.equal(lineHeight, fontSize, "a drawing's rows are one font size apart");
     const scrolls = await page.locator("[data-chat-code-block] pre").evaluate((element) => element.scrollWidth > element.clientWidth);
     assert.equal(scrolls, true, "a wide drawing scrolls sideways");
     await page.evaluate(() => window.copyHarness.clickCopy(0));
@@ -175,8 +178,8 @@ void test("rows of half blocks in a code block touch each other and a wide drawi
 void test("a code block with progress bars but no block drawing keeps its line height", async () => {
   const blocks = [
     ["pnpm install", "[████████░░░░] 66%", "done"],
-    // Two bare bars are still output, not a drawing.
-    ["████████░░░░", "██████░░░░░░"],
+    // One row short of a drawing: bare bars are still output.
+    Array.from({ length: 7 }, () => "████████░░░░"),
   ];
   const page = await mountAgentMessage(blocks.map((lines) => ["```", ...lines, "```"].join("\n")).join("\n\n"), "works");
   try {
