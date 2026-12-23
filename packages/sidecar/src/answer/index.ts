@@ -223,7 +223,7 @@ function terminalCellWidth(value: string): number {
   return width;
 }
 
-function stripAnsi(value: string): string {
+export function stripAnsi(value: string): string {
   return value.replace(ANSI_SEQUENCE_PATTERN, "").split(BACKSPACE_CHARACTER).join("");
 }
 
