@@ -258,7 +258,7 @@ export function SettingsPageContent({
 }
 
 export function SettingsPage(): React.JSX.Element {
-  const { publishApproval } = useRouteContext({ from: "/_authenticated/settings" });
+  const { publishApproval, usage } = useRouteContext({ from: "/_authenticated/settings" });
   const { interval, storageAvailable, setInterval } = useChatRefreshInterval();
   const { percent: zoomPercent, storageAvailable: zoomStorageAvailable, setPercent: setZoomPercent } = useUiZoom();
   const { choice: themeChoice, storageAvailable: themeStorageAvailable, setChoice: setThemeChoice } = useThemeChoice();
@@ -278,7 +278,7 @@ export function SettingsPage(): React.JSX.Element {
       fleetSettings={fleetSettings}
       githubAccess={auth === null ? undefined : <GitHubAccessSection accessToken={accessToken} />}
       linearAccess={auth === null ? undefined : <LinearAccessSection accessToken={accessToken} />}
-      providers={auth === null ? undefined : <ProviderSettingsSection accessToken={accessToken} />}
+      providers={auth === null ? undefined : <ProviderSettingsSection accessToken={accessToken} usage={usage} fleetLive={fleetQuery.data?.transport.state === "live"} />}
       versionFooter={<VersionFooter />}
       interval={interval}
       storageAvailable={storageAvailable}

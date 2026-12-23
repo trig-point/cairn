@@ -59,6 +59,17 @@ void test("E2 real pinned mux: poisoned first daemon, second isolated owner, rep
     await first.initialize();
     const initialDaemon = await recordDaemon(definition);
     const initial = await first.environment(); assert.deepEqual(initial.env, expected);
+    const sessions: Record<string, string>[] = [{ HERDR_PANE_ID: "w1:p1", CLAUDE_JOB_DIR: "", CAIRN_AGENT_KIND: "director" },
+      { HERDR_PANE_ID: "w2:p2", CLAUDE_JOB_DIR: "/jobs/example", CAIRN_AGENT_KIND: "" }];
+    const panes = sessions.map(session => {
+      // Claude expands the registration's words before it starts the command.
+      const args = definition.registration.args.map(word => word.replace(/\$\{(\w+):-\}/gu, (_whole, name: string) => session[name]!));
+      return new McpStdioClient({ ...definition.registration, args }, fixture.home, outer, context.signal);
+    });
+    clients.push(...panes);
+    for (const pane of panes) await pane.initialize();
+    // Read only once both are up, so a shared server would show.
+    for (const [index, session] of sessions.entries()) assert.deepEqual((await panes[index]!.environment()).env, { ...expected, ...session });
     const second = new McpStdioClient(definition.registration, fixture.home, { ...outer, CAIRN_PUBLISHER_LIFETIME_FD: "3" }, context.signal); clients.push(second);
     await second.initialize(); assert.deepEqual((await second.environment()).env, expected);
     const sockets = (await readdir(definition.namespace)).filter(name => /-r1\.ctl\.sock$/u.test(name));

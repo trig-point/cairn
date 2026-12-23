@@ -1,3 +1,4 @@
+import { renameSync } from "node:fs";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -215,4 +216,25 @@ void test("a record whose launch terminal is not text makes the store unreadable
     }), "utf8");
     assert.equal((await readAgentIdentities(path)).kind, "unreadable", JSON.stringify(launchTerminalId));
   }
+});
+
+void test("a Windows rename refused once is tried again and lands in the same store", async (context) => {
+  const path = await scratchStore(context);
+  await recordAgentIdentity(path, claudeRecord(FIRST_ID, "session-1"), []);
+  const { tuple } = claudeRecord(FIRST_ID, "session-1");
+  let renames = 0;
+  const outcome = await relaunchAgentIdentity(path, { cairnAgentId: FIRST_ID, tuple, expectedLaunchTerminalId: undefined,
+    expectedLaunchId: undefined, launch: { herdrSession: "default", launchId: "second" } }, {
+    platform: "win32",
+    wait: () => Promise.resolve(),
+    renameFile: (source, target) => {
+      if (++renames === 1) throw Object.assign(new Error("held open"), { code: "EPERM" });
+      renameSync(source, target);
+    },
+  });
+  assert.equal(outcome.kind, "relaunched");
+  assert.equal(renames, 2);
+  const read = await readAgentIdentities(path);
+  assert.ok(read.kind === "ok");
+  assert.equal(read.records[0]?.launchId, "second");
 });
