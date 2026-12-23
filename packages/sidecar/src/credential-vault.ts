@@ -36,6 +36,10 @@ const GITHUB_ACCESS_VAULT: CredentialVaultSpec = {
 const LINEAR_CONNECTIONS_VAULT: CredentialVaultSpec = {
   directory: "linear-connections", fileName: "connections.dpapi", keychainName: "cairn-linear-connections", label: "Linear",
 };
+/** A change that needs both Linear vaults takes the connections' write lock first, then this one's. */
+const LINEAR_WEBHOOKS_VAULT: CredentialVaultSpec = {
+  directory: "linear-webhooks", fileName: "webhooks.dpapi", keychainName: "cairn-linear-webhooks", label: "Linear webhook",
+};
 /** The most bytes the Keychain answer may hold; Windows reads cap the file at `WINDOWS_VAULT_MAX_BYTES`. */
 export const KEYCHAIN_MAX_BUFFER = 128 * 1024;
 export const WINDOWS_VAULT_MAX_BYTES = 262144;
@@ -177,6 +181,7 @@ function credentialVault(stateDirectory: string, spec: CredentialVaultSpec, oper
 
 export const githubAccessVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_ACCESS_VAULT, operations);
 export const linearConnectionsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, LINEAR_CONNECTIONS_VAULT, operations);
+export const linearWebhooksVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, LINEAR_WEBHOOKS_VAULT, operations);
 
 /** The part of a zod schema the reader uses. */
 export type VaultRowsSchema<Rows> = Readonly<{ safeParse(value: unknown): Readonly<{ success: true; data: Rows }> | Readonly<{ success: false }> }>;
