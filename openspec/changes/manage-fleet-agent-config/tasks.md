@@ -43,6 +43,7 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
 - [x] 5.7 A fix list for a lane goes out through one command that adds the approved lines (CAI-6629) (merged: agent-config #683)
 - [x] 5.8 The hourly sync installs Codex's hooks, skills and helpers on every machine, or reports red (CAI-5842)
 - [ ] 5.9 A failed hourly sync on Windows or WSL tells the director and shows as failed, instead of result 0 and an ask to the operator (CAI-6648)
+- [ ] 5.10 Claude hooks on native Windows start node directly, the hooks that can block a command included, so they no longer time out when many start at once (CAI-5420). First show on a fresh native pane that the Herdr state feed still reports and clears
 
 ## Keel
 
@@ -74,7 +75,8 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
     { "task": "5.6", "ticket": "CAI-6625", "noPr": null, "dependsOn": ["3.3"], "complexity": "standard", "gate": "none" },
     { "task": "5.7", "ticket": "CAI-6629", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.8", "ticket": "CAI-5842", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.9", "ticket": "CAI-6648", "noPr": null, "dependsOn": ["5.8"], "complexity": "standard", "gate": "none" }
+    { "task": "5.9", "ticket": "CAI-6648", "noPr": null, "dependsOn": ["5.8"], "complexity": "standard", "gate": "none" },
+    { "task": "5.10", "ticket": "CAI-5420", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
