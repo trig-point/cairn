@@ -1,3 +1,4 @@
+import { shareSwipe } from "../src/features/terminal/swipeScroll.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -430,4 +431,22 @@ void test("attaching and reattaching read nothing and rewrite nothing, and the f
   scrollback.scrollIntent();
   assert.equal(readsSent, 1, "a second scroll up with no new output read again");
   scrollback.dispose();
+});
+
+void test("a swipe is spent on the screen, then the pane box, history and page going older, and history first coming back", () => {
+  const rooms = { screen: 10, box: 20, history: 30, page: 40 };
+  const none = { screen: 0, box: 0, history: 0, page: 0 };
+  const table = [
+    [0, rooms, { ...none, reachedHistory: 0 }],
+    [5, rooms, { ...none, screen: 5, reachedHistory: 0 }],
+    [45, rooms, { ...none, screen: 10, box: 20, history: 15, reachedHistory: 15 }],
+    [90, rooms, { screen: 10, box: 20, history: 30, page: 30, reachedHistory: 60 }],
+    // No history read yet: what reaches it asks for one, and the page takes it meanwhile.
+    [50, { ...rooms, history: 0 }, { screen: 10, box: 20, history: 0, page: 20, reachedHistory: 20 }],
+    [-25, rooms, { ...none, history: -25, reachedHistory: -25 }],
+    [-95, rooms, { screen: -10, box: -20, history: -30, page: -35, reachedHistory: -95 }],
+  ] as const;
+  for (const [distance, room, expected] of table) {
+    assert.deepEqual(shareSwipe(distance, room), expected, String(distance));
+  }
 });

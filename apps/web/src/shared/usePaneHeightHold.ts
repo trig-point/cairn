@@ -100,7 +100,9 @@ export function usePaneHeightHold(
     };
     const showLineInUse = (): void => {
       const scroller = pane.parentElement;
-      if (scroller === null || region.getAttribute("data-soft-keyboard") !== "open") {
+      // A reader up in history is not at the line in use, so output must not pull them back to it.
+      const readingHistory = pane.querySelector("[data-terminal-back-to-live]") !== null;
+      if (scroller === null || readingHistory || region.getAttribute("data-soft-keyboard") !== "open") {
         return;
       }
       const bottom = lineInUseBottom(pane);

@@ -406,7 +406,7 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
       createRoot: typeof import("react-dom/client").createRoot;
       createPageStory: typeof import("../src/app/pages/storySupport.tsx").createPageStory;
     }>;
-    const { storySendTransport } = await load("/src/app/pages/storySupport.tsx") as typeof import("../src/app/pages/storySupport.tsx");
+    const { storySendTransport, answeringRecentTransport } = await load("/src/app/pages/storySupport.tsx") as typeof import("../src/app/pages/storySupport.tsx");
     const { createTerminalTransport } = await load("/src/features/transport/terminals.ts") as typeof import("../src/features/transport/terminals.ts");
     const { FixtureFleetSource, createFixtureSnapshot } = await load("/src/shared/fleet/fixtureSource.ts") as typeof import("../src/shared/fleet/fixtureSource.ts");
     const { TerminalProvider } = await load("/src/shared/fleet/terminals.ts") as typeof import("../src/shared/fleet/terminals.ts");
@@ -440,6 +440,7 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
     const transport = createTerminalTransport((text: string) => {
       const message = JSON.parse(text) as Wire;
       if (message.type === "terminal.list.subscribe") listRequestId = message.requestId;
+      if (message.type === "terminal.recent.read") sent.push(message);
       return true;
     });
     transport.connect();
@@ -481,6 +482,10 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
     leases.receive({ type: "lease.granted", ...key, requestId: "claim-1", ownerId: "operator", epoch: 1, expiresAt: "2099-01-01T00:00:00.000Z" });
     createRoot(host).render(createElement(TerminalProvider, { value: transport.client }, createPageStory(path, "allLive", {
       fleetSource: source, leaseTransport: { store: leases, claimLease: () => false, releaseLease: () => false },
+      paneRecentTransport: answeringRecentTransport(() => {
+        sent.push({ type: "agent.recent", requestId: "" });
+        return { kind: "rows", text: "older\n", truncated: false };
+      }),
       // An agent's keys leave through the send path, not the pane's socket.
       sendTransport: { ...storySendTransport(), sendKeys: (...keys: unknown[]) => {
         sent.push({ type: "agent.keys", requestId: "", keys });
@@ -1108,6 +1113,54 @@ async function assertKeyFollowsComposedText(path: string): Promise<void> {
 void test("a key of the bar follows the text a phone keyboard is still composing, which goes out once", async () => {
   await assertKeyFollowsComposedText("/terminals/one");
   await assertKeyFollowsComposedText("/agents/session-invoice-retry");
+});
+
+/** One finger down the terminal, or a tap where `by` is zero. */
+async function swipe(page: Page, by: number): Promise<void> {
+  const box = await page.getByLabel("Terminal output").boundingBox();
+  assert.ok(box !== null);
+  const finger = await page.context().newCDPSession(page);
+  const x = box.x + box.width / 2;
+  const top = box.y + box.height / 4;
+  await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: top }] });
+  for (let step = 1; by !== 0 && step <= 4; step += 1) {
+    await finger.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: top + by * step / 4 }] });
+  }
+  await finger.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await finger.detach();
+}
+
+async function assertSwipeReadsOlderRows(path: string): Promise<void> {
+  const page = await mountTerminalPage(undefined, { path, touch: true });
+  if (path === "/terminals/one") {
+    await page.evaluate((row) => window.terminalPage.list(row), ROW);
+    await answerAttach(page, 1);
+  } else {
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
+    await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
+      epochReason: "resubscribe", geometry, data: Buffer.from("ready").toString("base64") });
+    await page.getByText("ready").first().waitFor();
+  }
+  const reads = () => page.evaluate(() => window.terminalPage.sent.filter((message) => message.type.includes(".recent")).length);
+  const field = page.locator(".xterm-helper-textarea");
+  const focused = () => field.evaluate((textarea) => textarea === document.activeElement);
+  await field.evaluate((textarea: HTMLTextAreaElement) => textarea.blur());
+  const before = await reads();
+  await swipe(page, 200);
+  await page.waitForFunction((count) => window.terminalPage.sent.filter((message) => message.type.includes(".recent")).length > count, before);
+  assert.equal(await reads(), before + 1, path);
+  assert.equal(await focused(), false, `${path}: a swipe opens no keyboard`);
+  assert.deepEqual(await textSent(page), [], path);
+  await swipe(page, 0);
+  await page.waitForFunction(() => document.activeElement?.classList.contains("xterm-helper-textarea") === true);
+  assert.equal(await reads(), before + 1, `${path}: a tap reads nothing`);
+  await page.close();
+}
+
+void test("a finger swipe down a terminal reads older output once on both pages, and a tap reads none", async () => {
+  await assertSwipeReadsOlderRows("/terminals/one");
+  await assertSwipeReadsOlderRows("/agents/session-invoice-retry");
 });
 
 void test("the kill dialog names no terminal while the only other terminal is still opening", async () => {

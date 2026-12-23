@@ -53,6 +53,7 @@ import {
   terminalKeysForHarness,
   type TerminalRowKey,
 } from "./keyRow.ts";
+import { watchSwipeScroll } from "./swipeScroll.ts";
 import { NO_COMPOSED_INPUT, trackComposedInput, type ComposedInput } from "./composedInput.ts";
 import { createPaneScrollback, SCROLLBACK_LINES, type PaneScrollback } from "./scrollback.ts";
 import { pageUpScrollRows, wheelScrollRows } from "./reducer.ts";
@@ -1040,7 +1041,20 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
         },
       });
       scrollbackRef.current = scrollback;
-      releaseScrollIntentRef.current = watchScrollIntent(terminalHost, () => createdTerminal.rows, (lines) => scrollback.scrollIntent(lines));
+      const intent = (lines: number): void => scrollback.scrollIntent(lines);
+      const releaseIntent = watchScrollIntent(terminalHost, () => createdTerminal.rows, intent);
+      const releaseSwipe = watchSwipeScroll(terminalHost, {
+        rows: () => createdTerminal.rows,
+        lines: () => {
+          const { viewportY, baseY } = createdTerminal.buffer.active;
+          return { above: viewportY, below: baseY - viewportY };
+        },
+        scroll: (lines) => createdTerminal.scrollLines(lines),
+      }, intent);
+      releaseScrollIntentRef.current = () => {
+        releaseIntent();
+        releaseSwipe();
+      };
     }
     if (createdTerminal !== undefined) {
       terminalClipboardRef.current = bindTerminalClipboard({
