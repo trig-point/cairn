@@ -39,6 +39,8 @@ herdr may restore panes without their agent names. If the machine looks empty, s
 
 ## Upgrade
 
+You can also update a member from the fleet page: under the machine's status, copy the **macOS** or **Windows** command and run it in a terminal on that member. It downloads the host's build and runs the installer for you.
+
 Download the new installer bundle and checksum, verify the bundle and unpack it as on the
 [macOS](macos.md#get-the-bootstrap) or [Windows](windows.md#get-the-bootstrap) page.
 Before you start, note what `cairn --version` shows, because [going back](reference.md#rollback) needs it.

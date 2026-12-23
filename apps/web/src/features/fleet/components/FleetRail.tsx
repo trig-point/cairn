@@ -10,6 +10,8 @@ import {
 import { railWidthBand, railWidthBounds, type RailWidthBand } from "../../../shared/railWidth.js";
 import { useRailEffectiveWidth } from "../../../shared/railEffectiveWidth.js";
 import { driftedMachines } from "../../../shared/fleet/harness.ts";
+import { updateCommands } from "../../../shared/fleet/updateCommand.ts";
+import { UpdateCairn } from "./UpdateCairn.tsx";
 import { fleetGroupExpansionId, groupAgents, rollupGroup, workingLanesStatus } from "../rollup.js";
 import {
   isReadyWithoutSession,
@@ -689,10 +691,12 @@ function renderFeedFoot(
   if (feedsToShow.length === 0) {
     return null;
   }
+  const hostFeed = machineFeeds.find((machineFeed) => machineFeed.isHost === true);
+  const lines = feedsToShow.map((machineFeed) => ({ machineFeed, commands: updateCommands(machineFeed, hostFeed) }));
 
   return (
     <footer className="fleet-rail__foot" aria-label="Machine feeds">
-      {feedsToShow.map((machineFeed) => {
+      {lines.map(({ machineFeed, commands }) => {
         const remedy = machineRemedyInstruction(machineFeed);
         const driftSummary = machineFeed.feed === "live" ? drifted.get(machineFeed.machine) : undefined;
         return (
@@ -708,9 +712,13 @@ function renderFeedFoot(
                 : ""}
               {remedy === null ? "" : ` · ${remedy}`}
             </span>
+            {commands === null ? null : <UpdateCairn commands={commands} />}
           </p>
         );
       })}
+      {lines.some(({ commands }) => commands !== null)
+        ? <p className="fleet-rail__foot-line">Download missing? Update the host, then copy again.</p>
+        : null}
     </footer>
   );
 }

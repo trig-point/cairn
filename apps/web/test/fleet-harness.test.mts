@@ -6,8 +6,9 @@ import { parseFragment, serializeOuter, type DefaultTreeAdapterTypes } from "par
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type { AgentFeedStatusMessage } from "@cairn/contract";
-import { type HarnessReport } from "@cairn/contract/fleet";
+import { classifyHarness, type HarnessReport } from "@cairn/contract/fleet";
 import { COPY_ORIGIN, HARNESS_FIELD_LABELS, HARNESS_REASON_LABELS, HARNESS_STATE_LABELS } from "../src/shared/fleet/harness.ts";
+import { updateCommands } from "../src/shared/fleet/updateCommand.ts";
 import { fleetSettingsView } from "../src/features/settings/fleet/model.ts";
 import type { FleetSettingsSectionProps } from "../src/features/settings/fleet/FleetSettingsSection.tsx";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
@@ -127,4 +128,30 @@ void test("Fleet shows the service reason beside the compared state", () => {
     drift: { ...allCurrent.drift, claudeCode: { state: "behind", reason: "service-sourced" } },
   });
   assert.match(harnessRow(markup, "Claude Code"), />Behind<.*2\.1\.296.*>Service reading</u);
+});
+
+void test("only a machine whose Cairn is behind gets both commands, each for the host's exact build", () => {
+  const release = (build: string, generation: number): HarnessReport => (
+    { ...report, cairn: { status: "read", value: { version: "0.1.0", build, generation } } }
+  );
+  const hostBuild = "a".repeat(40);
+  const bootstrapName = ["cairn-bootstrap-{build}", "tar", "gz"].join(".");
+  const older = release("b".repeat(40), 1289);
+  const commandsFor = (hostReport: HarnessReport, memberReport: HarnessReport) => updateCommands(
+    { machine: "member", feed: "live", since: null, harness: { report: memberReport, freshness: "current", drift: classifyHarness(hostReport, memberReport) } },
+    { machine: "host", isHost: true, feed: "live", since: null, harness: { report: hostReport, freshness: "current", drift: classifyHarness(hostReport, hostReport) } },
+    "https://downloads/build-{build}/" + bootstrapName,
+  );
+  const host = release(hostBuild, 1290);
+
+  const commands = commandsFor(host, older);
+  for (const command of [commands?.macos, commands?.windows]) {
+    assert.ok(command?.includes(`'https://downloads/build-${hostBuild}/cairn-bootstrap-${hostBuild}.tar.gz'`), command);
+    assert.ok(command?.includes(`cairn-bootstrap-${hostBuild}`));
+    assert.doesNotMatch(command ?? "", /\{build\}|--restart-herdr|--ref|--downloads/u);
+  }
+  assert.equal(commandsFor(host, host), null, "same build");
+  assert.equal(commandsFor(older, host), null, "ahead");
+  assert.equal(commandsFor(host, { ...host, claudeCode: { status: "read", value: { version: "2.0.0" } } }), null, "only another field differs");
+  assert.equal(commandsFor(release("v0.1.0", 1290), older), null, "host build is not a commit");
 });
