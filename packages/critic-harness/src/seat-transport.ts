@@ -163,7 +163,9 @@ function requestArguments(endpoint: string, protocol: string, headerFile: string
     "-q", "--silent", "--no-buffer", "--suppress-connect-headers", "--dump-header", "-",
     "--noproxy", "*", "--no-netrc", "--no-netrc-optional", "--proto", "=" + protocol, "--no-location", "--max-redirs", "0",
     "--globoff", "--connect-timeout", "10", "--header", "@" + headerFile,
-    ...(post ? ["--header", "Content-Type: application/json", "--data-binary", "@-"] : []), "--url", endpoint,
+    // The list read limits its own run, so it ends even when the process that started it is killed.
+    ...(post ? ["--header", "Content-Type: application/json", "--data-binary", "@-"] : ["--max-time", String(OWNER_CEILING_MS / 1000)]),
+    "--url", endpoint,
   ];
 }
 
