@@ -707,7 +707,8 @@ void test("one live agent's name links and shows its machine and state in both b
   await leave(page);
   await agentLink(page).tap();
   const compact = await agentBox(page).innerText();
-  for (const expected of ["lane-7", "working", "Studio", "working · 3m"]) assert.ok(compact.includes(expected), expected);
+  for (const expected of ["lane-7", "Studio", "working · 3m"]) assert.ok(compact.includes(expected), expected);
+  assert.equal(await agentBox(page).locator(".contents > span:nth-child(2)").textContent(), "working");
   assert.deepEqual([await agentBox(page).getAttribute("data-hover-box"), await openSize(page)], ["compact", [320, 142]]);
   await page.locator("[data-agent-popover] [data-hover-link]").click();
   await agentLink(page).click();
@@ -752,6 +753,13 @@ void test("an open box never moves to another agent when a name before it leaves
   await agentBox(page).waitFor();
   await setAgents(page, [BUILDER, SECOND]);
   assert.equal(await page.locator("[data-agent-popover][data-state=open]", { hasText: "lane-7" }).count(), 0);
+  await leave(page);
+  await rest(page, agentLink(page));
+  await agentBox(page).waitFor();
+  const cleared = "/agents/session-lane-7-cleared?node=studio";
+  await setAgents(page, [{ ...BUILDER, href: cleared }, SECOND]);
+  await detached();
+  assert.equal(await agentLink(page).getAttribute("href"), cleared);
 }, "Ask lane-7 and then lane-8.", undefined, [BUILDER, SECOND]));
 
 const AROUND_NAMES = [

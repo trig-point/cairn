@@ -72,7 +72,7 @@ type Attributes = ComponentProps<"a">;
 export function AgentLink({ source, name, attributes, children }: { source: TicketFactsSource; name: string; attributes: Attributes; children: ReactNode }): ReactNode {
   const agent = useContext(LinkableAgentsContext).get(name);
   if (agent === undefined) return children;
-  return <HoverLink attributes={{ ...attributes, href: agent.href, target: undefined }} href={agent.href} opens={agent} source={source} subject={{ kind: AGENT_KIND, reference: name, live: agentContent(agent) }}>{children}</HoverLink>;
+  return <HoverLink attributes={{ ...attributes, href: agent.href, target: undefined }} href={agent.href} key={agent.href} opens={agent} source={source} subject={{ kind: AGENT_KIND, reference: name, live: agentContent(agent) }}>{children}</HoverLink>;
 }
 
 /**
