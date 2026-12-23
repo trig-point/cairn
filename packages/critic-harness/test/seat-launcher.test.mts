@@ -1865,10 +1865,11 @@ const args = process.argv.slice(2);
 if (args[0] === "--version") console.log("codex-cli 0.172.0");
 else if (args.includes("login")) console.log("Logged in using ChatGPT");
 else if (args[0] === "debug") console.log(JSON.stringify({models:[{slug:"gpt-6.2-sol"}]}));
-else if (args[0] === "exec") process.stdin.resume().on("end", () => {
+else if (args[0] === "exec") require("node:stream/consumers").text(process.stdin).then(prompt => {
   const fs = require("node:fs");
-  fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(args));
-  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({review:${JSON.stringify(answer)}}));
+  const qualification = prompt.includes("Cairn gateway ready");
+  fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({ qualification, args }) + "\\n");
+  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: qualification ? "Cairn gateway ready" : ${JSON.stringify(answer)} }));
   console.log(JSON.stringify({type:"turn.completed"}));
 });
 else process.exitCode = 3;
@@ -1891,15 +1892,24 @@ else process.exitCode = 3;
       launcher: await approachLauncher(seat, repo, [], environment), processGate: gate, preparationGate: gate,
       unverifiedDrain: () => assert.fail("fixture did not drain") }),
   };
+  const failures: string[] = [];
   for (const [route, launch] of Object.entries(routes)) {
     rmSync(receipt, { force: true });
     const result = await launch();
-    assert.ok(existsSync(receipt), `${route}: ${JSON.stringify(result)}`);
-    const args = JSON.parse(readFileSync(receipt, "utf8")) as string[];
-    const given = (flag: string, value: string) => args.some((arg, index) => arg === flag && args[index + 1] === value);
-    assert.ok(given("-c", "agents.enabled=false"), `${route}: helper agents are on`);
-    assert.ok(given("--disable", "goals"), `${route}: goals are on`);
+    const status = "outcome" in result ? result.outcome.status : result.exitCode === 0 ? "reviewed" : result.reason;
+    if (status !== "reviewed") failures.push(`${route}: ${status}`);
+    const launches = existsSync(receipt) ? readFileSync(receipt, "utf8").trim().split("\n")
+      .map(line => JSON.parse(line) as { qualification: boolean; args: string[] }) : [];
+    const kinds = launches.map(entry => entry.qualification ? "qualification" : "review");
+    const expected = route === "gateway" ? ["qualification", "review"] : ["review"];
+    if (kinds.join() !== expected.join()) failures.push(`${route}: launched ${kinds.join() || "nothing"}`);
+    for (const [index, { args }] of launches.entries()) {
+      const given = (flag: string, value: string) => args.some((arg, at) => arg === flag && args[at + 1] === value);
+      if (!given("-c", "agents.enabled=false")) failures.push(`${route} ${kinds[index]}: helper agents are on`);
+      if (!given("--disable", "goals")) failures.push(`${route} ${kinds[index]}: goals are on`);
+    }
   }
+  assert.ok(failures.length === 0, failures.join("; "));
 });
 
 void test("keeps Codex credentials and refresh lock in the authoritative profile", { skip: process.platform === "win32" }, (context) => {
