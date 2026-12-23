@@ -85,6 +85,18 @@ export function usePaneHeightHold(
     baselineRef.current ??= { width: window.innerWidth, height: window.innerHeight };
     const baseline = baselineRef.current;
     let shownLine: number | undefined;
+    // A page too short for all its parts overflows, and its sticky key bar then lies over the terminal.
+    const clearKeyBar = (): void => {
+      const page = pageRef.current;
+      const barTop = page?.querySelector("[data-terminal-key-row]")?.getBoundingClientRect().top;
+      if (page === null || barTop === undefined) {
+        return;
+      }
+      const hidden = pane.getBoundingClientRect().top + lineInUseBottom(pane) - barTop;
+      if (hidden > 0) {
+        page.scrollTop += Math.ceil(hidden);
+      }
+    };
     const showLineInUse = (): void => {
       const scroller = pane.parentElement;
       if (scroller === null || region.getAttribute("data-soft-keyboard") !== "open") {
@@ -97,6 +109,7 @@ export function usePaneHeightHold(
         shownLine = top;
         scroller.scrollTop = top;
       }
+      clearKeyBar();
     };
     const update = (): void => {
       const measuredOpen = softKeyboardOpen(baseline, window.innerWidth, visibleHeight());
@@ -128,6 +141,8 @@ export function usePaneHeightHold(
     update();
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
     observer?.observe(region);
+    // The page's own height changes after this effect, when the style it returns is drawn.
+    if (pageRef.current !== null) observer?.observe(pageRef.current);
     // Output moves the cursor while the keyboard stays open.
     const output = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(showLineInUse);
     output?.observe(pane, { subtree: true, childList: true, attributes: true, attributeFilter: ["style"] });

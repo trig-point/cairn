@@ -334,6 +334,21 @@ function touchKeyRow(
 }
 
 /**
+ * Sends the text a soft keyboard is still composing, then ends the composition. xterm finalizes at
+ * once on a key event that is no composition key; the blur is what closes the keyboard's side.
+ */
+function endComposition(textarea: HTMLTextAreaElement | undefined, stickyCtrl: StickyCtrl): void {
+  if (textarea === undefined) {
+    return;
+  }
+  textarea.dispatchEvent(new KeyboardEvent("keydown"));
+  if (stickyCtrl.isComposing() && textarea.ownerDocument.activeElement === textarea) {
+    textarea.blur();
+    textarea.focus();
+  }
+}
+
+/**
  * Ctrl toggles its hold; any other key lets Ctrl go and sends xterm's bytes for the terminal's
  * cursor mode. With no terminal there is no mode to read, so the key is refused.
  */
@@ -348,6 +363,8 @@ function pressRowKey(
     stickyCtrl.toggle();
     return;
   }
+  // The text typed before the key goes out before it; a Ctrl held since before it stays for the key.
+  endComposition(terminal?.textarea, stickyCtrl);
   const ctrl = stickyCtrl.takeForRowKey();
   if (terminal === undefined) {
     refuse();

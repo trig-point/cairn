@@ -127,7 +127,7 @@ export function Shell({
 
   return (
     <div
-      className={`grid h-dvh w-full ${layoutRange === "desktop" ? "min-h-[36rem] " : ""}${shellRows} overflow-hidden bg-bg ${SAFE_AREA_PADDING} text-ink`}
+      className={`grid h-dvh w-full ${layoutRange === "desktop" ? "min-h-[36rem] has-[[data-soft-keyboard=open]]:min-h-0 " : ""}${shellRows} overflow-hidden bg-bg ${SAFE_AREA_PADDING} text-ink`}
       data-layout-range={layoutRange}
     >
       {showsFullScreen ? null : (

@@ -15,6 +15,8 @@ export interface StickyCtrl {
   readonly applyToTyped: (typed: string) => string;
   /** Whether Ctrl was held for a key from the row. Lets it go. */
   readonly takeForRowKey: () => boolean;
+  /** Whether the soft keyboard has a composition open. */
+  readonly isComposing: () => boolean;
   readonly compositionStarted: () => void;
   readonly compositionEnded: () => void;
 }
@@ -58,6 +60,7 @@ export function createStickyCtrl(onChange: (held: boolean) => void): StickyCtrl 
       release();
       return wasHeld;
     },
+    isComposing: () => composing,
     compositionStarted: () => {
       composing = true;
       // A composition opened after the tap is the input Ctrl is waiting for.

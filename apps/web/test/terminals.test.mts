@@ -969,7 +969,7 @@ const keyBarReading = (page: Page) => page.evaluate(() => {
 });
 
 /** Opens the keyboard over one page both ways, taps Enter under it, and closes it again. */
-async function assertKeyBarAboveKeyboard(path: string, screenName: string): Promise<void> {
+async function assertKeyBarAboveKeyboard(path: string, screenName: string, covered = 420): Promise<void> {
   const screen = LAYOUT_VIEWPORTS.find((candidate) => candidate.name === screenName);
   assert.ok(screen !== undefined, screenName);
   const { width, height } = screen;
@@ -995,7 +995,7 @@ async function assertKeyBarAboveKeyboard(path: string, screenName: string): Prom
   }
   // The shell's own bottom strip stands under the page on the wider screen.
   const rest = await page.locator("[data-terminal-key-row]").evaluate((bar) => bar.getBoundingClientRect().bottom);
-  const visible = height - 420;
+  const visible = height - covered;
   const barBottom = (at: number) => page.waitForFunction((edge) => Math.abs(
     (document.querySelector("[data-terminal-key-row]")?.getBoundingClientRect().bottom ?? 0) - edge) <= 1, at);
   const openAndClose = async (kind: "visual viewport" | "window"): Promise<void> => {
@@ -1043,6 +1043,48 @@ void test("the key bar stays above an open keyboard, on both pages and both Fold
   await assertKeyBarAboveKeyboard("/agents/session-invoice-retry", "phone-412x915");
   await assertKeyBarAboveKeyboard("/terminals/one", "inner-portrait-984x1092");
   await assertKeyBarAboveKeyboard("/agents/session-invoice-retry", "inner-portrait-984x1092");
+  // Too little room for the header, terminal and composer together, so the agent page itself overflows.
+  await assertKeyBarAboveKeyboard("/agents/session-invoice-retry", "phone-412x915", 700);
+});
+
+/** The text each send carried, in order, over either page's send path. */
+const textSent = (page: Page) => page.evaluate(() => window.terminalPage.sent.flatMap((message) => {
+  if (message.type === "terminal.keys") return [message.data as string];
+  return message.type === "agent.keys" ? [(message.keys as unknown[]).find((part) => typeof part === "string" && /^(?:ls|pwd|\r)$/u.test(part)) as string] : [];
+}));
+
+/** Composes text the way a phone keyboard does, then taps keys of the bar while it is still open. */
+async function assertKeyFollowsComposedText(path: string): Promise<void> {
+  const page = await mountTerminalPage(undefined, { path, touch: true });
+  if (path === "/terminals/one") {
+    await page.evaluate((row) => window.terminalPage.list(row), ROW);
+    await answerAttach(page, 1);
+  } else {
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
+    await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
+      epochReason: "resubscribe", geometry, data: Buffer.from("ready").toString("base64") });
+    await page.getByText("ready").first().waitFor();
+  }
+  const field = page.locator(".xterm-helper-textarea");
+  await field.focus();
+  const keyboard = await page.context().newCDPSession(page);
+  const compose = (text: string) => keyboard.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+  const enter = page.locator('[data-terminal-key="enter"]');
+  await compose("ls");
+  await enter.tap();
+  await compose("pwd");
+  await enter.tap();
+  await enter.tap();
+  await page.waitForFunction(() => JSON.stringify(window.terminalPage.sent).split('"\\r"').length > 3);
+  assert.deepEqual(await textSent(page), ["ls", "\r", "pwd", "\r", "\r"], path);
+  assert.equal(await field.evaluate((textarea) => textarea === document.activeElement), true, path);
+  await page.close();
+}
+
+void test("a key of the bar follows the text a phone keyboard is still composing, which goes out once", async () => {
+  await assertKeyFollowsComposedText("/terminals/one");
+  await assertKeyFollowsComposedText("/agents/session-invoice-retry");
 });
 
 void test("the kill dialog names no terminal while the only other terminal is still opening", async () => {
