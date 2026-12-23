@@ -351,6 +351,7 @@ export type FleetConnectorOptions = Readonly<{
   agentCliPresence?: () => AgentCliPresence | undefined;
   probeAgentCliPresence?: ActionExecutorOptions["probeAgentCliPresence"];
   probeAgentSignedOut?: ActionExecutorOptions["probeAgentSignedOut"];
+  probeClaudeNeverOpened?: ActionExecutorOptions["probeClaudeNeverOpened"];
   /** Each CLI's launch route, read at every hello and heartbeat; if absent, it sends none. */
   launchRoutes?: () => LaunchRoutes;
   managedRoutes?: () => ManagedRoutes;
@@ -448,11 +449,12 @@ function startAttemptOptions(options: FleetConnectorOptions): Pick<ActionExecuto
   return root === undefined ? {} : { startAttempts: new StartAttempts(root, options.credential.nodeId) };
 }
 
-function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "agentCliPresence" | "probeAgentCliPresence" | "probeAgentSignedOut"> {
+function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "agentCliPresence" | "probeAgentCliPresence" | "probeAgentSignedOut" | "probeClaudeNeverOpened"> {
   return {
     ...(options.agentCliPresence === undefined ? {} : { agentCliPresence: options.agentCliPresence }),
     ...(options.probeAgentCliPresence === undefined ? {} : { probeAgentCliPresence: options.probeAgentCliPresence }),
     ...(options.probeAgentSignedOut === undefined ? {} : { probeAgentSignedOut: options.probeAgentSignedOut }),
+    ...(options.probeClaudeNeverOpened === undefined ? {} : { probeClaudeNeverOpened: options.probeClaudeNeverOpened }),
   };
 }
 

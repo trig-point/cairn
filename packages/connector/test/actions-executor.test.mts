@@ -351,7 +351,7 @@ function actionWorld(
     ...(options.omitAgentPresence === true ? {} : { agentCliPresence: options.agentCliPresence ?? (() => ({ claude: "present", codex: "present", muse: "present" } as const)) }),
     ...(options.probeAgentCliPresence === undefined ? {} : { probeAgentCliPresence: options.probeAgentCliPresence }),
     ...(options.probeAgentSignedOut === undefined ? {} : { probeAgentSignedOut: options.probeAgentSignedOut }),
-    ...(options.probeClaudeNeverOpened === undefined ? {} : { probeClaudeNeverOpened: options.probeClaudeNeverOpened }),
+    probeClaudeNeverOpened: options.probeClaudeNeverOpened ?? (() => Promise.resolve(false)),
     isAdmittedLink: options.isAdmittedLink,
     ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
     ...(options.wallClock === undefined ? {} : { wallClock: options.wallClock }),
