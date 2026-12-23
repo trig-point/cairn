@@ -2,9 +2,9 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 ## Order of work
 
-1. **Finish the Gemini balancer:** 4.22.
-2. **Antigravity starts on each machine's own login:** 6.3, 6.4, 6.5. First check on a real lane what already works, then build only what is missing.
-3. **Subscription accounts in Settings:** 7.22, then 7.1, 7.23, 7.2, 7.4, 7.3 and 7.5.
+1. **Finish the Gemini balancer:** 4.36, before Gemini is turned on in the live gateway. Then 4.37.
+2. **Antigravity starts on each machine's own login:** 6.3. The rest was already delivered.
+3. **Subscription accounts in Settings:** 7.1, then 7.23, 7.2, 7.4, 7.3 and 7.5.
 4. **The gateway's local ports and machine defaults:** 4.28, 4.29, 4.33.
 5. **Other OpenAI-compatible endpoints:** 9.1 and 9.2.
 
@@ -140,7 +140,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Decision 3 offers both. Today a configured Gemini gateway takes every managed Antigravity start and then refuses it. This lands before the installer accepts Gemini.
 
-- [ ] 4.22 The installer and setup accept `gemini` as a gateway kind, and a later upgrade keeps it (CAI-6558)
+- [x] 4.22 The installer and setup accept `gemini` as a gateway kind, and a later upgrade keeps it (CAI-6558, cairn #407 merged, 0715a7ded)
 
   Last of this group. The refusal stays until 4.18 to 4.21 and 4.25 are in. Turning Gemini on in the live fleet is a separate operator step.
 
@@ -191,6 +191,14 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 - [x] 4.35 The Gemini gateway's helper image runs on arm64 and x86_64 machines (CAI-6696, cairn #413 merged, d602885b6)
 
   Comes before Gemini is turned on in the live fleet. The pinned image is for arm64 only, so Gemini setup fails on jetragon. Pin a digest that lists both.
+
+- [ ] 4.36 Setup finishes a Gemini gateway that an install left half done, and accepts a gateway with only Gemini (CAI-6713)
+
+  Starts after 4.22, and comes before Gemini is turned on in the live fleet. Both cases stop setup today. Nothing is lost, and running the host install again finishes the first one.
+
+- [ ] 4.37 Remove the host's record of which members can parse Gemini (CAI-6714)
+
+  Starts after 4.22, which left it without a reader.
 
 ## 5. Muse lanes
 
@@ -334,9 +342,9 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Waits until somebody sees the page go blank for a moment. The earliest cutoff blanks both providers, whether it is a provider's reading or one quota window. 7.1 changes the snapshot and leaves this as it is.
 
-- [ ] 7.22 The director reads every account's usage through an MCP tool (CAI-6699)
+- [x] 7.22 The director reads every account's usage through an MCP tool (CAI-6699, cairn #418 merged, 0a632dfb3)
 
-  Waits for CAI-6660, which adds the director's first tools to Cairn's MCP server. One read-only tool returns the same snapshot as `cairn usage --json`. It comes before 7.1, so that the sign-in state ships with a tool.
+  One read-only tool returns the same snapshot as `cairn usage --json`. It comes before 7.1, so that the sign-in state ships with a tool.
 
 - [ ] 7.23 Settings lists the gateway's Claude and Codex accounts on their provider rows (CAI-6700)
 
@@ -432,6 +440,8 @@ Their numbers are not used again.
     { "task": "4.33", "ticket": "CAI-2414", "noPr": "OPS", "dependsOn": ["4.28", "4.29"], "complexity": "judgment", "gate": "none" },
     { "task": "4.34", "ticket": "CAI-6633", "noPr": null, "dependsOn": ["10.2"], "complexity": "standard", "gate": "none" },
     { "task": "4.35", "ticket": "CAI-6696", "noPr": null, "dependsOn": ["4.19"], "complexity": "standard", "gate": "none" },
+    { "task": "4.36", "ticket": "CAI-6713", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
+    { "task": "4.37", "ticket": "CAI-6714", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
