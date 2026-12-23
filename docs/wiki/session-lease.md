@@ -27,7 +27,7 @@ chat before sending it again.
 ## When a lease ends
 
 A page you have left keeps the agent for at most a minute, or longer while that agent is restarting.
-If `cairn lane stop` reads `Open in Cairn Web. Leave that page, then retry in a minute.`, do that.
+If `cairn lane stop` reads `Open or restarting in Cairn Web. Retry a minute after that ends.`, do that.
 
 A lease also ends when its session leaves the feed: the pane closes, the agent is killed, or a new
 session replaces it in the same pane, for example after `/clear`. The sidecar releases it and
