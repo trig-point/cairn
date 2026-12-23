@@ -148,7 +148,7 @@ export class TurnCompletions {
     // A list with no listener or sequence evidence, or a row with no deliverable notice, leaves restored rows for a later list.
     const compareRestored = live && sequenceEvidence;
     for (const row of rows) {
-      const finish = this.applyRow(machine, row, compareRestored);
+      const finish = this.applyRow(machine, row, rows, compareRestored);
       if (finish !== undefined) completed.add(row.key);
       if (finish === "recovered") recovered.add(row.key);
     }
@@ -179,16 +179,18 @@ export class TurnCompletions {
     return machine;
   }
 
-  private applyRow(machine: MachineTurns, row: TurnRow, compareRestored: boolean): "live" | "recovered" | undefined {
+  private applyRow(machine: MachineTurns, row: TurnRow, rows: readonly TurnRow[], compareRestored: boolean): "live" | "recovered" | undefined {
     const agent = machine.agents.get(row.key);
-    // A new terminal is a new process: a resume after a Herdr restart has finished nothing yet.
-    if (agent === undefined || (agent.terminalId !== undefined && agent.terminalId !== row.terminalId)) {
+    // A resume in a new terminal has finished nothing yet. A second terminal on the same session is not one:
+    // the record starts again only once its own terminal stops listing the session.
+    const replaced = agent?.terminalId !== undefined && !rows.some(other => other.key === row.key && other.terminalId === agent.terminalId);
+    if (agent === undefined || replaced) {
       machine.agents.set(row.key, { terminalId: row.terminalId, completionSeq: row.completionSeq, stateSeq: row.stateSeq, status: row.status, sawWorking: working(row.status),
         ranTurn: row.hasSession && row.status === "working", hasSession: row.hasSession, restored: false });
       machine.dirty.add(row.key);
       return undefined;
     }
-    agent.terminalId = row.terminalId;
+    agent.terminalId ??= row.terminalId;
     const before = persisted(agent);
     const gainedSession = row.hasSession && !agent.hasSession;
     agent.hasSession = row.hasSession;

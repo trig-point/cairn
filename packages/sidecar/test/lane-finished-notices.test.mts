@@ -187,6 +187,36 @@ void test("an agent that comes back in a new terminal sends no notice until it f
   } finally { live.close(); }
 });
 
+const otherTerminal = { ...lane, name: "agent-lane-two", pane_id: "pane-lane-two", terminal_id: "terminal-lane-two" };
+
+void test("one session open in two terminals sends four notices for two turns, one per terminal each, in either row order", () => {
+  const second = UNREPORTED.replace("agent-lane ", "agent-lane-two ");
+  for (const reversed of [false, true]) {
+    const live = world();
+    try {
+      const list = (step: Step): void => {
+        const rows = [{ ...lane, ...step }, { ...otherTerminal, ...busy }];
+        live.laneSource.emit(agentList(reversed ? rows.toReversed() : rows));
+      };
+      list(busy); list(turn(40)); list(turn(40)); list(turn(42));
+      assert.deepEqual(live.texts().toSorted(), [UNREPORTED, UNREPORTED, second, second], `reversed: ${reversed}`);
+    } finally { live.close(); }
+  }
+});
+
+void test("one of a session's two terminals goes while the other works on: its turn sends one notice, when it ends", () => {
+  for (const [name, stays] of [["the second goes", lane], ["the first goes", otherTerminal]] as const) {
+    const live = world();
+    try {
+      live.laneSource.emit(agentList([{ ...lane, ...busy }, { ...otherTerminal, ...busy }]));
+      live.laneSource.emit(agentList([{ ...stays, ...busy }]));
+      assert.deepEqual(live.texts(), [], name);
+      live.laneSource.emit(agentList([{ ...stays, ...done(40) }]));
+      assert.equal(live.texts().length, 1, name);
+    } finally { live.close(); }
+  }
+});
+
 void test("a reconnect to a Herdr 0.9.1 list without completion_seq reads the 0.9.1 fallback", () => {
   const live = world();
   try {
