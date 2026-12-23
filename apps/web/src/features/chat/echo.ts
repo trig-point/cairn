@@ -1,16 +1,10 @@
+import type { ChatSentPrompt } from "@cairn/chat-view/chatTypes";
 import type { TranscriptItem } from "./merge.ts";
 import type { TranscriptReadMessage } from "@cairn/contract";
 import { CHAT_HISTORY_ITEM_CAP } from "./controller.ts";
 import { isSlashPrompt } from "@cairn/contract";
 
-/** A prompt the composer sent, as the chat echoes it until the session records it. */
-export interface ChatSentPrompt {
-  readonly sendId: string;
-  readonly text: string;
-  /** The browser's clock at the send, ISO 8601. */
-  readonly sentAt: string;
-  readonly statusLabel?: "Not sent" | "Not confirmed";
-}
+export type { ChatSentPrompt };
 
 /** The send fields the chat reads, so the chat does not depend on the send feature's own types. */
 interface SendRecordFields {
