@@ -974,3 +974,15 @@ void test("CAI-3269: the launcher step records the bin folder, the launcher file
   for (const stage of stages) { assert.match(basename(stage.path!), /^\.cairn-archive-[a-f0-9]{8}$/u); assert.equal(stage.ownership, "created"); assert.equal(existsSync(stage.path!), false); }
   assert.deepEqual(rows().filter(row => row.path !== undefined && !stages.some(stage => stage.path === row.path)), first.filter(row => row.path !== undefined && !row.path.includes(".cairn-archive-")));
 });
+
+void test("bootstrap publishes the launchers when setup exits 5 for agents left out, and on no other failure", async context => {
+  for (const code of [5, 4]) {
+    // The fixture binary stands in for the staged CLI's setup run.
+    const { runtime } = artifactFixture(context, () => {}, `process.exitCode = ${String(code)};`);
+    const run: typeof runtime.run = (command, args, interactive, timeout, cwd, environment) =>
+      runtime.run(command, args, interactive, timeout, cwd, { ...runtime.environment, ...environment });
+    assert.equal(await prepareCheckout({ ...runtime, run, print: () => undefined }, { ref: "8".repeat(40), setupArguments: [] }), code);
+    const bin = runtime.platform === "win32" ? join(dirname(runtime.tools), "bin") : join(runtime.home, ".local", "bin");
+    assert.equal(existsSync(join(bin, "cairn.mjs")), code === 5);
+  }
+});

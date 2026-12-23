@@ -3,7 +3,6 @@ import { resolveConfigFilePath } from "@cairn/contract/config";
 import type { MemberInstallRequest } from "./member-install-types.ts";
 import { parseEffectiveMemberConfigText } from "./member-config-render.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
-import { herdrManualResume } from "./install-herdr-lanes.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
 import { SETUP_RESTART_STEP_CEILING_MS } from "./setup-restart-ceiling.ts";
 import { createSetupReadinessSteps, setupReadinessSelection } from "./setup-readiness.ts";
@@ -11,7 +10,7 @@ import { createSetupGatewaySignIn } from "./setup-gateway-sign-in.ts";
 import { createSetupMemberRuntime, type SetupMemberRuntime } from "./setup-member-runtime.ts";
 import type { SetupRuntimeChoice } from "./setup-gateway-runtime.ts";
 import { HumanStepRequired } from "./setup-handoffs.ts";
-import { HerdrResumeIncomplete, SetupStepFailed, setupCommandName, setupInstallFailure } from "./setup-types.ts";
+import { SetupStepFailed, setupCommandName, setupInstallFailure } from "./setup-types.ts";
 
 // Old snapshot trees reach tens of gigabytes, so removal needs longer than the default step ceiling.
 const LEGACY_SNAPSHOT_REMOVAL_MILLISECONDS = 30 * 60_000;
@@ -111,8 +110,6 @@ export function setupMemberSteps(options: {
         outcome = await gateway.run(context, signal, handoffs);
       }
       if (!options.interactive && outcome.status === "refused" && outcome.gatewayKind === "sign-in-required") throw new HumanStepRequired("Sign in to the model gateway in a terminal.");
-      const manual = herdrManualResume(outcome.herdrResume);
-      if (manual !== undefined) throw new HerdrResumeIncomplete(outcome.status === "refused" ? `${outcome.reason} ${manual}` : manual);
       if (outcome.status !== "written") throw setupInstallFailure(outcome, command);
     },
   };

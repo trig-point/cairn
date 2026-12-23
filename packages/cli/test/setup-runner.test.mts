@@ -20,7 +20,7 @@ import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import type { SetupMemberRuntime } from "../src/setup-member-runtime.ts";
 import type { SetupCheck, SetupStep, SetupResult } from "../src/setup-runner.ts";
 import { memberHandoffPath } from "../src/member-handoff-guard.ts";
-import { HerdrResumeIncomplete, HostLauncherUpdateFailed, SetupStepFailed } from "../src/setup-types.ts";
+import { HostLauncherUpdateFailed, SetupStepFailed } from "../src/setup-types.ts";
 import { SetupToolConflict } from "../src/setup-tool-spec.ts";
 import { ConfigResolutionError } from "@cairn/contract/config";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
@@ -105,13 +105,6 @@ await test("setup reports a failed launcher refresh even if another writer repai
   const action = () => Promise.reject(new HostLauncherUpdateFailed("Cannot update the Cairn launcher."));
   const result = await runSetupSteps([{ ...step(absent, action), check: () => Promise.resolve(++checks === 1 ? absent : done) }], input, quiet);
   assert.deepEqual([result.exitCode, result.check?.state, result.reason], [1, "unknown", "Cannot update the Cairn launcher."]);
-});
-await test("setup fails when agents were left out although the step reads back done", async context => {
-  const input = await fixture(context);
-  let checks = 0;
-  const action = () => Promise.reject(new HerdrResumeIncomplete("2 agents need a manual resume."));
-  const result = await runSetupSteps([{ ...step(absent, action), check: () => Promise.resolve(++checks === 1 ? absent : done) }], input, quiet);
-  assert.deepEqual([result.exitCode, result.reason], [1, "2 agents need a manual resume."]);
 });
 await test("gateway sign-in stops without a read-back on an unconfirmed record write", async (context) => {
   const input = await fixture(context);

@@ -1,3 +1,4 @@
+import type { HerdrResumeIssue } from "./install-shared-types.ts";
 import { join, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { lookup } from "node:dns/promises";
@@ -17,13 +18,13 @@ import { runModelGatewayLoginCommand } from "./commands.ts";
 import { checkSetupGateway, setupGatewayTools, type SetupDockerContext } from "./setup-gateway-runtime.ts";
 import { gatewaySignInCompletionCheck } from "./setup-gateway.ts";
 import { prepareHostInstallConfig, runInstall } from "./install.ts";
-import { herdrManualResume, herdrResumeLines } from "./install-herdr-lanes.ts";
+import { herdrResumeLines } from "./install-herdr-lanes.ts";
 import type { HostInstallContext, HostInstallRequest } from "./install-types.ts";
 import type { InstallRecord } from "./host-install-record.ts";
 import { setupHostnames, type SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupCheck } from "./setup-runner.ts";
 import type { SetupHostRuntime, HostReachabilityCheck } from "./setup-host-types.ts";
-import { HerdrResumeIncomplete, publicSetupFailureReason, setupCommandName, setupInstallFailure } from "./setup-types.ts";
+import { publicSetupFailureReason, setupCommandName, setupInstallFailure } from "./setup-types.ts";
 import { bindInstallProgress, installWait, timeInstallOperation } from "./install-progress.ts";
 import { createSetupCommandRunner, createSetupCliResolver } from "./setup-command-runner.ts";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
@@ -140,7 +141,7 @@ export async function checkSetupHostConfig(request: HostInstallRequest, context:
   } catch (error) { return legacyConflict(error) ? conflict(LEGACY_CORPUS_CHANGED) : { state: "unknown", reason: publicSetupFailureReason(error, "Cannot verify the host config.") }; }
 }
 
-type HostSetupContext = SetupDockerContext & Readonly<{ deferLauncher?: boolean }>;
+type HostSetupContext = SetupDockerContext & Readonly<{ deferLauncher?: boolean; herdrResume?: HerdrResumeIssue[] }>;
 
 async function checkInstalledLauncher(services: Promise<SetupCheck>, { platform, environment, repositoryRoot, deferLauncher }: HostSetupContext, nodeId: string): Promise<SetupCheck> {
   const reading = await services;
@@ -248,7 +249,7 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
     return { hostAdmission: { command: async (program, args, input) => {
       const result = await captureLoggedToolProcess(toolContext, program, args, context.environment, input === undefined ? {} : { input });
       return { code: result.exitCode, stdout: result.stdout, stderr: result.stderr };
-    } }, host: { ...installContext.host, runTool, resolveCli: createSetupCliResolver(toolContext, context.answers.agents), windowsTokenRunner: runTool,
+    } }, host: { ...installContext.host, signal, ...(context.herdrResume === undefined ? {} : { herdrResume: context.herdrResume }), runTool, resolveCli: createSetupCliResolver(toolContext, context.answers.agents), windowsTokenRunner: runTool,
       keyRunner: args => runTool("ssh-keygen", args) } };
   };
   const install: SetupHostRuntime["install"] = async (request, ready, signal, phases) => {
@@ -261,8 +262,6 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
       herdrResumeLines(outcome.herdrResume).forEach(printInstall);
       if (local && written) proof = gatewaySignInCompletionCheck({ exitCode: 0, lines: completions });
       signal.throwIfAborted();
-      const manual = herdrManualResume(outcome.herdrResume);
-      if (manual !== undefined) throw new HerdrResumeIncomplete(written ? manual : `${outcome.status === "refused" ? outcome.reason : "Host install failed."} ${manual}`);
       if (!written) throw setupInstallFailure(outcome, setupCommandName(context.platform, context.deferLauncher));
   };
   return {

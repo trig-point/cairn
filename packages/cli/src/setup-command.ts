@@ -1,3 +1,5 @@
+import { herdrManualResume } from "./install-herdr-lanes.ts";
+import type { HerdrResumeIssue } from "./install-shared-types.ts";
 import { preflightCorpusHome } from "@cairn/contract/corpus-home-policy";
 import { requireNoMemberHandoff, setupAdmissionWaiting } from "./member-handoff-guard.ts";
 import { checkSetupPrerequisites } from "./setup-prerequisite-runtime.ts";
@@ -18,7 +20,7 @@ import { dirname, join } from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { readMachineName, readReleaseBuild, type ConfigEnvironment } from "@cairn/contract/config";
-import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY } from "@cairn/contract/config-values";
+import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, HERDR_MANUAL_RESUME_EXIT_CODE } from "@cairn/contract/config-values";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { missingPrerequisite, readSetupParts, setupInvocationSteps, SETUP_PARTS, type PartStamp, type PartStep, type RunnablePart, type SetupPart } from "./setup-parts.ts";
 import { resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
@@ -482,6 +484,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     let succeeded = false;
     let retryGateway = false;
     let gatewayHint = false;
+    const herdrResume: HerdrResumeIssue[] = [];
     try {
     const selection = options.adopted !== undefined ? { answers: options.adopted, confirmed: true, machineName: undefined } : await withOutsideCommands(options,
       () => confirmSetupAnswers(values, previous, joined, { ...options, printAdmitLine: values["print-admit-line"] === true, hostOnly: part === "connect", addGateway: values["add-gateway"] === true }, prompt, signal, cloudQuestions),
@@ -505,19 +508,22 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     const steps = invocationSteps(part, () => defaultSetupSteps(part, answers, { ...options, printAdmitLine: values["print-admit-line"] === true, restartHerdr: values["restart-herdr"] === true }, flow, interactive, suspendQuestions, printJoin, legacySetup), options, legacySetup);
     const result = await asReceiptRun(receiptSite(options.environment, options.platform, "setup"), folders, () => runSetupSteps([pinnedNodeStep(), saveCompleteAnswers(answers, previous, machineName, options.print,
       part !== "agents" && options.adopted === undefined && options.steps === undefined && options.partSteps === undefined), ...steps], {
-      answers, environment: options.environment, platform: options.platform, repositoryRoot: options.repositoryRoot,
+      answers, herdrResume, environment: options.environment, platform: options.platform, repositoryRoot: options.repositoryRoot,
     }, { heldLock, mode: values.answers === undefined ? "interactive" : "answers", signal, print: options.print, suspendQuestions,
       ...setupRunPresentation(options, interactive, setupTiming) }));
     succeeded = result.exitCode === 0;
     // The success line depends on both the part record and the receipt.
-    if (succeeded && canPrintSetupComplete(part, options, legacySetup)) options.print("Setup complete.");
+    const leftOut = herdrManualResume(herdrResume) !== undefined;
+    if (succeeded && !leftOut && canPrintSetupComplete(part, options, legacySetup)) options.print("Setup complete.");
     printSetupResult(result.exitCode, answers, options.print, part, printJoin);
     retryGateway = !succeeded && result.stepId === "host-gateway";
     gatewayHint = succeeded && part === undefined && previous?.role === "host" && answers.role === "host" && answers.destination.modelGatewayMachine === null;
-    return result.exitCode;
+    return succeeded && leftOut ? HERDR_MANUAL_RESUME_EXIT_CODE : result.exitCode;
     } finally {
       printSetupCleanup(cloudflare.dispose(succeeded, setupCommandName(options.platform, options.bootstrap, "setup")), options, retryGateway);
       if (gatewayHint) options.print("No model gateway. To add one: cairn setup --add-gateway");
+      const manual = herdrManualResume(herdrResume);
+      if (manual !== undefined) options.print(manual);
     }
 }
 function setupRunPresentation(options: SetupCommandOptions, interactive: boolean, timing: SetupOptions["timing"]): SetupOptions {

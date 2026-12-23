@@ -232,7 +232,10 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
     if (error instanceof ConfigPublicationError) return withHerdrResume(checkingHostConfigFailure(error), attempt.resumeIssues);
     herdrResumeLines(attempt.resumeIssues).forEach(line => (context.warn ?? context.print)?.(line));
     throw error;
-  } finally { lock.lock.release(); }
+  } finally {
+    context.herdrResume?.push(...attempt.resumeIssues);
+    lock.lock.release();
+  }
 }
 
 async function readRecordOrUndefined(path: string): Promise<InstallRecord | undefined> {

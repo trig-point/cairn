@@ -66,12 +66,19 @@ await test("Windows launcher ownership survives a differently cased LOCALAPPDATA
   assert.ok(hashes[join(environment.LOCALAPPDATA, "Cairn", "bin", "cairn.mjs")]?.includes(digest(await readFile(script, "utf8"))));
 });
 
-await test("host setup fails with the number of agents its install left out", options, async context => {
+await test("cancelling host setup reaches the install that is waiting for Herdr", options, async context => {
   const { root, environment } = await staleLauncher(context);
+  const controller = new AbortController();
+  let cancelled: boolean | undefined;
+  // The install operation stands in for runInstall, the boundary at which setup hands its signal over.
   const runtime = createSetupHostRuntime({ answers, environment, docker: ABSENT_DOCKER, platform: "win32", repositoryRoot: root }, () => undefined, {
-    install: () => Promise.resolve({ status: "written", configPath: "config.json", role: "host", nodeId: answers.nodeId,
-      herdrResume: [{ status: "unconfirmed", paneId: "w1:p1", name: "worker", reason: "Restored shell unconfirmed" }] }) });
-  await assert.rejects(runtime.install(setupHostRequest(answers, cloud), () => undefined, signal), { message: "1 agent needs a manual resume." });
+    install: (_request, installation) => {
+      controller.abort();
+      cancelled = installation.host?.signal?.aborted;
+      return Promise.resolve({ status: "written", configPath: "config.json", role: "host", nodeId: answers.nodeId });
+    } });
+  await assert.rejects(runtime.install(setupHostRequest(answers, cloud), () => undefined, controller.signal), { name: "AbortError" });
+  assert.equal(cancelled, true);
 });
 
 await test("Windows setup retries a stale launcher even when host services are ready", options, async context => {

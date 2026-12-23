@@ -1,9 +1,9 @@
 import type { InstallOutcome } from "./install-types.ts";
-import { herdrManualResume, herdrResumeLines } from "./install-herdr-lanes.ts";
+import { herdrResumeLines } from "./install-herdr-lanes.ts";
 import type { SetupCheck, SetupContext, SetupStep } from "./setup-runner.ts";
 import { SETUP_RESTART_STEP_CEILING_MS } from "./setup-restart-ceiling.ts";
 import { HumanStepRequired, type SetupHandoffs } from "./setup-handoffs.ts";
-import { HerdrResumeIncomplete, SetupStepFailed, setupCommandName, setupInstallFailure } from "./setup-types.ts";
+import { SetupStepFailed, setupCommandName, setupInstallFailure } from "./setup-types.ts";
 
 export function createSetupGatewaySignIn<Answers>(options: {
   print: (line: string) => void;
@@ -29,6 +29,7 @@ export function createSetupGatewaySignIn<Answers>(options: {
       // The install asks the person to start and finish each sign-in.
       const result = await (options.interactive && handoffs?.waitOnPerson !== undefined ? handoffs.waitOnPerson(install) : install());
       herdrResumeLines(result.herdrResume).forEach(options.print);
+      context.herdrResume?.push(...result.herdrResume ?? []);
       signal.throwIfAborted();
       completed = observed && result.status === "written";
       return result;
@@ -45,8 +46,6 @@ export function createSetupGatewaySignIn<Answers>(options: {
     action: async (context, handoffs, signal) => {
       if (!options.interactive) throw new HumanStepRequired("Sign in to the model gateway in a terminal.");
       const result = await run(context, signal, handoffs);
-      const manual = herdrManualResume(result.herdrResume);
-      if (manual !== undefined) throw new HerdrResumeIncomplete(manual);
       if (result.status !== "written") throw setupInstallFailure(result, setupCommandName(context.platform, options.bootstrap));
       if (!completed) throw new SetupStepFailed("Gateway sign-in incomplete.");
     },

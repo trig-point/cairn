@@ -1,3 +1,4 @@
+import { HERDR_MANUAL_RESUME_EXIT_CODE } from "@cairn/contract/config-values";
 import { describeInstallOutcome, type InstallOutcome } from "./install.ts";
 import { codedReason } from "./herdr-consent-text.ts";
 import type { CheckedHostInstall } from "./install-shared-types.ts";
@@ -17,5 +18,5 @@ export function installCommandResult(outcome: InstallOutcome | CheckedHostInstal
   if (outcome.claudeRegistrationFailed === true) return { exitCode: retry === undefined ? 4 : 3, stdout: "",
     stderr: `Install written; Claude registration failed.\n${notice}${resumes}` };
   if (retry !== undefined) return { exitCode: 3, stdout: "", stderr: `Plane applied and ready. ${notice}${resumes}` };
-  return { exitCode: resumes === "" ? 0 : 5, stdout: `${describeInstallOutcome(outcome)}\n`, stderr: resumes };
+  return { exitCode: resumes === "" ? 0 : HERDR_MANUAL_RESUME_EXIT_CODE, stdout: `${describeInstallOutcome(outcome)}\n`, stderr: resumes };
 }

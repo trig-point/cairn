@@ -270,7 +270,8 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     }
     if (terminalId === undefined) {
       context.print?.("Once Herdr answers, replace <terminal ID> below with terminal_id from this command:");
-      context.print?.(shellCommandLine(context.platform, ["herdr", "pane", "get", target.paneId]));
+      const session = config.daemon.session === undefined ? [] : ["--session", config.daemon.session];
+      context.print?.(shellCommandLine(context.platform, ["herdr", ...session, "pane", "get", target.paneId]));
     }
     context.print?.("Run from another terminal with the restored pane at a shell prompt.");
     context.print?.(shellCommandLine(context.platform, [
