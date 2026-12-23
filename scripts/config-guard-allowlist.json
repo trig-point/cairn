@@ -185,6 +185,18 @@
     ]
   ],
   [
+    "packages\u002fsidecar\u002fsrc\u002fticket\u002findex\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "agent.ticket.set"
+        ],
+        "reason": "AgentTicketHandler.handle dispatches the agent.ticket.set protocol action, not a network hostname."
+      }
+    ]
+  ],
+  [
     "packages\u002fjourneys\u002fsupport\u002fharness\u002emts",
     [
       {

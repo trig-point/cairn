@@ -789,7 +789,7 @@ export class LinearDriver implements TrackerDriver {
    * Reads each issue's PR links from every attachment page, generic attachments included. Linear keeps no change
    * time for an issue's attachment set (a removal leaves no row), so the source time is the store's null.
    */
-  async readLinks(issueIds: readonly string[], signal: AbortSignal): Promise<LinkReads> {
+  async readLinks(issueIds: readonly string[], signal: AbortSignal, keepReserve = false): Promise<LinkReads> {
     const results = new Map<string, RefreshResult<"links">>();
     const failed = (error: unknown): RefreshResult<"links"> => ({
       outcome: "failed",
@@ -798,7 +798,7 @@ export class LinearDriver implements TrackerDriver {
     });
     let session: Session;
     try {
-      session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null };
+      session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, keepReserve };
     } catch (error) {
       for (const id of issueIds) results.set(id, failed(error));
       return Object.assign(results, { cost: costOf(undefined) });

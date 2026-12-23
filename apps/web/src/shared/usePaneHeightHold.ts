@@ -98,9 +98,24 @@ export function usePaneHeightHold(
         page.scrollTop += Math.ceil(hidden);
       }
     };
+    // The button stands at the pane's foot, which a keyboard can leave below the box's visible part.
+    const placeBackToLive = (button = pane.querySelector<HTMLElement>("[data-terminal-back-to-live]")): void => {
+      const scroller = pane.parentElement;
+      if (button !== null && scroller !== null) {
+        const below = pane.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom;
+        button.style.translate = `0 ${String(-Math.max(0, below))}px`;
+      }
+    };
     const showLineInUse = (): void => {
       const scroller = pane.parentElement;
-      if (scroller === null || region.getAttribute("data-soft-keyboard") !== "open") {
+      // A reader up in history is not at the line in use, so output must not pull them back to it.
+      const backToLive = pane.querySelector<HTMLElement>("[data-terminal-back-to-live]");
+      placeBackToLive(backToLive);
+      if (backToLive !== null) {
+        // Back at the live screen, the line in use is brought into view again.
+        shownLine = undefined;
+      }
+      if (scroller === null || backToLive !== null || region.getAttribute("data-soft-keyboard") !== "open") {
         return;
       }
       const bottom = lineInUseBottom(pane);
@@ -130,12 +145,16 @@ export function usePaneHeightHold(
         return;
       }
       region.setAttribute("data-soft-keyboard", keyboardOpen ? "open" : "closed");
-      if (!keyboardOpen && !holdWhile) {
+      const held = keyboardOpen || holdWhile;
+      if (!held) {
         pane.style.height = `${String(region.clientHeight)}px`;
-        return;
-      }
-      if (pane.style.height === "") {
+      } else if (pane.style.height === "") {
         pane.style.height = `${String(pane.getBoundingClientRect().height)}px`;
+      }
+      // A keyboard that closes leaves a reader's button raised until it is placed again.
+      placeBackToLive();
+      if (!held) {
+        return;
       }
       showLineInUse();
       // Only a changed box scrolls the page, never new output, so a reader who scrolled away stays there.
@@ -146,6 +165,9 @@ export function usePaneHeightHold(
       }
     };
     update();
+    const onBoxScroll = (): void => placeBackToLive();
+    const box = pane.parentElement;
+    box?.addEventListener("scroll", onBoxScroll);
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
     observer?.observe(region);
     // The page's own height changes after this effect, when the style it returns is drawn.
@@ -159,6 +181,7 @@ export function usePaneHeightHold(
     return () => {
       observer?.disconnect();
       output?.disconnect();
+      box?.removeEventListener("scroll", onBoxScroll);
       window.removeEventListener("resize", update);
       window.visualViewport?.removeEventListener("resize", update);
       window.visualViewport?.removeEventListener("scroll", update);

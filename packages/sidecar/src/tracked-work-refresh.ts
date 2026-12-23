@@ -3,6 +3,7 @@ import type { CairnConfig } from "@cairn/contract/config";
 import { describeLockRefusal, tryTakeRunLock } from "@cairn/host-service";
 import { isDeepStrictEqual } from "node:util";
 import { isFinalMergeSnapshot, type CompletionObservation, type EvidenceRole, type ExternalRef, type KeelSource, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
+import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import type { LeaseScheduler } from "./lease/index.ts";
 import { LinearTeamKeys, readsTeamKeys } from "./linear-team-keys.ts";
 import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
@@ -15,17 +16,18 @@ import { readCredentialVault, type CredentialVault } from "./credential-vault.ts
 import { reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import type { LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
-import { SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
+import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
 import { LINK_SWEEP_MS, PULL_REQUEST_REF, type ConnectionPolicy } from "./tracked-work-page.ts";
 import { KeelNotices, type KeelNoticeOptions, type KeelNoticePass } from "./tracked-work-keel-notices.ts";
 import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
+import { confirmFailure, confirmedPrStatus, openLinksFor, startedMembers } from "./tracked-work-pr-status.ts";
 import { deriveTrackedWork, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, type BeginResult, type CommitOptions, type CommitResult, type RefreshTicket, type StoredInitiative } from "./tracked-work-store.ts";
 import { startWebhooks } from "./webhooks.ts";
 import type { LinearConnectionsControl } from "./linear-connections-route.ts";
 
 /** The GitHub reader; it alone decides an owner's effective refusal. */
-export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readKeelFile" | "accessDecision">;
+export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readPrStatuses" | "readKeelFile" | "accessDecision">;
 
 export type TrackedWorkRefresherOptions = Readonly<{
   store: TrackedWorkStore;
@@ -58,6 +60,10 @@ type FollowUp = Readonly<{ request: RefreshRequest; key: string; dueAt: number }
 type InFlight = Readonly<{ targeted: boolean; done: Promise<void> }>;
 
 const LINK_BATCH = 10;
+type StatusAnswer = Awaited<ReturnType<MergePhase["readPrStatuses"]>>["reads"] extends ReadonlyMap<string, infer Answer> ? Answer : never;
+/** One shared status read to run: every pull request due at `tickAt`, or only those in `found` for the tick's follow-up. */
+type StatusRead = Readonly<{ tickAt: number; found?: ReadonlySet<string> }>;
+const OPEN_LINKS_REFUSALS: ReadonlySet<string> = new Set(["request-budget", "hourly-request-budget", "hourly-points-budget", "rate-limited"]);
 /** A GitHub refusal that says nothing about the PR is written to its scopes, but never counts as an attempt on it. */
 const RECORDED_REFUSALS: ReadonlySet<string> = new Set(["request-budget", "points-budget", "rate-limited"]);
 // An item on a connection no longer configured is never read again, so its last reads are never called stale.
@@ -71,6 +77,10 @@ const addCost = (left: ReadCost, right: ReadCost): ReadCost =>
 const describeCost = ({ requests, points }: ReadCost): string => `${requests} requests, ${points === null ? "points unknown" : `${points} points`}`;
 
 const ownerOf = (prRef: ExternalRef): string | undefined => PULL_REQUEST_REF.exec(prRef.externalId)?.[1]?.toLowerCase();
+
+function statusSlotAt(scheduledAt: number, observedAt: number): number {
+  return scheduledAt + Math.floor(Math.max(0, observedAt - scheduledAt) / PR_STATUS_INTERVAL_MS) * PR_STATUS_INTERVAL_MS;
+}
 
 function scheduleUnref(delayMs: number, callback: () => void): () => void {
   const handle = setTimeout(callback, delayMs);
@@ -117,6 +127,16 @@ export class TrackedWorkRefresher {
   readonly #background = new Set<Promise<void>>();
   #sweepCancel: (() => void) | undefined;
   #wakeCancel: (() => void) | undefined;
+  /** The latest tick of the one status grid. The first use sets it, and it advances only by whole intervals. */
+  #gridTick: number | undefined;
+  #tickCancel: (() => void) | undefined;
+  #nextStatusRead: StatusRead | undefined;
+  /** Aborts the shared status read in flight; set only while one runs. */
+  #statusRead: AbortController | undefined;
+  /** Items whose link read for a tick has not ended; a later tick joins it. */
+  readonly #linkSweeps = new Map<string, Promise<readonly string[]>>();
+  readonly #linkTicks = new Map<string, number>();
+  readonly #statusTicks = new Map<string, Readonly<{ scheduledAt: number; failures: number }>>();
   readonly #merges: MergePhase | undefined;
   /** Consecutive failed GitHub reads of each PR, which stretch the wait before its next read. */
   readonly #mergeFailures = new Map<string, number>();
@@ -186,6 +206,7 @@ export class TrackedWorkRefresher {
     this.#sweepCancel?.();
     this.#sweepCancel = undefined;
     this.#armSweep();
+    this.#armStatus();
     for (const connectionId of new Set([...added.map(([connectionId]) => connectionId), ...replaced])) void this.#queuePass(connectionId);
     if (waited) this.#spawn(this.#pass(() => this.#store.listItems().filter((item) => !known.has(item.projectRef.connectionId) && !next.has(item.projectRef.connectionId)), []));
   }
@@ -196,6 +217,7 @@ export class TrackedWorkRefresher {
    */
   async hold(connectionId: string): Promise<void> {
     this.#held.add(connectionId);
+    this.#armStatus();
     const teamKeys = this.#teamKeys?.forget(connectionId);
     const tickets = this.#ticketReads?.forget(connectionId);
     const reads = this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId).flatMap((item) => {
@@ -213,6 +235,7 @@ export class TrackedWorkRefresher {
 
   release(connectionId: string): void {
     this.#held.delete(connectionId);
+    this.#armStatus();
   }
 
   /** Not awaited by the pass, so a slow answer does not delay any item. */
@@ -272,9 +295,10 @@ export class TrackedWorkRefresher {
     return this.#track(itemId, false, (signal) => this.#read(item, signal, notices));
   }
 
-  /** Stops the item's read in flight, if any, before its next send or write. */
+  /** Aborts the item's read before the next send or write, and the shared status read when no active item is left. */
   cancelItem(itemId: string): void {
     this.#cancels.get(itemId)?.abort();
+    this.#armStatus();
   }
 
   /** Resolves once every read and follow-up in flight has ended. */
@@ -287,7 +311,7 @@ export class TrackedWorkRefresher {
   /** Aborts reads in flight and waits for them, so nothing is written once this resolves and the store may close. */
   async stop(): Promise<void> {
     this.#shutdown.abort();
-    for (const cancel of [...this.#timers.values(), this.#sweepCancel, this.#wakeCancel]) cancel?.();
+    for (const cancel of [...this.#timers.values(), this.#sweepCancel, this.#wakeCancel, this.#tickCancel]) cancel?.();
     this.#timers.clear();
     await this.idle();
   }
@@ -479,6 +503,7 @@ export class TrackedWorkRefresher {
 
   /** One timer for the earliest wait that has not ended, reset after every read so a finishing read cannot block it. */
   #rearm(): void {
+    this.#armStatus();
     this.#wakeCancel?.();
     this.#wakeCancel = undefined;
     if (this.#shutdown.signal.aborted || this.#passing.size > 0) return;
@@ -505,6 +530,7 @@ export class TrackedWorkRefresher {
       await step(named("project", "membership"), async () => {
         const read = await this.#readMembership(item, signal, this.#quota?.headroom() ?? undefined);
         if (read !== undefined) this.#log(item.projectRef, read.outcome, read.cost);
+        if (read?.stored && driver !== undefined && this.#merges !== undefined) await this.#readOpenLinks(item, driver, signal);
       });
       // One batch is one budgeted read; only its keys are charged, so members past ten wait for the next follow-up.
       const batch = this.#linksBlocked(item) ? [] : named("links").slice(0, LINK_BATCH);
@@ -517,6 +543,7 @@ export class TrackedWorkRefresher {
   }
 
   async #read(item: TrackedItem, signal: AbortSignal, notices?: KeelNoticePass): Promise<void> {
+    const passAt = this.#now().getTime();
     this.#ledger.poll(item.itemId);
     this.#suppressed.delete(item.itemId);
     const ref = item.projectRef;
@@ -528,7 +555,13 @@ export class TrackedWorkRefresher {
       this.#log(ref, membership.outcome, spent);
       // A connection that is gone sends nothing, not even to GitHub.
       if (driver !== undefined) await this.#readKeel(item, signal);
-      if (driver !== undefined && stored) await this.#readMerges(ref, driver.refreshIntervalMs, item.itemId, signal);
+      if (driver !== undefined && stored) {
+        await this.#readMerges(ref, driver.refreshIntervalMs, item.itemId, signal);
+        if (this.#merges !== undefined) {
+          await this.#readOpenLinks(item, driver, signal);
+          await this.#readClosedStatuses(item, signal, passAt);
+        }
+      }
     }
     this.#evaluate(item.itemId, notices);
   }
@@ -802,6 +835,170 @@ export class TrackedWorkRefresher {
       }
     }
     return completed;
+  }
+
+  #started(item: TrackedItem): ExternalRef[] {
+    return startedMembers(this.#store.readObservation(item.projectRef, { role: "membership" }));
+  }
+
+  /** The one rule for the shared status read: the item is tracked, not held, has a driver and has a started ticket. */
+  #isActive(item: TrackedItem): boolean {
+    const { connectionId } = item.projectRef;
+    return !this.#held.has(connectionId) && this.#driverOf(connectionId) !== undefined && this.#started(item).length > 0;
+  }
+
+  /** Each pull request the given items' started tickets link, once, with one item that links it. */
+  #linkedPrs(items: readonly TrackedItem[]): Map<string, Readonly<{ ref: ExternalRef; itemId: string }>> {
+    return new Map(items.flatMap((item) => this.#started(item).flatMap((issue) => openLinksFor(this.#store, issue).map(({ prRef }) => [refKey(prRef), { ref: prRef, itemId: item.itemId }] as const))));
+  }
+
+  #latestTick(): number {
+    const now = this.#now().getTime();
+    return this.#gridTick = this.#gridTick === undefined ? now : statusSlotAt(this.#gridTick, now);
+  }
+
+  #armStatus(): void {
+    if (this.#shutdown.signal.aborted || this.#merges === undefined) return;
+    if (!this.#store.listItems().some((item) => this.#isActive(item))) {
+      this.#tickCancel?.();
+      this.#tickCancel = undefined;
+      this.#nextStatusRead = undefined;
+      this.#statusRead?.abort();
+    } else if (this.#tickCancel === undefined) this.#armTick(this.#latestTick() + PR_STATUS_INTERVAL_MS);
+  }
+
+  #armTick(scheduledAt: number): void {
+    this.#tickCancel = this.#schedule(scheduledAt - this.#now().getTime(), () => {
+      const tickAt = statusSlotAt(scheduledAt, this.#now().getTime());
+      this.#gridTick = tickAt;
+      this.#armTick(tickAt + PR_STATUS_INTERVAL_MS);
+      this.#queueStatusRead({ tickAt });
+      this.#spawn(this.#sweepLinks(tickAt));
+    });
+  }
+
+  /** Reads every active item's due links, then asks once for the pull requests they found, unless a newer tick already covers them. */
+  async #sweepLinks(tickAt: number): Promise<void> {
+    const active = this.#store.listItems().filter((item) => this.#isActive(item));
+    const found = await Promise.all(active.map(({ itemId }) => {
+      const sweep = this.#linkSweeps.get(itemId) ?? this.#sweepItemLinks(itemId).finally(() => this.#linkSweeps.delete(itemId));
+      this.#linkSweeps.set(itemId, sweep);
+      return sweep;
+    }));
+    if (this.#gridTick === tickAt && this.#nextStatusRead === undefined) this.#queueStatusRead({ tickAt, found: new Set(found.flat()) });
+  }
+
+  /** Waits for the item's read in flight, then checks the item again, since that read may have ended it. Returns the pull requests its links gained. */
+  async #sweepItemLinks(itemId: string): Promise<readonly string[]> {
+    for (let running = this.#inFlight.get(itemId); running !== undefined; running = this.#inFlight.get(itemId)) await running.done;
+    const item = this.#shutdown.signal.aborted ? undefined : this.#store.item(itemId);
+    const driver = item === undefined || !this.#isActive(item) ? undefined : this.#driverOf(item.projectRef.connectionId);
+    if (item === undefined || driver === undefined) return [];
+    const known = this.#linkedPrs([item]);
+    await this.#track(itemId, true, (signal) => this.#readOpenLinks(item, driver, signal, true));
+    return this.#shutdown.signal.aborted ? [] : [...this.#linkedPrs([item]).keys()].filter((key) => !known.has(key));
+  }
+
+  /** One shared read runs at a time; a tick that arrives while one runs replaces whatever waits. */
+  #queueStatusRead(read: StatusRead): void {
+    if (this.#shutdown.signal.aborted || this.#tickCancel === undefined) return;
+    this.#nextStatusRead = read;
+    if (this.#statusRead === undefined) this.#spawn(this.#readQueuedStatuses());
+  }
+
+  async #readQueuedStatuses(): Promise<void> {
+    try {
+      for (let read = this.#nextStatusRead; read !== undefined; read = this.#nextStatusRead) {
+        this.#nextStatusRead = undefined;
+        this.#statusRead = new AbortController();
+        await this.#readSharedStatuses(read, AbortSignal.any([this.#shutdown.signal, this.#statusRead.signal]));
+      }
+    } finally {
+      this.#statusRead = undefined;
+    }
+  }
+
+  /** One read for each address owner, so no owner uses another's sends. Within an owner, pull requests that failed before go last. */
+  async #readSharedStatuses({ tickAt, found }: StatusRead, signal: AbortSignal): Promise<void> {
+    const reader = this.#merges;
+    if (reader === undefined || signal.aborted) return;
+    const failures = (key: string) => this.#statusTicks.get(key)?.failures ?? 0;
+    const due = [...this.#linkedPrs(this.#store.listItems().filter((item) => this.#isActive(item)))].filter(([key, { ref }]) => {
+      const state = confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state;
+      return state !== "merged" && state !== "closed" && this.#statusDue(key, tickAt) && (found === undefined || found.has(key));
+    }).sort(([left], [right]) => failures(left) - failures(right));
+    const startedAt = this.#now().toISOString();
+    await Promise.all([...Map.groupBy(due, ([, { ref }]) => ownerOf(ref))].map(async ([, asked]) => {
+      const { reads } = await reader.readPrStatuses(asked.map(([, { ref }]) => ref), signal);
+      if (signal.aborted) return;
+      // An item can end or drop the link while the read waits, so each answer goes under an item that links it now.
+      const linked = this.#linkedPrs(this.#store.listItems().filter((item) => this.#isActive(item)));
+      for (const [key, { ref }] of asked) {
+        const [read, link] = [reads.get(key), linked.get(key)];
+        if (read !== undefined && link !== undefined) this.#storeStatus(ref, read, { startedAt, itemId: link.itemId, tickAt, confirmAt: tickAt });
+      }
+    }).map((read) => read.catch(this.#diagnostics)));
+  }
+
+  #statusDue(key: string, at: number): boolean {
+    const last = this.#statusTicks.get(key);
+    return dueOnTick(at, last?.scheduledAt, Math.min(PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_INTERVAL_MS * 2 ** (last?.failures ?? 0)));
+  }
+
+  /** Reads the started tickets' due links, or in a pass only those never read. */
+  async #readOpenLinks(item: TrackedItem, driver: TrackerDriver, signal: AbortSignal, sweep = false): Promise<void> {
+    if (this.#quota === undefined || this.#linksBlocked(item)) return;
+    const tickAt = this.#latestTick();
+    const due = this.#started(item).filter((issue) => dueOnTick(tickAt, this.#linkTicks.get(refKey(issue)), OPEN_LINKS_INTERVAL_MS)
+      && (sweep || !("latest" in this.#store.readObservation(issue, { role: "open-links" }))));
+    for (let index = 0; index < due.length; index += LINK_BATCH) {
+      if (signal.aborted || this.#quota.headroom() !== null) return;
+      const batch = due.slice(index, index + LINK_BATCH);
+      const startedAt = this.#now().toISOString();
+      const reads = await driver.readLinks(batch.map(({ externalId }) => externalId), signal, true);
+      if (signal.aborted) return;
+      if (reads.cost.requests === 0) continue;
+      for (const issue of batch) {
+        const result = reads.get(issue.externalId);
+        if (result === undefined || (result.outcome === "failed" && OPEN_LINKS_REFUSALS.has(result.failure))) continue;
+        this.#linkTicks.set(refKey(issue), tickAt);
+        if (result.outcome === "failed") this.#diagnostics(`Tracked work: open links of ${issue.externalId}: ${result.failure}.`);
+        const begun = this.#begin(issue, { role: "open-links" }, startedAt, item.itemId);
+        if (begun.kind === "begun") this.#commit(begun.ticket, result);
+      }
+    }
+  }
+
+  /** A pass asks again about its closed pull requests, since one can be reopened. */
+  async #readClosedStatuses(item: TrackedItem, signal: AbortSignal, passAt: number): Promise<void> {
+    if (this.#merges === undefined || signal.aborted) return;
+    const startedAt = this.#now().toISOString();
+    const due = [...this.#linkedPrs([item])].filter(([key, { ref }]) => confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state === "closed"
+      && (!this.#statusTicks.get(key)?.failures || this.#statusDue(key, passAt)));
+    if (due.length === 0) return;
+    const { reads } = await this.#merges.readPrStatuses(due.map(([, { ref }]) => ref), signal);
+    if (signal.aborted) return;
+    for (const [key, { ref }] of due) {
+      const read = reads.get(key);
+      if (read === undefined) continue;
+      // A reopened pull request joins the grid, so the next tick reads it.
+      const reopened = read.result.outcome === "read" && read.result.snapshot.state === "open";
+      this.#storeStatus(ref, read, { startedAt, itemId: item.itemId, tickAt: reopened ? this.#latestTick() : passAt });
+    }
+  }
+
+  /** Stores a sent answer, or an owner's first refusal. Only a stored answer that was sent advances the pull request's tick. */
+  #storeStatus(ref: ExternalRef, { result, sent }: StatusAnswer, at: Readonly<{ startedAt: string; itemId: string; tickAt: number; confirmAt?: number }>): void {
+    const row = this.#store.readObservation(ref, { role: "pr-status" });
+    if (!sent && (result.outcome !== "failed" || result.failure !== GITHUB_NO_ACCESS || ("latest" in row && row.latest.failure === GITHUB_NO_ACCESS))) return;
+    if (result.outcome === "failed") this.#diagnostics(`Tracked work: PR status ${ref.externalId}: ${result.failure}.`);
+    const begun = this.#begin(ref, { role: "pr-status" }, at.startedAt, at.itemId);
+    if (begun.kind !== "begun") return;
+    const stored = this.#commit(begun.ticket, confirmFailure(result, row, at.confirmAt));
+    if (!sent || (stored !== "accepted" && stored !== "snapshot-rejected")) return;
+    const key = refKey(ref);
+    const failures = result.outcome === "failed" ? Math.min(PR_STATUS_MAX_FAILURES, (this.#statusTicks.get(key)?.failures ?? 0) + 1) : 0;
+    this.#statusTicks.set(key, { scheduledAt: at.tickAt, failures });
   }
 
   /** What the store did with the result; a busy store answers `dropped`, and a schema-rejected snapshot lands as failed and answers `snapshot-rejected`. */

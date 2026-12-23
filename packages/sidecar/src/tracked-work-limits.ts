@@ -1,9 +1,19 @@
 /** Limits every tracked-work source reader shares, so no reader keeps its own copy. */
 export const REQUEST_TIMEOUT_MS = 30_000;
+export const OPEN_LINKS_INTERVAL_MS = 300_000;
 export const PR_STATUS_INTERVAL_MS = 120_000;
+export const PR_STATUS_MAX_AGE_MS = 5 * PR_STATUS_INTERVAL_MS;
+export const PR_STATUS_MAX_BACKOFF_MS = 1_200_000;
+export const PR_STATUS_MAX_FAILURES = 4;
 export const STATUS_POINTS_SHARE = 0.2;
-/** Repository map reads' share. With this and the status share spent, merge and keel reads still have the other 60 percent. */
+/** Repository map reads' share. */
 export const MAP_POINTS_SHARE = 0.2;
+/** The operator's single lookups; no other read may use this part. With the status and the map share spent too, merge and keel reads still have 50 percent. */
+export const LOOKUP_POINTS_SHARE = 0.1;
+
+export function dueOnTick(tickAt: number, lastTickAt: number | undefined, interval: number): boolean {
+  return lastTickAt === undefined || tickAt - lastTickAt >= interval;
+}
 export const RATE_LIMIT_FALLBACK_MS = 15 * 60_000;
 /** GitHub's minimum wait after a secondary rate limit: https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api */
 export const SECONDARY_LIMIT_MINIMUM_MS = 60_000;

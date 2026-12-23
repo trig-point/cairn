@@ -51,6 +51,18 @@ await test("local gateway checks preserve host refusal and reject missing, malfo
   assert.equal((await checkLocalSetupGateway(inputs)).state, "unknown");
 });
 
+await test("a selected Gemini balancer is checked like the others", async () => {
+  const kinds = ["claude", "codex", "gemini"] as const;
+  const seen: string[] = [];
+  const probe = (kind: string): Promise<SetupCheck> => { seen.push(kind); return Promise.resolve(done); };
+  const signal = new AbortController().signal;
+  assert.deepEqual(await checkLocalSetupGateway({ selection: { ...selection, balancers: kinds }, installedHost: done, record: { ...record, balancers: kinds }, signal,
+    inspect: (_record, balancer) => probe(balancer) }), done);
+  assert.deepEqual(await checkMemberSetupGateway({ selection: { ...selection, balancers: kinds }, relayUrl: "wss://relay.example.test",
+    fleet: { ...fleet, balancers: kinds }, feed, signal, probe }), done);
+  assert.deepEqual(seen, [...kinds, ...kinds]);
+});
+
 await test("member gateway readiness waits for the selected member and every balancer route", async () => {
   const calls: string[] = [];
   const inputs = { selection, relayUrl: "wss://relay.example.test", fleet, feed, signal: new AbortController().signal,

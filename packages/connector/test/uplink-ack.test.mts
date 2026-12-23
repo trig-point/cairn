@@ -75,7 +75,7 @@ const PROCESS_TABLE_ACTIONS: readonly string[] = ["pane.processes", "process.sta
 const TRANSCRIPT_ACTIONS: readonly string[] = ["transcript.read", "transcript.item.read"];
 // Hello flags let older sidecars continue to parse the capability list.
 const FLAG_OFFERED_ACTIONS: readonly string[] = [
-  "agent.rename", "agent.parent.set", "agent.start.attempt", "bulk-move.hold", "review-round.write",
+  "agent.rename", "agent.parent.set", "agent.ticket.set", "agent.start.attempt", "bulk-move.hold", "review-round.write",
   "corpus.approval.read", "corpus.approval.save", "review-round.checkpoint", "terminal.open", "terminal.list", "terminal.close",
   // Test contract corrected because: CAI-6525 offers the two run actions by the terminalRun hello flag.
   "terminal.run", "terminal.run.read",
