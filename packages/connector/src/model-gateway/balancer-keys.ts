@@ -441,7 +441,6 @@ export class BalancerKeyAdmin {
     admitted: readonly string[], records: readonly GatewayKeyRecord[], gemini: GeminiInstall,
     persist: (records: readonly GatewayKeyRecord[], signal: AbortSignal) => Promise<void>,
   ): Promise<GatewayBalancerListing> {
-    if (!gemini.selected) return { available: false, failure: "container-unreachable" };
     const { budget, former, confirmations, listings } = context;
     let failure: GatewayBalancerListing["failure"] = "container-unreachable";
     try {
@@ -457,8 +456,7 @@ export class BalancerKeyAdmin {
           await budget.run(signal => persist(records.map(entry => reappeared.has(entry) ? withoutGeminiConfirmation(entry) : entry), signal));
           for (const entry of reappeared) confirmations.set(entry, (confirmations.get(entry) ?? []).filter(balancer => balancer !== "gemini"));
         }
-        await this.#writeGemini(budget, signal => keys.remove(stale, signal));
-        live = await list();
+        await this.#writeGemini(budget, async signal => { live = await keys.remove(stale, signal, records); });
       }
       const probe = async (key: string) => await this.#geminiVerdict(gemini.port, key, budget);
       const entries = await Promise.all(live.keys.map(async key => {

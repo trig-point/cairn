@@ -19,15 +19,15 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 2.5 Give sidecar compose tests an explicit state home when `HOME` is unset on Windows
 - [x] 2.6 Give ten more sidecar composition test files an explicit state home with `HOME` unset
 - [x] 2.7 Fix two connector test files when `TEMP` uses an 8.3 short path
-- [ ] 2.8 Diagnose and fix the remaining `windows-latest` test failures until a full-workspace Windows run passes
-- [ ] 2.9 Preserve the machine's inherited `PSModuleAnalysisCachePath` under the test process guard
-- [ ] 2.10 On Windows, create the corpus staging folder owned by the user when run elevated
-- [ ] 2.11 On Windows, accept `BUILTIN\Administrators` owner as this account when the process token is elevated
-- [ ] 2.12 On Windows, handle 8.3 short paths and long paths consistently in private-folder checks
-- [ ] 2.13 On Windows, release the sidecar fleet-state lock and lane store when startup fails
-- [ ] 2.14 On Windows, refuse a corpus file owned by Administrators when non-elevated
-- [ ] 2.15 On Windows, launch System32 PowerShell explicitly instead of bare `powershell.exe`
-- [ ] 2.16 On Windows with `HOME` unset, fix the gateway key folder test case
+- [x] 2.8 Diagnose and fix the remaining `windows-latest` test failures until a full-workspace Windows run passes
+- [x] 2.9 Preserve the machine's inherited `PSModuleAnalysisCachePath` under the test process guard
+- [x] 2.10 On Windows, create the corpus staging folder owned by the user when run elevated
+- [x] 2.11 On Windows, accept `BUILTIN\Administrators` owner as this account when the process token is elevated
+- [x] 2.12 On Windows, handle 8.3 short paths and long paths consistently in private-folder checks
+- [x] 2.13 On Windows, release the sidecar fleet-state lock and lane store when startup fails
+- [x] 2.14 On Windows, refuse a corpus file owned by Administrators when non-elevated
+- [x] 2.15 On Windows, launch System32 PowerShell explicitly instead of bare `powershell.exe`
+- [x] 2.16 On Windows with `HOME` unset, fix the gateway key folder test case
 - [ ] 2.17 On windows-latest, the corpus-core "sees an external edit" case passes whatever the clock tick
 - [x] 2.18 On a slow `windows-latest` runner, the critic-harness review admission test stays within its PowerShell start allowance
   Landed in #255, merged as `71d28275b`.
@@ -40,10 +40,13 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 2.21 Read what merge commits add in the secret scan, and fail when it read nothing
   Landed in #271, merged as `8ce3e6947`.
   The scan skips text that only a merge commit adds, and passes when no commit was in its range. `pnpm secrets` runs a small script that reads merges too and fails on an empty range; no workflow file changes. Tests: a token added only in a merge fails; an empty range fails; a clean range passes with its count.
+- [ ] 2.22 On Windows, decide which gateway key a store leaves behind when it runs out of time before the rename
+- [ ] 2.23 On `windows-latest`, the connector's concurrent Corepack test waits for its child processes before it removes their folder
+- [ ] 2.24 On `windows-latest`, find why the corpus-core `judge-seats` test loses its Vitest worker, and end only the processes the test started
 
 ## 3. Private replica install-ops migration
 
-- [ ] 3.1 Re-home real-reboot and Cloudflare Tunnel replica install runs into private `trig-point/cairn-install-ops`
+- [x] 3.1 Re-home real-reboot and Cloudflare Tunnel replica install runs into private `trig-point/cairn-install-ops`
 - [x] 3.2 Parameterize install-run tooling with repository and workflow path inputs
 - [x] 3.3 Initialize private `trig-point/cairn-install-ops` with README and the three called install workflows
 - [x] 3.4 Update replica install tooling to read builds from public GitHub Releases and run from a private repository
@@ -55,7 +58,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 3.10 Remove self-hosted runner jobs from public `trig-point/cairn` and reject `self-hosted` in every public workflow
 - [x] 3.11 Update an existing Windows install AWS stack to the reviewed template from setup instead of stopping on a template mismatch
 - [x] 3.12 Give the private nightly replica's Windows restart check a build input and name the build in the run title
-- [ ] 3.13 Turn on the private install-ops schedules for install runs, the nightly replica jobs and the silence check after cutover
+- [x] 3.13 Turn on the private install-ops schedules for install runs, the nightly replica jobs and the silence check after cutover
 - [x] 3.14 Let the install watcher and AWS install adapters accept a build from GitHub Releases when its release job succeeded
 - [x] 3.15 Keep every build from the last 24 hours in build cleanup, on top of the newest 20, so an install run does not lose the build it is testing
 - [x] 3.16 Let the macOS install health check read the sidecar service file when its logs go through the log writer
@@ -64,10 +67,13 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [ ] 3.19 Remove Codex's sandbox accounts from the remaining places in the UM870's user folder
 - [ ] 3.20 Run the moved install workflow test cases in private `trig-point/cairn-install-ops`
 - [x] 3.21 Let the watcher silence check report a nightly install run that failed or did not finish, and end red whenever it sends a message
+- [ ] 3.22 Check that only admin accounts can reach the UM870's runner folder after a sandboxed Codex session
+- [ ] 3.23 Repair the Windows member test guest's sign-in and register its runner to the private repository
+- [ ] 3.24 Run the install watcher on the M1, turn the silence check on, and take the fixed schedule out of the private install runs
 
 ## 4. Contributor testing documentation
 
-- [ ] 4.1 Document testing infrastructure, PR vs nightly split, CI trigger rules, and per-package test coverage in `docs/TESTING.md`
+- [x] 4.1 Document testing infrastructure, PR vs nightly split, CI trigger rules, and per-package test coverage in `docs/TESTING.md`
 
 ## Keel
 
@@ -101,6 +107,9 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
     { "task": "2.19", "ticket": "CAI-6567", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.20", "ticket": "CAI-6566", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.21", "ticket": "CAI-6574", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.22", "ticket": "CAI-6380", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.23", "ticket": "CAI-6427", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.24", "ticket": "CAI-6510", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-6328", "noPr": "OPS", "dependsOn": ["3.9", "3.10"], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6341", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-6342", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": "none" },
@@ -122,6 +131,9 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
     { "task": "3.19", "ticket": "CAI-6594", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.20", "ticket": "CAI-6595", "noPr": null, "dependsOn": ["3.10"], "complexity": "standard", "gate": "none" },
     { "task": "3.21", "ticket": "CAI-6602", "noPr": null, "dependsOn": ["3.10"], "complexity": "standard", "gate": "none" },
+    { "task": "3.22", "ticket": "CAI-6475", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.23", "ticket": "CAI-6486", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.24", "ticket": "CAI-6613", "noPr": "OPS", "dependsOn": ["3.21"], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6376", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
