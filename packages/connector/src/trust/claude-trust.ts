@@ -56,6 +56,19 @@ export async function seedClaudeTrust(
   return await seedTrustEntry(join(options.configDirectory ?? options.homeDirectory, ".claude.json"), trustKey, settingsDirectory, options);
 }
 
+/** Claude shows its first-start screens until it records this; a file that cannot be read proves nothing. */
+export async function claudeNeverOpened(
+  configDirectory: string | undefined, homeDirectory: string, onDiagnostic?: (message: string) => void,
+): Promise<boolean> {
+  try {
+    return (await readConfiguration(join(configDirectory || homeDirectory, ".claude.json"))).hasCompletedOnboarding !== true;
+  } catch (error: unknown) {
+    // Only the code is named: a parse error quotes the file, which holds account details.
+    onDiagnostic?.(`agent.start: claude first-start state unread (${error instanceof Error && "code" in error ? String(error.code) : "not JSON"}); starting anyway`);
+    return false;
+  }
+}
+
 export async function seedPinnedClaudeTrust(
   options: Omit<ClaudeTrustSeedOptions, "kind"> & { configurationPath: string; settingsDirectory: string },
 ): Promise<TrustSeedOutcome> {

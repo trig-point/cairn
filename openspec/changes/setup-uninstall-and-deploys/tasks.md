@@ -35,7 +35,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - 16 of them were on the host on Dec 22, 212 to 864 MB each.
 - [x] 2.8 CAI-3845 An upgrade on a Mac or a member deletes old release folders and keeps the live and the previous one
   - About 632 MB each. The Windows host already does this; use the same code.
-- [x] 2.9 CAI-5232 The fleet page shows the command that updates a machine which is behind the host (depends on: 2.11)
+- [ ] 2.9 CAI-5232 The fleet page shows the command that updates a machine which is behind the host (depends on: 2.11)
 - [ ] 2.10 CAI-6702 Deleting old releases reads all three launchers, and old Codex hook files no longer keep a release (depends on: 2.8)
   - Waits for a Mac that keeps more than two release folders after an upgrade, or a process that lost its release folder.
 - [x] 2.11 CAI-6723 An installed release says which build is newer, so the fleet page reads behind or ahead

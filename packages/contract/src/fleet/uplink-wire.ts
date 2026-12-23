@@ -439,6 +439,7 @@ export const UPLINK_REFUSAL_CODES = [
   "agent-presence-unavailable",
   // A start whose agent's own status command answered signed out, refused before any daemon call.
   "claude-signed-out",
+  "claude-never-opened",
   "codex-signed-out",
   "muse-signed-out",
   "gemini-signed-out",

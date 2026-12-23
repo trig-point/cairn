@@ -418,6 +418,18 @@ void test("only a clear signed-out answer from an own-login agent refuses; route
   assert.equal(await agentSignedOut("codex", 10_000, { platform: "darwin", resolveCli: fixtureAgentResolution, run: thrown, ownSignIn: () => true, route: () => "none", paneKeyAbsent: () => true }), false);
 });
 
+void test("on Windows the connector's own environment says whether a Claude lane has an API key", async () => {
+  const { agentSignedOut, claudePaneKeyAbsent } = await import("../src/launch-models.ts");
+  for (const [environment, refused] of [[{}, true], [{ ANTHROPIC_API_KEY: "placeholder" }, false]] as const) {
+    const commands: string[] = [];
+    const run = (command: string) => { commands.push(basename(command)); return Promise.resolve({ kind: "exited", code: 1, stdout: '{"loggedIn":false}' } as const); };
+    assert.equal(await agentSignedOut("claude", 10_000, { platform: "darwin", resolveCli: fixtureAgentResolution, run, ownSignIn: () => true,
+      route: () => "none", paneKeyAbsent: () => claudePaneKeyAbsent("win32", environment, "could-not-check") }), refused);
+    assert.equal(commands.length, refused ? 1 : 0);
+  }
+  assert.equal(claudePaneKeyAbsent("darwin", {}, "could-not-check"), false);
+});
+
 void test("Muse reads signed-out status from its native usage command", async () => {
   const run = (command: string, args: readonly string[]) => {
     assert.deepEqual([command, ...args], ["muse", "usage", "--json"]);

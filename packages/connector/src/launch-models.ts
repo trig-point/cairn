@@ -484,6 +484,11 @@ export async function readAgentSignIn(
   return reading === "unknown" ? { reading, cause: `unread status, exit ${String(run.code)}` } : { reading };
 }
 
+/** A Windows pane cannot be probed, but it inherits the connector's environment. */
+export function claudePaneKeyAbsent(platform: NodeJS.Platform, environment: NodeJS.ProcessEnv, probed: string): boolean {
+  return platform === "win32" ? !environment.ANTHROPIC_API_KEY : probed === "absent";
+}
+
 /** Only an agent's own login is read: a route, or a key the panes may hold, can sign it in without one. */
 export async function agentSignedOut(
   kind: "claude" | "codex" | "muse",
