@@ -1004,13 +1004,13 @@ void test("Muse contributor changes withdraw calibration until the setting is re
 /** The curl that reads the list. With `lose`, its exit never reaches the panel. */
 function watchListProcess(context: TestContext, lose?: (child: EventEmitter) => void) {
   const seen = { args: [] as string[] };
-  const once = EventEmitter.prototype.once;
+  const registerOnce = Reflect.get(EventEmitter.prototype, "once");
   context.mock.method(EventEmitter.prototype, "once", function (this: EventEmitter & { spawnargs?: string[] },
     event: string | symbol, listener: (...args: unknown[]) => void) {
-    if (event !== "close" || !this.spawnargs?.some(arg => arg.endsWith("/v1/models"))) return once.call(this, event, listener);
+    if (event !== "close" || !this.spawnargs?.some(arg => arg.endsWith("/v1/models"))) return registerOnce.call(this, event, listener);
     seen.args = this.spawnargs;
-    if (!lose) return once.call(this, event, listener);
-    setImmediate(lose, this);
+    if (!lose) return registerOnce.call(this, event, listener);
+    lose(this);
     return this;
   });
   return seen;
@@ -1018,7 +1018,8 @@ function watchListProcess(context: TestContext, lose?: (child: EventEmitter) => 
 
 type Listing = { status: number; body: unknown; held?: (response: ServerResponse, sidecars: string) => void };
 
-async function gatewayRound(context: TestContext, listing: Listing, include = "qwen3.8,glm-5.3") {
+async function gatewayRound(context: TestContext, listing: Listing, include = "qwen3.8,glm-5.3",
+  aroundListLaunch = <Result,>(start: () => Result): Result => start()) {
   const { scratch, prompt } = requestSandbox(context);
   const repo = join(scratch, "repo");
   emptyCommitCheckout(repo);
@@ -1062,8 +1063,9 @@ async function gatewayRound(context: TestContext, listing: Listing, include = "q
     const admission = await ReviewAdmission.open(directory, fixtureHost());
     const launch = admission.launch.bind(admission);
     admission.launch = (id, signal, action, role, seat) => {
-      if (role === "preparation" && seat === undefined) listLaunches += 1;
-      return launch(id, signal, action, role, seat);
+      if (role !== "preparation" || seat !== undefined) return launch(id, signal, action, role, seat);
+      listLaunches += 1;
+      return launch(id, signal, record => aroundListLaunch(() => action(record)), role, seat);
     };
     return admission;
   };
@@ -1091,14 +1093,15 @@ void test("a gateway seat whose model is not on the list is named and makes no c
 
 void test("a model list process whose end is unverified stops the round before any gateway seat", posix, async context => {
   watchListProcess(context, child => {
-    // Only the 3 s drain deadline runs at once; a mocked clock would also keep the panel from clearing its own timers.
-    const schedule = globalThis.setTimeout;
-    const timers = context.mock.method(globalThis, "setTimeout",
-      ((run: () => void, delay: number) => delay === 3000 ? setImmediate(run) : schedule(run, delay)) as typeof setTimeout);
     child.emit("error", new Error("fixture"));
-    timers.mock.restore();
+    context.mock.timers.tick(3000);
   });
-  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [] } });
+  // The clock is stepped only while the launch runs, so it sets and clears its timers on one clock.
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [] } }, undefined, start => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    try { return start(); }
+    finally { context.mock.timers.reset(); }
+  });
   for (const id of ["qwen3.8-gw", "glm-gw"]) assert.deepEqual(round.seats.get(id), ["harness_error", "Seat could not complete"]);
   assert.deepEqual(round.requests.filter(request => request !== "list"), []);
 });
