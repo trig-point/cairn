@@ -105,6 +105,7 @@ export {
   realAgentName,
 } from "./fleet/agent-grouping.ts";
 export { sameLaunchSeat, type LaunchSeat } from "./fleet/launch-seat.ts";
+export { waitingOnRun } from "./fleet/run-wait.ts";
 export {
   LAUNCH_ENVIRONMENT_UNCHECKED_REASONS,
   LAUNCH_ROUTE_LABEL_PATTERN,

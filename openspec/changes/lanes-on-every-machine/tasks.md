@@ -458,6 +458,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.26 CAI-6683 The operator stops a stuck lane from its start-up ask, and an open one refreshes without a review step (depends on: 4.13)
 - [ ] 12.27 CAI-6684 A start-up ask says whether the brief arrived, the parent hears when the lane is ready without it, and a start that still moves gets more time (depends on: 4.13)
   - Also waits for CAI-6529. Covered by the approach gate of 4.13.
+- [ ] 12.28 CAI-6685 A lane's parent is woken once when the lane stops without a report, and not for further turns after its report
 
 ## Keel
 
@@ -648,7 +649,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.24", "ticket": "CAI-6680", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.25", "ticket": "CAI-6681", "noPr": null, "dependsOn": ["4.13", "12.27"], "complexity": "standard", "gate": "none" },
     { "task": "12.26", "ticket": "CAI-6683", "noPr": null, "dependsOn": ["4.13"], "complexity": "standard", "gate": "none" },
-    { "task": "12.27", "ticket": "CAI-6684", "noPr": null, "dependsOn": ["4.13"], "complexity": "judgment", "gate": "none" }
+    { "task": "12.27", "ticket": "CAI-6684", "noPr": null, "dependsOn": ["4.13"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.28", "ticket": "CAI-6685", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

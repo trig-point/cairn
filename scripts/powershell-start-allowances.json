@@ -336,8 +336,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/host-service/test/windows-task.test.mts": {
-    "count": 25,
-    "reason": "measured when this guard was added; not reduced yet"
+    "count": 28,
+    "reason": "measured when this guard was added; not reduced yet; CAI-6480 added three packaged-stop cases"
   },
   "packages/host-service/test/windows-user-path.test.mts": {
     "count": 18,

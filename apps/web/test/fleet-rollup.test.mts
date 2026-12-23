@@ -225,6 +225,14 @@ void test("an idle orchestrator counts a lane running a background shell as work
   assert.equal(workingLanesStatus(orchestrator, [{ ...backgroundLane, feed: "dropped" }]), null);
 });
 
+void test("a lane only waiting on its run is not a lane working, so an orchestrator keeps its own waiting on run", () => {
+  const activeRun = { label: "web tests", elapsedSeconds: 60 };
+  const orchestrator = createRow("orch", "orch", { activeRun });
+  const lane = createRow("run-lane", "run-lane", { ...under("orch"), activeRun });
+
+  assert.equal(workingLanesStatus(orchestrator, [lane]), null);
+});
+
 void test("the director role keeps orchestrators and their lanes in separate levels", () => {
   const director = createRow("director", "cairn-director", { role: "director" });
   const orchestrator = createRow("orch", "v1-fleet-orch", { role: "orchestrator", ...under("cairn-director") });
