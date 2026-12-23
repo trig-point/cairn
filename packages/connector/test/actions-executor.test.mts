@@ -5126,20 +5126,35 @@ void test("terminal.run refuses a shell with no line by name and types nothing",
 });
 
 void test("terminal.run types nothing into another terminal or a shell that stays busy", async () => {
+  const budget = 2_000;
   const replaced = sendTry(new FakeDaemonClient(), { result: { type: "ok" } }, "term-b");
   const busy = new FakeDaemonClient();
   for (let index = 0; index < 500; index += 1) shellClient("sleep", 5150, busy);
-  // Idle at the wait's look and busy by the write.
+  // Idle at the wait's look, then busy from the look before the write on.
   const started = shellClient("sleep", 5150, shellClient("zsh"));
+  for (let index = 0; index < 500; index += 1) shellClient("sleep", 5150, started);
   started.enqueue("pane.get", { result: { pane: terminalPane } });
   started.enqueue("pane.send_input", { result: { type: "ok" } });
-  for (const [client, code] of [[replaced, "not-found"], [busy, "busy"], [started, "busy"]] as const) {
-    const world = actionWorld(client, { platform: "darwin", maxBudgetMilliseconds: 2_000 });
-    world.executor.receive(actionRequest("terminal.run", runPayload, code, 2_000), world.link);
+  for (const [client, code, waits] of [[replaced, "not-found", false], [busy, "busy", true], [started, "busy", true]] as const) {
+    const world = actionWorld(client, { platform: "darwin", maxBudgetMilliseconds: budget });
+    world.executor.receive(actionRequest("terminal.run", runPayload, code, budget), world.link);
     await runUntilReply(world);
     assert.deepEqual(refusalReason(world.link), { code });
     assert.equal(written(client, "pane.send_input"), 0, code);
+    // Another terminal is refused on the first step of the clock; a busy shell only when the time is nearly gone.
+    assert.ok(waits ? world.clock.nowMs > budget / 2 : world.clock.nowMs <= 50, `${code} at ${String(world.clock.nowMs)} ms`);
   }
+});
+
+void test("terminal.run waits for a shell that left the prompt before the write, and types the line once", async () => {
+  const client = shellClient("sleep", 5150, shellClient("zsh"));
+  client.enqueue("pane.send_input", { result: { type: "ok" } });
+  sendTry(client, { result: { type: "ok" } });
+  const world = actionWorld(client, { platform: "darwin" });
+  world.executor.receive(actionRequest("terminal.run", runPayload, "run"), world.link);
+  await runUntilReply(world);
+  assert.deepEqual(successfulResult(world.link), { sent: true });
+  assert.equal(written(client, "pane.send_input"), 1);
 });
 
 void test("terminal.run on Windows answers busy while the shell has a child", async () => {

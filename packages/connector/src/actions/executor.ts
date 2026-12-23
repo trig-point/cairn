@@ -1686,33 +1686,37 @@ export class ActionExecutor {
     for (;;) {
       const lookedAt = this.clock();
       const found = await this.readTerminalRunShell(entry, paneId, deadline);
-      const lookMs = this.clock() - lookedAt;
       if (found !== "busy") {
         if (found.shell === undefined) return { sent: false, shell: found.name };
         const text = terminalRunLine(found.shell, folder, command, nonce);
+        const leftPrompt = busy();
         try {
           await this.requestDaemon(entry, "pane.send_input", { pane_id: paneId, text, keys: ["Enter"] }, "ok", deadline, {
             beforeWrite: async () => {
               const again = await this.readTerminalRunShell(entry, paneId, deadline);
-              if (again === "busy" || again.shell !== found.shell) throw busy();
+              if (again === "busy" || again.shell !== found.shell) throw leftPrompt;
               // Last, since the Windows process table read above is slow.
               await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
             },
           });
           return { sent: true };
         } catch (error: unknown) {
-          if (!(error instanceof HerdrDaemonResponseError)) throw error;
-          const { code, message } = error.daemonError;
-          // Herdr's text may quote the input, so none of it is kept.
-          if (code !== "pane_send_failed" || !message.includes(TERMINAL_RUN_NOTHING_TYPED)) {
-            throw new HerdrDaemonResponseError(code, "Herdr did not take the line");
+          // A shell still running its startup files can leave the prompt between the two looks: wait again.
+          if (error !== leftPrompt) {
+            if (!(error instanceof HerdrDaemonResponseError)) throw error;
+            const { code, message } = error.daemonError;
+            // Herdr's text may quote the input, so none of it is kept.
+            if (code !== "pane_send_failed" || !message.includes(TERMINAL_RUN_NOTHING_TYPED)) {
+              throw new HerdrDaemonResponseError(code, "Herdr did not take the line");
+            }
+            entry.sent = false;
           }
-          entry.sent = false;
         }
       }
+      const tryMs = this.clock() - lookedAt;
       await this.waitForLaunchPoll(deadline);
-      // A look with less time than the last one took fails as unreadable, which would hide "busy".
-      if (deadline.remainingMs() <= lookMs) throw busy();
+      // A try with less time than the last one took fails as unreadable, which would hide "busy".
+      if (deadline.remainingMs() <= tryMs) throw busy();
     }
   }
 
