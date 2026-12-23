@@ -297,7 +297,7 @@ void test("Escape, or the dragged row leaving the group, ends a drag with nothin
 
   await dragToTop(page, "scratch");
   await page.evaluate((rows) => window.railWire.show(rows), orderedRows.filter((row) => row.name !== "scratch"));
-  await page.locator("[data-rail-drop]").waitFor({ state: "detached" });
+  await unitRow(page, "scratch").waitFor({ state: "detached" });
   await page.evaluate((rows) => window.railWire.show(rows), orderedRows);
   await unitRow(page, "scratch").waitFor();
   const top = (await unitRow(page, "api-orch").boundingBox())!;
