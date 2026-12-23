@@ -68,10 +68,38 @@ reply goes back to the agent's pane.
   groups orchestrators under it. The director gets a copy of each reply for crews listed in
   `sidecar.directorCopyCrews`. See [Fleet grouping](fleet-grouping.md).
 
+### Running an ask's command
+
+An ask can carry one command. Its page shows a card with the **Machine**, the **Folder**, the whole
+**Command** and the machine it was **Posted from**. Every character outside plain English keyboard
+characters is boxed with its code, such as `U+18AA`. Read the card, then select **Run**.
+
+- The command runs in a plain terminal of its own, which closes by itself when the command ends.
+  Once the terminal is open the card reads `No exit code yet` and offers **Open terminal**, to watch
+  it, and **Close**, to stop it. **Run** is greyed out until the run ends.
+- After the end the card shows the exit code, such as `Exited with code 7`, or a note saying what
+  happened. After an exit code, open **Output** to read what the command printed. A run you closed
+  has none.
+- An exit code does not answer the ask. The page offers `Ran on <machine>: exit <code>` as a reply:
+  select it, then **Send reply**.
+- You can select **Run** again after an end. If another tab or device already ran the command, you see that
+  run and nothing new starts.
+- If the ask changes while you read it, select **Review updated ask** before you can run it.
+- Once you have answered the ask, the card keeps the exit code without the output or **Run**.
+
+Before you select **Run**:
+
+- A push with your own login needs the primary checkout as its folder, not a lane's worktree: a
+  worktree still sends its Git traffic to the relay.
+- A file that the command runs can change after the ask is posted.
+- In PowerShell, `exit` loses the exit code.
+- Programs that the command starts end with the terminal.
+
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
 ```
 cairn ask post --crew <crew> --title <title> --body-file <path> [--pane <name-or-id>] [--ticket <KEY>] [--option <label>...] [--id <uuid>]
+    [--command-file <path> --machine <node> --folder <path>]
 cairn ask update <id> --body-file <path>
 cairn ask withdraw <id>
 cairn ask get <id> [--delivery]
@@ -79,6 +107,10 @@ cairn ask receipt --pane <pane-id> --since <time> [--json]
 cairn answer post --crew <crew> --title <title> --question <text> --body-file <path> [--id <uuid>]
 cairn answer get <id>
 ```
+
+`--command-file` holds the one command line, with LF line endings. `--machine` names the machine
+that runs it and `--folder` the folder it starts in; the three go together. From Git Bash, set
+`MSYS_NO_PATHCONV=1` for a folder on a Mac.
 
 `--id` makes a retried post safe: the same id never posts twice. A review-round ask adds
 `--review-round <owner/repo>#<pr>:<round>` and three `--review-answer` values. `cairn ask receipt`
@@ -173,9 +205,10 @@ including `--template` for saved spawn templates.
 - When a start fails, **Retry start** tries again and **Edit request** goes back to the form.
 
 The home page has a collapsed **Stuck starts** section. **Check starts** lists starts that never
-finished on each machine, with **Check pane**, **Release** and **Cancel** for each. From a
-terminal, `cairn lane starts list --machine <node>` lists them and
-`cairn lane starts clear <attempt-id> --machine <node>` clears one.
+finished on each machine, with **Check pane**, **Release** and **Cancel** for each. If a released
+start still holds the machine's launch slot, its row reads `Launch slot is still held` and has no
+buttons until the slot can be freed. From a terminal, `cairn lane starts list --machine <node>`
+lists them and `cairn lane starts clear <attempt-id> --machine <node>` clears one.
 
 ## Corpus and agent documents
 

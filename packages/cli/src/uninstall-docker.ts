@@ -1,3 +1,5 @@
+import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { dockerWindowsPipeMissing } from "./uninstall-docker-windows.ts";
 
@@ -27,4 +29,32 @@ export function dockerServerUnreachable(adapter: ModelGatewayDockerAdapter, resu
 
 export function leftoverDockerLine(kind: "container" | "volume" | "image", name: string): string {
   return `Left Docker ${kind} ${name}: server unreachable.`;
+}
+
+export async function removeContainer(adapter: ModelGatewayDockerAdapter, resource: Extract<ModelGatewayInstallRecord["resources"][number], { kind: "container" }>,
+  print: (line: string) => void, problems: string[]): Promise<boolean> {
+  const inspected = await adapter.run(["container", "inspect", "--format", "{{.Id}} {{.Config.Image}}", resource.name]);
+  if (inspected.exitCode !== 0) {
+    const listing = await adapter.run(["container", "ls", "--all", "--quiet", "--filter", `name=^${resource.name}$`]);
+    if (listing.exitCode === 0 && listing.stdout.trim() === "") { print(`Already absent: Docker container ${resource.name}.`); return true; }
+    problems.push(`Docker container ${resource.name} could not be inspected`);
+    return false;
+  }
+  const [id, image] = inspected.stdout.trim().split(" ");
+  const gemini = resource.image === MODEL_GATEWAY_IMAGES.gemini.repoDigest;
+  if (resource.containerId === undefined ? gemini || image !== resource.image : id !== resource.containerId) {
+    print(`Left Docker container ${resource.name}: not the container the install created.`);
+    return false;
+  }
+  const removed = await adapter.run(["container", "rm", "--force", gemini && id !== undefined ? id : resource.name]);
+  if (removed.exitCode !== 0) { problems.push(`Docker container ${resource.name} removal failed`); return false; }
+  print(`Removed Docker container ${resource.name}.`);
+  return true;
+}
+
+export async function removeVolume(adapter: ModelGatewayDockerAdapter, name: string, print: (line: string) => void, problems: string[]): Promise<void> {
+  const removed = await adapter.run(["volume", "rm", name]);
+  const listing = await adapter.run(["volume", "ls", "--quiet", "--filter", `name=^${name}$`]);
+  if (listing.exitCode !== 0 || listing.stdout.trim() !== "") problems.push(`Docker volume ${name} removal failed`);
+  else print(removed.exitCode === 0 ? `Removed Docker volume ${name}.` : `Already absent: Docker volume ${name}.`);
 }

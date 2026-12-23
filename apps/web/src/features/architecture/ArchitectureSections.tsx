@@ -143,6 +143,7 @@ export function ArchitectureSections({ model, sections, layout, onSelect, onView
             </li>
           ))}
         </ol>
+        {sections.some((section) => section.standIns.length > 0) ? <p className="m-0 pt-2 text-ink-2">Dimmed boxes belong to other groups.</p> : null}
       </nav>
       <div ref={scroller} role="region" aria-label="Architecture map" tabIndex={0} data-sections-ready={placed.ready} onScroll={track} className="min-w-0 overflow-y-auto [container-type:size]">
         {sections.map((section, index) => (

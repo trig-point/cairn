@@ -56,7 +56,8 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
 - [x] 4.2 Show a ticket's live facts on its link
   Landed in #227, merged as `3e3ee0bf9`.
   Built in the package on the picked design, with the page's side of the request from 3.1. It shares the definition popover's timing, escape and leave behaviour. Focus differs: a definition opens on Enter, while here Enter follows the link and resting on it with the keyboard opens the hover. Tests: showing a message sends no lookup and a hover sends one; a link that scrolls under a still mouse sends none; keyboard focus that stays sends one, tabbing past sends none, and Enter follows the link; the hover shows the facts and their age; a refused or slow lookup says so and the link still opens; on a touch screen a tap opens the compact box, sends one lookup and leaves the page where it is, and the box's bottom row opens the link; neither box changes size when the facts arrive.
-- [ ] 4.3 Show a pull request's and a commit's live facts on their links
+- [x] 4.3 Show a pull request's and a commit's live facts on their links
+  Landed in #283, merged as `0f7d62211`.
   Two more bodies on the hover from 4.2, with the page's side of the requests from 3.2 and 3.3, in Chat View and on the Asks and Answers pages. Tests: checks and reviews show for an open pull request, in both boxes; a commit shows the first line of its message, its author and date; the offline state leaves both links working.
 - [ ] 4.4 Link an agent's name to its page, with what it is doing on hover
   One more entry in the list and one more hover body, from the live agents the page already holds and passes in, in Chat View and on the Asks and Answers pages. Tests: one live match links and shows its machine and state; two matches or none stay plain text; an agent that has left stays plain text.
@@ -82,7 +83,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Tests: the record gives no message; a message that only mentions the command stays.
 - [ ] 5.4 Show who started a lane as the sender of its brief (CAI-5979)
   Tests: the brief shows the starting orchestrator; an unproven sender stays "Unverified".
-- [ ] 5.5 Draw block characters in code without gaps (CAI-3497)
+- [x] 5.5 Draw block characters in code without gaps (CAI-3497) (merged: #344)
   A QR code in a code block cannot be scanned today. Tests: rows of half blocks touch each other in a browser; ordinary code keeps its line height.
 - [ ] 5.6 Cut the chat footer's status details to one short clause (CAI-2504)
   After the footer has moved into the package. Tests: each status in its short form.

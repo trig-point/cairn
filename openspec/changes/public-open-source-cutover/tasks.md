@@ -7,7 +7,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 1.1 Publish `build-<sha>` tarballs to GitHub Releases without requiring Cloudflare R2
 - [x] 1.2 Add free nightly ephemeral install and uninstall check on GitHub-hosted `macos-latest` and `windows-latest`
 - [x] 1.3 Fix setup `cloudflared` download 403 when GitHub's anonymous API limit is exhausted on a shared IP
-- [ ] 1.4 Distinguish a gui-probe error from a missing gui domain and enforce per-stage time limits in the hosted install check
+- [x] 1.4 Distinguish a gui-probe error from a missing gui domain and enforce per-stage time limits in the hosted install check
 - [x] 1.5 Fix macOS `cairn uninstall` leaving setup services running after a `--cli-only` install followed by `cairn setup`
 
 ## 2. Hosted CI speed and green `windows-latest`
@@ -28,7 +28,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 2.14 On Windows, refuse a corpus file owned by Administrators when non-elevated
 - [x] 2.15 On Windows, launch System32 PowerShell explicitly instead of bare `powershell.exe`
 - [x] 2.16 On Windows with `HOME` unset, fix the gateway key folder test case
-- [ ] 2.17 On windows-latest, the corpus-core "sees an external edit" case passes whatever the clock tick
+- [x] 2.17 On windows-latest, the corpus-core "sees an external edit" case passes whatever the clock tick
 - [x] 2.18 On a slow `windows-latest` runner, the critic-harness review admission test stays within its PowerShell start allowance
   Landed in #255, merged as `71d28275b`.
 - [x] 2.19 Do not count a PowerShell start that ran out of its time limit
@@ -41,8 +41,10 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
   Landed in #271, merged as `8ce3e6947`.
   The scan skips text that only a merge commit adds, and passes when no commit was in its range. `pnpm secrets` runs a small script that reads merges too and fails on an empty range; no workflow file changes. Tests: a token added only in a merge fails; an empty range fails; a clean range passes with its count.
 - [ ] 2.22 On Windows, decide which gateway key a store leaves behind when it runs out of time before the rename
-- [ ] 2.23 On `windows-latest`, the connector's concurrent Corepack test waits for its child processes before it removes their folder
-- [ ] 2.24 On `windows-latest`, find why the corpus-core `judge-seats` test loses its Vitest worker, and end only the processes the test started
+  Waits. The trigger is on the ticket: a Windows member really loses its gateway key.
+- [x] 2.23 On `windows-latest`, the connector's concurrent Corepack test waits for its child processes before it removes their folder
+  Closed, not built. The case already waits for its child processes, and a process that still runs would give another error than the one seen (`EBUSY`). Who held the file on that runner is not known.
+- [x] 2.24 On `windows-latest`, find why the corpus-core `judge-seats` test loses its Vitest worker, and end only the processes the test started
 
 ## 3. Private replica install-ops migration
 
@@ -64,11 +66,15 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 3.16 Let the macOS install health check read the sidecar service file when its logs go through the log writer
 - [x] 3.17 Leave the operator email that setup wrote in place during install runs, and give the test email only to the browser checks' temporary sidecar copy
 - [ ] 3.18 Rebuild both Windows install guests before their 90-day Windows evaluation ends, about Feb 5, 2027
+  Waits until Jan 11, 2027. First try whether `slmgr /rearm` extends the evaluation.
 - [ ] 3.19 Remove Codex's sandbox accounts from the remaining places in the UM870's user folder
+  Waits. The places that mattered were cleaned on Dec 22; the trigger for the rest is on the ticket.
 - [ ] 3.20 Run the moved install workflow test cases in private `trig-point/cairn-install-ops`
 - [x] 3.21 Let the watcher silence check report a nightly install run that failed or did not finish, and end red whenever it sends a message
-- [ ] 3.22 Check that only admin accounts can reach the UM870's runner folder after a sandboxed Codex session
+- [x] 3.22 Check that only admin accounts can reach the UM870's runner folder after a sandboxed Codex session
+  Passed on Dec 22: after a sandboxed Codex session the runner folder was unchanged, and no sandbox account had write access again.
 - [ ] 3.23 Repair the Windows member test guest's sign-in and register its runner to the private repository
+  The guest and its sign-in work. Left: the workflow change in the private repository, which goes with the next workflow push.
 - [ ] 3.24 Run the install watcher on the M1, turn the silence check on, and take the fixed schedule out of the private install runs
 
 ## 4. Contributor testing documentation

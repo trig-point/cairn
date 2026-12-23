@@ -49,6 +49,7 @@ import {
   type StartAgentOptions,
   type StartedAgent,
   type StartedAgentState,
+  UPGRADE_NEEDED,
 } from "./index.ts";
 
 const REQUIRED_CAPABILITIES = [
@@ -242,7 +243,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
               throw new SpawnProfileFailure("profile-unsupported");
             }
             laneTicketField(requester, nodeId, version ?? 0);
-            expectedRepositoryField(requester, nodeId, version ?? 0);
+            expectedRepositoryField(requester, nodeId, version);
             const marker = this.#markerFactory();
             const caller = spawnCaller(nodeId, requester);
             const feedGeneration = this.#feedGenerationFor(nodeId);
@@ -489,7 +490,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
           ...agentStartPayload(entry, options),
           ...laneTicketField(requester, nodeId, this.#protocolFor?.(nodeId) ?? 0),
           ...expectedRouteField(requester.expectedRoute?.route),
-          ...expectedRepositoryField(requester, nodeId, this.#protocolFor?.(nodeId) ?? 0),
+          ...expectedRepositoryField(requester, nodeId, this.#protocolFor?.(nodeId)),
           ...(requester.reservation === undefined ? {} : { attempt: { id: requester.reservation.id, terminalId: entry.terminalId } }),
         },
         // The far machine's agent.start runs the agent's own setup before the herdr call, so it gets
@@ -1250,6 +1251,8 @@ function acknowledgedFields(
     ...(result.groupingStatus === undefined ? {} : { groupingStatus: result.groupingStatus }),
     ...(result.groupingReason === undefined ? {} : { groupingReason: result.groupingReason }),
     ...(result.trustSeeded === undefined ? {} : { trustSeeded: result.trustSeeded }),
+    ...(result.model === undefined ? {} : { model: result.model }),
+    ...(result.effort === undefined ? {} : { effort: result.effort }),
     ...identityFields(result, mintedId),
   };
 }
@@ -1295,11 +1298,13 @@ function laneTicketField(requester: SpawnRequester, nodeId: string, version: num
 }
 
 // A member below 61 would drop the field and start in whatever the folder holds.
-function expectedRepositoryField(requester: SpawnRequester, nodeId: string, version: number): { expectedRepository?: string } {
+function expectedRepositoryField(requester: SpawnRequester, nodeId: string, version: number | undefined): { expectedRepository?: string } {
   const { expectedRepository } = requester;
   if (expectedRepository === undefined) return {};
+  // A dropped connection leaves no version, which says nothing about the machine's Cairn.
+  if (version === undefined) throw new SpawnAdapterFailure(`Cairn's version on ${nodeId} is not known`, { dispatch: "not dispatched" });
   if (!supportsExpectedRepository(version)) {
-    throw new SpawnAdapterFailure(`Upgrade Cairn on ${nodeId} to start a lane for ${expectedRepository}`, { dispatch: "not dispatched" });
+    throw new SpawnAdapterFailure(`Upgrade Cairn on ${nodeId} to start a lane for ${expectedRepository}`, { code: UPGRADE_NEEDED, dispatch: "not dispatched" });
   }
   return { expectedRepository };
 }
@@ -1346,10 +1351,11 @@ const PRE_START_REFUSAL_CODES: ReadonlySet<string> = new Set([
   ...AGENT_CLI_START_REFUSAL_CODES,
   "session-live",
   "session-not-found",
+  "resume-model-unknown",
   "reader-unavailable",
 ]);
 // Each needs its own short line, so the code travels with the failure.
-const RESUME_REFUSAL_CODES: ReadonlySet<string> = new Set(["session-live", "session-not-found"]);
+const RESUME_REFUSAL_CODES: ReadonlySet<string> = new Set(["session-live", "session-not-found", "resume-model-unknown"]);
 
 async function recheckSpawnWorkspace(recheck: SpawnRequester["recheckWorkspace"]): Promise<void> {
   try {

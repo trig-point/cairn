@@ -112,7 +112,7 @@ export function ProjectRail({ page, selectedId, onSelect, onRemove }: ProjectRai
                     onClick={() => onSelect(entry.itemId)}
                   >
                     <span className="tracked-work-rail__name">{projectName(entry)}</span>
-                    <span className="tracked-work-rail__meta">{orchestratorText(entry.orchestrator)} · {lanesText(entry.lanes, !notSetUp.has("lanes"))}</span>
+                    <span className="tracked-work-rail__meta">{orchestratorText(entry)} · {lanesText(entry.lanes, !notSetUp.has("lanes"))}</span>
                     <StatusLine status={statusText(entry.status)} />
                   </button>
                   {onRemove === undefined || block.initiative !== undefined ? null : <RemoveProject name={projectName(entry)} onRemove={() => onRemove(entry.itemId)} />}

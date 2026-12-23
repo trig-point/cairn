@@ -30,7 +30,7 @@ import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { newestConfirmed } from "../src/tracked-work-state.ts";
 import { allowsRepository, createTrackedWorkDispositions, LANE_READ_BUDGET_MS, LANE_READ_WINDOW_MS, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
 import { TrackedWorkStore, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
-import { agent } from "./tracked-work-fleet-fixture.mts";
+import { agent, DEFAULT_NODE } from "./tracked-work-fleet-fixture.mts";
 
 const policy: ConnectionPolicy = { derive: { refreshIntervalMs: { project: 60_000, membership: 60_000 }, reviewStates: new Map() }, staleAfterMs: 60_000 };
 const operator = { operatorAuthenticated: true };
@@ -69,7 +69,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
   // Each store pass reads the evaluation time once, so stepping the clock there stands for the pass's cost.
   const now = clock === undefined ? () => evaluatedAt : () => { clock.at += clock.cost; clock.reads += 1; return evaluatedAt; };
   const routes = createTrackedWorkDispositions(access, { now, ...(clock === undefined ? {} : { monotonicNow: () => clock.at }), diagnostics: (message) => diagnostics.push(message), ...(options.fleet === undefined ? {} : { fleet: options.fleet }), ...(options.asks === undefined ? {} : { asks: options.asks }), ...(options.freeLanes === undefined ? {} : { freeLanes: options.freeLanes }), ...(options.onKeelSource === undefined ? {} : { onKeelSource: options.onKeelSource }) });
-  type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove";
+  type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set";
   const call = (type: Route, body: string, connection: object = operator, requestId = "r1"): Reply => {
     const sent: Reply[] = [];
     const context = { ...connection, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext;
@@ -78,6 +78,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
     const message = type === "tracked-work.register"
       ? { type, requestId, version: "1", registration: body } as const
       : type === "tracked-work.remove" ? { type, requestId, version: "1", itemId: body } as const
+      : type === "tracked-work.orchestrator.set" ? { type, requestId, version: "1", ...JSON.parse(body) as { itemId: string; name: string | null } } as const
       : { type, requestId, version: "1", request: body } as const;
     void (route.handle as (message: unknown, context: RouterHandlerContext) => void)(message, context);
     assert.equal(sent.length, 1);
@@ -87,6 +88,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
     path, store, refreshed, refreshedInitiatives, cancelled, diagnostics, close: () => { open = false; },
     register: (body: string, connection?: object) => call("tracked-work.register", body, connection),
     remove: (itemId: string, connection?: object) => call("tracked-work.remove", itemId, connection),
+    name: (itemId: string, name: string | null, connection?: object) => call("tracked-work.orchestrator.set", JSON.stringify({ itemId, name }), connection),
     read: (connection?: object) => call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: null }), connection),
     call,
   };
@@ -718,7 +720,7 @@ void test("CAI-5691: a read lost to a busy store is not counted over a stored fa
   fail(projectRef, { role: "keel", ...source }, KEEL_NOT_FOUND);
   const page = () => call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId }));
   const before = page();
-  assert.deepEqual([selectedDetail(before).detail.noAccess, selectedDetail(before).page.sources.github.failedOrUnread], [["trig-point"], 1]);
+  assert.deepEqual([selectedDetail(before).detail.noAccess, selectedDetail(before).page.sources.github.failedOrUnread], [["trig-point"], 0]);
   const holder = new DatabaseSync(path);
   holder.exec("BEGIN IMMEDIATE");
   const earlierCompletion = { sourceChangedAt: at(5), sequence: 1, startedAt: at(0) };
@@ -1047,4 +1049,47 @@ void test("a Keel source or a completed ticket's pull request link allows its re
 void test("a pull request link left from an earlier completion of a ticket does not allow its repository", (context) => {
   const allowed = (completedAgain: boolean) => allowsRepository("trig-point/cairn", { fleet: emptyFleet, tracked: tracked(context, { link: "trig-point/cairn#7", completedAgain }) });
   assert.deepEqual([allowed(false), allowed(true)], [true, false]);
+});
+
+void test("CAI-5428: a stored name leads the page and the summary over the lanes' orchestrator, whose lanes keep it, and clearing the name brings the lanes' back", (t) => {
+  let fleet: () => FleetReading = () => ({ roster: [agent({ id: "boss", role: "orchestrator" }), agent({ id: "builder", ticket: "CAI-1", parent: "boss" })], stamping: new Set([DEFAULT_NODE]), notReporting: new Map() });
+  const { register, name, call, store } = harness(t, { ...SEEDED, fleet: () => fleet() });
+  const registered = register(registration());
+  assert.ok(registered.type === "tracked-work.registered");
+  const { itemId } = registered;
+  seed(store, [{ id: "CAI-1", title: "One", open: true, minute: 1 }]);
+  const shown = () => (["tracked-work.page.get", "tracked-work.summary.get"] as const).map((type) => {
+    const reply = call(type, JSON.stringify({ directors: { scope: "all" }, project: itemId }));
+    const decoded = reply.type === "tracked-work.page.snapshot" ? decodeTrackedWorkPage(reply.page) : reply.type === "tracked-work.summary.snapshot" ? decodeTrackedWorkSummary(reply.summary) : assert.fail(code(reply));
+    if (!decoded.ok || decoded.value.selection.kind !== "project") return assert.fail("no project selected");
+    const [entry] = decoded.value.rail;
+    return [entry?.orchestrator?.name ?? null, entry?.namedOrchestrator ?? null, decoded.value.selection.detail.assignments.map(({ orchestrator }) => orchestrator?.name)];
+  });
+  const both = (...row: unknown[]) => [row, row];
+  assert.deepEqual(shown(), both("boss", null, ["boss"]));
+  assert.deepEqual(name(itemId, "providers-orch"), { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId });
+  assert.deepEqual(shown(), both(null, { name: "providers-orch", state: "not-running" }, ["boss"]));
+  assert.equal(name(itemId, null).type, "tracked-work.orchestrator.saved");
+  assert.deepEqual(shown(), both("boss", null, ["boss"]));
+  name(itemId, "boss");
+  fleet = () => { throw new Error("feed closed"); };
+  assert.deepEqual(shown(), both(null, { name: "boss", state: "unknown" }, []), "a failed fleet read does not say the agent stopped");
+});
+
+void test("CAI-5428: only a live operator names an orchestrator, and an unknown item or an initiative answers not found", (t) => {
+  const { register, name, store } = harness(t);
+  const registered = register(registration());
+  const initiative = store.registerInitiative({ initiativeRef: { connectionId: "linear", externalId: "a1b2c3d4e5f6" }, tier: "now" });
+  assert.ok(registered.type === "tracked-work.registered" && initiative.kind === "registered");
+  const { itemId } = registered;
+  const signedIn = (expiresAt: number) => ({ accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt } });
+  const refused = {
+    lane: laneConnection(), "setup host": { ...operator, setupHostCurrent: () => true }, automation,
+    revoked: { ...operator, revoked: AbortSignal.abort() }, "expired sign-in": signedIn(0), "no sign-in": { ...operator, accessRequired: true },
+  };
+  for (const [who, connection] of Object.entries(refused)) assert.equal(code(name(itemId, "lane-1", connection)), "unauthorized", who);
+  assert.equal(store.item(itemId)?.orchestratorName, undefined);
+  assert.equal(name(itemId, "providers-orch", signedIn(Number.MAX_SAFE_INTEGER)).type, "tracked-work.orchestrator.saved");
+  assert.equal(store.item(itemId)?.orchestratorName, "providers-orch");
+  assert.deepEqual([name("gone", "x"), name(initiative.initiativeId, "x")].map(code), ["not-found itemId", "not-found itemId"]);
 });

@@ -31,7 +31,6 @@ export { SELF_REVOKE_DEADLINE_MS, SELF_REVOKE_RECOVERY_MS, SELF_REVOKE_WAIT_MS, 
 export type { InstallLockHolder } from "./fleet/install-lock-holder.ts";
 export { gatewayCleanupPaths, parseGatewayCleanupStatus, parseGatewayInstance, type GatewayCleanupPass, type GatewayCleanupStatus } from "./fleet/gateway-cleanup-status.ts";
 export type {
-  AgentRole,
   ClaudeSessionStatusReading,
   DaemonAgentSession,
   DaemonAgentStatus,
@@ -311,6 +310,7 @@ export {
   CODEX_VERSION_UNREADABLE,
   MANAGED_CODEX_VERSION,
   REVIEW_CODEX_FLOOR,
+  cliVersionAtLeast,
   cliVersionParts,
   codexVersionRefusalLine,
   isCodexSemVer,

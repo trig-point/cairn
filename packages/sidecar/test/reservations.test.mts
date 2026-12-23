@@ -375,6 +375,11 @@ void test("only the operator can confirm release of a management launch", async 
   assert.partialDeepStrictEqual(await send(operator, operatorOffer.confirmationToken),
     { outcome: "operator-release", message: "Launch slot is still held" });
   assert.partialDeepStrictEqual(pool.launches.read(hold.id), { phase: "ended", held: 1 });
+  assert.deepEqual(pool.listStuckStarts(nodeId),
+    [{ startAttemptId: hold.id, name: request.name, paneId: binding.paneId, held: true }]);
+  // The write the plane's launch recovery makes once the pane is missing.
+  assert.equal(pool.launches.end(pool.launches.read(hold.id)!, binding.paneId, true), true);
+  assert.deepEqual(pool.listStuckStarts(nodeId), []);
 });
 
 void test("operator release clears a current launch slot when the pane is missing", () => {
@@ -1431,4 +1436,24 @@ void test("freeing one repository leaves the onboarding claim on another", () =>
     assert.equal(pool.releaseOnboardingClaim(onboarding.repository), 1);
     assert.throws(onboardingStart(pool, 3, other).reserve, OnboardingAlreadyStarted);
   } finally { pool.close(); }
+});
+
+void test("a confirmed brief is saved for its own claimed start only, and a failed write of it is no failure", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-onboarding-briefed-"));
+  const path = join(folder, "lane-attempts.sqlite");
+  let pool = openOnboardingPool(path);
+  context.after(async () => { pool.close(); await rm(folder, { recursive: true, force: true }); });
+  const other = { ...onboarding, repository: "owner/other" };
+  const first = sendOnboarding(pool, 1);
+  const second = sendOnboarding(pool, 2, other);
+  assert.equal(pool.confirmOnboardingBrief(first.logical.requestId), true);
+  assert.deepEqual([pool.onboardingAttempt(onboarding)?.briefed, pool.onboardingAttempt(other)?.briefed], [true, false]);
+  pool.close();
+  pool = openOnboardingPool(path);
+  assert.equal(pool.onboardingAttempt(onboarding)?.briefed, true);
+  const blocker = new DatabaseSync(path);
+  blocker.exec("CREATE TRIGGER fail_brief BEFORE UPDATE ON lane_attempts BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  blocker.close();
+  assert.equal(pool.confirmOnboardingBrief(second.logical.requestId), false);
+  assert.equal(pool.onboardingAttempt(other)?.briefed, true);
 });

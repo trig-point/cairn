@@ -76,6 +76,7 @@ import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/com
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
 import { githubMapSource } from "./architecture-map-source.ts";
 import { RepositoryMaps } from "./architecture-maps.ts";
+import { OnboardingStarts, type OnboardingStartsOptions } from "./architecture-onboarding.ts";
 import { ArchitectureStore, seedRepositories, startSightings } from "./architecture-store.ts";
 import { composeFleetModelGateway, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
 import {
@@ -1083,7 +1084,7 @@ async function composeStartedSidecar(
       if (!loggedDirectorReadFailure) {
         loggedDirectorReadFailure = true;
         const detail = error instanceof Error ? error.message : "store error";
-        diagnostics(`Director designation failed to load for spawn parents: ${detail}`);
+        diagnostics(`Director designation failed to load for parents: ${detail}`);
       }
     }
     try {
@@ -1095,7 +1096,7 @@ async function composeStartedSidecar(
       if (!loggedParentRoleReadFailure) {
         loggedParentRoleReadFailure = true;
         const detail = error instanceof Error ? error.message : "store error";
-        diagnostics(`Sender identity store failed to read spawn parent roles: ${detail}`);
+        diagnostics(`Sender identity store failed to read parent roles: ${detail}`);
       }
     }
     return roles;
@@ -1400,9 +1401,7 @@ async function composeStartedSidecar(
     clock: options.fenceReadinessClock,
   });
   const parentHandler = new AgentParentHandler({ authority: machineAuthority, feed: consumer, leases,
-    roster: () => consumer.getRoster().map(({ nodeId, message: { parentRef, role, ...message } }) => ({ ...message, nodeId, name: message.agentName ?? "",
-      ...(role === undefined ? {} : { role }),
-      ...(parentRef === undefined ? {} : { parentRef: fleetParentRefFromWire(parentRef) }) })),
+    roster: () => parentCandidates(consumer, readParentRoles),
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId), isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
     callDeadlineMs: config.input.deliveryTimeoutMilliseconds, feedDueMs: config.kill.deadlineMilliseconds,
     timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
@@ -1476,12 +1475,14 @@ async function composeStartedSidecar(
     fenceReadinessTimer: options.fenceReadinessTimer,
     fenceReadinessClock: options.fenceReadinessClock,
   });
-  uplink?.useSpawnRelay(new SpawnRelay({ spawn: spawnHandler, input: inputHandler, feed: consumer, leases, onDiagnostic: diagnostics,
+  const spawnRelay = new SpawnRelay({ spawn: spawnHandler, input: inputHandler, feed: consumer, leases, onDiagnostic: diagnostics,
     parentAllowed: (nodeId, paneId) => terminals.current?.paneOpenToOthers(nodeId, paneId, "a named parent") === true,
     canarySpawnRoot: config.connector?.paths.spawnRoot,
     readSpawnProfile,
     observer: composedInputObserver({ config, daemonClient, uplink, machineAuthority }),
-  }));
+  });
+  uplink?.useSpawnRelay(spawnRelay);
+  const onboardingStarts = composeOnboardingStarts(repositoryMaps, reservations, uplink, { relay: spawnRelay, hostNodeId, diagnostics, roster: () => consumer.getRoster() });
   uplink?.useLaneAttempts(after => reservations?.readSavedAttempts(after) ?? { kind: "store-unavailable" });
   const directoryListingPort = createDirectoryListingPort({
     uplink,
@@ -1816,6 +1817,7 @@ async function composeStartedSidecar(
       readRepositories: async () => await repositoryMaps?.list() ?? { kind: "unavailable" },
       readRepositoryMap: async repository => await repositoryMaps?.open(repository) ?? { kind: "unavailable" },
       saveRepositoryLayout: async (repository, layout) => await repositoryMaps?.setLayout(repository, layout) ?? "unavailable",
+      onboardingStarts,
       linearTickets: { lookUp: trackedWork.lookUpTicket, diagnostics },
       githubPullRequests: { lookUp: lookUpPullRequest, diagnostics },
       githubCommits: { lookUp: lookUpCommit, diagnostics },
@@ -1899,7 +1901,10 @@ async function composeStartedSidecar(
           await trackedWork.stop();
           gatewayKeys?.stop();
           removeGatewayKeyReadiness();
+          const startsStopped = onboardingStarts?.stop();
           await uplink?.close();
+          // Before the start store closes, or a start cut off here could not record how far it came.
+          await startsStopped;
           router.close();
           controller.close();
           removeDaemonAvailabilitySubscription();
@@ -2196,6 +2201,17 @@ function laneReservationPolicy(
     : { ...policy, mode: mode ?? "configured" };
 }
 
+/** Undefined on a host without an uplink or without its own start store: neither can start a lane. */
+function composeOnboardingStarts(
+  maps: RepositoryMaps | undefined, reservations: LaneReservations | undefined, uplink: ConnectorUplinkServer | undefined,
+  options: Pick<OnboardingStartsOptions, "relay" | "hostNodeId" | "diagnostics" | "roster">,
+): OnboardingStarts | undefined {
+  if (maps === undefined || reservations === undefined || uplink === undefined) return undefined;
+  const starts = new OnboardingStarts({ ...options, maps, reservations, isConnected: nodeId => uplink.hasControlLeg(nodeId) });
+  maps.useOnboardingStarts(starts);
+  return starts;
+}
+
 function composeLaneReservations(options: Readonly<{
   config: CairnConfig;
   statePath: string;
@@ -2217,7 +2233,8 @@ function composeLaneReservations(options: Readonly<{
   } else if (policy !== undefined) throw new Error("Lane admission requires the fleet-state lock");
   // Only the holder of the fleet-state lock may write the store beside it.
   const store = reservations === undefined ? undefined : new ArchitectureStore(resolveArchitectureStorePath(statePath), options.diagnostics);
-  const maps = store === undefined ? undefined : new RepositoryMaps({ store, source: mapSourceFor(options.github), diagnostics: options.diagnostics });
+  const maps = store === undefined ? undefined : new RepositoryMaps({ store, source: mapSourceFor(options.github), diagnostics: options.diagnostics,
+    accessReady: async owner => (await options.github?.accessDecision(owner))?.kind === "allowed" });
   return {
     reservations,
     repositories: store,
@@ -2344,6 +2361,23 @@ function composeStartPaneCheck(authority: MachineAuthorityRegistry, generationFo
   };
 }
 
+/** Roster rows as a parent is chosen from them: a role stored since the last listing already counts. */
+function parentCandidates(consumer: FeedConsumer, readParentRoles: () => ReadonlyMap<string, AgentRole>) {
+  const roles = readParentRoles();
+  return consumer.getRoster().map(({ nodeId, message: { parentRef, role, ...message } }) => {
+    // Parent lookup uses the raw Herdr name instead of the row's display label.
+    const agent = { ...message, nodeId, name: message.agentName ?? "" };
+    const ref = stableAgentRef(agent);
+    const storedRole = ref === undefined ? undefined : roles.get(fleetParentRefKey(fleetParentRefFromWire(ref)));
+    const parentRole = isGroupLeader(storedRole) ? storedRole : role;
+    return {
+      ...agent,
+      ...(parentRef === undefined ? {} : { parentRef: fleetParentRefFromWire(parentRef) }),
+      ...(parentRole === undefined ? {} : { role: parentRole }),
+    };
+  });
+}
+
 function composedSpawnHandler(options: Readonly<{
   reservations: LaneReservations | undefined;
   launchTarget(nodeId: string): LaunchTarget | null | undefined;
@@ -2439,25 +2473,12 @@ function composedSpawnHandler(options: Readonly<{
     beginManagedLaunch: (nodeId, requestId, target) => options.consumer.beginManagedLaunch(nodeId, requestId, target),
     recordLaunch: (nodeId, paneId, launch) => {
       options.launchRecords.record(nodeId, paneId, launch);
+      options.reservations?.describeLaunch(nodeId, paneId, launch);
     },
     forgetLaunch: (nodeId, paneId) => {
       options.launchRecords.forget(nodeId, paneId);
     },
-    parentRoster: () => {
-      const roles = options.readParentRoles();
-      return options.consumer.getRoster().map(({ nodeId, message: { parentRef, role, ...message } }) => {
-        // Parent lookup uses the raw Herdr name instead of the row's display label.
-        const agent = { ...message, nodeId, name: message.agentName ?? "" };
-        const ref = stableAgentRef(agent);
-        const storedRole = ref === undefined ? undefined : roles.get(fleetParentRefKey(fleetParentRefFromWire(ref)));
-        const parentRole = isGroupLeader(storedRole) ? storedRole : role;
-        return {
-          ...agent,
-          ...(parentRef === undefined ? {} : { parentRef: fleetParentRefFromWire(parentRef) }),
-          ...(parentRole === undefined ? {} : { role: parentRole }),
-        };
-      });
-    },
+    parentRoster: () => parentCandidates(options.consumer, options.readParentRoles),
     supportsQualifiedGrouping: (nodeId) => uplink?.supportsQualifiedGrouping(nodeId) === true,
     launchRouteFor: (nodeId, kind) => {
       const routes = uplink?.launchRoutesFor(nodeId);

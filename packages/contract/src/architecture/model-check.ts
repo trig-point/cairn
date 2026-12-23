@@ -5,6 +5,12 @@ import type { ArchitectureModel, BoxKind, ConnectionKind, GroupedArchitectureMod
 /** Returns a file's text by repository path (forward slashes), or undefined when there is no such file. */
 export type ArchitectureFileReader = (path: string) => string | undefined;
 
+/** A well-formed pointer whose file is not there, or does not hold its text. */
+export type OutdatedLink = Readonly<{ path: string; symbol: string }>;
+
+/** `link` is set when the problem is only that a link is outdated. */
+type PointerProblem = Readonly<{ line: string; link?: OutdatedLink }>;
+
 /** The one parent kind each box kind may sit in; null means the box has no parent. */
 export const PARENT_KIND_BY_BOX_KIND = {
   person: null,
@@ -17,9 +23,9 @@ export const PARENT_KIND_BY_BOX_KIND = {
 
 export const CONNECTION_KINDS = ["http", "websocket", "socket", "process", "file", "call"] as const satisfies readonly ConnectionKind[];
 
-const MAX_LABEL_LENGTH = 60;
-const MAX_DESCRIPTION_LENGTH = 120;
-const MAX_DETAILS_LENGTH = 600;
+export const MAX_LABEL_LENGTH = 60;
+export const MAX_DESCRIPTION_LENGTH = 120;
+export const MAX_DETAILS_LENGTH = 600;
 
 /** The most boxes, connections and pointers a map may hold, several times what Cairn's own map uses. Only counts are limited here; a reader of another repository caps the bytes. */
 export const MAX_BOXES = 200;
@@ -154,27 +160,46 @@ export function architecturePointerPaths(model: unknown): string[] {
  * Line endings never change the result: file text and symbols are compared with CRLF read as LF.
  */
 export function checkArchitectureModel(model: unknown, readFile: ArchitectureFileReader): string[] {
+  const problems = modelProblems(model, readFile);
+  return problems.length > 0 ? problems.map((problem) => problem.line) : shapeProblems(model);
+}
+
+/**
+ * The same check for a reader that draws a map with outdated links: `faults` refuse the map, and each entry of
+ * `outdated` is one link to mark. A map with no faults has the shape of a map.
+ */
+export function judgeArchitectureModel(model: unknown, readFile: ArchitectureFileReader): { faults: string[]; outdated: OutdatedLink[] } {
+  const problems = modelProblems(model, readFile);
+  const faults = problems.filter((problem) => problem.link === undefined).map((problem) => problem.line);
+  return {
+    faults: faults.length > 0 ? faults : shapeProblems(model),
+    outdated: problems.flatMap((problem) => problem.link ?? []),
+  };
+}
+
+function modelProblems(model: unknown, readFile: ArchitectureFileReader): PointerProblem[] {
+  const fault = (line: string): PointerProblem => ({ line });
   if (!isFields(model) || !Array.isArray(model.boxes) || !Array.isArray(model.connections)) {
-    return ["the model is not an object with boxes and connections lists"];
+    return [fault("the model is not an object with boxes and connections lists")];
   }
   const overLimit = limitProblems(model);
-  if (overLimit.length > 0) return overLimit;
+  if (overLimit.length > 0) return overLimit.map(fault);
   const boxes = (model.boxes as unknown[]).map((box) => (isFields(box) ? box : {}));
   const connections = (model.connections as unknown[]).map((connection) => (isFields(connection) ? connection : {}));
   const index = indexBoxes(boxes);
   const checkPointers = pointerChecker(readFile);
   const levels = (Array.isArray(model.levels) ? (model.levels as unknown[]) : []).map((level) => (isFields(level) ? level : {}));
-  const problems = [
-    ...checkIds(boxes, connections),
-    ...boxes.flatMap((box) => checkBox(box, index)),
-    ...connections.flatMap((connection) => checkConnection(connection, index)),
-    ...checkGroupMembership(boxes, levels),
-    ...(parentsTooDeep(boxes) ? [] : checkGroupSizes({ boxes, connections } as unknown as ArchitectureModel, levels)),
+  return [
+    ...[
+      ...checkIds(boxes, connections),
+      ...boxes.flatMap((box) => checkBox(box, index)),
+      ...connections.flatMap((connection) => checkConnection(connection, index)),
+      ...checkGroupMembership(boxes, levels),
+      ...(parentsTooDeep(boxes) ? [] : checkGroupSizes({ boxes, connections } as unknown as ArchitectureModel, levels)),
+    ].map(fault),
     ...boxes.flatMap((box) => checkPointers(`box ${quoted(box.id)}`, box.pointers)),
     ...connections.flatMap((connection) => checkPointers(`connection ${quoted(connection.id)}`, connection.pointers)),
   ];
-  // Last, so a known mistake is reported once, in this check's own words.
-  return problems.length > 0 ? problems : shapeProblems(model);
 }
 
 function indexBoxes(boxes: readonly Fields[]): BoxIndex {
@@ -336,7 +361,7 @@ function checkGroupSizes(model: ArchitectureModel, levels: readonly Fields[]): s
 }
 
 /** Returns a pointer check that reads each file once, with CRLF read as LF. */
-function pointerChecker(readFile: ArchitectureFileReader): (where: string, pointers: unknown) => string[] {
+function pointerChecker(readFile: ArchitectureFileReader): (where: string, pointers: unknown) => PointerProblem[] {
   const fileCache = new Map<string, string | undefined>();
   const readNormalized = (path: string): string | undefined => {
     if (!fileCache.has(path)) {
@@ -346,19 +371,20 @@ function pointerChecker(readFile: ArchitectureFileReader): (where: string, point
     return fileCache.get(path);
   };
   return (where, pointers) => {
-    if (!Array.isArray(pointers) || pointers.length === 0) return [`${where}: has no code pointer`];
-    return (pointers as unknown[]).flatMap((pointer): string[] => {
+    if (!Array.isArray(pointers) || pointers.length === 0) return [{ line: `${where}: has no code pointer` }];
+    return (pointers as unknown[]).flatMap((pointer): PointerProblem[] => {
       const fields = isFields(pointer) ? pointer : {};
-      if (typeof fields.path !== "string" || fields.path.trim() === "") return [`${where}: a pointer has no path`];
+      if (typeof fields.path !== "string" || fields.path.trim() === "") return [{ line: `${where}: a pointer has no path` }];
       const unsafe = pathProblem(fields.path);
       // Escaped so a control character in the path cannot reach a terminal or a log.
-      if (unsafe !== undefined) return [`${where}: pointer path ${JSON.stringify(fields.path)} ${unsafe}`];
+      if (unsafe !== undefined) return [{ line: `${where}: pointer path ${JSON.stringify(fields.path)} ${unsafe}` }];
       if (typeof fields.symbol !== "string" || fields.symbol.trim() === "") {
-        return [`${where}: the pointer to ${fields.path} has an empty symbol`];
+        return [{ line: `${where}: the pointer to ${fields.path} has an empty symbol` }];
       }
       const text = readNormalized(fields.path);
-      if (text === undefined) return [`${where}: ${fields.path} does not exist`];
-      if (!text.includes(normalizeLineEndings(fields.symbol))) return [`${where}: ${fields.path} does not contain "${fields.symbol}"`];
+      const link = { path: fields.path, symbol: fields.symbol };
+      if (text === undefined) return [{ line: `${where}: ${fields.path} does not exist`, link }];
+      if (!text.includes(normalizeLineEndings(fields.symbol))) return [{ line: `${where}: ${fields.path} does not contain "${fields.symbol}"`, link }];
       return [];
     });
   };

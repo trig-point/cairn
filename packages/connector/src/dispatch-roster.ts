@@ -1,6 +1,9 @@
 import { readFileSync, statSync, watch, type FSWatcher } from "node:fs";
 import { basename, dirname } from "node:path";
-import { CAIRN_AGENT_ID_PATTERN, type AgentRole, type RawAgentSnapshot, type RawFeedEvent } from "@cairn/contract/fleet";
+import { roleForAgentName } from "@cairn/contract";
+import { CAIRN_AGENT_ID_PATTERN, type RawAgentSnapshot, type RawFeedEvent } from "@cairn/contract/fleet";
+
+export { roleForAgentName };
 
 const ROSTER_UNAVAILABLE_MESSAGE = "dispatch roster unavailable; no parent links are active";
 
@@ -130,10 +133,6 @@ export function mergeDispatchRoster(
       onDiagnostic,
     )),
   };
-}
-
-export function roleForAgentName(agentName: string): AgentRole {
-  return /(?:^|[-_])orch(?:$|[-_])/u.test(agentName.toLowerCase()) ? "orchestrator" : "lane";
 }
 
 type LiveAgents = Readonly<{

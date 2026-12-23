@@ -44,6 +44,7 @@ import { discoverSeatTools, patchReceipt, seatToolDependencies, trustedSeatPath,
 import { retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
 import { subscriptionJudgeIdentity } from "../src/judge-identity-node.ts";
 import { evidenceAroundProbe, signedInReviewSeatPins } from "../src/seat-signed-in.ts";
+import { stageQualifiedMuse } from "../src/review-launcher.ts";
 
 // Written by hand: a pin changed by mistake must fail here, not follow the table it is read from.
 void test("the Claude seats and the subscription judge are pinned to the 5.6 models", () => {
@@ -1277,6 +1278,7 @@ void test("maps CLI quota receipts and requires successful Muse stream evidence"
   ] as const) {
     const success = captureSeatOutput("muse", model, "", false, mode);
     success.record(JSON.stringify({ payload_type: "run.model.configured", payload: { model_id: model } }));
+    success.record('{"payload_type":"task.lifecycle.side_effect_intent","payload":{"event":{"operation":"model.meta.response"}}}');
     success.record(JSON.stringify({ payload_type: "task.lifecycle.status", payload: { event: { details: {
       phase: "stream_succeeded", facets: [{ kind: "producer", detail: { kind: "provider", model: served,
         stream: { last_wire_event_type: "response.completed" } } }],
@@ -1288,6 +1290,108 @@ void test("maps CLI quota receipts and requires successful Muse stream evidence"
     assert.equal(success.finish({ ...cleanExit, droppedRow: true }).status, "truncated");
     success.record('{"payload_type":"run.stream.errored","payload":{"reason":"Provider stream failed"}}');
     assert.equal(success.finish(cleanExit).status, "harness_error");
+  }
+});
+
+/** A Muse install as its updater leaves it: the wrapper, the version file it reads, and that build. */
+function museInstall(directory: string, version: string, content = `${version}\n`) {
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "muse"), "", { mode: 0o700 });
+  writeFileSync(join(directory, ".muse-version"), content);
+  const build = join(directory, `muse-bin-${version}`);
+  writeFileSync(build, `#!/bin/sh\necho "Muse Code ${version.split("-")[0]} (${version})"\n`, { mode: 0o700 });
+  return build;
+}
+
+function museScratch(context: TestContext): string {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-muse-install-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  return scratch;
+}
+
+void test("resolves the Muse build that .muse-version names and refuses every changed install", { skip: process.platform === "win32" }, context => {
+  const scratch = museScratch(context);
+  const repo = join(scratch, "repo");
+  mkdirSync(repo);
+  const version = "1.6.0-R2.1";
+  let installs = 0;
+  const install = (named = version, content?: string) => {
+    const directory = join(scratch, `install-${installs++}`);
+    return { directory, build: museInstall(directory, named, content), file: join(directory, ".muse-version") };
+  };
+  for (const content of [`${version}\n`, `${version}\r\n`, version]) {
+    const accepted = install(version, content);
+    assert.equal(resolveQualifiedMuse(repo, [accepted.directory]), accepted.build, JSON.stringify(content));
+  }
+  const floor = install("1.5.4");
+  assert.equal(resolveQualifiedMuse(repo, [floor.directory]), floor.build);
+  const linkedAway = (target: string) => {
+    const moved = join(scratch, `elsewhere-${installs++}`);
+    renameSync(target, moved);
+    symlinkSync(moved, target);
+  };
+  const refusals: readonly (readonly [string, () => string])[] = [
+    ["below the floor", () => install("1.5.3-R9.9").directory],
+    ["missing version file", () => { const made = install(); rmSync(made.file); return made.directory; }],
+    ["malformed version", () => install("1.6.0 ").directory],
+    ["two line ends", () => install(version, `${version}\n\n`).directory],
+    ["oversized version file", () => install(`1.6.0-${"a".repeat(80)}`).directory],
+    ["linked version file", () => { const made = install(); linkedAway(made.file); return made.directory; }],
+    ["linked build", () => { const made = install(); linkedAway(made.build); return made.directory; }],
+    ["missing build", () => { const made = install(); rmSync(made.build); return made.directory; }],
+  ];
+  for (const [name, broken] of refusals) assert.equal(resolveQualifiedMuse(repo, [broken()]), undefined, name);
+  const later = install();
+  assert.equal(resolveQualifiedMuse(repo, [install("1.5.3").directory, later.directory]), undefined, "no other muse is tried");
+  const next = museInstall(later.directory, "1.7.0-R3.1");
+  assert.equal(resolveQualifiedMuse(repo, [later.directory]), next);
+});
+
+void test("a Muse build is staged and version-checked against its own file", { skip: process.platform === "win32" }, async context => {
+  const scratch = museScratch(context);
+  const source = museInstall(join(scratch, "install"), "1.6.0-R2.1");
+  const staging = (name: string) => { const directory = join(scratch, name); mkdirSync(directory); return directory; };
+  const staged = stageQualifiedMuse(source, staging("measured-now"), undefined);
+  assert.equal(staged.path, join(scratch, "measured-now", "muse-bin-1.6.0-R2.1"));
+  assert.equal(staged.digest, reviewLauncherFingerprint(source));
+  assert.throws(() => stageQualifiedMuse(source, staging("unmeasured"), null), /not fingerprinted/u);
+  const qualify = (command: string) => qualifyCli({ binary: "muse", command, cwd: scratch, env: process.env, scratch, toolSurface: [],
+    review: () => assert.fail("No review starts here") }, "muse-wonder-1.0", Date.now() + readTestTimeout(), new AbortController().signal);
+  await qualify(staged.path);
+  const renamed = join(scratch, "muse-bin-1.6.1-R3.1");
+  writeFileSync(renamed, readFileSync(source), { mode: 0o700 });
+  await assert.rejects(qualify(renamed), /Muse version could not be verified/u);
+  writeFileSync(source, "#!/bin/sh\nexit 0\n");
+  assert.throws(() => stageQualifiedMuse(source, staging("changed"), staged.digest), /changed during preparation/u);
+});
+
+void test("any sign of a Muse tool, or no model intent, makes the seat unavailable", () => {
+  const rows = readFileSync(new URL("./fixtures/muse-seat-events.jsonl", import.meta.url), "utf8").trim().split("\n");
+  const intent = rows.find(row => row.includes('"payload_type":"task.lifecycle.side_effect_intent"'))!;
+  const others = rows.filter(row => row !== intent);
+  const clean = { code: 0, diagnostic: "", droppedRow: false };
+  const run = (stream: readonly string[], toolFree: boolean | readonly string[], code = 0) => {
+    const capture = captureSeatOutput("muse", "muse-wonder-1.0", "", toolFree);
+    for (const row of stream) capture.record(row);
+    return capture.finish({ ...clean, code });
+  };
+  const event = (kind: string, fields: object) => JSON.stringify({ payload_type: kind, payload: { event: fields } });
+  const unqualified = "CLI tool configuration is unqualified: ";
+  const tools: readonly (readonly [string, string])[] = [
+    [event("task.lifecycle.side_effect_intent", { operation: "tool:read_file", policy_decision: "deny" }), "operation tool:read_file"],
+    [event("task.lifecycle.side_effect_intent", {}), "unreadable operation"],
+    [event("task.lifecycle.side_effect_intent", { operation: 7 }), "unreadable operation"],
+    [event("task.lifecycle.started", { operation: "tool:bash" }), "operation tool:bash"],
+    [event("tool.result", {}), "tool result"],
+  ];
+  for (const toolFree of [[], true, false] as const) {
+    assert.equal(run(rows, toolFree).status, "under_delivered");
+    for (const [row, found] of tools) {
+      assert.deepEqual(run([...rows, row], toolFree), { status: "unavailable", reason: unqualified + found });
+    }
+    assert.deepEqual(run(others, toolFree),
+      { status: "unavailable", reason: "Muse stream shows no model request, so tool use cannot be ruled out" });
+    assert.equal(run(others, toolFree, 1).status, "harness_error");
   }
 });
 
@@ -1326,9 +1430,6 @@ void test("rejects CLI startup tool drift and keeps Muse review context private"
   writeFileSync(process.env.MUSE_AUTH_PATH, "{}");
   assert.equal(readFileSync(signedIn.env.MUSE_AUTH_PATH!, "utf8"), metadata);
   assert.equal(statSync(signedIn.env.MUSE_AUTH_PATH!).mode & 0o777, 0o600);
-  writeFileSync(join(home, "muse"), "", { mode: 0o700 });
-  writeFileSync(join(home, "muse-bin-1.4.25-R9361.1"), "unqualified fixture", { mode: 0o700 });
-  assert.equal(resolveQualifiedMuse(repo, [home]), undefined);
   const prompt = "\n/command\n!literal\n@outside-file";
   const launch = profile.review("muse-wonder-1.0", "high", prompt);
   assert.ok(launch.args.includes("empty") && launch.args.includes("--disable-shell") && !launch.args.includes("--workspace"));

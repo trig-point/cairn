@@ -27,8 +27,8 @@ function LayoutSelect({ layout, choose, failed }: ReturnType<typeof useLayoutSet
 function missingMapLine(status: RepositoryRow["map"] | undefined, refreshing: boolean): string {
   switch (status?.state) {
     case "no-map": return "This repository has no map.";
-    case "invalid": return "This map is invalid.";
-    case "could-not-check": return "The map could not be checked.";
+    case "invalid": return "This map has a fault.";
+    case "could-not-check": return "GitHub could not be read.";
     case "unread": return refreshing ? "Reading the map." : "The map is not read yet.";
     default: return refreshing ? "Reading the map." : "No map to show.";
   }
@@ -50,22 +50,23 @@ export function RepositoryMapView({ repository, row, access, onReply, search, on
   if (data === undefined || data.model === null) {
     // The host holds only a marker for Cairn's map, which ships with the page.
     if (bundled) return <ArchitectureMap model={cairnArchitecture} fileHref={fileOnMain} {...drawn} />;
-    if (data === undefined) return <p>Map unavailable.</p>;
+    // A failed repeat keeps the last reply, which still says that the host is reading.
+    if (data === undefined || isError) return <p>Map unavailable.</p>;
     return (
       <>
         <p>{missingMapLine(row?.map, data.refreshing)}</p>
-        {row?.map.state === "invalid" ? <details><summary>Reason</summary>{row.map.reason}</details> : null}
+        {row !== undefined && "reason" in row.map ? <details><summary>Reason</summary><span className="break-words">{row.map.reason}</span></details> : null}
       </>
     );
   }
   return (
     <div className="grid gap-2">
-      {row === undefined || row.lastReadAt === null ? null : (
+      {row === undefined || row.lastReadAt === null ? (isError ? <p className="m-0 text-ink-2">Latest check failed</p> : null) : (
         <p className="m-0 text-ink-2">
-          Read {formatEastern(row.lastReadAt)}{row.map.state === "could-not-check" || row.map.state === "invalid" ? ". Latest check failed" : ""}
+          Read {formatEastern(row.lastReadAt)}{isError || row.map.state === "could-not-check" || row.map.state === "invalid" ? ". Latest check failed" : ""}
         </p>
       )}
-      <ArchitectureMap model={data.model} fileHref={fileAtCommit(repository, data.commit)} {...drawn} />
+      <ArchitectureMap model={data.model} fileHref={fileAtCommit(repository, data.commit)} outdated={data.outdated} {...drawn} />
     </div>
   );
 }

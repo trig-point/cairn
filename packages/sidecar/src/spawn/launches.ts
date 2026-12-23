@@ -65,6 +65,12 @@ export class Launches {
     return { id, nodeId, generation };
   }
 
+  /** A resume learns its model and effort only from the start's reply. */
+  public describe(nodeId: string, paneId: string, record: AgentLaunchRecord): void {
+    this.#database.prepare("UPDATE launches SET launch = ? WHERE node_id = ? AND pane_id = ? AND name = ? AND phase <> 'ended'")
+      .run(JSON.stringify(record), nodeId, paneId, record.agentName);
+  }
+
   public read(id: string): LaunchRow | undefined {
     return this.#database.prepare(`${SELECT_LAUNCH} WHERE id = ?`).get(id) as LaunchRow | undefined;
   }

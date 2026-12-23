@@ -2159,3 +2159,25 @@ void test("CAI-5522: a removal acknowledged, then a disconnect before the fresh 
   assert.deepEqual(view.last.rail.map((entry) => entry.itemId), page.rail.map((entry) => entry.itemId).filter((itemId) => itemId !== gone), "the other projects stay");
   assert.equal(view.last.selection.kind, "none", "no detail for the removed project");
 });
+
+void test("CAI-5428: naming an orchestrator reads the page again once saved or unanswered, and a refusal or a lost connection before sending reads nothing", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const tracked = connectedTrackedWork();
+  tracked.deliver(trackedReply(tracked.requestId(), trackedWorkSamplePage()));
+  const reads = () => tracked.sent.filter((payload) => payload.includes('"tracked-work.page.get"')).length;
+  const answer = (reply: object) => tracked.deliver(JSON.stringify({ ...reply, requestId: lastSent(tracked.sent, "tracked-work.orchestrator.set").requestId }));
+  const saved = tracked.reader.setOrchestrator("tracker", "providers-orch");
+  const { requestId, ...message } = lastSent(tracked.sent, "tracked-work.orchestrator.set");
+  assert.deepEqual(message, { type: "tracked-work.orchestrator.set", version: "1", itemId: "tracker", name: "providers-orch" });
+  answer({ type: "tracked-work.orchestrator.saved", itemId: "tracker" });
+  assert.deepEqual([await saved, reads()], ["saved", 2]);
+  const refused = tracked.reader.setOrchestrator("tracker", null);
+  assert.equal(answer({ type: "error", code: "unauthorized", message: "denied" }), true);
+  assert.deepEqual([await refused, reads()], ["refused", 2]);
+  const unanswered = tracked.reader.setOrchestrator("tracker", null);
+  context.mock.timers.tick(TRACKED_WORK_REQUEST_DEADLINE_MS);
+  assert.deepEqual([await unanswered, reads()], ["unknown", 3]);
+  tracked.disconnect();
+  assert.equal(await tracked.reader.setOrchestrator("tracker", null), "refused");
+  assert.match(requestId, /^web-tracked-orchestrator-/u);
+});

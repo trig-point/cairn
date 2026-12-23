@@ -20,7 +20,7 @@ export {
   SIDECAR_WEBSOCKET_PATH,
   SETUP_PROBE_DIRECTORY,
 } from "./protocol.ts";
-export { directorForLegacyPeer, isAgentRole, isGroupLeader, type AgentRole } from "./agent-role.ts";
+export { directorForLegacyPeer, isAgentRole, isGroupLeader, roleForAgentName, type AgentRole } from "./agent-role.ts";
 export {
   PROMPT_SENDER_ID_PATTERN, PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS,
   formatPromptSenderLine, isSlashPrompt, parsePromptSenderHeaders, prependPromptSenderLine, resolveRelativeAgentSender,
@@ -172,6 +172,7 @@ export {
 export type { AgentEffortLevel } from "./agent-effort.ts";
 export { PANE_READ_COVERAGES, isPaneReadCoverage, type PaneReadCoverage } from "./pane-read-coverage.ts";
 export * from "./fleet/provider-account-usage.ts";
+export * from "./launchd-missing.ts";
 export { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, REVIEW_ROUND_DEADLINE_MS, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult, type ReviewRoundCheckpointRefusal } from "./review-round-checkpoint.ts";
 export { parseReviewRoundReceipt, receiptTuple, reviewRoundObject, validReviewRoundAnswer, type ReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "./review-round-receipt.ts";
 
@@ -194,7 +195,7 @@ export {
 export { LINEAR_TEAM_KEYS_PATH, LINEAR_WEB_ORIGIN, linearTeamKeysResponseSchema, requestLinearTeamKeys, type LinearTeamKey, type LinearTeamKeysResponse } from "./linear-team-keys.ts";
 export { normalizeRepositoryKey } from "./repository-key.ts";
 export { architectureModelSchema } from "./architecture/model-check.ts";
-export { REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, repositoryLayoutSaveSchema, requestRepositoryList, requestRepositoryMap, saveRepositoryLayout, repositoryListResponseSchema, repositoryMapResponseSchema, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryRow } from "./repository-maps.ts";
+export { REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, REPOSITORY_ONBOARDING_PATH, REPOSITORY_ONBOARDING_RELEASE_PATH, repositoryLayoutSaveSchema, repositoryOnboardingReleaseSchema, repositoryOnboardingStartSchema, requestRepositoryList, requestRepositoryMap, saveRepositoryLayout, repositoryListResponseSchema, repositoryMapResponseSchema, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryOnboardingStart, type RepositoryRow } from "./repository-maps.ts";
 export { DIRECTOR_REPORT_RULE, validateDirectorReport, validateDirectorStatus, type DirectorReport, type DirectorStatus } from "./director-report.ts";
 export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES } from "./director-inbox.ts";
 export {

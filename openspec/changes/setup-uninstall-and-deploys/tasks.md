@@ -1,0 +1,233 @@
+# Tasks
+
+## 1. An upgrade brings every agent back
+
+Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent and still say that it is complete.
+
+- [ ] 1.1 CAI-6477 A member upgrade that restarts Herdr waits until Herdr has rebuilt its own session, then resumes the agents, and exits non-zero when one is left out
+  - On Dec 21, 0 of 12 agents came back and setup said "Setup complete."; the wait is 15 seconds, and Herdr needed about 40.
+- [ ] 1.2 CAI-4914 A host install that restarts Herdr brings every agent back, as a member upgrade does (depends on: 1.1)
+  - Left to do: the restore is skipped without a model gateway, and any Codex agent on Windows is refused. First find out why the gateway condition exists.
+- [ ] 1.3 CAI-5387 A Windows host install leaves Herdr's own session restore off until every agent has answered, also after a failure (depends on: 1.2)
+  - Uses the same code as 1.2. If one change solves both, one ticket is closed as a duplicate before work starts.
+- [ ] 1.4 CAI-6480 A Windows member upgrade ends leftover hook processes in Herdr's job instead of refusing
+  - Reproduce first: the check refuses only processes whose program path it cannot read.
+- [ ] 1.5 CAI-5025 A Windows member upgrade replaces a Herdr that still runs under the old packaged launcher (depends on: 1.4)
+  - The launcher that starts Herdr directly works. Only the old one still refuses.
+- [ ] 1.6 CAI-4997 A Windows member upgrade repairs its own setup-check folder when that folder has an extra access entry
+
+## 2. Host updates finish and can go back
+
+- [x] 2.1 CAI-6650 A finished host update publishes its GitHub release again
+  - Every update since the repository became public ends with this failed step.
+- [ ] 2.2 CAI-5676 The deploy watchdog goes back by running the old release's own install
+  - Its script cannot work today: it needs a file that the update tool no longer writes. `launch-host-rollback.ps1` and `go-read-task.ps1` go away with it.
+- [ ] 2.3 CAI-6258 The deploy watchdog reads the FAILED receipt of an update and alerts at once (depends on: 2.2)
+  - Today it stays silent for up to 20 minutes.
+- [ ] 2.4 CAI-5963 The deploy watchdog runs on a fleet machine that is always on, not on a VM that is updated itself (depends on: 2.2)
+  - Decided on Dec 22: a Mac that is always on, after it has shown that it stays awake by itself (CAI-6613).
+- [ ] 2.5 CAI-5964 No new lane is started on the host during a host update, and the hold ends on every outcome (depends on: 2.4)
+  - Waits for a lane that is started during an update and harmed by it.
+- [ ] 2.6 CAI-5999 The host update accepts a Herdr pane without a name
+  - It compares panes by their ID.
+- [ ] 2.7 CAI-3167 A finished host update deletes old staging folders and keeps the live and the previous one
+  - 16 of them were on the host on Dec 22, 212 to 864 MB each.
+- [ ] 2.8 CAI-3845 An upgrade on a Mac or a member deletes old release folders and keeps the live and the previous one
+  - About 632 MB each. The Windows host already does this; use the same code.
+- [ ] 2.9 CAI-5232 The fleet page shows the command that updates a machine which is behind the host
+
+## 3. Setup and install say what is wrong
+
+- [ ] 3.1 CAI-5352 When Claude's or Codex's corpus registration fails, the installer names the command, its exit code and the error
+  - Covers CAI-4605.
+- [ ] 3.2 CAI-6639 On Windows, lane start and `cairn setup check` name a Claude that is not signed in or stands at its first-start screen
+  - A new person waited 9 minutes in silence on Dec 22.
+- [ ] 3.3 CAI-4986 `cairn setup check` can check one machine
+  - A member's last step then starts no agents on other machines.
+- [ ] 3.4 CAI-3494 A passing setup check records no false lease warning
+- [ ] 3.5 CAI-4589 A failed Mac install, setup or health stage shows its first error line in the run summary
+
+## 4. The install pages
+
+- [ ] 4.1 CAI-6638 The Windows install page names Git's long paths setting and the firewall dialog for cloudflared
+  - Covers CAI-4083.
+- [ ] 4.2 CAI-4021 The download step in the install pages handles a `.txt` checksum file and a long unpack path (depends on: 4.1)
+  - Both happen before Cairn's own script runs. The two notes in the troubleshooting page then go.
+- [ ] 4.3 CAI-5245 Going back to an older release on a member also puts the CLI launcher and the MCP registrations back
+  - Probably a docs change: run the old release's installer. Prove it once on a member.
+
+## 5. The fleet's own machines
+
+- [ ] 5.1 CAI-5347 OPS (no PR): the steps to unlock and sign in to a fleet Mac after a restart are written and proven
+  - Only the list of accounts that can unlock the disk is missing.
+- [ ] 5.2 CAI-4909 Setup can take over a Herdr that Cairn does not manage yet, and keeps its agents
+- [ ] 5.3 CAI-4907 OPS (no PR): Cairn manages Herdr on the last fleet Mac that still runs its own (depends on: 5.2)
+- [ ] 5.4 CAI-4832 The Enroll machine form stores a pasted 1Password token on that machine
+- [ ] 5.5 CAI-5757 OPS (no PR): enrol one more fleet Mac in the fleet vault (depends on: 5.4)
+- [ ] 5.6 CAI-5348 OPS (no PR): a fleet VM starts its connector and Herdr by itself after a restart
+  - Waits for the next planned restart of the VM (CAI-5324).
+- [ ] 5.7 CAI-5346 OPS (no PR): the operator can reach the login screen of a fleet Mac
+- [ ] 5.8 CAI-4001 OPS (no PR): agents can use the desktop of the macOS test machine without a prompt
+
+## 6. Install tests that wait
+
+Nobody works on these. Each ticket names what has to happen first.
+
+- [ ] 6.1 CAI-3637 Install runs test both directions at once on four disposable machines: Mac host with Windows member, Windows host with Mac member
+  - Waits for the Windows member test guest (CAI-6486).
+- [ ] 6.2 CAI-4539 The ready image of the Mac test host is cold-booted, proven and swapped in
+- [ ] 6.3 CAI-4515 The installed browser journey runs on its own from a ready Mac test host, without a fresh install (depends on: 6.2)
+- [ ] 6.4 CAI-4552 The Mac uninstall stage runs on its own from the ready Mac image (depends on: 6.2)
+- [ ] 6.5 CAI-4562 A branch Install run can select the pull request's build, and receipts name it
+- [ ] 6.6 CAI-4573 A failed Install check starts one fix lane, reruns the failed stage, and stops with an alert after one failed rerun (depends on: 6.5)
+  - Until then the install crew looks at a failed night and starts the fix itself.
+- [ ] 6.7 CAI-4051 The downloads page and latest links move to a build only after Install runs passes it on Windows and macOS
+- [ ] 6.8 CAI-4055 OPS (no PR): an agent installs by hand on both test machines before a release that changes setup, bootstrap or the install pages
+- [ ] 6.9 CAI-4099 SPIKE (no PR): verify that install runs on the Mac test host touch nothing of the Cairn that is in use there
+- [ ] 6.10 CAI-4157 OPS (no PR): the Mac test host's install runner runs as its own macOS user and needs no login after a restart
+- [ ] 6.11 CAI-4313 The install run's browser check signs in through Access with an email code, the way a person does
+- [ ] 6.12 CAI-4541 Answers-mode setup installs a gateway with verified existing sign-ins
+- [ ] 6.13 CAI-4596 A cancelled Install run still uninstalls and releases its test machine
+- [ ] 6.14 CAI-3730 The test machines' sign-in status notices a refused Claude refresh token
+- [ ] 6.15 CAI-3826 The Windows install nightly fails when any process the install starts shows a visible window on the guest desktop
+
+## 7. Rare faults that wait
+
+Most were found by reading code, a few were seen once. Nobody works on these until the trigger on the ticket happens.
+
+- [ ] 7.1 CAI-6481 OPS (no PR): Measure the host deploy's start-only canary on a macOS or Linux host, as the second data point for CANARY_CEILING_MS
+- [ ] 7.2 CAI-5983 After a failed link-mode install on the Windows host, the install record names the release that is actually running
+- [ ] 7.3 CAI-5908 A cairn install refused at the Herdr consent gate leaves the install record and Herdr config unchanged, even with a recovery pending
+- [ ] 7.4 CAI-5856 After the runner installs a host release, the go script runs every post-deploy check as one command and writes one clearance file
+- [ ] 7.5 CAI-5397 After a macOS member upgrade restores the old service, a timed-out first PID read reports "activation unconfirmed", instead of "not running" while the job runs
+- [ ] 7.6 CAI-5292 On Windows, uninstall's detached cleanup holds the review lock until its deletes finish, so a review can't start and lose its files
+- [ ] 7.7 CAI-5145 A host update leaves no lane dead after its model stream was cut
+- [ ] 7.8 CAI-5052 On macOS, agent CLI lookups through an injected runner still wait for profile workers after a fatal login-shell exit
+- [ ] 7.9 CAI-4868 Member setup reports done without applying a new gateway port when the host can't read its install record
+- [ ] 7.10 CAI-4776 Windows setup refuses an elevated shell before it looks up or runs any tool
+- [ ] 7.11 CAI-4508 cairn uninstall on a member whose join approval never completed exits 1 and leaves Cairn's tools and bin behind
+- [ ] 7.12 CAI-4496 A Mac connector update keeps the old plist until the new job is confirmed, and reports a cleanup failure without undoing the install
+- [ ] 7.13 CAI-4483 cairn sign-herdr repairs an interrupted binary swap from the recorded file identities
+- [ ] 7.14 CAI-3731 Configured Claude routes leave the renderer unset on fresh installs
+- [ ] 7.15 CAI-3723 cairn setup works from a PowerShell 7 window on Windows
+
+## 8. Features that wait
+
+Each waits for the trigger on its ticket.
+
+- [ ] 8.1 CAI-6163 When a person chose Claude or Codex in setup and later cannot sign in to it, setup lets them drop that agent and continue, instead of failing the run and leaving a manual uninstall
+- [ ] 8.2 CAI-6034 Retire per-commit Build sha GitHub pre-releases once deploy and install fetch tarballs from the R2 downloads host
+- [ ] 8.3 CAI-4294 Spec: a planned host restart holds fleet work and resumes it afterwards
+- [ ] 8.4 CAI-4221 Move the host role to another machine in an existing fleet
+- [ ] 8.5 CAI-3200 cairn uninstall on a Linux member removes its systemd user units and the state the member install wrote
+- [ ] 8.6 CAI-2498 `cairn install --role host` runs on Linux, so a Linux machine can host a fleet
+- [ ] 8.7 CAI-2441 A machine flagged as drifted can be brought up to date from the web
+
+## 9. Tickets of the AWS install route
+
+The nightly install runs moved to test machines at home. These tickets are canceled when the AWS route is retired (CAI-6029).
+
+- [ ] 9.1 CAI-4735 The per-run AWS Windows Install controller core exists switched off: resumable host steps, write-ahead control records and owned-resource recovery
+- [ ] 9.2 CAI-4742 The prospective per-run AWS Windows stack, runner document and prereq checks exist as reviewed source, apart from the live bytes setup compares
+- [ ] 9.3 CAI-4739 An inert guard outside the Install queue bounds a lost per-run AWS Windows controller and sweeps only that attempt's owned resources (depends on: 9.1)
+- [ ] 9.4 CAI-4738 The per-run AWS Windows guest serves an install runner then an uninstall runner, each bound to its own instance, stage and attempt, switched off (depends on: 9.1)
+- [ ] 9.5 CAI-4786 The per-run AWS Windows Install controller recovers owned resources after a crash, switched off: takeover saved durably, pruning only on terminal command proof (depends on: 9.1)
+- [ ] 9.6 CAI-4582 An opt-in Install run launches the per-run AWS Windows machine, exports its evidence, and terminates it (depends on: 9.2, 9.3, 9.4, 9.1)
+- [ ] 9.7 CAI-4569 The Windows host route uses the per-run AWS instance (depends on: 9.6)
+- [ ] 9.8 CAI-4574 The Windows uninstall stage runs on its own from an installed Windows image (depends on: 9.7)
+- [ ] 9.9 CAI-4640 A guided script removes the AWS setup for the Windows Install route without touching a live run (depends on: 9.6)
+- [ ] 9.10 CAI-4597 When no Windows machine can be selected, the Windows Install result says so (WINDOWS_ROUTE_UNAVAILABLE) instead of only "not tested (machine-ready)"
+- [ ] 9.11 CAI-4459 Installed journeys run on the Mac test host with the AWS Windows member
+- [ ] 9.12 CAI-4091 Cloud install runs keep failure captures on the runner and copy raw captures to a private store, with no PowerShell Direct
+- [ ] 9.13 CAI-4090 The cloud preflight checks the Windows machine against the contract and stops as "harness blocked" naming the failed item
+
+## Keel
+
+```json keel
+{
+  "version": 1,
+  "tasks": [
+    { "task": "1.1", "ticket": "CAI-6477", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.2", "ticket": "CAI-4914", "noPr": null, "dependsOn": ["1.1"], "complexity": "standard", "gate": "none" },
+    { "task": "1.3", "ticket": "CAI-5387", "noPr": null, "dependsOn": ["1.2"], "complexity": null, "gate": "none" },
+    { "task": "1.4", "ticket": "CAI-6480", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.5", "ticket": "CAI-5025", "noPr": null, "dependsOn": ["1.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "1.6", "ticket": "CAI-4997", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.1", "ticket": "CAI-6650", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.2", "ticket": "CAI-5676", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.3", "ticket": "CAI-6258", "noPr": null, "dependsOn": ["2.2"], "complexity": "standard", "gate": "none" },
+    { "task": "2.4", "ticket": "CAI-5963", "noPr": null, "dependsOn": ["2.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.5", "ticket": "CAI-5964", "noPr": null, "dependsOn": ["2.4"], "complexity": null, "gate": "none" },
+    { "task": "2.6", "ticket": "CAI-5999", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.7", "ticket": "CAI-3167", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.8", "ticket": "CAI-3845", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.9", "ticket": "CAI-5232", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.3", "ticket": "CAI-4986", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.4", "ticket": "CAI-3494", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.5", "ticket": "CAI-4589", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "4.1", "ticket": "CAI-6638", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.2", "ticket": "CAI-4021", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" },
+    { "task": "4.3", "ticket": "CAI-5245", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.1", "ticket": "CAI-5347", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.2", "ticket": "CAI-4909", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.3", "ticket": "CAI-4907", "noPr": "OPS", "dependsOn": ["5.2"], "complexity": "standard", "gate": "none" },
+    { "task": "5.4", "ticket": "CAI-4832", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.5", "ticket": "CAI-5757", "noPr": "OPS", "dependsOn": ["5.4"], "complexity": "standard", "gate": "none" },
+    { "task": "5.6", "ticket": "CAI-5348", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.7", "ticket": "CAI-5346", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.8", "ticket": "CAI-4001", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.1", "ticket": "CAI-3637", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "6.2", "ticket": "CAI-4539", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "6.3", "ticket": "CAI-4515", "noPr": null, "dependsOn": ["6.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.4", "ticket": "CAI-4552", "noPr": null, "dependsOn": ["6.2"], "complexity": "standard", "gate": "none" },
+    { "task": "6.5", "ticket": "CAI-4562", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "6.6", "ticket": "CAI-4573", "noPr": null, "dependsOn": ["6.5"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.7", "ticket": "CAI-4051", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "6.8", "ticket": "CAI-4055", "noPr": "OPS", "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "6.9", "ticket": "CAI-4099", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "6.10", "ticket": "CAI-4157", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.11", "ticket": "CAI-4313", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.12", "ticket": "CAI-4541", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.13", "ticket": "CAI-4596", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "6.14", "ticket": "CAI-3730", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "6.15", "ticket": "CAI-3826", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.1", "ticket": "CAI-6481", "noPr": "OPS", "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "7.2", "ticket": "CAI-5983", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "7.3", "ticket": "CAI-5908", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "7.4", "ticket": "CAI-5856", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.5", "ticket": "CAI-5397", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.6", "ticket": "CAI-5292", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "7.7", "ticket": "CAI-5145", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "7.8", "ticket": "CAI-5052", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.9", "ticket": "CAI-4868", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.10", "ticket": "CAI-4776", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.11", "ticket": "CAI-4508", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "7.12", "ticket": "CAI-4496", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "7.13", "ticket": "CAI-4483", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "7.14", "ticket": "CAI-3731", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "7.15", "ticket": "CAI-3723", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "8.1", "ticket": "CAI-6163", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "8.2", "ticket": "CAI-6034", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "8.3", "ticket": "CAI-4294", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "8.4", "ticket": "CAI-4221", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "8.5", "ticket": "CAI-3200", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "8.6", "ticket": "CAI-2498", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "8.7", "ticket": "CAI-2441", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "9.1", "ticket": "CAI-4735", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "9.2", "ticket": "CAI-4742", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "9.3", "ticket": "CAI-4739", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.4", "ticket": "CAI-4738", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.5", "ticket": "CAI-4786", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.6", "ticket": "CAI-4582", "noPr": null, "dependsOn": ["9.2", "9.3", "9.4", "9.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.7", "ticket": "CAI-4569", "noPr": null, "dependsOn": ["9.6"], "complexity": "standard", "gate": "none" },
+    { "task": "9.8", "ticket": "CAI-4574", "noPr": null, "dependsOn": ["9.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.9", "ticket": "CAI-4640", "noPr": null, "dependsOn": ["9.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.10", "ticket": "CAI-4597", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "9.11", "ticket": "CAI-4459", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "9.12", "ticket": "CAI-4091", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "9.13", "ticket": "CAI-4090", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+  ]
+}
+```

@@ -820,13 +820,14 @@ async function main(): Promise<number> {
           return publishReleaseAndPages(release, rollback, (step, fields) => journal(folder, { step, ...fields }));
         });
     });
-    if (publication && "error" in publication) {
-      console.error(`Release publication failed: ${publication.error}. Retry with --publish-only ${digest}, the same --ssh-host and --watchdog-state.`);
-    }
     if (publication) journal(folder, { step: "release-publication", ...publication });
     console.log(JSON.stringify({ outcome: outcome ?? step, reading, m5Problems: checked.problems, receipt, watchdog: plan.watchdog, journal: folder, publication }));
     if (reading === "unread" && STEPS.indexOf(step) >= STEPS.indexOf("armed")) console.error(`The host could not be read after the go: check that ${RUNNER_ROOT_LABEL}\\go.json is moved aside before the next run.`);
     if (plan.watchdog === "keep") console.error("FAILED or unknown after the go: the watchdog stays armed and will alert and roll back. Do not rerun.");
+    // Last, so the failed step is the line the operator is left looking at.
+    if (publication && "error" in publication) {
+      console.error(`Release publication failed: ${publication.error}. Retry with --publish-only ${digest}, the same --ssh-host and --watchdog-state.`);
+    }
     return plan.exitCode;
   };
   // The watchdog is armed only once the go file is on the host under its temp name, which nothing starts.

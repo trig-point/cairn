@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { EvidenceRole } from "@cairn/contract/tracked-work";
 import { FollowUpLedger, MAX_FOLLOW_UPS, retryable } from "../src/tracked-work-follow-ups.ts";
-import { GITHUB_NO_ACCESS, STORE_BUSY } from "../src/tracked-work-page.ts";
+import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
+import { STORE_BUSY } from "../src/tracked-work-page.ts";
 
 const failed = (role: EvidenceRole, failure: string) => retryable({ role, reason: "failed" }, failure);
 

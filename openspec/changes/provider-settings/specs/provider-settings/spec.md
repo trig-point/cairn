@@ -1,5 +1,7 @@
 ## ADDED Requirements
 
+The requirements on key storage, key revocation, saved policy and readiness are not scheduled. See "Not scheduled" in the proposal.
+
 ### Requirement: Operators choose a mode for each provider
 
 The operator-only Providers section SHALL show Claude, Codex, Muse and Antigravity. Each row SHALL show the saved enabled state and CLI or API mode, as well as the route, billing and readiness. Settings SHALL save modes in `provider-modes.json` beside the host install lock. Managed launch SHALL read the mode from that file independently of deployed config, browser state and keys. The sidecar SHALL authorize updates, check revisions and acknowledge only durable writes. The enabled switch SHALL stay read-only until the live deployment enforces provider policy.

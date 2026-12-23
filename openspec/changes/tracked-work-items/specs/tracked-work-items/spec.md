@@ -273,7 +273,7 @@ For Linear progress, use the current workflow category and workflow transition h
 
 ### Requirement: Cairn derives staleness, owner, and next step
 
-Cairn SHALL compute staleness from the source change time of the last observed progress, explicit evaluation time, and the configured neglect window for the importance tier. Before the first progress event, count the neglect window from registration. After that, use the source change time of the latest start, move into review, completion, reopening, or merge. Cancellation, description edits, and repeated reads leave the window unchanged. Retrieval time and edits unrelated to progress, such as a description change, SHALL leave the progress time unchanged. It SHALL derive ownership from current lane or orchestrator assignment evidence and select the first open member by issue priority with a deterministic tie-break. It SHALL mark an open member blocked while a blocked-by relation in the current membership read names an issue that is neither completed nor canceled, and show each blocking issue. Blocked members do not change the item state. The same inputs SHALL produce the same outputs.
+Cairn SHALL compute staleness from the source change time of the last observed progress, explicit evaluation time, and the configured neglect window for the importance tier. Before the first progress event, count the neglect window from registration. After that, use the source change time of the latest start, move into review, completion, reopening, or merge. Cancellation, description edits, and repeated reads leave the window unchanged. Retrieval time and edits unrelated to progress, such as a description change, SHALL leave the progress time unchanged. It SHALL derive ownership from current lane or orchestrator assignment evidence, except that an orchestrator the operator named leads the project whatever the assignments show, and select the first open member by issue priority with a deterministic tie-break. It SHALL mark an open member blocked while a blocked-by relation in the current membership read names an issue that is neither completed nor canceled, and show each blocking issue. Blocked members do not change the item state. The same inputs SHALL produce the same outputs.
 
 #### Scenario: Fetching unchanged work leaves it stale
 
@@ -291,6 +291,44 @@ Cairn SHALL compute staleness from the source change time of the last observed p
 - **WHEN** the highest-priority open member closes and the current owner assignment disappears
 - **THEN** the next open member by priority becomes the next step and the item shows Unowned
 - **AND** an item with no open members has no next step
+
+### Requirement: The operator names a project's orchestrator
+
+Cairn SHALL let the operator name the orchestrator of a tracked project, or none. It SHALL store the exact agent name, never a machine, without changing the item version. It SHALL refuse the write from a lane, a setup host, automation, and a revoked or expired connection. Agents SHALL be able to read the name and its state.
+
+Everything that asks which orchestrator a project has SHALL use the stored name first and the orchestrator of the running lanes only while no name is stored. Cairn SHALL look the name up among the agents of every machine, by an agent's name or, after a restart cleared it, by its restored name, whatever the agent's role, and report one state:
+
+| State | Evidence |
+| --- | --- |
+| Running | One agent has the name. |
+| Ambiguous | Several agents have the name. |
+| Unknown | The fleet could not be read, or no agent has the name while a connected machine has no current roster. |
+| Not running | No agent has the name otherwise, an offline machine's agents included. |
+
+A notice about the project SHALL go to the named orchestrator while it runs, wait while its state is unknown or it has no session, and go to the director when it is not running or ambiguous, naming it and the reason. A lane that another orchestrator leads SHALL be shown with that orchestrator's name and SHALL NOT change the stored name.
+
+The name SHALL stay until the operator clears it or the project is removed. An initiative sync that drops a project forgets its name; the project has none if it returns.
+
+#### Scenario: A named orchestrator is not running
+
+- **WHEN** the operator named an orchestrator, no agent has that name, every connected machine has a current roster, and another orchestrator's lane works on the project
+- **THEN** the page and the CLI show the stored name as not running, and the lane shows its own orchestrator
+- **AND** a notice about the project goes to the director and names the stored orchestrator
+
+#### Scenario: The operator clears the name
+
+- **WHEN** the operator sets the orchestrator to none
+- **THEN** the project shows the orchestrator of its running lanes, marked as coming from them
+
+#### Scenario: A lane tries to name the orchestrator
+
+- **WHEN** a lane sends the write
+- **THEN** Cairn refuses it and the stored name is unchanged
+
+#### Scenario: A machine's roster is out of date
+
+- **WHEN** no agent has the stored name and a connected machine's roster is stale
+- **THEN** the state is unknown and a notice waits
 
 ### Requirement: Linear receives the project mirror
 
@@ -317,7 +355,7 @@ Each mirror write SHALL carry the derived result version. The driver SHALL seria
 
 ### Requirement: Operator and orchestrators share a tracked-work view
 
-The static web client SHALL show the tracked projects, operator wording, importance, state, owner, staleness, next step, blocked members with their blocking issues, evidence, and mirror status through the sidecar. Before a Linear mirror exists for an item, its mirror status SHALL read "Mirror: not set up". Interface messages SHALL use one short clause. The CLI and API SHALL expose the same reads and let an orchestrator register a project and update item inputs without a director. The item update path SHALL accept an explicit operator abandonment input. Updates SHALL validate the ref, tier, and done check before writing and refuse direct edits to derived fields.
+The static web client SHALL show the tracked projects, operator wording, importance, state, owner, staleness, next step, blocked members with their blocking issues, evidence, and mirror status through the sidecar. Before a Linear mirror exists for an item, its mirror status SHALL read "Mirror: not set up". Interface messages SHALL use one short clause. The CLI and API SHALL expose the same reads and let an orchestrator register a project and update item inputs without a director, except the project's named orchestrator, which only the operator sets. The item update path SHALL accept an explicit operator abandonment input. Updates SHALL validate the ref, tier, and done check before writing and refuse direct edits to derived fields.
 
 The project ref SHALL be immutable after registration. Cairn SHALL refuse an update that changes the ref before writing. Tracking a different project requires registering a new item.
 

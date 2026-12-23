@@ -32,7 +32,7 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
 
 - [x] 3.1 A terminal has its own page, where the operator watches, resizes and scrolls back
   Landed in #257, merged as `1615d108a`.
-- [ ] 3.2 The card of an Operator Ask shows its command and runs it with one click
+- [x] 3.2 The card of an Operator Ask shows its command and runs it with one click
   Tests: the card shows a command in full with its spaces; a card for a changed ask offers no Run until it was read again; the prepared answer is sent only by the operator.
 - [x] 3.3 Cairn Web opens a terminal from the Spawn form, lists it in the rail and closes it
   Landed in #229, merged as `f0d28ccef`.
@@ -40,18 +40,27 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
   Landed in #238, merged as `6c2629bdd`.
 - [x] 3.5 The sidecar runs an ask's command once after the operator's click, stores the exit code and closes the terminal
   Landed in #269, merged as `707d6d8fd`.
-- [ ] 3.6 The operator types and pastes on a terminal's page, on a phone too, and the user docs explain plain terminals
+- [x] 3.6 The operator types and pastes on a terminal's page, on a phone too, and the user docs explain plain terminals
+  Landed in #297, merged as `0b99e30f5`.
   Tests: Ctrl+Enter sends a return and no key name; text is not sent again after an unconfirmed or unauthorized answer; two quick keys keep their order; an answer that xterm gives by itself is not sent; the kill dialog names the terminal for an agent inside one, and only then.
 - [x] 3.7 An Operator Ask stores one command, and its detail shows it as posted
   Tests: an ask without a command keeps its hash; a command with a character that the reader does not see, a blank field, over 4000 characters, a relative folder or an unknown machine is refused; a review round ask cannot hold one.
 - [x] 3.8 The output of an ask's command is kept for the operator only, and goes when the ask is settled
   Landed in #285, merged as `3fedc0eaf`.
 - [x] 3.9 CAI-6597 An agent posts an ask's command with the CLI, and an ask's run names its terminal to the operator
-  Landed in the pull request that added this row.
+  Landed in #294, merged as `39abe9757`.
 - [ ] 3.10 CAI-6598 The card of an Operator Ask shows the running terminal in place
   Tests: the card shows the terminal only while a run is going; the end of a run replaces it; the terminal page keeps its behavior.
 - [ ] 3.11 CAI-6533 A second press of Open terminal after a lost answer does not open a second terminal
   Waits for its trigger: duplicate terminals show up in the Terminals list.
+- [ ] 3.12 CAI-6614 On a phone, a finger swipe in a terminal scrolls back through older output, on the agent page too
+  Tests: a swipe down asks for older rows once and scrolls; a tap asks for none; a swipe on a plain terminal's page does the same; the wheel keeps its behavior.
+- [ ] 3.13 CAI-6636 Run on an ask's card waits for a shell that is still starting, instead of ending as "The shell was busy"
+  Tests: a shell that turns busy once while it starts still gets the command, once; a shell that stays busy is refused as today.
+- [ ] 3.14 CAI-6640 On a phone, the key bar has Enter and sits directly above the open keyboard, on the agent page too
+  Tests: Enter sends a return on both pages; the bar and the last line stay above the keyboard when the page shrinks with it and when it does not; the rail and header stay reachable on a wide touch screen.
+- [ ] 3.15 CAI-6651 Text typed or pasted just before the operator leaves a page is delivered or named as lost
+  Waits for its trigger: one report by the operator, or one seen case, of text that never arrived. The sidecar skips input that still waits when the browser's connection closes, on the agent page too.
 
 ## Keel
 
@@ -79,7 +88,11 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
     { "task": "3.8", "ticket": "CAI-6546", "noPr": null, "dependsOn": ["3.5"], "complexity": "judgment", "gate": "none" },
     { "task": "3.9", "ticket": "CAI-6597", "noPr": null, "dependsOn": ["3.5", "3.7", "3.8"], "complexity": "judgment", "gate": "none" },
     { "task": "3.10", "ticket": "CAI-6598", "noPr": null, "dependsOn": ["3.2", "3.6"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.11", "ticket": "CAI-6533", "noPr": null, "dependsOn": ["3.3"], "complexity": "standard", "gate": "none" }
+    { "task": "3.11", "ticket": "CAI-6533", "noPr": null, "dependsOn": ["3.3"], "complexity": "standard", "gate": "none" },
+    { "task": "3.12", "ticket": "CAI-6614", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
+    { "task": "3.13", "ticket": "CAI-6636", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "none" },
+    { "task": "3.14", "ticket": "CAI-6640", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
+    { "task": "3.15", "ticket": "CAI-6651", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

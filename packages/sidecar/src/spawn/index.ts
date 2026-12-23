@@ -1,6 +1,6 @@
 import { Deadline } from "@cairn/herdr-client";
 import { sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
-import { ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
+import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 /**
  * Spawn settlement has two invariants: a pane that may hold a live agent is never closed, and every
  * possibly-live pane and daemon identity fragment appears in the spawned reply or failure message.
@@ -19,6 +19,7 @@ import {
   UNLINKABLE_PARENT_REASON,
   walkFleetGroupingParent,
   type AgentEffortLevel,
+  isAgentEffortLevel,
   type AgentPermissionMode,
   type AgentRole,
   type AgentSpawnDeliveredMessage,
@@ -89,6 +90,9 @@ export type StartedAgent = Readonly<{
   groupingReason?: string;
   /** Absent means the target machine reported nothing, which the browser reads as not-reported. */
   trustSeeded?: TrustSeedOutcome;
+  /** What a resume really launched with, when its connector says. */
+  model?: string;
+  effort?: AgentEffortLevel;
   /** The Cairn agent ID of the attempt that started, present with the connector's record outcome. */
   cairnAgentId?: string;
   // The browser reads a kept ID as recorded, so kept never reaches it.
@@ -236,7 +240,8 @@ function consumedPlacementFacts(nodeId: string, profileFailure: ErrorMessage | u
 }
 
 function managedPlacementError(response: PlacementResponse, requestId: string, error: unknown, reservation: LaneReservation | undefined,
-  nodeId: string | undefined, browserOutcome: boolean): ServerMessage {
+  nodeId: string | undefined, browserOutcome: boolean, onStartRefused: SpawnRequester["onStartRefused"]): ServerMessage {
+  if (error instanceof OnboardingAlreadyStarted) onStartRefused?.(ONBOARDING_STARTED);
   const target = nodeId === undefined ? {} : { nodeId };
   if (browserOutcome) {
     const failure = reservation?.failure();
@@ -249,6 +254,10 @@ function managedPlacementError(response: PlacementResponse, requestId: string, e
   return response(refusedPlacementStatus(error, reservation), { ...target, message: error.message });
 }
 
+/** The `onStartRefused` code of a claim that another start holds. */
+export const ONBOARDING_STARTED = "onboarding-started";
+/** The `onStartRefused` code of a machine whose Cairn cannot check the expected repository. */
+export const UPGRADE_NEEDED = "upgrade-needed";
 export const NOT_DISPATCHED = "not dispatched";
 export const DISPATCH_UNCONFIRMED = "dispatch unconfirmed";
 const CANARY_CLOSE_RESERVE_MS = 5_000;
@@ -864,7 +873,7 @@ export class SpawnHandler {
       reservation = claim.reserve(nodeId, route);
       return await this.startPlacedAgent(candidate, offer, placementPort, reservation, requester, progress, response, browserOutcome, onRefusal);
     } catch (error) {
-      return managedPlacementError(response, requestId, error, reservation, nodeId, browserOutcome);
+      return managedPlacementError(response, requestId, error, reservation, nodeId, browserOutcome, requester.onStartRefused);
     } finally {
       try { hold?.finish(); }
       catch (error) { this.#onDiagnostic(`Could not record start settlement: ${describeFailure(error)}`); }
@@ -1058,7 +1067,7 @@ export class SpawnHandler {
         withCodexResume(message, spawnRequester),
       );
     } catch (error: unknown) {
-      return this.createPaneFailure(message, error);
+      return this.createPaneFailure(message, error, spawnRequester);
     }
 
     spawnRequester.onPaneCreated?.(createdPane);
@@ -1129,6 +1138,9 @@ export class SpawnHandler {
       );
       // A pending spawn keeps its pane and may still start, so its launch record stays too.
       if (result.type === "agent.spawned") settleOccupancy?.(result);
+      if (result.type === "agent.spawned" && message.resumeSessionId !== undefined) {
+        this.#recordLaunch?.(message.nodeId, createdPane.paneId, { ...this.launchFor(message), ...launchedWith(result) });
+      }
       paneKept = result.type === "agent.spawned" || result.type === "agent.spawn.pending";
       return result;
     } finally {
@@ -1285,6 +1297,7 @@ export class SpawnHandler {
               ...(parsedResult.data.trustSeeded === undefined
                 ? {}
                 : { trustSeeded: parsedResult.data.trustSeeded }),
+              ...launchedWith(rawReportRecord ?? {}),
               ...cairnAgentIdentity(parsedResult.data),
               ...grouping,
             },
@@ -1530,7 +1543,7 @@ export class SpawnHandler {
     return open === undefined ? undefined : `Already open in ${open.name}.`;
   }
 
-  private createPaneFailure(message: AgentSpawnMessage, error: unknown): ErrorMessage {
+  private createPaneFailure(message: AgentSpawnMessage, error: unknown, requester: SpawnRequester): ErrorMessage {
     if (error instanceof ReservationRefused) {
       return this.preSendError(message, "spawn-failed", withDispatchDetail(error.message, "not dispatched"));
     }
@@ -1542,6 +1555,7 @@ export class SpawnHandler {
         `Machine ${message.nodeId} cannot act yet because it lacks ${error.action} (not dispatched)`,
       );
     }
+    if (error instanceof SpawnAdapterFailure && error.code === UPGRADE_NEEDED) requester.onStartRefused?.(error.code);
     return this.errorMessage(
       message, "spawn-failed",
       `Could not create a pane for agent ${message.name} on machine ${message.nodeId}: ${describeFailure(error)}`,
@@ -2044,6 +2058,7 @@ export class SpawnHandler {
       parentAgentId: ungrouped ? null : fields.parentAgentId,
       ...(ungrouped || parentRef === undefined ? {} : { parentRef }),
       ...(identity.trustSeeded === undefined ? {} : { trustSeeded: identity.trustSeeded }),
+      ...launchedWith(identity),
       ...cairnAgentIdentity(identity),
       ...(identity.groupingStatus === "grouped" ? { groupingStatus: "grouped" as const } : {}),
       ...(identity.groupingStatus === "ungrouped"
@@ -2457,7 +2472,14 @@ function agentCliRefusalLine(code: string | undefined, nodeId: string): string {
   }
 }
 
+/** Only what a connector named: "unrecorded" is the reply's own word for an unknown one. */
+function launchedWith({ model, effort }: Readonly<{ model?: unknown; effort?: unknown }>): { model?: string; effort?: AgentEffortLevel } {
+  return { ...(typeof model === "string" && model !== UNRECORDED_LAUNCH_VALUE ? { model } : {}),
+    ...(typeof effort === "string" && isAgentEffortLevel(effort) ? { effort } : {}) };
+}
+
 function resumeRefusalLine(code: string | undefined, nodeId: string): string | undefined {
+  if (code === "resume-model-unknown") return "No saved model for this Codex session. Give a model.";
   if (code === "session-live") {
     return `Already open on ${nodeId}.`;
   }

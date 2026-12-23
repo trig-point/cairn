@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, type ComponentProps } from "react";
+import { useTerminalView } from "../../shared/fleet/terminals.ts";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 
 import { loginRedirectTarget, useOptionalAuth } from "../auth.ts";
@@ -816,6 +817,8 @@ function preSessionPageTarget(
 }
 
 export function PreSessionAgentPage(): React.JSX.Element {
+  // Asked for now, so a Kill confirmation already knows the terminal it would close.
+  useTerminalView();
   const navigate = useNavigate();
   const { nodeId, agentId } = useParams({
     from: "/_authenticated/agents/on/$nodeId/$agentId",
@@ -1001,6 +1004,8 @@ export function PreSessionAgentPage(): React.JSX.Element {
 }
 
 export function AgentPage(): React.JSX.Element {
+  // Asked for now, so a Kill confirmation already knows the terminal it would close.
+  useTerminalView();
   const location = useLocation();
   const navigate = useNavigate();
   const { sessionId } = useParams({ from: "/_authenticated/agents/$sessionId" });

@@ -10,6 +10,7 @@ import {
   PARENT_KIND_BY_BOX_KIND,
   architecturePointerPaths,
   checkArchitectureModel,
+  judgeArchitectureModel,
   describeCheckedModel,
 } from "../src/architecture/model-check.ts";
 import { MAP_FILE_LIMITS, REPOSITORY_MAP_FILE } from "../src/architecture/map-files.ts";
@@ -411,6 +412,25 @@ for (const ruleCase of RULE_CASES) {
     assert.deepEqual(checkArchitectureModel(ruleCase.rejected, readFrom(FILES)), [ruleCase.problem]);
   });
 }
+
+void test("a missing file or text is an outdated link, and every other pointer problem is a fault", () => {
+  const gone = { path: "gone.ts", symbol: "createRoot(" };
+  const moved = { path: WEB_PATH, symbol: "renamed(" };
+  const outdated = variant((edited) => {
+    boxIn(edited, "github").pointers = [gone, moved];
+  });
+  assert.deepEqual(judgeArchitectureModel(outdated, readFrom(FILES)), { faults: [], outdated: [gone, moved] });
+  assert.equal(checkArchitectureModel(outdated, readFrom(FILES)).length, 2);
+  for (const pointers of [[], [{ path: "../gone.ts", symbol: "a" }], [{ path: WEB_PATH, symbol: " " }]]) {
+    const judged = judgeArchitectureModel(variant((edited) => { boxIn(edited, "github").pointers = pointers; }), readFrom(FILES));
+    assert.deepEqual([judged.faults.length, judged.outdated], [1, []], JSON.stringify(pointers));
+  }
+  const misshaped = variant((edited) => {
+    boxIn(edited, "github").pointers = [gone];
+    boxIn(edited, "github").extra = true;
+  });
+  assert.equal(judgeArchitectureModel(misshaped, readFrom(FILES)).faults.length, 1);
+});
 
 void test("the check asks its reader only for safe paths, all of which can be listed first", () => {
   const model = variant((edited) => {

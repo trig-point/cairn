@@ -1047,7 +1047,7 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
         const failsDesignation = store === "designation";
         const path = failsDesignation ? `${world.statePath}.operator-asks` : `${world.statePath}.sender-identity.sqlite`;
         const update = failsDesignation ? "UPDATE director_designation SET record = ?" : "UPDATE agent_roles SET ref_json = ?";
-        const diagnostic = failsDesignation ? "Director designation failed to load for spawn parents" : "Sender identity store failed to read spawn parent roles";
+        const diagnostic = failsDesignation ? "Director designation failed to load for parents" : "Sender identity store failed to read parent roles";
         const database = new DatabaseSync(path);
         try {
           for (const [index, fail] of [true, true, false, true].entries()) {
@@ -1119,7 +1119,7 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
             ? "director"
             : parentName === leaderName ? "orchestrator" : "lane",
         );
-        assert.equal(world.diagnostics.filter(message => String(message).includes("Sender identity store failed to read spawn parent roles")).length,
+        assert.equal(world.diagnostics.filter(message => String(message).includes("Sender identity store failed to read parent roles")).length,
           options.roleSeed === "unreadable" ? 1 : 0);
         const create = receivedFrames.map(frameText => JSON.parse(frameText) as ConnectorActionRequestFrame)
           .find(frame => frame.type === "connector.action.request" && frame.action === "workspace.create");
@@ -1797,7 +1797,11 @@ void test("an unmanaged relay start under a lane groups under its leader", async
   await assertRelayedParent("unmanaged");
 });
 
-async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged"): Promise<void> {
+void test("the composed sidecar stores the effort a resume took from its saved record", async () => {
+  await assertRelayedParent("direct", "low");
+});
+
+async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged", savedEffort?: "low"): Promise<void> {
   await withLocalWorld(async world => {
     const sessionId = "09f906d2-be78-4689-949a-7f737e528dc2";
     const keptId = "f73956b8-0748-46e7-b55e-f34d8a0531fd";
@@ -1814,7 +1818,8 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
     const entries = selectedName !== parentName ? { [selectedName]: { parentName, parentNode: leaderNode } }
       : mode === "director" ? { [parentName]: { parentName: "above-orch", parentNode: LOCAL_NODE_ID } } : {};
     await writeFile(rosterPath, JSON.stringify({ version: 2, agents: entries }));
-    assert.equal((await recordAgentIdentity(identityPath, { cairnAgentId: keptId, herdrSession: "compose", agentKind: "codex", tuple }, [])).kind, "recorded");
+    assert.equal((await recordAgentIdentity(identityPath, { cairnAgentId: keptId, herdrSession: "compose", agentKind: "codex", tuple,
+      ...(savedEffort === undefined ? {} : { launchSettings: { effort: savedEffort, permissionMode: "default" as const } }) }, [])).kind, "recorded");
     const leader = { terminal_id: parentAgentId, name: parentName, agent: "codex", agent_status: "working",
       pane_id: "parent-pane", workspace_id: "parent-workspace", role: mode === "director" ? "lane" as const : "orchestrator" as const,
       agent_session: { ...tuple, value: "leader-session" } };
@@ -1878,7 +1883,7 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
         await waitForCondition(() => [parentName, selectedName].every(name => browser.messages.some(message =>
           message.type === "agent.state" && (message.agentName ?? message.name) === name)), "relay parent and leader");
         const launch = { relay: 1, name: "relay-proof-lane", kind: "codex", workingDirectory: ".", keepOpen: false, parentName: selectedName,
-          firstPrompt: "Relay proof brief", resumeSessionId: sessionId } as const;
+          firstPrompt: "Relay proof brief", resumeSessionId: sessionId, model: "gpt-resumed" } as const;
         if (mode === "unmanaged") {
           assert.partialDeepStrictEqual(await send({ ...launch, nodeId: LOCAL_NODE_ID }), { outcome: "started" });
         } else {
@@ -1904,7 +1909,8 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
           const generation = Number(reader.prepare("SELECT generation FROM launches WHERE name = ?").get(launch.name)?.generation);
           const rebuilt = new LaunchRecordStore((nodeId, ...agent) => launches.lookup(nodeId, generation, ...agent));
           assert.partialDeepStrictEqual(rebuilt.lookup(LOCAL_NODE_ID, "spawned-local-pane", launch.name, "spawned-local-terminal", keptId),
-            { agentName: launch.name, harness: launch.kind });
+            { agentName: launch.name, harness: launch.kind,
+              ...(savedEffort === undefined ? {} : { model: launch.model, effort: savedEffort }) });
         } finally { reader.close(); }
         assert.partialDeepStrictEqual(JSON.parse(await readFile(rosterPath, "utf8")), {
           agents: { [launch.name]: { parentName, parentNode: leaderNode } },
@@ -2011,7 +2017,7 @@ void test("managed resume recovery waits for a matching provider session across 
     const confirmation = { nodeId: LOCAL_NODE_ID, startId, kind: "codex", route };
     const send = (requestId: string, confirm = false, logicalId = startId) => browser.socket.send(JSON.stringify({ type: "agent.spawn.managed", requestId,
       placement: { version: "1", mode: "explicit", nodeId: LOCAL_NODE_ID, startId: logicalId, ...(confirm ? { confirmation } : {}) },
-      name: "orch-resumed-conversation", kind: "codex", resumeSessionId: sessionId, workingDirectory: ".", parentAgentId: null }));
+      name: "orch-resumed-conversation", kind: "codex", model: "gpt-resumed", resumeSessionId: sessionId, workingDirectory: ".", parentAgentId: null }));
     const reply = async (id: string, logicalId?: string) => {
       send(id, false, logicalId);
       await waitForCondition(() => browser.messages.some(frame => settlesSpawn(frame, id)), id);

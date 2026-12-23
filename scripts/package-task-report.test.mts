@@ -7,6 +7,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   packagesFromSelection,
+  macosTestPackages,
+  emptyRun,
   parseTestCounts,
   renderHeader,
   renderRow,
@@ -45,6 +47,41 @@ void test("--only keeps the named packages and refuses a name the selection does
   const base = ["--task", "test", "--selection", "selection.json", "--ceiling-minutes", "10", "--only", "@cairn/cli"];
   assert.doesNotThrow(() => parseArguments(base));
   assert.throws(() => parseArguments([...base, "--exclude", "@cairn/web"]), /cannot be combined/u);
+});
+
+const workspace = ["cli", "critic-harness", "notify"].map(name => ({ name: `@cairn/${name}`, directory: `packages/${name}`, dependencies: [] }));
+const everyPackage = workspace.map(entry => entry.name);
+const macosPullRequest = { GITHUB_EVENT_NAME: "pull_request", CAIRN_TEST_SELECTION: "pr" };
+
+void test("a macOS pull request tests only changed packages, the one that started the job first", () => {
+  const paths = ["packages/cli/src/index.ts", "packages/critic-harness/test/seat-launcher.test.mts", "docs/TESTING.md"];
+  const tested = macosTestPackages(everyPackage, "test", macosPullRequest, "darwin", () => paths, () => workspace);
+  assert.deepEqual(tested, ["@cairn/critic-harness", "@cairn/cli"]);
+});
+
+void test("an unreadable list of changed files fails the macOS pull request run", () => {
+  assert.throws(() => macosTestPackages(everyPackage, "test", macosPullRequest, "darwin", () => null, () => workspace), /Cannot read the files this pull request changed/u);
+});
+
+void test("nightly, Linux, typecheck and pushes keep every package and never read the changed files", () => {
+  const unread = (): never => assert.fail("read the changed files");
+  for (const [task, environment, platform] of [
+    ["test", { ...macosPullRequest, CAIRN_TEST_SELECTION: "nightly" }, "darwin"],
+    ["test", macosPullRequest, "linux"],
+    ["typecheck", macosPullRequest, "darwin"],
+    ["test", { ...macosPullRequest, GITHUB_EVENT_NAME: "push" }, "darwin"],
+  ] as const) {
+    assert.deepEqual(macosTestPackages(everyPackage, task, environment, platform, unread, () => workspace), everyPackage);
+  }
+});
+
+void test("a macOS trigger in a package without a test task passes with a warning that nothing was tested", () => {
+  const tested = macosTestPackages(everyPackage, "test", macosPullRequest, "darwin", () => ["packages/plist-only/cairn.plist"], () => workspace);
+  assert.deepEqual(tested, []);
+  const run = emptyRun("test", true, false);
+  assert.equal(run.code, 0);
+  assert.match(run.stdout, /^::warning::.*macOS ran no tests/u);
+  assert.match(run.summary, /macOS ran no tests/u);
 });
 
 void test("the report counts both the regular and serial Node test batches", () => {
@@ -191,6 +228,8 @@ function runScript(argumentList: readonly string[], summary: string, entrypoint 
   delete environment.NODE_TEST_CONTEXT;
   delete environment.RUNNER_TEMP;
   delete environment.CAIRN_TOUCHED_NIGHTLY_TESTS;
+  // Keeps a run of this file inside a macOS pull request job from filtering the fixtures.
+  delete environment.GITHUB_EVENT_NAME;
   return new Promise((resolve) => {
     execFile(process.execPath, [entrypoint, ...argumentList], { cwd, env: environment, windowsHide: true }, (error, stdout, stderr) => {
       resolve({ code: typeof error?.code === "number" ? error.code : 0, stdout, stderr });

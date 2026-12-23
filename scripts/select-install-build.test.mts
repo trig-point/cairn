@@ -14,7 +14,7 @@ function releases(requests: { url: string; authorization: string | undefined }[]
   return (url, init) => {
     requests.push({ url: url as string, authorization: (init?.headers as Record<string, string> | undefined)?.authorization });
     const path = (url as string).slice(`${api}/repos/trig-point/cairn/`.length);
-    if (path === "releases?per_page=30") return json([release]);
+    if (path === "releases?per_page=100&page=1") return json([release]);
     if (path === `releases/tags/build-${build}`) return json(release);
     if (path === `compare/main...${build}`) return json({ status: "behind" });
     return json({}, 404);

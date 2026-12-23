@@ -15,7 +15,8 @@ function github(releases: ReleaseListing[], offMain: string[] = []) {
   return (url: string) => {
     const path = url.slice(`${api}/repos/trig-point/cairn/`.length);
     const json = (value: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(value), { status }));
-    if (path === "releases?per_page=30") return json(releases);
+    const page = /^releases\?per_page=100&page=(\d+)$/u.exec(path)?.[1];
+    if (page) return json(releases.slice((Number(page) - 1) * 100, Number(page) * 100));
     const tag = /^releases\/tags\/(.+)$/u.exec(path)?.[1];
     if (tag) { const found = releases.find(entry => entry.tag_name === tag); return found ? json(found) : json({}, 404); }
     const compared = /^compare\/main\.\.\.([0-9a-f]{40})$/u.exec(path)?.[1];
@@ -54,4 +55,13 @@ void test("an explicit build is held to the same rule and never replaced by anot
 
 void test("no qualifying release fails with No published build", async () => {
   await assert.rejects(selectHostedBuild(undefined, github([release(sha("e"), 1, { draft: true })]), api), new RegExp(`^Error: ${NO_BUILD}`, "u"));
+});
+
+void test("a build past the first page of releases is found", async () => {
+  const older = sha("9"), drafts = Array.from({ length: 100 }, () => release(sha("8"), 9, { draft: true }));
+  assert.equal((await selectHostedBuild(undefined, github([...drafts, release(older, 1)]), api)).build, older);
+});
+
+void test("a failed selection names each skipped release and why", async () => {
+  await assert.rejects(selectHostedBuild(undefined, github([release(sha("e"), 1, { draft: true })]), api), new RegExp(`Skipped build-${sha("e")}: draft`, "u"));
 });

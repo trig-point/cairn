@@ -453,6 +453,19 @@ void test("CAI-3269: a container the receipt names but that no longer carries Ca
   assert.ok(printed.includes("Left Docker container teamclaude: it no longer carries Cairn's label, so it is not the one install created."), printed.join("\n"));
 }));
 
+void test("CAI-6555: a receipt that names a container and a volume that are gone plans nothing and fails nothing", async () => bareHome(async (_root, home) => {
+  await writeReceipt(home, [{ kind: "docker", object: "container", name: "cliproxyapi", ownership: "created" }, { kind: "docker", object: "volume", name: "cliproxyapi-data", ownership: "created" }]);
+  const printed: string[] = [];
+  const loaded = await loadReceipt({ HOME: home }, "darwin", undefined);
+  const base: ReplayBase = { protectedRoots: [], kept: [], planned: [], roots: [home], deletedKeyIds: [], corpusRemote: undefined, host: false, knownHostsLine: undefined, knownServices: [], bootstrapRoot: undefined, launchers: undefined };
+  const context: ReplayContext = { environment: { HOME: home }, platform: "darwin", print: (line) => printed.push(line), launchd: undefined, docker: fakeDocker(new Set()),
+    git: undefined, userPath: undefined, github: undefined, deleteTunnel: undefined, removeAgentClis: false, ask: undefined, deletedTunnels: new Set() };
+  const plan = await planReplay(loaded, base, context);
+  assert.deepEqual(plan.docker, []);
+  assert.equal(await applyReplay(plan, base, context), true, printed.join("\n"));
+  assert.equal(printed.some((line) => /cliproxyapi/u.test(line) && !line.startsWith("Already")), false, printed.join("\n"));
+}));
+
 const CONTAINER_IDS = { cairn: "c0ffee0000000001", theirs: "bad0bad000000002" } as const;
 
 void test("CAI-3269: a container replaced under the same name after the replay checked it is never removed, and uninstall exits 1", async () => bareHome(async (root, home) => {
