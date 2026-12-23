@@ -421,7 +421,7 @@ export function createTrackedWorkDispositions(
       if (access === undefined || store === undefined) return refuseDirector("unavailable");
       return operation.action === "add" ? directorAdd(store, access, operation.url, director) : directorSetOrchestrator(store, operation, director);
     } catch (error) {
-      logRefusal(`Tracked work director ${operation.action} failed: ${error instanceof Error ? error.message : String(error)}`);
+      diagnostics(`Tracked work director ${operation.action} failed: ${error instanceof Error ? error.message : String(error)}`);
       return refuseDirector("unavailable");
     }
   }

@@ -1109,8 +1109,8 @@ const namedDirector = { ref: { kind: "session", node: "member-a", value: "direct
 const directorActor = { kind: "director", ...namedDirector } as const;
 const projectUrl = (workspace: string, slug = "8a3f2c1b9d0e") => `${LINEAR_WEB_ORIGIN}/${workspace}/project/board-${slug}`;
 
-void test("the director's add takes only a full project address of a connected workspace, and each refusal has its code and stores nothing", (t) => {
-  const { direct, store, refreshed, path, close } = harness(t, { busyTimeoutMs: 0, connections: new Set(["linear", "work"]), workspaces: new Map([["linear", "home"], ["work", "acme"]]), checkDirector: () => namedDirector });
+void test("the director's add takes only a full project address of a connected workspace, and each refusal has its code and stores nothing", (context) => {
+  const { direct, store, refreshed, path, close } = harness(context, { busyTimeoutMs: 0, connections: new Set(["linear", "work"]), workspaces: new Map([["linear", "home"], ["work", "acme"]]), checkDirector: () => namedDirector });
   const refused = (operation: DirectorOperation) => { const result = direct(operation); return result.kind === "error" ? result.code : result.kind; };
   const add = (url: string) => refused({ action: "add", url });
   for (const url of ["8a3f2c1b9d0e", "board-8a3f2c1b9d0e", `${LINEAR_WEB_ORIGIN}/acme/initiative/launch-8a3f2c1b9d0e`, projectUrl("acme").replace("linear", "example"), ""]) assert.equal(add(url), "invalid-project-address", url);
@@ -1132,9 +1132,9 @@ void test("the director's add takes only a full project address of a connected w
   assert.equal(add(projectUrl("home")), "unavailable");
 });
 
-void test("the director's repeated add writes nothing, so the project keeps its initiative, its plan and who added it", (t) => {
+void test("the director's repeated add writes nothing, so the project keeps its initiative, its plan and who added it", (context) => {
   for (const workspaces of [new Map([["linear", "home"]]), new Map<string, string>()]) {
-    const { direct, register, store, refreshed } = harness(t, { workspaces, checkDirector: () => namedDirector });
+    const { direct, register, store, refreshed } = harness(context, { workspaces, checkDirector: () => namedDirector });
     const initiative = store.registerInitiative({ initiativeRef: { connectionId: "linear", externalId: "a1b2c3d4e5f6" }, tier: "now" });
     assert.equal(initiative.kind, "registered");
     assert.equal(store.syncInitiative(initiative.initiativeId, { name: "Launch", projectIds: ["8a3f2c1b9d0e"] }).kind, "synced");
@@ -1151,9 +1151,9 @@ void test("the director's repeated add writes nothing, so the project keeps its 
   }
 });
 
-void test("the page's detail and the summary say who added a project and who last set or cleared its orchestrator, without the director's ref", (t) => {
+void test("the page's detail and the summary say who added a project and who last set or cleared its orchestrator, without the director's ref", (context) => {
   let fleet: FleetReading = { roster: [agent({ id: "boss", role: "orchestrator" })], stamping: new Set([DEFAULT_NODE]), notReporting: new Map() };
-  const { direct, register, name, call, store } = harness(t, { fleet: () => fleet, checkDirector: () => namedDirector });
+  const { direct, register, name, call, store } = harness(context, { fleet: () => fleet, checkDirector: () => namedDirector });
   const unrecorded = store.register(JSON.parse(registration()));
   assert.equal(unrecorded.kind, "registered");
   const records = (itemId: string) => (["tracked-work.page.get", "tracked-work.summary.get"] as const).map((type) => {
@@ -1180,12 +1180,18 @@ void test("the page's detail and the summary say who added a project and who las
   assert.deepEqual(records(itemId), both({ kind: "operator" }, byDirector));
 });
 
-void test("refused director writes are logged by operation, code and machine, up to a limit in each window", (t) => {
+void test("refused director writes are logged by operation, code and machine, up to a limit in each window, and a failed write is always logged", (context) => {
   const clock = { at: 0, cost: 0, reads: 0 };
-  const { direct, diagnostics } = harness(t, { clock, checkDirector: () => ({ refused: "not-the-director" }) });
+  let check = (): DirectorCheck => ({ refused: "not-the-director" });
+  const { direct, diagnostics } = harness(context, { clock, checkDirector: () => check() });
   const line = "Tracked work director add refused: not-the-director, machine member-a";
   for (let index = 0; index < REFUSAL_LOG_LIMIT + 5; index += 1) direct({ action: "add", url: "secret-argument" });
   assert.deepEqual(diagnostics, [...Array.from({ length: REFUSAL_LOG_LIMIT }, () => line), "More refused director writes are left out of the log for up to a minute"]);
+  const refusing = check;
+  check = () => { throw new Error("disk I/O error"); };
+  for (let index = 0; index < 2; index += 1) assert.deepEqual(direct({ action: "add", url: "secret-argument" }), { kind: "error", code: "unavailable" });
+  assert.deepEqual(diagnostics.splice(REFUSAL_LOG_LIMIT + 1), Array.from({ length: 2 }, () => "Tracked work director add failed: disk I/O error"));
+  check = refusing;
   clock.at = REFUSAL_LOG_WINDOW_MS;
   direct({ action: "add", url: "secret-argument" });
   assert.deepEqual(diagnostics.slice(REFUSAL_LOG_LIMIT + 1), [line]);

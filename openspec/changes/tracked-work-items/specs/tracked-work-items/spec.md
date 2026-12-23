@@ -8,7 +8,7 @@ V1 SHALL accept only the typed done check that every PR linked to a completed me
 
 Registration SHALL atomically enforce uniqueness on the project ref and return the existing item ID on conflict.
 
-The operator SHALL be able to add and remove a project. The director named on the Operator asks page SHALL be able to add a project by its full Linear address and set its orchestrator, and nothing else on the board; Cairn SHALL refuse every other agent. Cairn SHALL check the director's machine credential, the pane and the named director in the same synchronous step as the write. A program that the director's own session starts counts as the director. Removal SHALL stay with the operator.
+The operator SHALL be able to add and remove a project. The director named on the Operator asks page SHALL be able to add a project by its full Linear address and set its orchestrator, and nothing else on the board. The sender gives its pane ID. Cairn SHALL accept the write only when the machine credential is current, that machine's roster has the pane exactly once, and the agent in it is the named director, and SHALL check this in the same synchronous step as the write. The check SHALL refuse a pane that holds any other agent. It does not prove which program sent the pane ID: any program on the director's machine that can use its credential and sends the director's pane ID counts as the director, whether or not the director's session started it. Removal SHALL stay with the operator.
 
 The director's add SHALL use the page's defaults, SHALL refuse a bare slug, an initiative address and a workspace that is not connected, and SHALL answer before Linear is read. When the project is tracked already it SHALL write nothing. It can start a write to Linear only for a project that the mirror settings already list.
 
@@ -31,7 +31,7 @@ Cairn SHALL record who added each project: the operator, the director by ref and
 
 #### Scenario: Registration is retried or concurrent
 
-- **WHEN** orchestrators register the same keel project ref concurrently or retry registration
+- **WHEN** the operator and the named director register the same project concurrently, or either retries
 - **THEN** Cairn returns the same item ID and stores no duplicate item
 
 #### Scenario: IDs repeat across connections
@@ -372,7 +372,7 @@ The name SHALL stay until the operator or the named director clears it or the pr
 
 #### Scenario: A lane tries to name the orchestrator
 
-- **WHEN** a lane or an orchestrator that is not the named director sends the write
+- **WHEN** a lane or an orchestrator that is not the named director sends the write with its own pane ID
 - **THEN** Cairn refuses it and the stored name is unchanged
 
 #### Scenario: The named director clears the orchestrator
@@ -410,26 +410,27 @@ Each mirror write SHALL carry the derived result version. The driver SHALL seria
 
 ### Requirement: Operator and orchestrators share a tracked-work view
 
-The static web client SHALL show the tracked projects, operator wording, importance, state, owner, staleness, next step, blocked members with their blocking issues, evidence, and mirror status through the sidecar. Before a Linear mirror exists for an item, its mirror status SHALL read "Mirror: not set up". Interface messages SHALL use one short clause. The CLI and API SHALL expose the same reads and let an orchestrator register a project and update item inputs without a director, except the project's named orchestrator, which only the operator and the named director set. The item update path SHALL accept an explicit operator abandonment input. Updates SHALL validate the ref, tier, and done check before writing and refuse direct edits to derived fields.
+The static web client SHALL show the tracked projects, operator wording, importance, state, owner, staleness, next step, blocked members with their blocking issues, evidence, and mirror status through the sidecar. Before a Linear mirror exists for an item, its mirror status SHALL read "Mirror: not set up". Interface messages SHALL use one short clause. The CLI SHALL list and show the same projects and SHALL NOT change them. Only the operator, on the page, and the named director register a project or name its orchestrator; other orchestrators only read. The operator's repeated registration MAY set the project's keel source. No page, command or message changes the words, the tier, the done check or the abandonment of a tracked project yet. The store's update path SHALL accept them, with an explicit operator abandonment input, for a future caller. Updates SHALL validate the ref, tier, and done check before writing and refuse direct edits to derived fields.
 
 The project ref SHALL be immutable after registration. Cairn SHALL refuse an update that changes the ref before writing. Tracking a different project requires registering a new item.
 
 Item input updates SHALL compare the caller's item version with the stored version in the same write. A stale update SHALL return a conflict so the caller can reread and retry without overwriting the accepted change.
 
-#### Scenario: Two orchestrators update the same item
+#### Scenario: Two updates start from the same item version
 
-- **WHEN** two orchestrators submit updates based on the same item version
+- **WHEN** two updates based on the same item version reach the store
 - **THEN** one update is accepted and the other receives a conflict without changing the stored inputs
 
-#### Scenario: An orchestrator tries to change the project ref
+#### Scenario: An update tries to change the project ref
 
-- **WHEN** an orchestrator submits an update with the current item version and a different project ref
+- **WHEN** an update has the current item version and a different project ref
 - **THEN** Cairn refuses the update and the stored item is unchanged
 
-#### Scenario: The project has no director
+#### Scenario: No director is named
 
-- **WHEN** an orchestrator registers the project and changes its importance through the CLI
-- **THEN** the page and API show the same item with the updated importance and recomputed staleness
+- **WHEN** the operator adds a project on the page while no director is named
+- **THEN** the project is tracked, and orchestrators can read it through the CLI
+- **AND** an agent's request to add a project is refused
 
 #### Scenario: A started ticket has a linked pull request
 
@@ -439,7 +440,7 @@ Item input updates SHALL compare the caller's item version with the stored versi
 - **AND** removing the link or leaving the started category removes the PR status from the row
 - **AND** completion uses the existing merge evidence for delivery
 
-#### Scenario: An orchestrator supplies a state override
+#### Scenario: An update supplies a state override
 
 - **WHEN** an update attempts to set Done without evidence or supplies an invalid done check
 - **THEN** the update is rejected and the stored item is unchanged
