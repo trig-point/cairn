@@ -525,6 +525,27 @@ void test("a session change the record follows is not noted as another session",
   assert.deepEqual(attachments, []);
 });
 
+/** Every write replaces the file, so a new inode is a write even when the bytes match. */
+function writeCounter(path: string) {
+  let written: number | undefined;
+  let rewrites = 0;
+  return {
+    async observe() {
+      const { ino } = await stat(path);
+      if (written !== undefined && ino !== written) rewrites += 1;
+      written = ino;
+    },
+    count: () => rewrites,
+  };
+}
+
+function assertFirst(row: Row, entry: AgentIdentityRecord | undefined, rewrites: number): void {
+  if (row.rewrites !== undefined) assert.equal(rewrites, row.rewrites);
+  if (row.first === undefined) return;
+  assert.deepEqual({ working: entry?.attached?.working, ...(entry?.attached?.otherSession === undefined ? {} : { otherSession: true }),
+    pane: entry?.lastBoundPaneId }, row.first);
+}
+
 for (const row of ROWS) {
   void test(`attached mark: ${row.name}`, { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
     const directory = await mkdtemp(join(tmpdir(), "cairn-attached-"));
@@ -578,8 +599,7 @@ for (const row of ROWS) {
       },
       "mend-store": async () => await writeFile(path, mended),
     };
-    let written: number | undefined;
-    let rewrites = 0;
+    const rewrites = writeCounter(path);
     for (const step of row.steps) {
       if (step === "stop") await connector.stop();
       else if (step === "status-event") {
@@ -602,10 +622,7 @@ for (const row of ROWS) {
         connector.panesListed(step.panes === null ? undefined : step.panes ?? [paneOf()]);
         listener({ event: "agent.list", agents: step.list });
         if (held === undefined) await hintWriter.idle();
-        // Every write replaces the file, so a new inode is a write even when the bytes match.
-        const { ino } = await stat(path);
-        if (written !== undefined && ino !== written) rewrites += 1;
-        written = ino;
+        await rewrites.observe();
       }
     }
 
@@ -613,11 +630,6 @@ for (const row of ROWS) {
     assert.ok(after.kind === "ok");
     assert.deepEqual(after.records.map((entry) => entry.attached?.cwd), row.marks);
     assert.equal((await readFile(path, "utf8")).includes('"cwd": 7'), false);
-    if (row.first !== undefined) {
-      const [entry] = after.records;
-      assert.deepEqual({ working: entry?.attached?.working, ...(entry?.attached?.otherSession === undefined ? {} : { otherSession: true }),
-        pane: entry?.lastBoundPaneId }, row.first);
-    }
-    if (row.rewrites !== undefined) assert.equal(rewrites, row.rewrites);
+    assertFirst(row, after.records[0], rewrites.count());
   });
 }

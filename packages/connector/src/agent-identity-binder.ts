@@ -307,31 +307,20 @@ function attachmentUpdates(
   const updates: (AttachmentUpdate | IdentityHintUpdate)[] = [];
   const goneSince = new Map<string, number>();
   for (const record of records) {
-    const { cairnAgentId, lastBoundTerminalId, attached } = record;
+    const { cairnAgentId, attached } = record;
     const agent = bound.get(cairnAgentId);
     if (agent !== undefined) {
-      const cwd = agent.cwd || attached?.cwd;
-      const working = agent.agent_status === "working" || agent.agent_status === "blocked";
-      if (cwd && (cwd !== attached?.cwd || working !== attached.working || attached.otherSession)) {
-        updates.push({ cairnAgentId, attached: { cwd, working } });
-      }
+      updates.push(...boundMark(record, agent));
       continue;
     }
     if (attached === undefined) continue;
-    const paneId = view.panes.find((pane) => pane.terminalId === lastBoundTerminalId)?.paneId;
+    const paneId = view.panes.find((pane) => pane.terminalId === record.lastBoundTerminalId)?.paneId;
     const lastBoundPaneId = paneId ?? record.lastBoundPaneId;
     if (lastBoundPaneId !== undefined && boundPanes.has(lastBoundPaneId)) {
       updates.push({ cairnAgentId, attached: null });
       continue;
     }
-    if (paneId !== undefined && lastBoundTerminalId !== undefined && paneId !== record.lastBoundPaneId) {
-      updates.push({ cairnAgentId, lastBoundTerminalId, lastBoundPaneId: paneId });
-    }
-    const otherSession = !rotating.has(cairnAgentId) && listsAnotherSession(record, agents);
-    if (otherSession !== undefined && otherSession !== (attached.otherSession === true)) {
-      const mark = { cwd: attached.cwd, ...(attached.working === undefined ? {} : { working: attached.working }) };
-      updates.push({ cairnAgentId, attached: otherSession ? { ...mark, otherSession } : mark });
-    }
+    updates.push(...paneMove(record, paneId), ...otherSessionNote(record, attached, agents, rotating));
     if (hasLeft(record, agents, view.panes)) {
       const since = view.counts.since.get(cairnAgentId) ?? view.nowMs;
       // Kept after the removal too, so a dropped write is made again by the next list.
@@ -340,6 +329,31 @@ function attachmentUpdates(
     }
   }
   return { updates, goneSince };
+}
+
+/** The mark of a bound agent, when this list changes it. A bound agent lists the record's own session. */
+function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot): readonly AttachmentUpdate[] {
+  const { cairnAgentId, attached } = record;
+  const cwd = agent.cwd || attached?.cwd;
+  const working = agent.agent_status === "working" || agent.agent_status === "blocked";
+  if (!cwd || (cwd === attached?.cwd && working === attached.working && !attached.otherSession)) return [];
+  return [{ cairnAgentId, attached: { cwd, working } }];
+}
+
+/** The pane ID a marked record's terminal now has, when it moved. */
+function paneMove(record: AgentIdentityRecord, paneId: string | undefined): readonly IdentityHintUpdate[] {
+  const { cairnAgentId, lastBoundTerminalId, lastBoundPaneId } = record;
+  if (paneId === undefined || lastBoundTerminalId === undefined || paneId === lastBoundPaneId) return [];
+  return [{ cairnAgentId, lastBoundTerminalId, lastBoundPaneId: paneId }];
+}
+
+function otherSessionNote(record: AgentIdentityRecord, attached: NonNullable<AgentIdentityRecord["attached"]>,
+  agents: readonly RawAgentSnapshot[], rotating: ReadonlySet<string>): readonly AttachmentUpdate[] {
+  const { cairnAgentId } = record;
+  const otherSession = !rotating.has(cairnAgentId) && listsAnotherSession(record, agents);
+  if (otherSession === undefined || otherSession === (attached.otherSession === true)) return [];
+  const mark = { cwd: attached.cwd, ...(attached.working === undefined ? {} : { working: attached.working }) };
+  return [{ cairnAgentId, attached: otherSession ? { ...mark, otherSession } : mark }];
 }
 
 /** Undefined when the record's terminal lists no session of its kind, which says nothing either way. */
