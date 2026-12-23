@@ -416,8 +416,14 @@ export async function runProbe(options: ProbeOptions): Promise<string> {
     throw error;
   } finally {
     client.close();
-    await plane?.stop();
-    progress.stop();
+    try {
+      if (plane !== undefined) {
+        progress.show("Stopping what the run started");
+        await plane.stop();
+      }
+    } finally {
+      progress.stop();
+    }
   }
 }
 
