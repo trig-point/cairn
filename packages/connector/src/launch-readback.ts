@@ -92,7 +92,13 @@ export function foregroundProcessSummary(processInfo: unknown) {
 /** The harness's own working directory, which names its Claude project directory. */
 function harnessCwd(processInfo: unknown): string | undefined {
   const cwd = groupLeader(processInfo)?.cwd;
-  return typeof cwd === "string" && cwd.length > 0 ? cwd : undefined;
+  return typeof cwd === "string" && cwd.length > 0 ? withoutTrailingSeparators(cwd) : undefined;
+}
+
+// Windows reports the folder with a separator at its end, which would name another Claude project folder.
+function withoutTrailingSeparators(folder: string): string {
+  const trimmed = folder.replace(/(?<![\\/])[\\/]+$/u, "");
+  return trimmed === "" || /^[A-Za-z]:$/u.test(trimmed) ? folder : trimmed;
 }
 
 function groupLeader(processInfo: unknown): Record<string, unknown> | undefined {

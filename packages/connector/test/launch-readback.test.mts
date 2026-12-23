@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import { OTHER_ARGUMENTS_ENTRY } from "@cairn/contract";
 import { parseRawFeedEvent, type RawAgentSnapshot, type RawFeedEvent } from "@cairn/contract/fleet";
 
+import { claudeProjectDirectoryName, readClaudeSessionLaunch } from "../src/claude-session-launch.ts";
 import { LaunchReadback, harnessArgv, parseLaunchArgv, readLegacyLaunchSettings, relaunchOtherFlags } from "../src/launch-readback.ts";
 
 // Replies captured from `herdr pane process-info` on 2026-09-24: the Mac lanes and the Windows
@@ -498,4 +502,47 @@ void test("a gemini legacy readback reads the --conversation that follows a --se
     foreground_processes: [{ pid: 5150, argv: ["/opt/agy/bin/agy", "--model", "gemini-4-neon-high", "--dangerously-skip-permissions",
       "--settings", "/state/agy-settings.json", "--conversation", sessionId] }] };
   assert.deepEqual(readLegacyLaunchSettings("gemini", processInfo, { paneId: "w1:p1", sessionId }), { permissionMode: "bypass" });
+});
+
+function processInfoIn(cwd: string): unknown {
+  return { foreground_process_group_id: 100, foreground_processes: [{ pid: 100, name: "claude", argv: ["claude"], cwd }] };
+}
+
+void test("a Windows process folder with a separator at its end gives the model and effort of the transcript", async (context) => {
+  const claudeHome = await mkdtemp(join(tmpdir(), "cairn-launch-folder-"));
+  context.after(() => rm(claudeHome, { recursive: true, force: true }));
+  const project = join(claudeHome, "projects", claudeProjectDirectoryName("E:\\Developer\\cairn"));
+  await mkdir(project, { recursive: true });
+  await writeFile(join(project, `${RESUMED_SESSION}.jsonl`),
+    `${JSON.stringify({ type: "assistant", effort: "high", message: { model: "claude-opus-4-1" } })}\n`);
+  let answered: Promise<unknown> = Promise.resolve();
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve(processInfoIn("E:\\Developer\\cairn\\")),
+    readSessionLaunch: (target) => {
+      const reading = readClaudeSessionLaunch(target, { claudeHome });
+      answered = reading;
+      return reading;
+    },
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [resumedOrchestrator()] };
+  readback.apply(list);
+  await settle();
+  await answered;
+  await settle();
+  const observed = agentsOf(readback.apply(list))[0]?.observed_launch;
+  assert.deepEqual([observed?.model, observed?.effort], ["claude-opus-4-1", "high"]);
+});
+
+void test("separators at the end of a process folder are dropped, and a root keeps its own", async () => {
+  const folders = [["/work/cairn/", "/work/cairn"], ["E:/Developer/cairn//", "E:/Developer/cairn"], ["C:\\", "C:\\"], ["/", "/"]] as const;
+  for (const [reported, expected] of folders) {
+    const seen: (string | undefined)[] = [];
+    const readback = new LaunchReadback({
+      readProcessInfo: () => Promise.resolve(processInfoIn(reported)),
+      readSettingsLaunch: (target) => { seen.push(target.cwd); return Promise.resolve({}); },
+    });
+    readback.apply({ event: "agent.list", agents: [resumedOrchestrator()] });
+    await settle();
+    assert.deepEqual(seen, [expected], reported);
+  }
 });
