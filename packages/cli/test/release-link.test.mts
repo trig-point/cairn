@@ -8,8 +8,8 @@ import { join, win32 } from "node:path";
 import test from "node:test";
 import type { Stats } from "node:fs";
 import {
-  flipReleaseLink, installRecordPath, nodeReleaseLinkFileSystem, pruneReleases, readReleaseLink, recordNamesRelease, refuseReleaseReplacement, releaseLinkMode, releasesToKeep, trimFlipHistory,
-  ReleaseLinkError, type ReleaseLinkFileSystem, type ReleaseLinkFlip, type RetentionInputs,
+  flipReleaseLink, installRecordPath, nodeReleaseLinkFileSystem, pruneAfterUpgrade, pruneReleases, readReleaseLink, recordNamesRelease, refuseReleaseReplacement, releaseLinkMode, releasesToKeep, trimFlipHistory,
+  ReleaseLinkError, type UpgradePrune, type ReleaseLinkFileSystem, type ReleaseLinkFlip, type RetentionInputs,
 } from "../src/release-link.ts";
 
 const LOCAL = "C:\\Profiles\\Ada\\AppData\\Local";
@@ -533,6 +533,69 @@ void test("the bootstrap refuses to replace a release the host install names, be
   writeFileSync(record, JSON.stringify({ version: 1, releaseRoot: unpack(releases, "b") }));
   await assert.rejects(selectCheckout(runtime, { ref: sha("a"), setupArguments: [] }), /No archive for this commit/u);
   assert.equal(runs.length, 1);
+});
+
+const LAUNCHER_WRITTEN = Date.parse("2026-01-02T00:00:00Z");
+const psLine = (day: number, command: string) => `  7 Thu Jan  ${day} 00:00:00 2026 ${command}\n`;
+
+/** An upgrade to C from B, with A left over, on real folders; the process list is the given `ps` output. */
+function upgraded(context: { after: (cleanup: () => void) => void }) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-upgrade-prune-")));
+  context.after(() => { rmSync(root, { recursive: true, force: true }); });
+  const tools = join(root, "tools"), releases = join(tools, "releases");
+  mkdirSync(releases, { recursive: true });
+  const first = unpack(releases, "a"), second = unpack(releases, "b"), third = unpack(releases, "c");
+  const run = (processes: string, changes: Partial<UpgradePrune> = {}) => pruneAfterUpgrade({ platform: "linux", environment: { HOME: root }, home: root, tools,
+    bin: join(root, "bin"), checkout: third, previous: second, launcherWrittenAt: LAUNCHER_WRITTEN, listProcesses: () => Promise.resolve(processes), ...changes });
+  return { root, releases, first, second, third, run };
+}
+
+void test("upgrade prune: a release a process still runs from stays, and a folder with another name stays", async (context) => {
+  const { releases, first, run } = upgraded(context);
+  const other = join(releases, "cairn-notes");
+  mkdirSync(other);
+  assert.deepEqual(await run(psLine(1, `node ${join(first, "packages", "mcp", "dist", "server.mjs")}`)), []);
+  assert.equal(existsSync(first), true);
+  assert.deepEqual(await run(psLine(1, "node unrelated.mjs")), []);
+  assert.deepEqual([existsSync(first), existsSync(other)], [false, true]);
+});
+
+void test("upgrade prune: a release a file names stays", async (context) => {
+  const { root, first, run } = upgraded(context);
+  writeFileSync(join(root, ".claude.json"), JSON.stringify({ mcpServers: { "cairn-corpus": { args: [join(first, "server.mjs")] } } }));
+  assert.deepEqual(await run(psLine(1, "node unrelated.mjs")), []);
+  assert.equal(existsSync(first), true);
+});
+
+void test("upgrade prune: an unreadable process list or file deletes nothing and says one line", async (context) => {
+  const { root, first, run } = upgraded(context);
+  assert.deepEqual(await run("", { listProcesses: () => Promise.reject(new Error("no ps")) }), ["Kept old releases: no ps"]);
+  assert.deepEqual(await run(""), ["Kept old releases: empty process list"]);
+  assert.deepEqual(await run("garbled\n"), ["Kept old releases: unexpected process line"]);
+  writeFileSync(join(root, "bin"), "");
+  mkdirSync(join(root, ".config", "cairn"), { recursive: true });
+  writeFileSync(join(root, ".config", "cairn", "config.json"), "{");
+  assert.deepEqual(await run(psLine(1, "node unrelated.mjs")), ["Kept old releases: a file or the process list is not readable"]);
+  assert.equal(existsSync(first), true);
+});
+
+void test("upgrade prune: a launcher process blocks only when it started before the old launcher was written", async (context) => {
+  const { root, first, run } = upgraded(context);
+  const launched = `node ${join(root, "bin", "cairn.mjs")} mcp`;
+  const blocked = ["Kept old releases: a process from before this upgrade may still use one"];
+  assert.deepEqual(await run(psLine(1, launched)), blocked);
+  assert.deepEqual(await run(psLine(3, launched), { launcherWrittenAt: Number.NaN }), blocked);
+  const hidden = (started: string | null) => JSON.stringify([{ node: true, command: null, started }]);
+  assert.deepEqual(await run(hidden(null), { platform: "win32" }), blocked);
+  assert.equal(existsSync(first), true);
+  assert.deepEqual(await run(psLine(3, launched)), []);
+  assert.equal(existsSync(first), false);
+});
+
+void test("upgrade prune: a folder that cannot be deleted is named and the upgrade goes on", async (context) => {
+  const { first, run } = upgraded(context);
+  const fs = { ...nodeReleaseLinkFileSystem, removeTree: () => { throw new Error("EBUSY"); } };
+  assert.deepEqual(await run(psLine(1, "node unrelated.mjs"), { fs }), [`Cannot remove ${first}: EBUSY`]);
 });
 
 void test("every home and state variable of this test process points into its scratch home", () => {
