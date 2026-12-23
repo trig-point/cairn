@@ -10,6 +10,11 @@ type HistoryPaths = Parameters<typeof requestLocalReviewHistory>[0];
 type Dispatch = (paths: HistoryPaths, operation: ReviewHistoryOperation) => Promise<LocalReviewHistoryResult>;
 interface StoredRow extends ObjectValue { seat: string; targetRef: string; roundKey: string; recordedAt: string }
 
+/** Rounds asked for in one repository read; halved while the store refuses the reply as too large. */
+const PAGE_ROUNDS = 100;
+
+class ReplyTooLarge extends Error {}
+
 function object(value: unknown): ObjectValue {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Malformed review history object");
   return value as ObjectValue;
@@ -39,51 +44,85 @@ export function routeCall(paths: HistoryPaths, dispatch: Dispatch = requestLocal
     const operation = (name === "review_record"
       ? { name, arguments: args, operationId: recordOperationId(args) }
       : { name, arguments: args }) as ReviewHistoryOperation;
-    const reply = await dispatch(paths, operation);
-    if (reply.kind !== "fleet") throw new Error(`${name}: review history ${reply.kind}`);
-    if (reply.result.outcome !== "tool-result") throw new Error(`${name}: review history ${reply.result.outcome}`);
-    const text = reply.result.result.content.map(part => part.text).filter(part => typeof part === "string").join("\n");
-    if (reply.result.result.isError) throw new Error(`${name}: ${text}`);
-    if (!text) throw new Error(`${name}: empty result`);
-    return JSON.parse(text) as unknown;
+    const attempt = async (): Promise<unknown> => {
+      const reply = await dispatch(paths, operation);
+      if (reply.kind !== "fleet") {
+        throw new Error(`${name}: review history ${reply.kind}${"reason" in reply ? ` (${reply.reason})` : ""}`);
+      }
+      if (reply.result.outcome !== "tool-result") {
+        const reason = "reason" in reply.result ? reply.result.reason : undefined;
+        const message = `${name}: review history ${reply.result.outcome}${reason ? ` (${reason})` : ""}`;
+        throw reason === "reply-too-large" ? new ReplyTooLarge(message) : new Error(message);
+      }
+      const text = reply.result.result.content.map(part => part.text).filter(part => typeof part === "string").join("\n");
+      if (reply.result.result.isError) throw new Error(`${name}: ${text}`);
+      if (!text) throw new Error(`${name}: empty result`);
+      return JSON.parse(text) as unknown;
+    };
+    try {
+      return await attempt();
+    } catch (error) {
+      // A busy listener or store lock clears quickly; a repeated record replays its receipt.
+      if (!/\bbusy\b/.test(String(error))) throw error;
+      return attempt();
+    }
   };
 }
 
 export class ReviewStore {
-  private readonly snapshots = new Map<string, StoredRow[]>();
+  private readonly snapshots = new Map<string, Promise<StoredRow[]>>();
   private readonly call: Call;
 
   constructor(call: Call) { this.call = call; }
 
-  private async snapshot(repo: string): Promise<StoredRow[]> {
-    const saved = this.snapshots.get(repo);
-    if (saved) return saved;
+  /** A failed read stays cached, so the run asks each repository once. */
+  private snapshot(repo: string): Promise<StoredRow[]> {
+    let read = this.snapshots.get(repo);
+    if (!read) {
+      read = this.readRepo(repo);
+      this.snapshots.set(repo, read);
+    }
+    return read;
+  }
+
+  private async fitting(args: ObjectValue, size: number): Promise<{ page: StoredRow[]; limit: number }> {
+    for (let limit = size; ; limit = Math.floor(limit / 2)) {
+      try {
+        return { page: rows(await this.call("review_query", { ...args, limit })), limit };
+      } catch (error) {
+        if (!(error instanceof ReplyTooLarge) || limit === 1) throw error;
+      }
+    }
+  }
+
+  private async readRepo(repo: string): Promise<StoredRow[]> {
     const all: StoredRow[] = [];
+    let size = PAGE_ROUNDS;
     let to: string | undefined;
     while (true) {
-      const page = rows(await this.call("review_query", { repo, limit: 500, ...(to ? { to } : {}) }));
-      all.push(...page);
-      if (new Set(page.map(row => row.roundKey)).size < 500) break;
+      const { page, limit } = await this.fitting({ repo, ...(to ? { to } : {}) }, size);
+      size = limit;
+      if (new Set(page.map(row => row.roundKey)).size < limit) return [...all, ...page];
       const oldest = page.at(-1)?.recordedAt;
       if (!oldest || !Number.isFinite(Date.parse(oldest))) throw new Error("Invalid review query cursor");
-      const ties = rows(await this.call("review_query", { repo, from: oldest, to: oldest, limit: 500 }));
-      if (new Set(ties.map(row => row.roundKey)).size >= 500) throw new Error("Review query timestamp saturated; inventory is incomplete");
-      all.push(...ties);
+      // Starts over at the full size: a shrunken one would call a lone round saturated.
+      const ties = await this.fitting({ repo, from: oldest, to: oldest }, PAGE_ROUNDS);
+      if (new Set(ties.page.map(row => row.roundKey)).size >= ties.limit) throw new Error("Review query timestamp saturated; inventory is incomplete");
+      all.push(...page.filter(row => row.recordedAt !== oldest), ...ties.page);
       const next = new Date(Date.parse(oldest) - 1).toISOString();
       if (to && next >= to) throw new Error("Review query cursor did not advance");
       to = next;
     }
-    this.snapshots.set(repo, all);
-    return all;
   }
 
   async prior(pr: { repo: string; number: number; headRefOid: string; commits: { commit: { oid: string } }[] }): Promise<Set<string>> {
+    const repoRows = await this.snapshot(pr.repo);
     const existing: StoredRow[] = [];
     const references = new Set([pr.headRefOid, ...pr.commits.map(entry => entry.commit.oid)]);
     const result = object(await this.call("review_query", { repo: pr.repo, pr: pr.number, limit: 500 }));
     if (result.status === "matched") existing.push(...rows(result.rounds));
     else if (result.status !== "no-form-matched") throw new Error("Unknown PR review query result " + JSON.stringify(result));
-    existing.push(...(await this.snapshot(pr.repo)).filter(row => references.has(row.targetRef) && !correlatedElsewhere(row, pr.number)));
+    existing.push(...repoRows.filter(row => references.has(row.targetRef) && !correlatedElsewhere(row, pr.number)));
     return new Set(existing.map(row => family(row.seat)));
   }
 

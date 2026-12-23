@@ -48,3 +48,59 @@ void test('a review route refusal fails the call instead of reading as an empty 
   const call = routeCall({stateRoot: '/state', credentialPath: '/credential'}, (async () => ({kind: 'local-unavailable', reason: 'stopped'})) as never);
   await assert.rejects(call('review_query', {repo: 'owner/repo'}), /local-unavailable/);
 });
+
+interface Asked {limit: number; from?: string; to?: string; pr?: number}
+const paths = {stateRoot: '/state', credentialPath: '/credential'};
+const fleet = (result: unknown) => ({kind: 'fleet', result});
+const answer = (value: unknown, isError = false) => fleet({outcome: 'tool-result', result: {isError, content: [{type: 'text', text: JSON.stringify(value)}]}});
+const tooLarge = fleet({outcome: 'unavailable', reason: 'reply-too-large'});
+const target = {repo: 'owner/repo', number: 7, headRefOid: 'head', commits: []};
+/** A history newest first, whose replies hold at most `capacity` rounds. */
+function history(stamps: number[], capacity: number) {
+  const stored = stamps.map((stamp, index) => ({seat: `seat-${index}`, targetRef: 'head', roundKey: `key-${index}`, recordedAt: new Date(stamp * 1000).toISOString()}));
+  const asked: Asked[] = [];
+  const call = routeCall(paths, (async (_paths: unknown, operation: {arguments: Asked}) => {
+    const args = operation.arguments;
+    if (args.pr !== undefined) return answer({status: 'no-form-matched', rounds: []});
+    asked.push(args);
+    const page = stored.filter(row => (!args.from || row.recordedAt >= args.from) && (!args.to || row.recordedAt <= args.to)).slice(0, args.limit);
+    return page.length > capacity ? tooLarge : answer(page);
+  }) as never);
+  return {stored, asked, store: new ReviewStore(call)};
+}
+
+void test('a repository history too large for one reply is read whole through smaller pages', async () => {
+  const {stored, asked, store} = history([6, 5, 4, 4, 2, 1], 3);
+  assert.deepEqual([...await store.prior(target)].sort(), stored.map(row => row.seat));
+  assert.deepEqual(asked.slice(0, 6).map(args => args.limit), [100, 50, 25, 12, 6, 3]);
+  assert.deepEqual((await store['snapshot']('owner/repo')).map(row => row.roundKey), stored.map(row => row.roundKey));
+});
+void test('a page of one round that is still too large fails with the reason', async () => {
+  const {asked, store} = history([1], 0);
+  await assert.rejects(store.prior(target), /review_query: review history unavailable \(reply-too-large\)/);
+  assert.deepEqual(asked.map(args => args.limit), [100, 50, 25, 12, 6, 3, 1]);
+});
+void test('a timestamp with more rounds than its reply may hold is refused as incomplete', async () => {
+  const {store} = history([1, 1, 1], 2);
+  await assert.rejects(store.prior(target), /timestamp saturated/);
+});
+void test('a failed repository read is asked once and fails every pull request of that repository', async () => {
+  let requests = 0;
+  const store = new ReviewStore(routeCall(paths, (async () => { requests++; return fleet({outcome: 'unavailable', reason: 'data-host-unavailable'}); }) as never));
+  for (const number of [7, 8]) await assert.rejects(store.prior({...target, number}), /review_query: review history unavailable \(data-host-unavailable\)/);
+  assert.equal(requests, 1);
+});
+void test('a busy refusal is tried once more and then fails with its reason', async () => {
+  const busy = [{kind: 'local-unavailable', reason: 'busy'}, answer({code: 'STORE_ERROR', message: 'Review history lock is busy'}, true)];
+  for (const refusal of busy) {
+    const replies = [refusal, answer([])];
+    assert.deepEqual(await routeCall(paths, (async () => replies.shift()) as never)('review_query', {}), []);
+    let requests = 0;
+    await assert.rejects(routeCall(paths, (async () => { requests++; return refusal; }) as never)('review_query', {}), /review_query: .*busy/);
+    assert.equal(requests, 2);
+  }
+});
+void test('a local refusal names what the connector knows', async () => {
+  const call = routeCall(paths, (async () => ({kind: 'local-unavailable', reason: 'stopped'})) as never);
+  await assert.rejects(call('review_query', {}), /review_query: review history local-unavailable \(stopped\)/);
+});
