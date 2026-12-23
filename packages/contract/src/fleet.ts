@@ -310,6 +310,7 @@ export {
   CODEX_VERSION_UNREADABLE,
   MANAGED_CODEX_VERSION,
   REVIEW_CODEX_FLOOR,
+  cliVersionAtLeast,
   cliVersionParts,
   codexVersionRefusalLine,
   isCodexSemVer,

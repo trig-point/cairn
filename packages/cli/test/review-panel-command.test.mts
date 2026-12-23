@@ -142,7 +142,7 @@ void test("approach replays an in-flight ID and starts a separate run for a new 
   assert.equal(receipt.runId, runId);
   const artifact = receipt.seats[0]!;
   assert.equal(artifact.exitCode, 3);
-  assert.match(readFileSync(artifact.path, "utf8"), /^SEAT_STATUS: UNAVAILABLE Muse launcher is unavailable$/mu);
+  assert.match(readFileSync(artifact.path, "utf8"), /^SEAT_STATUS: UNAVAILABLE Muse launcher is unavailable: Muse 1\.5\.4 or later is needed; run `muse` once to update it$/mu);
   const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) };
   assert.equal(await runReviewPanelCommand(args(runId), () => assert.fail("Cross-mode replay"), execution), 2);
   assert.equal(await runReviewPanelCommand(approachArgs(prompt, "approach-new"), line => output.push(line), execution), 0);
