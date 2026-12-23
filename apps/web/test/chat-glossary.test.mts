@@ -1216,7 +1216,9 @@ void test("a picture opens full size and its address is released only when its a
   assert.deepEqual(await liveUrls(page), [await full.getAttribute("src")], "the dialog shows the bytes already loaded");
   await page.keyboard.press("Escape");
   await full.waitFor({ state: "detached" });
-  assert.equal(await picture(page, "one").evaluate((button) => button === document.activeElement), true, "focus is back on the small picture");
+  // The dialog hands the focus back one timer after it is gone.
+  const small = await picture(page, "one").elementHandle();
+  await page.waitForFunction((button) => button === document.activeElement, small);
   await chat.change(page, { active: false });
   await chat.change(page, { active: true });
   assert.equal((await liveUrls(page)).length, 1, "hiding the chat keeps it");
