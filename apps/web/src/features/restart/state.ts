@@ -55,7 +55,7 @@ const RESTART_OUTCOME_WORDS = {
   unsupported: "Can't restart this agent",
   "no-name": "Give it a name first",
   "not-read-yet": "Not read yet, try again",
-  "profile-pinned": "Pinned to a profile",
+  "profile-pinned": "Profile pinned or unreadable",
   "exit-not-entered": "/exit may be in the input box",
   "in-progress": "Already restarting",
   "wrap-up-timeout": "Agent kept working",

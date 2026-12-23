@@ -2523,8 +2523,7 @@ void test("a switch to bypass for the host's own Claude agent is not refused as 
         daemon.emitEvent({ event: "pane.agent_detected",
           data: { pane_id: LOCAL_PANE_ID, workspace_id: "local-workspace", agent: "claude" } });
         const row = latestRow();
-        // Many lists without a launch mean none is coming; the refusal below then names it.
-        return row?.type === "agent.state" && (row.model === "claude-opus-4-1" || daemon.requestsFor("agent.list").length > 200);
+        return row?.type === "agent.state" && row.model === "claude-opus-4-1";
       }, "the host row's launch");
       const row = latestRow();
       assert.ok(row?.type === "agent.state");

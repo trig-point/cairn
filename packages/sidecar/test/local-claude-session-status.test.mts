@@ -104,11 +104,9 @@ void test("the sidecar's own machine stamps its Claude agents with their launch 
     if (event.event === "agent.list") latest = event.agents[0];
   }, { open: () => undefined, closed: () => undefined, error: () => undefined });
   try {
-    let lists = 0;
     await waitForTestCondition(() => {
       daemon.list("working");
-      // The scripted readers resolve at once, so many lists without both readings mean one is missing.
-      return ++lists > 200 || (latest?.observed_launch !== undefined && latest.live_permission_mode !== undefined);
+      return latest?.observed_launch !== undefined && latest.live_permission_mode !== undefined;
     }, "the host row's launch and live mode");
     assert.deepEqual(latest?.observed_launch, { source: "observed", model: "claude-opus-4-1", effort: "high", otherFlags: [] });
     assert.equal(latest?.live_permission_mode, "auto");
