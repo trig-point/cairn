@@ -1,3 +1,4 @@
+import { parseLinearTarget } from "@cairn/contract";
 import type { ExternalRef } from "@cairn/contract/tracked-work";
 import type { NamedOrchestrator, NotReportingReason, PageActor, ProjectDetail, ProjectStatus, RailEntry, SummaryDetail, TrackedWorkPage, TrackedWorkSection } from "@cairn/contract/tracked-work-page";
 import { formatEasternDate } from "../../shared/easternTime.ts";
@@ -92,6 +93,11 @@ const actorText = (actor: PageActor | undefined): string =>
 export function recordText({ addedBy, orchestratorSetBy }: Pick<ProjectDetail, "addedBy" | "orchestratorSetBy">): string {
   const added = `Added by: ${actorText(addedBy)}`;
   return addedBy !== undefined && orchestratorSetBy === undefined ? added : `${added} · Orchestrator set by: ${actorText(orchestratorSetBy)}`;
+}
+
+/** The Linear workspace in a project's URL, or null if the project has not been read yet. */
+export function workspaceName(project: RailEntry["project"]): string | null {
+  return project === null ? null : parseLinearTarget(project.url)?.workspace ?? null;
 }
 
 /** The project's name, or its registered words until a read confirms the project. */

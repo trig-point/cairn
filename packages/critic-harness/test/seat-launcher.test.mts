@@ -728,6 +728,69 @@ void test("a CLI seat that cannot prepare its inputs names the step and the path
     reason: 'CLI review checkout or inputs could not be prepared: build the committed view at "bad:name"', usage: null });
 });
 
+const claudeFailed = (fields: Record<string, unknown> | undefined, code: number | null = 1, diagnostic = "") => {
+  const capture = captureSeatOutput("claude", "claude-sonnet-5-6", "");
+  if (fields) capture.record(JSON.stringify({ type: "result", subtype: "success", is_error: true, ...fields }));
+  return capture.finish({ code, diagnostic, droppedRow: false });
+};
+
+void test("a Claude seat at its account limit says so, with the reset time", () => {
+  const limit = "You've hit your 5-hour limit · resets 3am (America/New_York) · out of usage credits";
+  assert.deepEqual(claudeFailed({ api_error_status: 429, result: limit }),
+    { status: "unavailable", reason: "Account limit is used up, resets 3am (America/New_York)" });
+  assert.deepEqual(claudeFailed({ api_error_status: 429, result: "private request text, resets soon" }),
+    { status: "unavailable", reason: "Account limit is used up" });
+  assert.deepEqual(claudeFailed({ api_error_status: 429, result: "Server is temporarily limiting requests (not your usage limit)" }),
+    { status: "harness_error", reason: "CLI seat reported a failure (API status 429)" });
+  for (const unread of ["You've hit your 5-hour limit\nresets 3am (America/New_York)", "You've hit your 5-hour limit · resets 3am (Private/Text)"]) {
+    assert.deepEqual(claudeFailed({ api_error_status: 429, result: unread }),
+      { status: "unavailable", reason: "Account limit is used up" }, unread);
+  }
+  assert.deepEqual(claudeFailed({ api_error_status: 429, result: "You've hit your weekly limit · resets Jan 2, 2027, 3pm (America/New_York)" }),
+    { status: "unavailable", reason: "Account limit is used up, resets Jan 2, 2027, 3pm (America/New_York)" });
+});
+
+void test("a Codex seat at its account limit gives the same reason as a Claude seat", () => {
+  const codexFailed = (message: string) => {
+    const capture = captureSeatOutput("codex", "gpt-6.2-sol", "");
+    capture.record(JSON.stringify({ type: "error", message }));
+    return capture.finish({ code: 1, diagnostic: "", droppedRow: false });
+  };
+  assert.deepEqual(codexFailed("You’ve hit your usage limit. Try again at 3:05 PM."),
+    { status: "unavailable", reason: "Account limit is used up, resets 3:05 PM" });
+  assert.deepEqual(codexFailed("You’ve hit your usage limit. To get more access now, send a request to your admin or try again at Dec 29th, 2026 9:00 AM."),
+    { status: "unavailable", reason: "Account limit is used up, resets Dec 29th, 2026 9:00 AM" });
+  assert.deepEqual(codexFailed("You’ve hit your usage limit. Try again later."),
+    { status: "unavailable", reason: "Account limit is used up" });
+});
+
+void test("a Claude seat refused with 401 reports its login as unavailable", () => {
+  assert.deepEqual(claudeFailed({ api_error_status: 401, result: "Invalid authentication credentials" }),
+    { status: "unavailable", reason: "CLI subscription login unavailable" });
+});
+
+void test("an unknown Claude API failure names its status and none of its text", () => {
+  assert.deepEqual(claudeFailed({ api_error_status: 529, result: "private request text" }),
+    { status: "harness_error", reason: "CLI seat reported a failure (API status 529)" });
+  assert.deepEqual(claudeFailed({ api_error_status: 529, result: "HTTP 401" }, 1, "HTTP 429"),
+    { status: "harness_error", reason: "CLI seat reported a failure (API status 529)" });
+});
+
+void test("a Claude seat that fails without a result names how it exited", () => {
+  assert.deepEqual(claudeFailed(undefined), { status: "harness_error", reason: "CLI seat reported a failure (exit code 1)" });
+  assert.deepEqual(claudeFailed(undefined, null), { status: "harness_error", reason: "CLI seat reported a failure (no exit code)" });
+});
+
+void test("a gateway seat that throws says so, or names the exit code it already has", async () => {
+  const launch = { command: process.execPath, args: ["-e", "console.log('row'); process.exit(3)"], cwd: tmpdir(), env: process.env };
+  const unread = { record(): void { throw new Error("unreadable row"); }, finish: (): never => assert.fail("finish must not run") };
+  const refused = await runGatewayReview(launch, new AbortController().signal, () => Promise.reject(new Error("admission refused")), unread);
+  assert.deepEqual(refused.outcome, { status: "harness_error", reason: "CLI seat reported a failure (the run threw an exception)" });
+  if (process.platform === "win32") return;
+  const exited = await runGatewayReview(launch, new AbortController().signal, start => Promise.resolve(start(() => undefined)), unread);
+  assert.deepEqual(exited.outcome, { status: "harness_error", reason: "CLI seat reported a failure (exit code 3)" });
+});
+
 void test("approach maps a Muse quota refusal to seat exit three", () => {
   const capture = captureSeatOutput("muse", "muse-wonder-full-1.0", "unused", true);
   const outcome = capture.finish({ code: 3, diagnostic: "UNAVAILABLE: quota exhausted (rate_limit_error)", droppedRow: false });
@@ -1072,7 +1135,7 @@ void test("gateway seat classifies a nonzero 429 exit without exposing stderr", 
     'console.error("HTTP 429 Authorization: fixture-secret"); process.exitCode = 1;'],
   cwd: process.cwd(), env: {} }, new AbortController().signal, start => Promise.resolve(start(() => undefined)),
   captureSeatOutput("codex", "fixture", "", [], false, "codex-cap"));
-  assert.deepEqual(seat.outcome, { status: "unavailable", reason: "CLI subscription quota exhausted" });
+  assert.deepEqual(seat.outcome, { status: "unavailable", reason: "Account limit is used up" });
 });
 
 void test("gateway review enters admission as a seat", { skip: process.platform === "win32" }, async () => {

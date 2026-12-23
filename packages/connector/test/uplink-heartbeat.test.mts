@@ -442,7 +442,7 @@ void test("provider usage stays independent and fenced to its admitted connectio
     keepaliveIntervalMs: INTERVAL_MS, keepaliveTimeoutMs: TIMEOUT_MS, keepaliveTimer: heartbeatTimer,
     providerUsage: {
       now: () => now, timer: pollTimer,
-      sources: { claude: { port: 47001 }, codex: { port: 47002, viewerCredentialPath: "/unused", approvedDisplayLabels: [] } },
+      sources: { claude: { port: 47001 }, codex: { port: 47002, guestPasswordPath: "/unused" } },
       readers: {
         claude: () => Promise.resolve({
           read: () => {
