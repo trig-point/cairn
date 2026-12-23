@@ -232,7 +232,8 @@ here. The inbox is open only to an operator signed in through Cloudflare Access.
 - **Interface zoom**: `80%` to `150%`, for everything except the terminal.
 - **Chat refresh interval**: how often an open chat checks for new items, `500 ms` to `5 s`.
 - **Text size**: **Chat text size** and **Terminal text size**, 11 to 20.
-- **Providers**: whether each provider runs through its CLI or an API.
+- **Providers**: whether each provider runs through its CLI or an API. The Claude and Codex rows also
+  list the gateway's accounts and their use, as on the Usage page.
 - **GitHub access**: **Add organization** to connect a GitHub organization.
 - **Linear access**: **Add workspace** to connect a Linear workspace.
 - **Fleet settings**: model defaults for the fleet, or for one machine under **Scope**.
