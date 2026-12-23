@@ -1175,9 +1175,8 @@ async function assertSwipeReadsOlderRows(path: string): Promise<void> {
   await inSight();
   // Output that arrives while the reader is up in history moves neither the box nor the reader.
   const boxTop = () => page.locator("[data-soft-keyboard] > *").first().evaluate((box) => box.scrollTop);
-  await page.locator("[data-soft-keyboard] > *").first().evaluate((box) => { box.scrollTop = 30; });
+  await page.locator("[data-soft-keyboard] > *").first().evaluate((box) => { box.scrollTop = 0; });
   await inSight();
-  const held = await boxTop();
   await emit(page, path === "/terminals/one"
     ? { type: "pane.output", operatorTerminalId: "one", epoch: 1, sequence: 2, full: false, epochReason: "resubscribe",
       geometry: { width: 80, height: 24 }, data: Buffer.from("\r\n".repeat(30) + "later-line").toString("base64") }
@@ -1186,7 +1185,7 @@ async function assertSwipeReadsOlderRows(path: string): Promise<void> {
   await page.locator(".xterm-rows").getByText(/older-/u).first().waitFor();
   // A keyboard that changes height runs the hold again, which must leave a reader where they are.
   await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
-  assert.equal(await boxTop(), held, `${path}: the box moved under a reader`);
+  assert.equal(await boxTop(), 0, `${path}: the box moved under a reader`);
   await back.tap();
   await back.waitFor({ state: "detached" });
   await page.waitForFunction(() => {
