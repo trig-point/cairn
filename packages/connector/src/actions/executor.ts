@@ -1689,34 +1689,40 @@ export class ActionExecutor {
       if (found !== "busy") {
         if (found.shell === undefined) return { sent: false, shell: found.name };
         const text = terminalRunLine(found.shell, folder, command, nonce);
-        const leftPrompt = busy();
-        try {
-          await this.requestDaemon(entry, "pane.send_input", { pane_id: paneId, text, keys: ["Enter"] }, "ok", deadline, {
-            beforeWrite: async () => {
-              const again = await this.readTerminalRunShell(entry, paneId, deadline);
-              if (again === "busy" || again.shell !== found.shell) throw leftPrompt;
-              // Last, since the Windows process table read above is slow.
-              await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
-            },
-          });
-          return { sent: true };
-        } catch (error: unknown) {
-          // A shell still running its startup files can leave the prompt between the two looks: wait again.
-          if (error !== leftPrompt) {
-            if (!(error instanceof HerdrDaemonResponseError)) throw error;
-            const { code, message } = error.daemonError;
-            // Herdr's text may quote the input, so none of it is kept.
-            if (code !== "pane_send_failed" || !message.includes(TERMINAL_RUN_NOTHING_TYPED)) {
-              throw new HerdrDaemonResponseError(code, "Herdr did not take the line");
-            }
-            entry.sent = false;
-          }
-        }
+        if (await this.sendTerminalRunLine(entry, payload, { shell: found.shell, text }, deadline)) return { sent: true };
       }
       const tryMs = this.clock() - lookedAt;
       await this.waitForLaunchPoll(deadline);
       // A try with less time than the last one took fails as unreadable, which would hide "busy".
       if (deadline.remainingMs() <= tryMs) throw busy();
+    }
+  }
+
+  /** False when nothing was typed and the shell may take the line on a later look. */
+  private async sendTerminalRunLine(entry: PendingAction, { paneId, expectedTerminalId }: TerminalRunActionPayload,
+    { shell, text }: Readonly<{ shell: TerminalRunShell; text: string }>, deadline: Deadline): Promise<boolean> {
+    // A shell still running its startup files can leave the prompt between the wait's look and this one.
+    const leftPrompt = new ActionRefusalError("busy", "The terminal's shell is not at its prompt");
+    try {
+      await this.requestDaemon(entry, "pane.send_input", { pane_id: paneId, text, keys: ["Enter"] }, "ok", deadline, {
+        beforeWrite: async () => {
+          const again = await this.readTerminalRunShell(entry, paneId, deadline);
+          if (again === "busy" || again.shell !== shell) throw leftPrompt;
+          // Last, since the Windows process table read above is slow.
+          await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
+        },
+      });
+      return true;
+    } catch (error: unknown) {
+      if (error === leftPrompt) return false;
+      if (!(error instanceof HerdrDaemonResponseError)) throw error;
+      const { code, message } = error.daemonError;
+      // Herdr's text may quote the input, so none of it is kept.
+      if (code !== "pane_send_failed" || !message.includes(TERMINAL_RUN_NOTHING_TYPED)) {
+        throw new HerdrDaemonResponseError(code, "Herdr did not take the line");
+      }
+      entry.sent = false;
+      return false;
     }
   }
 
