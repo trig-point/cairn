@@ -189,8 +189,7 @@ void test("an agent that comes back in a new terminal sends no notice until it f
 
 const otherTerminal = { ...lane, name: "agent-lane-two", pane_id: "pane-lane-two", terminal_id: "terminal-lane-two" };
 
-void test("one session open in two terminals sends four notices for two turns, one per terminal each, in either row order", () => {
-  const second = UNREPORTED.replace("agent-lane ", "agent-lane-two ");
+void test("one session open in two terminals sends a notice for each turn of the terminal that ended it, in either row order", () => {
   for (const reversed of [false, true]) {
     const live = world();
     try {
@@ -199,7 +198,7 @@ void test("one session open in two terminals sends four notices for two turns, o
         live.laneSource.emit(agentList(reversed ? rows.toReversed() : rows));
       };
       list(busy); list(turn(40)); list(turn(40)); list(turn(42));
-      assert.deepEqual(live.texts().toSorted(), [UNREPORTED, UNREPORTED, second, second], `reversed: ${reversed}`);
+      assert.deepEqual(live.texts(), [UNREPORTED, UNREPORTED], `reversed: ${reversed}`);
     } finally { live.close(); }
   }
 });
@@ -217,16 +216,17 @@ void test("one of a session's two terminals goes while the other works on: its t
   }
 });
 
-void test("a turn ending while a partial list omits the session's other terminal sends one notice per terminal", () => {
+void test("a turn ending while a partial list omits the session's other terminal sends one notice, for its own terminal", () => {
   const live = world();
   try {
     live.laneSource.emit(agentList([{ ...lane, ...busy }, { ...otherTerminal, ...busy }]));
     live.consumer.evictSessionlessRecords(LANE_NODE);
     live.laneSource.emit(agentList([{ ...otherTerminal, ...done(40) }]));
     assert.equal(live.consumer.absenceProvenFor(LANE_NODE), false);
-    assert.deepEqual(live.texts(), []);
+    const second = [UNREPORTED.replace("agent-lane ", "agent-lane-two ")];
+    assert.deepEqual(live.texts(), second);
     live.laneSource.emit(agentList([{ ...lane, ...busy }, { ...otherTerminal, ...done(40) }]));
-    assert.deepEqual(live.texts().toSorted(), [UNREPORTED, UNREPORTED.replace("agent-lane ", "agent-lane-two ")]);
+    assert.deepEqual(live.texts(), second);
   } finally { live.close(); }
 });
 
@@ -620,7 +620,9 @@ type World = ReturnType<typeof world>;
 const START_MS = Date.parse(START);
 const RECOVERED = "Automated notice: lane agent-lane on lane-machine finished a turn while the sidecar restarted, seen at 7:20 AM ET.";
 const UNREPORTED = "Automated notice: lane agent-lane on lane-machine finished its turn at 7:20 AM ET and no report from it has arrived.";
-const LANE_ROW = `${LANE_NODE} ["session","session-lane"]`;
+/** A saved row's key: the session and the terminal it is in. */
+const savedKey = (session: string, terminal: string): string => JSON.stringify([JSON.stringify(["session", session]), terminal]);
+const LANE_ROW = `${LANE_NODE} ${savedKey("session-lane", "terminal-lane")}`;
 const done = (completion: number): Partial<RawAgentSnapshot> => ({ agent_status: "done", completion_seq: completion, state_change_seq: completion });
 const siblingDone = (completion: number): RawAgentSnapshot => ({ ...sibling, ...done(completion) });
 /** The lane's last life before a restart: a finish at 100, then working at 101. */
@@ -737,7 +739,7 @@ function refusingUpdates(path: string, raise: "ABORT" | "ROLLBACK", during: () =
 
 function storedCompletion(path: string): unknown {
   const database = new DatabaseSync(path, { readOnly: true });
-  try { return database.prepare("SELECT completion_seq FROM agent WHERE node_id = ? AND agent_key = ?").get(LANE_NODE, JSON.stringify(["session", "session-lane"]))?.completion_seq; } finally { database.close(); }
+  try { return database.prepare("SELECT completion_seq FROM agent WHERE node_id = ? AND agent_key = ?").get(LANE_NODE, savedKey("session-lane", "terminal-lane"))?.completion_seq; } finally { database.close(); }
 }
 
 void test("a failed checkpoint write is rewritten on the next list, so a restart repeats no notice", (context) => {
@@ -780,7 +782,7 @@ void test("a refused checkpoint write or delete logs its own cause and never thr
     again.open(1);
     again.emit(agentList([{ ...rawAgent("fresh"), ...done(7) }]));
     // The retried delete runs before the readmitted machine's own rows, so only the stale rows are deleted.
-    assert.deepEqual(storedAgents(readmitted.path), [`${LANE_NODE} ["session","session-fresh"]`], "the readmitted machine keeps its new row");
+    assert.deepEqual(storedAgents(readmitted.path), [`${LANE_NODE} ${savedKey("session-fresh", "terminal-fresh")}`], "the readmitted machine keeps its new row");
   });
 });
 
