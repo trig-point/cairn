@@ -81,7 +81,7 @@ void test("a mismatched machine's agents leave the rail rather than showing as l
   assert.doesNotMatch(markup, /behind-lane/u);
   assert.deepEqual(snapshot.agents.filter((agent) => agent.liveness === "live"), []);
   assert.equal(markup.includes(`behind-host: ${bothVersionsText}`), true, markup);
-  assert.doesNotMatch(markup, /Update Cairn/u, "no host build is known yet");
+  assert.doesNotMatch(markup, /data-update-system/u, "no host build is known yet");
 
   const hostBuild = "a".repeat(40);
   const current = { state: "current" } as const;
@@ -96,5 +96,5 @@ void test("a mismatched machine's agents leave the rail rather than showing as l
   };
   const withHost = renderToStaticMarkup(createElement(railModule.FleetRail, { machineFeeds: [host, ...snapshot.feeds], rows: [] }));
   assert.equal(withHost.includes(`behind-host: ${bothVersionsText}`), true, "the refusal keeps its remedy");
-  assert.match(withHost, /Copy update command:.*data-update-system="macos">macOS<.*data-update-system="windows">Windows<.*Download missing\? Update the host, then copy again\./u);
+  assert.match(withHost, /Copy Cairn update command:.*data-update-system="macos">macOS<.*data-update-system="windows">Windows<.*Download missing\? Update the host, then copy again\./u);
 });

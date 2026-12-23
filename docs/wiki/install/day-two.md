@@ -60,9 +60,10 @@ On Windows, stay signed in as the installing user. After a herdr upgrade on macO
 [sign herdr again](sign-herdr.md) if your agents need Screen Recording.
 
 For a member that shows **Software out of date**, you can instead copy its command: open
-**Settings** and, under **Fleet settings**, choose the member, or use its line in the **Fleet**
-list. Click **macOS** or **Windows** beside **Copy update command** and run the command in a
-terminal on that member. The same warning about the old Cairn folder applies.
+**Settings** and, under **Fleet settings**, choose the member, or use its line at the bottom of the
+agent list beside an open agent. Click **macOS** or **Windows** beside **Copy Cairn update command**
+and run the command in a terminal on that member, on Windows in PowerShell. The buttons appear only
+when Cairn itself is behind. The same warning about the old Cairn folder applies.
 
 When it's done, run `cairn setup check` on the host. If setup stops partway, run it again;
 don't restart services by hand first. If it stops because herdr would restart, which ends its

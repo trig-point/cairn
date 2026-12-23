@@ -1,4 +1,4 @@
-/** The commands the fleet rail copies to bring a machine to the host's Cairn build. */
+/** The commands the fleet page copies to bring a machine to the host's Cairn build. */
 
 import type { MachineFeed } from "./model.ts";
 

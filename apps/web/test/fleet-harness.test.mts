@@ -174,7 +174,7 @@ void test("only a machine whose Cairn is behind gets both commands, each for the
     ];
   };
   for (const markup of shown(older, "member")) {
-    assert.match(markup, /Copy update command:.*data-update-system="macos">macOS<.*data-update-system="windows">Windows</u);
+    assert.match(markup, /Copy Cairn update command:.*data-update-system="macos">macOS<.*data-update-system="windows">Windows</u);
   }
   const none = [...shown(older, "the-host").slice(1), ...shown(release("c".repeat(40), 1291), "member")];
   for (const markup of none) assert.doesNotMatch(markup, /data-update-system/u);

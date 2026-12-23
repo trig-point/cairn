@@ -24,7 +24,7 @@ export function UpdateCairn({ commands }: Readonly<{ commands: UpdateCommands }>
   };
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
-      Copy update command:
+      Copy Cairn update command:
       {SYSTEMS.map(([system, label]) => {
         const shown = result?.system === system ? result : undefined;
         return (
