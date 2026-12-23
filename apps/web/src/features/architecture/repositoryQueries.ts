@@ -3,7 +3,7 @@ import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/reac
 import { requestRepositoryList, requestRepositoryMap, saveRepositoryLayout, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
-/** How long after a reply that says the host is still reading before the page asks once more. */
+/** How long after a reply that says the host is still reading before the page asks again. */
 export const REFRESH_RECHECK_MS = 5_000;
 
 /** How long Cairn's map, which ships with the page, waits for the host before it is drawn without it. */
@@ -59,7 +59,22 @@ export function useRecheckOnce(refreshing: boolean, refetch: () => unknown) {
   }, [refreshing, refetch]);
 }
 
-/** Asks for the map once per opening, and once more if the host said it was still reading. */
+/** The present name the host gives for a name its list does not hold. `asking` until the host has answered. */
+export function useRenamedRepository(repository: string | undefined, { enabled, accessToken }: HostAccess) {
+  const query = useQuery({
+    queryKey: ["architecture", "renamed", repository],
+    enabled: enabled && repository !== undefined,
+    retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    queryFn: ({ signal }) => requestRepositoryMap({ repository: repository!, accessToken, signal }),
+  });
+  return { name: query.data?.repository, asking: query.isLoading };
+}
+
+/** Asks for the map once per opening, then again for as long as the host says it is still reading. */
 export function useRepositoryMap(repository: string, { enabled, accessToken }: HostAccess, onReply: () => void) {
   const client = useQueryClient();
   const query = useQuery<RepositoryMapResponse>({
@@ -72,6 +87,7 @@ export function useRepositoryMap(repository: string, { enabled, accessToken }: H
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
+    refetchInterval: (current) => (current.state.data?.refreshing === true ? REFRESH_RECHECK_MS : false),
     // The list carries the read time and status of this reply, so it is read again after each one.
     queryFn: async ({ signal }) => {
       const kept = client.getQueryData<KeptLayout>(keptLayoutKey(repository));
@@ -89,7 +105,6 @@ export function useRepositoryMap(repository: string, { enabled, accessToken }: H
       }
     },
   });
-  useRecheckOnce(query.data?.refreshing === true, query.refetch);
   return query;
 }
 

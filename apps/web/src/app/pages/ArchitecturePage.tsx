@@ -1,12 +1,12 @@
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
 import { validateArchitectureSearch, type ArchitectureSearch } from "../../features/architecture/levels.ts";
 import { RepositoryList } from "../../features/architecture/RepositoryList.tsx";
 import { RepositoryMapView } from "../../features/architecture/RepositoryMapView.tsx";
-import { useRepositoryList, withCairn } from "../../features/architecture/repositoryQueries.ts";
+import { useRenamedRepository, useRepositoryList, withCairn } from "../../features/architecture/repositoryQueries.ts";
 import { useLayoutRange } from "../../shared/layoutRange.ts";
 import { isAuthenticatedContext, useOptionalAuth } from "../auth.ts";
 import { Shell } from "../layout/Shell.tsx";
@@ -36,12 +36,19 @@ export function ArchitecturePage(): React.JSX.Element {
 
   const key = search.repo === undefined ? undefined : normalizeRepositoryKey(search.repo);
   const row = rows.find((entry) => entry.repository === key);
-  const unlisted = search.repo !== undefined && row === undefined && (list.data !== undefined || key === undefined);
+  const missing = search.repo !== undefined && row === undefined && (list.data !== undefined || key === undefined);
+  // The list holds present names only, so the host is asked before an unlisted name is called unknown.
+  const renamed = useRenamedRepository(missing ? key : undefined, access);
+  useEffect(() => {
+    if (renamed.name === undefined) return;
+    void navigate({ search: { ...search, repo: renamed.name }, replace: true });
+  }, [renamed.name, search, navigate]);
+  const unlisted = missing && !renamed.asking && renamed.name === undefined;
   const map = (): React.JSX.Element => {
     // Cairn's stand-in map still asks the host for Cairn's layout; the list ignores that reply.
     if (oldLink || unlisted) return <RepositoryMapView key={CAIRN_SOURCE_REPOSITORY} repository={CAIRN_SOURCE_REPOSITORY} row={undefined} access={access} onReply={ignoreReply} search={search} onNavigate={onNavigate} />;
     // Until the list says whether it has this repository, the host is not asked for its map.
-    if (key === undefined || (row === undefined && !list.isFetched)) return <p>Loading the map.</p>;
+    if (key === undefined || (row === undefined && (!list.isFetched || missing))) return <p>Loading the map.</p>;
     return <RepositoryMapView key={key} repository={key} row={row} access={access} onReply={readList} search={search} onNavigate={onNavigate} />;
   };
   const showsList = search.repo === undefined && !oldLink;

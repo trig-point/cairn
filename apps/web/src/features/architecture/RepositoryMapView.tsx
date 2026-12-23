@@ -27,8 +27,8 @@ function LayoutSelect({ layout, choose, failed }: ReturnType<typeof useLayoutSet
 function missingMapLine(status: RepositoryRow["map"] | undefined, refreshing: boolean): string {
   switch (status?.state) {
     case "no-map": return "This repository has no map.";
-    case "invalid": return "This map is invalid.";
-    case "could-not-check": return "The map could not be checked.";
+    case "invalid": return "This map has a fault.";
+    case "could-not-check": return "GitHub could not be read.";
     case "unread": return refreshing ? "Reading the map." : "The map is not read yet.";
     default: return refreshing ? "Reading the map." : "No map to show.";
   }
@@ -54,7 +54,7 @@ export function RepositoryMapView({ repository, row, access, onReply, search, on
     return (
       <>
         <p>{missingMapLine(row?.map, data.refreshing)}</p>
-        {row?.map.state === "invalid" ? <details><summary>Reason</summary>{row.map.reason}</details> : null}
+        {row !== undefined && "reason" in row.map ? <details><summary>Reason</summary><span className="break-words">{row.map.reason}</span></details> : null}
       </>
     );
   }
@@ -65,7 +65,7 @@ export function RepositoryMapView({ repository, row, access, onReply, search, on
           Read {formatEastern(row.lastReadAt)}{row.map.state === "could-not-check" || row.map.state === "invalid" ? ". Latest check failed" : ""}
         </p>
       )}
-      <ArchitectureMap model={data.model} fileHref={fileAtCommit(repository, data.commit)} {...drawn} />
+      <ArchitectureMap model={data.model} fileHref={fileAtCommit(repository, data.commit)} outdated={data.outdated} {...drawn} />
     </div>
   );
 }

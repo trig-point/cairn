@@ -13,6 +13,8 @@ const repositoryLayoutSchema = z.enum(["layered", "force"]);
 
 const repositoryKeySchema = z.string().refine((value) => normalizeRepositoryKey(value) === value);
 
+const outdatedLinkSchema = z.strictObject({ path: z.string(), symbol: z.string() });
+
 const onboardingStatusSchema = z.discriminatedUnion("state", [
   z.strictObject({ state: z.literal("onboarded") }),
   z.strictObject({ state: z.literal("not-onboarded") }),
@@ -24,7 +26,7 @@ const mapStatusSchema = z.discriminatedUnion("state", [
   z.strictObject({ state: z.literal("unread") }),
   z.strictObject({ state: z.literal("no-map") }),
   z.strictObject({ state: z.literal("invalid"), reason: z.string().min(1) }),
-  z.strictObject({ state: z.literal("could-not-check") }),
+  z.strictObject({ state: z.literal("could-not-check"), reason: z.string().min(1) }),
   z.strictObject({ state: z.literal("accepted") }),
 ]);
 
@@ -34,6 +36,7 @@ const repositoryRowSchema = z.strictObject({
   map: mapStatusSchema,
   lastReadAt: z.iso.datetime().nullable(),
   lastSeenAt: z.iso.datetime(),
+  outdatedLinks: z.number().int().positive().exactOptional(),
   closedPullRequest: z.url({ protocol: /^https$/ }).exactOptional(),
 });
 
@@ -44,10 +47,13 @@ const commitSchema = z.string().regex(/^[0-9a-f]{40}$/);
 
 export const repositoryLayoutSaveSchema = z.strictObject({ repository: repositoryKeySchema, layout: repositoryLayoutSchema });
 
+/** `repository` is set when the asked name is an old one of that repository. */
+const mapReply = { refreshing: z.boolean(), layout: repositoryLayoutSchema, repository: repositoryKeySchema.exactOptional() };
+
 /** The model and its commit are both null when the host holds no copy to draw. */
 export const repositoryMapResponseSchema = z.union([
-  z.strictObject({ model: architectureModelSchema, commit: commitSchema, refreshing: z.boolean(), layout: repositoryLayoutSchema }),
-  z.strictObject({ model: z.null(), commit: z.null(), refreshing: z.boolean(), layout: repositoryLayoutSchema }),
+  z.strictObject({ model: architectureModelSchema, commit: commitSchema, ...mapReply, outdated: z.array(outdatedLinkSchema).exactOptional() }),
+  z.strictObject({ model: z.null(), commit: z.null(), ...mapReply }),
 ]);
 
 export type RepositoryLayout = z.infer<typeof repositoryLayoutSchema>;

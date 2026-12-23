@@ -57,8 +57,9 @@ export type StoredMap = Readonly<{
   /** Set while the latest read could not finish. */
   failure?: Readonly<{ reason: string; count: number }>;
   /** What the latest finished read found, at which commit. */
-  decided?: Readonly<{ commit: string; outcome: "no-map" | "accepted" } | { commit: string; outcome: "invalid"; reason: string }>;
-  accepted?: Readonly<{ model: unknown; commit: string; readAt: string }>;
+  decided?: Readonly<{ commit: string; outcome: "no-map" | "accepted" } | { commit: string; outcome: "invalid"; reason: string; linksAllowed?: boolean }>;
+  /** `outdated` is unchecked here, like the model. */
+  accepted?: Readonly<{ model: unknown; commit: string; readAt: string; outdated?: unknown }>;
 }>;
 
 function isStoredMap(value: unknown): value is StoredMap {

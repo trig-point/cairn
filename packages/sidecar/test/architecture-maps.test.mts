@@ -186,9 +186,9 @@ void test("an invalid map draws nothing alone and draws the older accepted copy 
   remote.files = goodFiles();
   await refreshed();
   remote.commit = THIRD;
-  remote.files = { ...goodFiles(), [CODE]: "renamed" };
+  remote.files = goodFiles("x".repeat(121));
   const newer = await refreshed();
-  assert.deepEqual(newer.row.map, { state: "invalid", reason: `box "app": ${CODE} does not contain "run"` });
+  assert.deepEqual(newer.row.map, { state: "invalid", reason: 'box "app": description is 121 characters, over 120' });
   assert.deepEqual([newer.copy.commit, newer.row.lastReadAt], [SECOND, at(MAP_STALE_MS)]);
 });
 
@@ -197,7 +197,7 @@ void test("a read that cannot finish keeps the accepted copy and waits longer ea
   await refreshed(0);
   remote.refusal = "rate-limited";
   const failed = await refreshed();
-  assert.deepEqual([failed.row.map, failed.row.onboarding, failed.row.lastReadAt], [{ state: "could-not-check" }, { state: "onboarded" }, at(0)]);
+  assert.deepEqual([failed.row.map, failed.row.onboarding, failed.row.lastReadAt], [{ state: "could-not-check", reason: "rate-limited" }, { state: "onboarded" }, at(0)]);
   assert.equal(failed.copy.commit, FIRST);
   for (const [wait, heads] of [[MAP_RETRY_MS - 1, 2], [1, 3], [2 * MAP_RETRY_MS - 1, 3], [1, 4]] as const) {
     await refreshed(wait);
@@ -221,9 +221,37 @@ void test("a map or its files over a cap could not be checked", async context =>
     await context.test(name, async subtest => {
       const { remote, refreshed } = await setup(subtest);
       remote.files = files;
-      assert.deepEqual((await refreshed(0)).row.map, { state: "could-not-check" });
+      const { map } = (await refreshed(0)).row;
+      assert.ok(map.state === "invalid");
+      assert.match(map.reason, /byte limit|too many files/u);
     });
   }
+});
+
+void test("a map with outdated links is drawn, names them, counts them and keeps them after a host restart", async context => {
+  const { path, remote, refreshed } = await setup(context);
+  const gone = { path: "gone.ts", symbol: "run" };
+  const drawn = { ...model(), boxes: [{ ...model().boxes[0]!, pointers: [{ path: CODE, symbol: "run" }, gone] }] };
+  remote.files = { [REPOSITORY_MAP_FILE]: JSON.stringify(drawn), [CODE]: "renamed" };
+  const outdated = [{ path: CODE, symbol: "run" }, gone];
+  const { row, copy } = await refreshed(0);
+  assert.deepEqual([row.map, row.outdatedLinks], [{ state: "accepted" }, 2]);
+  assert.deepEqual(copy, { model: drawn, commit: FIRST, outdated, refreshing: false, layout: "layered" });
+  const restarted = new RepositoryMaps({ store: new ArchitectureStore(path, message => assert.fail(message)), diagnostics: message => assert.fail(message) });
+  const opened = await restarted.open(REPOSITORY);
+  assert.ok(opened.kind === "map" && opened.response.model !== null);
+  assert.deepEqual(opened.response.outdated, outdated);
+  const listed = await restarted.list();
+  assert.ok(listed.kind === "read");
+  assert.deepEqual([listed.repositories[0]!.map, listed.repositories[0]!.outdatedLinks], [{ state: "accepted" }, 2]);
+});
+
+void test("a refusal saved before outdated links were accepted is decided again at the same commit", async context => {
+  const readAt = new Date(START).toISOString();
+  const text = JSON.stringify({ version: 1, repositories: {}, maps: { [REPOSITORY]: { checkedAt: readAt, decided: { commit: FIRST, outcome: "invalid", reason: "old" } } } });
+  const { remote, refreshed } = await setup(context, { text });
+  remote.files = { ...goodFiles(), [CODE]: "renamed" };
+  assert.deepEqual((await refreshed()).row.map, { state: "accepted" });
 });
 
 void test("a long list of problems is stored as a few short lines", async context => {
@@ -471,7 +499,7 @@ void test("a failed read ends Reading map, and a read after a merge waits out th
   const backingOff = await looked(0);
   assert.deepEqual([backingOff.onboarding, remote.heads], [{ state: "onboarding", step: "Reading map" }, 1]);
   const ended = await looked(MAP_RETRY_MS);
-  assert.deepEqual([ended.onboarding, ended.map, remote.heads], [{ state: "unread" }, { state: "could-not-check" }, 2]);
+  assert.deepEqual([ended.onboarding, ended.map, remote.heads], [{ state: "unread" }, { state: "could-not-check", reason: "rate-limited" }, 2]);
 });
 
 void test("the list answers before the lookup, says it is running, and starts only one", async context => {
@@ -607,7 +635,9 @@ void test("a moved repository is one row under its new name, with the later time
   assert.deepEqual(await rows(maps), [[MOVED, at(0)], ["other/repo", at(-2000)]]);
   await maps.open(MOVED);
   await maps.settled();
-  assert.deepEqual(await maps.open(REPOSITORY), await maps.open(MOVED));
+  const present = await maps.open(MOVED);
+  assert.ok(present.kind === "map");
+  assert.deepEqual(await maps.open(REPOSITORY), { kind: "map", response: { ...present.response, repository: MOVED } });
   assert.equal(await maps.setLayout(REPOSITORY, "force"), "saved");
   assert.deepEqual([...(await store.layouts())!], [[MOVED, "force"]]);
 });

@@ -199,9 +199,14 @@ void test("an outside box stands in in each section that connects to it and in n
     assert.deepEqual(Object.fromEntries(groups.map((group, position) => [group.name, operatorIn[position]])), {
       "Fleet control": 1, "Agent sessions": 1, Corpus: 0, Commands: 1, "Optional services": 0,
     });
+    const dimmedLine = page.getByText("Dimmed boxes belong to other groups.", { exact: true });
+    assert.equal(await dimmedLine.count(), 1);
     const standIn = sections.nth(0).locator('.react-flow__node[data-id="operator"]');
     assert.equal(await standIn.getAttribute("aria-label"), "Operator, person, outside this view");
     assert.equal(await sections.nth(0).locator('.react-flow__node[data-id="sidecar"]').getAttribute("aria-label"), "Sidecar, program");
+    await page.getByRole("navigation", { name: "Levels" }).getByRole("button", { name: "System" }).click();
+    await page.locator('.react-flow__node[data-id="cairn"]').waitFor();
+    assert.equal(await dimmedLine.count(), 0, "a level on one screen has no line");
   } finally {
     await context.close();
   }
