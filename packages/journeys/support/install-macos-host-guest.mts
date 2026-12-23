@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { access, appendFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -10,6 +10,7 @@ import { typeTerminalTask, waitForDesktop } from "./install-macos-terminal.mts";
 import { captureTargets, failureReceipt, keepFailureCapture, saveCapture } from "./install-failure-evidence.mts";
 import { browserFailureEvidence, journeyLogName, keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, requireSetupCommandLog } from "./install-run-files.mts";
 import { bundled, driverPath, harnessRoot, isEntry } from "./driver-entry.mts";
+import { requireMacGuestDesktop } from "./install-guests.mts";
 import { driverInputChecks, machineNotTested, machineReady, machineSkipReported, reportNotTested } from "./install-preflight.mts";
 import { MAC_HOST_PAIR, pairReadiness, pairReadinessDeadline, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
 import { pointAgentsAtStandIn, STAND_IN_TOKEN, standInFailures, startStandIn, type StandIn } from "./stand-in-model.mts";
@@ -21,11 +22,11 @@ import { installStages, type InstallMachine, type ReadyCheck } from "./install-s
 import { prepareInstallReceipts, readControllerMachine, recordMacReadiness, requestInstallAction, runReceiptAction, scanMacReceiptRows, withInstallReceiptDirectory } from "../../../ci/install-stage-artifacts.mts";
 import { productStages, recordMacHostMemberError, recordMacHostPairOutcome, writeMacProductReceiptBundle } from "../../../ci/installed-product.mts";
 import { bundleStatus, isStagedPane, publishBrowserScreens } from "../../../ci/install-screens.mts";
-import { CAPTURE_STAGES, captureNodeId, captureResults, finishCapture, privateCaptureImageDirectory, requireCaptureTool, requireLocalCaptureCommand,
+import { CAPTURE_STAGES, captureNodeId, captureResults, finishCapture, privateCaptureImageDirectory, requireLocalCaptureCommand,
   LEFTOVER_UNRESOLVED, LEFTOVER_UNRESOLVED_EXIT, TUNNEL_UNCONFIRMED, TUNNEL_UNCONFIRMED_EXIT } from "./install-macos-capture.mts";
 
 type Command = string[];
-export type GuestConfig = { root: string; tool: string; image: string; namePrefix: string; home: string; workDirectory: string; stateDirectory: string;
+export type GuestConfig = { root: string; image: string; namePrefix: string; home: string; workDirectory: string; stateDirectory: string;
   agent: "claude" | "codex" | "both"; node: string; gh: string; codex: string; claude: string; store: string; vncModule: string; uvx: string; path: string; provision: Command[] };
 type LocalCaptureConfig = GuestConfig & { localCapture?: true };
 type Identity = { run: string; attempt: string; sha: string };
@@ -66,7 +67,7 @@ export function required(name: string): string {
 export function guestConfig(value: unknown, protectedNames = PROTECTED_NAMES): GuestConfig {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Guest configuration is missing");
   const config = value as GuestConfig;
-  for (const key of ["root", "tool", "home", "workDirectory", "stateDirectory", "node", "gh", "codex", "claude", "store", "vncModule", "uvx"] as const) {
+  for (const key of ["root", "home", "workDirectory", "stateDirectory", "node", "gh", "codex", "claude", "store", "vncModule", "uvx"] as const) {
     if (typeof config[key] !== "string" || !isAbsolute(config[key]) || resolve(config[key]) !== config[key]) throw new Error(`Invalid guest setting: ${key}`);
   }
   if (typeof config.image !== "string" || !config.image.trim()) throw new Error("Guest image is missing");
@@ -247,7 +248,7 @@ export const tart = async (config: GuestConfig, args: string[], timeoutMs = 300_
   checked(join(config.root, "distribution/tart.app/Contents/MacOS/tart"), args, { env: await imageEnvironment(config, "tart", args), timeoutMs, input });
 /** install-guests prints only STOP, GATE and status lines, so its stdout is safe to show when it refuses. */
 export async function tool(config: GuestConfig, args: string[], timeoutMs = 600_000): Promise<string> {
-  const result = await execute(process.execPath, [config.tool, "mac", ...args], { env: await imageEnvironment(config, "guest-tool", args), timeoutMs });
+  const result = await execute(process.execPath, [driverPath("install-guests"), "mac", ...args], { env: await imageEnvironment(config, "guest-tool", args), timeoutMs });
   if (result.code !== 0) { console.log(result.stdout); throw new Error(`install-guests ${args[0]} failed (${result.code})`); }
   return result.stdout;
 }
@@ -352,7 +353,6 @@ export async function prepareMacRunner(machine: string, load: () => Promise<Gues
   const ready = await machineReady(machine, async () => {
     if (process.platform !== "darwin") throw new Error("macOS runner required");
     const config = await load();
-    await access(config.tool);
     const other = await loadOther().catch((error: unknown) => {
       console.log(`Other guest config unavailable: ${error instanceof Error ? error.message : "unreadable"}`);
       return undefined;
@@ -369,8 +369,7 @@ export async function macGuestReadiness(config: GuestConfig, folder: string, pro
   failedCheck?: () => ReadyCheck): Promise<boolean> {
   const ready = await machineReady(machine, async () => {
     if (process.platform !== "darwin") throw new Error("macOS guest required");
-    const { requireMacGuestDesktop } = await import(pathToFileURL(join(folder, "install-guests.mts")).href) as { requireMacGuestDesktop: (this: void, home: string, run: typeof execute) => Promise<void> };
-    await requireMacGuestDesktop(config.home, (program, args) => execute(program, args));
+    await requireMacGuestDesktop(config.home, (program, args) => execute(program, [...args]));
     await provision();
     const { existingPaths, macRunning } = await import("./install-inventory.mts");
     const leftovers = [...await macRunning(config.home, checked), ...await existingPaths([join(config.home, ".local/bin/cairn")])];
@@ -535,7 +534,7 @@ async function startHostGuest(config: GuestConfig, id: Identity, folder: string,
     CAIRN_INSTALL_BUILD: required("CAIRN_INSTALL_BUILD"), CAIRN_INSTALL_DOWNLOADS: required("CAIRN_INSTALL_DOWNLOADS"),
     ...(previous ? { CAIRN_MACOS_TEST_REPOSITORY_PREFIX: required("CAIRN_MACOS_TEST_REPOSITORY_PREFIX"), CAIRN_PREVIOUS_INSTALL: JSON.stringify(previous) } : {}),
     CAIRN_MACOS_GUEST: "1", ...(config.agent === "both" ? {} : { CAIRN_INSTALLED_AGENT: config.agent }) } };
-  for (const [target, contents] of [[work(config, "workspace.tar.gz"), await readFile(archive)], [work(config, "install-guests.mts"), await readFile(config.tool)],
+  for (const [target, contents] of [[work(config, "workspace.tar.gz"), await readFile(archive)],
     [work(config, "answers.json"), JSON.stringify(answers)], [work(config, "cloudflare-token"), await privateFile(inputs.cloudflareTokenFile ?? process.env.CAIRN_CLOUDFLARE_FILE ?? required("NIGHTLY_M1_CLOUDFLARE_TOKEN_FILE"))],
     [access, await privateFile(required("CAIRN_REPLICA_ACCESS_FILE"))], [work(config, "task.json"), JSON.stringify(task)],
     [work(config, "inputs.json"), JSON.stringify({ answersFile: work(config, "answers.json"), cloudflareTokenFile: work(config, "cloudflare-token"), spawnDirectory: work(config, "spawn"), agent: config.agent === "both" ? undefined : config.agent })]] as const) {
@@ -638,7 +637,6 @@ async function captureHost(): Promise<void> {
   const config: LocalCaptureConfig = { ...await loadConfig("CAIRN_MACOS_GUEST_CONFIG"), localCapture: true };
   const id = identity();
   const { build, downloads } = publishedBuild();
-  await requireCaptureTool(config.tool);
   await driverInputChecks("macos")[0]!.run();
   await privateFile(required("CAIRN_REPLICA_ACCESS_FILE"));
   required("CAIRN_REPLICA_ACCESS_TOKEN_ID");
