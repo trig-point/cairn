@@ -423,11 +423,20 @@ void test("on Windows the connector's own environment says whether a Claude lane
   for (const [environment, refused] of [[{}, true], [{ ANTHROPIC_API_KEY: "placeholder" }, false]] as const) {
     const commands: string[] = [];
     const run = (command: string) => { commands.push(basename(command)); return Promise.resolve({ kind: "exited", code: 1, stdout: '{"loggedIn":false}' } as const); };
-    assert.equal(await agentSignedOut("claude", 10_000, { platform: "darwin", resolveCli: fixtureAgentResolution, run, ownSignIn: () => true,
+    assert.equal(await agentSignedOut("claude", 10_000, { platform: "win32", resolveCli: fixtureAgentResolution, run, ownSignIn: () => true,
       route: () => "none", paneKeyAbsent: () => claudePaneKeyAbsent("win32", environment, "could-not-check") }), refused);
     assert.equal(commands.length, refused ? 1 : 0);
   }
   assert.equal(claudePaneKeyAbsent("darwin", {}, "could-not-check"), false);
+});
+
+void test("only a machine on its own Claude login is asked about the first start", async () => {
+  const { claudeStopsAtFirstStart } = await import("../src/launch-models.ts");
+  for (const ownSignIn of [true, false]) {
+    let reads = 0;
+    assert.equal(await claudeStopsAtFirstStart(ownSignIn, () => { reads++; return Promise.resolve(true); }), ownSignIn);
+    assert.equal(reads, ownSignIn ? 1 : 0);
+  }
 });
 
 void test("Muse reads signed-out status from its native usage command", async () => {

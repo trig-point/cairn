@@ -76,7 +76,7 @@ import type { MachineCredential } from "@cairn/contract/fleet";
 import { readMachineCredential } from "./uplink/credential.ts";
 import { McpStdioCorpusPublisher } from "./corpus/publisher.ts";
 import { DispatchRosterReader } from "./dispatch-roster.ts";
-import { codexCatalogRunner, LaunchModelProbe, AgentCliPresenceProbe, agentSignedOut, claudePaneKeyAbsent, readAgentSignIn, readAgentVersion, type RunCodexCatalog, type CodexCatalogRunnerOptions } from "./launch-models.ts";
+import { codexCatalogRunner, LaunchModelProbe, AgentCliPresenceProbe, agentSignedOut, claudePaneKeyAbsent, claudeStopsAtFirstStart, readAgentSignIn, readAgentVersion, type RunCodexCatalog, type CodexCatalogRunnerOptions } from "./launch-models.ts";
 import { laneAuthMode, laneLoginContextMatches, LaneCredentialReadings } from "./lane-credentials.ts";
 import { HarnessProbe, harnessHomes, routeSourcesFrom, startHarnessReport } from "./harness-versions.ts";
 import { paneHarnessAlternatesWritten, paneHarnessCommand, readPaneHarness } from "./pane-harness.ts";
@@ -177,12 +177,6 @@ export function createTrustSeeder(
     }
     return outcome;
   };
-}
-
-// With a Claude gateway, trust seeding marks Claude as opened before the launch, so no first-start screen shows.
-function claudeFirstStartProbe(connector: ConnectorConfig, onDiagnostic: typeof writeDiagnostic): () => Promise<boolean> {
-  if (connector.modelGateway?.claude !== undefined) return () => Promise.resolve(false);
-  return () => claudeNeverOpened(process.env.CLAUDE_CONFIG_DIR, homedir(), onDiagnostic);
 }
 
 /** A lane pane inherits the connector's environment, so its CLAUDE_CONFIG_DIR picks the trust file. */
@@ -725,7 +719,8 @@ export async function buildConnector(
       ownSignIn: () => fleetGateway.usesOwnSignIn(), route: routed => routeFor(routed)?.route,
       // The service may lack the shell's ANTHROPIC_API_KEY, so Claude is read only when the panes are known to lack it.
       paneKeyAbsent: keyed => keyed === "claude" ? claudePaneKeyAbsent(process.platform, process.env, paneKey(keyed)) : true }),
-    probeClaudeNeverOpened: claudeFirstStartProbe(connectorConfig, onDiagnostic),
+    probeClaudeNeverOpened: () => claudeStopsAtFirstStart(fleetGateway.usesOwnSignIn(),
+      () => claudeNeverOpened(process.env.CLAUDE_CONFIG_DIR, homedir(), onDiagnostic)),
     launchRoutes: () => launchRoutesWith(launchRouteTable, modelGateway),
     managedRoutes: () => launchRoutesWith(launchRouteTable, modelGateway, true),
     harness: harnessReport,

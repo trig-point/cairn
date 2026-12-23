@@ -549,6 +549,12 @@ void test("only a Claude state file without the first-start mark reads as never 
       assert.equal(await claudeNeverOpened(undefined, sandbox.home), neverOpened, contents);
     }
     assert.equal(await claudeNeverOpened(sandbox.spawnRoot, sandbox.home), true, "CLAUDE_CONFIG_DIR picks the file");
+    await mkdir(join(sandbox.home, ".claude"), { recursive: true });
+    for (const [older, current, neverOpened] of [['{"hasCompletedOnboarding":true}', "{}", false], ["{}", '{"hasCompletedOnboarding":true}', true]] as const) {
+      await writeFile(join(sandbox.home, ".claude", ".config.json"), older);
+      await writeFile(path, current);
+      assert.equal(await claudeNeverOpened(undefined, sandbox.home), neverOpened, "an older .config.json replaces .claude.json");
+    }
   } finally {
     await sandbox.cleanup();
   }

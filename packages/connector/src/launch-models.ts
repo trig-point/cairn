@@ -489,6 +489,11 @@ export function claudePaneKeyAbsent(platform: NodeJS.Platform, environment: Node
   return platform === "win32" ? !environment.ANTHROPIC_API_KEY : probed === "absent";
 }
 
+/** A machine that does not use its own Claude login has its own refusal to give, not "run claude once". */
+export async function claudeStopsAtFirstStart(ownSignIn: boolean, neverOpened: () => Promise<boolean>): Promise<boolean> {
+  return ownSignIn && await neverOpened();
+}
+
 /** Only an agent's own login is read: a route, or a key the panes may hold, can sign it in without one. */
 export async function agentSignedOut(
   kind: "claude" | "codex" | "muse",

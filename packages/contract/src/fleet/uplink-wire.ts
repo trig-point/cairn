@@ -391,6 +391,11 @@ const FILE_READ_REFUSAL_CODES = [
   "file-changed",
 ] as const;
 
+/** Refusals a person can clear, made before any launch write, so the same start can be offered again. */
+export const SIGN_IN_START_REFUSALS = [
+  "claude-never-opened", "claude-signed-out", "codex-signed-out", "muse-signed-out", "gemini-signed-out",
+] as const;
+
 export const UPLINK_REFUSAL_CODES = [
   "invalid-payload",
   "mcp-list-unavailable",
