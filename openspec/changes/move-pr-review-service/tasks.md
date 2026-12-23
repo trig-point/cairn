@@ -364,7 +364,7 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.44", "ticket": "CAI-4385", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "10.45", "ticket": "CAI-4386", "noPr": null, "dependsOn": ["10.44", "10.43"], "complexity": "judgment", "gate": "none"},
     {"task": "10.46", "ticket": "CAI-4777", "noPr": null, "dependsOn": [], "waitsFor": "Somebody meets \"Review ownership unknown\" and cannot tell what to do.", "complexity": "judgment", "gate": "none"},
-    {"task": "10.47", "ticket": "CAI-4854", "noPr": null, "dependsOn": ["10.41"], "complexity": "standard", "gate": "none"},
+    {"task": "10.47", "ticket": "CAI-4854", "noPr": null, "dependsOn": ["10.41"], "waitsFor": "A Cairn review seat with a finished answer ends only at its 20-minute silence limit.", "complexity": "standard", "gate": "none"},
     {"task": "10.48", "ticket": "CAI-4987", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.49", "ticket": "CAI-6184", "noPr": null, "dependsOn": ["10.50"], "complexity": "judgment", "gate": "none"},
     {"task": "10.50", "ticket": "CAI-6220", "noPr": null, "dependsOn": ["10.41"], "complexity": "judgment", "gate": "none"},
