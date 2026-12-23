@@ -85,7 +85,7 @@ export function createTerminalWire(
     },
     type(data, post) {
       // A note about lost text stays until the operator ends or abandons the line.
-      if (data.includes("\r") || data.includes("\u0003")) onInput(undefined);
+      if (data === "\r" || data === "\u0003") onInput(undefined);
       const requestId = createClientRequestId(INPUT_REQUEST);
       if (post({ type: "terminal.keys", requestId, id, data })) unanswered.add(requestId);
       else onInput(NOT_SENT_NOTICE);

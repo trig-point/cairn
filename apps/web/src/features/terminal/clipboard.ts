@@ -4,11 +4,11 @@ const BRACKETED_PASTE_END = "\x1b[201~";
 /**
  * The bytes a terminal sends for a paste. Line breaks become carriage returns, as a terminal sends
  * them; bracketed, the whole text is one paste, and markers inside it are dropped so the clipboard
- * cannot end the paste early. Undefined when there is nothing to send.
+ * cannot end the paste early. Undefined when there is nothing to send, blank text included unless kept.
  */
-export function terminalPasteData(clipboardText: string, bracketed: boolean): string | undefined {
+export function terminalPasteData(clipboardText: string, bracketed: boolean, keepBlank = false): string | undefined {
   const terminalText = clipboardText.replace(/\r\n|\n/g, "\r");
-  if (terminalText.trim().length === 0) {
+  if ((keepBlank ? terminalText : terminalText.trim()).length === 0) {
     return undefined;
   }
   if (!bracketed) {
@@ -58,6 +58,8 @@ export interface TerminalClipboardOptions {
   readonly terminal: TerminalClipboardTerminal;
   readonly clipboard: TerminalClipboardAccess;
   readonly bracketed: () => boolean;
+  /** A plain shell gets spaces and line breaks as they are. */
+  readonly keepBlank?: boolean;
   /** Returns false when the page sends pastes some other way, which leaves the paste to xterm. */
   readonly onPaste: (data: string) => boolean;
   /** A paste chord whose clipboard read was refused. */
@@ -83,7 +85,7 @@ function clipboardEventText(pasteEvent: Event): string | undefined {
 export function bindTerminalClipboard(options: TerminalClipboardOptions): TerminalClipboardBinding {
   let disposed = false;
   const deliverPaste = (clipboardText: string): boolean => {
-    const pasteData = terminalPasteData(clipboardText, options.bracketed());
+    const pasteData = terminalPasteData(clipboardText, options.bracketed(), options.keepBlank);
     return pasteData === undefined || options.onPaste(pasteData);
   };
   const handlePaste = (pasteEvent: Event): void => {

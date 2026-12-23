@@ -1073,6 +1073,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
         // Frames are redrawn screens, so xterm never sees the pane turn bracketed paste on; the
         // agents these pages show, Claude Code and Codex, both do.
         bracketed: () => true,
+        keepBlank: wireRef.current !== undefined,
         onPaste: handleTerminalPaste,
         onPasteFailed: () => wireRef.current?.notPasted(),
         ...(wireRef.current === undefined ? { onNamedKey: handleTypedKey } : {}),

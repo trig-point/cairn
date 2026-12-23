@@ -738,8 +738,9 @@ void test("typed keys and a paste reach the terminal in order, and Ctrl+Enter se
   await page.keyboard.press("s");
   await page.keyboard.press("Control+Enter");
   await paste(page, "one\ntwo");
-  await nthSent(page, "terminal.keys", 4);
-  assert.deepEqual(await typedOf(page), ["l", "s", "\r", "\u001b[200~one\rtwo\u001b[201~"]);
+  await paste(page, " \n");
+  await nthSent(page, "terminal.keys", 5);
+  assert.deepEqual(await typedOf(page), ["l", "s", "\r", "\u001b[200~one\rtwo\u001b[201~", "\u001b[200~ \r\u001b[201~"]);
   const [first] = await sentOf(page, "terminal.keys");
   assert.deepEqual(Object.keys(first as Wire).sort(), ["data", "id", "requestId", "type"]);
   assert.equal((first as Wire).id, "one");
@@ -772,7 +773,8 @@ void test("the note about text that did not arrive stays until a return or Ctrl+
     await emit(page, { type: "error", requestId: typed.requestId, code: "internal", message: "Terminal input failed" });
     await note(page, "Terminal input failed").waitFor();
     await page.keyboard.press("y");
-    await nthSent(page, "terminal.keys", 2);
+    await paste(page, "one\ntwo");
+    await nthSent(page, "terminal.keys", 3);
     assert.equal(await note(page, "Terminal input failed").count(), 1);
     await page.keyboard.press(ending);
     await note(page, "Terminal input failed").waitFor({ state: "detached" });
