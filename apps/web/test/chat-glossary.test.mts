@@ -1171,7 +1171,12 @@ void test("images load one at a time and only while they are on the screen", () 
   const first = await request();
   await chat.reading(page);
   assert.deepEqual(asked, ["one"], "the second waits for the first");
+  await page.evaluate(() => Object.defineProperty(document, "hidden", { configurable: true, value: true }));
   await first.fulfill({ body: PNG });
+  await picture(page, "one").waitFor();
+  assert.equal(await page.evaluate(() => window.chatHarness.timerDue(5_000)), true, "a tab hidden meanwhile asks for no image that was waiting");
+  await page.evaluate(() => Reflect.deleteProperty(document, "hidden"));
+  await chat.advance(page, 5_000);
   const second = await request();
   assert.deepEqual(asked, ["one", "two"]);
   // Leaving the screen ends the read in flight, so it cannot hold back what the reader is looking at.

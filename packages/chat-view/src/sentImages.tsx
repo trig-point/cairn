@@ -31,25 +31,24 @@ type Watch = (box: Element, imageId: string, onAnswer: (answer: SentImageAnswer)
 
 /** Reads the images of the boxes on the screen, one at a time and from the top down. */
 function createSentImageQueue(currentSource: () => SentImageSource): Watch {
-  interface Wanted { readonly imageId: string; readonly onAnswer: (answer: SentImageAnswer) => void; retryMs: number; cancelRetry?: () => void }
+  interface Wanted { readonly imageId: string; readonly onAnswer: (answer: SentImageAnswer) => void; retryMs?: number; cancelRetry?: () => void }
   const watched = new Map<Element, Wanted>();
   const waiting = new Set<Wanted>();
   let reading: { readonly wanted: Wanted; readonly abort: AbortController } | null = null;
   // One observer for every box: it reports them in the order they were added, separate observers in any order.
   let observer: IntersectionObserver | undefined;
   const retry = (wanted: Wanted): void => {
-    wanted.cancelRetry = currentSource().clock.schedule(wanted.retryMs, () => {
-      // Nobody sees a hidden tab, and it can stay open for hours after the sign-in has expired.
-      if (document.hidden) {
-        retry(wanted);
-        return;
-      }
-      wanted.retryMs = Math.min(wanted.retryMs * 2, LONGEST_RETRY_MS);
+    wanted.cancelRetry = currentSource().clock.schedule(wanted.retryMs ?? FIRST_RETRY_MS, () => {
       waiting.add(wanted);
       readNext();
     });
   };
   const readNext = (): void => {
+    // Nobody sees a hidden tab, and it can stay open for hours after the sign-in has expired.
+    if (document.hidden) {
+      for (const wanted of waiting) retry(wanted);
+      waiting.clear();
+    }
     const [wanted] = waiting;
     if (reading !== null || wanted === undefined) return;
     waiting.delete(wanted);
@@ -58,7 +57,10 @@ function createSentImageQueue(currentSource: () => SentImageSource): Watch {
     void currentSource().read(wanted.imageId, current.abort.signal).then((answer) => {
       if (reading !== current) return;
       reading = null;
-      if (answer.outcome === "offline") retry(wanted);
+      if (answer.outcome === "offline") {
+        wanted.retryMs = wanted.retryMs === undefined ? FIRST_RETRY_MS : Math.min(wanted.retryMs * 2, LONGEST_RETRY_MS);
+        retry(wanted);
+      }
       wanted.onAnswer(answer);
       readNext();
     });
@@ -88,7 +90,7 @@ function createSentImageQueue(currentSource: () => SentImageSource): Watch {
       }
       readNext();
     });
-    watched.set(box, { imageId, retryMs: FIRST_RETRY_MS, onAnswer: (answer) => {
+    watched.set(box, { imageId, onAnswer: (answer) => {
       if (answer.outcome !== "offline") unwatch(box);
       onAnswer(answer);
     } });
