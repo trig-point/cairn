@@ -254,7 +254,7 @@ void test("an empty prompt on the screen raises no ask, even below a start-up sc
   const live = await world(context, { screen: `${TRUST_SCREEN}\n\n${rule}\n❯\u00a0\n${rule}\n` });
   live.list(stuck());
   await live.pass(600_000);
-  assert.equal(live.reads(), 1);
+  assert.equal(live.reads(), 2);
   assert.equal(live.open().length, 0);
 });
 
@@ -562,5 +562,34 @@ void test("no notice for an agent that already works, or for a brief not proven 
       : stuck({ agent_status: status, interactive_ready: true }));
     assert.equal(live.open().length, 0, name);
     assert.deepEqual(live.notices, [], name);
+  }
+});
+
+void test("a screen that still writes letters delays the ask once, to 5 minutes", async context => {
+  const live = await world(context, { screen: "Downloading the model" });
+  live.list(stuck());
+  await live.pass(90_000);
+  live.show("Unpacking the model");
+  await live.pass(30_000);
+  assert.equal(live.open().length, 0);
+  live.show("Installing the model");
+  await live.pass(179_999);
+  assert.equal(live.open().length, 0);
+  await live.pass(1);
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Not ready after 5 minutes");
+});
+
+void test("a spinner, a clock, a known screen or a failed early read does not delay the ask", async context => {
+  for (const [name, early, late, body] of [
+    ["a spinner and a clock", "\u280b Loading 12:01 40%", "\u2819 Loading 12:31 90%", "Not ready after 2 minutes"],
+    ["a known screen", "Downloading", TRUST_SCREEN, "Asking to trust its folder"],
+    ["a failed early read", new Error("pane-read-unavailable"), "Downloading", "Not ready after 2 minutes"],
+  ] as const) {
+    const live = await world(context, { screen: early });
+    live.list(stuck());
+    await live.pass(90_000);
+    live.show(late);
+    await live.pass(30_000);
+    assert.equal((await live.detail(live.open()[0]!.id)).body, body, name);
   }
 });

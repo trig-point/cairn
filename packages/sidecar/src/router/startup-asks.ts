@@ -18,7 +18,12 @@ const BRIEF_WORDS: Readonly<Record<LostBrief, string>> = {
   "delivery-unconfirmed": "Brief delivery unconfirmed",
 };
 
-const NOT_READY = `Not ready after ${startingStuckThresholdSeconds / 60} minutes`;
+/** A starting screen is read this early to tell whether it still moves when the ask is due. */
+const EARLY_READ_SECONDS = 90;
+/** The longest a moving start-up screen holds its ask back. */
+const MOVING_LIMIT_SECONDS = 300;
+
+const notReady = (seconds: number): string => `Not ready after ${seconds / 60} minutes`;
 
 // The ask names the screen and never quotes it: a screen can hold a key.
 const SCREEN_WORDS: ReadonlyMap<string, string> = new Map([
@@ -38,10 +43,12 @@ type State = AttributedAgentStateMessage["message"];
 
 type Row = { nodeId: string; message: State; cancel: (() => void) | undefined; due: boolean; raising: boolean;
   /** For a row that needs a matched screen: no further read. */ settled: boolean;
-  failedReads: number; retry: boolean };
+  failedReads: number; retry: boolean;
+  /** The screen's letters at the early read, until the ask's time first comes. */
+  early?: Promise<string | undefined> | undefined; extended: boolean };
 /** `untold` holds the screen words of an ask posted by this process whose text says nothing of the brief. */
 type OpenAsk = StartupAsk & Readonly<{ untold?: string | undefined }>;
-type Screen = Readonly<{ kind: "known"; words: string } | { kind: "unknown" | "ready" | "unread" }>;
+type Screen = Readonly<{ kind: "known"; words: string } | { kind: "unknown"; letters: string } | { kind: "ready" | "unread" }>;
 
 type Options = Readonly<{
   feed: Pick<FeedConsumer, "subscribe" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "agentsOn">;
@@ -90,7 +97,7 @@ export const startupAsksFor = (fleet: boolean, options: Options): StartupAsks | 
 
 /**
  * One operator ask for each terminal whose agent stays stuck while starting or at a start-up screen. It is withdrawn
- * once that agent is ready, a complete list no longer has it, or its machine left. Only the 120-second clocks live here.
+ * once that agent is ready, a complete list no longer has it, or its machine left. Only the start-up clocks live here.
  */
 export class StartupAsks {
   private readonly rows = new Map<string, Row>();
@@ -210,14 +217,26 @@ export class StartupAsks {
       return;
     }
     if (!this.stuck(nodeId, message)) return;
-    row = { nodeId, message, cancel: undefined, due: false, raising: false, settled: false, failedReads: 0, retry: false };
+    row = { nodeId, message, cancel: undefined, due: false, raising: false, settled: false, failedReads: 0, retry: false, extended: false };
     this.rows.set(terminal, row);
+    // Armed before the ask's clock, so the early read is under way when that one runs.
+    const early = needsMatchedScreen(message) ? undefined : this.timer(() => {
+      if (this.listed(row) && this.stuck(row.nodeId, row.message)) row.early = this.earlyLetters(row);
+    }, EARLY_READ_SECONDS * 1_000);
     this.arm(row, startingStuckThresholdSeconds * 1_000);
+    const due = row.cancel;
+    row.cancel = () => { early?.(); due?.(); };
   }
 
   private arm(row: Row, delay: number): void {
     row.due = false;
     row.cancel = this.timer(() => { void this.raise(row); }, delay);
+  }
+
+  // A failure is not reported: it only means no extension, and the read at the ask's time reports its own.
+  private async earlyLetters(row: Row): Promise<string | undefined> {
+    const screen = await this.readStartupScreen(row, () => undefined);
+    return screen.kind === "unknown" ? screen.letters : undefined;
   }
 
   private stuck(nodeId: string, message: State): boolean {
@@ -241,7 +260,8 @@ export class StartupAsks {
       return;
     }
     row.raising = true;
-    const screen = await this.readStartupScreen(row);
+    const screen = await this.readStartupScreen(row, this.options.onError);
+    const early = await row.early;
     row.raising = false;
     if (this.closed || this.rows.get(terminal) !== row || !this.listed(row) || !this.stuck(row.nodeId, row.message)) return;
     const asking = needsMatchedScreen(row.message);
@@ -249,9 +269,16 @@ export class StartupAsks {
       this.leaveQuestion(row, screen.kind === "unread");
       return;
     }
+    row.early = undefined;
+    // Only letters count, so a spinner, a clock or a percentage is no change.
+    if (!row.extended && early !== undefined && screen.kind === "unknown" && screen.letters !== early) {
+      row.extended = true;
+      this.arm(row, (MOVING_LIMIT_SECONDS - startingStuckThresholdSeconds) * 1_000);
+      return;
+    }
     // At an empty prompt the agent is ready, whatever older words are above it. Its next state starts a new clock.
     const refusal = screen.kind === "ready" ? undefined : this.post(row,
-      screen.kind === "known" ? screen.words : screen.kind === "unread" ? "Screen not read" : NOT_READY);
+      screen.kind === "known" ? screen.words : screen.kind === "unread" ? "Screen not read" : notReady(row.extended ? MOVING_LIMIT_SECONDS : startingStuckThresholdSeconds));
     if (refusal === undefined) {
       this.drop(terminal);
       return;
@@ -271,16 +298,16 @@ export class StartupAsks {
     row.cancel = this.timer(() => { row.retry = true; }, RETRY_MS * 2 ** (row.failedReads - 1));
   }
 
-  private async readStartupScreen(row: Row): Promise<Screen> {
+  private async readStartupScreen(row: Row, report: (error: Error) => void): Promise<Screen> {
     try {
       const text = await this.options.readScreen(row.nodeId, row.message.paneId, STARTUP_SCREEN_LINES);
       if (readComposer(text) === "ready") return { kind: "ready" };
       const code = startupClassifiers.find(classifier => classifier.matches(text))?.code;
       const words = code === undefined ? undefined : SCREEN_WORDS.get(code);
-      return words === undefined ? { kind: "unknown" } : { kind: "known", words };
+      return words === undefined ? { kind: "unknown", letters: text.replace(/[^\p{L}]/gu, "") } : { kind: "known", words };
     } catch (error: unknown) {
       const cause = error instanceof Error ? error.message : String(error);
-      this.options.onError(new Error(`Start-up screen not read on ${row.nodeId}: ${cause}`, { cause: error }));
+      report(new Error(`Start-up screen not read on ${row.nodeId}: ${cause}`, { cause: error }));
       return { kind: "unread" };
     }
   }
