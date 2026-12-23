@@ -6,6 +6,8 @@ The operator's goal of Dec 22, 2026 gives Settings three optional places, all fe
 
 ## What Changes
 
+This is the full design. "Not scheduled" below names the parts that nobody builds now.
+
 - Add a Providers section with one enabled state and a CLI or API choice per provider. Launch reads modes from `provider-modes.json` beside the host install lock. New installs default Claude, Codex and Muse to CLI and Antigravity to API.
 - Use one agent adapter interface for all four kinds. Move the existing Claude and Codex CLI routes behind it and deliver Antigravity before managed Muse. The Muse gateway authentication decision remains open.
 - For keyed routes other than Gemini, the gateway owner accepts encrypted key writes from Settings and authorizes each request for its lane or enrolled caller. Key replacement or removal closes connections using the previous generation.

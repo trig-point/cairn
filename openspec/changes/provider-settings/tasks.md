@@ -4,13 +4,13 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 1. **Finish the Gemini balancer:** 4.19, 4.21, 4.22.
 2. **Antigravity starts on each machine's own login:** 6.3, 6.4, 6.5. First check on a real lane what already works, then build only what is missing.
-3. **Subscription accounts in Settings:** the codex-lb reader (`provider-account-usage` 2.3 and its two prerequisites), then 7.1, 7.2, 7.4, 7.3 and 7.5.
+3. **Subscription accounts in Settings:** the codex-lb reader (`provider-account-usage` 2.3, its two prerequisites, and 2.4), then 7.1, 7.2, 7.4, 7.3 and 7.5.
 4. **The gateway's local ports and machine defaults:** 4.26, 4.28, 4.29, 4.33.
 5. **Other OpenAI-compatible endpoints:** 9.1 and 9.2.
 
 Paid API keys for Claude and OpenAI come after 9.1, which checks whether a running balancer can hold them.
 
-**Gemini activation and rollback.** Before recording or advertising Gemini, require the host and every enrolled member to declare parser support for the balancer ID, route and capability data, health and key receipts. Install refuses and names lagging nodes. A flip-back to a build without these parsers removes Gemini from host and member configuration first or refuses. Live probes use only an isolated harness with a separate container name, throwaway volume, ephemeral loopback port and temporary state. Turning Gemini on in the live gateway is a separate operator step.
+**Gemini activation and rollback.** Before recording or advertising Gemini, update the host and every member. Old Cairn versions do not count. Until the operator turns Gemini on, live probes use only an isolated harness with a separate container name, throwaway volume, ephemeral loopback port and temporary state. Turning Gemini on in the live gateway is a separate operator step.
 
 ## 1. Existing evidence
 
@@ -30,7 +30,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 2.2 Later: persist provider enable policy (CAI-4759)
 
-  Reuse the host storage qualifier in CAI-4767 and sidecar revision checks. Store and read one enabled state per provider. Waits for a provider that the operator wants to switch off for the whole fleet. Policy writes authorize only policy changes. The gateway owner is the sole grant issuer.
+  Reuse the host storage qualifier in CAI-4767 and sidecar revision checks. Store and read one enabled state per provider. Waits for 2.5 and for a provider that the operator wants to switch off for the whole fleet. Policy writes authorize only policy changes. The gateway owner is the sole grant issuer.
 
   Tests: missing, malformed or wrong-deployment record, unauthorized or stale write, and a failed write preserves the previous record. A native or WSL lane on the gateway host cannot write enable policy or use a policy write as grant-issuance proof. Properties: only the requested provider and revision change on commit.
 
@@ -54,13 +54,13 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 3.1 Later: move Claude and Codex CLI launches behind the adapter interface (CAI-2695, rescoped)
 
-  Register the contract kinds and declare CLI and API in each adapter. Move the current Claude and Codex launch and route branches behind the interface first by calling the existing route and flag builders. Muse and Antigravity keep explicit unsupported entries in the new registry until their adapter tasks. Give spawned adapters only the lane's local route and placeholder where required. Keep grant issuer credentials, grant records and owner handles out of the adapter and child process.
+  Waits for 2.2. Register the contract kinds and declare CLI and API in each adapter. Move the current Claude and Codex launch and route branches behind the interface first by calling the existing route and flag builders. Muse and Antigravity keep explicit unsupported entries in the new registry until they get an adapter. Give spawned adapters only the lane's local route and placeholder where required. Keep grant issuer credentials, grant records and owner handles out of the adapter and child process.
 
   Tests: unchanged native and gateway launch and resume for Claude and Codex, registry mismatch in both directions and full kind-by-mode totality. Inspect actual native and WSL lane launches on the gateway host for inherited owner handles or grant issuer credentials and fail if any cross the boundary. Properties: independently enumerated kind and mode map matches the registry.
 
 - [ ] 3.2 Later: authorize one managed launch on the selected route (CAI-4763, rescoped)
 
-  Read the mode from `provider-modes.json` beside the host install lock. In the contract and sidecar, bind selection, authorization and redemption to the exact mode, bill, credential generation, attempt, placement and member connection. Order redemption with saved policy changes. Reuse the existing placement and credential context records. Send a one-use redemption proof to the gateway owner over the authenticated service channel. Keep it out of the connector and lane.
+  Waits for 2.2 and 3.1. Read the mode from `provider-modes.json` beside the host install lock. In the contract and sidecar, bind selection, authorization and redemption to the exact mode, bill, credential generation, attempt, placement and member connection. Order redemption with saved policy changes. Reuse the existing placement and credential context records. Send a one-use redemption proof to the gateway owner over the authenticated service channel. Keep it out of the connector and lane.
 
   Tests: mode file wins over deployed config, Off before and after redemption, stale mode or bill, wrong member, disconnect, cancelled, expired or replayed attempts and a lost reply. Reject forged or replayed redemption proofs and proofs presented using lane or member credentials. Properties: only one redemption per authorization and none after its policy becomes ineligible.
 
@@ -68,7 +68,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 4.3 Later: qualify installed Gemini for Antigravity lanes (CAI-5234)
 
-  Use the installed Antigravity lane from 4.12 and 6.6 through CLIProxyAPI with a machine client key and a production upstream API key. Capture the Neon main turn, the title call for `gemini-3.1-flash-lite-preview` and a successful `countTokens` request. Revoke the machine key and verify its live relay streams close and subsequent requests fail. Take the route down and require a named refusal or error with zero direct provider requests. Tasks 6.4 and 6.5 cover first-prompt delivery and exact resume. Nobody needs Antigravity lanes on the gateway today; they run on each machine's own login.
+  Use the installed Antigravity lane from 4.12 and 6.6 through CLIProxyAPI with a machine client key and a production upstream API key. Capture the Neon main turn, the title call for `gemini-3.1-flash-lite-preview` and a successful `countTokens` request. Revoke the machine key and verify its live relay streams close and subsequent requests fail. Take the route down and require a named refusal or error with zero direct provider requests. This task also owns first-prompt delivery and exact resume on the gateway route; 6.4 and 6.5 prove them on the machine's own login. Nobody needs Antigravity lanes on the gateway today; they run on each machine's own login.
 
 - [x] 4.6 Register gemini as a model-gateway balancer id with the CLIProxyAPI image pin and port (CAI-5968)
 
@@ -188,6 +188,10 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   jetragon, member-b and the M1 are shown. Credit Genie work on the host Mac keeps its own route.
 
+- [ ] 4.34 Later: a removal says so when it reaches another Docker engine than the one that holds the gateway's objects (CAI-6633)
+
+  Starts when a gateway machine changes its Docker engine, or with 4.32.
+
 ## 5. Muse lanes
 
 - [x] 5.1 Carry Muse through relay and placement (CAI-4765, Cairn PR #2581)
@@ -234,7 +238,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [x] 6.6 Launch the Antigravity CLI through the connector (CAI-5233)
 
-  Use the CAI-5242 lane ingress and CAI-5977 route contract with the existing Gemini kind and registered `agy`. Apply `GOOGLE_GEMINI_BASE_URL` and the machine client key in the child's `GEMINI_API_KEY` only for gateway start and resume. Use the Gemini CLI/API mode in Providers for new launches. Keep an Own-login conversation bound to its original member, login and workspace on resume. Prove CLI-to-connector launch against a recording gateway on a macOS member. Tests: exact kind and path, missing executable or route, no direct fallback on gateway failure, and the independent totality test for all nine models in design decision 3. That test lists the six Antigravity wire models and Cairn's three tooling models (`gemini-4-hydrogen`, `gemini-3.8-flash`, and `gemini-helium`, which the review judge and the prose checker use). Confirm quota exhaustion preserves the requested model.
+  Use the CAI-5242 lane ingress and CAI-5977 route contract with the existing Gemini kind and registered `agy`. For a gateway start and resume the child gets `GOOGLE_GEMINI_BASE_URL` and a placeholder in `GEMINI_API_KEY`; the connector's local port adds the machine's key. The saved mode in Providers does not choose the route yet (4.21, 4.3). Keep an Own-login conversation bound to its original member, login and workspace on resume. Prove CLI-to-connector launch against a recording gateway on a macOS member. Tests: exact kind and path, missing executable or route, no direct fallback on gateway failure, and the independent totality test for all nine models in design decision 3. That test lists the six Antigravity wire models and Cairn's three tooling models (`gemini-4-hydrogen`, `gemini-3.8-flash`, and `gemini-helium`, which the review judge and the prose checker use). Confirm quota exhaustion preserves the requested model.
 
 - [ ] 6.7 Later: only Cairn restores an Antigravity pane that ran on the gateway (CAI-5996)
 
@@ -248,7 +252,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 7.1 List the balancers' accounts in Providers (CAI-5010, rescoped)
 
-  Starts after the codex-lb reader (`provider-account-usage` 2.3, CAI-4532). Reuse CAI-4482's safe usage projection, the TeamClaude status read and codex-lb's account API. Show aliased accounts, plan, sign-in state and available usage on the existing Claude and Codex rows. Preserve the versioned usage read. Tests: signed out without quota, masked or email-shaped alias, unknown response and authorized host-only read. Operator check: compare account rows with both balancers on the gateway host. Properties: only safe display data crosses the gateway account read.
+  Starts after 4.22 and after the codex-lb reader in another plan (`provider-account-usage` 2.3, CAI-4532). Reuse CAI-4482's safe usage projection, the TeamClaude status read and codex-lb's account API. Show aliased accounts, plan, sign-in state and available usage on the existing Claude and Codex rows. Preserve the versioned usage read. Tests: signed out without quota, masked or email-shaped alias, unknown response and authorized host-only read. Operator check: compare account rows with both balancers on the gateway host. Properties: only safe display data crosses the gateway account read.
 
 - [ ] 7.2 Manage codex-lb accounts from Settings (CAI-5012, rescoped)
 
@@ -322,7 +326,7 @@ Their numbers are not used again.
     { "task": "1.1", "ticket": null, "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "1.2", "ticket": "CAI-5972", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
-    { "task": "2.2", "ticket": "CAI-4759", "noPr": null, "dependsOn": ["2.5", "4.3"], "complexity": "judgment", "gate": null },
+    { "task": "2.2", "ticket": "CAI-4759", "noPr": null, "dependsOn": ["2.5"], "complexity": "judgment", "gate": null },
     { "task": "2.3", "ticket": "CAI-5241", "noPr": null, "dependsOn": ["2.6", "9.1"], "complexity": "judgment", "gate": null },
     { "task": "2.5", "ticket": "CAI-4767", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.6", "ticket": "CAI-5247", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
@@ -358,6 +362,7 @@ Their numbers are not used again.
     { "task": "4.31", "ticket": "CAI-4912", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.32", "ticket": "CAI-5815", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.33", "ticket": "CAI-2414", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "4.34", "ticket": "CAI-6633", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
@@ -371,10 +376,10 @@ Their numbers are not used again.
     { "task": "6.6", "ticket": "CAI-5233", "noPr": null, "dependsOn": ["4.7", "4.12", "6.3.1"], "complexity": "judgment", "gate": null },
     { "task": "6.7", "ticket": "CAI-5996", "noPr": null, "dependsOn": ["6.6"], "complexity": "judgment", "gate": "none" },
     { "task": "6.8", "ticket": "CAI-6031", "noPr": null, "dependsOn": ["6.7"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.1", "ticket": "CAI-5010", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": null },
+    { "task": "7.1", "ticket": "CAI-5010", "noPr": null, "dependsOn": ["2.1", "4.22"], "complexity": "judgment", "gate": null },
     { "task": "7.2", "ticket": "CAI-5012", "noPr": null, "dependsOn": ["7.1"], "complexity": "judgment", "gate": null },
     { "task": "7.3", "ticket": "CAI-5014", "noPr": null, "dependsOn": ["7.1", "7.2", "7.4"], "complexity": "judgment", "gate": null },
-    { "task": "7.4", "ticket": "CAI-5015", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.4", "ticket": "CAI-5015", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "7.5", "ticket": "CAI-4482", "noPr": "OPS", "dependsOn": ["7.2", "7.3"], "complexity": "judgment", "gate": "none" },
     { "task": "7.6", "ticket": "CAI-4440", "noPr": null, "dependsOn": ["7.3"], "complexity": "judgment", "gate": "none" },
     { "task": "7.7", "ticket": "CAI-4524", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },

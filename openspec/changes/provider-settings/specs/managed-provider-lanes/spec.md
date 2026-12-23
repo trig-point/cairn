@@ -1,5 +1,7 @@
 ## ADDED Requirements
 
+The requirements on owner-managed API keys, callers outside a lane and managed Muse are not scheduled. See "Not scheduled" in the proposal.
+
 ### Requirement: One registry provides the four agent adapters
 
 The connector SHALL use one adapter per supported kind for launch route, billing, start and continuation, identity and safe readiness. Each adapter SHALL declare CLI and API modes. CLI mode SHALL use the qualified native sign-in or current subscription route. Owner-managed API mode SHALL use the gateway host's Settings key. Gemini API mode SHALL use CLIProxyAPI and the selected member's Gemini client key. An unsupported operation or unqualified mode SHALL return an explicit refusal. The connector SHALL refuse to start if the registry does not match the supported contract kinds.
