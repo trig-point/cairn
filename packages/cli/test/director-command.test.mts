@@ -9,10 +9,9 @@ import type { DirectorInboxResultMessage } from "@cairn/contract";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
-import { withSharedPowerShell } from "@cairn/host-service";
 import { runDirectorCommand } from "../src/director-command.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS as timeout } from "./support/backup-hang-ceiling.mts";
-import { launchCairnBin } from "./support/installation-home-guard.mts";
+import { launchCairnBin, REFUSE_CLI_MAIN } from "./support/installation-home-guard.mts";
 import { startFakePlane, type FakePlaneOptions } from "./support/setup-plane.mts";
 
 type Result = DirectorInboxResultMessage["result"];
@@ -42,7 +41,7 @@ async function member(context: TestContext, paneId: string, url?: string) {
 }
 
 async function run(context: TestContext, environment: NodeJS.ProcessEnv, ...args: string[]) {
-  const { child, exited } = launchCairnBin(process.execPath, [bin, "director", ...args], environment);
+  const { child, exited } = launchCairnBin(process.execPath, [...REFUSE_CLI_MAIN, bin, "director", ...args], environment);
   context.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
   let stdout = "";
   let stderr = "";
@@ -52,12 +51,12 @@ async function run(context: TestContext, environment: NodeJS.ProcessEnv, ...args
   return { code, stdout, stderr };
 }
 
-/** The command `cairn director` dispatches to, in this process; print and warn end lines as cli-main's do. */
+/** The command `cairn director` dispatches to, in this process; print and warn end lines as plane-json-command's do. */
 async function call(environment: NodeJS.ProcessEnv, ...args: string[]) {
   let stdout = "";
   let stderr = "";
-  const code = await withSharedPowerShell(() => runDirectorCommand(args, { environment: { ...environment },
-    print: text => { stdout += text; return Promise.resolve(); }, warn: line => { stderr += `${line}\n`; } }));
+  const code = await runDirectorCommand(args, { environment: { ...environment },
+    print: text => { stdout += text; return Promise.resolve(); }, warn: line => { stderr += `${line}\n`; } });
   return { code, stdout, stderr };
 }
 

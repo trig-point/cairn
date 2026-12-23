@@ -13,7 +13,7 @@ import { buildInstallConfig } from "@cairn/contract/install-config";
 import { RULING_EXIT, runRulingCommand, type RulingIo } from "../src/ruling-command.ts";
 import { openPlaneConnection } from "../src/setup-plane-client.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
-import { launchCairnBin } from "./support/installation-home-guard.mts";
+import { launchCairnBin, REFUSE_CLI_MAIN } from "./support/installation-home-guard.mts";
 import { REMOTE_NODE, startFakePlane, type FakePlaneOptions } from "./support/setup-plane.mts";
 
 type Result = OperatorRulingResultMessage["result"];
@@ -222,7 +222,7 @@ void test("the cairn entry exits with the refusal JSON when the stdin writer nev
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
   const entryPoint = fileURLToPath(new URL("../src/bin.ts", import.meta.url));
-  const { child, exited } = launchCairnBin(process.execPath, [entryPoint, "ruling", "add", "--json", "--timeout-ms", "200"], environment);
+  const { child, exited } = launchCairnBin(process.execPath, [...REFUSE_CLI_MAIN, entryPoint, "ruling", "add", "--json", "--timeout-ms", "200"], environment);
   context.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); });
   let stdout = "";
   child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
