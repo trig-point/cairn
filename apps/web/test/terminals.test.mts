@@ -1164,11 +1164,13 @@ async function swipe(page: Page, by: number): Promise<void> {
   const finger = await page.context().newCDPSession(page);
   const middle = box.x + box.width / 2;
   const top = box.y + box.height / 4;
-  await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: middle, y: top }] });
-  for (let step = 1; by !== 0 && step <= 4; step += 1) {
-    await finger.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: middle, y: top + by * step / 4 }] });
-  }
-  await finger.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  // Stamped here: a slow page would else stretch the gap to the first move into a long press.
+  const down = Date.now() / 1_000;
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", y: number | undefined, step: number) =>
+    finger.send("Input.dispatchTouchEvent", { type, touchPoints: y === undefined ? [] : [{ x: middle, y }], timestamp: down + step / 100 });
+  await touch("touchStart", top, 0);
+  for (let step = 1; by !== 0 && step <= 4; step += 1) await touch("touchMove", top + by * step / 4, step);
+  await touch("touchEnd", undefined, 5);
   await finger.detach();
 }
 
