@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { appendFile, readFile } from "node:fs/promises";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
+import { changedPaths, readPackages, selectPlatforms, type WorkspacePackage } from "./ci-package-selection.mts";
 import { touchedNightlyPackageLaunches } from "./ci-nightly-selection.mts";
 import { reportsEmptyShard } from "./ci-test-shard.mts";
 import { TOUCHED_NIGHTLY_PROGRESS_SCOPE } from "./test-file-progress.mts";
@@ -49,6 +50,33 @@ export function packagesFromSelection(selectionJson: string, task: string, exclu
   const missing = [...only].filter(name => !packages.has(name));
   if (missing.length > 0) throw new Error(`--only names no ${task} task in the selection: ${missing.join(", ")}`);
   return [...(only.size > 0 ? only : packages)].sort();
+}
+
+function pullRequestPaths(environment: NodeJS.ProcessEnv): string[] | null {
+  // The checkout holds one commit, so the merge commit's first parent has to be fetched; a failed fetch leaves the diff unreadable.
+  if (environment.GITHUB_SHA) spawnSync("git", ["fetch", "--no-tags", "--depth=2", "origin", environment.GITHUB_SHA], { stdio: "inherit", windowsHide: true });
+  return changedPaths(process.cwd(), environment.GITHUB_EVENT_NAME);
+}
+
+/** A macOS pull request has time only for the packages it changed, those holding a file that starts the job first. */
+export function macosTestPackages(
+  selected: readonly string[],
+  task: string,
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+  readPaths: () => string[] | null = () => pullRequestPaths(environment),
+  readWorkspace: () => WorkspacePackage[] = () => readPackages(process.cwd()),
+): readonly string[] {
+  if (task !== "test" || platform !== "darwin" || environment.GITHUB_EVENT_NAME !== "pull_request" || environment.CAIRN_TEST_SELECTION !== "pr") return selected;
+  const paths = readPaths();
+  if (paths === null) throw new Error("Cannot read the files this pull request changed, so macOS cannot choose which packages to test");
+  const workspace = readWorkspace();
+  const changed = selected.flatMap(name => {
+    const directory = workspace.find(entry => entry.name === name)?.directory;
+    const own = paths.filter(path => path.startsWith(`${String(directory)}/`));
+    return own.length > 0 ? [{ name, trigger: selectPlatforms(own).macos }] : [];
+  });
+  return changed.sort((left, right) => Number(right.trigger) - Number(left.trigger)).map(entry => entry.name);
 }
 
 const ANSI_COLOR = new RegExp(`${String.fromCharCode(27)}\\[[\\d;]*m`, "gu");
@@ -131,6 +159,14 @@ export async function runPackages(packages: readonly string[], runPackage: RunPa
 
 export function renderEmpty(task: string): string {
   return `### ${task} by package\n\nNo package has a ${task} task in the selection.\n`;
+}
+
+/** What a run with no package to launch says, and whether that passes. */
+export function emptyRun(task: string, unchanged: boolean, allowEmpty: boolean): Readonly<{ stdout: string; summary: string; code: number }> {
+  if (!unchanged) return { stdout: renderEmpty(task), summary: `${renderEmpty(task)}\n`, code: allowEmpty ? 0 : 1 };
+  // The job can start on a file whose package has no test task; a warning annotation keeps that green run from reading as tested.
+  const notice = "No package this pull request changed has a test task, so macOS ran no tests.";
+  return { stdout: `::warning::${notice}\n`, summary: `### ${task} by package\n\n${notice}\n\n`, code: 0 };
 }
 
 export function renderHeader(task: string): string {
@@ -328,27 +364,29 @@ export function parseArguments(argv: readonly string[]): Arguments {
   return { touchedNightlyOnly, task, selection, ceilingMinutes, budgetMinutes, excluded, only, allowEmpty };
 }
 
-async function packageLaunches(parsed: Arguments): Promise<Map<string, Launch>> {
+async function packageLaunches(parsed: Arguments): Promise<{ launches: Map<string, Launch>; unchanged: boolean }> {
   if (parsed.touchedNightlyOnly) {
     const launches = touchedNightlyPackageLaunches(process.env.CAIRN_TOUCHED_NIGHTLY_TESTS);
     if (launches.size === 0) throw new Error("No touched nightly-only test files selected");
-    return new Map([...launches].map(([name, launch]) => [name, {
+    return { unchanged: false, launches: new Map([...launches].map(([name, launch]) => [name, {
       ...launch, env: { ...launch.env, CAIRN_TEST_FILE_PROGRESS_SCOPE: TOUCHED_NIGHTLY_PROGRESS_SCOPE },
-    }]));
+    }])) };
   }
-  const packages = packagesFromSelection(await readFile(parsed.selection, "utf8"), parsed.task, parsed.excluded, parsed.only);
-  return new Map(packages.map(name => [name, {
+  const selected = packagesFromSelection(await readFile(parsed.selection, "utf8"), parsed.task, parsed.excluded, parsed.only);
+  const packages = macosTestPackages(selected, parsed.task, process.env);
+  return { unchanged: selected.length > 0 && packages.length === 0, launches: new Map(packages.map(name => [name, {
     // pnpm is a .cmd shim on Windows, which Node starts only through a shell.
     command: "pnpm", args: ["--filter", name, "run", parsed.task], shell: process.platform === "win32",
-  }]));
+  }])) };
 }
 
 async function main(): Promise<number> {
   let parsed: Arguments;
   let launches: Map<string, Launch>;
+  let unchanged: boolean;
   try {
     parsed = parseArguments(process.argv.slice(2));
-    launches = await packageLaunches(parsed);
+    ({ launches, unchanged } = await packageLaunches(parsed));
   } catch (error) {
     process.stderr.write(`package-task-report: ${error instanceof Error ? error.message : String(error)}\n`);
     return 2;
@@ -359,9 +397,10 @@ async function main(): Promise<number> {
     if (summaryPath !== undefined && summaryPath !== "") await appendFile(summaryPath, text);
   };
   if (launches.size === 0) {
-    process.stdout.write(renderEmpty(task));
-    await summarize(`${renderEmpty(task)}\n`);
-    return !parsed.touchedNightlyOnly && parsed.allowEmpty ? 0 : 1;
+    const empty = emptyRun(task, unchanged, !parsed.touchedNightlyOnly && parsed.allowEmpty);
+    process.stdout.write(empty.stdout);
+    await summarize(empty.summary);
+    return empty.code;
   }
   await summarize(renderHeader(task));
   return reportPackages(launches, task, parsed, {

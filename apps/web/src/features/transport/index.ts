@@ -31,6 +31,7 @@ export {
   type TrackedWorkRegisterOutcome,
 } from "./tracked-work.ts";
 export type { OperatorAskClient } from "./operator-asks.ts";
+export { AskRefusal } from "./operator-asks.ts";
 export type { FleetHealthReader } from "./fleet-health.ts";
 
 export { createFleetWakeProbe, listenForPageWake } from "./page-wake.ts";
