@@ -5,7 +5,7 @@ import { LinearConnectionRoutes } from "./linear-connections-route.ts";
 import { createCommitLookUp } from "./github-commit-lookup.ts";
 import { createPullRequestLookUp } from "./github-pull-request-lookup.ts";
 import { allowsRepository } from "./tracked-work-read.ts";
-import { githubAccessVault, linearConnectionsVault, type CredentialVault } from "./credential-vault.ts";
+import { githubAccessVault, linearConnectionsVault, linearWebhooksVault, type CredentialVault } from "./credential-vault.ts";
 import { createFleetHealthReader, fleetLaneCredentials, fleetReviewCredentials } from "./fleet-health.ts";
 import { BulkMoves, managedStartRefusal } from "./bulk-moves.ts";
 import { LaneReservations, ReservationRefused, type ReservationPolicy } from "./spawn/reservations.ts";
@@ -1661,7 +1661,7 @@ async function composeStartedSidecar(
   const linearQuota = new LinearQuota(() => new Date());
   const stampsTickets = stampCheck({ hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) });
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
-  const trackedWork = await startTrackedWork({ onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault,
+  const trackedWork = await startTrackedWork({ onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     keelNotices: { reports: reportPrompts, fleet: () => readFleet(consumer, stampsTickets, machineNameFor), director: () => directorNoticeTarget(consumer, readDesignatedDirector()) } });
   seedRepositories(repositories, trackedWork.access?.store());
   const lookupsStopping = new AbortController();

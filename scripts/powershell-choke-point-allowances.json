@@ -2534,6 +2534,9 @@
     "packages/sidecar/src/credential-vault.ts#linearConnectionsVault": {
       "reason": "linearConnectionsVault starts PowerShell inside and hands callers data only"
     },
+    "packages/sidecar/src/credential-vault.ts#linearWebhooksVault": {
+      "reason": "linearWebhooksVault starts PowerShell inside and hands callers data only"
+    },
     "scripts/bootstrap-tools.mts#nativeRun": {
       "reason": "nativeRun starts PowerShell inside and hands callers data only"
     },
@@ -2670,7 +2673,7 @@
     },
     "packages/cli/src/bot-round-sweep/store.ts": {
       "count": 2,
-      "reason": "requestLocalReviewHistory in routeCall (2)"
+      "reason": "requestLocalReviewHistory in attempt; requestLocalReviewHistory in routeCall"
     },
     "packages/cli/src/cli-main.ts": {
       "count": 37,
@@ -3062,7 +3065,7 @@
     },
     "packages/connector/src/launch-models.ts": {
       "count": 12,
-      "reason": "AgentCliPresenceProbe in probeAgentCliPresence; agentCommandRunner in codexCommandRunner; agentCommandRunner in readAgentSignIn; agentCommandRunner in readAgentVersion; codexCatalogRunner in constructor; codexCommandRunner in codexCatalogRunner; createAgentCliResolver in agentCommandRunner (2); probeAgentCliKindPresence in probe; readAgentSignIn in agentSignedOut; readAgentVersion in probeAgentCliKindPresence; runResolvedAgentCli in agentCommandRunner"
+      "reason": "AgentCliPresenceProbe in probeAgentCliPresence; agentCommandRunner in codexCommandRunner; agentCommandRunner in readAgentSignIn; agentCommandRunner in readAgentVersion; codexCatalogRunner in constructor; codexCommandRunner in codexCatalogRunner; createAgentCliResolver in agentCommandRunner; createAgentCliResolver in lookUp; probeAgentCliKindPresence in #probe; readAgentSignIn in agentSignedOut; readAgentVersion in probeAgentCliKindPresence; runResolvedAgentCli in agentCommandRunner"
     },
     "packages/connector/src/local-listeners.ts": {
       "count": 2,

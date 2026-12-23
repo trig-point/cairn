@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -10,10 +10,11 @@ import test, { after } from "node:test";
 import type { CairnConfig } from "@cairn/contract/config";
 import type { inspectNativeFile } from "@cairn/host-service";
 import type { TrackedItem } from "@cairn/contract/tracked-work";
-import { linearEventHints, linearWebhookRoute, type TrackedProject } from "../src/linear-webhook.ts";
+import { linearEventHints, linearWebhookRoute, type TrackedProject, type WebhookSigner } from "../src/linear-webhook.ts";
 import { startWebhookListener, WEBHOOK_BODY_BYTES } from "../src/webhook-listener.ts";
 import { startWebhooks, webhookGate } from "../src/webhooks.ts";
 import { WebhookStore } from "../src/webhook-store.ts";
+import { linearWebhooksVault } from "../src/credential-vault.ts";
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
 import { startTrackedWork } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
@@ -52,6 +53,9 @@ function issueEvent(fields: Record<string, unknown> = {}): Record<string, unknow
 
 type Sent = Readonly<{ body?: string; secret?: string | null; deliveryId?: string; method?: string; path?: string; length?: number; chunked?: true }>;
 
+/** Every reply body the sender has seen, which stays empty: a reply is a status only. */
+const replyBodies: Buffer[] = [];
+
 /** Sends one request and resolves to its status, or "lost" when the connection closes without a reply. */
 function send(port: number, sent: Sent): Promise<number | "lost"> {
   const body = sent.body ?? JSON.stringify(issueEvent());
@@ -62,7 +66,7 @@ function send(port: number, sent: Sent): Promise<number | "lost"> {
   if (sent.chunked) headers["transfer-encoding"] = "chunked";
   return new Promise((resolve) => {
     const outgoing = request({ host: "127.0.0.1", port, path: sent.path ?? "/linear", method: sent.method ?? "POST", headers }, (response) => {
-      response.resume();
+      response.on("data", (chunk: Buffer) => replyBodies.push(chunk));
       resolve(response.statusCode ?? 0);
     });
     outgoing.on("error", () => resolve("lost"));
@@ -76,11 +80,13 @@ function openStore(): WebhookStore {
   return store;
 }
 
-async function listen(options: Readonly<{ store?: WebhookStore; now?: () => number; afterAccept?: () => void; connected?: () => boolean }> = {}) {
+const CONFIGURED: WebhookSigner = { connectionId: "linear-work", organizationId: ORGANIZATION, secret: SECRET };
+
+async function listen(options: Readonly<{ signers?: readonly WebhookSigner[]; loading?: boolean; tracked?: readonly TrackedProject[]; onAccepted?: () => void; store?: WebhookStore; now?: () => number; afterAccept?: () => void; connected?: () => boolean }> = {}) {
   const store = options.store ?? openStore();
   const route = linearWebhookRoute({
-    connectionId: "linear-work", organizationId: ORGANIZATION, secret: SECRET, now: options.now ?? (() => NOW),
-    tracked: () => [project("project-a", [{ id: "issue-1" }])], connected: options.connected ?? (() => true),
+    signers: () => options.signers ?? [CONFIGURED], loading: () => options.loading ?? false, now: options.now ?? (() => NOW), onAccepted: options.onAccepted ?? (() => {}),
+    tracked: () => options.tracked ?? [project("project-a", [{ id: "issue-1" }])], connected: options.connected ?? (() => true),
     store: { accept: (delivery, now) => { const result = store.accept(delivery, now); options.afterAccept?.(); return result; } } as WebhookStore,
   });
   const listener = await startWebhookListener({ port: 0, routes: new Map([["/linear", route]]), log: () => {} });
@@ -112,6 +118,48 @@ void test("the listener reads only signed, current, same-workspace Linear delive
       } finally { await listener.close(); }
     });
   }
+});
+
+void test("a delivery is read only when exactly one stored secret signed it, and only for that secret's own webhook and workspace", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
+  const stored = (connectionId: string, secret: string): Required<WebhookSigner> => ({ connectionId, organizationId: randomUUID(), webhookId: randomUUID(), secret });
+  const [first, second] = [stored("first", "1a".repeat(32)), stored("second", "2b".repeat(32))];
+  const from = ({ organizationId, webhookId }: Required<WebhookSigner>) => JSON.stringify(issueEvent({ organizationId, webhookId }));
+  const rows: readonly Readonly<{ name: string; signers?: readonly WebhookSigner[]; loading?: true; body: string; secret: string; status: number; read?: string }>[] = [
+    { name: "the first secret's own delivery reaches the first connection", body: from(first), secret: first.secret, status: 200, read: "first" },
+    { name: "the second secret's own delivery reaches the second connection", body: from(second), secret: second.secret, status: 200, read: "second" },
+    { name: "a stored secret beside the config file's still leaves the file's working", body: JSON.stringify(issueEvent()), secret: SECRET, status: 200, read: "linear-work" },
+    { name: "another organization's delivery is refused", body: from({ ...first, organizationId: second.organizationId }), secret: first.secret, status: 401 },
+    { name: "another webhook's delivery is refused", body: from({ ...first, webhookId: second.webhookId }), secret: first.secret, status: 401 },
+    { name: "a signature that matches no secret is refused", body: from(first), secret: "3c".repeat(32), status: 401 },
+    { name: "a secret stored twice signs for neither", signers: [first, { ...second, secret: first.secret }], body: from(first), secret: first.secret, status: 401 },
+    { name: "with no stored secret everything is refused", signers: [], body: from(first), secret: first.secret, status: 401 },
+    { name: "a delivery no secret signed is asked for again while the vault loads", loading: true, body: from(first), secret: "3c".repeat(32), status: 503 },
+    { name: "a delivery a known secret signed is accepted while the vault loads", loading: true, body: from(first), secret: first.secret, status: 200, read: "first" },
+  ];
+  for (const row of rows) {
+    await context.test(row.name, async () => {
+      const { store, listener } = await listen({ signers: row.signers ?? [CONFIGURED, first, second], loading: row.loading ?? false,
+        tracked: ["linear-work", "first", "second"].map((connectionId) => project("project-a", [{ id: "issue-1" }], connectionId)) });
+      try {
+        assert.equal(await send(listener.port, row), row.status);
+        assert.deepEqual(store.pending().map(({ projectRef }) => projectRef.connectionId), row.read === undefined ? [] : [row.read]);
+      } finally { await listener.close(); }
+    });
+  }
+});
+
+void test("a signed delivery that touches no tracked project gets 200, stores no receipt and wakes nothing", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  let wakes = 0;
+  const woken = Promise.withResolvers<void>();
+  const { store, listener } = await listen({ onAccepted: () => { wakes += 1; woken.resolve(); } });
+  try {
+    assert.equal(await send(listener.port, { body: JSON.stringify(issueEvent({ data: { id: "elsewhere" } })) }), 200);
+    assert.deepEqual(store.pending(), []);
+    // The same delivery ID on another event is a 409 only if the first one left a receipt.
+    assert.equal(await send(listener.port, {}), 200);
+    await woken.promise;
+    assert.equal(wakes, 1);
+  } finally { await listener.close(); }
 });
 
 void test("a delivery committed before its reply was lost, then retried after the timestamp window, gets 200 and no new work", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
@@ -229,6 +277,17 @@ void test("one startup gate turns webhooks on only for a valid block on a free p
     assert.deepEqual(await webhookGate(config({ port: 18789 })), { on: false });
     await startWebhooks({ config: config({ port: 18789 }), statePath: join(directory, "no-linear-state"), tracked: () => [], diagnostics: (message) => messages.push(message) })();
     assert.deepEqual(messages, []);
+  });
+  await context.test("where Settings can store webhooks, a bad Linear block or secret file drops only its own secret, and a taken port still turns webhooks off", async () => {
+    const gate = (webhooks: unknown) => webhookGate(config(webhooks), undefined, undefined, undefined, true);
+    assert.deepEqual(await gate({ port: 18789 }), { on: true, port: 18789 });
+    assert.deepEqual(await gate({ port: 18789, linear: { connectionId: 7 } }), { on: true, port: 18789,
+      dropped: "invalid settings at sidecar.webhooks.linear.connectionId, sidecar.webhooks.linear.organizationId, sidecar.webhooks.linear.secretPath" });
+    const absent = join(directory, "absent.secret");
+    assert.deepEqual(await gate({ port: 18789, linear: linear(absent) }), { on: true, port: 18789, dropped: `the secret file ${absent} could not be verified as private to this user` });
+    assert.deepEqual(await gate({ port: 18789, linear: linear(privatePath) }), { on: true, port: 18789, linear: linear(privatePath), secret: SECRET });
+    for (const taken of [await gate({ port: 18788 }), await webhookGate(config({ port: 18788 }))]) assert.deepEqual(taken, { on: false, reason: "port 18788 is already configured for another listener" });
+    assert.deepEqual(await gate({ port: "18789" }), { on: false, reason: "invalid settings at sidecar.webhooks.port" });
   });
   await context.test("an off gate opens no store and logs one line", async () => {
     const messages: unknown[] = [];
@@ -397,4 +456,47 @@ void test("a signed delivery over loopback is answered, then its project is read
     await logged(/project-a: read,/u);
     while (waiting().length > 0) await new Promise<void>((resolve) => setImmediate(resolve));
   } finally { await restarted.started.stop(); }
+});
+
+void test("beside an unreadable secret file, stored webhooks answer 503 until their vault is read, then follow connections added and removed while the host runs, and no secret is printed", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const connection = (name: string) => ({ name, workspace: `${name}-ws`, organizationId: randomUUID(), key: "lin_api_fixture", generation: randomUUID(), checkedAt: new Date(NOW).toISOString() });
+  const [first, second] = [connection("first"), connection("second")];
+  const webhook = ({ organizationId, workspace }: ReturnType<typeof connection>, secret: string) => ({ organizationId, workspace, webhookId: randomUUID(), secret, createdAt: new Date(NOW).toISOString() });
+  const [firstHook, secondHook] = [webhook(first, "1a".repeat(32)), webhook(second, "2b".repeat(32))];
+  const signed = ({ organizationId, webhookId, secret }: typeof firstHook) => ({ secret, deliveryId: randomUUID(), body: JSON.stringify(issueEvent({ organizationId, webhookId, webhookTimestamp: Date.now() })) });
+  const messages: string[] = [];
+  let unlocked = Promise.withResolvers<void>();
+  const { port, started } = await startWithWebhookListener((port) => {
+    messages.length = 0;
+    unlocked = Promise.withResolvers<void>();
+    const { promise } = unlocked;
+    const statePath = join(directory, "stored-webhook-state");
+    // The Keychain stand-in the vault's own tests use, so the vault itself is the real one.
+    const linearWebhookVault = linearWebhooksVault(statePath, { platform: "darwin", keychain: () => promise.then(() => `password=${JSON.stringify([firstHook, secondHook])}\n`) } as unknown as Parameters<typeof linearWebhooksVault>[1]);
+    return {
+      config: { sidecar: { port: 18788, webhooks: { port, linear: { connectionId: "first", organizationId: first.organizationId, secretPath: join(directory, "absent.secret") } } }, modelRelay: { port: 18790 }, daemon: { nodeId: "host-node" } } as unknown as CairnConfig,
+      statePath, diagnostics: (message) => messages.push(String(message)), quota: new LinearQuota(() => new Date(NOW)), linearWebhookVault,
+      linearVault: { label: "Linear", read: () => Promise.resolve(JSON.stringify([first])), takeWriteLock: () => Promise.resolve(undefined), write: () => Promise.resolve() },
+      fetchRequest: (() => Promise.reject(new Error("offline"))),
+    };
+  }, () => unlocked.resolve());
+  try {
+    const early = signed(firstHook);
+    assert.equal(await send(port, early), 503);
+    unlocked.resolve();
+    let again = await send(port, early);
+    while (again === 503) again = await send(port, early);
+    assert.equal(again, 200);
+    assert.equal(await send(port, signed(secondHook)), 401);
+    await started.linear!.change([first], [first, second], () => Promise.resolve());
+    assert.equal(await send(port, signed(secondHook)), 200);
+    await started.linear!.change([first, second], [second], () => Promise.resolve());
+    assert.deepEqual([await send(port, signed(firstHook)), await send(port, signed(secondHook))], [401, 200]);
+  } finally {
+    unlocked.resolve();
+    await started.stop();
+  }
+  assert.ok(messages.some((message) => message.startsWith("The Linear webhook in the host config is off: the secret file")), messages.join("\n"));
+  assert.deepEqual([firstHook, secondHook].flatMap(({ secret }) => messages.filter((message) => message.includes(secret))), []);
+  assert.deepEqual(replyBodies, []);
 });
