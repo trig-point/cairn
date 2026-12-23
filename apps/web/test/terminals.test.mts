@@ -1010,6 +1010,8 @@ async function assertKeyBarAboveKeyboard(path: string, screenName: string, cover
     const resizes = (await sentOf(page, "pane.resize")).length;
     const returns = () => page.evaluate(() => window.terminalPage.sent.filter((message) => JSON.stringify(message).includes('"\\r"')).length);
     const sentReturns = await returns();
+    const paneHeight = () => page.evaluate(() => document.querySelector("[data-soft-keyboard] > * > *")?.getBoundingClientRect().height ?? 0);
+    const heldFrom = await paneHeight();
     await shrink(visible);
     try {
       await barBottom(visible);
@@ -1032,6 +1034,9 @@ async function assertKeyBarAboveKeyboard(path: string, screenName: string, cover
     assert.equal((await sentOf(page, "pane.resize")).length, resizes, where);
     await shrink(height);
     await barBottom(rest);
+    // The bar can be back a frame before the box is, and a keyboard opening in that frame holds the short box.
+    await page.waitForFunction((full) => Math.abs(
+      (document.querySelector("[data-soft-keyboard] > * > *")?.getBoundingClientRect().height ?? 0) - full) <= 1, heldFrom);
   };
   await openAndClose("visual viewport");
   await openAndClose("window");
