@@ -67,7 +67,7 @@ function sourceText(source: SourceStatus): string {
 
 const nameOf = (entry: RailEntry) => printable(entry.project?.name ?? entry.words);
 
-const ORCHESTRATOR_STATES = {
+export const ORCHESTRATOR_STATES = {
   ambiguous: "more than one running", unknown: "status unknown", "not-running": "not running",
 } as const satisfies Record<Exclude<NamedOrchestrator["state"], "running">, string>;
 

@@ -89,9 +89,9 @@ declare global {
     storyHovers?: StoryHovers;
     /** The real-size host behind tracked work, when the page was opened with `realSize`. */
     realSizeHost?: import("./tracked-work-real-size.mts").RealSizeHost;
-    /** While true, the tracked work host keeps a removal's reply until `releaseRemoval` runs. */
-    holdRemoval?: boolean;
-    releaseRemoval?: () => Promise<void>;
+    /** While true, the tracked work host keeps the reply to a removal or an orchestrator choice until `releaseReply` runs. */
+    holdReply?: boolean;
+    releaseReply?: () => Promise<void>;
   }
 }
 
@@ -378,7 +378,7 @@ export async function openDashboardPage(
         const message = JSON.parse(text) as { type: string; requestId: string; request?: string };
         const reply = answer(message);
         const deliver = () => harness.act(() => { bridge.receive(reply, JSON.stringify(reply)); });
-        if (message.type === "tracked-work.remove" && window.holdRemoval === true) window.releaseRemoval = deliver;
+        if ((message.type === "tracked-work.remove" || message.type === "tracked-work.orchestrator.set") && window.holdReply === true) window.releaseReply = deliver;
         else queueMicrotask(() => void deliver());
         return true;
       });

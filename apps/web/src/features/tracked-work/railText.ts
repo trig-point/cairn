@@ -76,10 +76,13 @@ export const ORCHESTRATOR_STATE_TEXT = {
   ambiguous: "More than one running", unknown: "Status unknown", "not-running": "Not running",
 } as const satisfies Readonly<Record<Exclude<NamedOrchestrator["state"], "running">, string>>;
 
-/** The stored name comes first, so a project never shows the lanes' guess while the operator has named someone. */
+/** What the menu says when a choice was not stored, or may not have been. */
+export const SAVE_TEXT = { refused: "Could not save", unknown: "Not known if saved" } as const;
+
+/** The stored name comes first, so a project never shows the lanes' guess while the operator has named someone, and the guess is marked. */
 export function orchestratorText({ namedOrchestrator: named, orchestrator }: Pick<RailEntry, "namedOrchestrator" | "orchestrator">): string {
   if (named !== undefined && named.state !== "running") return `${named.name} · ${ORCHESTRATOR_STATE_TEXT[named.state]}`;
-  return orchestrator === null ? "No orchestrator" : `${orchestrator.name} · ${orchestrator.node}`;
+  return orchestrator === null ? "No orchestrator" : `${orchestrator.name}${named === undefined ? " (from lanes)" : ""} · ${orchestrator.node}`;
 }
 
 /** The project's name, or its registered words until a read confirms the project. */

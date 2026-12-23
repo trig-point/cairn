@@ -6,6 +6,8 @@ import type { ProjectDetail, TrackedWorkPage } from "@cairn/contract/tracked-wor
 import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
 import type { FleetAgent, IssuesView as IssuesViewComponent, orchestratorMenu as orchestratorMenuFunction, orchestratorNames as orchestratorNamesFunction, ProjectView as ProjectViewComponent, TaskOpenRequest } from "../src/features/tracked-work/index.ts";
 import { askOn } from "../src/features/tracked-work/issues/issuesModel.ts";
+import { ceiling, withBrowser } from "./layout-range-browser-helpers.mts";
+import { closeDashboardPage, openDashboardPage, storyFleet } from "./support/fleet-dashboard-page.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 let IssuesView: typeof IssuesViewComponent;
@@ -206,12 +208,12 @@ void test("CAI-5428: a lane of another orchestrator names it in the lane head, o
   assert.deepEqual(others(), []);
 });
 
-void test("CAI-5428: the picker offers each live leader and restored orchestrator once by its real name, and no unnamed, starting, stub or offline row", () => {
+void test("CAI-5428: the picker offers each live leader and restored orchestrator once by its real name, and no lane, unnamed, starting, stub, offline or not yet confirmed row", () => {
   const live = { feed: "live", liveness: "live" } as const;
   const named = (name: string, fields: object = {}) => ({ ...live, name, agentName: name, ...fields });
   const restored = (name: string, fields: object = {}) => ({ ...live, name, agentName: null, publishedName: "unnamed agent (w1:p1)", ...fields });
-  const leaders = [named("web-orch"), named("cairn-director"), named("web-orch"), named("unnamed agent (w1:p2)", { agentName: null }), named("starting-orch", { liveness: "pending" })];
-  const agents = [...leaders, named("build-lane"), restored("providers-orch"), restored("old-lane"), restored("stub-orch", { isParentStub: true }), restored("offline-orch", { feed: "unreachable" })];
+  const leaders = [named("web-orch"), named("cairn-director"), named("web-orch"), named("unnamed agent (w1:p2)", { agentName: null }), named("starting-orch", { liveness: "pending" }), named("gone-orch", { rosterPending: true })];
+  const agents = [...leaders, named("build-lane"), restored("providers-orch"), restored("old-lane"), restored("orch-helper", { role: "lane" }), restored("ended-orch", { rosterPending: true }), restored("stub-orch", { isParentStub: true }), restored("offline-orch", { feed: "unreachable" })];
   assert.deepEqual(orchestratorNames(leaders, agents), ["cairn-director", "providers-orch", "web-orch"]);
 });
 
@@ -223,10 +225,29 @@ void test("CAI-5428: the menu holds a choice while it saves, goes back with Coul
     { value: "providers-orch", names: ["providers-orch", "web-orch"], notSet: "Not set", state: "Not running", problem: null });
   assert.deepEqual(shown(entry, ["web-orch"], { kind: "saving", name: "web-orch" }), ["web-orch", null, null]);
   assert.deepEqual(shown(entry, ["web-orch"], { kind: "refused" }), ["providers-orch", "Not running", "Could not save"]);
-  assert.deepEqual(shown(entry, ["web-orch"], { kind: "unknown" }), ["providers-orch", "Not running", "Not known if saved"]);
+  assert.deepEqual(shown(entry, ["web-orch"], { kind: "unknown", name: null, over: entry }), ["providers-orch", "Not running", "Not known if saved"]);
+  assert.deepEqual(shown({ ...entry }, ["web-orch"], { kind: "unknown", name: null, over: entry }), ["providers-orch", "Not running", null], "the next page answers it");
   assert.deepEqual(shown(entry, ["web-orch"], { kind: "saved", name: null, over: entry }), [null, null, null], "shown until the next page answers");
   assert.deepEqual(shown({ ...entry }, ["web-orch"], { kind: "saved", name: null, over: entry }), ["providers-orch", "Not running", null], "the next page decides");
   assert.equal(orchestratorMenu(guessed, [], { kind: "none" }).notSet, `Not set: ${guessed.orchestrator!.name} (from lanes)`);
   const header = renderToStaticMarkup(createElement(ProjectView, { entry, orchestrators: { names: ["web-orch"], onSet: () => Promise.resolve("saved" as const) } }));
   assert.match(header, /<option value="providers-orch" selected="">providers-orch<\/option><option value="web-orch">/u);
+});
+
+void test("CAI-5428: choosing a name on the page sends it, disables the menu until the answer, and then shows the stored name, also when the project is too large to show", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    for (const project of ["review-service", "tracker"]) {
+      const page = await openDashboardPage(browser, { width: 1280, height: 800 }, { trackedWork: true, route: `/tracked-work?project=${project}`,
+        snapshot: storyFleet((rows) => rows.map((row, index) => (index === 0 ? { ...row, name: "web-orch", agentName: "web-orch", role: "orchestrator" } : row))) });
+      const menu = page.getByRole("combobox", { name: "Orchestrator" });
+      await menu.waitFor();
+      await page.evaluate(() => { window.holdReply = true; });
+      await menu.selectOption("web-orch");
+      assert.deepEqual([await menu.isDisabled(), await menu.inputValue()], [true, "web-orch"], project);
+      await page.evaluate(() => window.releaseReply?.());
+      await page.locator("[data-orchestrator-state]").getByText("Not running").waitFor();
+      assert.deepEqual([await menu.isDisabled(), await menu.inputValue()], [false, "web-orch"], project);
+      await closeDashboardPage(page);
+    }
+  });
 });

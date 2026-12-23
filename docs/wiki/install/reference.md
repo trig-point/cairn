@@ -427,6 +427,10 @@ A release that stores each tracked project's Linear project ID moves the store t
 refuses a version 5 store, so tracked work reads stay off until you restore the backup above. A restored store has
 no project IDs; the next poll of each project fills them again.
 
+A release that stores the orchestrator you name for a tracked project moves the store to version 7. An older release
+refuses a version 7 store, so tracked work reads stay off until you restore the backup above. A restored store has
+no named orchestrators; name them again.
+
 ## Uninstall details
 
 [Uninstall](day-two.md#uninstall) previews what it will remove before making changes.

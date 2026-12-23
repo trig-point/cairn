@@ -14,6 +14,7 @@ import { composeSidecar, TrackedWorkStore, trackedWorkStorePath } from "@cairn/s
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import type { InstallProgress } from "../src/install-progress.ts";
 import { runTrackedWorkCommand } from "../src/tracked-work-command.ts";
+import { ORCHESTRATOR_STATES } from "../src/tracked-work-items.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 import { REMOTE_NODE, startFakePlane } from "./support/setup-plane.mts";
 
@@ -186,4 +187,9 @@ void test("CAI-5428: tracked-work show prints the stored orchestrator and its st
     "Orchestrator: providers-orch, status unknown", `Orchestrator: ${HOSTILE_ESCAPED}, not running`,
   ]);
   assert.deepEqual(await line({ orchestrator: null }), ["Orchestrator: none"]);
+});
+
+// Purpose: a state added later cannot print without its own words.
+void test("CAI-5428: the orchestrator state table holds exactly these words", () => {
+  assert.deepEqual(ORCHESTRATOR_STATES, { ambiguous: "more than one running", unknown: "status unknown", "not-running": "not running" });
 });

@@ -4,18 +4,19 @@ import { orchestratorNameSchema, type RailEntry } from "@cairn/contract/tracked-
 
 import type { AgentRow } from "../../shared/fleet/model.ts";
 import type { OrchestratorSave } from "../transport/index.ts";
-import { ORCHESTRATOR_STATE_TEXT } from "./railText.ts";
+import { ORCHESTRATOR_STATE_TEXT, SAVE_TEXT } from "./railText.ts";
 
-type NamedRow = Pick<AgentRow, "name" | "publishedName" | "agentName" | "feed" | "isParentStub" | "liveness">;
+type NamedRow = Pick<AgentRow, "name" | "publishedName" | "agentName" | "feed" | "isParentStub" | "liveness" | "role" | "rosterPending">;
 
 /**
  * The names the operator can pick: every live group leader, plus agents a restart left without a role whose restored
- * name marks an orchestrator. Only real names count, so an unnamed agent or a row still starting offers nothing.
+ * name marks an orchestrator. Only real names count, so an unnamed agent offers nothing, nor does a row still
+ * starting or waiting for its roster after a reconnect, whose agent may have ended.
  */
 export function orchestratorNames(leaders: readonly NamedRow[], agents: readonly NamedRow[]): readonly string[] {
-  const restored = agents.filter((row) => row.publishedName !== undefined && row.feed === "live" && roleForAgentName(row.name) === "orchestrator");
+  const restored = agents.filter((row) => row.publishedName !== undefined && row.role === undefined && row.feed === "live" && roleForAgentName(row.name) === "orchestrator");
   const names = [...leaders, ...restored]
-    .filter((row) => row.isParentStub !== true && row.liveness !== "pending")
+    .filter((row) => row.isParentStub !== true && row.liveness !== "pending" && row.rosterPending !== true)
     .flatMap((row) => (row.publishedName === undefined ? row.agentName ?? [] : row.name))
     .filter((name) => orchestratorNameSchema.safeParse(name).success);
   return [...new Set(names)].sort(byName);
@@ -26,17 +27,16 @@ export interface OrchestratorChoice {
   readonly onSet: (itemId: string, name: string | null) => Promise<OrchestratorSave>;
 }
 
-const SAVE_TEXT = { refused: "Could not save", unknown: "Not known if saved" } as const;
 /** No agent can have an empty name, so this value never hides one. */
 const NOT_SET = "";
 const byName = (left: string, right: string) => left.localeCompare(right);
 
-/** The last choice made here. `over` is the page it was saved over: the choice stays shown until the next page answers. */
+/** The last choice made here. `over` is the page it was saved over: a saved choice, or the doubt about one, stays shown until the next page answers. */
 export type OrchestratorPick =
   | { readonly kind: "none" }
   | { readonly kind: "saving"; readonly name: string | null }
-  | { readonly kind: "saved"; readonly name: string | null; readonly over: RailEntry }
-  | { readonly kind: "refused" | "unknown" };
+  | { readonly kind: "saved" | "unknown"; readonly name: string | null; readonly over: RailEntry }
+  | { readonly kind: "refused" };
 
 /** What the menu shows; a save that was refused or not confirmed goes back to the stored name. */
 export function orchestratorMenu(entry: RailEntry, names: readonly string[], pick: OrchestratorPick) {
@@ -49,7 +49,7 @@ export function orchestratorMenu(entry: RailEntry, names: readonly string[], pic
     names: [...new Set([...names, ...[stored, value].filter((name) => name !== null)])].sort(byName),
     notSet: named === undefined && orchestrator !== null ? `Not set: ${orchestrator.name} (from lanes)` : "Not set",
     state: value !== stored || named === undefined ? null : named.state === "running" ? running : ORCHESTRATOR_STATE_TEXT[named.state],
-    problem: pick.kind === "refused" || pick.kind === "unknown" ? SAVE_TEXT[pick.kind] : null,
+    problem: pick.kind === "refused" || (pick.kind === "unknown" && pick.over === entry) ? SAVE_TEXT[pick.kind] : null,
   };
 }
 
@@ -61,7 +61,7 @@ export function OrchestratorPicker({ entry, choice }: { readonly entry: RailEntr
   const menu = orchestratorMenu(entry, choice.names, pick);
   const save = (name: string | null) => {
     setPick({ kind: "saving", name });
-    void choice.onSet(entry.itemId, name).then((outcome) => { setPick(outcome === "saved" ? { kind: "saved", name, over: shown.current } : { kind: outcome }); });
+    void choice.onSet(entry.itemId, name).then((outcome) => { setPick(outcome === "refused" ? { kind: outcome } : { kind: outcome, name, over: shown.current }); });
   };
   return (
     <span className="tracked-work-project__orchestrator">

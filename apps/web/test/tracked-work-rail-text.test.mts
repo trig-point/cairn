@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { failedReadText, noteText, notReportingText, orchestratorText } from "../src/features/tracked-work/railText.ts";
+import { failedReadText, noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT } from "../src/features/tracked-work/railText.ts";
 
 void test("CAI-5415: every read and note code has its own line, written out", () => {
   const issue = { connectionId: "linear", externalId: "issue-uuid-1" };
@@ -39,5 +39,10 @@ void test("CAI-5428: the rail shows a stored name with its state or machine, and
   assert.deepEqual([named("ambiguous"), named("unknown"), named("not-running")],
     ["providers-orch · More than one running", "providers-orch · Status unknown", "providers-orch · Not running"]);
   assert.equal(orchestratorText({ orchestrator: boss, namedOrchestrator: { name: "boss", state: "running" } }), "boss · mini");
-  assert.deepEqual([orchestratorText({ orchestrator: boss }), orchestratorText({ orchestrator: null })], ["boss · mini", "No orchestrator"]);
+  assert.deepEqual([orchestratorText({ orchestrator: boss }), orchestratorText({ orchestrator: null })], ["boss (from lanes) · mini", "No orchestrator"]);
+});
+
+void test("CAI-5428: the page's orchestrator state and save tables hold exactly these words", () => {
+  assert.deepEqual(ORCHESTRATOR_STATE_TEXT, { ambiguous: "More than one running", unknown: "Status unknown", "not-running": "Not running" });
+  assert.deepEqual(SAVE_TEXT, { refused: "Could not save", unknown: "Not known if saved" });
 });
