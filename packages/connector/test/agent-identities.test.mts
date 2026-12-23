@@ -218,8 +218,8 @@ void test("a record whose launch terminal is not text makes the store unreadable
   }
 });
 
-void test("a Windows rename refused once is tried again and lands in the same store", async (t) => {
-  const path = await scratchStore(t);
+void test("a Windows rename refused once is tried again and lands in the same store", async (context) => {
+  const path = await scratchStore(context);
   await recordAgentIdentity(path, claudeRecord(FIRST_ID, "session-1"), []);
   const { tuple } = claudeRecord(FIRST_ID, "session-1");
   let renames = 0;
@@ -234,4 +234,7 @@ void test("a Windows rename refused once is tried again and lands in the same st
   });
   assert.equal(outcome.kind, "relaunched");
   assert.equal(renames, 2);
+  const read = await readAgentIdentities(path);
+  assert.ok(read.kind === "ok");
+  assert.equal(read.records[0]?.launchId, "second");
 });

@@ -304,7 +304,8 @@ function attachmentUpdates(
     const { cairnAgentId, lastBoundPaneId, attached } = record;
     const agent = bound.get(cairnAgentId);
     if (agent !== undefined) {
-      if (agent.cwd && agent.cwd !== attached?.cwd) updates.push({ cairnAgentId, attached: { cwd: agent.cwd } });
+      // A removal may still be waiting to be written, so an agent counted as gone is marked again.
+      if (agent.cwd && (agent.cwd !== attached?.cwd || view.goneSince.has(cairnAgentId))) updates.push({ cairnAgentId, attached: { cwd: agent.cwd } });
     } else if (attached === undefined) {
       continue;
     } else if (lastBoundPaneId !== undefined && boundPanes.has(lastBoundPaneId)) {

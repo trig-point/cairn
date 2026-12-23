@@ -348,7 +348,7 @@ export async function recordSessionRotations(
 }
 
 /**
- * Applies what one complete list proved, in one write. A record that has gone or a store that has
+ * Applies updates from one or more complete lists, in order, in one write. A record that has gone or a store that has
  * turned unreadable is skipped, and nothing is written when every record already says it.
  */
 export async function rewriteIdentityHints(

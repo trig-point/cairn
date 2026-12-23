@@ -407,7 +407,7 @@ type Step =
   | Readonly<{ wait: number }>
   | Readonly<{ generation: number | undefined }>
   | Readonly<{ expect: readonly (string | undefined)[] }>
-  | "drop-next-write" | "stop" | "status-event" | "break-store" | "mend-store";
+  | "drop-next-write" | "hold-writes" | "release-writes" | "stop" | "status-event" | "break-store" | "mend-store";
 
 const SEEN: Step = { list: [running()] };
 const GONE: Step = { list: [] };
@@ -456,6 +456,8 @@ const ROWS: readonly Row[] = [
     steps: [SEEN, { list: [{ ...running(), cwd: "/work/other" }] }], marks: ["/work/other"] },
   { name: "a dropped removal is made by the next list",
     steps: [SEEN, GONE, { wait: 60_000 }, "drop-next-write", GONE, GONE], marks: [undefined] },
+  { name: "a return while the removal waits to be written keeps the mark",
+    steps: [SEEN, GONE, { wait: 60_000 }, "hold-writes", GONE, SEEN, "release-writes"], marks: [FOLDER] },
   { name: "every agent and pane vanishing for 50 seconds before the connector stops keeps every mark",
     stored: [marked, { ...marked, lastBoundTerminalId: "term-2", lastBoundPaneId: "w2:p1" }],
     steps: [{ list: [], panes: [] }, { wait: 50_000 }, { list: [], panes: [] }, "stop"], marks: [FOLDER, FOLDER] },
@@ -466,9 +468,9 @@ const ROWS: readonly Row[] = [
 ];
 
 for (const row of ROWS) {
-  void test(`attached mark: ${row.name}`, { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (t) => {
+  void test(`attached mark: ${row.name}`, { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
     const directory = await mkdtemp(join(tmpdir(), "cairn-attached-"));
-    t.after(async () => await rm(directory, { recursive: true, force: true }));
+    context.after(async () => await rm(directory, { recursive: true, force: true }));
     const path = join(directory, "agent-identities.json");
     const stored = row.stored ?? [];
     const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION), record(CODEX_ID, "claude", OTHER_SESSION)]
@@ -480,6 +482,7 @@ for (const row of ROWS) {
 
     let now = 0;
     let drop = false;
+    let held: PromiseWithResolvers<void> | undefined;
     let listener: FeedEventListener | undefined;
     const sockets = fakeSockets();
     const timer = new ManualTimer();
@@ -490,6 +493,7 @@ for (const row of ROWS) {
     });
     const hintWriter = new IdentityHintWriter(async (updates) => {
       if (drop) { drop = false; throw new Error("dropped"); }
+      await held?.promise;
       await rewriteIdentityHints(path, updates);
     }, () => undefined);
     const connector = shutdownFixture({
@@ -497,7 +501,7 @@ for (const row of ROWS) {
       feedSource: { nodeId: "gateway", subscribe: (subscribed) => { listener = subscribed; return () => { listener = undefined; }; } },
       agentIdentities: { ...identities, hintWriter },
     });
-    t.after(async () => await connector.stop());
+    context.after(async () => await connector.stop());
     connector.start();
     sockets.latest().open();
     sockets.latest().receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: "gateway", fence: 0 }));
@@ -520,13 +524,20 @@ for (const row of ROWS) {
       } else if (step === "mend-store") await writeFile(path, mended);
       else if (typeof step === "object" && "expect" in step) assert.deepEqual(await marksNow(), step.expect);
       else if (step === "drop-next-write") drop = true;
+      else if (step === "hold-writes") held = Promise.withResolvers<void>();
+      else if (step === "release-writes") {
+        assert.ok(held, "writes are held");
+        held.resolve();
+        held = undefined;
+        await hintWriter.idle();
+      }
       else if ("wait" in step) now += step.wait;
       else if ("generation" in step) connector.daemonGenerationChanged(step.generation);
       else {
         assert.ok(listener, "the feed subscribed");
         connector.panesListed(step.panes === null ? undefined : step.panes ?? [paneOf()]);
         listener({ event: "agent.list", agents: step.list });
-        await hintWriter.idle();
+        if (held === undefined) await hintWriter.idle();
       }
     }
 
