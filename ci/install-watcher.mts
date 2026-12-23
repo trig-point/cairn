@@ -82,6 +82,10 @@ function validFinal(value: unknown): boolean {
     && (outcome.stage === undefined || (cause !== "RUN_MISSING" && (outcome.stage === "before the first stage" || stageName(outcome.stage))));
 }
 
+// Only a published older build can carry the mark.
+const validOlderMark = ({ newestWithoutBuild, published }: Record<string, unknown>) =>
+  newestWithoutBuild === undefined || (sha(newestWithoutBuild) && published === true);
+
 async function readSlot(path: string, date: string): Promise<Slot | typeof confirmedAbsent> {
   const metadata = await outside(() => lstat(path), missingFile);
   if (metadata.kind === "absent") return confirmedAbsent;
@@ -90,7 +94,7 @@ async function readSlot(path: string, date: string): Promise<Slot | typeof confi
   if (!info.isFile() || !await privateMode(path, "file", info.mode) || info.size > 4096) throw new Error("SLOT_STATE_INVALID");
   const slot: unknown = JSON.parse(await readFile(path, "utf8"));
   if (!record(slot) || !keysWithin(slot, "date build published run dispatchIntent dispatchRefusal results newestWithoutBuild") || slot.date !== date
-    || (slot.newestWithoutBuild !== undefined && (!sha(slot.newestWithoutBuild) || slot.published !== true))
+    || !validOlderMark(slot)
     || typeof slot.published !== "boolean" || !record(slot.results) || !keysWithin(slot.results, "macos windows") || !Object.values(slot.results).every(validFinal)
     || (slot.dispatchIntent !== undefined && slot.dispatchIntent !== true) || (slot.dispatchRefusal !== undefined && !refused(slot.dispatchRefusal)))
     throw new Error("SLOT_STATE_INVALID");
