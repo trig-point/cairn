@@ -2761,6 +2761,7 @@ interface SeatScript {
   readonly exit?: number;
   readonly flood?: true;
   readonly changeLauncher?: true;
+  readonly email?: string;
 }
 
 async function subscriptionRig(context: TestContext) {
@@ -2772,11 +2773,13 @@ async function subscriptionRig(context: TestContext) {
   writeFileSync(script, `
     const fs = require("node:fs");
     const options = process.argv.slice(2), control = JSON.parse(fs.readFileSync(${JSON.stringify(control)}, "utf8"));
-    fs.appendFileSync(${JSON.stringify(trace)}, options[0] + "\\n");
+    const call = options.includes("auth") ? "auth" : options[0];
+    fs.appendFileSync(${JSON.stringify(trace)}, call + "\\n");
+    fs.appendFileSync(${JSON.stringify(trace + ".env")}, JSON.stringify({ call, first: options[0], env: process.env }) + "\\n");
     process.stdin.resume();
     process.stdin.on("end", () => {
       if (options[0] === "--version") { console.log(control.version); process.exitCode = control.versionExit; return; }
-      if (options[0] === "auth") return console.log(JSON.stringify({loggedIn:true, authMethod:["claude","ai"].join("."), apiProvider:"firstParty"}));
+      if (call === "auth") return console.log(JSON.stringify({loggedIn:true, authMethod:["claude","ai"].join("."), apiProvider:"firstParty", email: control.email}));
       if (control.flood) {
         const block = "x".repeat(1 << 22);
         const pump = () => { while (process.stdout.write(block)); process.stdout.once("drain", pump); };
@@ -2792,9 +2795,10 @@ async function subscriptionRig(context: TestContext) {
   const round = { roundKey: "versions", targetRef: revision,
     findings: [{ id: "one", summary: "finding-one", severity: "high" as const, locations: ["evidence.txt:1"] }] };
   function prepare(seat: SeatScript) {
-    const { version = "2.1.354 (Claude Code)", versionExit = 0, lines = currentStream, exit = 0, flood, changeLauncher } = seat;
-    writeFileSync(control, JSON.stringify({ version, versionExit, lines, exit, flood }));
+    const { version = "2.1.354 (Claude Code)", versionExit = 0, lines = currentStream, exit = 0, flood, changeLauncher, email } = seat;
+    writeFileSync(control, JSON.stringify({ version, versionExit, lines, exit, flood, email }));
     writeFileSync(trace, "");
+    writeFileSync(`${trace}.env`, "");
     return {
       fixture: { kind: "controlled-fixture" as const, role: "JUDGE_SONNET" as const, uid: process.geteuid!(), script,
         fingerprint: reviewLauncherFingerprint(realpathSync(process.execPath)), scriptFingerprint: reviewLauncherFingerprint(script) },
@@ -2812,8 +2816,11 @@ async function subscriptionRig(context: TestContext) {
     };
   }
   const launched = () => readFileSync(trace, "utf8").split("\n").filter(Boolean);
+  const environments = () => readFileSync(`${trace}.env`, "utf8").split("\n").filter(Boolean)
+    .map(line => JSON.parse(line) as { call: string; first: string; env: Record<string, string> });
   return {
     launched,
+    environments,
     prepare,
     /** One probe pair and one score, without an evidence checkout. */
     async score(seat: SeatScript) {
@@ -3171,7 +3178,7 @@ require("node:fs").watch(__dirname, () => {});
   for (const row of result.rows) {
     assert.equal(row.env.HOME, row.cwd);
     const explicit = Object.keys(row.env).filter(key => !["PWD", "SHLVL", "__CF_USER_TEXT_ENCODING", "_", "NODE_V8_COVERAGE"].includes(key));
-    assert.deepEqual(explicit.sort(), ["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_CLAUDE_MD", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CONFIG_DIR",
+    assert.deepEqual(explicit.sort(), ["ANTHROPIC_CONFIG_DIR", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CONFIG_DIR",
       "DISABLE_AUTOUPDATER", "HOME", "PATH", "TMPDIR", "XDG_CONFIG_HOME"]);
     assert.equal(existsSync(row.cwd), false);
   }
@@ -3354,16 +3361,18 @@ async function linkedJudge(context: TestContext) {
     });
   });
   return {
-    root, profile, registryPath, links, first, second, link, point,
+    root, home, profile, registryPath, links, first, second, link, point,
     launched: judge.launched,
-    async score(launcher: { command: string; fingerprint?: string }, beforeLaunch: (launch: number) => void = () => {}) {
-      const { fixture, gate, ...work } = judge.prepare({});
+    environments: judge.environments,
+    async score(launcher: { command: string; fingerprint?: string; account?: string; profile?: string },
+      beforeLaunch: (launch: number) => void = () => {}, seat: SeatScript = {}) {
+      const { fixture, gate, ...work } = judge.prepare(seat);
       script = fixture.script;
       binaries.length = 0;
       let launches = 0;
       const changingGate: SeatProcessGate = (start, role) => { beforeLaunch(++launches); return gate(start, role); };
       try {
-        const text = await withNativeSubscriptionSeat({ ...work, gate: changingGate }, { ...launcher, registryPath, profile }, 1,
+        const text = await withNativeSubscriptionSeat({ ...work, gate: changingGate }, { registryPath, profile, ...launcher }, 1,
           score => score("prompt"));
         return { text, binaries: [...binaries] };
       } catch (error) {
@@ -3418,6 +3427,89 @@ void test("native judge releases nothing more once its binary is replaced or rem
     assert.deepEqual(await judge.score({ command: judge.link }, launch => { if (launch === 2) change(); }),
       { code: "transport_failed", message: "Review launcher changed", binaries: [target] }, name);
     assert.deepEqual(judge.launched(), ["--version"], name);
+  }
+});
+
+/** Runs one score as that platform up to the first launch, where the folder and environment are already chosen. */
+async function scoreAs(judge: Awaited<ReturnType<typeof linkedJudge>>, platform: "darwin" | "linux",
+  launcher: { account?: string; profile?: string } = {}, seat: SeatScript = {}) {
+  const host = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const header = platform === "darwin" ? [0xcf, 0xfa, 0xed, 0xfe] : [0x7f, 0x45, 0x4c, 0x46];
+  writeFileSync(judge.first, Buffer.from(header));
+  Object.defineProperty(process, "platform", { ...host, value: platform });
+  const restore = () => Object.defineProperty(process, "platform", host);
+  try { return await judge.score({ command: judge.first, ...launcher }, restore, seat); }
+  finally { restore(); }
+}
+
+const platforms = ["darwin", "linux"] as const;
+
+void test("native judge with an account setting scores only on a login that reports that account",
+  { skip: process.platform === "win32" }, async context => {
+    const judge = await linkedJudge(context);
+    const account = "judge@example.invalid";
+    const other = "The review judge is signed in to another account than its setting names";
+    const unnamed = "Claude reported no account for the review judge";
+    for (const [name, setting, email, expected] of [
+      ["the named account", account, "JUDGE@example.invalid", undefined],
+      ["another account", account, "other@example.invalid", other],
+      ["no email", account, undefined, unnamed],
+      ["an empty email", account, "", unnamed],
+      ["no email and no setting", undefined, undefined, undefined],
+    ] as const) {
+      const result = await judge.score({ command: judge.first, ...(setting && { account: setting }) }, () => {},
+        email === undefined ? {} : { email });
+      assert.deepEqual([result.message, judge.launched()],
+        [expected, expected === undefined ? ["--version", "auth", "-p"] : ["--version", "auth"]], name);
+    }
+  });
+
+void test("native judge with an account setting refuses the default login folder", { skip: process.platform === "win32" }, async context => {
+  const judge = await linkedJudge(context);
+  const folder = join(judge.home, ".claude");
+  mkdirSync(folder, { mode: 0o700 });
+  for (const platform of platforms) {
+    const result = await scoreAs(judge, platform, { account: "judge@example.invalid", profile: folder }, { email: "judge@example.invalid" });
+    assert.deepEqual([result.message, judge.launched()], ["A review judge with an account setting needs its own login folder", []], platform);
+    assert.equal((await scoreAs(judge, platform, { profile: folder })).message, undefined, `${platform} without the setting`);
+  }
+});
+
+void test("native judge gives a named login folder the home its platform needs and no shared sign-in profile",
+  { skip: process.platform === "win32" }, async context => {
+    const judge = await linkedJudge(context);
+    for (const platform of platforms) {
+      assert.equal((await scoreAs(judge, platform)).message, undefined, platform);
+      const launches = judge.environments();
+      assert.equal(launches.length, 3, platform);
+      for (const { env } of launches) {
+        const scratch = env.TMPDIR;
+        assert.deepEqual([env.HOME, env.USER, env.LOGNAME, env.CLAUDE_CONFIG_DIR, env.ANTHROPIC_CONFIG_DIR],
+          platform === "darwin" ? [judge.home, os.userInfo().username, os.userInfo().username, judge.profile, scratch]
+            : [scratch, undefined, undefined, judge.profile, scratch], platform);
+      }
+      assert.equal(launches[1]!.first, platform === "darwin" ? "--restricted" : "auth", platform);
+    }
+  });
+
+void test("native judge applies the machine policy rule to the folder it really uses", { skip: process.platform === "win32" }, async context => {
+  const judge = await linkedJudge(context);
+  const run = async () => (await judge.score({ command: judge.first })).message;
+  const shared = join(judge.home, ".claude");
+  mkdirSync(shared, { mode: 0o700 });
+  writeFileSync(join(shared, "remote-settings.json"), '{"model":"other"}');
+  assert.equal(await run(), undefined, "a real policy in the default folder");
+  const remote = join(judge.profile, "remote-settings.json");
+  writeFileSync(remote, "{}\n");
+  assert.equal(await run(), undefined, "an empty remote policy");
+  writeFileSync(remote, '{"model":"other"}');
+  assert.equal(await run(), "Subscription judge seat could not be qualified", "a real remote policy");
+  rmSync(remote);
+  for (const name of ["settings.json", "settings.local.json", "managed-settings.json"]) {
+    writeFileSync(join(judge.profile, name), "{}");
+    assert.equal(await run(), "Subscription judge seat could not be qualified", name);
+    assert.deepEqual(judge.launched(), [], name);
+    rmSync(join(judge.profile, name));
   }
 });
 

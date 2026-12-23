@@ -382,6 +382,10 @@ void test("subscription scoring takes an optional launcher fingerprint and requi
   assert.equal(parse({ dataHostNodeId: "review-data-host", subscriptionJudge }).success, true);
   assert.equal(parse({ dataHostNodeId: "review-data-host", subscriptionJudge: unpinned }).success, true);
   assert.equal(parse({ dataHostNodeId: "review-data-host", subscriptionJudge: { ...subscriptionJudge, fingerprint: "bad" } }).success, false);
+  const accounted = { ...unpinned, account: "JUDGE@example.invalid" };
+  const named = parse({ dataHostNodeId: "review-data-host", subscriptionJudge: accounted });
+  assert.equal(named.data?.reviewHistory?.subscriptionJudge?.account, "judge@example.invalid");
+  assert.equal(parse({ dataHostNodeId: "review-data-host", subscriptionJudge: { ...unpinned, account: "judge" } }).success, false);
   assert.equal(parse({ dataHostNodeId: input.daemon.nodeId, databasePath }).success, true);
   const onDataHost = parse({ dataHostNodeId: input.daemon.nodeId, databasePath, subscriptionJudge });
   assert.equal(onDataHost.success, false);
