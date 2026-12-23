@@ -31,3 +31,16 @@ That question is yours. An agent can't answer it for you. When you say yes it pr
 Running `cairn setup` again later clears that confirmation, so run the check again afterwards.
 
 If something fails, see [Day two](day-two.md) and [Troubleshooting](troubleshooting.md).
+
+## One machine
+
+After you add or reinstall a member, you can check just that machine. On the host, run it
+with the member's node ID, as the member's install shows it:
+
+```text
+cairn setup check --machine <node ID>
+```
+
+Agents start on that machine only, with no browser and no question. It exits 0 and prints
+`check: <node ID> passed`, or exits 1 and says what failed. It doesn't print
+`check: confirmed`; use `cairn setup check` for that.
