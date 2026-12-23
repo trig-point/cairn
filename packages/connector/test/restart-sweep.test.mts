@@ -275,9 +275,13 @@ void test("a second Herdr restart during a start begins again in the newer termi
   };
   made.sweep.listed({ generation: 1, panes: [pane(1)], agents: [] });
   await reached.promise;
-  made.state.answer = () => Promise.resolve();
+  const second = Promise.withResolvers<void>();
+  made.state.answer = () => {
+    second.resolve();
+    return Promise.resolve();
+  };
   made.sweep.listed({ generation: 2, panes: [pane(1, { terminalId: "newer-1" })], agents: [] });
-  await made.sweep.idle();
+  await second.promise;
   first.resolve();
   await made.sweep.settled();
   assert.deepEqual(made.state.started.map((target) => target.terminalId), ["new-1", "newer-1"]);
