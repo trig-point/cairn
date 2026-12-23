@@ -290,30 +290,49 @@ export type AttachmentView = Readonly<{ panes: readonly ListedPane[]; counts: Go
 /**
  * The attached marks a complete list changes. A mark is set where the record is bound. It goes at
  * once when another record binds on its pane, and after ATTACHED_GONE_MS with its agent gone.
+ * Until then it follows its terminal to a new pane ID and notes another session listed there.
  */
 function attachmentUpdates(
   agents: readonly RawAgentSnapshot[],
   records: readonly AgentIdentityRecord[],
   stamps: readonly AgentIdentityStamp[],
   view: AttachmentView,
-): Readonly<{ updates: readonly AttachmentUpdate[]; goneSince: GoneSince }> {
+  rotating: ReadonlySet<string>,
+): Readonly<{ updates: readonly (AttachmentUpdate | IdentityHintUpdate)[]; goneSince: GoneSince }> {
   const bound = new Map(stamps.flatMap((entry, index) => {
     const agent = agents[index];
     return entry.cairnAgentId === null || agent === undefined ? [] : [[entry.cairnAgentId, agent] as const];
   }));
   const boundPanes = new Set([...bound.values()].map((agent) => agent.pane_id));
-  const updates: AttachmentUpdate[] = [];
+  const updates: (AttachmentUpdate | IdentityHintUpdate)[] = [];
   const goneSince = new Map<string, number>();
   for (const record of records) {
-    const { cairnAgentId, lastBoundPaneId, attached } = record;
+    const { cairnAgentId, lastBoundTerminalId, attached } = record;
     const agent = bound.get(cairnAgentId);
     if (agent !== undefined) {
-      if (agent.cwd && agent.cwd !== attached?.cwd) updates.push({ cairnAgentId, attached: { cwd: agent.cwd } });
-    } else if (attached === undefined) {
+      const cwd = agent.cwd || attached?.cwd;
+      const working = agent.agent_status === "working" || agent.agent_status === "blocked";
+      if (cwd && (cwd !== attached?.cwd || working !== attached.working || attached.otherSession)) {
+        updates.push({ cairnAgentId, attached: { cwd, working } });
+      }
       continue;
-    } else if (lastBoundPaneId !== undefined && boundPanes.has(lastBoundPaneId)) {
+    }
+    if (attached === undefined) continue;
+    const paneId = view.panes.find((pane) => pane.terminalId === lastBoundTerminalId)?.paneId;
+    const lastBoundPaneId = paneId ?? record.lastBoundPaneId;
+    if (lastBoundPaneId !== undefined && boundPanes.has(lastBoundPaneId)) {
       updates.push({ cairnAgentId, attached: null });
-    } else if (hasLeft(record, agents, view.panes)) {
+      continue;
+    }
+    if (paneId !== undefined && lastBoundTerminalId !== undefined && paneId !== record.lastBoundPaneId) {
+      updates.push({ cairnAgentId, lastBoundTerminalId, lastBoundPaneId: paneId });
+    }
+    const otherSession = !rotating.has(cairnAgentId) && listsAnotherSession(record, agents);
+    if (otherSession !== undefined && otherSession !== (attached.otherSession === true)) {
+      const { otherSession: _noted, ...mark } = attached;
+      updates.push({ cairnAgentId, attached: otherSession ? { ...mark, otherSession } : mark });
+    }
+    if (hasLeft(record, agents, view.panes)) {
       const since = view.counts.since.get(cairnAgentId) ?? view.nowMs;
       // Kept after the removal too, so a dropped write is made again by the next list.
       goneSince.set(cairnAgentId, since);
@@ -321,6 +340,13 @@ function attachmentUpdates(
     }
   }
   return { updates, goneSince };
+}
+
+/** Undefined when the record's terminal lists no session of its kind, which says nothing either way. */
+function listsAnotherSession(record: AgentIdentityRecord, agents: readonly RawAgentSnapshot[]): boolean | undefined {
+  const listed = agents.filter((agent) => agent.terminal_id === record.lastBoundTerminalId
+    && supportedAgentKindFor(agent.agent) === record.agentKind && listedTuple(agent) !== undefined);
+  return listed.length === 0 ? undefined : !listed.some((agent) => sameListedTuple(agent, record.tuple));
 }
 
 /**
@@ -342,10 +368,12 @@ function bindable(records: readonly AgentIdentityRecord[], herdrSession: string)
 }
 
 /** The hints and attached marks a list changes in these records. */
-function recordChanges(agents: readonly RawAgentSnapshot[], records: readonly AgentIdentityRecord[], view: AttachmentView | undefined) {
+function recordChanges(agents: readonly RawAgentSnapshot[], records: readonly AgentIdentityRecord[], view: AttachmentView | undefined,
+  readings: ProcessReadings) {
   const stamps = stamp(agents, records);
+  const rotating = new Set(sessionRotations(agents, records, readings).map((rotation) => rotation.cairnAgentId));
   // Without a pane list nothing can be told gone, so no count runs.
-  const attachment = view === undefined ? undefined : attachmentUpdates(agents, records, stamps, view);
+  const attachment = view === undefined ? undefined : attachmentUpdates(agents, records, stamps, view, rotating);
   return { hints: hintUpdates(agents, records, stamps), attachment };
 }
 
@@ -361,7 +389,7 @@ export function stampFeedEvent(
   hints: readonly IdentityHintUpdate[];
   launchProcesses: readonly LaunchProcessUpdate[];
   sessionRotations: readonly SessionRotation[];
-  attachments: readonly AttachmentUpdate[];
+  attachments: readonly (AttachmentUpdate | IdentityHintUpdate)[];
   /** The hints and marks again, for the records and gone counts as they are when written. Puts the new counts in the view. */
   decide?: IdentityDecision;
   /** For a list that is not queued. Absent when this event could not be judged. */
@@ -387,7 +415,7 @@ export function stampFeedEvent(
   const labels = label(event.agents, records, stamps);
   const marks = bypassMarks(event.agents, records, readings);
   const recordsById = new Map(records.map((record) => [record.cairnAgentId, record]));
-  const { hints, attachment } = recordChanges(event.agents, records, view);
+  const { hints, attachment } = recordChanges(event.agents, records, view, readings);
   return {
     event: {
       ...event,
@@ -408,7 +436,7 @@ export function stampFeedEvent(
     },
     hints,
     decide: (current) => {
-      const changes = recordChanges(event.agents, bindable(current, herdrSession), view);
+      const changes = recordChanges(event.agents, bindable(current, herdrSession), view, readings);
       if (view !== undefined && changes.attachment !== undefined) view.counts.since = changes.attachment.goneSince;
       return [...changes.hints, ...changes.attachment?.updates ?? []];
     },

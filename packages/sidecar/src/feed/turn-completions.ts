@@ -34,7 +34,7 @@ export function agentKey({ sessionId, occurrenceId }: Readonly<{ sessionId: stri
  * `delivered` is false when the row has no roster message, so no notice can carry its turn.
  */
 export type TurnRow = Readonly<{
-  key: string; status: DaemonAgentStatus; completionSeq: number | undefined; stateSeq: number | undefined; hasSession: boolean; delivered?: boolean;
+  key: string; terminalId: string; status: DaemonAgentStatus; completionSeq: number | undefined; stateSeq: number | undefined; hasSession: boolean; delivered?: boolean;
 }>;
 /** `highestSeq` is the largest counter on any raw row of the list, including rows without a roster record. */
 export type ListContext = Readonly<{ highestSeq?: number | undefined; subscribed?: boolean }>;
@@ -43,6 +43,8 @@ export type ListedCompletions = Readonly<{ completed: ReadonlySet<string>; recov
 type AgentTurns = {
   completionSeq: number | undefined; stateSeq: number | undefined; status: DaemonAgentStatus; sawWorking: boolean; ranTurn: boolean;
   hasSession: boolean;
+  /** Absent on a restored row, which the checkpoint keeps without one. */
+  terminalId?: string;
   /** Loaded from the checkpoint and not yet compared with a delivered list. */
   restored: boolean;
 };
@@ -179,12 +181,14 @@ export class TurnCompletions {
 
   private applyRow(machine: MachineTurns, row: TurnRow, compareRestored: boolean): "live" | "recovered" | undefined {
     const agent = machine.agents.get(row.key);
-    if (agent === undefined) {
-      machine.agents.set(row.key, { completionSeq: row.completionSeq, stateSeq: row.stateSeq, status: row.status, sawWorking: working(row.status),
+    // A new terminal is a new process: a resume after a Herdr restart has finished nothing yet.
+    if (agent === undefined || (agent.terminalId !== undefined && agent.terminalId !== row.terminalId)) {
+      machine.agents.set(row.key, { terminalId: row.terminalId, completionSeq: row.completionSeq, stateSeq: row.stateSeq, status: row.status, sawWorking: working(row.status),
         ranTurn: row.hasSession && row.status === "working", hasSession: row.hasSession, restored: false });
       machine.dirty.add(row.key);
       return undefined;
     }
+    agent.terminalId = row.terminalId;
     const before = persisted(agent);
     const gainedSession = row.hasSession && !agent.hasSession;
     agent.hasSession = row.hasSession;

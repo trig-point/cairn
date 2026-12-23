@@ -172,6 +172,21 @@ void test("a lower value after a Herdr restart is a new baseline unless the lane
   } finally { live.close(); }
 });
 
+// Rows read from Herdr 0.9.5 around a restart. No list without the agent reaches the host here, so its turn row survives.
+void test("an agent that comes back in a new terminal sends no notice until it finishes a turn there", () => {
+  const live = world();
+  try {
+    live.list({ agent_status: "working", state_change_seq: 4 });
+    live.laneSource.close("daemon restarted"); live.laneSource.open(2);
+    const resumed = { terminal_id: "term-after-restart" };
+    live.list({ agent_status: "idle", state_change_seq: 1 }, resumed);
+    assert.deepEqual(live.texts(), []);
+    live.list({ agent_status: "working", state_change_seq: 2 }, resumed);
+    live.list({ agent_status: "done", completion_seq: 3, state_change_seq: 3 }, resumed);
+    assert.equal(live.texts().length, 1);
+  } finally { live.close(); }
+});
+
 void test("a reconnect to a Herdr 0.9.1 list without completion_seq reads the 0.9.1 fallback", () => {
   const live = world();
   try {

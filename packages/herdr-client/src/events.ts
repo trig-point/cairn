@@ -39,7 +39,7 @@ export function parseHerdrAgentAndPaneListResponses(
   });
 }
 
-export type ListedPane = Readonly<{ paneId: string; terminalId: string }>;
+export type ListedPane = Readonly<{ paneId: string; terminalId: string; cwd?: string; agent?: string; session?: DaemonAgentSession }>;
 
 /** Every pane of a pane.list response, or undefined if one lacks an ID: a partial list closes nothing. */
 export function parseHerdrListedPanes(input: unknown): readonly ListedPane[] | undefined {
@@ -49,7 +49,12 @@ export function parseHerdrListedPanes(input: unknown): readonly ListedPane[] | u
     const pane = asOptionalRecord(value);
     const paneId = pane?.pane_id;
     const terminalId = pane?.terminal_id;
-    return typeof paneId === "string" && typeof terminalId === "string" ? [{ paneId, terminalId }] : [];
+    if (typeof paneId !== "string" || typeof terminalId !== "string") return [];
+    const cwd = optionalString(pane?.cwd, "pane.list cwd");
+    const agent = optionalString(pane?.agent, "pane.list agent");
+    const session = parseAgentSession(pane?.agent_session);
+    return [{ paneId, terminalId, ...(cwd === undefined ? {} : { cwd }), ...(agent === undefined ? {} : { agent }),
+      ...(session === null ? {} : { session }) }];
   });
   return listed.length === panes.length ? listed : undefined;
 }

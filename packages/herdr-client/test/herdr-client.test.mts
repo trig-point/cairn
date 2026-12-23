@@ -464,9 +464,22 @@ void test("a pane list gives every pane's IDs, or nothing when one is missing", 
     { result: { panes: Record<string, unknown>[] } };
   const ids = captured.result.panes.map((pane) => ({ paneId: pane.pane_id, terminalId: pane.terminal_id }));
   assert.ok(ids.length > 1);
-  assert.deepEqual(parseHerdrListedPanes(captured), ids);
+  assert.deepEqual(parseHerdrListedPanes(captured)?.map(({ paneId, terminalId }) => ({ paneId, terminalId })), ids);
   delete captured.result.panes[1]!.terminal_id;
   assert.equal(parseHerdrListedPanes(captured), undefined);
+});
+
+// Panes as Herdr 0.9.5 listed them after a restart with its own resume off: one with a saved session, one without.
+void test("a pane list gives each pane's folder, agent and session where Herdr lists them", () => {
+  const session = { agent: "claude", kind: "id", source: "herdr:claude", value: "11111111-2222-4333-8444-555555555555" };
+  const restored = { pane_id: "w1:p1", terminal_id: "term_6634eaeabb34f1", cwd: "/work/one", agent_status: "unknown", agent_session: session };
+  const running = { ...restored, pane_id: "w2:p1", terminal_id: "term_6634eadd29d391", agent: "claude" };
+  const bare = { pane_id: "w3:p1", terminal_id: "term_6634eaeabcb5e2", agent_status: "unknown" };
+  assert.deepEqual(parseHerdrListedPanes({ result: { panes: [restored, running, bare] } }), [
+    { paneId: "w1:p1", terminalId: "term_6634eaeabb34f1", cwd: "/work/one", session },
+    { paneId: "w2:p1", terminalId: "term_6634eadd29d391", cwd: "/work/one", agent: "claude", session },
+    { paneId: "w3:p1", terminalId: "term_6634eaeabcb5e2" },
+  ]);
 });
 
 void test("the internal event stream receiver dispatches acknowledgement, blank line, and event in one chunk", () => {

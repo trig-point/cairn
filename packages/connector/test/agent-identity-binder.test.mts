@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -405,6 +405,8 @@ const paneOf = (paneId = "w1:p1", terminalId = "term-1") => ({ paneId, terminalI
 const sessionless = { ...agent("term-1", "w1:p1", "claude", undefined), cwd: FOLDER };
 const movedTo = (cwd: string): Step => ({ list: [{ ...running(), cwd }] });
 
+const statusNow = (agent_status: RawAgentSnapshot["agent_status"]): Step => ({ list: [{ ...running(), agent_status }] });
+
 type Step =
   | Readonly<{ list: readonly RawAgentSnapshot[]; panes?: readonly ReturnType<typeof paneOf>[] | null }>
   | Readonly<{ wait: number }>
@@ -421,6 +423,10 @@ type Row = Readonly<{
   name: string;
   steps: readonly Step[];
   marks: readonly (string | undefined)[];
+  /** The first record's stored mark and pane, read after the last step. */
+  first?: Readonly<{ working?: boolean; otherSession?: true; pane?: string }>;
+  /** How often the store file changed after the first list was written. */
+  rewrites?: number;
   stored?: readonly Record<string, unknown>[];
 }>;
 
@@ -490,7 +496,34 @@ const ROWS: readonly Row[] = [
     stored: [{ lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" }], steps: [...goneFor(60_000)], marks: [undefined] },
   { name: "a malformed mark is dropped alone and the next list writes it again",
     stored: [{ attached: { cwd: 7 } }], steps: [SEEN], marks: [FOLDER] },
+  { name: "a marked agent listed working says so", steps: [SEEN, statusNow("working")], marks: [FOLDER], first: { working: true, pane: "w1:p1" } },
+  { name: "a marked agent waiting at a prompt reads as working", steps: [SEEN, statusNow("blocked")], marks: [FOLDER], first: { working: true, pane: "w1:p1" } },
+  { name: "a finished turn reads as not working", steps: [statusNow("working"), statusNow("done")], marks: [FOLDER], first: { working: false, pane: "w1:p1" } },
+  { name: "an unchanged working state writes nothing", steps: [statusNow("working"), statusNow("working"), statusNow("working")],
+    marks: [FOLDER], first: { working: true, pane: "w1:p1" }, rewrites: 0 },
+  { name: "a list without a whole pane list writes no working state", steps: [SEEN, { list: [{ ...running(), agent_status: "working" }], panes: null }],
+    marks: [FOLDER], first: { working: false, pane: "w1:p1" }, rewrites: 0 },
+  { name: "a pane moved after an unfollowed session change takes its mark along",
+    steps: [SEEN, { list: [running("term-1", "w2:p1", UNFOLLOWED_SESSION)], panes: [paneOf("w2:p1", "term-1")] }],
+    marks: [FOLDER], first: { working: false, otherSession: true, pane: "w2:p1" } },
+  { name: "another session in the marked terminal is noted and outlasts that agent",
+    steps: [SEEN, { list: [running("term-1", "w1:p1", UNFOLLOWED_SESSION)] }, GONE],
+    marks: [FOLDER], first: { working: false, otherSession: true, pane: "w1:p1" } },
+  { name: "the record's own session listed again clears the note",
+    steps: [SEEN, { list: [running("term-1", "w1:p1", UNFOLLOWED_SESSION)] }, SEEN], marks: [FOLDER], first: { working: false, pane: "w1:p1" } },
+  { name: "a sessionless listing in the marked terminal notes nothing", steps: [SEEN, { list: [sessionless] }],
+    marks: [FOLDER], first: { working: false, pane: "w1:p1" } },
 ];
+
+void test("a session change the record follows is not noted as another session", () => {
+  const process = { pid: 4242, startedAtMs: 1_000 };
+  const followed = record(CLAUDE_ID, "claude", CLAUDE_SESSION, { ...marked, launchTerminalId: "term-1", launchProcess: process });
+  const { attachments, sessionRotations: rotations } = stampFeedEvent({ event: "agent.list", agents: [running("term-1", "w1:p1", UNFOLLOWED_SESSION)] },
+    { kind: "ok", records: [followed] }, "default", () => ({ process, listedSession: UNFOLLOWED_SESSION }),
+    { panes: [paneOf()], counts: { since: new Map() }, nowMs: 0 });
+  assert.equal(rotations.length, 1);
+  assert.deepEqual(attachments, []);
+});
 
 for (const row of ROWS) {
   void test(`attached mark: ${row.name}`, { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
@@ -545,6 +578,8 @@ for (const row of ROWS) {
       },
       "mend-store": async () => await writeFile(path, mended),
     };
+    let written: number | undefined;
+    let rewrites = 0;
     for (const step of row.steps) {
       if (step === "stop") await connector.stop();
       else if (step === "status-event") {
@@ -567,6 +602,10 @@ for (const row of ROWS) {
         connector.panesListed(step.panes === null ? undefined : step.panes ?? [paneOf()]);
         listener({ event: "agent.list", agents: step.list });
         if (held === undefined) await hintWriter.idle();
+        // Every write replaces the file, so a new inode is a write even when the bytes match.
+        const { ino } = await stat(path);
+        if (written !== undefined && ino !== written) rewrites += 1;
+        written = ino;
       }
     }
 
@@ -574,5 +613,11 @@ for (const row of ROWS) {
     assert.ok(after.kind === "ok");
     assert.deepEqual(after.records.map((entry) => entry.attached?.cwd), row.marks);
     assert.equal((await readFile(path, "utf8")).includes('"cwd": 7'), false);
+    if (row.first !== undefined) {
+      const [entry] = after.records;
+      assert.deepEqual({ working: entry?.attached?.working, ...(entry?.attached?.otherSession === undefined ? {} : { otherSession: true }),
+        pane: entry?.lastBoundPaneId }, row.first);
+    }
+    if (row.rewrites !== undefined) assert.equal(rewrites, row.rewrites);
   });
 }
