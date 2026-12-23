@@ -419,9 +419,11 @@ void test("a repository never read stays not read when the lookup fails or finds
   }
 });
 
-void test("an open pull request is looked up again after five minutes and others after the stale time", async context => {
-  for (const [pulls, wait] of [[found({ open: pull(3) }), MAP_OPEN_PULL_MS], [found({ closed: pull(1) }), MAP_STALE_MS]] as const) {
-    const { remote, looked } = await setup(context);
+void test("an open pull request or a current lane is looked up again after five minutes and others after the stale time", async context => {
+  for (const [pulls, wait, lane] of [[found({ open: pull(3) }), MAP_OPEN_PULL_MS, undefined], [found({ closed: pull(1) }), MAP_STALE_MS, undefined],
+    [found({ closed: pull(1) }), MAP_OPEN_PULL_MS, "Drafting map"]] as const) {
+    const { maps, remote, looked } = await setup(context);
+    maps.useOnboardingStarts({ isStarting: () => false, laneStep: () => lane, lastFailure: () => undefined });
     remote.pulls = pulls;
     await looked(0);
     await looked(wait - 1);
@@ -583,6 +585,39 @@ void test("the first failure of a run is reported, and again after a success", a
   say("missing");
   await looked();
   assert.deepEqual(remote.reported, [first, `${could}missing`]);
+});
+
+void test("a running start wins over an open pull request, and the current lane only over a closed one", async context => {
+  const { maps, remote, row, looked, refreshed } = await setup(context);
+  const startFailure = { code: "start-failed", message: "The lane did not start" };
+  const starts = { isStarting: () => true, laneStep: (_names: readonly string[], newest: number | null) => newest === 4 ? "Lane waiting" : undefined, lastFailure: () => startFailure };
+  maps.useOnboardingStarts(starts);
+  remote.files = {};
+  remote.pulls = found({ open: pull(4), closed: pull(3) });
+  assert.deepEqual((await looked(0)).onboarding, { state: "onboarding", step: "Starting lane" });
+  starts.isStarting = () => false;
+  assert.deepEqual((await row()).onboarding, { state: "onboarding", step: "Pull request open", pullRequest: pull(4) });
+  remote.pulls = found({ closed: pull(4) });
+  const current = await looked();
+  assert.deepEqual([current.onboarding, current.startFailure], [{ state: "onboarding", step: "Lane waiting" }, startFailure]);
+  remote.pulls = found({ closed: pull(5) });
+  assert.equal((await looked()).closedPullRequest, pull(5));
+  starts.isStarting = () => true;
+  remote.files = goodFiles();
+  const accepted = (await refreshed()).row;
+  assert.deepEqual([accepted.onboarding, accepted.startFailure], [{ state: "onboarded" }, undefined]);
+});
+
+void test("a start's check reads a map that merged after its first read", async context => {
+  const { store, source, remote, diagnostics } = await setup(context);
+  remote.files = {};
+  const maps = new RepositoryMaps({ store, diagnostics, source: { ...source, pulls: (_owner, repositories) => {
+    remote.files = goodFiles();
+    remote.commit = SECOND;
+    return Promise.resolve(repositories.map(() => found({ merged: pull(2) })));
+  } } });
+  assert.deepEqual(await maps.checkForStart(REPOSITORY), { kind: "refused", code: "map-accepted" });
+  await maps.settled();
 });
 
 const MOVED = "new-owner/repo";

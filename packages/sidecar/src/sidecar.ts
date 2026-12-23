@@ -4,7 +4,8 @@ import { keepBrowserSocketAlive } from "./browser-socket-keepalive.ts";
 import { createLaneTemplatesHandler } from "./lane-templates.ts";
 import { createProviderSettingsHandler, type ProviderSettingsPaths } from "./provider-settings.ts";
 import { createLinearTeamKeysHandler } from "./linear-team-keys.ts";
-import { createRepositoryLayoutHandler, createRepositoryMapHandler, type RepositoryLayoutSave, type RepositoryMapRead } from "./architecture-map-route.ts";
+import { createRepositoryLayoutHandler, createRepositoryMapHandler, createRepositoryOnboardingHandler, type RepositoryLayoutSave, type RepositoryMapRead } from "./architecture-map-route.ts";
+import type { OnboardingStarts } from "./architecture-onboarding.ts";
 import { createRepositoryListHandler, type RepositoryRecordRead } from "./architecture-repositories.ts";
 import { createCommitHandler, type CommitRoute } from "./github-commit-lookup.ts";
 import { createPullRequestHandler, type PullRequestRoute } from "./github-pull-request-lookup.ts";
@@ -136,6 +137,8 @@ export type StartSidecarOptions = Readonly<{
   readRepositories?: RepositoryRecordRead | undefined;
   readRepositoryMap?: RepositoryMapRead | undefined;
   saveRepositoryLayout?: RepositoryLayoutSave | undefined;
+  /** Without it, the onboarding routes answer that onboarding is not available. */
+  onboardingStarts?: Pick<OnboardingStarts, "start" | "release"> | undefined;
   linearTickets?: TicketRoute | undefined;
   githubPullRequests?: PullRequestRoute | undefined;
   githubCommits?: CommitRoute | undefined;
@@ -182,6 +185,7 @@ export async function startSidecar(
     : createRepositoryMapHandler(validatedConfig, options.readRepositoryMap, accessVerifier, message => process.stderr.write(`${message}\n`));
   const repositoryLayout = options.saveRepositoryLayout === undefined ? undefined
     : createRepositoryLayoutHandler(validatedConfig, options.saveRepositoryLayout, accessVerifier, message => process.stderr.write(`${message}\n`));
+  const repositoryOnboarding = createRepositoryOnboardingHandler(validatedConfig, options.onboardingStarts, accessVerifier, message => process.stderr.write(`${message}\n`));
   const linearTickets = options.linearTickets === undefined ? undefined
     : createLinearTicketHandler(validatedConfig, options.linearTickets, accessVerifier);
   const pullRequests = options.githubPullRequests === undefined ? undefined
@@ -245,6 +249,7 @@ export async function startSidecar(
     if (repositories?.(request, response) === true) return;
     if (repositoryMap?.(request, response) === true) return;
     if (repositoryLayout?.(request, response) === true) return;
+    if (repositoryOnboarding(request, response)) return;
     if (linearTickets?.(request, response) === true) return;
     if (pullRequests?.(request, response) === true) return;
     if (commits?.(request, response) === true) return;
