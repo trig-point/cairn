@@ -556,8 +556,8 @@ const cutLines = (page: Page) => openBox(page).evaluate((root: HTMLElement) => {
 const LONG_MESSAGE = "Keep every page of a long ordered list in one place, and say which page is missing when one of them cannot be read";
 
 /** A second font whose letters need more room than the usual ones: its box is one and a half times its size. */
-async function useTallFont(page: Page): Promise<void> {
-  await page.addStyleTag({ content: '@font-face { font-family: tall; src: local("DejaVu Sans"), local("Liberation Sans"), local("Arial"); ascent-override: 115%; descent-override: 35%; } :root { --font-sans: tall !important; } body { font-family: tall !important; }' });
+async function useTallFont(page: Page, width = 100): Promise<void> {
+  await page.addStyleTag({ content: `@font-face { font-family: tall; src: local("DejaVu Sans"), local("Liberation Sans"), local("Arial"); ascent-override: 115%; descent-override: 35%; size-adjust: ${String(width)}%; } :root { --font-sans: tall !important; } body { font-family: tall !important; }` });
   assert.equal(await page.evaluate(async () => (await document.fonts.load("16px tall")).length), 1);
 }
 
@@ -655,4 +655,7 @@ void test("a long repository is cut before the pull request's number", () => mou
     await setZoom(page, zoom);
     assert.deepEqual(await rowFaults(page), [], `320 px wide at ${zoom}`);
   }
+  // A font this much wider leaves the age wider than the row.
+  await useTallFont(page, 135);
+  assert.deepEqual(await rowFaults(page), [], "320 px wide, a wider font, at 1.5");
 }, GITHUB_MESSAGE, LONG_REPOSITORY));

@@ -122,11 +122,11 @@ export function CompactHoverBox({ kind, reference, view, href }: HoverBoxProps &
         <span className="flex min-w-0 flex-1 basis-[11ch] items-center gap-1.5">
           <ReferenceText className="py-0.5 underline underline-offset-2" reference={reference} tail="-ml-1.5" />
         </span>
-        {view.state === "fresh" ? <span className="ml-auto shrink-0 pl-2 tabular-nums" data-hover-age>Fetched {view.facts.age} ago</span> : null}
+        {view.state === "fresh" ? <span className="ml-auto min-w-0 whitespace-normal pl-2 text-right tabular-nums" data-hover-age>Fetched {view.facts.age} ago</span> : null}
         {view.state === "stale" ? (
-          <span className="ml-auto flex shrink-0 items-center gap-1 pl-2 font-semibold tabular-nums text-caution" data-hover-age>
+          <span className="ml-auto flex min-w-0 items-center gap-1 whitespace-normal pl-2 text-right font-semibold tabular-nums text-caution" data-hover-age>
             <TriangleAlert aria-hidden="true" className={SMALL_ICON} />
-            {view.facts.age} old, refresh failed
+            <span>{view.facts.age} old, refresh failed</span>
           </span>
         ) : null}
         {view.state === "loading" ? <span className="ml-auto shrink-0 pl-2">{view.notice}</span> : null}
