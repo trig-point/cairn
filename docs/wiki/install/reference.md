@@ -397,9 +397,11 @@ There is no local telemetry spool.
 
 Downgrade the members before the host. A newer connector may not connect to an older host.
 
-On a member, run the older release's installer. It moves the services, the `cairn` command, and the Claude Code and Codex registrations back.
+On a member, run the older release's installer. It moves back the services, the `cairn` command, and the registrations of the agents in your saved answers.
 
-1. Find the older release's SHA: on an updated machine, pick the `cairn-<SHA>` folder whose SHA `cairn --version` does not show. Look in `.local/share/cairn/tools/releases` under your home folder on macOS, or `%LOCALAPPDATA%\Cairn\tools\releases` on Windows.
+1. Find the older release's SHA. Each release on the machine is a `cairn-<SHA>` folder in `.local/share/cairn/tools/releases` under your home folder on macOS, or `%LOCALAPPDATA%\Cairn\tools\releases` on Windows. Run `cairn --version`:
+   - If the last update finished, it shows the release you are leaving. Take the newest of the other folders.
+   - If the last update stopped partway, it still shows the older release. Take that SHA.
 2. From your installer bundle folder, run one of these. Any newer bundle works, with no download while the older release's folder is on the machine. If you have no bundle, get one from the [downloads page](#bootstrap-downloads).
 
    macOS:
@@ -408,14 +410,14 @@ On a member, run the older release's installer. It moves the services, the `cair
    sh install.sh --downloads "$(cat scripts/bootstrap-downloads-url.txt)" --ref <SHA>
    ```
 
-   Windows:
+   Windows, in a non-elevated PowerShell window:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\install.ps1 --downloads (Get-Content scripts\bootstrap-downloads-url.txt) --ref <SHA>
    ```
 
 3. Confirm your saved answers. If it stops because herdr would restart, which ends its panes, rerun with `--restart-herdr` once your agents can stop.
-4. If it stops with `Cannot validate installed config.`, copy the backup the update saved over `config.json`, then rerun. The update printed its path as `Saved previous config: <path>`.
+4. If it stops with `Cannot validate installed config.`, copy the backup the update saved over `config.json`, then rerun. It is the newest `config.json.<UTC time>.<id>.member-backup` in the same folder.
 5. Open a new terminal and run `cairn --version`. It shows the older release's SHA. If it still shows the newer one, setup did not finish.
 
 Config backups hold the same secrets as the config. Uninstall removes them.
