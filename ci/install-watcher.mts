@@ -317,8 +317,7 @@ const failureReasons = new Map([
 ]);
 
 function alertMessage(slot: Slot, result: Final): string {
-  const older = slot.newestWithoutBuild ? ", newest main has no build" : "";
-  if (result.outcome === "passed") return `Install check recovered${older}`;
+  if (result.outcome === "passed") return "Install check recovered";
   const stage = !result.stage ? (slot.run ? "before the first stage" : "before the run")
     : result.stage === "before the first stage" ? result.stage : `at ${result.stage}`;
   const reason = result.errorCode === dispatchRefused ? "dispatch refused"
@@ -326,13 +325,13 @@ function alertMessage(slot: Slot, result: Final): string {
     : result.outcome === "failed" ? failureReasons.get(result.errorCode ?? "") ?? "see the run"
     : "check" in result && result.check ? `${result.check} proof missing` : "stage proof missing";
   const outcome = result.outcome === "failed" ? "Failed" : result.outcome === "missing" ? "Missing" : "Not tested";
-  return `${outcome} ${stage} (${reason})${older}`;
+  return `${outcome} ${stage} (${reason})`;
 }
 
 function installAlert(slot: Slot, platform: InstallPlatform, result: Final): NotificationPublish {
   const name = platform === "macos" ? "macOS" : "Windows";
   return {
-    title: `${name} Install, ${slot.date}`, message: alertMessage(slot, result),
+    title: `${name} Install, ${slot.date}`, message: `${alertMessage(slot, result)}${slot.newestWithoutBuild ? ", newest main has no build" : ""}`,
     click: `${BACKUP_GITHUB_HTTPS_ORIGIN}/${runRepository}/actions/${slot.run ? `runs/${slot.run.id}` : `workflows/${workflow}`}`,
   };
 }
