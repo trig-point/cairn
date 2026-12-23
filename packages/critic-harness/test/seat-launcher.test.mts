@@ -715,7 +715,7 @@ void test("a Codex seat at its account limit gives the same reason as a Claude s
   };
   assert.deepEqual(codexFailed("You’ve hit your usage limit. Try again at 3:05 PM."),
     { status: "unavailable", reason: "Account limit is used up, resets 3:05 PM" });
-  assert.deepEqual(codexFailed("You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 29th, 2026 9:00 AM."),
+  assert.deepEqual(codexFailed("You’ve hit your usage limit. To get more access now, send a request to your admin or try again at Dec 29th, 2026 9:00 AM."),
     { status: "unavailable", reason: "Account limit is used up, resets Dec 29th, 2026 9:00 AM" });
   assert.deepEqual(codexFailed("You’ve hit your usage limit. Try again later."),
     { status: "unavailable", reason: "Account limit is used up" });
@@ -739,10 +739,10 @@ void test("a Claude seat that fails without a result names how it exited", () =>
 void test("a gateway seat that throws says so, or names the exit code it already has", async () => {
   const launch = { command: process.execPath, args: ["-e", "console.log('row'); process.exit(3)"], cwd: tmpdir(), env: process.env };
   const unread = { record(): void { throw new Error("unreadable row"); }, finish: (): never => assert.fail("finish must not run") };
-  const refused = await runGatewayReview(launch, new AbortController().signal, async () => { throw new Error("admission refused"); }, unread);
+  const refused = await runGatewayReview(launch, new AbortController().signal, () => Promise.reject(new Error("admission refused")), unread);
   assert.deepEqual(refused.outcome, { status: "harness_error", reason: "CLI seat reported a failure (the run threw an exception)" });
   if (process.platform === "win32") return;
-  const exited = await runGatewayReview(launch, new AbortController().signal, async start => await start(() => {}), unread);
+  const exited = await runGatewayReview(launch, new AbortController().signal, start => Promise.resolve(start(() => undefined)), unread);
   assert.deepEqual(exited.outcome, { status: "harness_error", reason: "CLI seat reported a failure (exit code 3)" });
 });
 

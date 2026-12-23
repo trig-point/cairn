@@ -45,7 +45,8 @@ function limitReason(message: string): string {
 
 interface ClaudeFailure { readonly status: number | null; readonly message: string }
 
-function claudeFailure(event: Json): ClaudeFailure {
+function claudeFailure(event: Json): ClaudeFailure | undefined {
+  if (event.is_error === false) return undefined;
   return { status: count(event.api_error_status), message: typeof event.result === "string" ? event.result : "" };
 }
 
@@ -59,6 +60,11 @@ function unavailable(diagnostic: string, typedMuse: boolean, claude?: ClaudeFail
     return { status: typedMuse ? "signed_out" : "unavailable", reason: "CLI subscription login unavailable" };
   }
   return undefined;
+}
+
+function genericFailure(claude: ClaudeFailure | undefined, code: number | null): SeatOutcome {
+  const status = claude?.status ?? null;
+  return { status: "harness_error", reason: seatFailureReason(status === null ? code : `API status ${status}`) };
 }
 
 function noReview(reason: string): SeatOutcome {
@@ -350,7 +356,7 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
           failed = event.is_error !== false;
           if (failed) failure = typeof event.result === "string" && /^Not logged in(?: · Please run \/login)?[.!]?$/iu.test(event.result.trim())
             ? "Not logged in" : JSON.stringify(event.errors ?? []);
-          apiFailure = failed ? claudeFailure(event) : undefined;
+          apiFailure = claudeFailure(event);
           break;
         case "muse": readMuse(event); break;
       }
@@ -374,8 +380,7 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
           return { status: "config_error", reason: "CLI rejected the seat configuration", usage: null };
         }
         markCodexStreamReset(exit);
-        const apiStatus = apiFailure?.status ?? null;
-        return { status: "harness_error", reason: seatFailureReason(apiStatus === null ? exit.code : `API status ${apiStatus}`) };
+        return genericFailure(apiFailure, exit.code);
       }
       if (malformed) return { status: "harness_error", reason: "CLI emitted malformed JSON events" };
       if (exit.droppedRow && (cli === "muse" || !terminal)) {
