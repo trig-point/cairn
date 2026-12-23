@@ -268,12 +268,18 @@ async function pinnedCommits(options: PanelOptions): Promise<Commits> {
     base: await resolve(() => resolveBase(git, baseRef)) };
 }
 
-async function confirmPinnedCheckout(options: PanelOptions, context: { head: string; baseRef: string } | null): Promise<void> {
+// Seats review the pinned base commit, so a fetch that moves the base ref changes nothing: only HEAD and cleanliness matter here.
+async function confirmPinnedCheckout(options: PanelOptions, context: { head: string } | null, reviews: string): Promise<void> {
   if (options.expectedHead === undefined || context === null) return;
-  const confirmed = await pinnedCommits(options);
-  if (confirmed.head !== context.head || confirmed.base !== context.baseRef) {
-    throw new Error("Review checkout changed during the run");
+  let problem = "Review checkout changed during the run";
+  try {
+    const repo = realpathSync.native(options.repo);
+    const snapshot = await checkoutSnapshot(repo, reviewGit(repo));
+    if (snapshot.treeClean && snapshot.headSha === context.head) return;
+  } catch (error) {
+    problem = `Review checkout could not be read after the run: ${error instanceof Error ? error.message : String(error)}`;
   }
+  throw new Error(`${problem}; finished reviews are in ${reviews}`);
 }
 
 function requestFingerprint(options: PanelOptions, prompt: string, billing: Billing["requested"] | undefined,
@@ -464,7 +470,8 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   }): Promise<PanelRun> {
   const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory } = execution;
   const { manifest, runDir, sidecarDir } = prepareRun(options, runId, isolated);
-  const finalize = (terminal: ReviewRunTerminalStatus) => finishReviewRunManifest(runDir, manifest, terminal);
+  let recorded = manifest;
+  const finalize = (terminal: ReviewRunTerminalStatus) => finishReviewRunManifest(runDir, recorded, terminal);
   const started = performance.now();
   const signal = AbortSignal.any([budget, abort.signal]);
   const windows = process.platform === "win32";
@@ -490,14 +497,16 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       const repo = realpathSync.native(options.repo);
       git = reviewGit(repo, preparationGate && { signal, gate: preparationGate });
       snapshot = await checkoutSnapshot(repo, git);
-      baseCommit = await resolveBase(git, baseRef);
+      // The base the request fingerprint names; the ref may have moved while this run was queued.
+      baseCommit = commits === undefined ? await resolveBase(git, baseRef) : commits.base ?? undefined;
     } catch { /* Missing checkout or base is recorded for every selected seat. */ }
-    // The fingerprint names these commits, so a checkout that moved while queued is not reviewed under it.
-    const moved = commits !== undefined && (snapshot?.headSha !== commits.head || baseCommit !== commits.base);
+    // The fingerprint names this HEAD, so a checkout that moved while queued is not reviewed under it.
+    const moved = commits !== undefined && snapshot?.headSha !== commits.head;
     const requiresCleanTree = isolated !== undefined || options.expectedHead !== undefined;
     const gitCommand = windows ? git?.command : undefined;
     const context = snapshot && baseCommit && !moved && (!requiresCleanTree || snapshot.treeClean)
       ? { repo: snapshot.repo, head: snapshot.headSha, baseRef: baseCommit, prompt, signal, ...(gitCommand && { gitCommand }) } : null;
+    if (context) recorded = { ...manifest, baseCommit: context.baseRef };
     const seatTools = windows ? { tools: undefined, warnings: ["Optional review tools are unavailable on Windows"] }
       : await defaultSeatTools(context?.repo, !calibration);
     const rules = readSharedRules(!calibration);
@@ -548,7 +557,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       if (result.status === "rejected") throw result.reason;
       return result.value;
     });
-    await confirmPinnedCheckout(options, context);
+    await confirmPinnedCheckout(options, context, sidecarDir);
     const envelope = buildPanelEnvelope(results, {
       ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,
       sidecarErrors, toolCapability: options.toolCapability, ...(options.finalDisposition ? { finalDisposition: options.finalDisposition } : {}),
