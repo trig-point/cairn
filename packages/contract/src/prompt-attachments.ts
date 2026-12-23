@@ -20,7 +20,13 @@ export const ATTACHMENT_PROMPT_DEADLINE_MILLISECONDS = 45_000;
  */
 export const MAX_CLIENT_FRAME_BYTES = 100 * 1024 * 1024;
 
-export type PromptImageType = "png" | "jpeg";
+export const PROMPT_IMAGE_TYPES = ["png", "jpeg"] as const;
+export type PromptImageType = (typeof PROMPT_IMAGE_TYPES)[number];
+/** Kept: the host can serve it. Gone: it was kept and made room for a newer one. Not kept: the host never had it. */
+export const SENT_IMAGE_STATES = ["kept", "gone", "not-kept"] as const;
+export type SentImage = Readonly<{ id: string; type: PromptImageType; sizeBytes: number; state: (typeof SENT_IMAGE_STATES)[number] }>;
+/** The host route that serves one kept image to the operator's browser; the image ID follows it. */
+export const SENT_IMAGE_PATH_PREFIX = "/api/sent-images/";
 export type EncodedPromptAttachment = Readonly<{ data: string }>;
 export type PromptAttachmentProblem = "count" | "type" | "image-size" | "total-size" | "encoding";
 

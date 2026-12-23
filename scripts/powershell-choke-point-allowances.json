@@ -2534,6 +2534,9 @@
     "packages/sidecar/src/credential-vault.ts#linearConnectionsVault": {
       "reason": "linearConnectionsVault starts PowerShell inside and hands callers data only"
     },
+    "packages/sidecar/src/sent-images.ts#SentImageStore": {
+      "reason": "SentImageStore starts PowerShell inside and hands callers data only"
+    },
     "scripts/bootstrap-tools.mts#nativeRun": {
       "reason": "nativeRun starts PowerShell inside and hands callers data only"
     },
@@ -3247,6 +3250,10 @@
     "packages/sidecar/src/provider-settings.ts": {
       "count": 5,
       "reason": "createWindowsConfigWriteOperations in saveMode; saveMode in serve; serve in createProviderSettingsHandler; takePrivateRunLock in saveMode; withSharedPowerShell in serve"
+    },
+    "packages/sidecar/src/sent-images.ts": {
+      "count": 1,
+      "reason": "securePrivateDirectory in #openFolder"
     },
     "packages/sidecar/src/sidecar.ts": {
       "count": 1,
