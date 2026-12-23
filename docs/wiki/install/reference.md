@@ -228,8 +228,8 @@ Removing a kind needs `--overwrite`. For `claude` or `codex`, the installer leav
 balancer container as it is and names each one it left. A running container keeps running, and keeps
 its account volume.
 
-Removing `gemini` deletes its container, its volume, your Google keys and every machine's access to
-Gemini. If the removal stops partway, run the same install again to finish it.
+Removing `gemini` deletes its container, its volume, your Google keys and Gemini access for every
+machine. If the removal stops partway, run the same install again to finish it.
 
 If a member has an agent kind installed that the gateway doesn't run, agents of that kind refuse
 to start before anything launches on the member. The member install prints
