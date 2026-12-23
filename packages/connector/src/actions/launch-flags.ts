@@ -248,6 +248,20 @@ export function codexCorpusMcpFlags(
   return { accepted: true, flags };
 }
 
+/**
+ * Codex gives a session on its shared server that server's pane, so a Cairn start runs in a process of its
+ * own and names its pane. Only when its flags define Cairn's server: Codex exits on a setting for an undefined one.
+ * A TOML literal string cannot hold a quote, so such a pane is left out and Cairn's tools refuse by name.
+ */
+export function codexOwnPaneFlags(corpusFlags: readonly string[], paneId: string, profileStart: boolean) {
+  const server = `mcp_servers.${CORPUS_MCP_SERVER_NAME}`;
+  const definesServer = corpusFlags.some(flag => flag.startsWith(`${server}.command=`));
+  return {
+    process: definesServer || profileStart ? ["--no-daemon"] : [],
+    pane: definesServer && !paneId.includes("'") ? ["-c", `${server}.env.HERDR_PANE_ID='${paneId}'`] : [],
+  };
+}
+
 /** One server as `codex mcp list --json` names it. The list carries no disabled_tools key. */
 export type CodexMcpListing = Readonly<{ name: string; enabled: boolean }>;
 

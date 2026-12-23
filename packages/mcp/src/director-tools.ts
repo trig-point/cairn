@@ -27,7 +27,7 @@ const MAX_REPLY_BYTES = 256 * 1024;
 
 const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"no-pane-id": "This session has no Herdr pane ID; start or resume it through Cairn.",
-	"background-session": "This session has a Claude background session's environment, so its pane is not certain; start or resume it through Cairn.",
+	"background-session": "This session has a Claude background session's environment; start or resume it through Cairn.",
 	"not-configured": "This machine has no working Cairn connection.",
 	refused: "The host refused the request.",
 	"host-unreachable": "Could not reach the host, so nothing changed.",
