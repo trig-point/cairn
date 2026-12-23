@@ -47,7 +47,7 @@ const registration = (overrides: Record<string, unknown> = {}) =>
 /** Seeded cases commit thousands of reads, and each durable commit spends tens of milliseconds flushing on Windows (CAI-6129).
  * They check what the store reads back, not durability, so they skip macOS's full flush and keep the database in memory. */
 const SEEDED = { platform: process.platform === "darwin" ? "linux" : process.platform, databaseFactory: () => new DatabaseSync(":memory:") };
-function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: () => DirectorCheck } = {}) {
+function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; linearUpdatesPaused?: readonly string[]; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: () => DirectorCheck } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "tracked-work-read-"));
   const path = join(directory, "state.tracked-work");
   const opened = TrackedWorkStore.open(path, options);
@@ -60,7 +60,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
   const connections = options.connections ?? new Set(["linear"]);
   const diagnostics: unknown[] = [];
   const access: TrackedWorkAccess = {
-    store: () => (open ? store : undefined), policyFor: () => policy, refreshItem: (itemId) => refreshed.push(itemId), refreshInitiative: (initiativeId) => refreshedInitiatives.push(initiativeId), cancelItem: (itemId) => cancelled.push(itemId), ...(options.mergeReader === true ? { mergeReader: true } : {}),
+    store: () => (open ? store : undefined), policyFor: () => policy, refreshItem: (itemId) => refreshed.push(itemId), refreshInitiative: (initiativeId) => refreshedInitiatives.push(initiativeId), cancelItem: (itemId) => cancelled.push(itemId), ...(options.mergeReader === true ? { mergeReader: true } : {}), linearUpdatesPaused: () => options.linearUpdatesPaused ?? [],
     get connections() {
       return [...connections].map((connectionId) => ({ connectionId, ...(options.workspaces?.has(connectionId) ? { workspace: options.workspaces.get(connectionId)! } : {}) }));
     },
@@ -884,6 +884,17 @@ void test("CAI-5693: with one machine silent, the other machine's lane and owner
   assert.deepEqual([shown.orchestrator, shown.assigned], ["boss", [["CAI-1", "builder", "working"]]]);
   assert.deepEqual(shown.notSetUp.filter((section) => section === "lanes" || section === "assignments"), []);
   assert.deepEqual(selectedDetail(reply).page.notReporting, [{ machine: "linux-host", reason: "offline" }, { machine: "old", reason: "roster-not-sent" }]);
+});
+
+void test("the page and its summary name the connections whose webhook Linear turned off, sorted, and leave the list out when there are none", (t) => {
+  const request = JSON.stringify({ directors: { scope: "all" }, project: null });
+  const lists = (linearUpdatesPaused: readonly string[]) => {
+    const { call } = harness(t, { linearUpdatesPaused });
+    const page = call("tracked-work.page.get", request);
+    return [page.type === "tracked-work.page.snapshot" ? (JSON.parse(page.page) as object) : assert.fail(page.type), summaryOf(call("tracked-work.summary.get", request))]
+      .map((read) => "linearUpdatesPaused" in read ? read.linearUpdatesPaused : "left out");
+  };
+  assert.deepEqual([lists(["work", "personal"]), lists([])], [[["personal", "work"], ["personal", "work"]], ["left out", "left out"]]);
 });
 
 void test("CAI-5641: a completed ticket with a live lane enters the summary's members and still appears in the completed slice", (t) => {

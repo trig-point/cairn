@@ -1833,6 +1833,11 @@ export class SpawnHandler {
     if (failure.code === "stale-fence") {
       return await this.staleFenceStart(message, createdPane, requester, failure.message, dispatch);
     }
+    if (failure.code === "session-not-found") {
+      requester.onStartRefused?.(failure.code);
+      // The port wrote this sentence, request ID included, because only it reads the reason.
+      return await this.resumeRefusalWithPaneCleanup(message, createdPane, requester, failure.message, dispatch);
+    }
     const resumeLine = resumeRefusalLine(failure.code, message.nodeId);
     if (resumeLine !== undefined) {
       return await this.resumeRefusalWithPaneCleanup(message, createdPane, requester, withDispatchDetail(resumeLine, dispatch), dispatch);
@@ -2482,10 +2487,7 @@ function launchedWith({ model, effort }: Readonly<{ model?: unknown; effort?: un
 
 function resumeRefusalLine(code: string | undefined, nodeId: string): string | undefined {
   if (code === "resume-model-unknown") return "No saved model for this Codex session. Give a model.";
-  if (code === "session-live") {
-    return `Already open on ${nodeId}.`;
-  }
-  return code === "session-not-found" ? `Conversation not found on ${nodeId}.` : undefined;
+  return code === "session-live" ? `Already open on ${nodeId}.` : undefined;
 }
 
 function describeCloseFailure(

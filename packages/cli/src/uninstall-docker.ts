@@ -1,5 +1,5 @@
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
-import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
+import type { ModelGatewayContainerRecord } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { dockerWindowsPipeMissing } from "./uninstall-docker-windows.ts";
 
@@ -31,22 +31,28 @@ export function leftoverDockerLine(kind: "container" | "volume" | "image", name:
   return `Left Docker ${kind} ${name}: server unreachable.`;
 }
 
-export async function removeContainer(adapter: ModelGatewayDockerAdapter, resource: Extract<ModelGatewayInstallRecord["resources"][number], { kind: "container" }>,
-  print: (line: string) => void, problems: string[]): Promise<boolean> {
+export const foreignContainerLine = (name: string): string => `Left Docker container ${name}: not the container the install created.`;
+
+/** Whether the container under a recorded name is the recorded one; the uninstall and its preview both ask this. */
+export async function findRecordedContainer(adapter: ModelGatewayDockerAdapter, resource: ModelGatewayContainerRecord): Promise<Readonly<{ found: "ours"; id: string }> | Readonly<{ found: "absent" | "foreign" | "unchecked" }>> {
   const inspected = await adapter.run(["container", "inspect", "--format", "{{.Id}} {{.Config.Image}}", resource.name]);
   if (inspected.exitCode !== 0) {
     const listing = await adapter.run(["container", "ls", "--all", "--quiet", "--filter", `name=^${resource.name}$`]);
-    if (listing.exitCode === 0 && listing.stdout.trim() === "") { print(`Already absent: Docker container ${resource.name}.`); return true; }
-    problems.push(`Docker container ${resource.name} could not be inspected`);
-    return false;
+    return { found: listing.exitCode === 0 && listing.stdout.trim() === "" ? "absent" : "unchecked" };
   }
-  const [id, image] = inspected.stdout.trim().split(" ");
+  const [id = "", image] = inspected.stdout.trim().split(" ");
   const gemini = resource.image === MODEL_GATEWAY_IMAGES.gemini.repoDigest;
-  if (resource.containerId === undefined ? gemini || image !== resource.image : id !== resource.containerId) {
-    print(`Left Docker container ${resource.name}: not the container the install created.`);
-    return false;
-  }
-  const removed = await adapter.run(["container", "rm", "--force", gemini && id !== undefined ? id : resource.name]);
+  return (resource.containerId === undefined ? gemini || image !== resource.image : id !== resource.containerId) ? { found: "foreign" } : { found: "ours", id };
+}
+
+export async function removeContainer(adapter: ModelGatewayDockerAdapter, resource: ModelGatewayContainerRecord,
+  print: (line: string) => void, problems: string[]): Promise<boolean> {
+  const live = await findRecordedContainer(adapter, resource);
+  if (live.found === "absent") { print(`Already absent: Docker container ${resource.name}.`); return true; }
+  if (live.found === "unchecked") { problems.push(`Docker container ${resource.name} could not be inspected`); return false; }
+  if (live.found !== "ours") { print(foreignContainerLine(resource.name)); return false; }
+  // By the ID just checked: another container may take the name before the removal.
+  const removed = await adapter.run(["container", "rm", "--force", live.id]);
   if (removed.exitCode !== 0) { problems.push(`Docker container ${resource.name} removal failed`); return false; }
   print(`Removed Docker container ${resource.name}.`);
   return true;
