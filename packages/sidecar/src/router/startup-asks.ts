@@ -12,18 +12,18 @@ const SCREEN_LINES = 80;
 const NOT_READY = "Not ready after 2 minutes";
 
 // The ask names the screen and never quotes it: a screen can hold a key.
-const SCREEN_WORDS: Readonly<Record<string, string>> = {
-  "hooks-review": "Hooks need review",
-  "custom-api-key": "Asking about an API key",
-  "folder-trust": "Asking to trust its folder",
-  "agent-command-not-found": "Agent command not found",
-  "codex-sign-in": "Asking to sign in",
-  "claude-theme-selection": "Asking for a theme",
-  "claude-login": "Asking to sign in",
-  "claude-onboarding": "On its first-run screen",
-  "claude-welcome": "On its welcome screen",
-  "shell-prompt": "At a shell prompt",
-};
+const SCREEN_WORDS: ReadonlyMap<string, string> = new Map([
+  ["hooks-review", "Hooks need review"],
+  ["custom-api-key", "Asking about an API key"],
+  ["folder-trust", "Asking to trust its folder"],
+  ["agent-command-not-found", "Agent command not found"],
+  ["codex-sign-in", "Asking to sign in"],
+  ["claude-theme-selection", "Asking for a theme"],
+  ["claude-login", "Asking to sign in"],
+  ["claude-onboarding", "On its first-run screen"],
+  ["claude-welcome", "On its welcome screen"],
+  ["shell-prompt", "At a shell prompt"],
+]);
 
 type State = AttributedAgentStateMessage["message"];
 
@@ -57,6 +57,10 @@ const slowStart = (message: State): boolean => message.state === "starting" && t
 
 const ready = (message: State): boolean => message.inputReady === true
   || (message.sessionId != null && (message.state === "running" || message.state === "waiting"));
+
+/** Only a host with a fleet uplink watches for stuck starts. */
+export const startupAsksFor = (fleet: boolean, options: Options): StartupAsks | undefined =>
+  fleet ? new StartupAsks(options) : undefined;
 
 /**
  * One operator ask for each agent that stays stuck while starting, and its withdrawal once the agent
@@ -190,7 +194,7 @@ export class StartupAsks {
       const text = await this.options.readScreen(row.nodeId, row.message.paneId, SCREEN_LINES);
       if (readComposer(text) === "ready") return undefined;
       const code = startupClassifiers.find(classifier => classifier.matches(text))?.code;
-      return (code === undefined ? undefined : SCREEN_WORDS[code]) ?? NOT_READY;
+      return (code === undefined ? undefined : SCREEN_WORDS.get(code)) ?? NOT_READY;
     } catch (error: unknown) {
       this.options.onError(new Error("Start-up screen not read", { cause: error }));
       return "Screen not read";
