@@ -160,6 +160,11 @@ export class ScriptedFeedSource implements DaemonFeedSource {
     this.requireLifecycle().closed(reason);
   }
 
+  /** A newer connection taking over while the feed stays open: only its inventory session changes. */
+  public replaceConnection(sessionId: string): void {
+    this.requireLifecycle().inventorySession?.(sessionId);
+  }
+
   public emit(event: RawFeedEvent): void {
     const listener = this.eventListener;
     if (listener === undefined) {

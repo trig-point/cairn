@@ -4,7 +4,7 @@ import { agentKey, type AuthoritativeList, type FeedConsumer, type ListedLane, t
 import type { NoticeTarget, QueuedReport, ReportOutcome, ReportPrompts } from "./report-prompts.ts";
 
 type Options = Readonly<{
-  feed: Pick<FeedConsumer, "onAuthoritativeList" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "subscribe" | "locateOccurrence">;
+  feed: Pick<FeedConsumer, "onAuthoritativeList" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "subscribe" | "locateOccurrence" | "laneCountInventory">;
   reports: Pick<ReportPrompts, "onReportAttempts" | "submitNotice">;
   now?: (() => Date) | undefined;
   timer?: FenceReadinessTimer | undefined;
@@ -57,7 +57,7 @@ type Hold = {
 };
 type Cap = { parent: string | undefined; pending: boolean; windowEnd: number | undefined; suppressed: number; latestAt: Date | undefined; cancel: (() => void) | undefined };
 /** One stretch of `blocked`; a receipt changes only the block that sent its notice. */
-type Block = { since: number; told: string | undefined; sentAt: number; refused: boolean };
+type Block = { connection: string | null | undefined; since: number; told: string | undefined; sentAt: number; refused: boolean };
 type LaneState = {
   readonly key: string;
   readonly nodeId: string;
@@ -78,8 +78,8 @@ type Parent = { kind: "none" } | { kind: "wait" } | { kind: "found"; target: Not
  * feed's authoritative lists; reports count from the moment they are queued. A sidecar restart
  * mid-turn loses the queued-report mark, so that turn may get a notice despite its report.
  *
- * It also tells the parent when its lane waits at a prompt. A sidecar restart or a gap in the machine's
- * feed can repeat that notice, because what happened meanwhile is unknown and silence is worse.
+ * It also tells the parent when its lane waits at a prompt. A sidecar restart or a lost or replaced
+ * connection can repeat that notice, because what happened meanwhile is unknown and silence is worse.
  *
  * Everything here is runtime-only. The feed's turn checkpoint finds a turn that finished while the
  * sidecar was down, and its notice is timestamped when the first list after the restart showed it and does
@@ -116,8 +116,7 @@ export class LaneFinishedNotices {
       options.feed.onAuthoritativeList(list => this.listed(list)),
       options.feed.onRosterComplete(nodeId => this.rosterCompleted(nodeId)),
       options.feed.subscribe(({ nodeId, message }) => {
-        if (message.type === "agent.feed.status") { if (message.status === "feed-unavailable") this.gapOn(nodeId); }
-        else if (message.type !== "agent.gone") this.statusShown(nodeId, message.occurrenceId);
+        if (message.type !== "agent.feed.status" && message.type !== "agent.gone") this.statusShown(nodeId, message.occurrenceId);
       }),
       options.reports.onReportAttempts({ queued: report => this.queued(report), settled: (id, outcome, closing) => this.settled(id, outcome, closing) }),
     ];
@@ -147,10 +146,6 @@ export class LaneFinishedNotices {
     if (complete) for (const state of [...this.lanes.values()]) if (state.nodeId === nodeId && !listed.has(state.agent)) this.drop(state);
   }
 
-  private gapOn(nodeId: string): void {
-    for (const state of this.lanes.values()) if (state.nodeId === nodeId) state.blocked = undefined;
-  }
-
   private statusShown(nodeId: string, occurrenceId: string): void {
     const located = this.options.feed.locateOccurrence(nodeId, occurrenceId);
     const status = located?.agentStatus;
@@ -162,7 +157,10 @@ export class LaneFinishedNotices {
   private observeBlock(state: LaneState, { status, lane }: ListedTurn, at: number): void {
     if (status === "working" || status === "idle" || status === "done") state.blocked = undefined;
     if (status !== "blocked" || lane.sessionId == null) return;
-    const block = state.blocked ??= { since: at, told: undefined, sentAt: at, refused: false };
+    // A lost or replaced connection may have hidden an answered prompt and a new one.
+    const connection = this.options.feed.laneCountInventory().find(machine => machine.nodeId === state.nodeId)?.sessionId;
+    if (state.blocked?.connection !== connection) state.blocked = undefined;
+    const block = state.blocked ??= { connection, since: at, told: undefined, sentAt: at, refused: false };
     if (at - block.since < PROMPT_WAIT_MS) return;
     const parent = this.parentOf(lane);
     if (parent.kind !== "found") return;

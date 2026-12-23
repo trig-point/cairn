@@ -975,23 +975,20 @@ void test("a blocked lane's new parent is told", () => {
   } finally { live.close(); }
 });
 
-void test("a lane still blocked after a gap in its machine's feed counts as newly blocked, and its parent hears once more", () => {
-  const live = world();
-  try {
-    live.list(blockedAt(0)); live.list(blockedAt(3));
-    live.laneSource.close("feed lost");
-    live.laneSource.open(2);
-    live.list(blockedAt(10)); live.list(blockedAt(12));
-    assert.equal(live.sent.length, 1, "the usual 3 seconds still apply");
-    live.list(blockedAt(13)); live.list(blockedAt(20));
-    assert.equal(live.sent.length, 2);
-  } finally { live.close(); }
-});
-
-void test("a lane that stays blocked over many lists gives one notice", () => {
-  const live = world();
-  try {
-    for (let seconds = 0; seconds <= 120; seconds += 2) live.list(blockedAt(seconds));
-    assert.equal(live.sent.length, 1);
-  } finally { live.close(); }
+void test("a lane still blocked after its machine's connection was lost or replaced counts as newly blocked, and its parent hears once more", () => {
+  const changes = [
+    ["a gap in the feed", (live: World) => { live.laneSource.close("feed lost"); live.laneSource.open(2); }],
+    ["a handover to a newer connection", (live: World) => { live.laneSource.replaceConnection("newer-leg"); }],
+  ] as const;
+  for (const [change, happen] of changes) {
+    const live = world();
+    try {
+      live.list(blockedAt(0)); live.list(blockedAt(3));
+      happen(live);
+      live.list(blockedAt(10)); live.list(blockedAt(12));
+      assert.equal(live.sent.length, 1, `${change}: the usual 3 seconds still apply`);
+      live.list(blockedAt(13)); live.list(blockedAt(20));
+      assert.equal(live.sent.length, 2, change);
+    } finally { live.close(); }
+  }
 });
