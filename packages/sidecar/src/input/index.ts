@@ -45,8 +45,7 @@ import { codexPasteMarker, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
 import { readComposer } from "@cairn/connector";
 import { claudeFooterIndex } from "../claude-footer.ts";
-import type { SentImageRow } from "../sender-identity.ts";
-import type { SentImageStore } from "../sent-images.ts";
+import type { SentImageRow, SentImageStore } from "../sent-images.ts";
 import { PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
 import {
   LeaseRegistry,

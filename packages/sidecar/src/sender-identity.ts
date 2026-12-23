@@ -13,6 +13,7 @@ import { isLiveOperator } from "./access/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
+import { sentImageId, type KeptDelivery, type SentImageRow } from "./sent-images.ts";
 import { boundCairnAgentId, type IdentityRead, type StoredRoleRead } from "./start-placement.ts";
 
 export type AgentRoleRef = AgentParentLink["ref"];
@@ -21,9 +22,6 @@ export type TranscriptPageItem = TranscriptPageMessage["items"][number];
 export type TranscriptPageDirection = TranscriptReadMessage["direction"];
 type YouItem = Extract<TranscriptPageItem, { kind: "you" }>;
 type VerifiedHeader = Readonly<{ header: PromptSenderHeader; senderJson: string; images: readonly SentImage[] }>;
-/** One image of a delivery, numbered from 1 in the order it was sent. */
-export type SentImageRow = Readonly<{ number: number }> & Omit<SentImage, "id">;
-export type KeptDelivery = Readonly<{ deliveryId: string; sizeBytes: number }>;
 export type SenderIdentityStoreOptions = Readonly<{
   path: string; readDesignatedDirector?: (() => DirectorDesignation | null) | undefined;
   nowMs?: (() => number) | undefined; mintDeliveryId?: (() => string) | undefined;
@@ -77,8 +75,6 @@ function openDatabase(path: string): DatabaseSync {
     throw error;
   }
 }
-
-export const sentImageId = (deliveryId: string, number: number): string => `${deliveryId}-${String(number)}`;
 
 function inTransaction(db: DatabaseSync, write: () => void): void {
   db.exec("BEGIN IMMEDIATE");

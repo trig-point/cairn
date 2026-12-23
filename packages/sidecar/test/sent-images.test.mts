@@ -98,7 +98,7 @@ void test("a restart serves kept images, clears a cut-off save and marks an imag
 });
 
 type Reader = Readonly<{ access?: AccessVerificationOutcome; headers?: Record<string, string> }>;
-const operator = (expiresAt: number) => ({ kind: "identity", email: "operator@example.test", operatorAccess: { expiresAt } }) as unknown as AccessVerificationOutcome;
+const operator = (expiresAt: number) => ({ kind: "identity", email: "operator@cairn.invalid", operatorAccess: { expiresAt } }) as unknown as AccessVerificationOutcome;
 const BEARER = { authorization: `Bearer ${VALID_TOKEN}` };
 
 /** Asks the route over HTTP. With `access` the host sits behind Cloudflare Access; without it the token signs in. */
@@ -153,6 +153,6 @@ void test("every other reader gets one refusal that is the same for a kept and a
 void test("a sign-in that ends while the image is read gets the refusal, not the image", async (context) => {
   const access = { expiresAt: Infinity };
   const read = () => { access.expiresAt = 0; return Promise.resolve({ type: "png", bytes: Buffer.from("image") } as const); };
-  const verified = { kind: "identity", email: "operator@example.test", operatorAccess: access } as unknown as AccessVerificationOutcome;
+  const verified = { kind: "identity", email: "operator@cairn.invalid", operatorAccess: access } as unknown as AccessVerificationOutcome;
   assert.equal((await ask(context, { read }, `${FIRST}-1`, { access: verified })).status, 403);
 });

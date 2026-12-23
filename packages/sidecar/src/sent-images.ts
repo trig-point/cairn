@@ -1,8 +1,12 @@
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { MAX_PROMPT_ATTACHMENTS, promptImageTypeOf, type EncodedPromptAttachment, type PromptImageType } from "@cairn/contract";
+import { MAX_PROMPT_ATTACHMENTS, promptImageTypeOf, type EncodedPromptAttachment, type PromptImageType, type SentImage } from "@cairn/contract";
 import { securePrivateDirectory, type PrivateDirectoryOptions } from "@cairn/host-service";
-import { sentImageId, type SenderIdentityStore, type SentImageRow } from "./sender-identity.ts";
+
+/** One image of a delivery, numbered from 1 in the order it was sent. */
+export type SentImageRow = Readonly<{ number: number }> & Omit<SentImage, "id">;
+export type KeptDelivery = Readonly<{ deliveryId: string; sizeBytes: number }>;
+export const sentImageId = (deliveryId: string, number: number): string => `${deliveryId}-${String(number)}`;
 
 /** All kept images together; the oldest finished message makes room for a new one. */
 const SENT_IMAGES_LIMIT_BYTES = 2 * 1024 ** 3;
@@ -16,7 +20,8 @@ type SentImageFile = Readonly<{ path: string; bytes: Buffer }>;
 
 export type SentImageStoreOptions = Readonly<{
   directory: string;
-  index: Pick<SenderIdentityStore, "keptDeliveries" | "markImagesGone">;
+  /** The delivery records, which say whose images are kept, the oldest first. */
+  index: Readonly<{ keptDeliveries(): readonly KeptDelivery[]; markImagesGone(deliveryId: string): void }>;
   /** Node IDs of the machines whose images are never kept. */
   notKeptOn: readonly string[] | undefined;
   onDiagnostic: (message: string, error: unknown) => void;
