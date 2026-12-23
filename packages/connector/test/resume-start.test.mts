@@ -6,7 +6,7 @@ import test from "node:test";
 import { inspect } from "node:util";
 import fc from "fast-check";
 import { parseConnectorFrame, type ConnectorActionReplyFrame, type TrustSeedOutcome } from "@cairn/contract/fleet";
-import { HerdrDaemonClientError, type DaemonRequestOptions } from "@cairn/herdr-client";
+import { HerdrDaemonClientError, HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
 
 import {
   deleteAgentIdentity,
@@ -1812,42 +1812,75 @@ void test("a member upgrade takes no saved effort from a record saved without a 
   assert.deepEqual((await harness.records())[0]?.launchSettings, { model: "gpt-running", permissionMode: "default" });
 });
 
-const paneSettings = { model: "opus", effort: "high", permissionMode: "bypass" } as const;
+const paneSettings = { permissionMode: "bypass", model: "opus", effort: "high" } as const;
 
-/** `cairn lane resume` of a Claude conversation whose record holds these settings, in a pane at its shell. */
-async function resumeInItsPane(context: test.TestContext, machine: Parameters<typeof world>[1], saved: AgentIdentityRecord["launchSettings"]) {
+async function paneAtShell(context: test.TestContext, machine: Parameters<typeof world>[1]) {
   const harness = await world(context, { trustWorkspace: true, platform: "linux", ...machine });
   harness.daemon.cwd = harness.directory;
-  await recordAgentIdentity(harness.path, keptIdentity("claude", { ...previousPane,
-    ...(saved === undefined ? {} : { launchId: "launch-old", launchSettings: saved, ...(saved.permissionMode === "bypass" ? { permissionMode: "bypass" } : {}) }) }), []);
-  const resumed = harness.resume({ type: "session.resume", kind: "claude", name: "resume-claude", cwd: harness.directory,
+  return harness;
+}
+
+/** A pane at its shell whose Claude conversation has a record holding these settings. */
+async function paneWithRecord(context: test.TestContext, machine: Parameters<typeof world>[1], saved: AgentIdentityRecord["launchSettings"]) {
+  const harness = await paneAtShell(context, machine);
+  // In the store's own key order, so a record put back compares byte for byte.
+  const { agentKind, tuple, herdrSession, ...held } = keptIdentity("claude", { ...previousPane,
+    ...(saved === undefined ? {} : { launchId: "launch-old", launchSettings: saved, ...(saved.permissionMode === "bypass" ? { permissionMode: "bypass" } : {}) }) });
+  await recordAgentIdentity(harness.path, { agentKind, tuple, herdrSession, ...held }, []);
+  return harness;
+}
+
+/** `cairn lane resume` of that conversation. */
+function resumeInPane(harness: Awaited<ReturnType<typeof world>>) {
+  return harness.resume({ type: "session.resume", kind: "claude", name: "resume-claude", cwd: harness.directory,
     paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: SESSION }, 0);
-  return { harness, resumed };
 }
 
 void test("a resume in a pane starts in the recorded mode, model and effort and keeps them recorded", async (context) => {
   for (const [machine, login] of [[{ gatewayMember: "configured" }, "gateway"], [{ ownLogins: true }, "own logins"]] as const) {
-    const { harness, resumed } = await resumeInItsPane(context, { ...machine, allowBypass: true }, paneSettings);
-    assert.equal(await resumed, undefined, `${login}: ${harness.diagnostics.join("\n")}`);
+    const harness = await paneWithRecord(context, { ...machine, allowBypass: true }, paneSettings);
+    assert.equal(await resumeInPane(harness), undefined, `${login}: ${harness.diagnostics.join("\n")}`);
     const args = JSON.stringify(harness.daemon.starts[0]?.args ?? []);
     for (const flag of ['"--dangerously-skip-permissions"', '"--model","opus"', '"--effort","high"']) assert.ok(args.includes(flag), `${login}: ${args}`);
     assert.partialDeepStrictEqual((await harness.records())[0], { permissionMode: "bypass", launchSettings: paneSettings }, login);
   }
 });
 
+/** Changes the stored record after the resume read it for its settings, before the launch writes it. */
+function changeAtFirstPaneRead(harness: Awaited<ReturnType<typeof world>>, change: () => Promise<void>): void {
+  const request = harness.daemon.request.bind(harness.daemon);
+  let pending = true;
+  harness.daemon.request = async (...args) => {
+    if (pending && args[1] === "pane.get") { pending = false; await change(); }
+    return await request(...args);
+  };
+}
+
 void test("a resume in a pane is refused, and starts nothing, where its recorded mode or login cannot be had", async (context) => {
-  for (const [machine, refusal] of [
-    [{ gatewayMember: "configured" }, /bypass-not-allowed/u],
-    [{ allowBypass: true }, /gateway/u],
+  for (const [machine, refusal, fail] of [
+    [{ gatewayMember: "configured" }, /bypass-not-allowed/u, undefined],
+    [{ allowBypass: true }, /gateway/u, undefined],
+    [{ ownLogins: true, allowBypass: true }, /name-taken/u, "herdr-refuses"],
+    [{ ownLogins: true, allowBypass: true }, /session-live/u, "record-moves"],
   ] as const) {
-    const { harness, resumed } = await resumeInItsPane(context, machine, paneSettings);
-    await assert.rejects(resumed, refusal);
-    assert.equal(harness.daemon.starts.length, 0);
+    const harness = await paneWithRecord(context, machine, paneSettings);
+    let written = await readFile(harness.path, "utf8");
+    if (fail === "herdr-refuses") harness.daemon.runStart = () => Promise.reject(new HerdrDaemonResponseError("agent_name_taken", "name taken"));
+    if (fail === "record-moves") changeAtFirstPaneRead(harness, async () => {
+      written = written.replaceAll(SESSION, "0f7f3b54-5a52-4d4e-9d0e-3a1f6f0f2b11");
+      await writeFile(harness.path, written);
+    });
+    await assert.rejects(resumeInPane(harness), refusal);
+    assert.equal(harness.daemon.starts.length, 0, String(refusal));
+    assert.equal(await readFile(harness.path, "utf8"), written, String(refusal));
   }
 });
 
 void test("a resume in a pane with no saved settings starts as before and says none were recorded", async (context) => {
-  const { harness, resumed } = await resumeInItsPane(context, { gatewayMember: "configured" }, undefined);
-  assert.equal(await resumed, "launch-settings-unavailable", harness.diagnostics.join("\n"));
-  assert.equal(harness.daemon.starts.length, 1);
+  for (const record of ["without settings", "none"] as const) {
+    const harness = record === "none" ? await paneAtShell(context, { gatewayMember: "configured" })
+      : await paneWithRecord(context, { gatewayMember: "configured" }, undefined);
+    assert.equal(await resumeInPane(harness), "launch-settings-unavailable", `${record}: ${harness.diagnostics.join("\n")}`);
+    assert.equal(harness.daemon.starts.length, 1, record);
+  }
 });

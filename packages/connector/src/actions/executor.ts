@@ -739,7 +739,6 @@ type LocalResumeAttempt = {
   settings?: SavedLaunchSettings;
   permissionNotice?: "permission-defaulted" | "bypass-denied";
   /** The conversation has a record, but no settings can be taken from it. */
-  unrecorded?: true;
   reply: (result: ConnectorActionReplyFrame) => void;
   settledUnwritten?: Promise<boolean>;
   identityUnconfirmed?: true;
@@ -3734,9 +3733,11 @@ export class ActionExecutor {
     const stored = await this.identities?.read();
     if (stored?.kind === "unreadable") this.onDiagnostic(`Launch settings unreadable for ${local.target.name}: ${stored.reason}`);
     const matches = stored?.kind === "ok" ? sessionRecords(stored.records, local.target) : [];
-    const settings = matches.length === 1 ? matches[0]?.launchSettings : undefined;
-    if (settings !== undefined) local.settings = settings;
-    else if (matches.length > 0) local.unrecorded = true;
+    const record = matches.length === 1 ? matches[0] : undefined;
+    if (record === undefined) return;
+    // The launch writes only over the record its settings came from.
+    local.priorLaunch = record;
+    if (record.launchSettings !== undefined) local.settings = record.launchSettings;
   }
 
   private async readUpgradeLaunch(local: LocalResumeAttempt): Promise<void> {
@@ -4127,7 +4128,7 @@ export class ActionExecutor {
       keepGit = true;
     } catch (error: unknown) {
       keepGit = launchMayHaveStarted(launch, error);
-      await this.restoreRefusedLaunch(entry, launch, identity, pinned !== undefined, keepGit);
+      await this.restoreRefusedLaunch(entry, launch, identity, pinned !== undefined || resume !== undefined, keepGit);
       throw error;
     } finally {
       await this.finishGitHubWorktree(finishGit, keepGit);
@@ -5243,8 +5244,9 @@ export class ActionExecutor {
   }
 
   private async restoreRefusedLaunch(entry: PendingAction, launch: LaunchProgress, identity: LaunchIdentity,
-    pinned: boolean, mayHaveStarted: boolean): Promise<void> {
-    if (pinned && !mayHaveStarted) launch.written = false;
+    undoable: boolean, mayHaveStarted: boolean): Promise<void> {
+    // A pinned or resumed start that had no effect puts back what it wrote.
+    if (undoable && !mayHaveStarted) launch.written = false;
     if (!launch.written) await this.restoreUnwrittenStart(entry, identity);
   }
 
@@ -6538,8 +6540,7 @@ function managedSessionId(payload: Extract<ConnectorActionRequestFrame, { action
 
 function resumeNotice(local: LocalResumeAttempt): LocalResumeNotice | undefined {
   if (local.permissionNotice !== undefined) return local.permissionNotice;
-  const unavailable = local.unrecorded === true || (local.target.duringUpgrade === true && local.settings === undefined);
-  return unavailable ? "launch-settings-unavailable" : undefined;
+  return local.settings === undefined ? "launch-settings-unavailable" : undefined;
 }
 
 function sessionRecords(records: readonly AgentIdentityRecord[], target: ResumeTarget): AgentIdentityRecord[] {
