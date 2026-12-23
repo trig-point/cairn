@@ -3,7 +3,7 @@ import { GITHUB_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { readKeel as parseKeel } from "@cairn/contract/keel";
 import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "./github-access.ts";
-import { MAP_POINTS_SHARE, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
+import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { refKey } from "./tracked-work-state.ts";
@@ -64,8 +64,8 @@ type Target = Readonly<{ ref: ExternalRef; owner: string; origin: string; tried:
 /** `resetsAt` names the hourly window the spend belongs to, as its reply reports it. */
 type Spend = { points: number; resetsAt: number | null; share: PointsShare | undefined };
 /** Reads held to their own part of the reader's points share. */
-type PointsShare = "status" | "map";
-const SUB_SHARES: Readonly<Record<PointsShare, number>> = { status: STATUS_POINTS_SHARE, map: MAP_POINTS_SHARE };
+type PointsShare = "status" | "map" | "lookup";
+const SUB_SHARES: Readonly<Record<PointsShare, number>> = { status: STATUS_POINTS_SHARE, map: MAP_POINTS_SHARE, lookup: LOOKUP_POINTS_SHARE };
 /** `refused` is terminal (no access, or a rejected credential generation); `deferred` is temporary (an unchecked row or an unreadable vault). */
 type Resolved = Readonly<{ kind: "ready"; token: string; generation: string }> | Readonly<{ kind: "refused" | "deferred"; reason: string }>;
 /** One owner's key as read from the vault, with the generation it was saved under. */
@@ -409,7 +409,8 @@ export class GitHubMergeReader {
     const share = window.limit * this.#caps.pointsSharePercent / 100;
     const recent = this.#recent(owner);
     const cost = this.#estimate(owner);
-    if (recent.reduce((total, spend) => total + spend.points, cost) > share) return "points-budget";
+    // Every other read leaves the lookups' part free, spent or not.
+    if (held !== "lookup" && recent.reduce((total, spend) => total + (spend.share === "lookup" ? 0 : spend.points), cost) > share * (1 - LOOKUP_POINTS_SHARE)) return "points-budget";
     return held !== undefined && recent.reduce((total, spend) => total + (spend.share === held ? spend.points : 0), cost) > share * SUB_SHARES[held] ? "points-budget" : null;
   }
 
@@ -514,7 +515,7 @@ function takeChunk(queues: ReadonlyMap<string, Target[]>, size: number): Readonl
   return { owner, chunk };
 }
 
-/** A read queued behind another connection's settles as soon as its own item is aborted; the queued run then sends nothing. */
+/** A read queued behind another settles as soon as its own signal aborts; the queued run then sends nothing. */
 function settledOnAbort<Result>(run: Promise<Result>, signal: AbortSignal, aborted: () => Result): Promise<Result> {
   if (signal.aborted) return Promise.resolve(aborted());
   return new Promise((resolve, reject) => {

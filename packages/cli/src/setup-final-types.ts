@@ -13,7 +13,7 @@ export interface SetupPlaneReport {
   failure?: { machine: string; kind: SetupAgent | "unknown"; stage: string; reason: string };
 }
 export interface SetupFinalRuntime {
-  plane(signal: AbortSignal): Promise<SetupPlaneReport>;
+  plane(signal: AbortSignal, only?: string): Promise<SetupPlaneReport>;
   save(evidence: unknown, signal: AbortSignal): Promise<string>;
 }
 

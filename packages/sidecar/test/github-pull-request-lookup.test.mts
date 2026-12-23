@@ -217,10 +217,12 @@ void test("a key refusal gives way to a host that stops or a repository dropped 
   assert.deepEqual(replies, [{ outcome: "refused", reason: "not-connected" }, { outcome: "refused", reason: "unavailable" }]);
 });
 
-void test("with the status share spent a lookup is refused and a merge read still runs", async () => {
-  // Ten percent of 100 points is 10, and status reads may use a fifth of that.
-  const cheap = changed((reply) => { reply.data.rateLimit = { cost: 1, limit: 100, remaining: 90, resetAt: "2026-12-22T13:00:00Z" }; });
-  const lookup = setup({ respond: (count) => Response.json(changed((reply) => { pullOf(reply).number = 250 + count; }, cheap)) });
+void test("with the status share spent a lookup still sends, and with its own share spent a merge read still runs", async () => {
+  // Ten percent of 200 points is 20: status reads may use 4 of that, and lookups 2.
+  const cheap = changed((reply) => { reply.data.rateLimit = { cost: 1, limit: 200, remaining: 190, resetAt: "2026-12-22T13:00:00Z" }; });
+  const lookup = setup({ respond: (count) => Response.json(changed((reply) => { pullOf(reply).number = 246 + count; }, cheap)) });
+  const spend = async () => "failure" in await lookup.reader.sendCall("trig-point", { query: "query Status { rateLimit { cost } }", variables: {} }, new AbortController().signal, "status");
+  assert.deepEqual([await spend(), await spend(), await spend(), await spend(), await spend()], [false, false, false, false, true]);
   const reasons = [];
   for (const number of [251, 252, 253]) {
     const reply = await lookup.answer({ repository: "trig-point/cairn", number });
@@ -228,7 +230,7 @@ void test("with the status share spent a lookup is refused and a merge read stil
   }
   const before = lookup.calls.length;
   await lookup.reader.readMerges([{ connectionId: "github", externalId: "trig-point/cairn#251" }], new AbortController().signal);
-  assert.deepEqual([reasons, before, lookup.calls[before]?.includes("query MergeReads")], [["read", "read", "quota"], 2, true]);
+  assert.deepEqual([reasons, before, lookup.calls[before]?.includes("query MergeReads")], [["read", "read", "quota"], 6, true]);
 });
 
 const roster = (...repositories: string[]): FleetReading =>

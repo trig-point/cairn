@@ -577,6 +577,7 @@ const actionCapabilitiesField = {
       "transcript.item.read",
       "agent.rename",
       "agent.parent.set",
+      "agent.ticket.set",
       "agent.sessions.list",
       "gateway.key.issue",
       "gateway.key.store",
@@ -2095,6 +2096,15 @@ export const wireMessageTable = {
       { kind: "field-nullability", field: "parentNodeId", when: { field: "parentAgentId", operator: "not-equals", value: null }, requirement: "non-null" },
     ],
   },
+  // The lane's ticket record changes and its pane does not, so no lease and no epoch.
+  "agent.ticket.set": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "agent.ticket.set" },
+      requestId: requestIdField, nodeId: nodeIdField, agentId: requiredIdentifier,
+      occurrenceId: occurrenceIdField, ticket: { kind: "string", pattern: LANE_TICKET_PATTERN },
+    },
+  },
   "fleet.machine.name.saved": {
     direction: "server-to-client",
     fields: {
@@ -3344,6 +3354,16 @@ export const wireMessageTable = {
       requestId: requestIdField, nodeId: nodeIdField, agentId: requiredIdentifier,
       occurrenceId: occurrenceIdField, feedDueMs: { kind: "integer", min: 1 },
       outcome: { kind: "enum", values: ["updated", "parent-not-found", "not-orchestrator", "self-parent", "cycle", "agent-starting", "unsupported", "write-failed", "stale-fence", "stale-leg", "stale-daemon-generation", "budget-expired", "budget-too-large", "cancelled"] },
+    },
+  },
+  // A refusal by the machine and a write it did not confirm travel as error.
+  "agent.ticket.set.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.ticket.set.result" },
+      requestId: requestIdField, nodeId: nodeIdField, agentId: requiredIdentifier,
+      occurrenceId: occurrenceIdField,
+      outcome: { kind: "enum", values: ["updated", "not-lane", "unbound", "unsupported"] },
     },
   },
   // What herdr did with a rename. Lease, transport and fence failures travel as error. The rail

@@ -135,8 +135,9 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 
 - `cairn setup --add-gateway` adds a gateway to a host that has none. It can't be undone.
 - `cairn model-gateway login` signs the gateway in again on the gateway machine.
-- A Gemini gateway for `agy` agents is not available yet: install refuses `gemini` in
-  `--model-gateway-kinds`. An `agy` agent on its machine's own Gemini login is unaffected.
+- The gateway can also serve Gemini, for small apps and the review judge. Antigravity (`agy`)
+  lanes keep their machine's own login. Setup doesn't ask about it:
+  [add or remove Gemini](install/reference.md#gemini-on-the-gateway).
 
 ## Keel wave map
 
@@ -254,7 +255,10 @@ repository's **Releases** on GitHub.
 ## Usage and Fleet Health
 
 - **Usage** (`/usage`) shows each Claude and Codex account with its 5-hour and weekly meters, how
-  much is used, and when each resets.
+  much is used, and when each resets. Under an account's name it says **Needs sign-in**, **Access
+  refused**, **Turned off** or **State unknown**; an account that is working has no such line. After
+  the gateway's account manager restarts, gets new tokens or ends a hold, an account can look like it
+  is working until its next refused request.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the
   evidence is. A live inference gateway reads **Reachable**. An unhealthy service has a **Troubleshoot**

@@ -67,7 +67,7 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
 - [x] 3.19 The tracked work page's Notes list is collapsed by default behind a toggle that shows the note count (CAI-5906) (merged: #2924)
 - [x] 3.20 A team with no configured review states reads its "In Review" issues as in review, and the page stops saying "Review state not set" (CAI-5907) (merged: #2926)
 - [x] 3.21 Define the started-ticket PR evidence roles and read check status from GitHub (CAI-6312) (merged: #13)
-- [ ] 3.22 Schedule started-ticket PR reads and include their status on the page and summary (CAI-6316)
+- [x] 3.22 Schedule started-ticket PR reads and include their status on the page and summary (CAI-6316) (merged: #20)
   An open pull request also clears the warning "No lane or PR" on its row (from CAI-6185).
 - [ ] 3.23 Show In CI and CI failed on the Tracked Work board (CAI-6286)
 - [x] 3.24 Show a task that belongs to another project with its key, project and state, and open it there (CAI-6188) (merged: #391)
@@ -80,7 +80,9 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
   Seen on Dec 22: two lanes at work read as idle. Builds on the Fleet rail's rule for "waiting on run"; no second rule. Tests: a lane with a live run is not idle and counts as at work; the same lane after the run is idle; a question to the operator wins over both.
 - [ ] 3.29 Settings shows that GitHub rejected a saved key (CAI-6668)
   Settings already says when a key has expired. A key that is revoked still reads "Can read repositories" until it is saved again. Start it when that happens on a host, or with the next change to GitHub keys in Settings. Tests: a rejected key changes its row in Settings; a new key clears it; an owner without a key keeps its line.
-- [ ] 3.30 Projects whose pull request status reads are due together share one GitHub call (CAI-6694)
+- [ ] 3.31 OPS (no PR): the check status reads are seen live with the saved GitHub key before a label uses them (CAI-6715)
+  Three checks after the first install that carries 3.22, read from the host's own results: a pull request that goes from draft to ready on the same commit, a repository the key may not read, and the cost of a call with many pull requests. 3.23 waits for it.
+- [x] 3.30 Projects whose pull request status reads are due together share one GitHub call (CAI-6694)
   Each project sends its own call every 2 minutes, so the share for status reads fits about 3 projects of one owner; the host tracks 13. After that every row reads "unknown" until the hour resets. An approach review comes before the build. Tests: one hour with 13 projects stays inside the share and no row turns unknown; stopping one project leaves the others' read alone; a pull request linked by two projects is read once.
 
 Tasks 1.2, 1.3 and 2.2 can land after the tasks that read their observations. Until a reader lands, its required read stays unread, so the item shows Not read yet or In review for that step, never a later state.
@@ -115,6 +117,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Closed on Dec 11, 2026, and reopened smaller on Dec 22, when the operator asked to say which orchestrator works on a project: no director field and no filter. The stored name wins over the guess from running lanes, and only the operator changes it. Tests: a stored name wins; without one the guess stays; a lane cannot write it; an older store opens; a named orchestrator that is not running says so.
   The approach was approved on Dec 22 with requirements: one answer for the page, the summary and the notices; the states running, ambiguous, unknown and not running; a notice for an orchestrator that is not running goes to the director and says why; the other orchestrator of a lane shows on its ticket.
 - [ ] 6.5 A tracked project's status is a roll-up of its tickets' rows and lanes, and no screen, CLI line or mirror shows a project as In review (CAI-5429)
+  Parked. It waits until the first Linear mirror is about to be set up, or the operator says the counts on the board do not tell enough. 6.25 puts that into `waitsFor`; until then 6.25 stands in for it. The mirror's result in 3.1 waits for this task, because a mirror set up today would write In review.
 - [ ] 6.6 agent-config: lane-start refuses a ticket that is not in its project's keel, except the fixed admit cases, and the keel skill gets the re-keel rule (CAI-5432)
 - [ ] 6.7 OPS (no PR): after the protocol 55 deploy, one real managed lane start shows its ticket, connection and start time on the fleet feed (CAI-5436)
 - [x] 6.8 docs/wiki has one table mapping each tracked work row state and delivery stage to the rule that sets it, its Linear status, and what an orchestrator does (CAI-5709) (merged: #2795)
@@ -147,12 +150,18 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   A move without a change of behaviour. The commands and the tools then use one implementation.
 - [x] 6.29 The host accepts a new project and an orchestrator's name from the named director, and records who made the change (CAI-6670) (merged: #393)
   Tests: an orchestrator, a lane and an unknown pane are refused and nothing is stored; removal is refused for the director; a repeated add changes nothing.
-- [ ] 6.30 A lane that goes on with a second ticket shows on that ticket, not on the finished one it was started for (CAI-6677)
+- [x] 6.30 A lane that goes on with a second ticket shows on that ticket, not on the finished one it was started for (CAI-6677)
   A new command changes the ticket on the lane's record. The lane's parent, the director or the operator may use it, a lane never: the rule of `cairn lane stop`. Today the ticket is written once for each launch, so the board shows the lane idle on a Done ticket and no lane on the open one. An approach review comes before the build. Tests: the new ticket shows and the old one no longer claims the lane; a ticket that is not approved, or a lane of another orchestrator, is refused with nothing changed; a restart of the host keeps the new ticket.
-- [ ] 6.31 Each agent session's Cairn MCP server lists only the tools its role needs (CAI-6703)
+- [x] 6.31 Each agent session's Cairn MCP server lists only the tools its role needs (CAI-6703)
   Every session lists the director's two tools today and the host refuses the others. Each tool names its roles in one place, and a lane no longer lists the director's tools. It is a display rule: the host still checks every call. An approach review comes before the build. Tests: a lane lists no director tool; an unknown role keeps its tools; a tool without a role does not register; the host still refuses a call by the wrong role.
-- [ ] 6.32 A Codex session's own pane reaches Cairn's MCP server, also when Codex runs one shared server (CAI-6698)
-  Codex and Claude's background sessions get the pane of the session that started their shared process, so a Codex session has no pane ID for Cairn's tools yet. It follows 6.31, because one change at a time touches the MCP server. An approach review comes before the build. It lands before the first tool that acts for an orchestrator's session and cannot be undone. Tests: two sessions through one shared process each reach the host as their own pane; a session that cannot be told apart is refused by name.
+- [ ] 6.32 A Codex session that Cairn starts or resumes reaches Cairn's MCP server as its own pane, and one on Codex's shared server is refused by name (CAI-6698)
+  Whoever starts a session supplies its pane; a session ID cannot prove it. Cairn starts its Codex sessions with a process of their own and passes the pane. It follows 6.33, because one change at a time touches the MCP server. Tests: each session that Cairn started reaches the host as its own pane; a session on the shared server is refused by name; an existing registration keeps the user's settings.
+- [ ] 6.33 Cairn's MCP server refuses a Claude background session by name (CAI-6718)
+  Such a session has the pane of the session that started Claude's background process, so it can count as the director. Tests: a background session is refused and nothing is sent; a normal session in the same pane is accepted.
+- [ ] 6.34 `cairn director` refuses a session whose pane is not its own, by the same rule (CAI-6719)
+  Tests: a session on a shared process is refused and nothing is sent; a Codex session that Cairn started is accepted.
+- [ ] 6.35 OPS (no PR): on the operator's Windows host, the installed Cairn accepts the director and refuses a Claude background session (CAI-6720)
+  The first tool that cannot be undone waits for it.
   6.11 to 6.21, 6.24 and 6.27 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
@@ -168,6 +177,7 @@ The order between tasks is recorded only in the Keel block at the end of this fi
 - [ ] 7.4 Linear webhook, part 1: the receiver verifies deliveries against every stored webhook secret, and the page shows "Linear updates paused" when Linear disables one (CAI-5839)
 - [ ] 7.5 A tracked project stores its canonical Linear project ID beside the slug at registration, and every reader compares IDs of one kind (CAI-5558)
 - [ ] 7.6 The tracked work refresher reads a project as soon as a stored Linear webhook hint arrives, with one trailing read and the poll as the safety net (CAI-5546)
+  Every project read also reads its closed pull requests, so its build counts what the hints add to the status reads' part of the GitHub points.
 - [x] 7.7 The tracked work page marks a project or its links stale from when each read was last accepted and when the next is due, including when quota or a retry delays it (CAI-5528) (merged: #2865)
 - [x] 7.8 A tracked-work read lost to a busy store shows on the page as a failed attempt, instead of the older read staying current (CAI-5691) (merged: #2877)
 - [x] 7.9 Linear connections, part 2: the Settings route adds, replaces and removes a verified Linear connection, and the tracker picks up each change without a restart (CAI-5821) (merged: #2888)
@@ -202,7 +212,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "2.4", "ticket": "CAI-5723", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "2.5", "ticket": "CAI-5794", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.2", "ticket": "CAI-5279", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "3.1", "ticket": "CAI-5282", "noPr": null, "dependsOn": ["3.2", "2.3"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.1", "ticket": "CAI-5282", "noPr": null, "dependsOn": ["3.2", "2.3", "6.5"], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.4", "ticket": "CAI-5729", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "3.5", "ticket": "CAI-5714", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.6", "ticket": "CAI-5715", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
@@ -222,8 +232,9 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "3.20", "ticket": "CAI-5907", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "3.21", "ticket": "CAI-6312", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.22", "ticket": "CAI-6316", "noPr": null, "dependsOn": ["3.21"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "3.23", "ticket": "CAI-6286", "noPr": null, "dependsOn": ["3.22", "3.30"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.23", "ticket": "CAI-6286", "noPr": null, "dependsOn": ["3.22", "3.30", "3.31"], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.30", "ticket": "CAI-6694", "noPr": null, "dependsOn": ["3.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.31", "ticket": "CAI-6715", "noPr": "OPS", "dependsOn": ["3.22"], "complexity": "standard", "gate": "none" },
     { "task": "3.24", "ticket": "CAI-6188", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.25", "ticket": "CAI-6174", "noPr": null, "dependsOn": ["3.24"], "complexity": "standard", "gate": "none" },
     { "task": "3.26", "ticket": "CAI-6069", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
@@ -240,7 +251,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.2", "ticket": "CAI-5431", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "6.3", "ticket": "CAI-5427", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.4", "ticket": "CAI-5428", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
-    { "task": "6.5", "ticket": "CAI-5429", "noPr": null, "dependsOn": ["6.3", "6.4", "3.26", "3.28"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "6.5", "ticket": "CAI-5429", "noPr": null, "dependsOn": ["6.3", "6.4", "3.26", "3.28", "6.25"], "complexity": "judgment", "gate": "mutation" },
     { "task": "6.6", "ticket": "CAI-5432", "noPr": null, "dependsOn": ["6.2", "6.3"], "complexity": "judgment", "gate": "mutation" },
     { "task": "6.7", "ticket": "CAI-5436", "noPr": "OPS", "dependsOn": ["6.6"], "complexity": "standard", "gate": "none" },
     { "task": "6.8", "ticket": "CAI-5709", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
@@ -267,7 +278,10 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.29", "ticket": "CAI-6670", "noPr": null, "dependsOn": ["6.4", "6.28"], "complexity": "judgment", "gate": "none" },
     { "task": "6.30", "ticket": "CAI-6677", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.31", "ticket": "CAI-6703", "noPr": null, "dependsOn": ["6.26"], "complexity": "judgment", "gate": "none" },
-    { "task": "6.32", "ticket": "CAI-6698", "noPr": null, "dependsOn": ["6.31"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.32", "ticket": "CAI-6698", "noPr": null, "dependsOn": ["6.31", "6.33"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.33", "ticket": "CAI-6718", "noPr": null, "dependsOn": ["6.31"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.34", "ticket": "CAI-6719", "noPr": null, "dependsOn": ["6.32", "6.33"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.35", "ticket": "CAI-6720", "noPr": "OPS", "dependsOn": ["6.33"], "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },

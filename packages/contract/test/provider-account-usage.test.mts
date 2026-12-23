@@ -11,12 +11,12 @@ import { decodeProviderUsageFrame, encodeProviderUsageFrame, isProviderUsageFram
 const observedAt = "2026-11-22T07:00:00.000Z";
 const window = { status: "available", percentUsed: 0, resetAt: null, measuredAt: null };
 const unavailable = { status: "unavailable" };
-const row = { provider: "claude", displayLabel: null, observedAt, fiveHour: window, weekly: unavailable };
-const update = { version: 1, provider: "claude", status: "available", observedAt, accounts: [] };
+const row = { provider: "claude", displayLabel: null, observedAt, accountState: "active", fiveHour: window, weekly: unavailable };
+const update = { version: 2, provider: "claude", status: "available", observedAt, accounts: [] };
 const fresh = { status: "fresh", observedAt, accounts: [] };
 const unconfigured = { status: "unconfigured" };
 const otherProvider = { ...unavailable, reason: "reader-disabled", lastObservedAt: observedAt };
-const snapshot = { version: 1, evaluatedAt: observedAt, nextFreshnessInMs: 180_000,
+const snapshot = { version: 2, evaluatedAt: observedAt, nextFreshnessInMs: 180_000,
   providers: { claude: fresh, codex: otherProvider } };
 
 void test("known-empty usage survives both wire round trips", () => {
@@ -72,7 +72,7 @@ void test("provider failures withdraw readings and unconfigured providers have n
   assert.deepEqual(decodeUsageSnapshot(encodeUsageSnapshot(plane)), plane);
   assert.equal(encodeUsageSnapshot({ ...plane, nextFreshnessInMs: 0 }), undefined);
   assert.equal(encodeUsageSnapshot({ ...plane, providers: { ...plane.providers, codex: { ...otherProvider, accounts: [] } } }), undefined);
-  assert.equal(encodeProviderUsageUpdate({ version: 1, provider: "codex", ...otherProvider }), undefined);
+  assert.equal(encodeProviderUsageUpdate({ version: 2, provider: "codex", ...otherProvider }), undefined);
 });
 
 void test("usage limits count rows, Unicode label characters and complete UTF-8 frames", () => {
@@ -108,4 +108,20 @@ void test("usage envelopes bound UTF-8 while leaving provider bodies opaque", ()
   assert.equal(encodeProviderUsageFrame({ ...frame, body: "\\".repeat(MAX_PROVIDER_USAGE_BYTES) }), undefined);
   assert.equal(decodeProviderUsageFrame(text.padEnd(text.length + MAX_PROVIDER_USAGE_FRAME_BYTES - Buffer.byteLength(text) + 1)), undefined);
   assert.equal(decodeProviderUsageFrame(JSON.stringify({ ...frame, generation: 0 })), undefined);
+});
+
+void test("both usage codecs require a closed account state", () => {
+  const both = (accountRow: object) => {
+    const planeRow = { ...accountRow, fiveHour: { ...window, stale: false } };
+    const plane = { ...snapshot, providers: { ...snapshot.providers, claude: { ...fresh, accounts: [planeRow] } } };
+    return [encodeProviderUsageUpdate({ ...update, accounts: [accountRow] }), encodeUsageSnapshot(plane)];
+  };
+  for (const accountState of ["active", "sign-in-required", "refused", "off", "unknown"]) {
+    assert.ok(both({ ...row, accountState }).every((wire) => wire !== undefined), accountState);
+  }
+  const { accountState, ...missing } = row;
+  assert.equal(accountState, "active");
+  for (const badRow of [missing, { ...row, accountState: "reauth_required" }, { ...row, accountState: null }]) {
+    assert.deepEqual(both(badRow), [undefined, undefined]);
+  }
 });

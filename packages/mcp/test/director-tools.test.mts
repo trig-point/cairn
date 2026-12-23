@@ -13,15 +13,17 @@ import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import {registerDirectorTools} from "../src/director-tools.ts";
+import {createToolRegistrar} from "../src/tool-registrar.ts";
 import {configHome, fakeSidecar, LOOPBACK_HOST, SIDECAR_AUTH_TOKEN} from "./support.mts";
 
 const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read"];
 const USAGE = {name: "account_usage_read", arguments: {}};
 const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: 60_000, providers: {
-	claude: {status: "fresh", observedAt: "2026-09-21T14:13:20.000Z", accounts: [{provider: "claude", displayLabel: "Personal", observedAt: "2026-09-21T14:13:20.000Z",
+	claude: {status: "fresh", observedAt: "2026-09-21T14:13:20.000Z", accounts: [{provider: "claude", displayLabel: "Personal", observedAt: "2026-09-21T14:13:20.000Z", accountState: "active",
 		fiveHour: {status: "available", percentUsed: 42, resetAt: null, measuredAt: null, stale: false}, weekly: {status: "unavailable"}}]},
 	codex: {status: "unconfigured"},
 }} satisfies UsageSnapshot;
@@ -42,7 +44,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	const server = new McpServer({name: "director-tools-test", version: "1"});
 	let time = 0;
 	const clock = {now: () => time, wait: (milliseconds: number) => { time += milliseconds; return Promise.resolve(); }};
-	registerDirectorTools(server, {environment: {XDG_CONFIG_HOME: configured.XDG_CONFIG_HOME, ...environment}, clock});
+	registerDirectorTools(createToolRegistrar(server, environment), {environment: {XDG_CONFIG_HOME: configured.XDG_CONFIG_HOME, ...environment}, clock});
 	const client = new Client({name: "director-tools-test", version: "1"});
 	const [near, far] = InMemoryTransport.createLinkedPair();
 	await server.connect(far);
@@ -149,6 +151,53 @@ void test("a usage read with no readable snapshot fails by name and never says a
 	}
 });
 
+void test("only a session started as a lane hides the tools that do not name lanes", async context => {
+	for (const kind of ["lane", "orchestrator", "director", "Lane", "", undefined]) {
+		const server = new McpServer({name: "role-test", version: "1"});
+		const environment = {CAIRN_AGENT_KIND: kind};
+		const registrar = createToolRegistrar(server, environment);
+		const answer = () => ({content: []});
+		registrar.registerTool("lane_probe", {roles: ["orchestrator", "lane"], title: "Probe", description: "Probes."}, answer);
+		registerDirectorTools(registrar, {environment});
+		// Compiled, never called.
+		void [
+			// @ts-expect-error A tool must name its roles.
+			() => { registrar.registerTool("no_roles", {title: "Probe", description: "Probes."}, answer); },
+			// @ts-expect-error The list of roles is not empty.
+			() => { registrar.registerTool("empty_roles", {roles: [], title: "Probe", description: "Probes."}, answer); },
+		];
+		const client = new Client({name: "an-agent", version: "1"});
+		const [near, far] = InMemoryTransport.createLinkedPair();
+		await server.connect(far);
+		await client.connect(near);
+		context.after(() => client.close());
+		const listed = (await client.listTools()).tools.map(tool => tool.name);
+		assert.deepEqual(listed, kind === "lane" ? ["lane_probe"] : ["lane_probe", ...DIRECTOR_TOOLS], String(kind));
+	}
+});
+
+void test("the start line names the role, every registered tool and the tools the role hides", async context => {
+	const home = await configHome();
+	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
+	const environment = {HOME: home.XDG_CONFIG_HOME, USERPROFILE: home.XDG_CONFIG_HOME, PATH: process.env.PATH ?? "", CAIRN_DISABLE_DENSE: "1", XDG_CONFIG_HOME: home.XDG_CONFIG_HOME};
+	for (const [extra, role, hidden] of [[{}, "none", "none"], [{CAIRN_AGENT_KIND: "lane"}, '"lane"', DIRECTOR_TOOLS.join(", ")]] as const) {
+		const transport = new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "pipe"});
+		const startLine = new Promise<string>(resolve => {
+			let logged = "";
+			transport.stderr!.on("data", (chunk: Buffer) => {
+				logged += chunk.toString("utf8");
+				const found = /^\[cairn-mcp\] aidb server ready - .*? \(stdio\)\. (.*)\n/mu.exec(logged)?.[1];
+				if (found !== undefined) resolve(found);
+			});
+		});
+		const client = new Client({name: "an-agent", version: "1"});
+		context.after(() => client.close());
+		await client.connect(transport);
+		const listed = (await client.listTools()).tools.map(tool => tool.name);
+		assert.equal(await startLine, `Role: ${role}. Tools: ${listed.join(", ")}. Hidden: ${hidden}.`);
+	}
+});
+
 void test("an agent session lists the director tools, and the publisher child and the corpus reader list none", async context => {
 	const home = await configHome();
 	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
@@ -159,7 +208,7 @@ void test("an agent session lists the director tools, and the publisher child an
 		await client.connect(new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "ignore"}));
 		const {tools} = await client.listTools();
 		const marked = tools.filter(tool => tool.description?.startsWith("[director] ") === true).map(tool => tool.name);
-		assert.deepEqual(marked, offered === 3 ? ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read"] : []);
+		assert.deepEqual(marked, offered === 3 ? DIRECTOR_TOOLS : []);
 		assert.equal(tools.filter(tool => tool.name.startsWith("tracked_work_") || tool.name === "account_usage_read").length, offered);
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === 3 ? true : undefined);
 		assert.ok(tools.some(tool => tool.name === "aidb_get"));

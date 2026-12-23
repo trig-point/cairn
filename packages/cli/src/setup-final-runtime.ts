@@ -14,6 +14,12 @@ function readFinalReport(result: ToolProcessResult, machines: readonly string[])
   return report;
 }
 
+// A named check expects only that machine; the helper still reads the host's config through --host.
+function checkTarget({ answers }: SetupContext<SetupAnswers>, only: string | undefined): { expected: string[]; flags: string[] } {
+  const host = answers.destination.hostNodeId;
+  return only === undefined ? { expected: [answers.nodeId, host], flags: [] } : { expected: [only], flags: ["--only", only] };
+}
+
 export function createSetupFinalRuntime(context: SetupContext<SetupAnswers>, options: Pick<ToolProcessOptions, "clock"> = {}): SetupFinalRuntime {
   const path = join(dirname(resolveSetupAnswersPath(context.environment)), "final-check", `${randomUUID()}.json`);
   let output: ToolProcessResult | undefined;
@@ -22,7 +28,7 @@ export function createSetupFinalRuntime(context: SetupContext<SetupAnswers>, opt
     await writeConfigFileAtomically(path, `${JSON.stringify({ output, verification: evidence })}\n`, { replaceExisting: true });
     return path;
   };
-  const recoverFailure = async (error: unknown): Promise<SetupPlaneReport> => {
+  const recoverFailure = async (error: unknown, expected: readonly string[]): Promise<SetupPlaneReport> => {
     let report: SetupPlaneReport | undefined;
     let cause = error;
     let saveFailure: unknown;
@@ -30,7 +36,7 @@ export function createSetupFinalRuntime(context: SetupContext<SetupAnswers>, opt
     catch (saveError) { saveFailure = saveError; }
     if (output !== undefined) {
       try {
-        report = readInterruptedSetupPlaneOutput(output, [context.answers.nodeId, context.answers.destination.hostNodeId]);
+        report = readInterruptedSetupPlaneOutput(output, expected);
       } catch (parseError) { cause = new AggregateError([error, parseError], "Interrupted output is unreadable."); }
     }
     if (saveFailure !== undefined) {
@@ -42,29 +48,30 @@ export function createSetupFinalRuntime(context: SetupContext<SetupAnswers>, opt
     throw new Error(`Final check interrupted. Output: ${path}`, { cause });
   };
   return {
-    async plane(signal) {
+    async plane(signal, only) {
+      const { expected, flags } = checkTarget(context, only);
       output = undefined;
       let result;
       try {
         result = await captureLoggedToolProcess({ platform: context.platform, architecture: process.arch, environment: context.environment, signal },
-          process.execPath, [join(context.repositoryRoot, "packages", "cli", "dist", "setup-plane-check.js"), "--machine", context.answers.nodeId, "--host", context.answers.destination.hostNodeId, "--cancel-via-stdin"],
+          process.execPath, [join(context.repositoryRoot, "packages", "cli", "dist", "setup-plane-check.js"), "--machine", context.answers.nodeId, "--host", context.answers.destination.hostNodeId, ...flags, "--cancel-via-stdin"],
           context.environment, { ...options, cancelViaStdin: true, limitMs: SETUP_FINAL_CHECK_TIMEOUT_MS, maxOutputBytes: 8 * 1024 * 1024, killGraceMs: 35_000,
             onResult: captured => { output = captured; } });
         signal.throwIfAborted();
-      } catch (error) { return recoverFailure(error); }
+      } catch (error) { return recoverFailure(error, expected); }
       let saveFailure: unknown;
       try { await save(undefined, new AbortController().signal); }
       catch (error) { saveFailure = error; }
       let report: SetupPlaneReport;
       try {
-        report = readFinalReport(result, [context.answers.nodeId, context.answers.destination.hostNodeId]);
+        report = readFinalReport(result, expected);
       } catch (error) {
         if (saveFailure !== undefined) throw new AggregateError([error, saveFailure], `Cannot read final check output. Check output not saved: ${saveFailure instanceof Error ? saveFailure.message : "Write failed."}`, { cause: error });
         throw new Error(`${error instanceof Error ? error.message : "Cannot read final check output."} Output: ${path}`, { cause: error });
       }
       if (!report.ok) {
         const disagreement = result.exitCode === 0 ? "Final check exit disagrees with its output." : undefined;
-        const recovered = await recoverFailure(new Error(disagreement ?? "Final check failed."));
+        const recovered = await recoverFailure(new Error(disagreement ?? "Final check failed."), expected);
         if (disagreement !== undefined && recovered.failure !== undefined) recovered.failure.reason += ` ${disagreement}`;
         return recovered;
       }

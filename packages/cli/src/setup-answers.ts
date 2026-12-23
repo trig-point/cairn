@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { lstat, open, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { configSchema, MODEL_BALANCER_IDS, resolveConfigFilePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
+import { configSchema, DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, resolveConfigFilePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { DEFAULT_GATEWAY_CLIENT_PORTS, resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { writeConfigFileAtomically, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { createWindowsConfigWriteOperations } from "@cairn/host-service";
@@ -44,6 +44,24 @@ export async function readSetupDocument(path: string, platform: NodeJS.Platform)
 export async function readSavedSetupAnswers(environment: ConfigEnvironment, platform: NodeJS.Platform, print?: (line: string) => void): Promise<SetupAnswers | undefined> {
   try { return parseSetupAnswers(await readSetupDocument(resolveSetupAnswersPath(environment), platform), print); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
+}
+/**
+ * Setup never asks about Gemini, so the installed host config decides it; an answers file may also add it.
+ * An unreadable config changes nothing here, and the answers step reports it.
+ */
+export async function followInstalledGemini(answers: SetupAnswers, environment: ConfigEnvironment, fromFile: boolean): Promise<SetupAnswers> {
+  if (answers.role !== "host" || answers.destination.modelGatewayMachine === null) return answers;
+  const config = await readFile(resolveConfigFilePath(environment), "utf8").then((text) => configSchema.parse(JSON.parse(text)))
+    .catch((error: unknown) => ({ unreadable: error }));
+  if ("unreadable" in config || config.modelRelay === undefined) return answers;
+  const installed = config.modelRelay.balancers ?? DEFAULT_MODEL_BALANCER_IDS;
+  const named = answers.gatewayKinds.includes("gemini");
+  const wanted = installed.includes("gemini") || fromFile && named;
+  if (wanted === named) return answers;
+  const others = answers.gatewayKinds.filter((kind) => kind !== "gemini");
+  if (wanted) return { ...answers, gatewayKinds: [...others, "gemini"] };
+  // A gateway needs a kind, so answers that named only Gemini take the installed ones.
+  return { ...answers, gatewayKinds: others.length > 0 ? others : [...installed] };
 }
 async function installedAnswers(answers: SetupAnswers, environment: ConfigEnvironment, previous: SetupAnswers | undefined): Promise<CairnConfig | undefined> {
   let raw: unknown;

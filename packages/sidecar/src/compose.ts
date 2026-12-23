@@ -153,6 +153,7 @@ import { PaneResizeHandler, PaneSizeReconciler, type PaneSizeReconcilerOptions }
 import { AgentForgetHandler } from "./forget/index.ts";
 import { AgentRenameHandler } from "./rename/index.ts";
 import { AgentParentHandler } from "./parent/index.ts";
+import { AgentTicketHandler } from "./ticket/index.ts";
 import { AgentRestartHandler, type RestartHandlerOptions } from "./restart/index.ts";
 import { RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
 import { RemoteRestartPort } from "./restart/remote-port.ts";
@@ -1410,6 +1411,9 @@ async function composeStartedSidecar(
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId), isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
     callDeadlineMs: config.input.deliveryTimeoutMilliseconds, feedDueMs: config.kill.deadlineMilliseconds,
     timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
+  const ticketHandler = new AgentTicketHandler({ authority: machineAuthority, feed: consumer,
+    capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId), isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
+    callDeadlineMs: config.input.deliveryTimeoutMilliseconds, timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
   const renameHandler = new AgentRenameHandler({
     authority: machineAuthority,
     feed: consumer,
@@ -1580,6 +1584,7 @@ async function composeStartedSidecar(
     forgetHandler,
     renameHandler,
     parentHandler,
+    ticketHandler,
     restartHandler,
     ...corpusHandlers,
     spawnHandler,

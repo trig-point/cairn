@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { parseExistingConfig, resolveConfigFilePath, type ConfigEnvironment } from "@cairn/contract/config";
 import { readClaudeCorpusDefinition } from "./mcp-install.ts";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
-import { claudeTarget, readRegistrationRecord } from "./mcp-registration-record.ts";
+import { claudeTarget, configFile, readRegistrationRecord, registeredEntry } from "./mcp-registration-record.ts";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
 import { redactCommandText } from "./command-redaction.ts";
 import { createSetupCliResolver } from "./setup-command-runner.ts";
@@ -29,12 +29,15 @@ type Execute = (context: McpContext, agent: Agent | "cairn", args: readonly stri
 const NAME = "cairn-corpus";
 const SERVER_BUNDLE = ["packages", "mcp", "dist", "server.mjs"];
 
+/** The lookup confirmed there is no such CLI, which is not a failure to look. */
+class AgentNotInstalled extends Error {}
+
 async function execute(context: McpContext, agent: Agent | "cairn", args: readonly string[], signal: AbortSignal): Promise<ToolProcessResult> {
   const tool = { ...context, signal, architecture: process.arch };
   if (agent === "cairn") return captureLoggedToolProcess(tool, process.execPath,
     [join(context.repositoryRoot, "packages/cli/dist/bin.js"), ...args], context.environment);
   const lookup = await createSetupCliResolver(tool, undefined, "direct")(agent);
-  if (!lookup.found) throw new Error(lookup.detail);
+  if (!lookup.found) throw lookup.absent === true ? new AgentNotInstalled(lookup.detail) : new Error(lookup.detail);
   return runResolvedAgentCli(lookup, args, context.platform,
     (program, argv, environment) => captureLoggedToolProcess(tool, program, argv, environment));
 }
@@ -185,7 +188,8 @@ async function inProjectFile(start: string): Promise<boolean> {
   }
 }
 
-type Reading = Readonly<{ check: SetupCheck; stale?: true; releases?: string }>;
+/** `stale` says what of the earlier registration is still there. */
+type Reading = Readonly<{ check: SetupCheck; stale?: string; releases?: string; uninstalled?: true }>;
 /** Adds the registration, first removing an earlier release's. */
 async function write(run: Execute, context: McpContext, agent: Agent, add: string[], replacing: boolean, readBack: () => Promise<Reading>, signal: AbortSignal): Promise<void> {
   if (replacing) {
@@ -194,8 +198,8 @@ async function write(run: Execute, context: McpContext, agent: Agent, add: strin
       if (!(error instanceof SetupStepFailed)) throw error;
       // Read again, because a failed call may still have changed the registration.
       const left = await readBack();
-      if (left.stale !== true) throw error;
-      throw new SetupStepFailed(`${error.message}\nIt still names the earlier release. ${left.releases ?? ""}`.trim(), { cause: error });
+      if (left.stale === undefined) throw error;
+      throw new SetupStepFailed(`${error.message}\n${left.stale} ${left.releases ?? ""}`.trim(), { cause: error });
     }
   }
   try { await call(run, context, agent, "add", add, signal); }
@@ -205,11 +209,21 @@ async function write(run: Execute, context: McpContext, agent: Agent, add: strin
   }
 }
 /** Why a repoint's read-back is not this release, or nothing when it is. */
-function readBackFailure(agent: Agent, left: Reading): string | undefined {
+function readBackFailure(agent: Agent, left: Reading, print: (line: string) => void): string | undefined {
+  // The write worked, so a registration that cannot be read back is reported without failing the install.
+  if (left.check.state === "unknown") return void print(`${agent} MCP registered, but could not be read back: ${left.check.reason}`);
   if (left.check.state === "done-and-ours") return undefined;
   if ("reason" in left.check) return left.check.reason;
-  return left.stale === true ? [`${agent} MCP read-back does not match.`, left.releases, "It still names the earlier release."].filter(Boolean).join(" ")
+  return left.stale !== undefined ? [`${agent} MCP read-back does not match.`, left.releases, left.stale].filter(Boolean).join(" ")
     : `${agent} MCP read-back found no registration.`;
+}
+
+/** Whether Codex's own file holds, or may hold, the entry. The file can hold keys, so nothing from it is reported. */
+async function codexMayBeRegistered(context: McpContext): Promise<boolean> {
+  const environment: NodeJS.ProcessEnv = context.environment;
+  const home = context.platform === "win32" ? environment.USERPROFILE : environment.HOME;
+  if (home === undefined) return true;
+  return await registeredEntry("codex", configFile("codex", environment, home)).catch((error: unknown) => error) !== undefined;
 }
 
 type ClaudeSaved = Readonly<{ scope: "local" | "project" | "user"; registration: unknown } | { scope: "none" }>;
@@ -264,9 +278,13 @@ function registrations(run: Execute, keepSpelling = false) {
         const paths = context.platform === "win32" ? win32 : posix;
         const [wanted, found] = [releaseOf(expected.args, paths), releaseOf(record(value).args, paths)];
         const release = wanted === undefined || found === undefined || wanted === found ? undefined : `Expected release ${wanted}, found ${found}.`;
-        const releases = release ?? (ours && record(value).command !== expected.command ? "The Node path differs." : undefined);
-        const differs = releases === undefined ? conflict : { ...conflict, reason: `${agent} MCP ${NAME} differs. ${releases}` };
-        return ours ? { check: { state: "absent" }, stale: true, ...(releases === undefined ? {} : { releases }) } : { check: differs };
+        const differs = release === undefined ? conflict : { ...conflict, reason: `${agent} MCP ${NAME} differs. ${release}` };
+        if (!ours) return { check: differs };
+        // An earlier mux registration differs in form, so only the release or a Cairn launch's Node path is named.
+        const still = release !== undefined ? "It still names the earlier release."
+          : record(value).command !== expected.command && stale(value, expected, context) ? "It still names the earlier Node path."
+          : "The earlier registration is still there.";
+        return { check: { state: "absent" }, stale: still, ...(release === undefined ? {} : { releases: release }) };
       }
       return { check: { state: "done-and-ours" } };
     };
@@ -287,7 +305,7 @@ function registrations(run: Execute, keepSpelling = false) {
         return item.enabled === true ? await matching(context, item.transport, await desired(context, agent, keepSpelling)) : { check: conflict };
       } catch (error) {
         if (error instanceof SetupCancelled || signal.aborted) throw error;
-        return { check: { state: "unknown", reason: publicSetupFailureReason(error, unknown.reason) } };
+        return { check: { state: "unknown", reason: publicSetupFailureReason(error, unknown.reason) }, ...(error instanceof Error && error.cause instanceof AgentNotInstalled ? { uninstalled: true } : {}) };
       }
     };
     const apply = async (context: McpContext, signal: AbortSignal): Promise<void> => {
@@ -302,7 +320,7 @@ function registrations(run: Execute, keepSpelling = false) {
         return recorded(context);
       }
       const args = addArgs(agent, await desired(context, agent, keepSpelling));
-      await write(run, context, agent, args, before.stale === true, () => inspect(context, signal), signal);
+      await write(run, context, agent, args, before.stale !== undefined, () => inspect(context, signal), signal);
       await recorded(context);
     };
     return { agent, inspect, apply };
@@ -325,16 +343,12 @@ export async function repointStaleMcpRegistrations(context: McpContext, signal: 
     // One agent's failure must not leave the other on the earlier release.
     try {
       const before = await inspect(context, signal);
-      if (before.check.state === "unknown") print(`${agent} MCP registration skipped, it could not be read: ${before.check.reason}`);
-      if (before.stale !== true) continue;
+      if (before.check.state === "unknown" && (before.uninstalled !== true || await codexMayBeRegistered(context))) print(`${agent} MCP registration skipped, it could not be read: ${before.check.reason}`);
+      if (before.stale === undefined) continue;
       await apply(context, signal);
       const after = await inspect(context, signal);
-      // The write worked, so a registration that cannot be read back is reported without failing the install.
-      if (after.check.state === "unknown") print(`${agent} MCP registered, but could not be read back: ${after.check.reason}`);
-      else {
-        const failure = readBackFailure(agent, after);
-        if (failure !== undefined) throw new SetupStepFailed(failure);
-      }
+      const failure = readBackFailure(agent, after, print);
+      if (failure !== undefined) throw new SetupStepFailed(failure);
       repointed.push(agent);
     } catch (error) {
       if (error instanceof SetupCancelled || signal.aborted) throw error;

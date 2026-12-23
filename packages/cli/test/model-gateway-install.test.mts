@@ -21,7 +21,11 @@ import { withOutsideCommandStep } from "../src/outside-command.ts";
 import { SteppedClock } from "./support/setup-clock.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { memberGatewayRerunCommand } from "../src/install-command.ts";
-import { BACKUP_GITHUB_SSH_HOST, DOCKER_DESKTOP_HOST } from "@cairn/contract/config";
+import { BACKUP_GITHUB_SSH_HOST, configSchema, DOCKER_DESKTOP_HOST, resolveFleetStatePath } from "@cairn/contract/config";
+import { buildInstallConfig } from "@cairn/contract/install-config";
+import { composeSidecar } from "@cairn/sidecar";
+import { probeAdmission } from "../src/admission-probe.ts";
+import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import { receiptSite } from "../src/install-receipt-writes.ts";
 import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
@@ -2585,7 +2589,7 @@ void test("adding Gemini leaves the Claude and Codex containers as they were", a
 
 /** A gateway running all three kinds, its record on disk; `run` installs from that saved record as a later process would. */
 async function geminiGateway(directory: string, balancers: readonly ("claude" | "codex" | "gemini")[] = ["claude", "codex", "gemini"]) {
-  const { adapter, docker } = fakeGemini("darwin");
+  const { adapter, docker, state } = fakeGemini("darwin");
   const recordPath = join(directory, "install-record.json");
   const output: string[] = [];
   const saved = () => readInstallRecord(recordPath, []);
@@ -2605,8 +2609,80 @@ async function geminiGateway(directory: string, balancers: readonly ("claude" | 
   const geminiEntries = async () => (await saved()).modelGateway!.resources
     .filter((entry) => entry.name.startsWith("cliproxyapi")).map((entry) => entry.kind).sort();
   const others = () => ["teamclaude", "codex-lb"].map((name) => docker.containers.get(name)?.containerId);
-  return { adapter, docker, output, recordPath, saved, run, geminiEntries, others };
+  return { adapter, docker, state, output, recordPath, saved, run, geminiEntries, others };
 }
+
+void test("setup's check reads the Gemini container itself", async () => withTemporaryDirectory(async (directory) => {
+  const { adapter, docker, state, saved } = await geminiGateway(directory);
+  const lines: string[] = [];
+  const inspect = async () => inspectGatewayBalancer({ adapter, stateDirectory: directory, record: await saved(), balancer: "gemini", signal: new AbortController().signal,
+    print: (line) => { lines.push(line); } });
+  assert.deepEqual(await inspect(), { state: "done-and-ours" });
+  assert.deepEqual(lines, []);
+  state.readsFailFrom = 0;
+  assert.deepEqual(await inspect(), { state: "absent" });
+  assert.deepEqual(lines, ["CLIProxyAPI management helper failed."]);
+  state.readsFailFrom = Infinity;
+  docker.containers.get("cliproxyapi")!.running = false;
+  assert.deepEqual(await inspect(), { state: "absent" });
+}));
+
+/** What the install's own admission probe reads from a composed host whose fleet names these kinds. */
+async function composedHostReply(balancers: readonly ("claude" | "gemini")[]) {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-host-reply-"));
+  const previousStateHome = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = directory;
+  try {
+    const cairnState = dirname(resolveFleetStatePath(undefined));
+    await mkdir(cairnState, { recursive: true });
+    const credentialPath = join(directory, "member.json");
+    const credential = { nodeId: "member-node", secret: ["member", "reply", "fixture", "value"].join("-") };
+    await writeFile(credentialPath, JSON.stringify(credential), { mode: 0o600 });
+    await writeFile(join(cairnState, "install-record.json"), JSON.stringify({ fleetModelGateway: "gateway" }));
+    const base = buildInstallConfig({ role: "host", nodeId: "host-node", browserOrigin: "https://localhost",
+      tunnelName: "cairn", environment: { HOME: directory, XDG_STATE_HOME: directory } });
+    const host = await composeSidecar(configSchema.parse({ ...base,
+      sidecar: { ...base.sidecar, port: 0, fleet: { machines: [{ nodeId: "member-node", credentialPath }],
+        statePath: join(directory, "fleet.json"), uplink: { bindHost: "127.0.0.1", port: 0 } } },
+      daemon: { ...base.daemon, stateFeedUrl: socketFixtureAddress(process.platform, undefined, directory).socketUrl },
+      tunnel: { ...base.tunnel, relayHostname: "localhost" },
+      modelRelay: { bindHost: "127.0.0.1", port: 4001, gatewayNodeId: "member-node", balancers },
+    }), { localClaudeSessionStatus: "none", onDiagnostic: () => undefined });
+    try {
+      return await probeAdmission({ url: `ws://127.0.0.1:${host.connectorUplink!.address().port}/connector`, ...credential,
+        forkCommit: "8504e5cf", daemonProtocolVersion: 22, ceilingMilliseconds: BACKUP_TEST_HANG_CEILING_MILLISECONDS });
+    } finally { await host.close(); }
+  } finally {
+    if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousStateHome;
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+void test("a gateway machine's member install adds Gemini when admitted with it and removes it when left out", async () => {
+  const fixture = await memberFixture();
+  try {
+    const { adapter, docker } = fakeGemini(fixture.context.platform === "win32" ? "win32" : "darwin");
+    const admit = async (balancers: readonly ("claude" | "gemini")[]) => {
+      const reply = await composedHostReply(balancers);
+      assert.deepEqual(reply.kind === "admitted" && reply.modelGateway?.mode === "gateway" ? reply.modelGateway.balancers : reply, balancers);
+      fixture.control.admission = reply;
+    };
+    const install = async () => {
+      const outcome = await runMemberInstall({ ...memberRequest, modelGateway: true }, { ...fixture.context, docker: adapter });
+      assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+      const config = JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { connector: { modelGateway: Record<string, unknown> } };
+      return config.connector.modelGateway;
+    };
+    await admit(["claude", "gemini"]);
+    assert.deepEqual((await install()).gemini, { port: 8317 });
+    assert.equal(docker.containers.has("cliproxyapi"), true);
+    await admit(["claude"]);
+    assert.equal((await install()).gemini, undefined);
+    assert.equal(docker.containers.has("cliproxyapi"), false);
+    assert.equal(docker.volumes.has("cliproxyapi-data"), false);
+  } finally { await fixture.close(); }
+});
 
 const GEMINI_WARNING = "Removing Gemini deletes its Google keys and every machine's access to Gemini.";
 const GEMINI_REMOVED = "Removed the Gemini gateway and its keys.";

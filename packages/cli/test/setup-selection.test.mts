@@ -94,6 +94,17 @@ void test("selection asks fleet gateway choices and the machine once when needed
   }
 });
 
+void test("confirming the questions one by one keeps a saved gemini without asking about it", async () => {
+  for (const gatewayKinds of [["claude", "codex", "gemini"], ["gemini"]] as const) {
+    const previous = { role: "host" as const, nodeId: "m1", agents: ["claude" as const], gatewayKinds: [...gatewayKinds], modelGatewayMachine: "gateway" };
+    const questions: string[] = [];
+    const selection = await askSetupSelection(question => { questions.push(question); return Promise.resolve(""); }, "default", new AbortController().signal, undefined, previous);
+    assert.deepEqual(selection.gatewayKinds, gatewayKinds);
+    assert.equal(selection.modelGatewayMachine, "gateway");
+    assert.equal(questions.some(question => /gemini/iu.test(question)), false);
+  }
+});
+
 void test("old saved selections and complete answers map gateway defaults without more questions", async context => {
   const root = await darwinPrivateTempDirectory(join(scratchBase, "setup-old-gateway-"));
   context.after(() => rm(root, { recursive: true, force: true }));
