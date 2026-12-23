@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
@@ -423,4 +423,29 @@ void test("setup writes no default XDG_CONFIG_HOME, a Windows install repoint ke
     // A release before CAI-6057 compares env exactly, so only a write that keeps the scope's spelling can be repointed by its rollback.
     if (platform === "win32" && rewritten) assert.equal(cairnShaped(state.registered, scopeEnv, win32), via === "repoint", label);
   }
+});
+
+void test("a macOS host brings an mcp-mux registration that an earlier Cairn recorded up to date", options, async context => {
+  const sample = await fixture();
+  context.after(sample.cleanup);
+  const selected = { ...sample.context, answers: { ...sample.context.answers, agents: ["claude" as const] } };
+  const current = await readClaudeCorpusDefinition({ ...selected, architecture: "arm64" });
+  const earlier = { ...current.registration, args: current.registration.args.filter(word => !word.startsWith("HERDR_PANE_ID=")) };
+  const { HERDR_PANE_ID, ...environment } = current.environment;
+  assert.ok(HERDR_PANE_ID);
+  const digest = createHash("sha256").update(JSON.stringify({ registration: earlier, environment })).digest("hex");
+  await mkdir(sample.paths.cairnState, { recursive: true });
+  await saveRegistrationRecord(join(sample.paths.cairnState, "mcp-registration.json"), { version: 1, owned: { ...current, registration: earlier, environment, launchDigest: digest,
+    prefix: current.prefix.filter(word => !word.startsWith("HERDR_PANE_ID=")), claudeTarget: claudeTarget(selected.environment) } });
+  const save = (registration: object) => writeFile(join(sample.home, ".claude.json"), JSON.stringify({ mcpServers: { "cairn-corpus": registration } }));
+  await save(earlier);
+  let writes = 0;
+  const steps = setupMcpSteps(async (_context, agent, args) => {
+    assert.deepEqual([agent, ...args], ["cairn", "mcp", "install"]);
+    writes++;
+    await save(current.registration);
+    return response("");
+  });
+  for (let attempt = 0; attempt < 2; attempt++) assert.equal((await runSetupSteps(steps, selected, { print: () => undefined })).exitCode, 0);
+  assert.equal(writes, 1);
 });

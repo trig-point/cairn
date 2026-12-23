@@ -151,6 +151,9 @@ function launchDatabasePath(inputs: CorpusLaunchInputs, configPath: string): str
   return inputPath(inputs.installationBase, requireCorpusDataPath(inputs.config, "databasePath", configPath));
 }
 
+/** Claude fills this in from the session's environment at each start, or leaves it empty outside a pane. */
+export const SESSION_PANE_ID = "${HERDR_PANE_ID:-}";
+
 export async function deriveCorpusLaunch(inputs: CorpusLaunchInputs): Promise<OwnedCorpusDefinition> {
   const suppliedNamespaces: unknown = inputs.knownNamespaces;
   if (suppliedNamespaces !== undefined && !Array.isArray(suppliedNamespaces)) throw new CorpusLaunchError("Corpus namespace list is invalid");
@@ -200,7 +203,8 @@ export async function deriveCorpusLaunch(inputs: CorpusLaunchInputs): Promise<Ow
     }
   }
   const { PATH, ...otherEnvironment } = environment;
-  const completedEnvironment = { ...account, PATH: PATH!, TMPDIR: namespace, TMP: namespace, TEMP: namespace, ...otherEnvironment };
+  // Left out of the revision above: it differs in each session, and one install keeps one namespace.
+  const completedEnvironment = { ...account, PATH: PATH!, HERDR_PANE_ID: SESSION_PANE_ID, TMPDIR: namespace, TMP: namespace, TEMP: namespace, ...otherEnvironment };
   if ((await (inputs.probeNodeVersion ?? probeNodeVersion)(nodePath, completedEnvironment)).trim() !== process.version) throw new CorpusLaunchError("Corpus Node version differs from the CLI");
   const prefix = ["-i", ...Object.entries(completedEnvironment).map(([key, value]) => `${key}=${value}`), muxPath];
   const registration = { command: "/usr/bin/env", args: [...prefix, "--isolated", nodePath, serverPath], env: {} };

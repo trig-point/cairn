@@ -11,6 +11,7 @@
   "dependencies": {
     "@cairn/contract": "workspace:*",
     "@cairn/corpus-core": "workspace:*",
+    "@cairn/host-service": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "fastembed": "^3.0.0",
     "ws": "8.21.3",

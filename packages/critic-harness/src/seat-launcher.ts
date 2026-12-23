@@ -8,7 +8,7 @@ import type { CriticProviderUrls } from "./core/provider-route.ts";
 import type { TerminalResult } from "./core/terminal.ts";
 import { servedModelIdentity, type UsageRecord } from "./core/usage.ts";
 import { reviewPreparation, type SeatProcessGate } from "./seat-cli-process.ts";
-import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRouteUnavailable, windowsCurlDirectory, windowsGatewayReason,
+import { gatewayRefusalCodes, openSeatTransport, providerEndpoint, SeatGatewayRejected, SeatListenerUnconfirmed, SeatRouteUnavailable, windowsCurlDirectory, windowsGatewayReason,
   type CredentialProviderRoute, type SeatProviderRoute } from "./seat-transport.ts";
 import { resolveWindowsReviewGit } from "./review-launcher.ts";
 import { discoverSeatTools, externalToolPath, seatToolDependencies, type ReviewSeatTools, type UnavailableSeatTool } from "./seat-tools.ts";
@@ -63,7 +63,10 @@ interface SeatArtifacts {
   readonly idleStalls?: readonly SeatWait[];
 }
 
-export type ReviewSeatResult = SeatArtifacts & (
+export type ReviewSeatResult = SeatArtifacts & {
+  /** The review this seat finished before a later check discarded its result. */
+  readonly discardedReview?: string;
+} & (
   | { readonly status: "reviewed"; readonly review: string }
   | { readonly status: "unavailable" | "harness_error" | "config_error" | "no_output" | "truncated" | "eval_void";
       readonly reason: string; readonly timedOut?: boolean }
@@ -173,6 +176,16 @@ function artifacts(exitCode: number | null, usage: UsageRecord | null): SeatArti
   return { exitCode, usage, providerFinishReason: usage?.providerFinishReason ?? null };
 }
 
+const routeUnavailableReason = "Seat route unavailable";
+const providerErrorReason = "Seat provider returned an error";
+const gatewayAnswered = "Gateway answered HTTP ";
+
+/** Whether a seat ended on a provider or gateway error; a rejected request (config_error) is not one. */
+export function isSeatProviderError(status: string, reason: string): boolean {
+  return reason === routeUnavailableReason || reason === providerErrorReason ||
+    (status === "unavailable" && reason.startsWith(gatewayAnswered));
+}
+
 function mapResult(input: ReviewSeatLaunch, result: TerminalResult, usage: UsageRecord | null): ReviewSeatResult {
   const captured = artifacts(result.exitCode, usage);
   const observedModel = servedModelIdentity(usage?.servedModel);
@@ -183,7 +196,7 @@ function mapResult(input: ReviewSeatLaunch, result: TerminalResult, usage: Usage
   switch (result.kind) {
     case "complete": return { ...captured, status: "reviewed", review: result.message.trim() };
     case "unavailable": return { ...captured, status: "unavailable", reason };
-    case "provider-failure": return { ...captured, status: "unavailable", reason: "Seat route unavailable" };
+    case "provider-failure": return { ...captured, status: "unavailable", reason: routeUnavailableReason };
     case "diff-failure":
     case "config-error":
     case "model-mismatch":
@@ -193,8 +206,27 @@ function mapResult(input: ReviewSeatLaunch, result: TerminalResult, usage: Usage
     case "no-progress": return { ...captured, status: "no_output", reason };
     case "truncated": return { ...captured, status: "truncated", reason };
     case "eval-void": return { ...captured, status: "eval_void", reason };
-    case "api-error": return { ...captured, status: "harness_error", reason: "Seat provider returned an error" };
+    case "api-error": return { ...captured, status: "harness_error", reason: providerErrorReason };
   }
+}
+
+// A later check may discard a finished review; the run record still counts it.
+async function confirmReview(exitCode: number | null, mapped: ReviewSeatResult, usage: UsageRecord | null,
+  signal: AbortSignal, confirmCheckout: () => Promise<unknown>, deadlineAt: number): Promise<ReviewSeatResult> {
+  const discarded = mapped.status === "reviewed" ? { discardedReview: mapped.review } : {};
+  const stopped = { ...artifacts(exitCode, usage), ...discarded, status: "no_output" as const, reason: "Seat stopped" };
+  if (signal.aborted) {
+    const timedOut = Date.now() >= deadlineAt || (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError");
+    return { ...stopped, timedOut };
+  }
+  try {
+    await confirmCheckout();
+  } catch (error: unknown) {
+    if (Date.now() >= deadlineAt) return { ...stopped, timedOut: true };
+    const reason = error instanceof Error ? error.message : "Review checkout could not be verified";
+    return { ...artifacts(exitCode, usage), ...discarded, status: "config_error", reason };
+  }
+  return Date.now() >= deadlineAt ? { ...stopped, timedOut: true } : mapped;
 }
 
 function approvedEndpoint(input: ReviewSeatLaunch): URL {
@@ -209,17 +241,32 @@ function approvedEndpoint(input: ReviewSeatLaunch): URL {
   return endpoint;
 }
 
-/** Runs `review`; when it ends unavailable after a listener refusal, gives that refusal as the reason. */
-async function reportingListenerRefusal(
+/** Runs `review`; when it fails after a listener or gateway refusal, gives that refusal as the reason. */
+async function reportingRouteRefusal(
   fetchProvider: ReturnType<typeof openSeatTransport>,
+  gatewayModel: string | undefined,
   review: (fetchProvider: ReturnType<typeof openSeatTransport>) => Promise<ReviewSeatResult>,
 ): Promise<ReviewSeatResult> {
-  let refusal: string | undefined;
-  const result = await review((url, init) => fetchProvider(url, init).catch((error: unknown) => {
-    if (error instanceof SeatListenerUnconfirmed) refusal = error.message;
-    throw error;
-  }));
-  return refusal !== undefined && result.status === "unavailable" ? { ...result, reason: refusal } : result;
+  let listener: string | undefined;
+  let gateway: string | undefined;
+  const answered = (status: number, code: string | undefined) =>
+    `${gatewayAnswered}${status} for model ${gatewayModel}${code === undefined ? "" : `: ${code}`}`;
+  const result = await review(async (url, init) => {
+    gateway = undefined;
+    const response = await fetchProvider(url, init).catch((error: unknown) => {
+      if (error instanceof SeatListenerUnconfirmed) listener = error.message;
+      if (error instanceof SeatGatewayRejected) gateway = answered(error.status, error.code);
+      throw error;
+    });
+    if (gatewayModel !== undefined && !response.ok) {
+      const body = await response.clone().text();
+      gateway = answered(response.status, gatewayRefusalCodes.has(body) ? body : undefined);
+    }
+    return response;
+  });
+  if (listener !== undefined && result.status === "unavailable") return { ...result, reason: listener };
+  return gateway !== undefined && (result.status === "unavailable" || result.status === "config_error")
+    ? { ...result, reason: gateway } : result;
 }
 
 async function runHarness(
@@ -271,18 +318,8 @@ async function runHarness(
       setExitCode() {},
       writeUsageFile: (_path, content) => { usage = readUsage(content); },
     });
-    signal.throwIfAborted();
-    try {
-      await resolveRepository(input, deadlineAt, preparation, gitCommand);
-    } catch (error: unknown) {
-      if (Date.now() >= deadlineAt) throw error;
-      const reason = error instanceof Error ? error.message : "Review checkout could not be verified";
-      return { ...artifacts(result.exitCode, usage), status: "config_error", reason };
-    }
-    if (Date.now() >= deadlineAt) {
-      return { ...artifacts(result.exitCode, usage), status: "no_output", reason: "Seat stopped", timedOut: true };
-    }
-    return mapResult(input, result, usage);
+    return await confirmReview(result.exitCode, mapResult(input, result, usage), usage, signal,
+      () => resolveRepository(input, deadlineAt, preparation, gitCommand), deadlineAt);
   } catch {
     const abortReason: unknown = signal.reason;
     const timedOut = Date.now() >= deadlineAt || (abortReason instanceof DOMException && abortReason.name === "TimeoutError");
@@ -357,7 +394,7 @@ export async function launchReviewSeat(input: ReviewSeatLaunch): Promise<ReviewS
       return { ...artifacts(null, null), status: "unavailable", reason };
     }
     const budget = retry ? deadlineAt - Date.now() : timeoutMs;
-    const result = await reportingListenerRefusal(fetchProvider,
+    const result = await reportingRouteRefusal(fetchProvider, input.route.kind === "gateway" ? input.model : undefined,
       guarded => runHarness(input, repo, baseCommit, budget, deadlineAt,
         guarded, attemptSignal, toolDiscovery, scratchRoot, () => {
           attemptSignal.throwIfAborted();

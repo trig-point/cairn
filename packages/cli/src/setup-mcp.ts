@@ -146,9 +146,9 @@ function stale(value: unknown, expected: SetupMcpInvocation, context: McpContext
   const paths = context.platform === "win32" ? win32 : posix;
   return cairnShaped(value, expected.env, paths, context) && cairnLaunch(expected.command, expected.args, paths);
 }
-/** The mcp-mux registration written and recorded by an earlier build's `cairn mcp install`, which a macOS member now replaces with the bundle (CAI-4008). */
-async function earlierMux(value: unknown, expected: SetupMcpInvocation, context: McpContext): Promise<boolean> {
-  if (context.platform !== "darwin" || !cairnLaunch(expected.command, expected.args, posix)) return false;
+/** The mcp-mux registration written and recorded by an earlier build's `cairn mcp install`; a macOS member replaces it with the bundle (CAI-4008) and a host with today's launch. */
+async function earlierMux(value: unknown, context: McpContext): Promise<boolean> {
+  if (context.platform !== "darwin") return false;
   const saved = await readRegistrationRecord(join(resolveHostInstallPaths(context.environment, context.answers.nodeId).cairnState, "mcp-registration.json"));
   // Only a committed write is Cairn's. A pending proposal may name a registration it refused to adopt.
   return saved?.owned?.claudeTarget === claudeTarget(context.environment) && matches(value, saved.owned.registration);
@@ -260,7 +260,7 @@ function registrations(run: Execute, keepSpelling = false) {
     const matching = async (context: McpContext, value: unknown, expected: SetupMcpInvocation): Promise<Reading> => {
       // The mux definition carries its scope in its arguments, so its env must match exactly.
       if (!matches(value, expected, agent === "claude" && await viaMux(context, agent) ? undefined : context)) {
-        const ours = stale(value, expected, context) || (agent === "claude" && await earlierMux(value, expected, context));
+        const ours = stale(value, expected, context) || (agent === "claude" && await earlierMux(value, context));
         const paths = context.platform === "win32" ? win32 : posix;
         const [wanted, found] = [releaseOf(expected.args, paths), releaseOf(record(value).args, paths)];
         const release = wanted === undefined || found === undefined || wanted === found ? undefined : `Expected release ${wanted}, found ${found}.`;

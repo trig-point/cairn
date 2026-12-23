@@ -45,10 +45,11 @@ function useStable<Value>(next: Value): Value {
 
 function TrayTask({ task, onOpenTask }: { readonly task: MapTask; readonly onOpenTask: (task: string) => void }): React.JSX.Element {
   const state = MAP_STYLE.states[task.state];
-  const label = <><code>{task.task}</code>{task.ticket === null ? null : ` ${task.ticket}`}</>;
+  const label = <><code>{task.task}</code>{task.ticket === null ? null : ` ${task.ticket}`}{task.title === undefined ? null : ` ${task.title}`}</>;
   return (
     <li className="tracked-map__tray-task" data-state={task.state}>
       {task.ticket === null ? label : <button type="button" onClick={() => { onOpenTask(task.task); }}>{label}</button>}
+      {task.title === undefined ? null : <span className="tracked-map__state">{MAP_STYLE.noTicket}</span>}
       {task.elsewhere === undefined ? null : <span className="tracked-map__state">{task.elsewhere.owner}</span>}
       <span className="tracked-map__state" data-tone={state.tone}>{state.label}</span>
       {ticketState(task) === null ? null : <span className="tracked-map__state">{ticketState(task)}</span>}

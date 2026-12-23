@@ -19,6 +19,11 @@ import { assertRecordedGrouping, identity, managed, MANAGED_TICKET_REFUSAL, pins
 const fixture = laneStartFixtureHooks();
 const managedStarts = laneStartFixtureHooks(prepareManagedStarts);
 
+/** A start that failed with a lane running says once, last, not to retry; a good one says nothing. */
+function assertRetryAdvice(stderr: string, failed: boolean, mode: string): void {
+  assert.deepEqual([stderr.match(/retry/giu)?.length ?? 0, stderr.trim().endsWith("cairn: do not retry")], failed ? [1, true] : [0, false], mode);
+}
+
 void test("managed grouping matches a late leader and rejects cycles and namesakes", async () => {
   const credential = { nodeId: "host", secret: "grouping-test-secret" };
   const { uplink } = configSchema.parse(buildInstallConfig({ role: "member", nodeId: credential.nodeId,
@@ -363,6 +368,7 @@ void test("managed starts report only observed grouping and brief delivery", () 
     assert.equal(result.stdout.includes("under crew-orch"), !groupingUnconfirmed);
     assert.equal(result.stdout.includes("brief submitted"), mode !== "delivery-unconfirmed");
     if (groupingUnconfirmed) assert.match(result.stderr, /grouping unconfirmed/u);
+    assertRetryAdvice(result.stderr, expected !== 0, mode);
   }
   assert.match((await callCli(managed.map(value => value === parent.name ? "missing-orch" : value))).stderr,
     /parent-not-found: Searched machines host and member/u);

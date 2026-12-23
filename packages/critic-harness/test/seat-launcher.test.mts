@@ -2221,6 +2221,7 @@ void test("launches a pinned seat and isolates credential and route failures", {
   let redirect: URL | undefined;
   let sameOriginTargets = 0;
   let errorStatus = 0;
+  let errorBody = "fixture-only. Retry in 18s.";
   let configuredHeaderSeen = false;
   const server = createServer((request, response) => {
     void text(request).then((body) => {
@@ -2235,7 +2236,7 @@ void test("launches a pinned seat and isolates credential and route failures", {
         return;
       }
       if (errorStatus) {
-        response.writeHead(errorStatus).end("fixture-only. Retry in 18s.");
+        response.writeHead(errorStatus, { "retry-after": "1200" }).end(errorBody);
         return;
       }
       calls.push({ authorization: request.headers.authorization, path: request.url, body });
@@ -2309,6 +2310,37 @@ void test("launches a pinned seat and isolates credential and route failures", {
   assert.throws(() => providerEndpoint({ ...options.route, baseUrl: "https://localhost/v1" }), /Invalid seat provider URL/u);
   assert.throws(() => providerEndpoint({ ...options.route, kind: "direct", baseUrl: "https://127.0.0.1/v1beta/openai" }), /Invalid seat provider URL/u);
   assert.throws(() => providerEndpoint({ ...options.route, baseUrl: gateway.href.replace("127.0.0.1", "127.1") }), /Invalid seat provider URL/u);
+
+  finishReason = "stop";
+  // Later cases count connections from the runs above only.
+  const opened = connections;
+  await context.test("a refused gateway seat names the gateway's code and the model", async () => {
+    for (const [status, body, outcome, code] of [
+      [400, { error: "request-refused" }, "config_error", ": request-refused"],
+      [503, { error: "yo-login-required", operatorAlert: { sent: false, reason: "fixture" } }, "unavailable", ": yo-login-required"],
+      [504, { error: { code: "yo-timeout" } }, "unavailable", ": yo-timeout"],
+      [401, { error: "unauthorized" }, "unavailable", ": unauthorized"],
+      [400, { error: "fixture-only" }, "config_error", ""],
+      [400, { error: { code: "request-refused " } }, "config_error", ""],
+    ] as const) {
+      errorStatus = status;
+      errorBody = JSON.stringify(body);
+      const answer = await launchReviewSeat(options);
+      assert.equal(answer.status, outcome);
+      assert.equal(answer.reason, `Gateway answered HTTP ${status} for model model-fixture${code}`);
+    }
+  });
+  await context.test("an unknown refusal body stays blank", async () => {
+    errorStatus = 400;
+    for (const [body, kept] of [['{"error":"fixture-only"}', ""], ["fixture-only", ""], ["null", ""], ['{"error":"request-refused","echo":"fixture-only"}', "request-refused"]] as const) {
+      errorBody = body;
+      const response = await openSeatTransport(options.route, endpoint, new AbortController().signal)(endpoint.href, { method: "POST", body: "{}" });
+      assert.equal(await response.text(), kept);
+    }
+  });
+  errorStatus = 0;
+  errorBody = "fixture-only. Retry in 18s.";
+  connections = opened;
 
   const fetchProvider = openSeatTransport(options.route, endpoint, new AbortController().signal);
   await assert.rejects(fetchProvider(new URL("/other", endpoint).href, { method: "POST", body: "{}" }), /selected seat route/u);

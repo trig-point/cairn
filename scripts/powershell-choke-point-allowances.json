@@ -3261,8 +3261,8 @@
       "reason": "inspectNativeFile in readPrivateSecret; inspectNativeFile in webhookGate (2); readPrivateSecret in webhookGate; webhookGate in startWebhooks"
     },
     "scripts/bootstrap-checkout.mts": {
-      "count": 21,
-      "reason": "a PowerShell string in powerShell; command in git; command in persistPath; command in prepareCheckout; command in updateProfile; command in windowsPath (3); git in selectCheckout (2); installLauncher in prepareCheckout; persistPath in installLauncher; selectCheckout in prepareCheckout; systemPowerShell in command (2); systemPowerShell in powerShell; systemPowerShell in windowsPath (3); updateProfile in persistPath; windowsPath in persistPath"
+      "count": 23,
+      "reason": "a PowerShell string in powerShell; command in git; command in persistPath; command in prepareCheckout; command in updateProfile; command in windowsPath (3); git in selectCheckout (2); installLauncher in prepareCheckout; persistPath in installLauncher; pruneOldReleases in prepareCheckout; selectCheckout in prepareCheckout; systemPowerShell in command (2); systemPowerShell in listProcesses; systemPowerShell in powerShell; systemPowerShell in windowsPath (3); updateProfile in persistPath; windowsPath in persistPath"
     },
     "scripts/bootstrap-tools.mts": {
       "count": 18,
