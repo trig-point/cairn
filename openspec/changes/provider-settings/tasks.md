@@ -406,7 +406,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
 - [x] 9.1 SPIKE (no PR): CLIProxyAPI serves an endpoint that the operator adds (CAI-6618)
 
-  Answered on Dec 23, 2026: it can, and it can hold paid Claude and OpenAI keys too. Two endpoints with the same model name share the requests, and a failed Gemini request can go on to an endpoint, unless each endpoint has a prefix and `routing.force-model-prefix` is true. 9.4 and 9.5 build on it. The answers are on the ticket.
+  Answered on Dec 23, 2026: it can, and it can hold paid Claude and OpenAI keys too. Two endpoints with the same model name share the requests, and a failed Gemini request can go on to an endpoint, unless each endpoint has a prefix and the balancer insists on it. 9.4 and 9.5 build on it. The answers are on the ticket.
 
 - [ ] 9.2 The program in front of yo moves from agent-config into Cairn (CAI-6617)
 

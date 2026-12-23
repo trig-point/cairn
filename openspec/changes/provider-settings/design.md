@@ -116,7 +116,7 @@ Before Migration M, every live Gemini probe runs in an isolated harness with its
 
 CAI-6618 showed on Dec 23, 2026 that the pinned CLIProxyAPI serves such an endpoint with the endpoint's own key, for callers of all three APIs that lanes use. So Cairn builds no key store or forwarder of its own for them.
 
-Each endpoint has a unique prefix and `routing.force-model-prefix` is true. Without both, two providers that offer the same model name take each other's requests, and a failed Gemini request falls through to an endpoint. Cairn changes the list only as a whole and with `If-Match`. The management API returns stored keys in plain text, so the gateway removes them before the list leaves the machine. A machine's client key reaches every endpoint; the balancer cannot limit it.
+Each endpoint has a unique prefix, and the setting `force-model-prefix` under `routing` is on. Without both, two providers that offer the same model name take each other's requests, and a failed Gemini request falls through to an endpoint. Cairn changes the list only as a whole and with `If-Match`. The management API returns stored keys in plain text, so the gateway removes them before the list leaves the machine. A machine's client key reaches every endpoint; the balancer cannot limit it.
 
 ## Open decisions
 
