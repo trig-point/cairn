@@ -47,11 +47,13 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
 - [x] 3.8 The output of an ask's command is kept for the operator only, and goes when the ask is settled
   Landed in #285, merged as `3fedc0eaf`.
 - [x] 3.9 CAI-6597 An agent posts an ask's command with the CLI, and an ask's run names its terminal to the operator
-  Landed in the pull request that added this row.
+  Landed in #294, merged as `39abe9757`.
 - [ ] 3.10 CAI-6598 The card of an Operator Ask shows the running terminal in place
   Tests: the card shows the terminal only while a run is going; the end of a run replaces it; the terminal page keeps its behavior.
 - [ ] 3.11 CAI-6533 A second press of Open terminal after a lost answer does not open a second terminal
   Waits for its trigger: duplicate terminals show up in the Terminals list.
+- [ ] 3.12 CAI-6614 On a phone, a finger swipe in a terminal scrolls back through older output, on the agent page too
+  Tests: a swipe down asks for older rows once and scrolls; a tap asks for none; a swipe on a plain terminal's page does the same; the wheel keeps its behavior.
 
 ## Keel
 
@@ -79,7 +81,8 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
     { "task": "3.8", "ticket": "CAI-6546", "noPr": null, "dependsOn": ["3.5"], "complexity": "judgment", "gate": "none" },
     { "task": "3.9", "ticket": "CAI-6597", "noPr": null, "dependsOn": ["3.5", "3.7", "3.8"], "complexity": "judgment", "gate": "none" },
     { "task": "3.10", "ticket": "CAI-6598", "noPr": null, "dependsOn": ["3.2", "3.6"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.11", "ticket": "CAI-6533", "noPr": null, "dependsOn": ["3.3"], "complexity": "standard", "gate": "none" }
+    { "task": "3.11", "ticket": "CAI-6533", "noPr": null, "dependsOn": ["3.3"], "complexity": "standard", "gate": "none" },
+    { "task": "3.12", "ticket": "CAI-6614", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
