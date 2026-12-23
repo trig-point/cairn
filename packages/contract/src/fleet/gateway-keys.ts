@@ -125,14 +125,16 @@ export type GatewayKeyStoreActionResult = Readonly<{ stored: true; fingerprint: 
 export type GatewayKeysReconcileActionPayload = Readonly<{ admitted: readonly string[]; generation?: number }>;
 type GatewayListedKey = Readonly<{ nodeId: string; fingerprint: string; accepted: boolean }>;
 export type GatewayKeyRemoval = Readonly<{
-  nodeId: string; fingerprint: string; storeAbsent: boolean; liveRejected: boolean;
+  nodeId: string; fingerprint: string;
+  // Left out when nobody looked: false means the key was seen there, or still accepted.
+  storeAbsent?: boolean; liveRejected?: boolean;
   reason?: "unavailable" | "key-present" | "key-accepted" | "probe-unknown" | "raw-key-unavailable" | "fingerprint-reappeared";
 }>;
 type GatewayCleanupDetails = Readonly<{
   cleanup?: readonly GatewayKeyRemoval[];
   failure?: "container-unreachable" | "container-mismatch" | "store-unreadable" | "delete-unconfirmed";
 }>;
-/** An unavailable listing carries failure and unconfirmed cleanup observations, never live rejection. */
+/** An unavailable listing carries failure and unchecked cleanup targets, never a confirmed removal. */
 export type GatewayBalancerListing =
   | Readonly<{ available: true; keys: readonly GatewayListedKey[]; foreign?: readonly string[] } & GatewayCleanupDetails>
   | Readonly<{ available: false } & GatewayCleanupDetails>;

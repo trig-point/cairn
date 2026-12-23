@@ -3582,10 +3582,15 @@ function gatewayCleanupOf(value: unknown): readonly GatewayKeyRemoval[] {
   return value.map((entry) => {
     const record = asRecord(entry, "Uplink cleanup key");
     const { fingerprint, storeAbsent, liveRejected, reason } = record;
-    if (!isGatewayKeyFingerprint(fingerprint) || typeof storeAbsent !== "boolean" || typeof liveRejected !== "boolean" || liveRejected && !storeAbsent
+    if (!isGatewayKeyFingerprint(fingerprint) || storeAbsent !== undefined && typeof storeAbsent !== "boolean"
+      || liveRejected !== undefined && typeof liveRejected !== "boolean" || liveRejected === true && storeAbsent !== true
+      || reason === undefined && (storeAbsent === undefined || liveRejected === undefined)
       || reason !== undefined && reason !== "unavailable" && reason !== "key-present" && reason !== "key-accepted" && reason !== "probe-unknown"
         && reason !== "raw-key-unavailable" && reason !== "fingerprint-reappeared") throw new UplinkWireError("Uplink cleanup key observation is malformed");
-    return { nodeId: gatewayNodeIdOf(record, "nodeId"), fingerprint, storeAbsent, liveRejected, ...(reason === undefined ? {} : { reason }) };
+    // Saved status files hold false for keys that nobody read.
+    const unchecked = reason === "unavailable" && storeAbsent !== true;
+    return { nodeId: gatewayNodeIdOf(record, "nodeId"), fingerprint, ...(unchecked || storeAbsent === undefined ? {} : { storeAbsent }),
+      ...(unchecked || liveRejected === undefined ? {} : { liveRejected }), ...(reason === undefined ? {} : { reason }) };
   });
 }
 
