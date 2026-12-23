@@ -88,12 +88,26 @@ export class WebhookStore {
     }
   }
 
+  /** The projects waiting for a read, the one that has waited longest first. */
   public pending(): readonly PendingProject[] {
-    return this.#database.prepare("SELECT * FROM pending ORDER BY connection_id, project_id").all().map((row) => ({
+    return this.#database.prepare("SELECT * FROM pending ORDER BY rowid").all().map((row) => ({
       projectRef: { connectionId: String(row.connection_id), externalId: String(row.project_id) },
       generation: Number(row.generation),
       forcedIssueIds: JSON.parse(String(row.forced)) as string[],
     }));
+  }
+
+  /**
+   * Ends one read of a project. A `served` read removes the row unless a later signal raised its generation; a row that
+   * stays goes behind every other, so a busy or failing project never holds them up. False when the store was busy.
+   */
+  public settle({ projectRef: { connectionId, externalId }, generation }: PendingProject, served: boolean): boolean {
+    const settled = writeTransaction(this.#database, () => {
+      if (served) this.#database.prepare("DELETE FROM pending WHERE connection_id = ? AND project_id = ? AND generation = ?").run(connectionId, externalId, generation);
+      this.#database.prepare("UPDATE pending SET rowid = (SELECT MAX(rowid) + 1 FROM pending) WHERE connection_id = ? AND project_id = ?").run(connectionId, externalId);
+      return true;
+    });
+    return settled === true;
   }
 
   #accept(delivery: Delivery, now: number): AcceptResult {

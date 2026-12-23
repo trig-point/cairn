@@ -24,6 +24,7 @@ import { deriveTrackedWork } from "../src/tracked-work-state.ts";
 import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
 import { startTrackedWork, TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
+import { WebhookStore } from "../src/webhook-store.ts";
 import { busyStoreSetup, holdReadTransaction } from "./support/tracked-work-busy-store.mts";
 import { blob, KEEL_EXPRESSION, KEEL_SNAPSHOT, KEEL_SOURCE, keelReply, tasksFile } from "./support/tracked-work-keel-sample.mts";
 import { PROJECT_UUID, fakeLinear, issue, move, type Call, type Source } from "./tracked-work-linear-fake.mts";
@@ -31,10 +32,12 @@ import { PROJECT_UUID, fakeLinear, issue, move, type Call, type Source } from ".
 const directory = mkdtempSync(join(tmpdir(), "tracked-work-refresh-"));
 const openedStores: TrackedWorkStore[] = [];
 const openedHolders: DatabaseSync[] = [];
+const openedSignals: WebhookStore[] = [];
 // Windows cannot delete an open SQLite file, so every store closes before the directory goes.
 after(() => {
   for (const store of openedStores) store.close();
   for (const holder of openedHolders) holder.close();
+  for (const signals of openedSignals) signals.close();
   rmSync(directory, { recursive: true, force: true });
 });
 const tokenPath = join(directory, "linear.key");
@@ -1746,7 +1749,7 @@ void test("an item removed during a follow-up read gets no write and leaves no t
 /** Spends the shared hour down to where a follow-up's reserve no longer fits. */
 function exhaustHour(quota: LinearQuota | undefined): void {
   assert.ok(quota !== undefined);
-  for (let sent = 0; sent < 751; sent += 1) {
+  for (let sent = 0; sent < 1_001; sent += 1) {
     const admission = quota.admit();
     if ("spend" in admission) quota.settle(admission.spend, 1);
   }
@@ -1761,6 +1764,277 @@ void test("a follow-up the shared Linear hour has no room for is written failed 
   const rows = [store.readObservation(projectRef(), { role: "project" }), membershipOf(store)].map((row) => stored(row).latest.failure);
   assert.deepEqual([steer.asked, rows, delays()], [1, ["hourly-request-budget", "hourly-request-budget"], [SWEEP, POLL]]);
   await refresher.stop();
+});
+
+/** A stored webhook signal for one project, as the receiver writes it. */
+function signalStore(now: () => Date) {
+  const signals = WebhookStore.open(storePath());
+  openedSignals.push(signals);
+  const signal = (externalId = "project-1", forcedIssueIds: readonly string[] = [], connectionId = "linear-work") => {
+    const id = randomUUID();
+    assert.equal(signals.accept({ sender: "linear", eventKey: id, deliveryId: id, sentAt: now().getTime(), hints: [{ projectRef: projectRef(connectionId, externalId), forcedIssueIds }] }, now().getTime()), "accepted");
+  };
+  return { signals, signal, waiting: () => signals.pending().map(({ projectRef: { externalId } }) => externalId) };
+}
+
+/** Projects behind a stub driver that spends the real shared budget, with real stores and one clock that every timer steps. */
+function signalSetup(options: { projects?: number; requests?: number } = {}) {
+  const intervalMs = 10 * MINUTE;
+  const requests = options.requests ?? 4;
+  const steer = { clock: NOW, failure: undefined as string | undefined, wait: undefined as Promise<void> | undefined };
+  const now = () => steer.clock;
+  const store = openStore();
+  for (let index = 1; index <= (options.projects ?? 1); index += 1) register(store, projectRef("linear-work", `project-${index}`));
+  const quota = new LinearQuota(now);
+  /** False when the hour refused one of the sends. */
+  const spend = (sends: number) => Array.from({ length: sends }, () => {
+    const admission = quota.admit();
+    if ("spend" in admission) quota.settle(admission.spend, 1);
+    return "spend" in admission;
+  }).every(Boolean);
+  const reads: string[] = [];
+  const diagnostics: string[] = [];
+  const driver: TrackerDriver = {
+    refreshIntervalMs: intervalMs,
+    readMembership: async (projectId) => {
+      reads.push(`${projectId} at ${(steer.clock.getTime() - NOW.getTime()) / MINUTE}`);
+      const failure = spend(requests) ? steer.failure : "hourly-request-budget";
+      await steer.wait;
+      const readAt = steer.clock.toISOString();
+      const failed = { outcome: "failed", failure: failure ?? "", readAt } as const;
+      return { cost: { requests, points: requests }, ...failure !== undefined ? { project: failed, membership: failed } : {
+        project: { outcome: "read", snapshot: { name: "Board", url: "https://example.com/project/board" }, readAt, sourceChangedAt: null },
+        membership: { outcome: "read", snapshot: { members: [] }, readAt, sourceChangedAt: null } } };
+    },
+    readLinks: () => Promise.resolve(linkReads()),
+    readInitiative: () => assert.fail("no initiative is tracked"),
+  };
+  const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
+  const { pending, schedule } = steppedSchedule(() => steer.clock.getTime());
+  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])),
+    now, schedule, quota, diagnostics: (message) => diagnostics.push(String(message)) });
+  const stored = signalStore(now);
+  const tell = () => refresher.readSignals(stored.signals);
+  /** Fires every timer due up to that minute in order, each at its own time, without waiting for a held read. */
+  const runTo = async (minute: number, settled: () => Promise<void> = () => refresher.idle()) => {
+    const until = NOW.getTime() + minute * MINUTE;
+    for (let next = pending.toSorted((left, right) => left.dueAt - right.dueAt)[0]; next !== undefined && next.dueAt <= until; next = pending.toSorted((left, right) => left.dueAt - right.dueAt)[0]) {
+      pending.splice(pending.indexOf(next), 1);
+      steer.clock = new Date(Math.max(steer.clock.getTime(), next.dueAt));
+      next.callback();
+      await settled();
+    }
+    steer.clock = new Date(until);
+  };
+  /** The reads since the last call. */
+  const taken = () => reads.splice(0);
+  return { ...stored, store, steer, pending, spend, refresher, tell, runTo, taken, diagnostics, signal: (...named: Parameters<typeof stored.signal>) => { stored.signal(...named); tell(); } };
+}
+
+void test("a signal starts one read of its project alone, and one that arrives during that read gives exactly one more", async () => {
+  const { refresher, steer, signal, waiting, runTo, taken, diagnostics } = signalSetup({ projects: 2 });
+  await refresher.start();
+  taken();
+  const reply = Promise.withResolvers<void>();
+  steer.wait = reply.promise;
+  signal();
+  await runTo(1, drain);
+  signal();
+  signal();
+  await runTo(2, drain);
+  assert.deepEqual([taken(), waiting()], [["project-1 at 0"], ["project-1"]]);
+  reply.resolve();
+  await refresher.idle();
+  assert.deepEqual(waiting(), ["project-1"], "the accepted read began before the later signals");
+  await runTo(9);
+  assert.deepEqual([taken(), waiting()], [["project-1 at 3"], []]);
+  assert.equal(diagnostics.filter((line) => line === "Tracked work: read linear-work/project-1: read, 4 requests, 4 points, started by a webhook signal.").length, 2);
+  await refresher.stop();
+});
+
+void test("signalled projects are read one after the other, 15 seconds apart for each request, and one signalled again goes behind those that wait", async () => {
+  const { refresher, steer, signal, waiting, runTo, taken } = signalSetup({ projects: 3 });
+  await refresher.start();
+  taken();
+  const reply = Promise.withResolvers<void>();
+  steer.wait = reply.promise;
+  signal("project-3");
+  signal("project-1");
+  await runTo(0, drain);
+  signal("project-2");
+  signal("project-3");
+  reply.resolve();
+  await refresher.idle();
+  await runTo(9);
+  assert.deepEqual([taken(), waiting()], [["project-3 at 0", "project-1 at 1", "project-2 at 2", "project-3 at 3"], []]);
+  await refresher.stop();
+});
+
+void test("with a signal always waiting for every project, on the measured load of 720 poll requests an hour, no poll is refused", async () => {
+  const { refresher, store, signal, waiting, runTo, taken } = signalSetup({ projects: 3, requests: 40 });
+  await refresher.start();
+  taken();
+  const refused: string[] = [];
+  let reads = 0;
+  for (let minute = 1; minute <= 75; minute += 1) {
+    await runTo(minute);
+    reads += taken().length;
+    for (const { projectRef: ref } of store.listItems()) {
+      if (stored(membershipOf(store, ref)).latest.failure !== null) refused.push(`${ref.externalId} at ${minute}`);
+      if (!waiting().includes(ref.externalId)) signal(ref.externalId);
+    }
+  }
+  assert.deepEqual(refused, []);
+  const early = reads - 3 * 7;
+  assert.ok(early >= 5 && early <= 8, `${early} early reads, one each ten minutes`);
+  await refresher.stop();
+});
+
+void test("with no room in the shared hour a signal sends and writes nothing, and it is served once the hour has room", async () => {
+  const { refresher, store, spend, signal, waiting, runTo, taken } = signalSetup({ requests: 1 });
+  await refresher.start();
+  spend(1_000);
+  await runTo(51);
+  taken();
+  const before = stored(membershipOf(store)).latest;
+  signal();
+  await runTo(59);
+  assert.deepEqual([taken(), waiting(), stored(membershipOf(store)).latest], [[], ["project-1"], before]);
+  await runTo(69);
+  assert.deepEqual([taken().length, waiting()], [1, []]);
+  await refresher.stop();
+});
+
+void test("a failed read keeps its signal and is not asked again until a new signal or the next poll", async () => {
+  const { refresher, steer, signal, waiting, runTo, taken } = signalSetup();
+  await refresher.start();
+  taken();
+  steer.failure = "http-401";
+  signal();
+  await runTo(5);
+  assert.deepEqual([taken(), waiting()], [["project-1 at 0"], ["project-1"]]);
+  signal();
+  await runTo(9);
+  assert.deepEqual([taken(), waiting()], [["project-1 at 5"], ["project-1"]]);
+  await runTo(19);
+  assert.deepEqual([taken(), waiting()], [["project-1 at 10", "project-1 at 10"], ["project-1"]], "the failed poll allows one more");
+  steer.failure = undefined;
+  await runTo(29);
+  assert.deepEqual([taken(), waiting()], [["project-1 at 20"], []], "the accepted poll serves the signal itself");
+  await refresher.stop();
+});
+
+void test("a poll that is due runs before a waiting signal", async () => {
+  const { refresher, steer, signal, waiting, runTo, taken, pending } = signalSetup({ projects: 2 });
+  await refresher.start();
+  taken();
+  steer.clock = new Date(NOW.getTime() + 11 * MINUTE);
+  signal("project-2");
+  // The machine slept past the poll, and the timer armed last fires first.
+  pending.pop()!.callback();
+  await refresher.idle();
+  await runTo(12);
+  assert.deepEqual([taken().sort(), waiting()], [["project-1 at 11", "project-2 at 11"], []]);
+  await refresher.stop();
+});
+
+void test("a hold and a stop end a signal's read and keep the signal, a held, untracked or unknown project starts none, and a restart reads what waits", async () => {
+  const { refresher, store, steer, signals, signal, tell, waiting, runTo, taken } = signalSetup();
+  signal();
+  signal("project-untracked");
+  register(store, projectRef("gone-work", "project-gone"));
+  signal("project-gone", [], "gone-work");
+  const left = ["project-untracked", "project-gone"];
+  await refresher.start();
+  await runTo(1);
+  assert.deepEqual([taken(), waiting()], [["project-1 at 0"], left], "the startup poll serves what waited");
+  const reply = Promise.withResolvers<void>();
+  steer.wait = reply.promise;
+  signal();
+  await runTo(2, drain);
+  const held = refresher.hold("linear-work");
+  reply.resolve();
+  await held;
+  signal();
+  await runTo(4);
+  assert.deepEqual([taken(), waiting()], [["project-1 at 1"], [...left, "project-1"]]);
+  refresher.release("linear-work");
+  const last = Promise.withResolvers<void>();
+  steer.wait = last.promise;
+  await runTo(6, drain);
+  assert.deepEqual(taken(), ["project-1 at 5"], "the sweep starts it after the release");
+  refresher.readSignals(undefined);
+  const stopped = refresher.stop();
+  last.resolve();
+  await stopped;
+  tell();
+  await runTo(30);
+  assert.deepEqual([taken(), signals.pending().length], [[], 3]);
+});
+
+void test("a signal reads the links and blockers of the finished tickets it names, and of no other", async () => {
+  const store = openStore();
+  register(store);
+  let clock = NOW;
+  const { pending, schedule } = steppedSchedule(() => clock.getTime());
+  const blocked = (id: string) => [issue(id, "completed", { completedAt: X }), { attachments: [pr(1)], relations: [{ type: "blocks", issue: { id: "outside", identifier: "CAI-9", state: { type: "started", name: "Started" } } }] }] as const;
+  const { refresher, calls } = linearRefresher(store, completedSource([blocked("a"), blocked("b")]), schedule, () => clock);
+  const { signals, signal, waiting } = signalStore(() => clock);
+  await refresher.start();
+  clock = new Date(NOW.getTime() + 5 * MINUTE);
+  signal("project-1", ["b"]);
+  const sent = calls.length;
+  refresher.readSignals(signals);
+  pending.pop()!.callback();
+  await refresher.idle();
+  assert.deepEqual([askedIds(calls.slice(sent), "IssueLinks"), askedIds(calls.slice(sent), "IssueBlockerPages"), waiting()], [["b"], ["b"], []]);
+  await refresher.stop();
+});
+
+void test("a started ticket's new pull request link shows after a signal that names it, which reads no plan file, closed pull request or merge", async () => {
+  let statuses = 0;
+  const run = mergeSetup({ linkedKeel: KEEL_SOURCE, status: () => { statuses += 1; return Promise.resolve(statusReply("PENDING", false, "a".repeat(40), "CLOSED")); } });
+  const { signals, signal, waiting } = signalStore(() => NOW);
+  run.link("active", [cairnPr(1)], X, "started");
+  run.link("finished", [cairnPr(2)]);
+  await run.poll(0);
+  run.fireDue(2);
+  await run.refresher.idle();
+  const spent = () => [run.keel.asked.length, run.calls.length, statuses];
+  const before = spent();
+  run.members[0]!.prs.push(cairnPr(3));
+  signal("project-1", ["active"]);
+  run.quota.coolDown(60);
+  run.refresher.readSignals(signals);
+  await run.refresher.idle();
+  assert.deepEqual([run.linksAsked.length, waiting()], [2, ["project-1"]], "nothing is asked while Linear's limit holds");
+  run.delayReply(MINUTE);
+  run.refresher.readSignals(signals);
+  run.fireDue(3);
+  await run.refresher.idle();
+  const links = stored(run.store.readObservation({ connectionId: "linear-work", externalId: "active" }, { role: "open-links" }));
+  assert.deepEqual(links.confirmed?.snapshot?.links.map(({ prRef }) => prRef.externalId), [cairnPr(1), cairnPr(3)]);
+  assert.deepEqual([run.linksAsked.at(-1), spent(), waiting()], [["active"], before, []]);
+  await run.poll(15);
+  assert.deepEqual(spent(), [before[0]! + 1, before[1]!, before[2]! + 1], "a poll asks the plan file and the closed pull request again");
+  await run.refresher.stop();
+});
+
+void test("a named ticket's links refused for budget keep the signal, and links Linear answered with an error do not", async () => {
+  for (const [reason, left] of [["rate-limited", ["project-1"]], ["unreachable", []]] as const) {
+    const run = mergeSetup({ status: () => Promise.resolve(statusReply("PENDING")) });
+    const { signals, signal, waiting } = signalStore(() => NOW);
+    run.link("active", [], X, "started");
+    await run.poll(0);
+    run.delayReply(1);
+    run.linkFailure.reason = reason;
+    signal("project-1", ["active"]);
+    run.refresher.readSignals(signals);
+    run.fireDue(1);
+    await run.refresher.idle();
+    assert.deepEqual([run.linksAsked, waiting()], [[["active"], ["active"]], left], reason);
+    await run.refresher.stop();
+  }
 });
 
 void test("an open PR refused for the send budget is written failed, keeps its confirmed read, and still ranks before a never-read PR", async () => {

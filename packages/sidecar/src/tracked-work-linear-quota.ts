@@ -8,9 +8,13 @@ export const POINTS_BUDGET = 1_500_000;
 /** The costliest measured detail batch, with class label history (Dec 11): what a send counts for until its reply reports a cost. */
 export const RESERVED_SEND_POINTS = 5_760;
 
-/** The most requests one read may send; a follow-up leaves that many untouched each hour, with the same share of the points. */
+/** The most requests one read may send. */
 export const REQUEST_BUDGET_CEILING = 500;
-const FOLLOW_UP_RESERVE_POINTS = POINTS_BUDGET * REQUEST_BUDGET_CEILING / HOURLY_REQUEST_BUDGET;
+/** What each hour keeps for the polls: no early read starts with less left, in requests or the same share of the points. */
+export const POLL_RESERVE_REQUESTS = 250;
+const POLL_RESERVE_POINTS = POINTS_BUDGET * POLL_RESERVE_REQUESTS / HOURLY_REQUEST_BUDGET;
+/** The delay each request of a signal's read adds before the next read, which keeps signals under 240 requests an hour. */
+export const SIGNAL_REQUEST_PACE_MS = 15_000;
 
 /** One send in the hourly ledger; its points are the reserve until `settle` replaces them with the reported cost. */
 export type Spend = { readonly at: number; points: number };
@@ -33,7 +37,7 @@ export class LinearQuota {
 
   /**
    * The refusal, or the spend this send now holds. Over the points budget means already past it, as a read's own cap does.
-   * `keepReserve` also refuses a send that would leave less than one follow-up read's reserve, for sends that must never crowd out the scheduled reads.
+   * `keepReserve` also refuses a send that would leave less than the polls' reserve, for sends that must never crowd out the scheduled reads.
    */
   admit(keepReserve = false): Admission {
     const short = keepReserve ? this.#short(1) : null;
@@ -48,7 +52,7 @@ export class LinearQuota {
     return { spend };
   }
 
-  /** The limit a follow-up read would exceed with the reserve held back, or null. Changes nothing. */
+  /** The limit an early read would exceed with the reserve held back, or null. Changes nothing. */
   headroom(): string | null {
     return this.#short(0);
   }
@@ -57,9 +61,9 @@ export class LinearQuota {
     const now = this.#now().getTime();
     if (now < this.#retryAt) return "rate-limited";
     const live = this.#spends.filter((spend) => spend.at > now - HOUR_MS);
-    if (live.length + sends + REQUEST_BUDGET_CEILING > HOURLY_REQUEST_BUDGET) return "hourly-request-budget";
+    if (live.length + sends + POLL_RESERVE_REQUESTS > HOURLY_REQUEST_BUDGET) return "hourly-request-budget";
     const points = live.reduce((sum, spend) => sum + spend.points, 0) + sends * RESERVED_SEND_POINTS;
-    return points + FOLLOW_UP_RESERVE_POINTS > POINTS_BUDGET ? "hourly-points-budget" : null;
+    return points + POLL_RESERVE_POINTS > POINTS_BUDGET ? "hourly-points-budget" : null;
   }
 
   /** Counts the reply's reported cost in place of the reserve; a reply without one keeps the reserve. */
