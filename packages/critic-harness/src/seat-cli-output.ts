@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, unlinkSync } from "node:fs";
 import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
-import type { CliSeatCapture } from "./seat-cli-process.ts";
+import { seatFailureReason, type CliSeatCapture } from "./seat-cli-process.ts";
 import { committedServerName, committedToolPrefix } from "./seat-cli-profile.ts";
 import { readPathKey, type PatchChunk } from "./seat-snapshot.ts";
 import { patchChunkTool } from "./seat-tools.ts";
@@ -31,11 +31,31 @@ export function classifyCompletedReview(text: string, reportedUsage: SeatUsage |
       announcedCount: 0, deliveredCount: 0 };
 }
 
-function unavailable(diagnostic: string, typedMuse: boolean): SeatOutcome | undefined {
-  if (/\b(?:(?:HTTP|API error)\s+429|429 Too Many Requests|quota (?:is )?(?:exhausted|exceeded)|usage limit reached|usage_limit_reached|you've hit your usage limit|rate_limit_error)\b/iu.test(diagnostic)) {
-    return { status: typedMuse ? "quota_exhausted" : "unavailable", reason: "CLI subscription quota exhausted" };
+// Claude names its zone; Codex writes the machine's local time and dates it when the reset is not today.
+const resetForms = [
+  /\bresets ((?:[A-Z][a-z]{2} \d{1,2}(?:,| at) )?\d{1,2}(?::\d{2})?\s?[ap]m \([A-Za-z0-9_+\-/]{1,40}\))/u,
+  /\btry again at ((?:[A-Z][a-z]{2} \d{1,2}(?:st|nd|rd|th), \d{4} )?\d{1,2}:\d{2} [AP]M)\./iu,
+];
+
+// Only the reset time leaves a message: the rest of an error's text can hold request content.
+function limitReason(message: string): string {
+  const resets = resetForms.map(form => form.exec(message)?.[1]).find(Boolean);
+  return resets ? `Account limit is used up, resets ${resets}` : "Account limit is used up";
+}
+
+interface ClaudeFailure { readonly status: number | null; readonly message: string }
+
+function claudeFailure(event: Json): ClaudeFailure {
+  return { status: count(event.api_error_status), message: typeof event.result === "string" ? event.result : "" };
+}
+
+function unavailable(diagnostic: string, typedMuse: boolean, claude?: ClaudeFailure): SeatOutcome | undefined {
+  const status = claude?.status;
+  if (status === 429 || status !== 401 && /\b(?:(?:HTTP|API error)\s+429|429 Too Many Requests|quota (?:is )?(?:exhausted|exceeded)|usage limit reached|usage_limit_reached|you['’]ve hit your usage limit|rate_limit_error)\b/iu.test(diagnostic)) {
+    return typedMuse ? { status: "quota_exhausted", reason: "CLI subscription quota exhausted" }
+      : { status: "unavailable", reason: limitReason(claude?.message ?? diagnostic) };
   }
-  if (/\b(?:not (?:logged in|authenticated)|authentication required|login required|please run \/login|missing meta credentials|HTTP\s+401|401 Unauthorized|TeamClaude.*(?:not running|preflight|unreachable))\b/iu.test(diagnostic)) {
+  if (status === 401 || /\b(?:not (?:logged in|authenticated)|authentication required|login required|please run \/login|missing meta credentials|HTTP\s+401|401 Unauthorized|TeamClaude.*(?:not running|preflight|unreachable))\b/iu.test(diagnostic)) {
     return { status: typedMuse ? "signed_out" : "unavailable", reason: "CLI subscription login unavailable" };
   }
   return undefined;
@@ -246,6 +266,7 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   let malformed = false;
   let failed = false;
   let failure = "";
+  let apiFailure: ClaudeFailure | undefined;
   let configured: unknown;
   let observed: unknown;
   let providerComplete = false;
@@ -298,7 +319,7 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   function subscriptionFailure(code: number | null, diagnostic: string): SeatOutcome | undefined {
     const typedMuse = cli === "muse";
     if (typedMuse && (code === null || code === 0 || terminal || providerComplete)) return undefined;
-    return unavailable(failure, typedMuse) ?? unavailable(diagnostic, typedMuse);
+    return unavailable(failure, typedMuse, apiFailure) ?? unavailable(diagnostic, typedMuse);
   }
   function markCodexStreamReset(exit: Parameters<CliSeatCapture["finish"]>[0]): void {
     if (cli !== "codex" || terminal || malformed || exit.droppedRow) return;
@@ -329,6 +350,7 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
           failed = event.is_error !== false;
           if (failed) failure = typeof event.result === "string" && /^Not logged in(?: · Please run \/login)?[.!]?$/iu.test(event.result.trim())
             ? "Not logged in" : JSON.stringify(event.errors ?? []);
+          apiFailure = failed ? claudeFailure(event) : undefined;
           break;
         case "muse": readMuse(event); break;
       }
@@ -352,7 +374,8 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
           return { status: "config_error", reason: "CLI rejected the seat configuration", usage: null };
         }
         markCodexStreamReset(exit);
-        return { status: "harness_error", reason: "CLI seat reported a failure" };
+        const apiStatus = apiFailure?.status ?? null;
+        return { status: "harness_error", reason: seatFailureReason(apiStatus === null ? exit.code : `API status ${apiStatus}`) };
       }
       if (malformed) return { status: "harness_error", reason: "CLI emitted malformed JSON events" };
       if (exit.droppedRow && (cli === "muse" || !terminal)) {
