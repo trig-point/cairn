@@ -1051,7 +1051,7 @@ void test("the key bar stays above an open keyboard, on both pages and both Fold
 const textSent = (page: Page) => page.evaluate(() => window.terminalPage.sent.flatMap((message) => {
   if (message.type === "terminal.keys") return [message.data as string];
   return message.type === "agent.keys"
-    ? [(message.keys as unknown[]).find((part) => typeof part === "string" && /^(?:ls|pwd|x|\r|\u0003|\u001b\[1;5D)$/u.test(part)) as string]
+    ? [(message.keys as unknown[]).find((part) => ["ls", "pwd", "x", "\r", "\u0003", "\u001b[1;5D"].includes(part as string)) as string]
     : [];
 }));
 
