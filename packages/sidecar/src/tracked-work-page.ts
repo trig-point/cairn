@@ -28,7 +28,7 @@ import {
   type PageClassChanges,
 } from "@cairn/contract/tracked-work-page";
 import { findOrchestrator, type FleetReading } from "./tracked-work-owners.ts";
-import { checkKeel, currentKeelReads, currentKeelSnapshot } from "./tracked-work-keel-notes.ts";
+import { checkKeel, currentKeelReads, currentKeelSnapshot, keelObservation, keelSnapshot } from "./tracked-work-keel-notes.ts";
 import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention } from "./tracked-work-attention.ts";
 import { deriveTrackedWork, isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
@@ -320,14 +320,6 @@ function keelNotMerged(item: TrackedItem, evidence: ItemEvidence): ProjectDetail
   return waiting && item.keelSource ? { changeId: item.keelSource.changeId } : undefined;
 }
 
-/** The stored read of the item's current keel source: unread when none landed yet, undefined when the item has no source. */
-function keelObservation(item: TrackedItem, evidence: KeelEvidence): Observation<"keel"> | undefined {
-  const source = keelSourceOf(item, newestConfirmed(evidence.project));
-  if (!source) return undefined;
-  const wanted = scopeKey({ role: "keel", ...source });
-  return evidence.keel?.find((row) => scopeKey(row.scope) === wanted) ?? { outcome: "unread" };
-}
-
 function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets): Selected {
   const selection = selectProject(derived.item, derived.evidence, input.freeLanes, input.fleetReporting === true ? derived.attention.assignments : null, tickets);
   return { ...selection, derived, namedElsewhere: tickets.namedElsewhere,
@@ -383,12 +375,6 @@ function keelNoteOnPage(note: KeelNote): Extract<PageNote, { code: KeelNote["cod
   }
 }
 
-/** The last accepted keel of the item's current source; a failed attempt leaves it in place. */
-function keelSnapshot(item: TrackedItem, evidence: KeelEvidence): StoredSnapshot<"keel"> | null {
-  const observation = keelObservation(item, evidence);
-  return observation !== undefined && "latest" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot : null;
-}
-
 /**
  * Local lane and PR claims can only warn about local members. A resolved prerequisite can still change whether a
  * task has an open-prerequisite warning.
@@ -431,6 +417,7 @@ function keelView(snapshot: StoredSnapshot<"keel"> | null, present: readonly Pre
   const tasks = snapshot.tasks.map((entry) => ({
     task: entry.task, section: entry.section, wave: planned.get(entry.task)!.wave, line: entry.text, title: entry.title,
     flag: entry.noPr === null ? null : entry.noPr === "OPS" ? "ops" : "spike", complexity: entry.complexity, dependsOn: entry.dependsOn, state: state(entry),
+    ...(entry.waitsFor === undefined || state(entry) === "done" ? {} : { waitsFor: entry.waitsFor }),
     ...ticketOf(entry.ticket),
     ...(state(entry) === "in-flight" ? warning(entry) : {}),
   } as const));

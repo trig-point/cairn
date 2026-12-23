@@ -194,7 +194,7 @@ export function directorInboxDisposition(options: Options): Handler & { close():
     const caller = options.identities.resolvePaneIdentity(node, paneId, options.feed.getRoster({ completedOnly: true }));
     if (caller === undefined) return directorRefusals["pane-not-found"];
     const role = options.identities.roleForRef(caller.ref, { explicitOnly: true });
-    if (role === undefined) return refuse("unauthorized", "Set the agent's role on the Fleet page");
+    if (role === undefined) return refuse("unauthorized", "Set the agent's role from its menu in the agent list");
     if (role === "lane") return refuse("unauthorized", "Orchestrator or director role required");
     const director = options.asks.readDirectorDesignation()?.ref;
     if (director === undefined) return directorRefusals["no-director-named"];

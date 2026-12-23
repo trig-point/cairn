@@ -9,7 +9,8 @@ type KeelTaskState = "finished" | "open" | "unknown";
 /** One present member from a complete, current membership read. */
 export type KeelMember = Readonly<{ identifier: string; category: WorkflowCategory }>;
 
-type KeelPlanInput = Readonly<{ task: string; checked: boolean; ticket: string | null; dependsOn: readonly string[] }>;
+/** `waitsFor` is an outside event in words; an open task that has one is never ready. */
+type KeelPlanInput = Readonly<{ task: string; checked: boolean; ticket: string | null; dependsOn: readonly string[]; waitsFor?: string | undefined }>;
 
 type KeelPathStep = Readonly<{ task: string; state: KeelTaskState }>;
 
@@ -19,7 +20,7 @@ export type KeelPlan = Readonly<{
   criticalPath: readonly KeelPathStep[];
   /** The longest chain among tasks that are not finished, using only edges between them. */
   openCriticalPath: readonly KeelPathStep[];
-  /** Open tasks whose whole prerequisite chain is finished, in file order. */
+  /** Open tasks that wait for no outside event and whose whole prerequisite chain is finished, in file order. */
   ready: readonly string[];
 }>;
 
@@ -33,6 +34,7 @@ export function planKeel(tasks: readonly KeelPlanInput[], members: readonly Keel
   const states = new Map(tasks.map((task) => [task.task, stateOf(task, categories, elsewhere)]));
   const edges = new Map(tasks.map((task) => [task.task, task.dependsOn]));
   const ids = tasks.map((task) => task.task);
+  const held = new Set(tasks.filter((task) => task.waitsFor !== undefined).map((task) => task.task));
   const waves = chainDepths(ids, edges);
   const unfinished = ids.filter((id) => states.get(id) !== "finished");
   const unfinishedSet = new Set(unfinished);
@@ -43,7 +45,7 @@ export function planKeel(tasks: readonly KeelPlanInput[], members: readonly Keel
     tasks: ids.map((id) => ({ task: id, wave: waves.get(id)!, state: states.get(id)! })),
     criticalPath: longestChain(ids, edges, waves).map(step),
     openCriticalPath: longestChain(unfinished, openEdges, chainDepths(unfinished, openEdges)).map(step),
-    ready: ids.filter((id) => states.get(id) === "open" && edges.get(id)!.every((dependency) => chainFinished.get(dependency))),
+    ready: ids.filter((id) => states.get(id) === "open" && !held.has(id) && edges.get(id)!.every((dependency) => chainFinished.get(dependency))),
   };
 }
 
@@ -137,11 +139,12 @@ function compareTaskIds(left: string, right: string): number {
   return 0;
 }
 
-type PartInput = Readonly<{ task: string; wave: number; state: "done" | "in-flight" | "ready" | "waiting"; dependsOn: readonly string[] }>;
+type PartInput = Readonly<{ task: string; wave: number; state: "done" | "in-flight" | "ready" | "waiting"; dependsOn: readonly string[]; waitsFor?: string | undefined }>;
 
 /**
  * Splits each wave whose unstarted (ready or waiting) tasks outnumber `freeLanes` into parts of at most that many, and
  * returns each split task's part letter. Blockers of the next wave go first, then ready before waiting, then file order.
+ * A task that waits for an outside event takes no lane, so it gets no part, but what it depends on still counts as a blocker.
  * An unknown, zero or non-integer count, or a wave that fits, gets no parts. `freeLanes` is admission headroom for
  * planning: each start still goes through placement.
  */
@@ -152,7 +155,7 @@ export function splitWaves(tasks: readonly PartInput[], freeLanes: number | null
   const blockers = new Set(tasks.flatMap((entry) => entry.dependsOn.filter((dependency) => waveOf.get(dependency) === entry.wave - 1)));
   const unstarted = new Map<number, PartInput[]>();
   for (const entry of tasks) {
-    if (entry.state === "ready" || entry.state === "waiting") unstarted.set(entry.wave, [...(unstarted.get(entry.wave) ?? []), entry]);
+    if (entry.state === "ready" || (entry.state === "waiting" && entry.waitsFor === undefined)) unstarted.set(entry.wave, [...(unstarted.get(entry.wave) ?? []), entry]);
   }
   const rank = (entry: PartInput) => (blockers.has(entry.task) ? 0 : 2) + (entry.state === "ready" ? 0 : 1);
   for (const wave of unstarted.values()) {
