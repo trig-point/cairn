@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { closeSync, openSync, renameSync } from "node:fs";
-import { mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";

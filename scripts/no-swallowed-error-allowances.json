@@ -477,7 +477,7 @@
   },
   "packages/cli/src/member-herdr-restore.ts": {
     "count": 8,
-    "reason": "planResumes: catch without a binding; interrupted: silent rejection handler; preflight: silent rejection handler (x2); prepare: silent rejection handler; prepare: catch without a binding; finish: catch without a binding; finish: silent rejection handler."
+    "reason": "planResumes: catch without a binding; paneTerminal: silent rejection handler; paneTerminal: catch without a binding; preflight: silent rejection handler (x2); prepare: silent rejection handler; prepare: catch without a binding; finish: silent rejection handler."
   },
   "packages/cli/src/member-install-config.ts": {
     "count": 5,
@@ -768,8 +768,8 @@
     "reason": "parseRunnerRecord: catch without a binding."
   },
   "packages/connector/src/agent-identities.ts": {
-    "count": 2,
-    "reason": "parseAgentIdentities: catch without a binding; mutateAgentIdentities: silent rejection handler."
+    "count": 1,
+    "reason": "parseAgentIdentities: catch without a binding."
   },
   "packages/connector/src/agent-parent-links.ts": {
     "count": 1,

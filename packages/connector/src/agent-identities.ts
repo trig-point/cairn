@@ -384,8 +384,10 @@ function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRec
     return stale ? undefined : { ...current, launchProcess: { ...update.launchProcess } };
   }
   if ("attached" in update) {
-    const { attached: previous, ...unmarked } = current;
-    return update.attached === null ? unmarked : { ...current, attached: { ...update.attached } };
+    if (update.attached !== null) return { ...current, attached: { ...update.attached } };
+    const unmarked = { ...current };
+    delete (unmarked as { attached?: AttachedMark }).attached;
+    return unmarked;
   }
   return {
     ...current,
@@ -426,16 +428,16 @@ async function mutateAgentIdentities(
  */
 async function writeStore(path: string, contents: string, options: StoreReplaceOptions): Promise<void> {
   const renameFile = options.renameFile ?? renameSync;
-  await retryWindowsFileReplace(async () => {
-    let renameError: unknown;
+  await retryWindowsFileReplace(() => {
+    let renameError: Error | undefined;
     const result = writeFileDurably(path, contents, 0o600, {
       ...SYSTEM_DURABLE_WRITE_OPERATIONS,
       rename: (from, to) => {
-        try { renameFile(from, to); } catch (error: unknown) { renameError = error; throw error; }
+        try { renameFile(from, to); } catch (error: unknown) { renameError = error as Error; throw error; }
       },
     });
     // The retry reads the error code, which the durable write's own message does not keep.
-    if (!result.written) throw renameError ?? new Error(result.error);
+    return result.written ? Promise.resolve() : Promise.reject(renameError ?? new Error(result.error));
   }, options);
 }
 
