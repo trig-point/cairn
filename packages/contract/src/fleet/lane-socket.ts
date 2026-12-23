@@ -15,6 +15,8 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "agent.kill",
   // Gated like the web's picker: a current machine credential and the child's lease (CAI-5905).
   "agent.parent.set",
+  // Writes the lane's ticket record and never its pane, so it needs the machine credential and no lease.
+  "agent.ticket.set",
   "agent.spawn",
   "agent.spawn.managed",
   "agent.spawn.release",

@@ -51,11 +51,11 @@ export function ticketedManagedLaneName(ticket: string, name: string): string {
 }
 
 type CheckedStart = Readonly<{
-  name: string; kind?: string | undefined; model?: string | undefined; effort?: string | undefined;
+  name?: string | undefined; kind?: string | undefined; model?: string | undefined; effort?: string | undefined;
   ticket?: string | undefined; resumeSessionId?: string | undefined;
 }>;
 
-/** Asks agent-config whether this start may run. A start without a ticket runs unasked where no checker is installed. */
+/** Asks agent-config whether this start may run, or with a ticket alone whether that ticket is approved. A start without a ticket runs unasked where no checker is installed. */
 export async function checkLane(
   start: CheckedStart, environment: NodeJS.ProcessEnv, signal: AbortSignal | undefined, warn?: (line: string) => void,
 ): Promise<void> {
@@ -70,7 +70,7 @@ export async function checkLane(
     const file = await stat(path).catch((error: unknown) => {
       const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
       if (missing && ticket === undefined) return undefined;
-      if (missing && path === checker) throw new Error(LANE_APPROVAL_CHECKER_MISSING, { cause: error });
+      if (missing) throw new Error(LANE_APPROVAL_CHECKER_MISSING, { cause: error });
       throw error;
     });
     if (file === undefined) return;

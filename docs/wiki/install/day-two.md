@@ -12,7 +12,8 @@ cairn setup check
 
 It checks each machine and agent kind, then asks you to check the web app.
 [Final check](final-check.md) covers what to look for. To run just the machine checks,
-use `cairn setup check --machine-only`.
+use `cairn setup check --machine-only`. To check one machine alone, use
+`cairn setup check --machine <node ID>`.
 
 For a quick browser check, open `https://<browser hostname>/healthz` in the browser you
 signed in with. It should show `"status":"ok"` and `"accessVerification":"on"`.
@@ -172,4 +173,4 @@ is to uninstall and install again.
 
 Run the member steps for [macOS](macos.md#member) or [Windows](windows.md#member),
 using the host's uplink address. Approve its matching code in the web app, then run
-`cairn setup check` on the host again.
+`cairn setup check --machine <node ID>` on the host, with the new member's node ID.
