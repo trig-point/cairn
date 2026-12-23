@@ -26,7 +26,7 @@ function Field({ name, children }: { name: string; children: ReactNode }): React
   return (
     <>
       <dt className="text-ink-3">{name}</dt>
-      <dd className="min-w-0 text-ink">{children}</dd>
+      <dd className="min-w-0 wrap-anywhere text-ink">{children}</dd>
     </>
   );
 }

@@ -161,6 +161,7 @@ main:has(.tracked-map__canvas),
 .tracked-map__state {
   color: var(--color-ink-2);
   font-size: var(--step--1);
+  overflow-wrap: anywhere;
 }
 
 .tracked-map__state[data-tone="info"] { color: var(--diagram-chip-info); }
