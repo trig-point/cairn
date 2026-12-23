@@ -269,4 +269,9 @@ void test("a chain of two moves ends at the last name, and a loop or a move to i
   const back = await store.list();
   assert.ok(back.kind === "read");
   assert.deepEqual([...back.moved], [["second/repo", "first/repo"], ["third/repo", "first/repo"]]);
+  // A name GitHub calls present drops an older move of its own, even one that leads elsewhere.
+  store.saveMove("loop/one", "second/repo");
+  const present = await store.list();
+  assert.ok(present.kind === "read");
+  assert.deepEqual([...present.moved], [["third/repo", "first/repo"], ["loop/one", "second/repo"], ["loop/two", "second/repo"]]);
 });
