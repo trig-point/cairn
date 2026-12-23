@@ -707,20 +707,23 @@ const cleanupCase = (context: { after: (cleanup: () => void) => void }, stage = 
 void test("a finished update keeps the two stages its live record names and reports what the host did", (context) => {
   const input = cleanupCase(context);
   const events: string[] = [];
+  const saved: string[] = [];
   const report = (answer: Record<string, unknown>) => cleanOldStages(input, (script) => {
     assert.ok(script.includes(`$keep=@('${keptStages[0]!}','${keptStages[1]!}')`), script);
     events.push("call");
     return answer;
-  }, () => events.push("announce"));
-  assert.deepEqual([
+  }, () => events.push("announce"), (result) => saved.push(result));
+  const shown = [
     report({ removed: 3, stayed: [] }),
     report({ removed: 1, stayed: [{ name: "cairn-stage-bbbbbbbb-x", reason: "in use" }] }),
     report({ removed: 0, stayed: [] }),
-  ], [
-    "Old staging folders deleted: 3, stayed: 0",
-    "Old staging folders deleted: 1, stayed: 1\n  stayed: cairn-stage-bbbbbbbb-x: in use",
+  ];
+  assert.deepEqual(shown, [
+    "Old staging folders deleted: 3, not fully deleted: 0",
+    "Old staging folders deleted: 1, not fully deleted: 1\n  cairn-stage-bbbbbbbb-x: in use",
     "No old staging folders to delete",
   ]);
+  assert.deepEqual(saved, shown);
   assert.deepEqual(events.slice(0, 2), ["announce", "call"]);
 });
 
@@ -728,12 +731,12 @@ void test("only a DONE run with a live record asks the host to delete stage fold
   const input = cleanupCase(context);
   const others = ["REFUSED", "FAILED", "ROLLED-BACK", "RESUME-UNCONFIRMED", "ROLLBACK-UNSAFE", "EXTERNAL-OUTAGE", undefined].map((outcome) => ({ ...input, outcome }));
   for (const skipped of [...others, { ...input, mode: "dry" as const }, { ...input, liveRecord: undefined }]) {
-    assert.equal(cleanOldStages(skipped, () => assert.fail("unexpected host call"), () => assert.fail("unexpected line")), undefined, String(skipped.outcome));
+    assert.equal(cleanOldStages(skipped, () => assert.fail("unexpected host call"), () => assert.fail("unexpected line"), () => assert.fail("unexpected journal line")), undefined, String(skipped.outcome));
   }
 });
 
 void test("a stage cleanup that cannot be trusted deletes nothing, and a failed call is reported instead of thrown", (context) => {
-  const refused = (input: ReturnType<typeof cleanupCase>) => cleanOldStages(input, () => assert.fail("unexpected host call"), () => assert.fail("unexpected line"));
+  const refused = (input: ReturnType<typeof cleanupCase>) => cleanOldStages(input, () => assert.fail("unexpected host call"), () => assert.fail("unexpected line"), () => {});
   const unnamed = "Kept all staging folders: the live record does not name both stages to keep";
   assert.equal(refused(cleanupCase(context, keptStages[0], "kit")), unnamed);
   const missing = cleanupCase(context);
@@ -743,8 +746,10 @@ void test("a stage cleanup that cannot be trusted deletes nothing, and a failed 
   const changed = cleanupCase(context);
   writeFileSync(changed.statePath, "{}");
   assert.equal(refused(changed), "Kept all staging folders: the watchdog state changed");
-  assert.equal(cleanOldStages(cleanupCase(context), () => { throw new Error("ssh timed out"); }, () => {}),
+  assert.equal(cleanOldStages(cleanupCase(context), () => { throw new Error("ssh timed out"); }, () => {}, () => {}),
     "Old staging folder cleanup not confirmed: ssh timed out");
-  assert.equal(cleanOldStages(cleanupCase(context), () => ({}), () => {}),
+  assert.equal(cleanOldStages(cleanupCase(context), () => ({}), () => {}, () => {}),
     "Old staging folder cleanup not confirmed: the host answer has no counts");
+  assert.equal(cleanOldStages(cleanupCase(context), () => ({ removed: 1, stayed: [] }), () => {}, () => { throw new Error("disk full"); }),
+    "Old staging folders deleted: 1, not fully deleted: 0\nThis result is not in the journal: disk full");
 });

@@ -479,25 +479,31 @@ foreach($folder in @(Get-ChildItem -LiteralPath ${literal(root)} -Directory -For
 Emit ([pscustomobject]@{removed=$removed;stayed=@($stayed)})`;
 }
 
+type StageCleanup = { mode: Go["mode"]; outcome: string | undefined; liveRecord: string | undefined; statePath: string };
+type HostRun = (script: string, timeout: number) => Record<string, unknown>;
+
 /** Returns the line to show, or nothing when this run may not clean. Never throws: the update is already DONE. */
-export function cleanOldStages(
-  { mode, outcome, liveRecord, statePath }: { mode: Go["mode"]; outcome: string | undefined; liveRecord: string | undefined; statePath: string },
-  runOnHost: (script: string, timeout: number) => Record<string, unknown>,
-  announce: (line: string) => void,
-): string | undefined {
+export function cleanOldStages(input: StageCleanup, runOnHost: HostRun, announce: (line: string) => void, save: (result: string) => void): string | undefined {
+  const result = stageCleanupResult(input, runOnHost, announce);
+  if (result === undefined) return undefined;
+  try { save(result); } catch (error) { return `${result}\nThis result is not in the journal: ${errorMessage(error)}`; }
+  return result;
+}
+
+function stageCleanupResult({ mode, outcome, liveRecord, statePath }: StageCleanup, runOnHost: HostRun, announce: (line: string) => void): string | undefined {
   if (mode !== "run" || outcome !== "DONE" || liveRecord === undefined) return undefined;
   try {
-    // A later update may already have staged a folder that this record does not name.
+    // Another update may have been armed since; this record does not name its folder.
     if (readFileSync(statePath, "utf8") !== liveRecord) return "Kept all staging folders: the watchdog state changed";
     const { deploy } = JSON.parse(liveRecord) as WatchdogState;
     const keep = [deploy?.stage, deploy?.previousStage].map((path) => basename(String(path).replaceAll("\\", "/")));
     if (!keep.every((name) => STAGE.test(name))) return "Kept all staging folders: the live record does not name both stages to keep";
-    announce("Deleting old staging folders on the host");
+    announce(`Deleting old staging folders on the host (up to ${String(STAGE_CLEANUP_TIMEOUT_MS / 60_000)} minutes)`);
     const { removed, stayed } = runOnHost(stageCleanupScript(keep), STAGE_CLEANUP_TIMEOUT_MS) as { removed: number; stayed: { name: string; reason: string }[] };
     if (!Number.isInteger(removed) || !Array.isArray(stayed)) throw new Error("the host answer has no counts");
     if (removed === 0 && stayed.length === 0) return "No old staging folders to delete";
-    const left = stayed.map(({ name, reason }) => `\n  stayed: ${name}: ${reason}`).join("");
-    return `Old staging folders deleted: ${String(removed)}, stayed: ${String(stayed.length)}${left}`;
+    const left = stayed.map(({ name, reason }) => `\n  ${name}: ${reason}`).join("");
+    return `Old staging folders deleted: ${String(removed)}, not fully deleted: ${String(stayed.length)}${left}`;
   } catch (error) {
     return `Old staging folder cleanup not confirmed: ${errorMessage(error)}`;
   }
@@ -859,11 +865,9 @@ async function main(): Promise<number> {
     });
     if (publication) journal(folder, { step: "release-publication", ...publication });
     const cleanup = cleanOldStages({ mode, outcome, liveRecord, statePath },
-      (cleanupScript, timeout) => hostJson(alias, "host-deploy-stage-cleanup", cleanupScript, timeout), console.error);
-    if (cleanup !== undefined) {
-      console.error(cleanup);
-      journal(folder, { step: "stage-cleanup", result: cleanup });
-    }
+      (cleanupScript, timeout) => hostJson(alias, "host-deploy-stage-cleanup", cleanupScript, timeout), console.error,
+      (result) => journal(folder, { step: "stage-cleanup", result }));
+    if (cleanup !== undefined) console.error(cleanup);
     console.log(JSON.stringify({ outcome: outcome ?? step, reading, m5Problems: checked.problems, receipt, watchdog: plan.watchdog, journal: folder, publication }));
     if (reading === "unread" && STEPS.indexOf(step) >= STEPS.indexOf("armed")) console.error(`The host could not be read after the go: check that ${RUNNER_ROOT_LABEL}\\go.json is moved aside before the next run.`);
     if (plan.watchdog === "keep") console.error("FAILED or unknown after the go: the watchdog stays armed and will alert and roll back. Do not rerun.");
