@@ -227,6 +227,10 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
   - Until then a clone with `core.autocrlf=false` works.
 - [ ] 10.73 OPS (no PR): the M1 runs a full nine-seat `cairn review-panel` (CAI-6767)
   - Split from 10.43, which waits for the Windows gateway seat.
+- [ ] 10.74 agent-config: every recorded review round carries its pull request and its result by the weighted vote (CAI-6303)
+  - Takes over agent-config #619, whose result was HOLD whenever a blocker survived, also after a passed vote.
+- [ ] 10.75 agent-config: after a passed review round no further round starts on that pull request (CAI-6770)
+  - The operator's rule: fix what the round found, then merge. The round gate reads the result from the review store. The operator can still order a round.
 
 Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 blocks CAI-6191). Blockers outside this keel: CAI-4171 blocks 10.1, and so do CAI-6190 and CAI-6182, both Done (CAI-6182 is in Web V1 fast follows). Task 10.4 (CAI-6211) is a container with no PR of its own; its children 10.5 to 10.7 are each one PR or OPS item, and 10.6 waits on 10.5 and 10.7 on 10.6 as their Linear blocks relations say. Task 10.3 (CAI-6221) blocks CAI-5066 in Linear, so 7.5 now waits on 10.3. Task 10.12 waits on 10.6 (CAI-6227 blocks CAI-6245 in Linear). Task 10.18 waits on 10.24 (CAI-6559 blocks CAI-6479 in Linear). Tasks 10.26 to 10.32 move the review judge from Gemini to the Claude and Codex subscriptions (operator decision, Dec 22, 2026). 10.32 waits on 10.26, 10.28 waits on 10.26, 10.27, 10.31, 10.32 and 10.66, 10.29 on 10.28, and 10.30 on 10.29. 10.30 also needs the Codex usage numbers (CAI-4333, in Web V1 fast follows).
 
@@ -390,7 +394,9 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.70", "ticket": "CAI-6695", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.71", "ticket": "CAI-6708", "noPr": null, "dependsOn": ["10.70"], "complexity": "standard", "gate": "none"},
     {"task": "10.72", "ticket": "CAI-6759", "noPr": null, "dependsOn": [], "waitsFor": "A review round on native Windows is refused because of CRLF line endings.", "complexity": "standard", "gate": "none"},
-    {"task": "10.73", "ticket": "CAI-6767", "noPr": "OPS", "dependsOn": ["10.41"], "complexity": "standard", "gate": "none"}
+    {"task": "10.73", "ticket": "CAI-6767", "noPr": "OPS", "dependsOn": ["10.41"], "complexity": "standard", "gate": "none"},
+    {"task": "10.74", "ticket": "CAI-6303", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.75", "ticket": "CAI-6770", "noPr": null, "dependsOn": ["10.74"], "complexity": "standard", "gate": "none"}
   ]
 }
 ```
