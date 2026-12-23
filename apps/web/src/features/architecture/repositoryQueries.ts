@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { requestRepositoryList, requestRepositoryMap, saveRepositoryLayout, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
@@ -40,23 +40,19 @@ export function useRepositoryList({ enabled, accessToken }: HostAccess) {
   return { ...query, data: query.data?.repositories, refreshing: query.data?.refreshing === true };
 }
 
-/** Asks once more, after a delay or on window focus, when a reply said the host was still reading. */
-export function useRecheckOnce(refreshing: boolean, refetch: () => unknown) {
-  const rechecked = useRef(false);
+/** Asks again and again, and on window focus, while the list has something under way. A hidden page waits. */
+export function useRecheck(underWay: boolean, refetch: (options: { cancelRefetch: boolean }) => unknown) {
   useEffect(() => {
-    if (!refreshing || rechecked.current) return undefined;
-    const recheck = () => {
-      if (rechecked.current) return;
-      rechecked.current = true;
-      void refetch();
-    };
-    const timer = window.setTimeout(recheck, REFRESH_RECHECK_MS);
+    if (!underWay) return undefined;
+    // A slow reply is waited for: cancelling it at each repeat would never let one arrive.
+    const recheck = () => { if (!document.hidden) void refetch({ cancelRefetch: false }); };
+    const timer = window.setInterval(recheck, REFRESH_RECHECK_MS);
     window.addEventListener("focus", recheck);
     return () => {
-      window.clearTimeout(timer);
+      window.clearInterval(timer);
       window.removeEventListener("focus", recheck);
     };
-  }, [refreshing, refetch]);
+  }, [underWay, refetch]);
 }
 
 /** What the host says about a name its list does not hold. Only its 404 says that the name is unknown. */

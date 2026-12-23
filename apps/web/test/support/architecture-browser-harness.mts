@@ -10,6 +10,8 @@ import { AuthProvider } from "../../src/app/auth.ts";
 import { ArchitecturePage } from "../../src/app/pages/ArchitecturePage.tsx";
 import { validateArchitectureSearch } from "../../src/features/architecture/levels.ts";
 import { applyStoredUiZoom, followUiZoomAcrossTabs } from "../../src/features/settings/index.ts";
+import type { MachineFeed } from "../../src/shared/fleet/model.ts";
+import { FleetSourceProvider } from "../../src/shared/fleet/source.ts";
 import { MapView } from "../../src/features/tracked-work/map/MapView.tsx";
 import type { MapInput } from "../../src/shared/keel-map/keelMap.ts";
 
@@ -17,12 +19,14 @@ const rootRoute = createRootRoute();
 const authenticatedRoute = createRoute({ getParentRoute: () => rootRoute, id: "_authenticated" });
 const pageRoute = createRoute({ getParentRoute: () => authenticatedRoute, path: "/architecture", validateSearch: validateArchitectureSearch, component: ArchitecturePage });
 
-export function mountArchitecture(container: HTMLElement): void {
+export function mountArchitecture(container: HTMLElement, feeds: MachineFeed[]): void {
   applyStoredUiZoom();
   followUiZoomAcrossTabs();
   const router = createRouter({ routeTree: rootRoute.addChildren([authenticatedRoute.addChildren([pageRoute])]), history: createBrowserHistory() });
   const page = createElement(RouterProvider, { router } as never);
-  const signedIn = createElement(AuthProvider, { value: { token: "operator-token" }, children: page });
+  const fleet = { agents: [], feeds, departures: [], transport: { state: "live" as const, since: null, reason: null } };
+  const withFleet = createElement(FleetSourceProvider, { source: { snapshot: () => fleet, subscribe: () => () => undefined }, children: page });
+  const signedIn = createElement(AuthProvider, { value: { token: "operator-token" }, children: withFleet });
   createRoot(container).render(createElement(QueryClientProvider, { client: new QueryClient() }, signedIn));
 }
 

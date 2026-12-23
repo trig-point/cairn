@@ -89,13 +89,48 @@ export async function requestRepositoryList({ accessToken, signal }: Readonly<{
   return repositoryListResponseSchema.parse(await readFromHost(REPOSITORY_LIST_PATH, "Repository list", accessToken, signal));
 }
 
+function postToHost(path: string, body: object, accessToken: string | undefined): Promise<Response> {
+  const headers = new Headers({ "content-type": "application/json" });
+  if (accessToken !== undefined) headers.set("authorization", `Bearer ${accessToken}`);
+  return fetch(path, { method: "POST", headers, body: JSON.stringify(body), cache: "no-store", mode: "same-origin", redirect: "error" });
+}
+
 export async function saveRepositoryLayout({ repository, layout, accessToken }: Readonly<{
   repository: string; layout: RepositoryLayout; accessToken: string | undefined;
 }>): Promise<void> {
-  const headers = new Headers({ "content-type": "application/json" });
-  if (accessToken !== undefined) headers.set("authorization", `Bearer ${accessToken}`);
-  const response = await fetch(REPOSITORY_LAYOUT_PATH, { method: "POST", headers, body: JSON.stringify({ repository, layout }), cache: "no-store", mode: "same-origin", redirect: "error" });
+  const response = await postToHost(REPOSITORY_LAYOUT_PATH, { repository, layout }, accessToken);
   if (!response.ok) throw new Error(`Repository layout save failed (${response.status})`);
+}
+
+/** `refused` carries the host's own line. `lost` means no answer of the host arrived, so it may have acted. */
+export type OnboardingAnswer<Reply> = Readonly<{ kind: "answered"; reply: Reply } | { kind: "refused"; line: string } | { kind: "lost"; error: unknown }>;
+
+const onboardingStartedSchema = z.object({ started: z.literal(true) });
+const onboardingReleasedSchema = z.object({ released: z.boolean() });
+const onboardingRefusalSchema = z.object({ error: z.string().min(1) });
+
+async function askOnboarding<Reply>(path: string, body: object, accessToken: string | undefined, replySchema: z.ZodType<Reply>): Promise<OnboardingAnswer<Reply>> {
+  try {
+    const response = await postToHost(path, body, accessToken);
+    const answer: unknown = await response.json();
+    if (response.ok) return { kind: "answered", reply: replySchema.parse(answer) };
+    return { kind: "refused", line: onboardingRefusalSchema.parse(answer).error };
+  } catch (error: unknown) {
+    // A proxy's error page is no answer of the host either.
+    return { kind: "lost", error };
+  }
+}
+
+export function startRepositoryOnboarding({ start, accessToken }: Readonly<{
+  start: RepositoryOnboardingStart; accessToken: string | undefined;
+}>): Promise<OnboardingAnswer<{ started: true }>> {
+  return askOnboarding(REPOSITORY_ONBOARDING_PATH, start, accessToken, onboardingStartedSchema);
+}
+
+export function releaseRepositoryOnboarding({ repository, accessToken }: Readonly<{
+  repository: string; accessToken: string | undefined;
+}>): Promise<OnboardingAnswer<{ released: boolean }>> {
+  return askOnboarding(REPOSITORY_ONBOARDING_RELEASE_PATH, { repository }, accessToken, onboardingReleasedSchema);
 }
 
 export async function requestRepositoryMap({ repository, accessToken, signal }: Readonly<{

@@ -1,17 +1,18 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "playwright";
-import { REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH, type RepositoryLayout, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
+import { REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH, REPOSITORY_ONBOARDING_PATH, REPOSITORY_ONBOARDING_RELEASE_PATH, type RepositoryLayout, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 
+import type { MachineFeed } from "../../src/shared/fleet/model.ts";
 import { sharedWebTestServerUrl } from "./shared-web-test-server.mts";
 
 const screenshotDirectory = process.env.CAIRN_ARCHITECTURE_SCREENSHOT_DIR;
 
-export async function mount(page: Page): Promise<void> {
-  await page.evaluate(async (origin) => {
+export async function mount(page: Page, feeds: MachineFeed[] = []): Promise<void> {
+  await page.evaluate(async ({ origin, machines }) => {
     const harness = await import(`${origin}/test/support/architecture-browser-harness.mts`) as typeof import("./architecture-browser-harness.mts");
-    harness.mountArchitecture(document.getElementById("root") ?? document.body);
-  }, sharedWebTestServerUrl());
+    harness.mountArchitecture(document.getElementById("root") ?? document.body, machines);
+  }, { origin: sharedWebTestServerUrl(), machines: feeds });
 }
 
 // A box on a sectioned level is drawn once per section that connects to it, in section order. The first match is the box's own
@@ -55,11 +56,11 @@ export const SENTINEL = "/api/architecture/sentinel";
 
 export type Host = {
   /** Undefined makes the list request fail. */
-  readonly rows: readonly RepositoryRow[] | undefined;
+  rows: readonly RepositoryRow[] | undefined;
   /** What the list answers from its second request on, when that differs. */
   readonly later?: readonly RepositoryRow[];
   /** What every list reply says about the host still looking. */
-  readonly refreshing?: boolean;
+  refreshing?: boolean;
   /** A repository with no entry is one the host refuses; a list of replies is given out in order, the last one kept. */
   readonly maps: Readonly<Record<string, RepositoryMapResponse | readonly RepositoryMapResponse[]>>;
   /** A repository whose map request the host cannot answer. */
@@ -68,9 +69,11 @@ export type Host = {
   readonly layouts?: Record<string, RepositoryLayout>;
   /** Set while the host fails every save. */
   refusesSaves?: boolean;
+  /** Answers both onboarding routes; undefined loses the answer. */
+  readonly onboarding?: (path: string, body: unknown) => { readonly status: number; readonly json: object } | undefined;
 };
 
-/** Stands in for the host's three routes and returns what the page asked, in order. */
+/** Stands in for the host's routes and returns what the page asked, in order. */
 export async function serveHost(page: Page, host: Host): Promise<string[]> {
   const asked: string[] = [];
   await page.route("**/api/architecture/**", (route) => {
@@ -83,6 +86,10 @@ export async function serveHost(page: Page, host: Host): Promise<string[]> {
       if (host.refusesSaves === true || host.layouts === undefined) return route.fulfill({ status: 503, json: {} });
       host.layouts[saved.repository] = saved.layout;
       return route.fulfill({ json: { saved: true } });
+    }
+    if (url.pathname === REPOSITORY_ONBOARDING_PATH || url.pathname === REPOSITORY_ONBOARDING_RELEASE_PATH) {
+      const answer = host.onboarding?.(url.pathname, route.request().postDataJSON());
+      return answer === undefined ? route.abort() : route.fulfill(answer);
     }
     if (url.pathname === REPOSITORY_LIST_PATH) {
       const rows = asked.filter((entry) => entry === REPOSITORY_LIST_PATH).length > 1 ? host.later ?? host.rows : host.rows;

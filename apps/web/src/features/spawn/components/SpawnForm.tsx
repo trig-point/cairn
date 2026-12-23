@@ -150,7 +150,7 @@ function ResumeReadout({ sessionId, disabled, onClear }: Readonly<{
   );
 }
 
-function BypassField({ checked, availability, isPending, refusal, onChange }: Readonly<{
+export function BypassField({ checked, availability, isPending, refusal, onChange }: Readonly<{
   checked: boolean;
   availability: BypassAvailability;
   isPending: boolean;
@@ -178,8 +178,59 @@ function BypassField({ checked, availability, isPending, refusal, onChange }: Re
   );
 }
 
-function BypassConfirmation({ draft, onConfirm, onCancel }: Readonly<{
-  draft: SpawnDraft;
+export function ModelAndEffortFields({ kind, draft, machineFeed, disabled, onChange }: Readonly<{
+  kind: string;
+  draft: Pick<SpawnDraft, "model" | "effort">;
+  machineFeed: MachineFeed | undefined;
+  disabled: boolean;
+  onChange: (fieldName: "model" | "effort", value: string) => void;
+}>): React.JSX.Element {
+  const model = draft.model.trim();
+  const effortOptions = effortOptionsForKind(kind, model, machineFeed);
+  const usesModelEffort = usesGeminiModelEffort(kind, model, machineFeed);
+  return (
+    <>
+      <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-model">
+        model (optional)
+        <input
+          data-walk="spawn-model"
+          id="spawn-model"
+          list="spawn-model-options"
+          placeholder="the harness default"
+          className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
+          value={draft.model}
+          onChange={(changeEvent) => onChange("model", changeEvent.currentTarget.value)}
+          disabled={disabled}
+        />
+        <datalist id="spawn-model-options">
+          {knownModelsForKind(kind, machineFeed).map((modelName) => (
+            <option key={modelName} value={modelName} />
+          ))}
+        </datalist>
+      </label>
+
+      <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-effort">
+        effort (optional)
+        <select
+          data-walk="spawn-effort"
+          id="spawn-effort"
+          className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
+          value={usesModelEffort ? "" : draft.effort}
+          onChange={(changeEvent) => onChange("effort", changeEvent.currentTarget.value)}
+          disabled={disabled || effortOptions.length === 0}
+        >
+          <option value="">{usesModelEffort ? "set by model" : effortOptions.length === 0 ? "choose a type first" : "the harness default"}</option>
+          {effortOptions.map((effortLevel) => (
+            <option key={effortLevel} value={effortLevel}>{effortLevel}</option>
+          ))}
+        </select>
+      </label>
+    </>
+  );
+}
+
+export function BypassConfirmation({ draft, onConfirm, onCancel }: Readonly<{
+  draft: Pick<SpawnDraft, "name" | "machine">;
   onConfirm: () => void;
   onCancel: () => void;
 }>): React.JSX.Element {
@@ -641,10 +692,6 @@ export function SpawnForm({
     confirmBypass: setBypassToConfirm,
   });
 
-  const model = draft.model.trim();
-  const effortOptions = effortOptionsForKind(selectedAgentKind, model, selectedMachineOption?.feed);
-  const usesModelEffort = usesGeminiModelEffort(selectedAgentKind, model, selectedMachineOption?.feed);
-
   const updateDraft = (fieldName: SpawnDraftField, fieldValue: string | null): void => {
     skipStoredDraftWriteRef.current = false;
     setDraft((currentDraft) => updateSpawnDraft(currentDraft, fieldName, fieldValue));
@@ -754,41 +801,7 @@ export function SpawnForm({
 
         {pendingRecord?.status === "confirm" ? null : <LaunchRouteNotice view={routeView} />}
 
-        <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-model">
-          model (optional)
-          <input
-            data-walk="spawn-model"
-            id="spawn-model"
-            list="spawn-model-options"
-            placeholder="the harness default"
-            className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
-            value={draft.model}
-            onChange={(changeEvent) => updateDraft("model", changeEvent.currentTarget.value)}
-            disabled={isPending}
-          />
-          <datalist id="spawn-model-options">
-            {knownModelsForKind(selectedAgentKind, selectedMachineOption?.feed).map((modelName) => (
-              <option key={modelName} value={modelName} />
-            ))}
-          </datalist>
-        </label>
-
-        <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-effort">
-          effort (optional)
-          <select
-            data-walk="spawn-effort"
-            id="spawn-effort"
-            className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
-            value={usesModelEffort ? "" : draft.effort}
-            onChange={(changeEvent) => updateDraft("effort", changeEvent.currentTarget.value)}
-            disabled={isPending || effortOptions.length === 0}
-          >
-            <option value="">{usesModelEffort ? "set by model" : effortOptions.length === 0 ? "choose a type first" : "the harness default"}</option>
-            {effortOptions.map((effortLevel) => (
-              <option key={effortLevel} value={effortLevel}>{effortLevel}</option>
-            ))}
-          </select>
-        </label>
+        <ModelAndEffortFields kind={selectedAgentKind} draft={draft} machineFeed={selectedMachineOption?.feed} disabled={isPending} onChange={updateDraft} />
 
         <WorkingDirectoryPicker
           machine={draft.machine}

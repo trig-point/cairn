@@ -1,9 +1,14 @@
 import { Link } from "@tanstack/react-router";
 import { BookMarked, ChevronRight, Circle, CircleCheck, CircleDashed, Contrast, type LucideIcon } from "lucide-react";
 import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { releaseRepositoryOnboarding } from "@cairn/contract";
+import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
 import { formatEastern } from "../../shared/easternTime.ts";
-import { useRecheckOnce, useRepositoryList, withCairn, type HostAccess, type ListedRepository } from "./repositoryQueries.ts";
+import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "../../shared/ui/dialog.tsx";
+import { OnboardDialog } from "./OnboardDialog.tsx";
+import { useRecheck, useRepositoryList, withCairn, type HostAccess, type ListedRepository } from "./repositoryQueries.ts";
 
 type State = ListedRepository["onboarding"]["state"];
 
@@ -28,7 +33,40 @@ const pullRequestText = (url: string): string => {
 
 const PullRequestLink = ({ url }: { readonly url: string }) => <a className={LINK} href={url} target="_blank" rel="noreferrer">{pullRequestText(url)}</a>;
 
-function Status({ row }: { readonly row: ListedRepository }): React.JSX.Element {
+type RowActions = {
+  readonly accessToken: string | undefined;
+  readonly readAgain: () => void;
+  readonly onOnboard: (repository: string, opener: HTMLElement) => void;
+};
+
+/** The way out for a repository whose lane will not come back. */
+function AllowNewStart({ repository, accessToken, readAgain }: Omit<RowActions, "onOnboard"> & { readonly repository: string }): React.JSX.Element {
+  const [open, setOpen] = useState(false);
+  const release = useMutation({
+    mutationFn: () => releaseRepositoryOnboarding({ repository, accessToken }),
+    networkMode: "always",
+    onSettled: readAgain,
+    onSuccess: (answer) => { if (answer.kind === "answered" && answer.reply.released) setOpen(false); },
+  });
+  const answer = release.data;
+  const problem = answer?.kind === "refused" ? answer.line : answer?.kind === "lost" ? "No answer. Try again." : answer?.reply.released === false ? "No start to clear" : null;
+  return (
+    <Dialog open={open} onOpenChange={(next) => { release.reset(); setOpen(next); }}>
+      <DialogTrigger asChild><button className="button-quiet" type="button" aria-label={`Allow a new start for ${repository}`}>Allow a new start</button></DialogTrigger>
+      <DialogContent className="grid-cols-[minmax(0,1fr)]" showCloseButton={false}>
+        <DialogTitle>Allow a new start?</DialogTitle>
+        <DialogDescription>A lane that still runs is not stopped.</DialogDescription>
+        {problem === null ? null : <p className="m-0 text-caution" role="alert">{problem}</p>}
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => { setOpen(false); }}>Cancel</button>
+          <button type="button" disabled={release.isPending} onClick={() => { release.mutate(); }}>Allow</button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function Status({ row, onOnboard, ...actions }: RowActions & { readonly row: ListedRepository }): React.JSX.Element {
   const { onboarding } = row;
   const { word, icon: Icon, tone } = STATUS[onboarding.state];
   return (
@@ -43,11 +81,16 @@ function Status({ row }: { readonly row: ListedRepository }): React.JSX.Element 
         </div>
       )}
       {row.closedPullRequest === undefined ? null : <div className="text-ink-2">Closed without merging <PullRequestLink url={row.closedPullRequest} /></div>}
+      {row.startFailure === undefined ? null : <div className="text-[var(--color-caution)]">{row.startFailure.message}</div>}
+      {onboarding.state === "not-onboarded" && row.repository !== CAIRN_SOURCE_REPOSITORY ? (
+        <button type="button" aria-label={`Onboard ${row.repository}`} onClick={(event) => { onOnboard(row.repository, event.currentTarget); }}>Onboard</button>
+      ) : null}
+      {onboarding.state === "onboarding" && onboarding.pullRequest === undefined ? <AllowNewStart repository={row.repository} {...actions} /> : null}
     </div>
   );
 }
 
-function Row({ row }: { readonly row: ListedRepository }): React.JSX.Element {
+function Row({ row, ...actions }: RowActions & { readonly row: ListedRepository }): React.JSX.Element {
   const [owner, name] = row.repository.split("/");
   return (
     <tr data-repository={row.repository}>
@@ -61,7 +104,7 @@ function Row({ row }: { readonly row: ListedRepository }): React.JSX.Element {
           </div>
         </div>
       </td>
-      <td className={CELL}><Status row={row} /></td>
+      <td className={CELL}><Status row={row} {...actions} /></td>
       <td className={CELL}>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="grid gap-1">
@@ -81,8 +124,12 @@ function Row({ row }: { readonly row: ListedRepository }): React.JSX.Element {
 export function RepositoryList({ access }: { readonly access: HostAccess }): React.JSX.Element {
   // Its own reader of the list, so coming back from a map reads the list again.
   const { data, isPending, isError, refreshing, refetch } = useRepositoryList(access);
-  useRecheckOnce(refreshing, refetch);
   const rows = withCairn(data);
+  useRecheck(refreshing || rows.some((row) => row.onboarding.state === "onboarding"), refetch);
+  const readAgain = () => { void refetch(); };
+  // Held here and not in the row, which a filter or a new state can take away under the open dialog.
+  const [chosen, setChosen] = useState<{ readonly repository: string; readonly opener: HTMLElement } | null>(null);
+  const actions: RowActions = { accessToken: access.accessToken, readAgain, onOnboard: (repository, opener) => { setChosen({ repository, opener }); } };
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>("all");
   const matching = (wanted: (typeof FILTERS)[number]) => rows.filter((row) => wanted === "all" || row.onboarding.state === wanted);
   return (
@@ -106,10 +153,11 @@ export function RepositoryList({ access }: { readonly access: HostAccess }): Rea
               <th className={HEADING}>Map</th>
             </tr>
           </thead>
-          <tbody>{matching(filter).map((row) => <Row key={row.repository} row={row} />)}</tbody>
+          <tbody>{matching(filter).map((row) => <Row key={row.repository} row={row} {...actions} />)}</tbody>
         </table>
       </div>
-      <p className="m-0 text-ink-2">Not counted: earlier work, and starts without a checked GitHub repository.</p>
+      <p className="m-0 text-ink-2">Not listed: older work outside Tracked Work, starts without a checked repository.</p>
+      {chosen === null ? null : <OnboardDialog {...chosen} accessToken={access.accessToken} onSettled={readAgain} onClose={() => { setChosen(null); }} />}
     </div>
   );
 }

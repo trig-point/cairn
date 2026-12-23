@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test, { after, before } from "node:test";
 import { chromium, type Browser, type Locator, type Page } from "playwright";
-import { REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
+import { REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, REPOSITORY_ONBOARDING_PATH, REPOSITORY_ONBOARDING_RELEASE_PATH, SPAWN_ACTION_CAPABILITIES, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 
+import type { MachineFeed } from "../src/shared/fleet/model.ts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import {
@@ -47,7 +48,7 @@ const ROWS: RepositoryRow[] = [
 
 const mapAsk = (repository: string) => `${REPOSITORY_MAP_PATH} ${repository}`;
 
-async function onHost(host: Host, path: string, check: (page: Page, asked: string[]) => Promise<void>, clock = false): Promise<void> {
+async function onHost(host: Host, path: string, check: (page: Page, asked: string[]) => Promise<void>, clock = false, feeds: MachineFeed[] = []): Promise<void> {
   const context = await browser.newContext({ viewport: WINDOW });
   const page = await context.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
@@ -60,7 +61,7 @@ async function onHost(host: Host, path: string, check: (page: Page, asked: strin
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
     const asked = await serveHost(page, host);
     await page.goto(`${sharedWebTestServerUrl()}${path}`, { waitUntil: "load" });
-    await mount(page);
+    await mount(page, feeds);
     await check(page, asked);
   } finally {
     await context.close();
@@ -94,7 +95,7 @@ void test("the address with nothing in it lists every repository in the host's o
     await capture(page, "repository-list-links");
     await repositoryRow(page, "octo/broken").getByText("Map invalid").click();
     await repositoryRow(page, "octo/broken").getByText('box "a" has no name').waitFor();
-    await page.getByText("Not counted: earlier work, and starts without a checked GitHub repository.").waitFor();
+    await page.getByText("Not listed: older work outside Tracked Work, starts without a checked repository.").waitFor();
     const filters = page.getByRole("group", { name: "Status" }).getByRole("button");
     assert.deepEqual(await filters.allInnerTexts(), ["All 6", "Onboarded 2", "Onboarding 1", "Not onboarded 2"]);
     await filters.filter({ hasText: "Not onboarded" }).click();
@@ -266,26 +267,215 @@ void test("Cairn is listed and draws its bundled map when the host's list cannot
 
 const NEVER_READ = listed("octo/fresh", { state: "unread" }, { state: "unread" }, null);
 
-async function listAskedOnceMore(trigger: (page: Page) => Promise<unknown>): Promise<void> {
-  const later: RepositoryRow[] = [{ ...NEVER_READ, onboarding: { state: "not-onboarded" }, closedPullRequest: PULL_REQUEST }];
-  await onHost({ rows: [NEVER_READ], later, refreshing: true, maps: {} }, "/architecture", async (page, asked) => {
+async function listAskedWhileUnderWay(first: Pick<Host, "rows" | "refreshing">, trigger: (page: Page) => Promise<unknown>): Promise<void> {
+  const host: Host = { ...first, maps: {} };
+  await onHost(host, "/architecture", async (page, asked) => {
+    const asks = () => asked.filter((entry) => entry === REPOSITORY_LIST_PATH).length;
     await stepUntil(page, repositoryRow(page, "octo/fresh"));
-    const second = page.waitForResponse((response) => response.url().includes(REPOSITORY_LIST_PATH));
-    await trigger(page);
-    await second;
+    for (const ask of [2, 3]) {
+      if (ask === 3) Object.assign(host, { refreshing: false, rows: [{ ...NEVER_READ, onboarding: { state: "not-onboarded" }, closedPullRequest: PULL_REQUEST }] });
+      const next = page.waitForResponse((response) => response.url().includes(REPOSITORY_LIST_PATH));
+      await trigger(page);
+      await next;
+      assert.equal(asks(), ask);
+      // The reply has to be taken before the next ask, which waits for a running one.
+      await page.clock.runFor(100);
+    }
     await stepUntil(page, repositoryRow(page, "octo/fresh").getByText("Closed without merging"));
     assert.equal(await repositoryRow(page, "octo/fresh").getByRole("link", { name: "#12" }).getAttribute("href"), PULL_REQUEST);
     await page.clock.runFor(REFRESH_RECHECK_MS * 3);
     await askSentinel(page);
-    assert.deepEqual(asked, [REPOSITORY_LIST_PATH, REPOSITORY_LIST_PATH, SENTINEL]);
+    assert.equal(asks(), 3);
   }, true);
 }
 
-void test("a list whose lookup is running is asked for once more and then shows the closed pull request", () =>
-  listAskedOnceMore((page) => page.clock.runFor(REFRESH_RECHECK_MS)));
+void test("a list is asked for again while its lookup runs or a repository is onboarding, and not after", async () => {
+  const wait = (page: Page) => page.clock.runFor(REFRESH_RECHECK_MS);
+  await listAskedWhileUnderWay({ rows: [NEVER_READ], refreshing: true }, wait);
+  await listAskedWhileUnderWay({ rows: [{ ...NEVER_READ, onboarding: { state: "onboarding", step: "Drafting map" } }] }, wait);
+});
 
-void test("a list whose lookup is running is asked for once more after window focus", () =>
-  listAskedOnceMore((page) => page.evaluate(() => window.dispatchEvent(new Event("focus")))));
+void test("a list with something under way is asked for again on window focus", () =>
+  listAskedWhileUnderWay({ rows: [NEVER_READ], refreshing: true }, (page) => page.evaluate(() => window.dispatchEvent(new Event("focus")))));
+
+const EMPTY = "octo/empty";
+const FOLDER = "/work/empty";
+const emptyRow = (change: Partial<RepositoryRow>): RepositoryRow => ({ ...listed(EMPTY, { state: "not-onboarded" }, { state: "no-map" }, null), ...change });
+const machineFeed = (machine: string, change: Partial<MachineFeed> = {}): MachineFeed => ({
+  machine, feed: "live", since: null, bypass: "allowed", actionCapabilities: [...SPAWN_ACTION_CAPABILITIES, "directory.list"],
+  agentCliPresence: { claude: "present", codex: "present" }, ...change,
+});
+const FEEDS = [machineFeed("alpha"), machineFeed("strict", { bypass: "not-allowed" }), machineFeed("away", { feed: "unreachable" })];
+
+const dialog = (page: Page) => page.getByRole("dialog", { name: "Onboard" });
+const bypassBox = (page: Page) => dialog(page).getByRole("checkbox", { name: "Bypass permissions" });
+
+async function fillOnboard(page: Page, machine: string): Promise<void> {
+  await repositoryRow(page, EMPTY).getByRole("button", { name: `Onboard ${EMPTY}` }).click();
+  await dialog(page).getByRole("combobox", { name: "machine" }).selectOption(machine);
+  await dialog(page).getByLabel("working directory").fill(FOLDER);
+}
+
+async function startInBypass(page: Page): Promise<void> {
+  await dialog(page).getByRole("button", { name: "Start lane" }).click();
+  await dialog(page).getByRole("button", { name: "Start in bypass" }).click();
+}
+
+void test("Onboard starts one lane, and the row follows it to its pull request and stays so after a reload", async () => {
+  const sent: unknown[] = [];
+  const host: Host = {
+    rows: [emptyRow({})], maps: {},
+    onboarding: (path, body) => {
+      sent.push([path, body]);
+      host.rows = [emptyRow({ onboarding: { state: "onboarding", step: "Starting lane" } })];
+      return { status: 202, json: { started: true } };
+    },
+  };
+  await onHost(host, "/architecture", async (page) => {
+    await fillOnboard(page, "alpha");
+    await dialog(page).getByText(`A checkout of ${EMPTY} on this machine`).waitFor();
+    await dialog(page).getByRole("combobox", { name: "agent type" }).selectOption("codex");
+    await dialog(page).getByLabel("effort (optional)").selectOption("high");
+    await capture(page, "onboard-dialog");
+    await startInBypass(page);
+    await dialog(page).waitFor({ state: "detached" });
+    await repositoryRow(page, EMPTY).getByText("Starting lane").waitFor();
+    assert.equal(await repositoryRow(page, EMPTY).getByRole("button", { name: `Onboard ${EMPTY}` }).count(), 0);
+    host.rows = [emptyRow({ onboarding: { state: "onboarding", step: "Pull request open", pullRequest: PULL_REQUEST } })];
+    const link = repositoryRow(page, EMPTY).getByRole("link", { name: "#12" });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await link.waitFor();
+    assert.equal(await repositoryRow(page, EMPTY).getByRole("button").count(), 0);
+    await page.reload({ waitUntil: "load" });
+    await mount(page, FEEDS);
+    await link.waitFor();
+    assert.deepEqual(sent, [[REPOSITORY_ONBOARDING_PATH, { repository: EMPTY, machine: "alpha", folder: FOLDER, kind: "codex", effort: "high", permissionMode: "bypass" }]]);
+  }, false, FEEDS);
+});
+
+void test("a second Onboard while one runs is refused in the dialog, which keeps what was filled in", async () => {
+  const host: Host = { rows: [emptyRow({})], maps: {}, onboarding: () => ({ status: 409, json: { code: "onboarding-started", error: "Onboarding already started" } }) };
+  await onHost(host, "/architecture", async (page) => {
+    await fillOnboard(page, "alpha");
+    await dialog(page).getByLabel("model (optional)").fill("a-model");
+    // The other start's state arrives while the dialog is open and takes the button's row out of the filter.
+    host.rows = [emptyRow({ onboarding: { state: "onboarding", step: "Drafting map" } })];
+    await startInBypass(page);
+    await dialog(page).getByRole("alert").getByText("Onboarding already started", { exact: true }).waitFor();
+    await repositoryRow(page, EMPTY).getByText("Drafting map").waitFor();
+    await capture(page, "onboard-refused");
+    assert.equal(await dialog(page).getByRole("combobox", { name: "machine" }).inputValue(), "alpha");
+    assert.equal(await dialog(page).getByLabel("working directory").inputValue(), FOLDER);
+    assert.equal(await dialog(page).getByLabel("model (optional)").inputValue(), "a-model");
+  }, false, FEEDS);
+});
+
+void test("a start whose answer is lost says so, reads the list again and is not sent again", async () => {
+  await onHost({ rows: [emptyRow({})], maps: {} }, "/architecture", async (page, asked) => {
+    await fillOnboard(page, "alpha");
+    // Only from here on: a stopped clock would hold up the actions in the dialog.
+    await page.clock.install();
+    await dialog(page).getByRole("button", { name: "Start lane" }).click();
+    const reread = page.waitForResponse((response) => response.url().includes(REPOSITORY_LIST_PATH));
+    await dialog(page).getByRole("button", { name: "Start in bypass" }).click();
+    await dialog(page).getByText("No answer. The lane may have started.", { exact: true }).waitFor();
+    await reread;
+    await page.clock.runFor(REFRESH_RECHECK_MS * 3);
+    await askSentinel(page);
+    assert.deepEqual(asked, [REPOSITORY_LIST_PATH, REPOSITORY_ONBOARDING_PATH, REPOSITORY_LIST_PATH, SENTINEL]);
+  }, false, FEEDS);
+});
+
+void test("Onboard is offered for a missing, invalid, failed or closed map only, and never for Cairn", async () => {
+  const none = { state: "not-onboarded" } as const;
+  const rows: RepositoryRow[] = [
+    listed(CAIRN_SOURCE_REPOSITORY, none, { state: "no-map" }, null),
+    listed("octo/none", none, { state: "no-map" }, null),
+    listed("octo/invalid", none, { state: "invalid", reason: "no name" }, null),
+    { ...listed("octo/failed", none, { state: "no-map" }, null), startFailure: { code: "start-failed", message: "The lane did not start" } },
+    { ...listed("octo/closed", none, { state: "no-map" }, null), closedPullRequest: PULL_REQUEST },
+    listed("octo/unread", { state: "unread" }, { state: "unread" }, null),
+    listed("octo/running", { state: "onboarding", step: "Drafting map" }, { state: "no-map" }, null),
+    listed("octo/done", { state: "onboarded" }, { state: "accepted" }, null),
+  ];
+  await onHost({ rows, maps: {} }, "/architecture", async (page) => {
+    await repositoryRow(page, "octo/done").waitFor();
+    const offered = await page.getByRole("button", { name: /^Onboard octo|^Onboard trig/u }).evaluateAll((buttons) => buttons.map((button) => button.closest("tr")?.dataset.repository));
+    assert.deepEqual(offered, ["octo/none", "octo/invalid", "octo/failed", "octo/closed"]);
+    await repositoryRow(page, "octo/failed").getByText("The lane did not start", { exact: true }).waitFor();
+    await capture(page, "onboard-list");
+  });
+});
+
+void test("Bypass starts on where the machine allows it, is confirmed once, and is not sent when it is off", async () => {
+  const sent: unknown[] = [];
+  const host: Host = { rows: [emptyRow({})], maps: {}, onboarding: (_path, body) => { sent.push(body); return { status: 503, json: { error: "Onboarding is not available" } }; } };
+  await onHost(host, "/architecture", async (page) => {
+    await fillOnboard(page, "strict");
+    assert.deepEqual([await bypassBox(page).isChecked(), await bypassBox(page).isDisabled()], [false, true]);
+    await dialog(page).getByText("(Not allowed on this machine)").waitFor();
+    // isDisabled would follow the label to the select.
+    assert.equal(await dialog(page).getByRole("option", { name: /^away/u }).evaluate((option) => (option as HTMLOptionElement).disabled), true);
+    await dialog(page).getByRole("combobox", { name: "machine" }).selectOption("alpha");
+    assert.equal(await bypassBox(page).isChecked(), true);
+    await dialog(page).getByLabel("working directory").fill(FOLDER);
+    await dialog(page).getByRole("button", { name: "Start lane" }).click();
+    const confirmation = dialog(page).getByRole("alertdialog", { name: "Start a lane on alpha with no permission prompts?" });
+    await capture(page, "onboard-confirm");
+    await confirmation.getByRole("button", { name: "Cancel" }).click();
+    await bypassBox(page).uncheck();
+    await dialog(page).getByRole("button", { name: "Start lane" }).click();
+    await dialog(page).getByText("Onboarding is not available").waitFor();
+    assert.deepEqual(sent, [{ repository: EMPTY, machine: "alpha", folder: FOLDER, kind: "claude" }]);
+  }, false, FEEDS);
+});
+
+void test("Escape in the dialog closes the folder list, the confirmation, then the dialog, and focus returns to Onboard", async () => {
+  await onHost({ rows: [emptyRow({})], maps: {} }, "/architecture", async (page, asked) => {
+    await fillOnboard(page, "alpha");
+    await dialog(page).getByRole("button", { name: "browse" }).click();
+    const folders = dialog(page).getByRole("region", { name: "Choose working directory" });
+    await folders.waitFor();
+    await page.keyboard.press("Escape");
+    await folders.waitFor({ state: "detached" });
+    await dialog(page).getByLabel("working directory").press("Enter");
+    await dialog(page).getByRole("alertdialog").waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Cancel");
+    await page.keyboard.press("Escape");
+    await dialog(page).getByRole("alertdialog").waitFor({ state: "detached" });
+    assert.equal(await dialog(page).getByLabel("working directory").inputValue(), FOLDER);
+    await page.keyboard.press("Escape");
+    await dialog(page).waitFor({ state: "detached" });
+    await page.waitForFunction((name) => document.activeElement?.getAttribute("aria-label") === name, `Onboard ${EMPTY}`);
+    assert.deepEqual(asked, [REPOSITORY_LIST_PATH]);
+  }, false, FEEDS);
+});
+
+void test("Allow a new start asks once, says when nothing was held, and then offers Onboard", async () => {
+  const sent: unknown[] = [];
+  const host: Host = {
+    rows: [emptyRow({ onboarding: { state: "onboarding", step: "Machine offline" } })], maps: {},
+    onboarding: (path, body) => {
+      sent.push([path, body]);
+      if (sent.length === 1) return { status: 200, json: { released: false } };
+      host.rows = [emptyRow({})];
+      return { status: 200, json: { released: true } };
+    },
+  };
+  await onHost(host, "/architecture", async (page) => {
+    await repositoryRow(page, EMPTY).getByRole("button", { name: `Allow a new start for ${EMPTY}` }).click();
+    const confirmation = page.getByRole("dialog", { name: "Allow a new start?" });
+    await confirmation.getByText("A lane that still runs is not stopped.", { exact: true }).waitFor();
+    await capture(page, "allow-new-start");
+    assert.deepEqual(sent, []);
+    await confirmation.getByRole("button", { name: "Allow" }).click();
+    await confirmation.getByText("No start to clear", { exact: true }).waitFor();
+    await confirmation.getByRole("button", { name: "Allow" }).click();
+    await repositoryRow(page, EMPTY).getByRole("button", { name: `Onboard ${EMPTY}` }).waitFor();
+    await confirmation.waitFor({ state: "detached" });
+    assert.deepEqual(sent, Array(2).fill([REPOSITORY_ONBOARDING_RELEASE_PATH, { repository: EMPTY }]));
+  });
+});
 
 void test("a map reply newer than the list is shown with the time the list then gives it", async () => {
   const later = [listed("octo/fresh", { state: "onboarded" }, { state: "accepted" }, "2026-01-02T03:04:00Z")];
