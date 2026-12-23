@@ -34,7 +34,7 @@ export function agentKey({ sessionId, occurrenceId }: Readonly<{ sessionId: stri
  * `delivered` is false when the row has no roster message, so no notice can carry its turn.
  */
 export type TurnRow = Readonly<{
-  key: string; status: DaemonAgentStatus; completionSeq: number | undefined; stateSeq: number | undefined; hasSession: boolean; delivered?: boolean;
+  key: string; terminalId: string; status: DaemonAgentStatus; completionSeq: number | undefined; stateSeq: number | undefined; hasSession: boolean; delivered?: boolean;
 }>;
 /** `highestSeq` is the largest counter on any raw row of the list, including rows without a roster record. */
 export type ListContext = Readonly<{ highestSeq?: number | undefined; subscribed?: boolean }>;
@@ -43,6 +43,8 @@ export type ListedCompletions = Readonly<{ completed: ReadonlySet<string>; recov
 type AgentTurns = {
   completionSeq: number | undefined; stateSeq: number | undefined; status: DaemonAgentStatus; sawWorking: boolean; ranTurn: boolean;
   hasSession: boolean;
+  /** Absent on a restored row, which the checkpoint keeps without one. */
+  terminalId?: string;
   /** Loaded from the checkpoint and not yet compared with a delivered list. */
   restored: boolean;
 };
@@ -128,7 +130,7 @@ export class TurnCompletions {
 
   /**
    * Applies one authoritative list and returns the keys whose turn finished; only a complete list forgets unlisted agents,
-   * and listed rows are refreshed, never reset. Changes are committed to the checkpoint before this returns.
+   * a listed row can start its record again or be left for that list. Changes are committed to the checkpoint before this returns.
    */
   public list(nodeId: string, generation: number | undefined, rows: readonly TurnRow[], complete: boolean, context: ListContext = {}): ListedCompletions {
     const live = (context.subscribed ?? true) && !this.frozen;
@@ -146,7 +148,7 @@ export class TurnCompletions {
     // A list with no listener or sequence evidence, or a row with no deliverable notice, leaves restored rows for a later list.
     const compareRestored = live && sequenceEvidence;
     for (const row of rows) {
-      const finish = this.applyRow(machine, row, compareRestored);
+      const finish = this.applyRow(machine, row, rows, compareRestored, complete);
       if (finish !== undefined) completed.add(row.key);
       if (finish === "recovered") recovered.add(row.key);
     }
@@ -177,14 +179,19 @@ export class TurnCompletions {
     return machine;
   }
 
-  private applyRow(machine: MachineTurns, row: TurnRow, compareRestored: boolean): "live" | "recovered" | undefined {
+  private applyRow(machine: MachineTurns, row: TurnRow, rows: readonly TurnRow[], compareRestored: boolean, complete: boolean): "live" | "recovered" | undefined {
     const agent = machine.agents.get(row.key);
-    if (agent === undefined) {
-      machine.agents.set(row.key, { completionSeq: row.completionSeq, stateSeq: row.stateSeq, status: row.status, sawWorking: working(row.status),
+    // A resume in a new terminal has finished nothing yet. A second terminal on the same session is not one:
+    // only a complete list proves the record's own terminal gone, so a partial one leaves the record as it was.
+    const replaced = agent?.terminalId !== undefined && !rows.some(other => other.key === row.key && other.terminalId === agent.terminalId);
+    if (replaced && !complete) return undefined;
+    if (agent === undefined || replaced) {
+      machine.agents.set(row.key, { terminalId: row.terminalId, completionSeq: row.completionSeq, stateSeq: row.stateSeq, status: row.status, sawWorking: working(row.status),
         ranTurn: row.hasSession && row.status === "working", hasSession: row.hasSession, restored: false });
       machine.dirty.add(row.key);
       return undefined;
     }
+    agent.terminalId ??= row.terminalId;
     const before = persisted(agent);
     const gainedSession = row.hasSession && !agent.hasSession;
     agent.hasSession = row.hasSession;
