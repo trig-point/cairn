@@ -95,7 +95,8 @@ type Parent = { kind: "none" } | { kind: "wait" } | { kind: "found"; target: Not
  * not detected again.
  *
  * State is keyed by (nodeId, agentKey), per session, so two terminals on one share it, while
- * `TurnCompletions` keeps a record per terminal. Both are pruned in the same `publishTurns` call, only when that list proves absence. A report with no resolved sender marks
+ * `TurnCompletions` keeps a record per terminal. Both are pruned in the same `publishTurns` call,
+ * only when that list proves absence. A report with no resolved sender marks
  * the open turn of each lane already known on the sender's machine; the mark survives later complete
  * lists and is cited once by the notice to its target when the turn it was queued in finishes.
  *
