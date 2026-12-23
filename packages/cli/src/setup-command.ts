@@ -463,6 +463,15 @@ function canPrintSetupComplete(part: RunnablePart | undefined, options: SetupCom
     && (legacySetup.expected !== undefined || (options.steps === undefined && options.partSteps === undefined));
 }
 
+/** An install that left agents out still finished, so only a clean run takes the manual-resume code. */
+function setupExitCode(exitCode: number, herdrResume: readonly HerdrResumeIssue[]): number {
+  return exitCode === 0 && herdrManualResume(herdrResume) !== undefined ? HERDR_MANUAL_RESUME_EXIT_CODE : exitCode;
+}
+function printLeftOut(herdrResume: readonly HerdrResumeIssue[], print: (line: string) => void): void {
+  const manual = herdrManualResume(herdrResume);
+  if (manual !== undefined) print(manual);
+}
+
 async function runSetupInvocation(part: RunnablePart | undefined, values: SetupValues, previous: SetupAnswers | undefined,
   options: SetupCommandOptions, prompt: SetupPrompt, signal: AbortSignal, suspendQuestions: () => () => void,
   heldLock: NonNullable<SetupOptions["heldLock"]>, folders: SetupReceiptFolders, legacySetup: LegacySetup): Promise<number> {
@@ -513,17 +522,16 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
       ...setupRunPresentation(options, interactive, setupTiming) }));
     succeeded = result.exitCode === 0;
     // The success line depends on both the part record and the receipt.
-    const leftOut = herdrManualResume(herdrResume) !== undefined;
-    if (succeeded && !leftOut && canPrintSetupComplete(part, options, legacySetup)) options.print("Setup complete.");
+    const exitCode = setupExitCode(result.exitCode, herdrResume);
+    if (exitCode === 0 && canPrintSetupComplete(part, options, legacySetup)) options.print("Setup complete.");
     printSetupResult(result.exitCode, answers, options.print, part, printJoin);
     retryGateway = !succeeded && result.stepId === "host-gateway";
     gatewayHint = succeeded && part === undefined && previous?.role === "host" && answers.role === "host" && answers.destination.modelGatewayMachine === null;
-    return succeeded && leftOut ? HERDR_MANUAL_RESUME_EXIT_CODE : result.exitCode;
+    return exitCode;
     } finally {
       printSetupCleanup(cloudflare.dispose(succeeded, setupCommandName(options.platform, options.bootstrap, "setup")), options, retryGateway);
       if (gatewayHint) options.print("No model gateway. To add one: cairn setup --add-gateway");
-      const manual = herdrManualResume(herdrResume);
-      if (manual !== undefined) options.print(manual);
+      printLeftOut(herdrResume, options.print);
     }
 }
 function setupRunPresentation(options: SetupCommandOptions, interactive: boolean, timing: SetupOptions["timing"]): SetupOptions {

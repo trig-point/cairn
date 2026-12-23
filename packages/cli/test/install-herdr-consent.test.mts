@@ -556,13 +556,13 @@ void test("CAI-6477: the printed pane command names the Herdr session this machi
   const config = parseExistingConfig(text, paths.configPath);
   await mkdir(paths.herdr, { recursive: true });
   await writeFile(join(paths.herdr, "config.toml"), "[session]\nresume_agents_on_restore = false\n");
-  const agent = { name: "worker", agent: "claude", pane_id: "w1:p1", workspace_id: "w1", terminal_id: "before", cwd: paths.home,
+  const agent = { name: "worker", agent: "claude", pane_id: "w1:p1", workspace_id: "w1", terminal_id: "before", cwd: "/work",
     agent_session: claudeSession, agent_status: "idle" };
   let answering = true;
   const lines: string[] = [];
-  // herdrRead stands in for the Herdr socket.
+  // herdrRead stands in for the Herdr socket. Windows refuses a named session, so this machine is a Linux one.
   const restore = memberHerdrRestore({ paths, priorText: text }, { ...config, daemon: { ...config.daemon, session: "work" } }, {
-    clock: new SteppedAdmissionClock(), environment: {}, platform: "win32", print: line => lines.push(line),
+    clock: new SteppedAdmissionClock(), environment: {}, platform: "linux", print: line => lines.push(line),
     herdrRead: method => !answering ? Promise.reject(new Error("agent.list timed out"))
       : Promise.resolve(method === "agent.list" ? { type: "agent_list", agents: [agent] } : {}) })!;
   assert.equal(await restore.prepare(true, true), undefined);

@@ -269,11 +269,11 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
       return issue;
     }
     if (terminalId === undefined) {
-      context.print?.("Once Herdr answers, replace <terminal ID> below with terminal_id from this command:");
+      context.print?.("Once Herdr answers, run this in a new terminal and replace <terminal ID> below with its terminal_id:");
       const session = config.daemon.session === undefined ? [] : ["--session", config.daemon.session];
       context.print?.(shellCommandLine(context.platform, ["herdr", ...session, "pane", "get", target.paneId]));
     }
-    context.print?.("Run from another terminal with the restored pane at a shell prompt.");
+    context.print?.("Run from a new terminal with the restored pane at a shell prompt.");
     context.print?.(shellCommandLine(context.platform, [
       "cairn", "lane", "resume", target.name, "--kind", target.kind, "--pane", target.paneId,
       "--terminal", terminalId ?? "<terminal ID>", "--cwd", target.cwd, "--session", target.sessionId,
