@@ -445,7 +445,6 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.18 CAI-5675 A GitHub lane start logs how long its shell setup took
   - Waits for its trigger: the next start that runs into the 10-second limit.
 - [ ] 12.19 CAI-5035 A registered orchestrator without "orch" in its name can be a lane's parent
-  - Waits for its trigger: an orchestrator that cannot take an "-orch" name.
 - [ ] 12.20 CAI-4924 A prompt that the daemon took is read back at least once before Cairn reports it as unconfirmed
   - One condition is left, and it may ride along with the next pull request that changes that check. No approach review.
 - [ ] 12.21 CAI-5477 A lane's Herdr workspace closes when its agent ends, on macOS and Windows (depends on: 12.9)
@@ -657,7 +656,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.16", "ticket": "CAI-4972", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.17", "ticket": "CAI-3874", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.18", "ticket": "CAI-5675", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.19", "ticket": "CAI-5035", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "12.19", "ticket": "CAI-5035", "noPr": null, "dependsOn": [], "waitsFor": "An orchestrator cannot take an \"-orch\" name.", "complexity": "judgment", "gate": "none" },
     { "task": "12.20", "ticket": "CAI-4924", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.21", "ticket": "CAI-5477", "noPr": null, "dependsOn": ["12.9"], "complexity": null, "gate": "none" },
     { "task": "12.22", "ticket": "CAI-4790", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },

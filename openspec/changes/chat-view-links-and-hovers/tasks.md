@@ -90,9 +90,9 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
 - [x] 5.6 Cut the chat footer's status details to one short clause (CAI-2504)
   After the footer has moved into the package. Tests: each status in its short form.
 - [ ] 5.7 Send a code block's command to the pane's terminal with a button (CAI-6016)
-  Not now: an agent can post its command as an ask, and the operator runs it there with one click. Start it when the operator asks for it or still copies commands from the chat. The approach review's requirements are on the ticket.
+  Not now: an agent can post its command as an ask, and the operator runs it there with one click. The approach review's requirements are on the ticket.
 - [ ] 5.8 Run a code block's command on a named fleet machine after the operator confirms it (CAI-6017)
-  Not now: an ask with a command covers most of it. Still open: output going back to the agent with one click, and the button in the chat itself. Start it when the operator misses one of them.
+  Not now: an ask with a command covers most of it. Still open: output going back to the agent with one click, and the button in the chat itself.
 - [x] 5.9 Show tool calls and step results of an agy lane (CAI-5687) (merged: #368)
   Tests: a recorded transcript gives the same kinds of rows as a Claude lane.
 - [ ] 5.10 Keep an image that was sent with a prompt viewable in the chat (CAI-3253)
@@ -100,17 +100,17 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
 - [x] 5.11 Settle the echo model comparison that failed on a resent prompt (CAI-3443) (closed without a change: it does not fail any more)
   Replay the recorded seeds first; if the store is wrong, the case joins the property.
 - [ ] 5.12 Open a Markdown file from an agent's machine in the reader (CAI-2444)
-  Waits for the operator: part of it was built and taken out again on Oct 26 (docs/archive/markdown-file-read.md).
+  Part of it was built and taken out again on Oct 26 (docs/archive/markdown-file-read.md).
 - [ ] 5.13 Keep the keyboard focus on an agent's name when that agent is cleared (CAI-6674)
   Its box closes then, and the focus drops to the top of the page. Start it with the next change to the link or its box. Tests: the focus is on the name after its address changed.
 - [ ] 5.14 Let the reader go on when an older page holds only hidden tool calls (CAI-6722)
-  The log stays at the top then, so nothing asks for the next page. Start it when the operator meets it, or a check on a long chat shows it. Tests: a second request at the top loads the next page.
+  The log stays at the top then, so nothing asks for the next page. Tests: a second request at the top loads the next page.
 - [ ] 5.15 Send no message while the agent's own input holds a half-typed line (CAI-6724)
-  Both go out as one message today, and the chat says "Sent". Start it when that happens to the operator. Tests: the message is refused by name and the line stays; an empty input sends as today.
+  Both go out as one message today, and the chat says "Sent". Tests: the message is refused by name and the line stays; an empty input sends as today.
 - [x] 5.16 Keep each image the operator sends on the host, and serve it to his browser only (CAI-6733) (merged: #470)
   The agents' own histories hold only the image's path. The host keeps a copy, capped at 2 GB, dropping the oldest message's images first; a full store never blocks a message. A setting leaves a machine out. Tests: saved before typing; refused to every other reader; uninstall removes the folder.
 - [ ] 5.17 Keep the reader's place when a message grows while the chat is hidden, a tool row opens, or Tool calls is switched (CAI-6736)
-  Three small cases that 5.2 leaves; the next scroll already corrects them. Deferred until the next change to the saved place in `ChatPanel.tsx`, or until the operator reports it. Tests: one step for each case in the browser case of 5.2.
+  Three small cases that 5.2 leaves; the next scroll already corrects them. Tests: one step for each case in the browser case of 5.2.
 - [ ] 5.18 Remove the setting that leaves a machine out of the kept images (CAI-6746)
   Nobody uses `sentImages.notKeptOn`: the operator keeps the images of every machine. Deferred, about 40 lines, most of them removed. Tests: the cases for the setting go; "not kept" stays for a full or failing store.
 - [ ] 5.19 A message that was just sent shows its images until the record replaces it (CAI-6749)
@@ -150,17 +150,17 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.4", "ticket": "CAI-5979", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.5", "ticket": "CAI-3497", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.6", "ticket": "CAI-2504", "noPr": null, "dependsOn": ["2.3"], "complexity": "standard", "gate": "none" },
-    { "task": "5.7", "ticket": "CAI-6016", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
-    { "task": "5.8", "ticket": "CAI-6017", "noPr": null, "dependsOn": ["5.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.7", "ticket": "CAI-6016", "noPr": null, "dependsOn": ["2.3"], "waitsFor": "The operator asks for the button, or still copies commands from the chat.", "complexity": "judgment", "gate": "none" },
+    { "task": "5.8", "ticket": "CAI-6017", "noPr": null, "dependsOn": ["5.7"], "waitsFor": "The operator misses the output going back to the agent with one click, or the button in the chat itself.", "complexity": "judgment", "gate": "none" },
     { "task": "5.9", "ticket": "CAI-5687", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.10", "ticket": "CAI-3253", "noPr": null, "dependsOn": ["5.2", "5.16"], "complexity": "judgment", "gate": "none" },
     { "task": "5.11", "ticket": "CAI-3443", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.12", "ticket": "CAI-2444", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.12", "ticket": "CAI-2444", "noPr": null, "dependsOn": [], "waitsFor": "The operator says he wants to open Markdown files from the chat again.", "complexity": "judgment", "gate": "none" },
     { "task": "5.13", "ticket": "CAI-6674", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
     { "task": "5.14", "ticket": "CAI-6722", "noPr": null, "dependsOn": ["5.2"], "waitsFor": "The operator meets a long chat that stops at hidden tool calls, or a check on a long chat shows it.", "complexity": "standard", "gate": "none" },
-    { "task": "5.15", "ticket": "CAI-6724", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.15", "ticket": "CAI-6724", "noPr": null, "dependsOn": [], "waitsFor": "A message to an agent goes out together with a half-typed line in its input.", "complexity": "judgment", "gate": "none" },
     { "task": "5.16", "ticket": "CAI-6733", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "5.17", "ticket": "CAI-6736", "noPr": null, "dependsOn": ["5.2"], "complexity": "standard", "gate": "none" },
+    { "task": "5.17", "ticket": "CAI-6736", "noPr": null, "dependsOn": ["5.2"], "waitsFor": "The saved place in ChatPanel.tsx changes for another reason, or the operator reports a jump.", "complexity": "standard", "gate": "none" },
     { "task": "5.18", "ticket": "CAI-6746", "noPr": null, "dependsOn": ["5.16"], "complexity": "standard", "gate": "none" },
     { "task": "5.19", "ticket": "CAI-6749", "noPr": null, "dependsOn": ["5.10"], "complexity": "standard", "gate": "none" },
     { "task": "5.20", "ticket": "CAI-6758", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" }
