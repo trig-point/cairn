@@ -1,3 +1,4 @@
+import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -5,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
-import { runSetupPlaneProbe, setupProbeDirectoryStep } from "../src/setup-final-check.ts";
+import { ensureSetupProbeDirectory, runSetupPlaneProbe, setupProbeDirectoryStep } from "../src/setup-final-check.ts";
 import { createSetupFinalRuntime } from "../src/setup-final-runtime.ts";
 import { parseSetupPlaneReport, type SetupPlaneReport, type SetupFinalRuntime } from "../src/setup-final-types.ts";
 import type { SetupContext } from "../src/setup-runner.ts";
@@ -23,6 +24,8 @@ await test("probe directory check retains the missing-home reason", async () => 
 });
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
+import { receiptPath } from "@cairn/contract/install-receipt";
+import type { ConfigEnvironment } from "@cairn/contract/config";
 
 const TEST = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
 const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
@@ -219,4 +222,28 @@ await test("a setup check folder the receipt does not show Cairn made is refused
   assert.equal((await world.check()).state, "unknown");
   await assert.rejects(world.act(), /unsafe protected directory/u);
   assert.equal(world.writes(), 0);
+});
+
+/** The receipt lines that name the setup check folder, as written; reading them back would merge a second record into the first. */
+async function probeFolderRecords(environment: ConfigEnvironment, platform: NodeJS.Platform): Promise<unknown[]> {
+  const lines = (await readFile(receiptPath(environment, platform)!, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { path?: string; ownership?: string });
+  return lines.filter(line => line.path === join(environment.HOME!, ".cairn", "setup-check")).map(line => line.ownership);
+}
+await test("CAI-6740 setup after an install finds the folder made and records it no second time", TEST, async context => {
+  const root = await realpath(await privateTempDirectory(join(tmpdir(), "setup-probe-install-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, XDG_STATE_HOME: join(root, "state") };
+  const machine = { environment, platform: process.platform, repositoryRoot: root };
+  const warned: string[] = [];
+  await ensureSetupProbeDirectory(machine, line => warned.push(line));
+  assert.deepEqual(warned, []);
+  const step = setupProbeDirectoryStep();
+  assert.deepEqual(await step.check({ ...machine, answers: {} as SetupAnswers }, new AbortController().signal), { state: "done-and-ours" });
+  await ensureSetupProbeDirectory(machine, line => warned.push(line));
+  assert.deepEqual([await probeFolderRecords(environment, process.platform), warned], [["created"], []]);
+  // A file where the folder belongs stands for one that cannot be made: one line, and the install goes on.
+  await rm(join(root, ".cairn", "setup-check"), { recursive: true });
+  await writeFile(join(root, ".cairn", "setup-check"), "");
+  await ensureSetupProbeDirectory(machine, line => warned.push(line));
+  assert.equal(warned.length, 1, warned.join("\n"));
 });

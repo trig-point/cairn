@@ -34,6 +34,8 @@ import { installCommandResult } from "../src/install-command-result.ts";
 import { plutilStyle } from "./support/plutil-layout.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { withLauncherLock } from "../src/launcher-source.ts";
+import { receiptPath } from "@cairn/contract/install-receipt";
+import type { ConfigEnvironment } from "@cairn/contract/config";
 
 const posixModes = { skip: process.platform === "win32" ? "Windows ACLs do not implement POSIX permission bits" : false };
 const launchdOnly = { skip: process.platform === "win32" ? "This case inspects launchd plists and Unix socket files" : false };
@@ -1182,4 +1184,18 @@ void test("macOS host setup registers one Antigravity pair and refuses a changed
   } } } });
   assert.equal(changed.status, "refused");
   assert.match(changed.reason, /Antigravity paths changed/u);
+}));
+
+/** The receipt lines that name the setup check folder, as written; reading them back would merge a second record into the first. */
+async function probeFolderRecords(environment: ConfigEnvironment, platform: NodeJS.Platform): Promise<unknown[]> {
+  const lines = (await readFile(receiptPath(environment, platform)!, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { path?: string; ownership?: string });
+  return lines.filter(line => line.path === join(environment.HOME!, ".cairn", "setup-check")).map(line => line.ownership);
+}
+void test("CAI-6740 a host install makes the setup check folder and records it once", async () => sandbox(async (fixture) => {
+  const { environment, platform } = fixture.context;
+  for (const input of [request, rerun]) {
+    await installed(fixture, input);
+    assert.ok((await stat(join(environment.HOME!, ".cairn", "setup-check"))).isDirectory());
+    assert.deepEqual(await probeFolderRecords(environment, platform), ["created"]);
+  }
 }));

@@ -12,6 +12,7 @@ import type { CheckedHostInstall } from "./install-shared-types.ts";
 import { resolveHostInstallRequest, validateHostFlags } from "./host-install-config.ts";
 import { runMemberInstall } from "./install-member.ts";
 import { installWait } from "./install-progress.ts";
+import { ensureSetupProbeDirectory } from "./setup-final-check.ts";
 import { McpRegistrationFailed, SetupCancelled, publicSetupFailureReason } from "./setup-types.ts";
 import { LEGACY_CORPUS_CHANGED, recheckLegacyCorpus } from "./corpus-older-install.ts";
 
@@ -76,7 +77,10 @@ async function runInstallOperation(parsed: ParsedInstallRequest, context: Instal
   if (stage === "check" && gateway.request.role === "host") return runHostInstall(gateway.request, gateway.context, "check");
   const records = narrowedFoldersRecords(context.environment);
   const before = await recordNames(records);
-  const finish = (outcome: InstallOutcome, lock: RunLock) => registerInstalledCorpus(gateway.request, gateway.context, outcome, lock);
+  const finish = async (outcome: InstallOutcome, lock: RunLock) => {
+    if (outcome.status === "written") await ensureSetupProbeDirectory(gateway.context, gateway.context.warn ?? gateway.context.print ?? (() => {}));
+    return registerInstalledCorpus(gateway.request, gateway.context, outcome, lock);
+  };
   const outcome = gateway.request.role === "host" ? await runHostInstall(gateway.request, gateway.context, stage === "configuration" ? "configuration" : "services", finish)
     : await runMemberInstall(gateway.request, gateway.context, finish);
   await printNarrowedSince(records, before, context.print ?? (() => {}));

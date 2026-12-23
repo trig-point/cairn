@@ -33,6 +33,8 @@ import { digest, readInstallRecord } from "../src/host-install-record.ts";
 import { parseEffectiveMemberConfigText } from "../src/member-config-render.ts";
 import { assertPrivateFixture } from "../../../test-support/private-directory.mts";
 import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mts";
+import { receiptPath } from "@cairn/contract/install-receipt";
+import type { ConfigEnvironment } from "@cairn/contract/config";
 
 const posixModes = { skip: process.platform === "win32" ? "Windows ACLs do not implement POSIX permission bits" : false };
 const launchdOnly = { skip: process.platform === "win32" ? "This case inspects macOS launchd service definitions" : false };
@@ -1006,4 +1008,21 @@ void test("member application record is saved before config publication and reco
   await runMemberInstall(rerun, context);
   assert.equal(await readFile(fixture.paths.credentialPath, "utf8") === credential, true, "durable credential changed");
   assert.deepEqual([...fixture.launchctl.loaded].sort(), ["cairn.connector", "cairn.herdr"]);
+}));
+
+/** The receipt lines that name the setup check folder, as written; reading them back would merge a second record into the first. */
+async function probeFolderRecords(environment: ConfigEnvironment, platform: NodeJS.Platform): Promise<unknown[]> {
+  const lines = (await readFile(receiptPath(environment, platform)!, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { path?: string; ownership?: string });
+  return lines.filter(line => line.path === join(environment.HOME!, ".cairn", "setup-check")).map(line => line.ownership);
+}
+void test("CAI-6740 a member install makes the setup check folder and records it once", async () => sandbox(async (fixture) => {
+  const { environment, platform } = fixture.context;
+  for (const run of [1, 2]) {
+    fixture.control.admission = { kind: "admitted", nodeId: memberRequest.nodeId! };
+    const outcome = await runInstall(memberRequest, fixture.context);
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    assert.ok((await stat(join(environment.HOME!, ".cairn", "setup-check"))).isDirectory(), String(run));
+    assert.deepEqual(fixture.warnings.filter(line => line.startsWith("Setup check")), []);
+    assert.deepEqual(await probeFolderRecords(environment, platform), ["created"]);
+  }
 }));
