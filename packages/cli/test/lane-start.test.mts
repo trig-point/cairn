@@ -142,7 +142,7 @@ void test("the command dispatches one authenticated request and reports confirme
       output.length = 0;
       hooks.reply = { ...facts, outcome: "started", groupingStatus: "ungrouped", groupingReason: "roster write failed" };
       assert.equal(await runLaneStartCommand([...args, "--parent", "crew-orch"], options), 1);
-      assert.deepEqual([output[0], warnings], ["started, not grouped: worker on member in w1:p1", ["cairn: roster write failed; do not retry"]]);
+      assert.deepEqual([output[0], warnings], ["started, not grouped: worker on member in w1:p1", ["cairn: roster write failed", "cairn: do not retry"]]);
       hooks.reply = groupedReply;
       output.length = warnings.length = 0;
       requests.pop();
@@ -165,14 +165,14 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.equal(await runLaneStartCommand(args, options), 1);
       await context.test(`${outcome} ${reasonCode ?? "without a reason"} marks standalone start and its brief`, () => { assert.equal(output[0], `started worker on member in w1:p1 standalone; ${brief}`); });
       assert.equal(output.includes("brief submitted"), false);
-      assert.deepEqual(warnings, [...(reasonCode === "claude-theme-selection" ? [`${reasonCode}: answer it in pane w1:p1, then send the brief with this final line:`, "DONE report parent unverified"] : []), `cairn: ${outcome}${reasonCode === undefined ? "" : `: ${reasonCode}`}; do not retry`]);
+      assert.deepEqual(warnings, [...(reasonCode === "claude-theme-selection" ? [`${reasonCode}: answer it in pane w1:p1, then send the brief with this final line:`, "DONE report parent unverified"] : []), `cairn: ${outcome}${reasonCode === undefined ? "" : `: ${reasonCode}`}`, "cairn: do not retry"]);
     }
     for (const facts of [{}, { nodeId: "member" }, { nodeId: "member", paneId: "w1:p2", code: "spawn-failed", message: "The shell on member took too long to start." }]) {
       hooks.reply = { relay: 1, outcome: "delivery-unconfirmed", ...facts };
       output.length = 0;
       assert.equal(await runLaneStartCommand(args, options), 1);
     }
-    assert.deepEqual([...output, ...warnings.slice(-2)], ["agent may be starting on member in w1:p2", "cairn: spawn-failed: The shell on member took too long to start.", "cairn: delivery-unconfirmed; do not retry"]);
+    assert.deepEqual([...output, ...warnings.slice(-3)], ["agent may be starting on member in w1:p2", "cairn: spawn-failed: The shell on member took too long to start.", "cairn: delivery-unconfirmed", "cairn: do not retry"]);
     hooks.reply = { relay: 1, outcome: "refused", code: "unknown-machine", message: "Machine missing" };
     assert.equal(await runLaneStartCommand(args, options), 1);
     assert.equal(warnings.at(-1), "cairn: unknown-machine: Machine missing");
@@ -228,7 +228,7 @@ void test("the command dispatches one authenticated request and reports confirme
         [true, refusal, refusal, 3, 1, fenceLine],
         [false, refusal, refusal, 1, 1, fenceLine],
         ...process.platform === "win32" ? [] : [[true, refusal, "unreachable", 1, 1, /^cairn: spawn-relay-unavailable/u] as const],
-        [true, kept, refusal, 1, 1, /^cairn: delivery-unconfirmed; do not retry$/u],
+        [true, kept, refusal, 1, 1, /^cairn: delivery-unconfirmed\ncairn: do not retry$/u],
       ] as const) {
         const before = requests.length;
         output.length = warnings.length = 0;
@@ -316,6 +316,28 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.deepEqual(requests.at(-1), { relay: 1, nodeId: facts.nodeId, name: longName, kind: "codex",
         workingDirectory: "C:\\work", firstPrompt: brief, parentName: parent.name, ...pins, ticket: "WAR-205", keepOpen: false });
       plane.handshakeHeaders.length = 0;
+    });
+    await context.test("a start that may have left a lane running ends with one do-not-retry line, and a refused one with none", async () => {
+      const ticketed = managed.slice(1);
+      const named = ["--parent", parent.name];
+      const lost = { groupingStatus: "ungrouped", groupingReason: "roster write failed" } as const;
+      const advised: unknown[] = [];
+      environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\n";
+      for (const [row, flags, reply] of [
+        ["not grouped", named, { ...facts, outcome: "started", ...lost }],
+        ["not grouped, brief not delivered", named, { ...facts, outcome: "started-not-delivered", ...lost }],
+        ["not grouped, brief unconfirmed", named, { ...facts, outcome: "delivery-unconfirmed", ...lost }],
+        ["ticketed, grouping and brief unconfirmed", ticketed, { ...facts, outcome: "delivery-unconfirmed" }],
+        ["refused", named, { relay: 1, outcome: "refused", code: "unknown-machine", message: "Machine missing" }],
+      ] as const) {
+        hooks.onRelay = () => { hooks.reply = reply; if (flags === ticketed) plane.closePeers(); };
+        const { exit, stderr } = await callCli([...flags]);
+        const lines = stderr.trim().split("\n");
+        advised.push([row, exit, lines.filter(line => /retry/iu.test(line)).length, lines.at(-1) === "cairn: do not retry"]);
+      }
+      hooks.onRelay = () => undefined;
+      assert.deepEqual(advised, [["not grouped", 1, 1, true], ["not grouped, brief not delivered", 1, 1, true],
+        ["not grouped, brief unconfirmed", 1, 1, true], ["ticketed, grouping and brief unconfirmed", 1, 1, true], ["refused", 1, 0, false]]);
     });
     const relayedCount = requests.length;
     for (const contents of ["", "  ", "x".repeat(64 * 1024)]) {
