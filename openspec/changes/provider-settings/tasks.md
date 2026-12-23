@@ -196,9 +196,9 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Starts after 4.22, and comes before Gemini is turned on in the live fleet. Both cases stop setup today. Nothing is lost, and running the host install again finishes the first one.
 
-- [ ] 4.37 Remove the host's record of which members can parse Gemini (CAI-6714)
+- [x] 4.37 Remove the host's record of which members can parse Gemini (CAI-6714)
 
-  Starts after 4.22, which left it without a reader.
+  Starts after 4.22, which left it without a reader. Takes out the record and the members' Gemini gateway declaration from 4.7.
 
 ## 5. Muse lanes
 

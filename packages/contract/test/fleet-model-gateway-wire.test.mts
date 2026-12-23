@@ -119,10 +119,7 @@ void test("gateway heartbeat carries only bounded route reachability", () => {
   });
 });
 
-void test("Gemini gateway capability and health survive the uplink codecs", () => {
-  const capable = { ...hello, geminiGateway: true };
-  assert.deepEqual(parseConnectorFrame(JSON.stringify(capable)), capable);
-  assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...hello, geminiGateway: false })), hello);
+void test("the Gemini gateway list and health survive the uplink codecs", () => {
   const memberGateway = { ...gateway, balancers: ["claude", "codex", "gemini"] };
   const id = "12345678-1234-4234-8234-123456789abc";
   const qualification = { type: ["member", "qualification"].join("."), nodeId: "client-node", hostNodeId: "host-node",

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -213,7 +213,7 @@ async function probe(port: number, launch?: MemberLaunchExpectation, secret = GA
 }
 
 // Test contract corrected because: the operator ruled that old versions never count, so no peer gets a shortened list.
-void test("a member that declared no Gemini support receives the whole gateway list and keeps all health", () =>
+void test("every member receives the whole gateway list and keeps all health", () =>
   withBoundedUplinkFixture(async register => {
     const gateway = { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"] } as const;
     const registry = new RevocableMachineRegistry();
@@ -223,11 +223,11 @@ void test("a member that declared no Gemini support receives the whole gateway l
       helloTimeoutMs: TEST_HANG_CEILING_MILLISECONDS,
       incarnation: randomUUID(), localNodeId: "host-node", modelGatewayFor: () => gateway });
     const port = server.address().port;
-    const legacy = await openRawLeg(port, CLIENT, baseHello, register);
-    const capable = await openRawLeg(port, GATEWAY, { ...baseHello, geminiGateway: true }, register);
-    return { gateway, server, port, legacy, capable };
-  }, async ({ gateway, server, port, legacy, capable }) => {
-    for (const [leg, credential] of [[legacy, CLIENT], [capable, GATEWAY]] as const) {
+    const client = await openRawLeg(port, CLIENT, baseHello, register);
+    const host = await openRawLeg(port, GATEWAY, baseHello, register);
+    return { gateway, server, port, client, host };
+  }, async ({ gateway, server, port, client, host }) => {
+    for (const [leg, credential] of [[client, CLIENT], [host, GATEWAY]] as const) {
       const ack = leg.received.find(frame => frame.type === "connector.hello.ack")?.modelGateway;
       assert.ok(ack?.mode === "gateway");
       assert.deepEqual(ack.balancers, gateway.balancers);
@@ -417,123 +417,19 @@ void test("composed gateway acknowledgments carry the whole list to every member
     const composed = await composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: () => undefined });
     try {
       const port = composed.connectorUplink!.address().port;
-      const capable = await openRawLeg(port, GATEWAY, { ...baseHello, geminiGateway: true });
-      const legacy = await openRawLeg(port, CLIENT, baseHello);
-      assert.deepEqual(legacy.received.find(frame => frame.type === "connector.hello.ack")?.modelGateway,
+      const gatewayLeg = await openRawLeg(port, GATEWAY, baseHello);
+      const clientLeg = await openRawLeg(port, CLIENT, baseHello);
+      assert.deepEqual(clientLeg.received.find(frame => frame.type === "connector.hello.ack")?.modelGateway,
         { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"] });
-      assert.deepEqual(capable.received.find(frame => frame.type === "connector.hello.ack")?.modelGateway,
+      assert.deepEqual(gatewayLeg.received.find(frame => frame.type === "connector.hello.ack")?.modelGateway,
         { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"] });
     } finally { await composed.close(); }
   }));
 
-async function withGatewayCapabilityHost(run: (fixture: {
-  paths: { fleet: string; capability: string };
-  start: () => Promise<Awaited<ReturnType<typeof composeSidecar>>>;
-  diagnostics: string[];
-}) => Promise<void>) {
-  await withComposedGateway(async config => {
-    const fleet = config.sidecar.fleet!.statePath!;
-    const diagnostics: string[] = [];
-    await run({ paths: { fleet, capability: join(dirname(fleet), "gemini-gateway-capabilities.json") }, diagnostics,
-      start: () => composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: message => diagnostics.push(String(message)) }) });
-  });
-}
-
-async function declareGateway(host: Awaited<ReturnType<typeof composeSidecar>>, supported: boolean) {
-  const server = host.connectorUplink!;
-  const leg = await openRawLeg(server.address().port, GATEWAY, { ...baseHello, ...(supported ? { geminiGateway: true } : {}) });
-  const feedAvailable = { type: ["connector", "feed", "status"].join("."), status: "feed-available" };
-  await leg.exchange(feedAvailable, () => server.hasControlLeg(GATEWAY.nodeId));
-  await waitForUplinkCondition(() => gatewayCapability(host)?.state === (supported ? "capable" : "not-capable"), "live capability");
-  leg.socket.terminate();
-  await waitForUplinkCondition(() => !server.hasControlLeg(GATEWAY.nodeId), "control leg disconnect");
-}
-
-function gatewayCapability(host: Awaited<ReturnType<typeof composeSidecar>>, nodeId = GATEWAY.nodeId) {
-  return host.connectorUplink!.geminiGatewayCapabilities()?.find(row => row.nodeId === nodeId);
-}
-
-void test("capability writes only on a change and preserves the registry bytes and inode", () =>
-  withGatewayCapabilityHost(async ({ start, paths }) => {
-    let host = await start();
-    try {
-      assert.deepEqual(gatewayCapability(host, CLIENT.nodeId), { nodeId: CLIENT.nodeId, state: "unknown" });
-      const fleet = await readFile(paths.fleet);
-      const fleetInode = (await stat(paths.fleet)).ino;
-      await declareGateway(host, true);
-      await waitForUplinkCondition(() => gatewayCapability(host)?.state === "capable", "persisted capability");
-      const supported = await readFile(paths.capability);
-      const supportedInode = (await stat(paths.capability)).ino;
-      await declareGateway(host, true);
-      await host.close();
-      assert.deepEqual(await readFile(paths.capability), supported);
-      assert.equal((await stat(paths.capability)).ino, supportedInode);
-      assert.deepEqual(await readFile(paths.fleet), fleet);
-      assert.equal((await stat(paths.fleet)).ino, fleetInode);
-      host = await start();
-      const restartedFleet = await readFile(paths.fleet);
-      const restartedInode = (await stat(paths.fleet)).ino;
-      await declareGateway(host, false);
-      await waitForUplinkCondition(() => gatewayCapability(host)?.state === "not-capable", "persisted downgrade");
-      const downgraded = await readFile(paths.capability);
-      const downgradedInode = (await stat(paths.capability)).ino;
-      assert.notDeepEqual(downgraded, supported);
-      await declareGateway(host, false);
-      await host.close();
-      assert.deepEqual(await readFile(paths.capability), downgraded);
-      assert.equal((await stat(paths.capability)).ino, downgradedInode);
-      assert.deepEqual(await readFile(paths.fleet), restartedFleet);
-      assert.equal((await stat(paths.fleet)).ino, restartedInode);
-      host = await start();
-      await waitForUplinkCondition(() => gatewayCapability(host)?.state === "not-capable", "reloaded downgrade");
-    } finally { await host.close(); }
-  }));
-
-void test("a failed downgrade leaves admission open and stored support unconfirmed after restart", () =>
-  withGatewayCapabilityHost(async ({ start, paths, diagnostics }) => {
-    let host = await start();
-    try {
-      await declareGateway(host, true);
-      await waitForUplinkCondition(() => gatewayCapability(host)?.state === "capable", "persisted capability");
-      const fleet = await readFile(paths.fleet);
-      const previous = paths.capability + ".saved";
-      await rename(paths.capability, previous);
-      await mkdir(paths.capability);
-      await declareGateway(host, false);
-      await waitForUplinkCondition(() => diagnostics.some(line => line.includes("Cannot save Gemini gateway capability")), "write refusal");
-      assert.deepEqual(gatewayCapability(host), { nodeId: GATEWAY.nodeId, state: "unknown" });
-      await openRawLeg(host.connectorUplink!.address().port, CLIENT, baseHello);
-      assert.deepEqual(await readFile(paths.fleet), fleet);
-      await host.close();
-      await rm(paths.capability, { recursive: true });
-      await rename(previous, paths.capability);
-      host = await start();
-      assert.deepEqual(gatewayCapability(host), { nodeId: GATEWAY.nodeId, state: "unknown" });
-      await declareGateway(host, true);
-      await waitForUplinkCondition(() => gatewayCapability(host)?.state === "capable", "fresh declaration");
-    } finally { await host.close(); }
-  }));
-
-void test("composed close removes the capability temporary file after a rejected rename", () =>
-  withGatewayCapabilityHost(async ({ start, paths, diagnostics }) => {
-    const host = await start();
-    try {
-      await mkdir(paths.capability);
-      const server = host.connectorUplink!;
-      const leg = await openRawLeg(server.address().port, GATEWAY, baseHello);
-      await leg.exchange({ type: ["connector", "feed", "status"].join("."), status: "feed-available" },
-        () => server.hasControlLeg(GATEWAY.nodeId));
-    } finally { await host.close(); }
-    assert.match(diagnostics.join("\n"), /Cannot save Gemini gateway capability/);
-    assert.deepEqual((await readdir(dirname(paths.capability))).filter(name => name.endsWith(".tmp")), []);
-  }));
-
 void test("qualification carries Gemini for a member without a control leg", () =>
-  withGatewayCapabilityHost(async ({ start }) => {
-    const host = await start();
+  withComposedGateway(async config => {
+    const host = await composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: () => undefined });
     try {
-      await declareGateway(host, true);
-      await waitForUplinkCondition(() => gatewayCapability(host)?.state === "capable", "persisted capability");
       const offline = await probe(host.connectorUplink!.address().port);
       assert.equal(offline.controlLegId, null);
       assert.deepEqual(offline.modelGateway, { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"] });
