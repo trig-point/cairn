@@ -38,7 +38,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 
 ## 3. Setup and install say what is wrong
 
-- [ ] 3.1 CAI-5352 When Claude's or Codex's corpus registration fails, the installer names the command, its exit code and the error
+- [x] 3.1 CAI-5352 When Claude's or Codex's corpus registration fails, the installer names the command, its exit code and the error
   - Covers CAI-4605.
 - [ ] 3.2 CAI-6639 On Windows, lane start and `cairn setup check` name a Claude that is not signed in or stands at its first-start screen
   - A new person waited 9 minutes in silence on Dec 22.

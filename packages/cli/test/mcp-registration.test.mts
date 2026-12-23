@@ -239,7 +239,7 @@ void test("R1 failed registration preserves written host retry and member outcom
       roleOutcome = written;
       const outcome = await runInstall({ role, nodeId: "fixture", overwrite: false, registerClaudeCorpus: true, claudeExecutable: sample.executable },
         { docker: ABSENT_DOCKER, environment: sample.inputs.environment, platform: "darwin", architecture: "arm64", repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)), runningNodeVersion: process.version });
-      assert.deepEqual(outcome, { ...written, claudeRegistrationFailed: true });
+      assert.deepEqual(outcome, { ...written, claudeRegistrationFailed: true, failedAgents: ["claude"] });
       const result = installCommandResult(outcome);
       assert.equal(result.exitCode, role === "host" ? 3 : 4);
       assert.match(result.stderr, /Install written; Claude registration failed/u);

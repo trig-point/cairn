@@ -304,7 +304,7 @@ void test("the host deploy runner names what install's exits 3 and 4 mean", asyn
   const cases: [string, Parameters<typeof installCommandResult>[0], RegExp][] = [
     ["notifications unconfirmed", { ...written, ...retry }, /notifications are unconfirmed/iu],
     ["Claude registration failed with a retry record", { ...written, ...retry, claudeRegistrationFailed: true }, /notifications are unconfirmed/iu],
-    ["Claude registration failed", { ...written, claudeRegistrationFailed: true }, /Claude registration failed/iu],
+    ["corpus registration failed", { ...written, claudeRegistrationFailed: true }, /corpus registration failed/iu],
   ];
   for (const [name, outcome, meaning] of cases) {
     const result = installCommandResult(outcome);

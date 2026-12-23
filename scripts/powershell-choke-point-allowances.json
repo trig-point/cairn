@@ -2865,8 +2865,8 @@
       "reason": "createSetupHostRuntime in action (4); createSetupHostRuntime in check (4); createSetupHostRuntime in hostStepParts; createSetupHostRuntime in runtime (6); createSetupHostRuntime in setupHostConfigStep; createSetupHostRuntime in setupHostSteps; createSetupReadinessSteps in setupGatewayReadinessSteps; hostConfigStep in action; hostConfigStep in setupHostConfigStep; hostInstallStep in action; hostInstallStep in setupHostSteps (2); preflightLegacyCorpus in action"
     },
     "packages/cli/src/setup-mcp.ts": {
-      "count": 32,
-      "reason": "apply in registrations; captureLoggedToolProcess in execute (2); createSetupCliResolver in execute; desired in apply; desired in inspect (2); earlierMux in matching; execute in apply (2); execute in inspect; execute in mcpSteps; execute in repointStaleMcpRegistrations (2); execute in setupMcpSteps (2); inspect in apply; inspect in registrations; inspect in repointStaleMcpRegistrations (6); matching in inspect (2); mcpSteps in setupMcpSteps; readClaudeCorpusDefinition in desired; readRegistrationRecord in earlierMux; registrations in mcpSteps; registrations in repointStaleMcpRegistrations; runResolvedAgentCli in execute"
+      "count": 52,
+      "reason": "apply in registrations; call in apply; call in inspect; call in write (2); captureLoggedToolProcess in execute (2); createSetupCliResolver in execute; desired in apply; desired in inspect (2); earlierMux in matching; execute in apply (2); execute in call; execute in inspect; execute in mcpSteps; execute in repointStaleMcpRegistrations (2); execute in setupMcpSteps (2); execute in write (2); inspect in apply (2); inspect in readBackFailure (2); inspect in registrations; inspect in repointStaleMcpRegistrations (15); matching in inspect (2); mcpSteps in setupMcpSteps; readClaudeCorpusDefinition in desired; readRegistrationRecord in earlierMux; registrations in mcpSteps; registrations in repointStaleMcpRegistrations; runResolvedAgentCli in execute; write in apply"
     },
     "packages/cli/src/setup-member-runtime.ts": {
       "count": 38,
