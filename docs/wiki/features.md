@@ -272,7 +272,11 @@ repository's **Releases** on GitHub.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the
   evidence is. A live inference gateway reads **Reachable**. An unhealthy service has a **Troubleshoot**
-  section with a link to the relevant settings or service page.
+  section with a link to the relevant settings or service page. When the
+  inference gateway cannot manage a balancer's keys for some minutes, its row also says **Cannot
+  manage keys**, **Key left:** with a removed machine's name, or **No key:** with a machine that has
+  no working key; select the line to read why. **Keys not checked** means that the host has not
+  checked them.
 - Under **Members**, each machine lists its seats. A **Claude Code lane** or **Codex lane** seat
   shows the CLI version, launch policy, auth mode and local sign-in. A review seat
   (**Codex review**, **Sonnet review**, **Conventions review**, **Muse review**) shows the same for

@@ -48,6 +48,8 @@ export function startWebhooks(options: Readonly<{
   inspect?: typeof inspectNativeFile;
   /** Whether a Linear connection has this name now, or undefined while that is not known yet; asked at startup and for every delivery. */
   connected?: (connectionId: string) => boolean | undefined;
+  /** Called with the store once webhooks run and after each accepted delivery, then with undefined before the store closes. */
+  onPending?: (store: WebhookStore | undefined) => void;
 }>): () => Promise<void> {
   let stopped = false;
   const running = (async () => {
@@ -60,8 +62,10 @@ export function startWebhooks(options: Readonly<{
     const store = WebhookStore.open(`${options.statePath}.webhooks`);
     try {
       const routes = new Map([[`/${LINEAR_WEBHOOK_SENDER}`, linearWebhookRoute({ ...gate.linear, secret: gate.secret, store, tracked: options.tracked,
-        ...(options.connected === undefined ? {} : { connected: options.connected }) })]]);
-      return { store, listener: await startWebhookListener({ port: gate.port, routes, log: options.diagnostics }) };
+        ...(options.connected === undefined ? {} : { connected: options.connected }), onAccepted: () => { if (!stopped) options.onPending?.(store); } })]]);
+      const listener = await startWebhookListener({ port: gate.port, routes, log: options.diagnostics });
+      options.onPending?.(store);
+      return { store, listener };
     } catch (error) {
       store.close();
       throw error;
@@ -74,6 +78,7 @@ export function startWebhooks(options: Readonly<{
     stopped = true;
     const started = await running;
     if (started === undefined) return;
+    options.onPending?.(undefined);
     try { await started.listener.close(); }
     finally { started.store.close(); }
   };

@@ -19,7 +19,9 @@ export type PaneCheck = (paneId: string) => Promise<PaneRefusal | undefined>;
 type Parents = Readonly<{ pids: ReadonlySet<number>; cut?: unknown }>;
 type WindowsProcess = Readonly<{ pid: number; parent: number; started: string }>;
 
+// Named imports: with no module cache, PowerShell searches every module for these two commands, which can take seconds.
 const PARENTS_SCRIPT = `try {
+  Import-Module -Name CimCmdlets, Microsoft.PowerShell.Utility
   $rows = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId, CreationDate -ErrorAction Stop | ForEach-Object {
     @{ pid = [long]$_.ProcessId; parent = [long]$_.ParentProcessId; started = $(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '' }) } })
   Emit @{ status = 'read'; rows = $rows }
@@ -110,7 +112,7 @@ export function createPaneCheck(environment: NodeJS.ProcessEnv, { limit = () => 
       if (typeof pane.shell_pid !== "number") return { refusal: "pane-unchecked", cause: "no-shell" };
       const { pids, cut } = await parents;
       if (pids.has(pane.shell_pid)) return undefined;
-      return cut === undefined ? { refusal: "not-in-pane" } : unchecked(cut);
+      return cut === undefined ? { refusal: "not-in-pane" } : { refusal: "pane-unchecked", cause: signal.aborted ? "parents-timed-out" : "parents-unread" };
     } catch (error) {
       return error instanceof HerdrDaemonResponseError && error.daemonError.code === "pane_not_found" ? { refusal: "not-in-pane" } : unchecked(error);
     }

@@ -1,3 +1,4 @@
+import { setupCheckAgentNamePrefix } from "@cairn/contract";
 import type { SetupAgent } from "./setup-agent-types.ts";
 import type { ToolProcessResult } from "./setup-tool-process-types.ts";
 
@@ -21,7 +22,7 @@ function readProgress(raw: unknown): SetupPlaneProgress | undefined {
   const record = raw as { version?: unknown; progress?: SetupPlaneProgress };
   const progress = record.progress;
   return record.version === 1 && progress !== undefined && progress !== null && typeof progress.machine === "string" && progress.machine.trim()
-    && ["claude", "codex"].includes(progress.kind) && typeof progress.name === "string" && progress.name.startsWith("setup-check-") ? progress : undefined;
+    && ["claude", "codex"].includes(progress.kind) && typeof progress.name === "string" && progress.name.startsWith(setupCheckAgentNamePrefix) ? progress : undefined;
 }
 
 export function readInterruptedSetupPlaneOutput(output: ToolProcessResult, expected: readonly string[]): SetupPlaneReport {

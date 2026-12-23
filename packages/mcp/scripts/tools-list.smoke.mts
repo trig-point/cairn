@@ -28,6 +28,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["aidb_write", ["relative_path", "content"]],
 	["cockpit_handoff", ["summary"]],
 	["create_handoff", ["relative_path", "content", "scope", "summary"]],
+	["gateway_keys_read", []],
 	["index_status", []],
 	["knowledge_name_topic", ["name", "operator_confirmed"]],
 	["knowledge_read", ["topic"]],
@@ -37,7 +38,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 ];
 
 /** Every other tool in EXPECTED is a corpus tool, which each session lists. */
-const HIDDEN_FROM_LANES = ["account_usage_read", "tracked_work_add_project", "tracked_work_set_orchestrator"];
+const HIDDEN_FROM_LANES = ["account_usage_read", "gateway_keys_read", "tracked_work_add_project", "tracked_work_set_orchestrator"];
 
 const REPORT_PREFIX = "_global/personal/cairn/reports";
 const INDEXED_REPORT = `${REPORT_PREFIX}/2026-09-22-fleet-rollout-report.md`;

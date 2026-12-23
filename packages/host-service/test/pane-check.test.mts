@@ -12,6 +12,7 @@ import { createPaneCheck, windowsParents } from "../src/pane-check.ts";
 import { HOST_SERVICE_TEST_HANG_CEILING_MS as timeout } from "./support/hang-ceiling.mts";
 
 const PANE = "w1:p7";
+const itself = () => Promise.resolve({ pids: new Set([process.pid]) });
 type Answer = Readonly<{ result: Record<string, unknown> }> | Readonly<{ error: Record<string, unknown> }> | "silent";
 const pane = (processInfo: Record<string, unknown>): Answer => ({ result: { type: "pane_process_info", process_info: { pane_id: PANE, ...processInfo } } });
 
@@ -55,7 +56,9 @@ void test("a pane is accepted only when Herdr names the same pane and its shell 
     ["another error", { error: { code: "internal", message: "detail" } }, { refusal: "pane-unchecked", cause: "daemon-error" }],
   ] as const) {
     const { environment, asked } = await herdr(context, answer);
-    assert.deepEqual(await createPaneCheck(environment)(PANE), expected, name);
+    // One real read is enough: each one starts PowerShell on Windows.
+    const check = createPaneCheck(environment, name === "the shell is a parent" ? {} : { read: itself });
+    assert.deepEqual(await check(PANE), expected, name);
     assert.deepEqual(asked, [["pane.process_info", { pane_id: PANE }]], name);
   }
 });
@@ -64,7 +67,7 @@ void test("a shell that is not among the parents is refused, by the other name w
   const { environment } = await herdr(context, pane({ shell_pid: 20 }));
   const reads = [{ pids: new Set([40, 30]), cut: new Error("unread") }, { pids: new Set([40, 30]) }, { pids: new Set([40, 30, 20]) }];
   const check = createPaneCheck(environment, { read: () => Promise.resolve(reads.shift()!) });
-  assert.deepEqual(await check(PANE), { refusal: "pane-unchecked", cause: "Error" });
+  assert.deepEqual(await check(PANE), { refusal: "pane-unchecked", cause: "parents-unread" });
   assert.deepEqual(await check(PANE), { refusal: "not-in-pane" });
   assert.deepEqual(await check(PANE), { refusal: "not-in-pane" });
   assert.equal(reads.length, 1);
@@ -74,12 +77,12 @@ void test("a Herdr that is not there or never answers leaves the pane unchecked,
   const gone = await herdr(context, pane({ shell_pid: process.pid }));
   gone.server.close();
   await once(gone.server, "close");
-  assert.deepEqual(await createPaneCheck(gone.environment)(PANE), { refusal: "pane-unchecked", cause: "transport" });
+  assert.deepEqual(await createPaneCheck(gone.environment, { read: itself })(PANE), { refusal: "pane-unchecked", cause: "transport" });
 
   const silent = await herdr(context, "silent");
   const limit = new AbortController();
   const held = once(silent.server, "silent") as Promise<[Socket]>;
-  const checked = createPaneCheck(silent.environment, { limit: () => limit.signal })(PANE);
+  const checked = createPaneCheck(silent.environment, { limit: () => limit.signal, read: itself })(PANE);
   const [socket] = await held;
   const closed = once(socket, "close");
   limit.abort();

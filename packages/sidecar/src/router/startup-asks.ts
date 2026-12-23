@@ -1,0 +1,328 @@
+import { randomUUID } from "node:crypto";
+import { readComposer } from "@cairn/connector";
+import { fleetParentRefFromWire, isSetupCheckAgentName, isStartingAgentStuck, resolveFleetParentRef, startingStuckThresholdSeconds } from "@cairn/contract";
+import type { FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
+import type { FeedConsumer } from "../feed/consumer.ts";
+import type { AgentFeedMessage, AttributedAgentStateMessage } from "../feed/types.ts";
+import type { StartupAsk, StartupAskPost } from "../operator-asks.ts";
+import { STARTUP_SCREEN_LINES, startupClassifiers } from "../spawn-relay.ts";
+
+const RETRY_MS = 30_000;
+const SCREEN_READS = 5;
+
+const NOT_READY = `Not ready after ${startingStuckThresholdSeconds / 60} minutes`;
+
+// The ask names the screen and never quotes it: a screen can hold a key.
+const SCREEN_WORDS: ReadonlyMap<string, string> = new Map([
+  ["hooks-review", "Hooks need review"],
+  ["custom-api-key", "Asking about an API key"],
+  ["folder-trust", "Asking to trust its folder"],
+  ["agent-command-not-found", "Agent command not found"],
+  ["codex-sign-in", "Asking to sign in"],
+  ["claude-theme-selection", "Asking for a theme"],
+  ["claude-login", "Asking to sign in"],
+  ["claude-onboarding", "On its first-run screen"],
+  ["claude-welcome", "On its welcome screen"],
+  ["shell-prompt", "At a shell prompt"],
+]);
+
+type State = AttributedAgentStateMessage["message"];
+
+type Row = { nodeId: string; message: State; cancel: (() => void) | undefined; due: boolean; raising: boolean;
+  /** For a row that needs a matched screen: no further read. */ settled: boolean;
+  failedReads: number; retry: boolean };
+type Screen = Readonly<{ kind: "known"; words: string } | { kind: "unknown" | "ready" | "unread" }>;
+
+type Options = Readonly<{
+  feed: Pick<FeedConsumer, "subscribe" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "lookupKillTarget">;
+  asks: Readonly<{
+    openStartupAsks: () => readonly StartupAsk[];
+    /** A refusal comes back as words. */
+    postStartupAsk: (post: StartupAskPost) => string | undefined;
+    withdrawStartupAsk: (id: string) => void;
+    moveStartupAsk: (id: string, occurrenceId: string) => void;
+  }>;
+  readScreen: (nodeId: string, paneId: string, lines: number) => Promise<string>;
+  owner: (nodeId: string) => string | undefined;
+  crew: (nodeId: string) => string | undefined;
+  directorNode: () => string | undefined;
+  /** True where the fleet registry could not be read, so an unknown answer withdraws nothing. */
+  inFleet: (nodeId: string) => boolean;
+  timer?: FenceReadinessTimer | undefined;
+  onError: (error: Error) => void;
+}>;
+
+/** An agent's feed ID is its terminal's ID, so this names one terminal. */
+const key = (nodeId: string, id: string): string => `${nodeId}\0${id}`;
+
+/** A start Cairn made, setup checks aside. A start with no session yet has an unproven ID, never a bound one. */
+const cairnStart = (message: State): boolean => (message.cairnAgentIdStatus === "bound" || message.cairnAgentIdStatus === "unproven")
+  && !isSetupCheckAgentName(message.agentName ?? message.name);
+
+/** A row the card and the rail would call stuck once it is old enough. */
+const slowStart = (message: State): boolean => message.state === "starting" && cairnStart(message)
+  && isStartingAgentStuck({ liveness: "starting", inputReady: message.inputReady, hasWorked: message.hasWorked,
+    startingSeconds: startingStuckThresholdSeconds });
+
+// Some start-up screens read as a question or unknown, with a session, so the screen has to say which it is.
+const needsMatchedScreen = (message: State): boolean => message.state === "question" || message.state === "unknown";
+const askingAtStart = (message: State): boolean => needsMatchedScreen(message) && cairnStart(message)
+  && message.inputReady !== true && message.hasWorked !== true;
+
+const ready = (message: State): boolean => message.inputReady === true || message.hasWorked === true
+  || (message.sessionId != null && (message.state === "running" || message.state === "waiting"));
+
+/** Only a host with a fleet uplink watches for stuck starts. */
+export const startupAsksFor = (fleet: boolean, options: Options): StartupAsks | undefined =>
+  fleet ? new StartupAsks(options) : undefined;
+
+/**
+ * One operator ask for each terminal whose agent stays stuck while starting or at a start-up screen. It is withdrawn
+ * once that agent is ready, a complete list no longer has it, or its machine left. Only the 120-second clocks live here.
+ */
+export class StartupAsks {
+  private readonly rows = new Map<string, Row>();
+  /** The open asks by terminal. Only this class changes them, so a feed message reads no store. */
+  private readonly open = new Map<string, StartupAsk>();
+  private readonly timer: FenceReadinessTimer;
+  private readonly subscriptions: readonly (() => void)[];
+  private closed = false;
+  /** False until the open asks have been read once. Until then a post could be a terminal's second ask. */
+  private loaded = false;
+  /** Occurrences seen working or waiting: a later screen of theirs is never a start-up screen. */
+  private readonly worked = new Set<string>();
+
+  private readonly options: Options;
+
+  public constructor(options: Options) {
+    this.options = options;
+    this.timer = options.timer ?? ((callback, delay) => {
+      const timer = setTimeout(callback, delay).unref();
+      return () => clearTimeout(timer);
+    });
+    this.load();
+    this.subscriptions = [
+      options.feed.onRosterComplete(nodeId => this.rosterComplete(nodeId)),
+      options.feed.subscribe(message => this.received(message)),
+    ];
+  }
+
+  public close(): void {
+    this.closed = true;
+    for (const unsubscribe of this.subscriptions) unsubscribe();
+    for (const row of this.rows.values()) row.cancel?.();
+    this.rows.clear();
+  }
+
+  public removeMachine(nodeId: string): void {
+    this.endWhere(node => node === nodeId);
+  }
+
+  // The sidecar starts even when its ask database cannot be opened.
+  private load(): boolean {
+    try {
+      for (const ask of this.options.asks.openStartupAsks()) {
+        this.open.set(key(ask.nodeId, ask.agentId), ask);
+        // A clock started while unloaded would post a second ask for this terminal.
+        this.drop(key(ask.nodeId, ask.agentId));
+      }
+    } catch (error: unknown) {
+      const cause = error instanceof Error ? error.message : String(error);
+      this.options.onError(new Error(`Start-up asks not loaded: ${cause}`, { cause: error }));
+      return false;
+    }
+    this.loaded = true;
+    this.endWhere(nodeId => !this.options.inFleet(nodeId));
+    return true;
+  }
+
+  // A departure, a feed gap or a new dial says nothing certain about the agent: the next complete list decides.
+  private received({ nodeId, message }: AgentFeedMessage): void {
+    if (message.type !== "agent.state") return;
+    const { agentId, occurrenceId } = message;
+    const terminal = key(nodeId, agentId);
+    if (message.state === "running" || message.state === "waiting") this.worked.add(key(nodeId, occurrenceId));
+    if (ready(message)) {
+      this.end(terminal);
+      return;
+    }
+    let row = this.rows.get(terminal);
+    if (row !== undefined && row.message.occurrenceId !== occurrenceId) {
+      this.drop(terminal);
+      row = undefined;
+    }
+    const ask = this.open.get(terminal);
+    if (ask !== undefined) {
+      this.drop(terminal);
+      if (ask.occurrenceId !== occurrenceId) this.move(ask, occurrenceId);
+      return;
+    }
+    if (row !== undefined) {
+      row.message = message;
+      if (row.due) void this.raise(row);
+      return;
+    }
+    if (!this.stuck(nodeId, message)) return;
+    row = { nodeId, message, cancel: undefined, due: false, raising: false, settled: false, failedReads: 0, retry: false };
+    this.rows.set(terminal, row);
+    this.arm(row, startingStuckThresholdSeconds * 1_000);
+  }
+
+  private arm(row: Row, delay: number): void {
+    row.due = false;
+    row.cancel = this.timer(() => { void this.raise(row); }, delay);
+  }
+
+  private stuck(nodeId: string, message: State): boolean {
+    return slowStart(message) || askingAtStart(message) && !this.worked.has(key(nodeId, message.occurrenceId));
+  }
+
+  private listed(row: Row): boolean {
+    return this.options.feed.getRoster().some(entry => entry.nodeId === row.nodeId
+      && entry.message.occurrenceId === row.message.occurrenceId);
+  }
+
+  private async raise(row: Row): Promise<void> {
+    const terminal = key(row.nodeId, row.message.agentId);
+    row.due = true;
+    if (row.raising) return;
+    // Unlisted means the feed is down or the agent left; the next word about it decides.
+    if (!this.listed(row) || !this.stuck(row.nodeId, row.message)) return;
+    if (needsMatchedScreen(row.message) && row.settled) return;
+    if (!this.loaded) {
+      this.arm(row, RETRY_MS);
+      return;
+    }
+    row.raising = true;
+    const screen = await this.readStartupScreen(row);
+    row.raising = false;
+    if (this.closed || this.rows.get(terminal) !== row || !this.listed(row) || !this.stuck(row.nodeId, row.message)) return;
+    const asking = needsMatchedScreen(row.message);
+    if (asking && screen.kind !== "known") {
+      this.leaveQuestion(row, screen.kind === "unread");
+      return;
+    }
+    // At an empty prompt the agent is ready, whatever older words are above it. Its next state starts a new clock.
+    const refusal = screen.kind === "ready" ? undefined : this.post(row,
+      screen.kind === "known" ? screen.words : screen.kind === "unread" ? "Screen not read" : NOT_READY);
+    if (refusal === undefined) {
+      this.drop(terminal);
+      return;
+    }
+    this.options.onError(new Error(`Start-up ask not posted: ${refusal}`));
+    this.arm(row, RETRY_MS);
+  }
+
+  /** Without a matched screen nothing is raised. A failed read is tried again with a later complete list. */
+  private leaveQuestion(row: Row, unread: boolean): void {
+    row.due = false;
+    row.failedReads += 1;
+    if (!unread || row.failedReads >= SCREEN_READS) {
+      row.settled = true;
+      return;
+    }
+    row.cancel = this.timer(() => { row.retry = true; }, RETRY_MS * 2 ** (row.failedReads - 1));
+  }
+
+  private async readStartupScreen(row: Row): Promise<Screen> {
+    try {
+      const text = await this.options.readScreen(row.nodeId, row.message.paneId, STARTUP_SCREEN_LINES);
+      if (readComposer(text) === "ready") return { kind: "ready" };
+      const code = startupClassifiers.find(classifier => classifier.matches(text))?.code;
+      const words = code === undefined ? undefined : SCREEN_WORDS.get(code);
+      return words === undefined ? { kind: "unknown" } : { kind: "known", words };
+    } catch (error: unknown) {
+      const cause = error instanceof Error ? error.message : String(error);
+      this.options.onError(new Error(`Start-up screen not read on ${row.nodeId}: ${cause}`, { cause: error }));
+      return { kind: "unread" };
+    }
+  }
+
+  private post(row: Row, screen: string): string | undefined {
+    try {
+      const { nodeId, message } = row;
+      const parent = message.parentRef === undefined ? undefined : resolveFleetParentRef(
+        this.options.feed.getRoster({ completedOnly: true }).map(entry => ({ ...entry.message, nodeId: entry.nodeId })),
+        fleetParentRefFromWire(message.parentRef));
+      const ownerNode = parent?.nodeId ?? this.options.directorNode() ?? nodeId;
+      const named = `${message.agentName ?? message.name} on ${nodeId}`;
+      const ask = { id: randomUUID(), nodeId, agentId: message.agentId, occurrenceId: message.occurrenceId };
+      const refusal = this.options.asks.postStartupAsk({
+        id: ask.id,
+        machine: nodeId,
+        owner: this.options.owner(ownerNode),
+        crew: parent === undefined ? undefined : this.options.crew(parent.nodeId),
+        title: `${named} needs you`,
+        body: screen,
+        startup: { nodeId, agentId: ask.agentId, occurrenceId: ask.occurrenceId },
+      });
+      if (refusal === undefined) this.open.set(key(nodeId, ask.agentId), ask);
+      return refusal;
+    } catch (error: unknown) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  private rosterComplete(nodeId: string): void {
+    if (!this.loaded) this.load();
+    for (const row of this.rows.values()) {
+      if (row.nodeId !== nodeId || !row.retry) continue;
+      row.retry = false;
+      void this.raise(row);
+    }
+    this.settle(nodeId);
+    if (!this.options.feed.absenceProvenFor(nodeId)) return;
+    // A listed agent can have no roster row, so the feed's record says whether it is there.
+    this.endWhere((node, agentId) => node === nodeId && this.options.feed.lookupKillTarget(node, agentId) === undefined);
+  }
+
+  // An unchanged state is not published again, so each list retries what a failed write left behind.
+  private settle(nodeId: string): void {
+    let listed: ReadonlyMap<string, AgentFeedMessage> | undefined;
+    for (const ask of this.open.values()) {
+      // A machine that left sends no list of its own.
+      if (!this.options.inFleet(ask.nodeId)) {
+        this.end(key(ask.nodeId, ask.agentId));
+      } else if (ask.nodeId === nodeId) {
+        listed ??= new Map(this.options.feed.getRoster({ completedOnly: true })
+          .filter(entry => entry.nodeId === nodeId).map(entry => [entry.message.agentId, entry]));
+        const entry = listed.get(ask.agentId);
+        if (entry !== undefined) this.received(entry);
+      }
+    }
+  }
+
+  private endWhere(matches: (nodeId: string, agentId: string) => boolean): void {
+    for (const [terminal, row] of this.rows) if (matches(row.nodeId, row.message.agentId)) this.drop(terminal);
+    for (const [terminal, ask] of this.open) if (matches(ask.nodeId, ask.agentId)) this.end(terminal);
+  }
+
+  private drop(terminal: string): void {
+    this.rows.get(terminal)?.cancel?.();
+    this.rows.delete(terminal);
+  }
+
+  /** Drops the terminal's clock and withdraws its ask. A store that fails keeps the ask for the next message or list. */
+  private end(terminal: string): void {
+    this.drop(terminal);
+    const ask = this.open.get(terminal);
+    if (ask !== undefined && this.stored("withdrawn", () => this.options.asks.withdrawStartupAsk(ask.id))) this.open.delete(terminal);
+  }
+
+  private move(ask: StartupAsk, occurrenceId: string): void {
+    if (this.stored("moved", () => this.options.asks.moveStartupAsk(ask.id, occurrenceId))) {
+      this.open.set(key(ask.nodeId, ask.agentId), { ...ask, occurrenceId });
+    }
+  }
+
+  private stored(change: string, write: () => void): boolean {
+    try {
+      write();
+      return true;
+    } catch (error: unknown) {
+      const cause = error instanceof Error ? error.message : String(error);
+      this.options.onError(new Error(`Start-up ask not ${change}: ${cause}`, { cause: error }));
+      return false;
+    }
+  }
+}
