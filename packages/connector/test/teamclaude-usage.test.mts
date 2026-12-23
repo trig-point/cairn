@@ -63,7 +63,7 @@ void test("requests empty inventories with either auth mode and latches a recove
   const keyed = { port, keyPath: "configured-key" };
   for (const source of [{ port }, keyed]) {
     const witness = await openTeamClaudeUsage(source, signal, () => now, readKey);
-    assert.deepEqual(await witness?.read(signal), { provider: "claude", version: 1, status: "available", observedAt, accounts: [] });
+    assert.deepEqual(await witness?.read(signal), { provider: "claude", version: 2, status: "available", observedAt, accounts: [] });
   }
   for (const failure of ["unsafe", "changed"]) {
     const witness = await openTeamClaudeUsage(keyed, signal, () => now, readKey);
@@ -110,12 +110,48 @@ void test("returns fixed failures for malformed, oversized, refused and stalled 
   const witness = await openTeamClaudeUsage({ port }, signal);
   assert.ok(witness);
   while (replies.length > 1) {
-    assert.deepEqual(await witness.read(signal), { provider: "claude", version: 1, status: "unavailable", reason: replies.shift() });
+    assert.deepEqual(await witness.read(signal), { provider: "claude", version: 2, status: "unavailable", reason: replies.shift() });
   }
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const arrived = once(server, "request");
   const stalled = witness.read(signal);
   await arrived;
   context.mock.timers.tick(10_000);
-  assert.deepEqual(await stalled, { provider: "claude", version: 1, status: "unavailable", reason: replies.shift() });
+  assert.deepEqual(await stalled, { provider: "claude", version: 2, status: "unavailable", reason: replies.shift() });
+});
+
+void test("names the state of each TeamClaude account, first match first", () => {
+  const error = (errorCode?: unknown) => ({ status: "error", errorCode });
+  const active = { status: "active" };
+  const table: [string, Record<string, unknown>, string][] = [
+    ["disabled beats an error", { ...error("refresh_rejected"), disabled: true }, "off"],
+    ["refresh rejected", error("refresh_rejected"), "sign-in-required"],
+    ["credential rejected", error("credential_rejected"), "sign-in-required"],
+    ...["verification_required", "account_on_hold", "organization_on_hold", "organization_disabled",
+      "restricted_regime_endpoint", "ip_not_in_allowed_range"]
+      .map((code): [string, Record<string, unknown>, string] => [code, error(code), "refused"]),
+    ["another error code", error("constructor"), "unknown"],
+    ["no error code", error(), "unknown"],
+    ["an error beats a hold", { ...error("new_code"), billingRejectedUntil: "later" }, "unknown"],
+    ...["credentialRejectedUntil", "entitlementDeniedUntil", "billingRejectedUntil"].flatMap(
+      (field): [string, Record<string, unknown>, string][] => [
+        [`${field} string`, { ...active, [field]: "2026-11-22T07:00:00.000Z" }, "refused"],
+        [`${field} null`, { ...active, [field]: null }, "active"],
+        [`${field} number`, { ...active, [field]: 1 }, "unknown"],
+      ]),
+    ["a hold beats cordoned", { ...active, billingRejectedUntil: "later", cordoned: true }, "refused"],
+    ["cordoned", { ...active, cordoned: true }, "off"],
+    ["cordoned false", { ...active, cordoned: false }, "active"],
+    ["cordoned other", { ...active, cordoned: "yes" }, "unknown"],
+    ["active", active, "active"],
+    ["throttled", { status: "throttled" }, "active"],
+    ["exhausted", { status: "exhausted" }, "active"],
+    ["another status", { status: "toString" }, "unknown"],
+    ["no status", {}, "unknown"],
+    ["left-out routing fields", { ...active, subscriptionLost: true, pausedUntil: "later", routingFailedUntil: "later" }, "active"],
+  ];
+  const reading = normalizeTeamClaudeUsage({ accounts: table.map(([, fields], index) => ({ ...row, name: `row ${index}`, ...fields })) }, now);
+  assert.equal(reading.status, "available");
+  const states = new Map(reading.accounts.map((account) => [account.displayLabel, account.accountState]));
+  assert.deepEqual(table.map(([name], index) => [name, states.get(`row ${index}`)]), table.map(([name, , state]) => [name, state]));
 });

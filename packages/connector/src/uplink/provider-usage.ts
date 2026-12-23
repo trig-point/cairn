@@ -2,7 +2,7 @@ import type { LocalProviderUsage } from "@cairn/contract/config";
 import {
   encodeProviderUsageFrame, encodeProviderUsageUpdate, MAX_PROVIDER_USAGE_FRAME_BYTES, MAX_USAGE_FRESHNESS_MS,
   PROVIDER_USAGE_FRAME, PROVIDER_USAGE_VERSION, USAGE_PROVIDERS,
-  type ProviderUsageEcho, type ProviderUsageProbe, type ProviderUsageUpdate, type UsageProvider,
+  type ProviderUsageAccount, type ProviderUsageEcho, type ProviderUsageProbe, type ProviderUsageUpdate, type UsageProvider,
 } from "@cairn/contract/fleet";
 import type { OwnedSocket, UplinkTimer } from "./socket.ts";
 
@@ -38,14 +38,14 @@ type Grant = {
 };
 type Provider = {
   name: UsageProvider; port: number; open: (signal: AbortSignal) => Promise<ProviderUsageWitness | undefined>;
-  generation: number; grant?: Grant | undefined; busy: boolean;
+  generation: number; grant?: Grant | undefined; busy: boolean; unknownAccounts: number;
 };
 
 function configuredProvider<Name extends UsageProvider>(name: Name, options: ProviderUsageOptions): Provider | undefined {
   const source = options.sources[name];
   const reader = options.readers[name];
   if (source === undefined || reader === undefined) return undefined;
-  return { name, port: source.port, open: (signal) => reader(source, signal), generation: 0, busy: false };
+  return { name, port: source.port, open: (signal) => reader(source, signal), generation: 0, busy: false, unknownAccounts: 0 };
 }
 
 function encodeReading(provider: UsageProvider, result: ProviderUsageUpdate | undefined): string | undefined {
@@ -64,11 +64,13 @@ export class ProviderUsageHeartbeat {
   private readonly timer: UplinkTimer;
   private readonly now: () => number;
   private readonly link: () => OwnedSocket | undefined;
+  private readonly onDiagnostic: (message: string) => void;
   private offered: Permit | undefined;
   private latestSent = 0;
 
-  constructor(options: ProviderUsageOptions, link: () => OwnedSocket | undefined) {
+  constructor(options: ProviderUsageOptions, link: () => OwnedSocket | undefined, onDiagnostic: (message: string) => void) {
     this.link = link;
+    this.onDiagnostic = onDiagnostic;
     this.providers = USAGE_PROVIDERS.flatMap((name) => configuredProvider(name, options) ?? []);
     this.probe = { version: PROVIDER_USAGE_VERSION, ports: Object.fromEntries(this.providers.map(({ name, port }) => [name, port])) };
     this.timer = options.timer ?? systemTimer;
@@ -163,14 +165,22 @@ export class ProviderUsageHeartbeat {
     const envelope = { type: PROVIDER_USAGE_FRAME, provider: provider.name, generation: grant.generation,
       revision: ++grant.revision, pollNonce: permit.nonce } as const;
     const body = encodeReading(provider.name, result);
-    const text = (body === undefined ? undefined : encodeProviderUsageFrame({ ...envelope, body }))
-      ?? encodeProviderUsageFrame({
+    const accepted = body === undefined ? undefined : encodeProviderUsageFrame({ ...envelope, body });
+    const text = accepted ?? encodeProviderUsageFrame({
         ...envelope, body: JSON.stringify({ ...header, reason: body === undefined ? "invalid-inventory" : "too-large" }),
       });
     if (text === undefined || grant.lifetime.signal.aborted || !this.fresh(permit)) return;
+    if (accepted !== undefined && result?.status === "available") this.reportUnknown(provider, result.accounts);
     const pending = { revision: envelope.revision, permit, text, witness, attemptedAfter: 0, sent: false };
     grant.pending = pending;
     await this.publish(grant, pending, deadline);
+  }
+
+  private reportUnknown(provider: Provider, accounts: readonly ProviderUsageAccount[]): void {
+    const count = accounts.filter((account) => account.accountState === "unknown").length;
+    if (count === provider.unknownAccounts) return;
+    provider.unknownAccounts = count;
+    this.onDiagnostic(`${provider.name} accounts in an unknown state: ${count}`);
   }
 
   private async publish(grant: Grant, pending: Pending, deadline: number): Promise<void> {

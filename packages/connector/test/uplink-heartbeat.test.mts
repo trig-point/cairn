@@ -15,7 +15,8 @@ import {
 import type { CorpusPublicationSample } from "@cairn/contract";
 import { WebSocket } from "ws";
 import { FleetConnector } from "../src/connector.ts";
-import { webSocketUplink, type UplinkKeepaliveOptions } from "../src/uplink/socket.ts";
+import { ProviderUsageHeartbeat } from "../src/uplink/provider-usage.ts";
+import { webSocketUplink, type OwnedSocket, type UplinkKeepaliveOptions } from "../src/uplink/socket.ts";
 import { ManualTimer } from "./support/manual-timer.mts";
 import { waitUntil } from "./support/settle.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
@@ -546,4 +547,37 @@ void test("provider usage stays independent and fenced to its admitted connectio
     await connector.stop();
     await closePeer(peer);
   }
+});
+
+void test("logs the provider and count of unknown accounts when the count changes", async () => {
+  let now = 0;
+  let unknown = 0;
+  let sends = 0;
+  const logged: string[] = [];
+  const observedAt = "2026-11-22T06:00:00.000Z";
+  const row = { provider: "claude", displayLabel: null, observedAt, fiveHour: { status: "unavailable" },
+    weekly: { status: "unavailable" } } as const;
+  const heartbeat = new ProviderUsageHeartbeat({
+    now: () => now, timer: new ManualTimer(), sources: { claude: { port: 47001 } },
+    readers: { claude: () => Promise.resolve({
+      read: () => Promise.resolve({ provider: "claude", version: PROVIDER_USAGE_VERSION, status: "available", observedAt,
+        accounts: [{ ...row, accountState: "active" },
+          ...Array.from({ length: unknown }, () => ({ ...row, accountState: "unknown" as const }))] }),
+      isCurrent: () => Promise.resolve(true),
+    }) },
+  }, () => ({ socket: { bufferedBytes: () => 0 }, sendChecked: () => { sends += 1; return true; } }) as unknown as OwnedSocket,
+  (message) => logged.push(message));
+  let nonce = 0;
+  for (const count of [0, 2, 2, 1, 0]) {
+    unknown = count;
+    now += 60_000;
+    nonce += 1;
+    const before = sends;
+    heartbeat.fields(String(nonce), now);
+    heartbeat.acknowledge(String(nonce), { version: PROVIDER_USAGE_VERSION, grants: { claude: { port: 47001, generation: 1 } } });
+    assert.ok(await waitUntil(() => sends > before, CONNECTOR_TEST_HANG_CEILING_MS), "reading sent");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  heartbeat.close();
+  assert.deepEqual(logged, [2, 1, 0].map((count) => `claude accounts in an unknown state: ${count}`));
 });
