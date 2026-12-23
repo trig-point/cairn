@@ -74,14 +74,15 @@ An ask can carry one command. Its page shows a card with the **Machine**, the **
 **Command** and the machine it was **Posted from**. Every character outside plain English keyboard
 characters is boxed with its code, such as `U+18AA`. Read the card, then select **Run**.
 
-- The command runs in a plain terminal of its own. While it runs the card reads `No exit code yet`,
-  and offers **Open terminal**, to watch it, and **Close**, to stop it. The terminal closes by itself
-  when the command ends.
+- The command runs in a plain terminal of its own, which closes by itself when the command ends.
+  Once the terminal is open the card reads `No exit code yet` and offers **Open terminal**, to watch
+  it, and **Close**, to stop it. **Run** is greyed out until the run ends.
 - After the end the card shows the exit code, such as `Exited with code 7`, or a note saying what
-  happened. Open **Output** to read what the command printed.
+  happened. After an exit code, open **Output** to read what the command printed. A run you closed
+  has none.
 - An exit code does not answer the ask. The page offers `Ran on <machine>: exit <code>` as a reply:
   select it, then **Send reply**.
-- **Run** shows again after an end. If another tab or device already ran the command, you see that
+- You can select **Run** again after an end. If another tab or device already ran the command, you see that
   run and nothing new starts.
 - If the ask changes while you read it, select **Review updated ask** before you can run it.
 - Once you have answered the ask, the card keeps the exit code without the output or **Run**.

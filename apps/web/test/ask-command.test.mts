@@ -25,6 +25,7 @@ void test("each run state has its own words", () => {
   assert.equal(model.runLine(run("running")), "No exit code yet");
   assert.equal(model.runLine(run("exited", { exitCode: 7 })), "Exited with code 7");
   assert.equal(model.runLine(run("exited", { exitCode: 0 })), "Exited with code 0");
+  assert.equal(model.runLine(run("exited")), "Ended with no exit code");
   assert.equal(model.runLine(run("ended")), "Ended with no exit code");
   assert.equal(model.runLine(run("not-started")), "Not run");
 });

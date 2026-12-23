@@ -188,8 +188,8 @@ const storedAnswer: OperatorAnswer = {
   createdAt: WHEN, readAt: null,
 };
 
-async function withPage(options: DashboardPageOptions, body: (page: Page) => Promise<void>): Promise<void> {
-  const page = await openDashboardPage(browser, { width: 1280, height: 800 }, {
+async function withPage(options: DashboardPageOptions, body: (page: Page) => Promise<void>, viewport = { width: 1280, height: 800 }): Promise<void> {
+  const page = await openDashboardPage(browser, viewport, {
     asks: 0, hovers: true, ...options,
     prepare: async (context) => {
       await context.route(`**${LINEAR_TEAM_KEYS_PATH}`, (route) => route.fulfill({
@@ -322,11 +322,11 @@ const commandAsk: OperatorAsk = { ...storedAsk, body: "Push it.", command: { nod
 const ran = (state: NonNullable<OperatorAsk["run"]>["state"], rest: Partial<NonNullable<OperatorAsk["run"]>> = {}): OperatorAsk =>
   ({ ...commandAsk, run: { id: RUN_ID, state, terminalId: TERMINAL, ...rest } });
 
-const withCommand = (ask: OperatorAsk, body: (page: Page) => Promise<void>) =>
+const withCommand = (ask: OperatorAsk, body: (page: Page) => Promise<void>, viewport?: { width: number; height: number }) =>
   withPage({ route: `/operator-asks/${RUN_ASK}`, askDetails: [ask] }, async (page) => {
     await card(page).waitFor();
     await body(page);
-  });
+  }, viewport);
 const card = (page: Page) => page.getByRole("region", { name: "Command" });
 const runButton = (page: Page) => card(page).getByRole("button", { name: "Run", exact: true });
 const stored = (page: Page, ask: OperatorAsk) => page.evaluate((next) => window.storyAsks!.replace(next), ask);
@@ -362,6 +362,7 @@ void test("a click after an end names that run, a click without an end names non
     await runButton(page).click();
     const first = await nextFrame(page, "operator.ask.run");
     assert.equal("endedRunId" in first, false);
+    assert.equal((first as { updatedAt?: string }).updatedAt, commandAsk.updatedAt);
     await card(page).getByRole("button", { name: "Starting" }).waitFor();
     // The host answers with a run that already ended and starts nothing.
     await stored(page, ran("exited", { exitCode: 7 }));
@@ -401,7 +402,9 @@ void test("a refresh keeps a half-written answer and Send, and a failed one keep
 
 void test("a going run links its terminal and Close closes that terminal", () =>
   withCommand(ran("running"), async (page) => {
-    assert.equal(await runButton(page).count(), 0);
+    // Counted first: a read of a missing button waits for it.
+    assert.equal(await runButton(page).count(), 1);
+    assert.equal(await runButton(page).isDisabled(), true);
     assert.equal(await card(page).getByRole("link", { name: "Open terminal" }).getAttribute("href"), `/terminals/${TERMINAL}`);
     await card(page).getByRole("button", { name: "Close" }).click();
     const close = await nextFrame(page, "terminal.close");
@@ -430,6 +433,9 @@ void test("the output is folded plain text and the prepared answer is sent only 
     await prepared.click();
     assert.equal(await prepared.getAttribute("aria-pressed"), "true");
     assert.equal(await send.isDisabled(), false);
+    await send.click();
+    const answer = await nextFrame(page, "operator.ask.request");
+    assert.equal((answer as unknown as { operation: { answer: string } }).operation.answer, "Ran on mac: exit 0");
   }));
 
 void test("a settled ask shows how its command ended, with no Run and no output", () =>
@@ -448,3 +454,50 @@ void test("a command for a machine that is away says so and cannot be run", () =
     assert.equal(await runButton(page).isDisabled(), true);
   });
 });
+
+const goOffline = (page: Page) => page.evaluate(() => {
+  Object.defineProperty(navigator, "onLine", { get: () => false, configurable: true });
+  window.dispatchEvent(new Event("offline"));
+});
+const goOnline = (page: Page) => page.evaluate(() => {
+  Object.defineProperty(navigator, "onLine", { get: () => true, configurable: true });
+  window.dispatchEvent(new Event("online"));
+});
+
+void test("a click goes out at once while the browser says it is offline, and nothing more goes later", async () => {
+  await withCommand(commandAsk, async (page) => {
+    await goOffline(page);
+    await runButton(page).click();
+    await card(page).getByRole("button", { name: "Starting" }).waitFor();
+    assert.equal((await sentFrames(page, "operator.ask.run")).length, 1);
+    const run = await nextFrame(page, "operator.ask.run");
+    await goOnline(page);
+    await stored(page, ran("exited", { exitCode: 7 }));
+    await receive(page, { type: "operator.ask.result", requestId: run.requestId,
+      result: { kind: "run", askId: RUN_ASK, run: ran("exited", { exitCode: 7 }).run } });
+    await card(page).getByText("Exited with code 7").waitFor();
+    assert.equal((await sentFrames(page, "operator.ask.run")).length, 1);
+  });
+  await withCommand(ran("running"), async (page) => {
+    await goOffline(page);
+    await card(page).getByRole("button", { name: "Close" }).click();
+    await card(page).getByRole("button", { name: "Closing" }).waitFor();
+    assert.equal((await sentFrames(page, "terminal.close")).length, 1);
+    const close = await nextFrame(page, "terminal.close");
+    await goOnline(page);
+    await receive(page, { type: "terminal.closed", requestId: close.requestId, id: TERMINAL });
+    await card(page).getByRole("button", { name: "Close", exact: true }).waitFor();
+    assert.equal((await sentFrames(page, "terminal.close")).length, 1);
+  });
+});
+
+void test("Run keeps its place while a run goes and after it ends", () =>
+  withCommand(ran("running"), async (page) => {
+    assert.equal(await runButton(page).count(), 1);
+    assert.equal(await runButton(page).isDisabled(), true);
+    const during = await runButton(page).boundingBox();
+    await stored(page, ran("exited", { exitCode: 7, note: "Terminal closed" }));
+    await card(page).getByText("Exited with code 7").waitFor();
+    assert.equal(await runButton(page).isDisabled(), false);
+    assert.deepEqual(await runButton(page).boundingBox(), during);
+  }, { width: 390, height: 844 }));

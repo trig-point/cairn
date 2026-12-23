@@ -50,7 +50,8 @@ function CloseRun({ askId, terminalId }: { askId: string; terminalId: string }):
   const terminals = useTerminalClient();
   const { connection } = useAskSession();
   const queryClient = useQueryClient();
-  const close = useMutation({ mutationFn: async () => await terminals?.close(terminalId) ?? null,
+  // "always": a click held for the network would act later, with no click at that moment.
+  const close = useMutation({ networkMode: "always", mutationFn: async () => await terminals?.close(terminalId) ?? null,
     onSettled: () => queryClient.invalidateQueries({ queryKey: [...askQueryKey(connection), "detail", askId] }) });
   if (terminals === undefined) return null;
   return <>
@@ -67,6 +68,7 @@ export function AskCommand({ ask, changed = false }: { ask: OperatorAsk; changed
   const { command, run } = ask;
   const detailKey = [...askQueryKey(connection), "detail", ask.id];
   const click = useMutation({
+    networkMode: "always",
     mutationFn: async () => {
       const result = await client?.run(ask.id, ask.updatedAt, endedRunId(run));
       if (result?.kind !== "run") throw new Error("Run unconfirmed");
@@ -95,16 +97,17 @@ export function AskCommand({ ask, changed = false }: { ask: OperatorAsk; changed
       <Field name="Command" text={command.text} />
       <Field name="Posted from" text={ask.machine} />
     </dl>
-    {run !== undefined && <p className="m-0 font-semibold" role="status">{runLine(run)}</p>}
-    {run?.note !== undefined && <p className="m-0 wrap-anywhere">{run.note}</p>}
     <div className="flex flex-wrap items-center gap-3">
-      {open && !changed && !going && <Button disabled={click.isPending || away || connection === 0}
+      {/* Run keeps its place: a late tap on a button that took another's place would start the command again. */}
+      {open && !changed && <Button disabled={going || click.isPending || away || connection === 0}
         onClick={() => click.mutate()}>{click.isPending ? "Starting" : "Run"}</Button>}
       {(run?.state === "sending" || run?.state === "running") && run.terminalId !== undefined && <>
         <Link className="underline" to="/terminals/$terminalId" params={{ terminalId: run.terminalId }}>Open terminal</Link>
         <CloseRun key={run.id} askId={ask.id} terminalId={run.terminalId} />
       </>}
     </div>
+    {run !== undefined && <p className="m-0 font-semibold" role="status">{runLine(run)}</p>}
+    {run?.note !== undefined && <p className="m-0 wrap-anywhere">{run.note}</p>}
     {open && away && <p className="m-0" role="status">{command.nodeId} is offline</p>}
     {click.error !== null && <p className="m-0" role="alert">
       {click.error instanceof AskRefusal && click.error.code === "unauthorized" ? SIGN_IN_AGAIN : click.error.message}

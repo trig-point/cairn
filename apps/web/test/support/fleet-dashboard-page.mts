@@ -425,6 +425,7 @@ export async function openDashboardPage(
           return true;
         }
         const { requestId, operation } = frame;
+        if (operation.action === "answer") sent.push(frame);
         if (operation.action === "get" && reads !== "answer") {
           unanswered += 1;
           if (reads === "fail") queueMicrotask(() => void harness.act(() => { fail(requestId); }));
