@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import {rm, writeFile} from "node:fs/promises";
+import {join} from "node:path";
+import {test, type TestContext} from "node:test";
+import {fileURLToPath} from "node:url";
+
+import {CORPUS_READER_MCP_CLIENT_NAME} from "@cairn/contract";
+import {LANE_UPLINK_PATH, machineSubprotocols} from "@cairn/contract/fleet";
+import {buildMemberInstallConfig} from "@cairn/contract/install-config";
+import {Client} from "@modelcontextprotocol/sdk/client/index.js";
+import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
+import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
+import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
+
+import {registerDirectorTools} from "../src/director-tools.ts";
+import {configHome, fakeSidecar, LOOPBACK_HOST, SIDECAR_AUTH_TOKEN} from "./support.mts";
+
+const PANE = "w1:p7";
+const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
+const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
+const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
+type FakeOptions = Parameters<typeof fakeSidecar>[1];
+
+/** A machine with a lane credential for `port`, and a client on the two tools in this process. */
+async function machine(context: TestContext, port: number, environment: NodeJS.ProcessEnv = {HERDR_PANE_ID: PANE}) {
+	const home = await configHome();
+	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
+	const config = buildMemberInstallConfig({nodeId: "member", uplinkUrl: `ws://${LOOPBACK_HOST}:${String(port)}/connector`, repositoryRoot: home.XDG_CONFIG_HOME,
+		environment: {HOME: home.XDG_CONFIG_HOME}, nodeProgram: process.execPath, connectorLabel: "fixture"});
+	const credentialPath = join(home.XDG_CONFIG_HOME, "credential.json");
+	config.connector!.uplink.credentialPath = credentialPath;
+	await writeFile(credentialPath, JSON.stringify({nodeId: "member", secret: SIDECAR_AUTH_TOKEN}));
+	const configured = await configHome(config);
+	context.after(() => rm(configured.XDG_CONFIG_HOME, {recursive: true, force: true}));
+	const server = new McpServer({name: "director-tools-test", version: "1"});
+	let time = 0;
+	const clock = {now: () => time, wait: (milliseconds: number) => { time += milliseconds; return Promise.resolve(); }};
+	registerDirectorTools(server, {environment: {XDG_CONFIG_HOME: configured.XDG_CONFIG_HOME, ...environment}, clock});
+	const client = new Client({name: "director-tools-test", version: "1"});
+	const [near, far] = InMemoryTransport.createLinkedPair();
+	await server.connect(far);
+	await client.connect(near);
+	context.after(() => client.close());
+	const call = async (request: typeof ADD | ReturnType<typeof setTo>) => {
+		const {content, isError} = await client.callTool(request);
+		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
+	};
+	return {call, credentialPath};
+}
+
+const host = async (context: TestContext, reply: Parameters<typeof fakeSidecar>[0], options?: FakeOptions) => {
+	const sidecar = await fakeSidecar(reply, options);
+	context.after(() => sidecar.close());
+	return sidecar;
+};
+const result = (value: Record<string, unknown>) => ({type: "tracked-work.director.result", result: value});
+
+void test("each call sends the pane ID and the contract's operation over the lane socket and answers in one line", async context => {
+	for (const [request, operation, reply, text] of [
+		[ADD, {action: "add", url: ADDRESS}, {kind: "added", itemId: "item-1", linear: "not-read-yet"}, "Added as item item-1; Linear is not read yet."],
+		[ADD, {action: "add", url: ADDRESS}, {kind: "already-tracked", itemId: "item-1"}, "Already on the board as item item-1."],
+		[setTo("lead"), {action: "set-orchestrator", itemId: "item-1", name: "lead"}, {kind: "orchestrator-set", itemId: "item-1", state: "not-running"}, "Orchestrator set; no agent with that name is running."],
+		[setTo(null), {action: "set-orchestrator", itemId: "item-1", name: null}, {kind: "orchestrator-cleared", itemId: "item-1"}, "Orchestrator cleared."],
+	] as const) {
+		const sidecar = await host(context, () => result(reply));
+		const {call} = await machine(context, sidecar.port);
+		assert.deepEqual(await call(request), {text, isError: false});
+		const [connection] = sidecar.connections;
+		assert.equal(connection?.path, LANE_UPLINK_PATH);
+		assert.deepEqual(connection.protocols.split(",").map(protocol => protocol.trim()), machineSubprotocols(SIDECAR_AUTH_TOKEN));
+		assert.partialDeepStrictEqual(connection.frames.at(-1), {type: "tracked-work.director.request", paneId: PANE, operation});
+	}
+});
+
+void test("every failure reaches the caller by name, without the host's address, a path or the secret", async context => {
+	const refused = (code: string): [string, FakeOptions, Record<string, unknown>] => [code, {}, result({kind: "error", code})];
+	for (const [code, options, reply] of [
+		...["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address",
+			"workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable"].map(refused),
+		["host-too-old", {}, {type: "error", code: "unauthorized", fieldPath: "type", message: "secret detail"}],
+		["host-too-old", {}, {type: "error", code: "unknown-message-type", message: "secret detail"}],
+		["refused", {}, {type: "error", code: "unauthorized", message: "secret detail"}],
+		["refused", {helloAnswer: {type: "error", code: "unauthorized", message: "secret detail"}}, {}],
+		["unconfirmed", {}, {type: "error", code: "internal", message: "secret detail"}],
+		["unconfirmed", {closeOnRequest: 1011}, {}],
+		["host-unreachable", {startingConnections: Number.POSITIVE_INFINITY}, {}],
+	] as [string, FakeOptions, Record<string, unknown>][]) {
+		const sidecar = await host(context, () => reply, options);
+		const {call, credentialPath} = await machine(context, sidecar.port);
+		const answer = await call(ADD);
+		assert.equal(answer.isError, true, code);
+		assert.match(answer.text, new RegExp(`^\\[${code}\\] [^\\n]+\\.$`, "u"));
+		for (const hidden of [String(sidecar.port), LOOPBACK_HOST, credentialPath, SIDECAR_AUTH_TOKEN, "secret detail"]) assert.equal(answer.text.includes(hidden), false, code);
+		if (code === "unconfirmed") assert.match(answer.text, /may have been made.*safe to send again/u);
+	}
+});
+
+void test("a call that cannot start says why and never connects", async context => {
+	const sidecar = await host(context, () => result({kind: "added", itemId: "item-1", linear: "not-read-yet"}));
+	for (const environment of [{}, {HERDR_PANE_ID: " "}]) {
+		const {call} = await machine(context, sidecar.port, environment);
+		assert.match((await call(ADD)).text, /^\[no-pane-id\]/u);
+	}
+	const {call, credentialPath} = await machine(context, sidecar.port);
+	await rm(credentialPath);
+	assert.match((await call(ADD)).text, /^\[not-configured\]/u);
+	assert.equal(sidecar.connections.length, 0);
+});
+
+void test("an agent session lists both director tools, and the publisher child and the corpus reader list neither", async context => {
+	const home = await configHome();
+	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
+	const environment = {HOME: home.XDG_CONFIG_HOME, USERPROFILE: home.XDG_CONFIG_HOME, PATH: process.env.PATH ?? "", CAIRN_DISABLE_DENSE: "1", XDG_CONFIG_HOME: home.XDG_CONFIG_HOME};
+	for (const [name, extra, offered] of [["an-agent", {}, 2], ["an-agent", {CAIRN_PUBLISHER_LIFETIME_FD: "3"}, 0], [CORPUS_READER_MCP_CLIENT_NAME, {}, 0]] as const) {
+		const client = new Client({name, version: "1"});
+		context.after(() => client.close());
+		await client.connect(new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "ignore"}));
+		const {tools} = await client.listTools();
+		const marked = tools.filter(tool => tool.description?.startsWith("[director] ") === true).map(tool => tool.name);
+		assert.deepEqual(marked, offered === 2 ? ["tracked_work_add_project", "tracked_work_set_orchestrator"] : []);
+		assert.equal(tools.some(tool => tool.name.startsWith("tracked_work_")), offered === 2);
+		assert.ok(tools.some(tool => tool.name === "aidb_get"));
+	}
+});
