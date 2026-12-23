@@ -207,7 +207,10 @@ async function openFleetFeed(
 export async function readLocalFleetAgents(uplink: Uplink, credential: MachineCredential, signal: AbortSignal | undefined): Promise<FleetAgent[]> {
   const plane = await openFleetFeed(uplink, credential, signal, {});
   try {
-    return readFleetRoster(plane.history(), credential.nodeId).agents.filter(agent => agent.nodeId === credential.nodeId);
+    const roster = readFleetRoster(plane.history(), credential.nodeId);
+    // An unread feed lists no agents, which must not pass for agents with no stored role.
+    if (roster.feed(credential.nodeId) !== "available") throw new LaneParentFeedUnavailable(`${credential.nodeId} feed unavailable`);
+    return roster.agents.filter(agent => agent.nodeId === credential.nodeId);
   } finally { plane.close(); }
 }
 

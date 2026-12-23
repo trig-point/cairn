@@ -13,9 +13,9 @@ import { LOCAL_RESUME_BUDGET_MS, loadSpawnRelayKey, parseLocalResume, requestLoc
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { agentKindAcceptsEffort, isGroupLeader, supportedAgentKindFor, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
-import { CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract/connect-retry";
+import { describeConnectCause, CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract/connect-retry";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
-import { planeWaitLine, type PlaneConnection, type PlaneRetryOptions } from "./setup-plane-client.ts";
+import { planeWaitLine, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "./setup-plane-client.ts";
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
 import { checkLane, LANE_APPROVAL_CHECKER_MISSING, LaneCheckReason, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName, readLocalFleetAgents, type FleetAgent } from "./managed-lane-start.ts";
 import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, readLanePlacement, replayedLane, requestLanePlacement, type PlacementRequest } from "./lane-placement.ts";
@@ -515,6 +515,12 @@ function failureDetail(error: unknown): string | undefined {
   return known.includes(error.message) ? error.message : "unexpected-error";
 }
 
+function storedRolesFailure(error: unknown): string | undefined {
+  if (error instanceof LaneParentFeedUnavailable) return error.message;
+  const cause = error instanceof PlaneConnectionError ? error.connectCause : undefined;
+  return cause === undefined ? failureDetail(error) : describeConnectCause(cause);
+}
+
 type LaneStartOptions = ProgressContext & Readonly<{
   clock?: AdmissionClock;
   /** When this invocation began, in epoch milliseconds; a start settled since then is replayed, not repeated. */
@@ -760,7 +766,7 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
           try {
             return await readLocalFleetAgents(connector.uplink, credential, options.signal);
           } catch (error: unknown) {
-            options.warn(reasonLine("stored roles unavailable", failureDetail(error)));
+            options.warn(reasonLine("stored roles unavailable", storedRolesFailure(error)));
             return [];
           }
         };

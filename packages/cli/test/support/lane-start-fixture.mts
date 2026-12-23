@@ -6,7 +6,7 @@ import { once } from "node:events";
 import os from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -173,6 +173,26 @@ export function laneStartFixtureHooks(prepare?: (fixture: LaneStartFixture) => P
     if (fixture === undefined) throw new Error("lane-start fixture setup did not finish");
     return fixture;
   };
+}
+
+/**
+ * A `herdr` that answers `agent get w1:p9` with CAIRN_TEST_PARENT_REPLY on every platform: a copy of node,
+ * whose preload replies before node reads "agent" as a script. Returns the environment that finds it.
+ */
+export async function installFakeHerdr(root: string): Promise<NodeJS.ProcessEnv> {
+  const directory = join(root, "fake-herdr");
+  await mkdir(directory, { recursive: true });
+  await copyFile(process.execPath, join(directory, process.platform === "win32" ? "herdr.exe" : "herdr"));
+  const preload = join(directory, "reply.mjs");
+  await writeFile(preload, `import { basename } from "node:path";
+if (/^herdr(\\.exe)?$/.test(basename(process.execPath))) {
+  const asked = [basename(process.argv[1] ?? ""), ...process.argv.slice(2)].join(" ");
+  if (asked !== "agent get w1:p9") process.exit(2);
+  process.stdout.write(process.env.CAIRN_TEST_PARENT_REPLY ?? "");
+  process.exit(0);
+}
+`);
+  return { HERDR_PANE_ID: "w1:p9", PATH: directory, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` };
 }
 
 /** Installs the approval checker that the managed-approval case builds step by step. */

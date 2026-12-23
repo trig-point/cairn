@@ -1084,7 +1084,7 @@ async function composeStartedSidecar(
       if (!loggedDirectorReadFailure) {
         loggedDirectorReadFailure = true;
         const detail = error instanceof Error ? error.message : "store error";
-        diagnostics(`Director designation failed to load for spawn parents: ${detail}`);
+        diagnostics(`Director designation failed to load for parents: ${detail}`);
       }
     }
     try {
@@ -1096,7 +1096,7 @@ async function composeStartedSidecar(
       if (!loggedParentRoleReadFailure) {
         loggedParentRoleReadFailure = true;
         const detail = error instanceof Error ? error.message : "store error";
-        diagnostics(`Sender identity store failed to read spawn parent roles: ${detail}`);
+        diagnostics(`Sender identity store failed to read parent roles: ${detail}`);
       }
     }
     return roles;
