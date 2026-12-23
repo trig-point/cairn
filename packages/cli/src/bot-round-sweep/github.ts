@@ -94,8 +94,11 @@ function checkRestCap(endpoint: string, length: number): void {
   if (/\/pulls\/\d+\/files(?:\?|$)/.test(endpoint) && length >= 3000) throw new Error('Incomplete GitHub files at REST cap 3000');
   if (/\/pulls\/\d+\/commits(?:\?|$)/.test(endpoint) && length >= 250) throw new Error('Incomplete GitHub commits at REST cap 250');
 }
-function enforceRateLimit(headers: string, status: number): void {
-  if ((status === 403 || status === 429) && /^retry-after:/im.test(headers)) throw new Error('STOP: GitHub retry-after rate limit');
+function enforceRateLimit(headers: string, status: number, body: string): void {
+  const refused = status === 403 || status === 429;
+  if (refused && /^retry-after:/im.test(headers)) throw new Error('STOP: GitHub retry-after rate limit');
+  // A secondary limit can come with quota left and no retry-after.
+  if (refused && /rate limit/i.test(body)) throw new Error('STOP: GitHub rate limit in a ' + status + ' answer');
   const remaining = headers.match(/^x-ratelimit-remaining:\s*(\d+)/im);
   if (!remaining) throw new Error('Missing GitHub rate-limit remaining header');
   const resource = headers.match(/^x-ratelimit-resource:\s*(\S+)/im)?.[1];
@@ -126,7 +129,7 @@ export class GithubClient {
     if (boundary < 0) throw new Error('Missing GitHub response headers');
     const headers = stdout.slice(0, boundary);
     const status = Number(headers.match(/^HTTP\/\S+ (\d+)\b/)?.[1]);
-    enforceRateLimit(headers, status);
+    enforceRateLimit(headers, status, stdout.slice(boundary));
     if (status !== 200) throw new GithubStatusError(status);
     const link = headers.match(/^link:\s*(.+)$/im)?.[1];
     const next = link?.split(',').map(part => part.trim()).find(part => /;\s*rel="next"/.test(part))?.match(/^<([^>]+)>/)?.[1];

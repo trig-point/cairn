@@ -117,11 +117,20 @@ void test('a refused pull request fails alone when gh exits non-zero', async () 
   assert.match(missing.message, /missing/);
 });
 void test('a GraphQL rate limit stops every later request', async () => {
-  const client = fixture({request: async () => ({errors: [{type: 'RATE_LIMITED', message: 'API rate limit exceeded'}]})});
+  const client = fixture({request: async () => ({errors: [{type: 'RATE_LIMITED', message: 'Quota used up'}]})});
   await assert.rejects(client.batch([entry]), /^Error: STOP: GitHub rate limit/);
   await assert.rejects(client.request('repos/owner/repo'), /^Error: STOP:.*stopped/);
   const secondary = fixture({request: async () => ({errors: [{message: 'You have exceeded a secondary rate limit'}]})});
   await assert.rejects(secondary.batch([entry]), /^Error: STOP: GitHub rate limit/);
+});
+void test('a 403 or 429 naming a rate limit stops, an ordinary 403 does not', async () => {
+  for (const status of [403, 429]) {
+    const limited = new GithubClient({stateDir: mkdtempSync(join(tmpdir(), 'sweep-github-')), request: async () => response({message: 'You have exceeded a secondary rate limit'}, '', status)});
+    await assert.rejects(limited.request('repos/owner/repo'), /^Error: STOP: GitHub rate limit/);
+  }
+  const refused = new GithubClient({stateDir: mkdtempSync(join(tmpdir(), 'sweep-github-')), request: async () => response({message: 'Resource not accessible'}, '', 403)});
+  await assert.rejects(refused.request('repos/owner/repo'), /Unexpected GitHub status 403/);
+  await assert.rejects(refused.request('repos/owner/repo'), /Unexpected GitHub status 403/);
 });
 void test('inventory carries each merge time', async () => {
   const client = fixture({request: async () => ({total_count: 1, items: [{number: 7, pull_request: {merged_at: times.merged}}]})});
