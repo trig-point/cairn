@@ -76,7 +76,7 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
 Older tickets of the project, checked against the code on Dec 22 and placed in this order: first what loses a prompt or the reader's place, then what reads wrong, then what is new.
 
 - [ ] 5.1 Deliver a prompt that was sent while its machine was offline (CAI-3553)
-  The prompt names the lane's run from before the reconnect, and the lookup refuses the new one. Tests: a prompt sent during the gap arrives once after the reconnect; a lane that was restarted meanwhile still refuses it.
+  The prompt names the lane's run from before the reconnect, and the lookup refuses the new one. The host follows the old run to the new one when both have the same terminal and same session. Tests: a prompt sent during the gap arrives once after the reconnect; a session in a new terminal, another session in the same terminal and a session in two panes still refuse it, and so does a lane restarted after the reconnect.
 - [ ] 5.2 Keep the reader's place when an older page of messages loads (CAI-2215)
   The cause is not proven; a long history in a real browser comes first. Tests: the message being read stays where it was; one scroll to the top loads one page.
 - [ ] 5.3 Hide a typed /compact like the other slash command records (CAI-2216)
