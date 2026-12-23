@@ -117,7 +117,7 @@ async function world(context: TestContext, { screen = TRUST_SCREEN, feedScreen =
     restartSidecar: () => { watcher.close(); feed.close(); ({ lanes, parents, feed, reader } = connect()); watcher = start(); },
     removeMachine: (nodeId: string) => { departed.add(nodeId); watcher.removeMachine(nodeId); },
     /** A complete list from the other machine. */
-    listParent: () => parents.emit(agentList([orchestrator])),
+    listParent: (agents: readonly RawAgentSnapshot[] = [orchestrator]) => parents.emit(agentList(agents)),
     /** Runs the clock, then lets the screen read settle. */
     async pass(milliseconds: number) {
       clock.advance(milliseconds);
@@ -692,6 +692,36 @@ void test("a parent that cannot be judged yet gets the notice once, from the lis
   live.listParent();
   await live.pass(0);
   assert.deepEqual(live.notices, [NOTICE]);
+});
+
+void test("a parent away for its restart gets the notice once, in its new session", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  live.briefLost("started-not-delivered");
+  live.listParent([]);
+  answer(live);
+  await live.pass(0);
+  assert.deepEqual(live.notices, []);
+  const restarted = rawAgent("orch", { role: "orchestrator", agent_session: session("session-restarted") });
+  live.listParent([restarted]);
+  await live.pass(0);
+  live.listParent([restarted]);
+  await live.pass(0);
+  assert.deepEqual(live.notices, [["session-restarted", NOTICE[1]]]);
+});
+
+void test("a lane that never had a parent gets no notice", async context => {
+  const live = await world(context);
+  const orphan = { parent_node: undefined, parent_name: undefined };
+  live.list(stuck(orphan));
+  live.briefLost("started-not-delivered");
+  live.show(CLAUDE_EMPTY_PROMPT_SCREEN);
+  for (const list of [1, 2, 3]) {
+    live.list({ ...answered, ...orphan });
+    live.listParent();
+    await live.pass(30_000);
+    assert.deepEqual(live.notices, [], `list ${list}`);
+  }
 });
 
 void test("a lane first seen ready because Herdr calls it done gets no notice", async context => {

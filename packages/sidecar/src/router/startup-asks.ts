@@ -470,13 +470,14 @@ export class StartupAsks {
     }
   }
 
-  /** Who to tell, from what is true now. A lane with no parent is settled; anything unproven stays owed. */
+  /**
+   * Who to tell, from what is true now. No parent settles nothing, because a restarting parent reads as none for seconds.
+   */
   private owedTo(terminal: string, start: Start) {
     if (this.closed || this.starts.get(terminal) !== start || start.brief !== "started-not-delivered" || start.worked || start.noticed) return;
     const row = this.options.feed.agentsOn(start.nodeId).get(start.row.agentId);
     if (row === undefined || !ready(row)) return;
     const parent = LaneFinishedNotices.parentOf(this.options.feed, row);
-    if (parent.kind === "none") start.noticed = true;
     return parent.kind === "found" ? { row, target: parent.target } : undefined;
   }
 
