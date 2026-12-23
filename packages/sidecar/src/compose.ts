@@ -928,6 +928,7 @@ async function composeStartedSidecar(
   const gatewayKeys = composeGatewayKeys({
     ...await composeGatewayCleanupStatus(statePath, config.modelRelay?.gatewayNodeId, sidecarIncarnation, fleetStateReadable, diagnostics),
     gatewayNodeId: config.modelRelay?.gatewayNodeId,
+    balancers: config.modelRelay?.balancers,
     uplinkConfigured: configuredUplink !== undefined,
     fleetStateReadable,
     authority: () => machineAuthority,
@@ -1718,6 +1719,7 @@ async function composeStartedSidecar(
       gateway: fleetModelGateway.modelGatewayFor,
       gatewayEvidence: (nodeId, gateway) => uplink?.gatewayHealthFor(nodeId, admittedGeneration(nodeId), gateway),
     }),
+    readGatewayKeyFailures: () => gatewayKeys?.failures(),
     readReviewCredentials: () => fleetReviewCredentials(
       new Set([hostNodeId, ...machineRegistry.admittedGenerations().keys()]),
       nodeId => uplink?.reviewCredentialsFor(nodeId, admittedGeneration(nodeId)),

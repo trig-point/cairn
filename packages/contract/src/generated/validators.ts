@@ -51,6 +51,12 @@ export const fleetHealthSnapshotSchema = zod.object({
     "ageMs": zod.number().int().min(0).max(2147483647),
     "expiresInMs": zod.number().int().min(0).max(2147483647),
   }).strip()).optional(),
+  "gatewayKeyFailures": zod.array(zod.object({
+    "nodeId": zod.string().min(1),
+    "balancer": zod.enum(["claude", "codex", "gemini"]),
+    "reason": zod.enum(["no-answer", "unavailable", "container-unreachable", "container-mismatch", "store-unreadable", "delete-unconfirmed", "key-left"]),
+    "removedNodeIds": zod.array(zod.string().min(1)),
+  }).strip()).optional(),
   "agentReportDiagnostics": zod.array(zod.object({
     "nodeId": zod.string().min(1),
     "agentKind": zod.enum(["claude", "codex", "muse", "gemini"]),

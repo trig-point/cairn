@@ -121,6 +121,13 @@ type GatewayCleanupDetails = Readonly<{
 export type GatewayBalancerListing =
   | Readonly<{ available: true; keys: readonly GatewayListedKey[]; foreign?: readonly string[] } & GatewayCleanupDetails>
   | Readonly<{ available: false } & GatewayCleanupDetails>;
+/** Why a balancer's keys cannot be managed, as Fleet Health reports it. */
+export const GATEWAY_KEY_FAILURE_REASONS = [
+  "no-answer", "unavailable", "container-unreachable", "container-mismatch", "store-unreadable", "delete-unconfirmed",
+  // The balancer answers, and a removed machine's key is still there.
+  "key-left",
+] as const;
+
 /** Each served balancer's Cairn keys after the cleanup; a balancer not served is absent. */
 export type GatewayKeysReconcileActionResult = Readonly<{
   expected?: readonly ModelBalancerId[];

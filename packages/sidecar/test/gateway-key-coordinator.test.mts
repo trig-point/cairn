@@ -140,6 +140,70 @@ void test("a key one balancer does not accept, or that is not the machine's, is 
   }
 });
 
+const UNREADABLE = { available: false, failure: "store-unreadable" } as const;
+const listedKey = (nodeId: string) => ({ nodeId, fingerprint: fingerprintOf(OLD), accepted: true });
+
+/** Runs the next regular pass, one interval later. */
+async function nextPass(timer: SteppedTimer): Promise<void> {
+  timer.fireNext();
+  await turns();
+}
+
+void test("a balancer that keeps failing is shown after two pass intervals, and a good pass clears it", options, async () => {
+  const { keys, fleet, timer } = rig();
+  const healthy = fleet.listing;
+  fleet.listing = { ...healthy, codex: { available: false, failure: "container-mismatch" } };
+  for (let extra = 0; extra < 4; extra += 1) {
+    keys.requestPass();
+    await turns();
+  }
+  assert.deepEqual(keys.failures(), [], "several passes at once");
+  await nextPass(timer);
+  assert.deepEqual(keys.failures(), [], "one interval");
+  await nextPass(timer);
+  assert.deepEqual(keys.failures(), [{ nodeId: "gateway", balancer: "codex", reason: "container-mismatch", removedNodeIds: [] }]);
+  fleet.listing = healthy;
+  keys.requestPass();
+  await turns();
+  assert.deepEqual(keys.failures(), []);
+  keys.stop();
+});
+
+void test("a removed machine's key is named, also after the balancer stops listing, with no fingerprint", options, async () => {
+  const { keys, fleet, timer } = rig();
+  fleet.listing = { claude: { available: true, keys: [] }, codex: { available: true, keys: [listedKey("beta")] } };
+  keys.requestPass();
+  await turns();
+  await nextPass(timer);
+  await nextPass(timer);
+  const left = { nodeId: "gateway", balancer: "codex", reason: "key-left", removedNodeIds: ["beta"] };
+  assert.deepEqual(keys.failures(), [left]);
+  // An unreadable balancer reports every machine ever removed, so those names prove nothing.
+  const longGone = { nodeId: "gamma", fingerprint: fingerprintOf(KEY), storeAbsent: false, liveRejected: false, reason: "unavailable" } as const;
+  fleet.listing = { ...fleet.listing, codex: { ...UNREADABLE, cleanup: [longGone] } };
+  await nextPass(timer);
+  const failures = keys.failures();
+  assert.deepEqual(failures, [{ ...left, reason: "store-unreadable" }]);
+  assert.ok(!JSON.stringify(failures).includes(fingerprintOf(OLD).slice(0, 12)));
+  keys.stop();
+});
+
+void test("a gateway machine that does not answer fails every expected balancer, and an unknown one is not fine", options, async () => {
+  for (const balancers of [["claude", "codex"], undefined] as const) {
+    const timer = new SteppedTimer();
+    const keys = new GatewayKeyCoordinator({
+      gatewayNodeId: "gateway", balancers, dispatch: () => Promise.resolve({ kind: "failed", reason: "offline" }),
+      admittedNodeIds: () => ["gateway"], isReady: () => true, timer, onDiagnostic: () => undefined,
+    });
+    keys.requestPass();
+    await turns();
+    await nextPass(timer);
+    await nextPass(timer);
+    assert.deepEqual(keys.failures(), balancers?.map((balancer) => ({ nodeId: "gateway", balancer, reason: "no-answer", removedNodeIds: [] })));
+    keys.stop();
+  }
+});
+
 void test("an unsafe key file is reported and never replaced", options, async () => {
   const { keys, fleet, diagnostics } = rig();
   keys.helloReceived("alpha", { state: "unsafe" });

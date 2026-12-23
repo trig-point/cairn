@@ -7,7 +7,9 @@ import type {
   GatewayKeyStoreActionResult,
   GatewayKeysReconcileActionResult,
   GatewayCleanupPass,
+  ModelBalancerId,
 } from "@cairn/contract/fleet";
+import { GatewayKeyFailures, type GatewayKeyFailure } from "./failures.ts";
 
 /*
  * Gateway key contract (CAI-2412). A key is known by its fingerprint, the SHA-256 of its value, and
@@ -60,6 +62,8 @@ export type GatewayKeyTimer = Readonly<{
 
 export type GatewayKeyCoordinatorOptions = Readonly<{
   gatewayNodeId: string;
+  /** The balancers this host is configured for, until the gateway machine first answers. */
+  balancers?: readonly ModelBalancerId[] | undefined;
   dispatch: GatewayKeyDispatch;
   /** The committed registry's admitted node ids, or undefined while it is not loaded. */
   admittedNodeIds(): readonly string[] | undefined;
@@ -73,11 +77,14 @@ export type GatewayKeyCoordinatorOptions = Readonly<{
 
 const PASS_INTERVAL_MILLISECONDS = 60_000;
 const ISSUE_INTERVAL_MILLISECONDS = 60_000;
+// Two intervals are three regular passes, which a restarting balancer does not fail through.
+const LASTING_FAILURE_MILLISECONDS = 2 * PASS_INTERVAL_MILLISECONDS;
 
 /** Reconciles admitted machines against the legacy balancers and Gemini. */
 export class GatewayKeyCoordinator {
   readonly #options: GatewayKeyCoordinatorOptions;
   readonly #reports = new Map<string, GatewayKeyReport>();
+  readonly #failures: GatewayKeyFailures;
   readonly #issuing = new Set<string>();
   readonly #lastIssue = new Map<string, number>();
   readonly #geminiIssuing = new Set<string>();
@@ -89,6 +96,7 @@ export class GatewayKeyCoordinator {
 
   public constructor(options: GatewayKeyCoordinatorOptions) {
     this.#options = options;
+    this.#failures = new GatewayKeyFailures(options.balancers ?? []);
     this.#armPeriodicPass();
   }
 
@@ -113,6 +121,11 @@ export class GatewayKeyCoordinator {
 
   public registryChanged(): void {
     this.requestPass();
+  }
+
+  /** The balancers that have failed long enough to show. */
+  public failures(): GatewayKeyFailure[] | undefined {
+    return this.#failures.lasting(this.#options.gatewayNodeId, this.#options.timer.now(), LASTING_FAILURE_MILLISECONDS);
   }
 
   public stop(): void {
@@ -157,12 +170,17 @@ export class GatewayKeyCoordinator {
       return;
     }
     for (const nodeId of this.#lastGeminiIssue.keys()) if (!admitted.includes(nodeId)) this.#lastGeminiIssue.delete(nodeId);
-    if (!this.#options.isReady(gateway)) return;
+    if (!this.#options.isReady(gateway)) {
+      this.#failures.unanswered(admitted, this.#options.timer.now());
+      return;
+    }
     const listed = await this.#options.dispatch(gateway, "gateway.keys.reconcile", { admitted: [...admitted], ...(snapshot === undefined ? {} : { generation: snapshot.generation }) });
     if (listed.kind === "failed") {
       this.#options.onDiagnostic(`gateway key pass incomplete (${listed.reason}); the next pass retries`);
+      this.#failures.unanswered(admitted, this.#options.timer.now());
       return;
     }
+    this.#failures.answered(listed.result, admitted, this.#options.timer.now());
     if (snapshot !== undefined && !this.#stopped) {
       try { await this.#options.onPass?.({ ...snapshot, result: listed.result }); }
       catch (error) { this.#options.onDiagnostic(`Gateway cleanup status unavailable: ${String(error)}; restore sidecar state access`); }
