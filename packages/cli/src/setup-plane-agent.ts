@@ -276,16 +276,17 @@ function watchForBlock(plane: PlaneConnection, machine: string, name: string, sp
   const blocked = new AbortController();
   const stopped = new AbortController();
   let timer: unknown;
-  let spawned = false;
+  let agentId: string | undefined;
   let waits = false;
   const disarm = (): void => { if (timer !== undefined) clock.clear(timer); timer = undefined; };
   void plane.waitFor((message) => {
-    if (message.type === "agent.spawned") spawned ||= message.requestId === spawnId() && message.nodeId === machine && message.name === name;
+    if (message.type === "agent.spawned" && message.requestId === spawnId() && message.nodeId === machine && message.name === name) agentId = message.agentId;
     else if (message.type === "agent.state" && message.nodeId === machine && message.name === name) waits = waitsOnScreen(message);
     // A lost feed drops the machine's agents; the sidecar publishes them again when it returns.
     else if (message.type === "agent.feed.status" && message.nodeId === machine && message.status === "feed-unavailable") waits = false;
+    else if (message.type === "agent.gone" && message.agentId === agentId) waits = false;
     else return undefined;
-    if (spawned && waits) timer ??= clock.set(() => blocked.abort(), INPUT_READING_WAIT_MILLISECONDS);
+    if (agentId !== undefined && waits) timer ??= clock.set(() => blocked.abort(), INPUT_READING_WAIT_MILLISECONDS);
     else disarm();
     return undefined;
     // It only ever rejects: on stop, or on a lost connection, which the running stage reports itself.

@@ -342,19 +342,26 @@ void test("a block reported before the start is answered still closes the agent"
     assert.equal(result.reason, `${INPUT.machine} claude start: ${WAITS}`);
   }));
 
-void test("a feed lost after a block stops the count", SOCKET_TEST, async () =>
-  withOpenBrief({}, async ({ plane, pending, clock, armed, polling, heard, say, answer }) => {
+async function losesTheBlockedAgent(loss: ServerMessage, expected?: string): Promise<void> {
+  await withOpenBrief({}, async ({ plane, pending, clock, armed, polling, heard, say, answer }) => {
     await reached(polling, pending);
     say("blocked");
     await armed;
-    const lost = heard(message => message.type === "agent.feed.status" && message.status === "feed-unavailable");
-    plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-unavailable" });
+    const lost = heard(message => message.type === loss.type);
+    plane.broadcast(loss);
     await reached(lost, pending);
     clock.advance(BLOCK_WAIT);
     answer();
     const result = await pending;
-    assert.equal(result.ok, true, result.reason);
-  }));
+    assert.equal(result.reason, expected);
+  });
+}
+
+void test("a feed lost after a block stops the count", SOCKET_TEST, async () =>
+  losesTheBlockedAgent({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-unavailable" }));
+
+void test("an agent that leaves while blocked is not called waiting", SOCKET_TEST, async () =>
+  losesTheBlockedAgent(GONE, `${INPUT.machine} claude brief: Agent exited before replying.`));
 
 void test("a block that clears before the limit changes nothing", SOCKET_TEST, async () =>
   withOpenBrief({}, async ({ pending, clock, armed, polling, heard, say, answer }) => {
@@ -372,8 +379,11 @@ void test("a block that clears before the limit changes nothing", SOCKET_TEST, a
   }));
 
 void test("an agent that is only slow keeps its full time", SOCKET_TEST, async () =>
-  withOpenBrief({ readingAfterBrief: "running" }, async ({ pending, clock, polling, say, answer }) => {
+  withOpenBrief({ readingAfterBrief: "running" }, async ({ pending, clock, polling, heard, say, answer }) => {
     await reached(polling, pending);
+    const running = heard(message => message.type === "agent.state" && message.state === "running");
+    say("running");
+    await reached(running, pending);
     clock.advance(BLOCK_WAIT * 20);
     say("waiting");
     answer();
