@@ -16,6 +16,8 @@ import { startWebhooks, webhookGate } from "../src/webhooks.ts";
 import { WebhookStore } from "../src/webhook-store.ts";
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
 import { startTrackedWork } from "../src/tracked-work-refresh.ts";
+import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
+import { fakeLinear, issue } from "./tracked-work-linear-fake.mts";
 import { TEST_HANG_CEILING_MILLISECONDS, withTestDeadline } from "./helpers.mts";
 import { makeNonPrivate, privateTempDirectory } from "./private-file-fixtures.mts";
 
@@ -355,4 +357,44 @@ void test("CAI-5821: a signed delivery for a Settings connection gets 503 until 
     startupRead.resolve(undefined);
     await started.stop();
   }
+});
+
+void test("a signed delivery over loopback is answered, then its project is read early and its stored signal is gone, and a signal left by a stop is read after the restart", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const [secretPath, tokenPath, statePath] = ["signal.secret", "signal.key", "signal-state"].map((name) => join(directory, name)) as [string, string, string];
+  for (const path of [secretPath, tokenPath]) writeFileSync(path, SECRET, { mode: 0o600 });
+  const seeded = TrackedWorkStore.open(trackedWorkStorePath(statePath));
+  if (seeded.kind !== "opened") return assert.fail(seeded.kind);
+  seeded.store.register({ projectRef: { connectionId: "linear-work", externalId: "project-a" }, words: "Ship it", tier: "standard", doneCheck: { kind: "merged-prs" } });
+  seeded.store.close();
+  let offline = false;
+  const messages: string[] = [];
+  const optionsForPort = (port: number) => ({
+    config: { sidecar: { port: 18788, linear: { connections: { "linear-work": { tokenPath, reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 3_600 } } },
+      webhooks: { port, linear: { connectionId: "linear-work", organizationId: ORGANIZATION, secretPath } } }, modelRelay: { port: 18790 }, daemon: { nodeId: "host-node" } } as unknown as CairnConfig,
+    statePath, diagnostics: (message: unknown) => messages.push(String(message)), quota: new LinearQuota(() => new Date()),
+    fetchRequest: ((url: string, init: RequestInit) => offline ? Promise.reject(new Error("offline")) : fakeLinear({ issues: [issue("issue-1")] }).fetchRequest(url, init)) as typeof fetch,
+  });
+  const logged = async (pattern: RegExp) => { while (!messages.some((message) => pattern.test(message))) await new Promise<void>((resolve) => setImmediate(resolve)); };
+  const waiting = () => {
+    const store = WebhookStore.open(`${statePath}.webhooks`);
+    try { return store.pending().map(({ projectRef }) => projectRef.externalId); } finally { store.close(); }
+  };
+  const first = await startWithWebhookListener(optionsForPort);
+  try {
+    await logged(/project-a: read,/u);
+    assert.equal(await send(first.port, { body: JSON.stringify(issueEvent({ webhookTimestamp: Date.now() })) }), 200);
+    await logged(/project-a: read, .*, started by a webhook signal\.$/u);
+    assert.deepEqual(waiting(), []);
+    offline = true;
+    const second = { body: JSON.stringify(issueEvent({ webhookTimestamp: Date.now(), createdAt: "2026-12-07T19:59:58.000Z" })), deliveryId: "7b2d3f5a-9c8e-4d4b-8f3a-1b2c3d4e5f60" };
+    assert.equal(await send(first.port, second), 200);
+  } finally { await first.started.stop(); }
+  assert.deepEqual(waiting(), ["project-a"]);
+  offline = false;
+  messages.length = 0;
+  const restarted = await startWithWebhookListener(optionsForPort);
+  try {
+    await logged(/project-a: read,/u);
+    while (waiting().length > 0) await new Promise<void>((resolve) => setImmediate(resolve));
+  } finally { await restarted.started.stop(); }
 });
