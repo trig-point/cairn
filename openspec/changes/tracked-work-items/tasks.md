@@ -153,8 +153,14 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   A new command changes the ticket on the lane's record. The lane's parent, the director or the operator may use it, a lane never: the rule of `cairn lane stop`. Today the ticket is written once for each launch, so the board shows the lane idle on a Done ticket and no lane on the open one. An approach review comes before the build. Tests: the new ticket shows and the old one no longer claims the lane; a ticket that is not approved, or a lane of another orchestrator, is refused with nothing changed; a restart of the host keeps the new ticket.
 - [x] 6.31 Each agent session's Cairn MCP server lists only the tools its role needs (CAI-6703)
   Every session lists the director's two tools today and the host refuses the others. Each tool names its roles in one place, and a lane no longer lists the director's tools. It is a display rule: the host still checks every call. An approach review comes before the build. Tests: a lane lists no director tool; an unknown role keeps its tools; a tool without a role does not register; the host still refuses a call by the wrong role.
-- [ ] 6.32 A Codex session's own pane reaches Cairn's MCP server, also when Codex runs one shared server (CAI-6698)
-  Codex and Claude's background sessions get the pane of the session that started their shared process, so a Codex session has no pane ID for Cairn's tools yet. It follows 6.31, because one change at a time touches the MCP server. An approach review comes before the build. It lands before the first tool that acts for an orchestrator's session and cannot be undone. Tests: two sessions through one shared process each reach the host as their own pane; a session that cannot be told apart is refused by name.
+- [ ] 6.32 A Codex session that Cairn starts or resumes reaches Cairn's MCP server as its own pane, and one on Codex's shared server is refused by name (CAI-6698)
+  Whoever starts a session supplies its pane; a session ID cannot prove it. Cairn starts its Codex sessions with a process of their own and passes the pane. It follows 6.33, because one change at a time touches the MCP server. Tests: each session that Cairn started reaches the host as its own pane; a session on the shared server is refused by name; an existing registration keeps the user's settings.
+- [ ] 6.33 Cairn's MCP server refuses a Claude background session by name (CAI-6718)
+  Such a session has the pane of the session that started Claude's background process, so it can count as the director. Tests: a background session is refused and nothing is sent; a normal session in the same pane is accepted.
+- [ ] 6.34 `cairn director` refuses a session whose pane is not its own, by the same rule (CAI-6719)
+  Tests: a session on a shared process is refused and nothing is sent; a Codex session that Cairn started is accepted.
+- [ ] 6.35 OPS (no PR): on the operator's Windows host, the installed Cairn accepts the director and refuses a Claude background session (CAI-6720)
+  The first tool that cannot be undone waits for it.
   6.11 to 6.21, 6.24 and 6.27 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
@@ -271,7 +277,10 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.29", "ticket": "CAI-6670", "noPr": null, "dependsOn": ["6.4", "6.28"], "complexity": "judgment", "gate": "none" },
     { "task": "6.30", "ticket": "CAI-6677", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.31", "ticket": "CAI-6703", "noPr": null, "dependsOn": ["6.26"], "complexity": "judgment", "gate": "none" },
-    { "task": "6.32", "ticket": "CAI-6698", "noPr": null, "dependsOn": ["6.31"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.32", "ticket": "CAI-6698", "noPr": null, "dependsOn": ["6.31", "6.33"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.33", "ticket": "CAI-6718", "noPr": null, "dependsOn": ["6.31"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.34", "ticket": "CAI-6719", "noPr": null, "dependsOn": ["6.32", "6.33"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.35", "ticket": "CAI-6720", "noPr": "OPS", "dependsOn": ["6.33"], "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
