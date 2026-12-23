@@ -147,8 +147,10 @@ function taskShape(drawn: readonly MapTask[], links: readonly Link[], tasks: Rea
     ariaLabel: `Task ${task.task}${task.title === undefined ? "" : `, ${task.title}, ${MAP_STYLE.noTicket.toLowerCase()}`}${task.ticket === null ? "" : `, ${task.ticket}`}${task.elsewhere === undefined ? "" : `, ${task.elsewhere.owner}`}, ${state(task).label.toLowerCase()}${ticketState(task) === null ? "" : `, ${ticketState(task)}`}${task.warning === undefined ? "" : `, ${MAP_STYLE.stalled.label.toLowerCase()}: ${MAP_STYLE.stalledReason(task.warning)}`}${task.waitsFor === undefined ? "" : `, ${MAP_STYLE.waitsFor(task.waitsFor)}`}, ${MAP_STYLE.waveLabel(task.wave, task.part).toLowerCase()}`,
     column: task.wave,
     kind: "card",
-    chips: [{ text: state(task).label, tone: state(task).tone }, ...(task.title === undefined ? [] : [{ text: MAP_STYLE.noTicket, tone: "neutral" as const }]), ...(task.warning === undefined ? [] : [{ text: MAP_STYLE.stalled.label, tone: MAP_STYLE.stalled.tone, title: MAP_STYLE.stalledReason(task.warning) }]), ...(task.part === undefined ? [] : [{ text: MAP_STYLE.waveLabel(task.wave, task.part), tone: "neutral" as const }]),
+    chips: [{ text: state(task).label, tone: state(task).tone }, ...(task.warning === undefined ? [] : [{ text: MAP_STYLE.stalled.label, tone: MAP_STYLE.stalled.tone, title: MAP_STYLE.stalledReason(task.warning) }]), ...(task.part === undefined ? [] : [{ text: MAP_STYLE.waveLabel(task.wave, task.part), tone: "neutral" as const }]),
       ...[ticketState(task)].flatMap((text) => (text === null ? [] : [{ text, tone: "neutral" as const, title: text }])),
+      // Titled, so the map cuts it before it cuts a chip the card had without it.
+      ...(task.title === undefined ? [] : [{ text: MAP_STYLE.noTicket, tone: "neutral" as const, title: MAP_STYLE.noTicket }]),
       // Last, because the map cuts the last chip to the card's width; the full text is its title.
       ...(task.waitsFor === undefined ? [] : [{ text: MAP_STYLE.waitsFor(task.waitsFor), tone: "neutral" as const, title: MAP_STYLE.waitsFor(task.waitsFor) }])],
     ...(neighbors.has(task.task) ? { muted: true } : {}),

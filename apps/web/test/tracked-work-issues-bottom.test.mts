@@ -215,5 +215,5 @@ void test("CAI-6174: a task with no ticket reads No ticket in every Issues list,
   const only = (...tasks: (typeof base)[]): ProjectDetail => ({ ...worst, members: [], taskMapping: [], assignments: [], keel: { ...worst.keel!, tasks } });
   assert.match(text(sections.OtherOpenIssues, { detail: only(task("1.1", "ready", null), task("1.2", "ready")) }), / 1\.1 Title 1\.1 No ticket No lane 1\.2 Title 1\.2 No lane /u);
   assert.match(text(sections.CompletedIssues, { detail: only(task("1.1", "done", null), task("1.2", "done")) }), / 1\.1 Title 1\.1 No ticket 1\.2 Title 1\.2 $/u);
-  assert.match(text(sections.BlockedBy, { detail: only(task("1.1", "waiting", null), task("1.2", "waiting")) }), / 1\.1 Title 1\.1 No ticket 1\.2 Title 1\.2 /u);
+  assert.match(text(sections.BlockedBy, { detail: only(task("1.1", "waiting", null), task("1.2", "waiting")) }), / 1\.1 Title 1\.1 No ticket 1\.2 Title 1\.2 $/u);
 });

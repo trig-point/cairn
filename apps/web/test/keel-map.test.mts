@@ -124,4 +124,6 @@ void test("CAI-6174: a task the page says has no ticket shows its title and No t
     ["2.5 EXT-3 · External", undefined, ["Done"], "Task 2.5, EXT-3, External, done"],
   ]);
   assert.deepEqual([...map.targets.keys()], ["task:2.5"]);
+  const split = mapKeel({ criticalPath: [], tasks: [{ ...tasks[0]!, dependsOn: [] }, { ...tasks[0]!, task: "2.6", state: "waiting", part: "A", waitsFor: "a reply", dependsOn: ["2.3"] }] }, { kind: "section", section: tasks[0]!.section.id });
+  assert.deepEqual(split.nodes[1]?.chips?.map((chip) => [chip.text, chip.title]), [["Waiting", undefined], ["Wave 1A", undefined], ["No ticket", "No ticket"], ["Waits for: a reply", "Waits for: a reply"]]);
 });
