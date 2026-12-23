@@ -10,16 +10,24 @@ export class GatewayKeyFailures {
   // Kept past a balancer that stops answering: its own report then lists every machine ever removed.
   readonly #held = new Map<ModelBalancerId, readonly string[]>();
   #expected: readonly ModelBalancerId[];
+  #checked = false;
 
   public constructor(configured: readonly ModelBalancerId[]) {
     this.#expected = configured;
   }
 
+  /** A pass that judged nothing. A running failure keeps its start time for the next one. */
+  public skipped(): void {
+    this.#checked = false;
+  }
+
   public unanswered(admitted: readonly string[], now: number): void {
+    this.#checked = true;
     for (const balancer of this.#expected) this.#record(balancer, "no-answer", admitted, now);
   }
 
   public answered(result: GatewayKeysReconcileActionResult, admitted: readonly string[], now: number): void {
+    this.#checked = true;
     this.#expected = result.expected ?? (["claude", "codex", "gemini"] as const).filter((balancer) => result[balancer] !== undefined);
     for (const balancer of this.#failing.keys()) if (!this.#expected.includes(balancer)) this.#failing.delete(balancer);
     for (const balancer of this.#expected) {
@@ -30,9 +38,9 @@ export class GatewayKeyFailures {
     }
   }
 
-  /** Undefined while no balancer is known, so that "not checked" never reads as "fine". */
+  /** Undefined while nothing is checked, so that "not checked" never reads as "fine". */
   public lasting(gatewayNodeId: string, now: number, forMilliseconds: number): GatewayKeyFailure[] | undefined {
-    if (this.#expected.length === 0) return undefined;
+    if (!this.#checked || this.#expected.length === 0) return undefined;
     return [...this.#failing]
       .filter(([, failing]) => now - failing.since >= forMilliseconds)
       .map(([balancer, { reason, removedNodeIds }]) => ({ nodeId: gatewayNodeId, balancer, reason, removedNodeIds }));

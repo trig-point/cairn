@@ -167,6 +167,7 @@ export class GatewayKeyCoordinator {
     // A registry that is unread, empty or missing the gateway itself would read as "delete everything".
     if (admitted === undefined || !admitted.includes(gateway)) {
       this.#options.onDiagnostic("gateway key pass skipped: the registry does not name the gateway machine");
+      this.#failures.skipped();
       return;
     }
     for (const nodeId of this.#lastGeminiIssue.keys()) if (!admitted.includes(nodeId)) this.#lastGeminiIssue.delete(nodeId);

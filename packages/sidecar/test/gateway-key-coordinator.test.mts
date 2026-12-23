@@ -82,13 +82,14 @@ class ScriptedFleet {
 
 type Rig = Readonly<{ keys: GatewayKeyCoordinator; fleet: ScriptedFleet; timer: SteppedTimer; diagnostics: string[]; admitted: string[] }>;
 
-function rig(): Rig {
+function rig(balancers?: readonly ("claude" | "codex")[]): Rig {
   const fleet = new ScriptedFleet();
   const timer = new SteppedTimer();
   const diagnostics: string[] = [];
   const admitted = ["gateway", "alpha"];
   const keys = new GatewayKeyCoordinator({
     gatewayNodeId: "gateway",
+    balancers,
     dispatch: fleet.dispatch,
     admittedNodeIds: () => admitted,
     isReady: () => true,
@@ -202,6 +203,24 @@ void test("a gateway machine that does not answer fails every expected balancer,
     assert.deepEqual(keys.failures(), balancers?.map((balancer) => ({ nodeId: "gateway", balancer, reason: "no-answer", removedNodeIds: [] })));
     keys.stop();
   }
+});
+
+void test("no list is given before a pass or after a skipped one, and a running failure keeps its start", options, async () => {
+  const { keys, fleet, timer, admitted } = rig(["claude", "codex"]);
+  assert.equal(keys.failures(), undefined, "before the first pass");
+  fleet.listing = { ...fleet.listing, codex: UNREADABLE };
+  keys.requestPass();
+  await turns();
+  assert.deepEqual(keys.failures(), []);
+  await nextPass(timer);
+  admitted.splice(admitted.indexOf("gateway"), 1);
+  await nextPass(timer);
+  assert.equal(keys.failures(), undefined, "after a skipped pass");
+  admitted.push("gateway");
+  keys.requestPass();
+  await turns();
+  assert.deepEqual(keys.failures(), [{ nodeId: "gateway", balancer: "codex", reason: "store-unreadable", removedNodeIds: [] }]);
+  keys.stop();
 });
 
 void test("an unsafe key file is reported and never replaced", options, async () => {
