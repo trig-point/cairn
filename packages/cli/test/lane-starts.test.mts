@@ -10,6 +10,7 @@ const reservation = { name: "web-orch", kind: "codex", phase: "start" } as const
 
 void test("lane starts lists IDs accepted by clear and reports an empty list after clearing", () => withSharedPowerShell(async () => {
   const staleId = randomUUID();
+  const heldId = randomUUID();
   let stale = true;
   const { runCli, callCli, close } = await startLaneStartFixture({
     startManagement: message => {
@@ -17,7 +18,8 @@ void test("lane starts lists IDs accepted by clear and reports an empty list aft
       assert.equal(nodeId, "member");
       if (message.type === "agent.spawn.stuck.list") return {
         type: "agent.spawn.stuck.listed", nodeId, requestId,
-        starts: stale ? [{ startAttemptId: staleId, name: reservation.name }] : [],
+        starts: stale ? [{ startAttemptId: staleId, name: reservation.name },
+          { startAttemptId: heldId, name: "director", held: true }] : [],
       };
       const { startAttemptId, confirmed, confirmationToken, checkPane } = message;
       assert.equal(startAttemptId, staleId);
@@ -32,7 +34,7 @@ void test("lane starts lists IDs accepted by clear and reports an empty list aft
   try {
     const list = ["starts", "list", ...machine];
     const listed = await runCli([], list);
-    assert.deepEqual([listed.exit, listed.stdout.trim()], [0, `${staleId}  ${reservation.name}`], listed.stderr);
+    assert.deepEqual([listed.exit, listed.stdout.trim()], [0, `${staleId}  ${reservation.name}\n${heldId}  director  launch slot is still held`], listed.stderr);
     const cleared = await runCli([], ["starts", "clear", listed.stdout.trim().split(/\s+/u)[0]!, ...machine]);
     assert.deepEqual([cleared.exit, cleared.stdout.trim()], [0, "Start cleared"], cleared.stderr);
     assert.equal((await callCli([], list)).stdout.trim(), "No unresolved starts");

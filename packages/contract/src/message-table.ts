@@ -2994,6 +2994,7 @@ export const wireMessageTable = {
             paneId: { ...requiredIdentifier, optional: true },
             createdAt: { ...utcMillisecondTimestampField, optional: true },
             liveAt: { ...utcMillisecondTimestampField, optional: true },
+            held: { kind: "boolean", optional: true },
           },
         },
       },
