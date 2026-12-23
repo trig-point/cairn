@@ -47,7 +47,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - A new person waited 9 minutes in silence on Dec 22.
 - [x] 3.3 CAI-4986 `cairn setup check` can check one machine
   - A member's last step then starts no agents on other machines.
-- [ ] 3.4 CAI-3494 A passing setup check records no false lease warning
+- [x] 3.4 CAI-3494 A passing setup check records no false lease warning
 - [ ] 3.5 CAI-4589 A failed Mac install, setup or health stage shows its first error line in the run summary
 - [ ] 3.6 CAI-6705 An install says nothing about the corpus registration of an agent that is not installed (depends on: 3.1)
 

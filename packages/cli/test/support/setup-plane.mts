@@ -82,7 +82,7 @@ export async function startFakePlane(options: FakePlaneOptions): Promise<FakePla
   const peers: { socket: FakeSocket; reply: (message: ServerMessage) => void; ownerId: string }[] = [];
   const prompts: { message: Extract<ClientMessage, { type: "session.prompt" }>; peer: typeof peers[number] }[] = [];
   const handshakeHeaders: IncomingHttpHeaders[] = [];
-  const world: PlaneWorld = { spawnedName: "child-lane", briefRefusals: options.briefRefusals?.count ?? 0, briefAccepted: false, markerSent: false };
+  const world: PlaneWorld = { spawnedName: "child-lane", briefRefusals: options.briefRefusals?.count ?? 0, briefAccepted: false, markerSent: false, laneGone: false };
   server.on("connection", (socket, request) => {
     handshakeHeaders.push(request.headers);
     const reply = (message: ServerMessage): void => { socket.send(JSON.stringify(message)); };
@@ -141,7 +141,7 @@ function broadcastGrant(message: Extract<ClientMessage, { type: "session.prompt"
     nodeId: message.nodeId, sessionId: message.sessionId, ownerId, epoch, expiresAt: "2026-10-19T18:00:00.000Z" });
 }
 
-type PlaneWorld = { spawnedName: string; briefRefusals: number; briefAccepted: boolean; markerSent: boolean };
+type PlaneWorld = { spawnedName: string; briefRefusals: number; briefAccepted: boolean; markerSent: boolean; laneGone: boolean };
 
 function answer(message: ClientMessage, reply: (message: ServerMessage) => void,
   options: FakePlaneOptions, socket: FakeSocket, ownerId: string, world: PlaneWorld): void {
@@ -170,7 +170,7 @@ function answer(message: ClientMessage, reply: (message: ServerMessage) => void,
       return;
     case "agent.spawn":
       world.spawnedName = message.name;
-      world.briefAccepted = false; world.markerSent = false;
+      world.briefAccepted = false; world.markerSent = false; world.laneGone = false;
       answerSpawn(message, reply, options.spawn ?? "spawned", options.prompt === "text-only");
       return;
     case "lease.claim":
@@ -180,13 +180,13 @@ function answer(message: ClientMessage, reply: (message: ServerMessage) => void,
       answerPrompt(message, reply, options, socket, world);
       return;
     case "lease.release":
-      answerRelease(message, reply, options);
+      answerRelease(message, reply, options, world);
       return;
     case "transcript.read":
       answerTranscript(message, reply, options, world);
       return;
     case "agent.kill":
-      answerKill(message, reply, options);
+      answerKill(message, reply, options, world);
       return;
     case "pane.recent.read":
       if (options.readError === "absent") return;
@@ -214,9 +214,10 @@ function answerClaim(message: Extract<ClientMessage, { type: "lease.claim" }>,
 }
 
 function answerRelease(message: Extract<ClientMessage, { type: "lease.release" }>,
-  reply: (message: ServerMessage) => void, options: FakePlaneOptions): void {
+  reply: (message: ServerMessage) => void, options: FakePlaneOptions, world: PlaneWorld): void {
   const requestId = message.requestId;
-  if (requestId.startsWith("check-release")) {
+  // A departed agent's lease is already gone, so its release falls through to the refusal below.
+  if (requestId.startsWith("check-release") && !world.laneGone) {
     if (options.releaseError === "absent") return;
     if (options.releaseError) reply({ type: "error", requestId, code: "delivery-unconfirmed", message: "Lease release refused" });
     else reply({ type: "lease.released", requestId, sessionId: LANE_SESSION, epoch: message.epoch, reason: "released" });
@@ -241,7 +242,7 @@ function answerTranscript(message: Extract<ClientMessage, { type: "transcript.re
 }
 
 function answerKill(message: Extract<ClientMessage, { type: "agent.kill" }>,
-  reply: (message: ServerMessage) => void, options: FakePlaneOptions): void {
+  reply: (message: ServerMessage) => void, options: FakePlaneOptions, world: PlaneWorld): void {
   const { requestId, nodeId, agentId, occurrenceId, sessionId, paneId } = message;
   if (options.kill === "refused" || sessionId !== LANE_SESSION) {
     reply({ type: "error", requestId, code: "not-found", message: "Kill refused for session" });
@@ -253,7 +254,10 @@ function answerKill(message: Extract<ClientMessage, { type: "agent.kill" }>,
   if (options.kill === "stalled") {
     reply({ type: "agent.kill.stalled", requestId, nodeId, agentId, occurrenceId, sessionId, paneId,
       waitedMs: 1, evidence: "departure-timeout" });
-  } else reply({ type: "agent.gone", nodeId, agentId, occurrenceId, sessionId, paneId, reason: "pane-closed", ...options.goneIdentity });
+  } else {
+    world.laneGone = true;
+    reply({ type: "agent.gone", nodeId, agentId, occurrenceId, sessionId, paneId, reason: "pane-closed", ...options.goneIdentity });
+  }
 }
 
 function refuseBrief(message: Extract<ClientMessage, { type: "session.prompt" }>,
