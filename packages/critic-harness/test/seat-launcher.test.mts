@@ -693,10 +693,10 @@ void test("a CLI seat that cannot prepare its inputs names the step and the path
     reason: 'CLI review checkout or inputs could not be prepared: build the committed view at "bad:name"', usage: null });
 });
 
-const claudeFailed = (fields: Record<string, unknown> | undefined, code: number | null = 1) => {
+const claudeFailed = (fields: Record<string, unknown> | undefined, code: number | null = 1, diagnostic = "") => {
   const capture = captureSeatOutput("claude", "claude-sonnet-5-6", "");
   if (fields) capture.record(JSON.stringify({ type: "result", subtype: "success", is_error: true, ...fields }));
-  return capture.finish({ code, diagnostic: "", droppedRow: false });
+  return capture.finish({ code, diagnostic, droppedRow: false });
 };
 
 void test("a Claude seat at its account limit says so, with the reset time", () => {
@@ -705,6 +705,14 @@ void test("a Claude seat at its account limit says so, with the reset time", () 
     { status: "unavailable", reason: "Account limit is used up, resets 3am (America/New_York)" });
   assert.deepEqual(claudeFailed({ api_error_status: 429, result: "private request text, resets soon" }),
     { status: "unavailable", reason: "Account limit is used up" });
+  assert.deepEqual(claudeFailed({ api_error_status: 429, result: "Server is temporarily limiting requests (not your usage limit)" }),
+    { status: "harness_error", reason: "CLI seat reported a failure (API status 429)" });
+  for (const unread of ["You've hit your 5-hour limit\nresets 3am (America/New_York)", "You've hit your 5-hour limit · resets 3am (Private/Text)"]) {
+    assert.deepEqual(claudeFailed({ api_error_status: 429, result: unread }),
+      { status: "unavailable", reason: "Account limit is used up" }, unread);
+  }
+  assert.deepEqual(claudeFailed({ api_error_status: 429, result: "You've hit your weekly limit · resets Jan 2, 2027, 3pm (America/New_York)" }),
+    { status: "unavailable", reason: "Account limit is used up, resets Jan 2, 2027, 3pm (America/New_York)" });
 });
 
 void test("a Codex seat at its account limit gives the same reason as a Claude seat", () => {
@@ -728,6 +736,8 @@ void test("a Claude seat refused with 401 reports its login as unavailable", () 
 
 void test("an unknown Claude API failure names its status and none of its text", () => {
   assert.deepEqual(claudeFailed({ api_error_status: 529, result: "private request text" }),
+    { status: "harness_error", reason: "CLI seat reported a failure (API status 529)" });
+  assert.deepEqual(claudeFailed({ api_error_status: 529, result: "HTTP 401" }, 1, "HTTP 429"),
     { status: "harness_error", reason: "CLI seat reported a failure (API status 529)" });
 });
 
