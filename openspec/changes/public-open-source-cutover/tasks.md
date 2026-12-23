@@ -42,7 +42,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
   The scan skips text that only a merge commit adds, and passes when no commit was in its range. `pnpm secrets` runs a small script that reads merges too and fails on an empty range; no workflow file changes. Tests: a token added only in a merge fails; an empty range fails; a clean range passes with its count.
 - [ ] 2.22 On Windows, decide which gateway key a store leaves behind when it runs out of time before the rename
 - [ ] 2.23 On `windows-latest`, the connector's concurrent Corepack test waits for its child processes before it removes their folder
-- [ ] 2.24 On `windows-latest`, find why the corpus-core `judge-seats` test loses its Vitest worker, and end only the processes the test started
+- [x] 2.24 On `windows-latest`, find why the corpus-core `judge-seats` test loses its Vitest worker, and end only the processes the test started
 
 ## 3. Private replica install-ops migration
 
