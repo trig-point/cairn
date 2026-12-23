@@ -738,7 +738,6 @@ type LocalResumeAttempt = {
   priorLaunch?: AgentIdentityRecord;
   settings?: SavedLaunchSettings;
   permissionNotice?: "permission-defaulted" | "bypass-denied";
-  /** The conversation has a record, but no settings can be taken from it. */
   reply: (result: ConnectorActionReplyFrame) => void;
   settledUnwritten?: Promise<boolean>;
   identityUnconfirmed?: true;
