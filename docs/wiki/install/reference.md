@@ -238,7 +238,7 @@ have, as described above. Then add a Google API key on the gateway machine with
 `cairn model-gateway login gemini`. Upgrades keep it.
 
 To remove it, rerun the host install with `--overwrite` and a `--model-gateway-kinds` list
-without `gemini`. A gateway member then runs its own install again, after the host's.
+without `gemini`. A gateway member then runs its own install again, after the host install.
 
 Removing `gemini` deletes its container, its volume, your Google keys and Gemini access for every
 machine. If the removal stops partway, run the same install again to finish it. If it names

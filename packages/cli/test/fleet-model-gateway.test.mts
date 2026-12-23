@@ -199,7 +199,7 @@ void test("setup takes gemini from the installed config, and from an answers fil
     if (row.removal === "finished") assert.equal((await runInstall(flagInstall(TWO_KINDS, true), host.context)).status, "written", row.name);
     if (row.removal === "stopped") await stoppedInstall(host, TWO_KINDS, true);
     const file = row.file === undefined ? undefined : join(dirname(host.configPath), "answers-file.json");
-    if (file !== undefined) await writeConfigFileAtomically(file, JSON.stringify({ answers: setupAnswers(row.file), confirmed: true }), { replaceExisting: false },
+    if (file !== undefined && row.file !== undefined) await writeConfigFileAtomically(file, JSON.stringify({ answers: setupAnswers(row.file), confirmed: true }), { replaceExisting: false },
       process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations);
     await setupUpgrade(host, file === undefined ? [] : ["--answers", file]);
     assert.deepEqual(await installedKinds(host), row.expected, row.name);
