@@ -34,7 +34,8 @@ export function useRoleMenu(row: AgentRow): Readonly<{ submenu: RailRowSubmenu; 
     try {
       for (const ref of targets) await client.change(ref, role);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Role not saved");
+      const reason = error instanceof Error ? error.message : "Role not saved";
+      setNotice(reason);
     }
   };
   return {
