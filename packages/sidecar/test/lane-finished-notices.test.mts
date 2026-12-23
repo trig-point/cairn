@@ -216,6 +216,34 @@ void test("one of a session's two terminals goes while the other works on: its t
   }
 });
 
+void test("a turn missed while a partial list had only the session's other terminal, working, gives one notice", () => {
+  const live = world();
+  try {
+    const idle: Step = { agent_status: "idle", completion_seq: 10, state_change_seq: 10 };
+    live.laneSource.emit(agentList([{ ...lane, ...idle }, { ...otherTerminal, ...idle }]));
+    live.consumer.evictSessionlessRecords(LANE_NODE);
+    live.laneSource.emit(agentList([{ ...otherTerminal, ...busy }]));
+    live.laneSource.emit(agentList([{ ...lane, ...idle }, { ...otherTerminal, ...done(40) }]));
+    assert.deepEqual(live.texts(), [UNREPORTED.replace("agent-lane ", "agent-lane-two ")]);
+  } finally { live.close(); }
+});
+
+void test("the other terminal working does not end a finish held for this terminal's background shell, in either row order", () => {
+  for (const reversed of [false, true]) {
+    const live = world();
+    try {
+      const list = (first: Partial<RawAgentSnapshot>): void => {
+        const rows = [{ ...lane, ...first }, { ...otherTerminal, ...busy, claude_session_status: first.claude_session_status }];
+        live.laneSource.emit(agentList(reversed ? rows.toReversed() : rows));
+      };
+      list(busy); list({ ...done(40), ...inShell });
+      assert.deepEqual(live.texts(), [], `reversed: ${reversed}`);
+      list(done(40));
+      assert.deepEqual(live.texts(), [UNREPORTED], `reversed: ${reversed}`);
+    } finally { live.close(); }
+  }
+});
+
 void test("a turn ending while a partial list omits the session's other terminal sends one notice, for its own terminal", () => {
   const live = world();
   try {
@@ -1047,4 +1075,55 @@ void test("a lane seen idle or done between two prompts is told about the second
       assert.equal(live.texts().filter(sent => sent === PROMPT).length, 2, status);
     } finally { live.close(); }
   }
+});
+
+/** Puts the lane's saved row back under the session alone, as earlier sidecars saved it. */
+function keyBySession(path: string): void {
+  const database = new DatabaseSync(path);
+  try {
+    const changed = database.prepare("UPDATE agent SET agent_key = ? WHERE agent_key = ?").run(JSON.stringify(["session", "session-lane"]), savedKey("session-lane", "terminal-lane"));
+    assert.equal(changed.changes, 1);
+  } finally { database.close(); }
+}
+
+void test("a checkpoint keyed by session alone still gives one recovered notice, to the first terminal that lists it", (context) => {
+  for (const [name, others] of [["one terminal", []], ["two terminals", [{ ...otherTerminal, ...done(105) }]]] as const) {
+    const checkpoint = checkpointAt(context);
+    life(checkpoint, workingAtStop);
+    keyBySession(checkpoint.path);
+    assert.deepEqual(life(checkpoint, live => live.list(turn(105), {}, undefined, others)), [RECOVERED], name);
+    assert.equal(storedAgents(checkpoint.path).includes(LANE_ROW), true, name);
+  }
+});
+
+void test("a session resumed in a new terminal while the sidecar was down sends nothing until it finishes a turn there", (context) => {
+  const resumed = { terminal_id: "term-after-restart" };
+  const checkpoint = checkpointAt(context);
+  life(checkpoint, live => live.list(turn(100)));
+  assert.deepEqual(life(checkpoint, (live) => {
+    live.list(turn(105), resumed);
+    assert.deepEqual(live.texts(), []);
+    live.list({ agent_status: "working", state_change_seq: 106 }, resumed);
+    live.list(turn(107), resumed);
+  }), [UNREPORTED]);
+});
+
+void test("a restart of both the sidecar and Herdr sends nothing, and the next sidecar restart still recovers a finish", (context) => {
+  const checkpoint = checkpointAt(context);
+  const resumed = { terminal_id: "term-after-restart" };
+  life(checkpoint, live => live.list(turn(500)));
+  assert.deepEqual(life(checkpoint, (live) => {
+    live.list({ agent_status: "idle", state_change_seq: 1 }, resumed);
+    assert.deepEqual(live.texts(), []);
+    live.list({ agent_status: "working", state_change_seq: 2 }, resumed); live.list(turn(3), resumed);
+    live.list({ agent_status: "working", state_change_seq: 4 }, resumed);
+  }), [UNREPORTED]);
+  assert.deepEqual(life(checkpoint, live => live.list(turn(5), resumed)), [RECOVERED]);
+});
+
+void test("a second terminal closed while the sidecar was down is not read as a Herdr restart", (context) => {
+  const checkpoint = checkpointAt(context);
+  life(checkpoint, live => live.list(turn(100), {}, undefined, [{ ...otherTerminal, ...done(90) }, siblingDone(50)]));
+  assert.deepEqual(life(checkpoint, live => live.list(turn(100), {}, undefined, [siblingDone(120)])),
+    [RECOVERED.replace("agent-lane ", "agent-sibling ")]);
 });
