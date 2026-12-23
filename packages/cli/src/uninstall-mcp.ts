@@ -32,7 +32,7 @@ function field(value: unknown, key: string): unknown {
 }
 
 /** The entry, or nothing when the file or the entry is absent; throws when the file cannot be read or parsed. */
-async function registeredEntry(cli: AgentCli, file: string): Promise<unknown> {
+export async function registeredEntry(cli: AgentCli, file: string): Promise<unknown> {
   const text = await readOptionalText(file);
   if (text === undefined) return undefined;
   const servers = field(cli === "claude" ? JSON.parse(text) : parseToml(text), cli === "claude" ? "mcpServers" : "mcp_servers");

@@ -377,11 +377,15 @@ void test("a registration that cannot be read is named without failing, and a fa
 
 void test("an upgrade says nothing about an agent CLI that is not installed, and names one it cannot read or look up", { ...options, skip: process.platform === "win32" }, async context => {
   const unread = "codex MCP registration skipped, it could not be read: ";
-  for (const [label, codex, claudeEntry, printedLines] of [
-    ["not installed", undefined, false, []],
-    ["registered but its CLI is not found", undefined, true, []],
-    ["installed and unreadable", "process.exit(1);", false, [new RegExp(`^${unread}codex MCP read-back failed \\(exit 1\\)`, "u")]],
-    ["lookup failed", undefined, false, [new RegExp(`^${unread}.*lookup failed \\(exit 3\\)`, "u")]],
+  const absent = [new RegExp(`^${unread}.*did not find codex`, "u")];
+  for (const [label, codex, claudeEntry, codexConfig, printedLines] of [
+    ["not installed, no config folder", undefined, false, undefined, []],
+    ["not installed, config without the entry", undefined, false, '[mcp_servers.other]\ncommand = "node"\n', []],
+    ["not installed, config with the entry", undefined, false, '[mcp_servers.cairn-corpus]\ncommand = "synthetic-secret"\n', absent],
+    ["not installed, config unreadable", undefined, false, 'key = "synthetic-secret\n', absent],
+    ["registered but its CLI is not found", undefined, true, undefined, []],
+    ["installed and unreadable", "process.exit(1);", false, undefined, [new RegExp(`^${unread}codex MCP read-back failed \\(exit 1\\)`, "u")]],
+    ["lookup failed", undefined, false, undefined, [new RegExp(`^${unread}.*lookup failed \\(exit 3\\)`, "u")]],
   ] as const) {
     const { sample, selected, environment, state } = await registrationFixture("linux", "claude", NEW_POSIX);
     context.after(sample.cleanup);
@@ -390,13 +394,18 @@ void test("an upgrade says nothing about an agent CLI that is not installed, and
     const agent = await loginShellAgent(sample.home, "codex", codex ?? "");
     if (codex === undefined) await rm(agent.executable);
     if (label === "lookup failed") await writeFile(agent.environment.SHELL, "#!/bin/sh\nexit 3\n");
-    const scoped = { ...selected, environment: { ...selected.environment, ...agent.environment } };
+    if (codexConfig !== undefined) {
+      await mkdir(join(sample.home, ".codex"));
+      await writeFile(join(sample.home, ".codex", "config.toml"), codexConfig);
+    }
+    const scoped = { ...selected, environment: { ...selected.environment, ...agent.environment, CODEX_HOME: undefined } };
     const printed: string[] = [];
     const work = repointStaleMcpRegistrations(scoped, signal, undefined, line => { printed.push(line); });
     if (claudeEntry) await assert.rejects(work, { agents: ["claude"], message: /^claude MCP remove failed: .*did not find claude\nIt still names the earlier release\./u });
     else assert.deepEqual(await work, [], label);
     assert.equal(printed.length, printedLines.length, label);
     printedLines.forEach((line, index) => assert.match(printed[index]!, line, label));
+    assert.doesNotMatch(printed.join("\n"), /synthetic-secret/u, label);
   }
 });
 

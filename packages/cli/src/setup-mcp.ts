@@ -7,6 +7,7 @@ import { parseExistingConfig, resolveConfigFilePath, type ConfigEnvironment } fr
 import { readClaudeCorpusDefinition } from "./mcp-install.ts";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { claudeTarget, readRegistrationRecord } from "./mcp-registration-record.ts";
+import { configFile, registeredEntry } from "./uninstall-mcp.ts";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
 import { redactCommandText } from "./command-redaction.ts";
 import { createSetupCliResolver } from "./setup-command-runner.ts";
@@ -218,6 +219,14 @@ function readBackFailure(agent: Agent, left: Reading, print: (line: string) => v
     : `${agent} MCP read-back found no registration.`;
 }
 
+/** Whether Codex's own file holds, or may hold, the entry. The file can hold keys, so nothing from it is reported. */
+async function codexMayBeRegistered(context: McpContext): Promise<boolean> {
+  const environment: NodeJS.ProcessEnv = context.environment;
+  const home = context.platform === "win32" ? environment.USERPROFILE : environment.HOME;
+  if (home === undefined) return true;
+  return await registeredEntry("codex", configFile("codex", environment, home)).catch((error: unknown) => error) !== undefined;
+}
+
 type ClaudeSaved = Readonly<{ scope: "local" | "project" | "user"; registration: unknown } | { scope: "none" }>;
 /** Reads the saved entry Claude would resolve (local, then user, then project, as Claude Code 2.1.327 reports it) without starting the server. */
 async function claudeRegistration(context: McpContext): Promise<ClaudeSaved> {
@@ -335,7 +344,7 @@ export async function repointStaleMcpRegistrations(context: McpContext, signal: 
     // One agent's failure must not leave the other on the earlier release.
     try {
       const before = await inspect(context, signal);
-      if (before.check.state === "unknown" && before.uninstalled !== true) print(`${agent} MCP registration skipped, it could not be read: ${before.check.reason}`);
+      if (before.check.state === "unknown" && (before.uninstalled !== true || await codexMayBeRegistered(context))) print(`${agent} MCP registration skipped, it could not be read: ${before.check.reason}`);
       if (before.stale === undefined) continue;
       await apply(context, signal);
       const after = await inspect(context, signal);
