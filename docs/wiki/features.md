@@ -47,8 +47,9 @@ The composer under the terminal or chat sends a prompt to the agent.
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
 - On a touch screen, Terminal view adds a row of keys under the composer: `Esc`, `Tab`, `Ctrl`
-  (sticky), the arrow keys and `^C`, plus `⇧Tab` and a few shortcuts for Claude Code and Codex.
-  Swipe the row sideways to see them all.
+  (sticky), the arrow keys, `^C`, `^D`, `^U`, `^L`, `^R` and `Enter`, plus `⇧Tab` and a few
+  shortcuts for Claude Code and Codex. Swipe the row sideways to see them all; `Enter` stays put.
+  The row sits above the phone's keyboard while it is open.
 
 ## Operator asks and answers
 

@@ -1251,6 +1251,8 @@ function acknowledgedFields(
     ...(result.groupingStatus === undefined ? {} : { groupingStatus: result.groupingStatus }),
     ...(result.groupingReason === undefined ? {} : { groupingReason: result.groupingReason }),
     ...(result.trustSeeded === undefined ? {} : { trustSeeded: result.trustSeeded }),
+    ...(result.model === undefined ? {} : { model: result.model }),
+    ...(result.effort === undefined ? {} : { effort: result.effort }),
     ...identityFields(result, mintedId),
   };
 }
@@ -1349,10 +1351,11 @@ const PRE_START_REFUSAL_CODES: ReadonlySet<string> = new Set([
   ...AGENT_CLI_START_REFUSAL_CODES,
   "session-live",
   "session-not-found",
+  "resume-model-unknown",
   "reader-unavailable",
 ]);
 // Each needs its own short line, so the code travels with the failure.
-const RESUME_REFUSAL_CODES: ReadonlySet<string> = new Set(["session-live", "session-not-found"]);
+const RESUME_REFUSAL_CODES: ReadonlySet<string> = new Set(["session-live", "session-not-found", "resume-model-unknown"]);
 
 async function recheckSpawnWorkspace(recheck: SpawnRequester["recheckWorkspace"]): Promise<void> {
   try {

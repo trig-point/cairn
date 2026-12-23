@@ -95,6 +95,7 @@ export interface OccurrenceLocator {
     sessionId: string | null;
     agentStatus?: string;
   } | undefined;
+  occurrenceAfterReconnect?(nodeId: string, occurrenceId: string): string | undefined;
 }
 
 type LocatedOccurrence = NonNullable<ReturnType<OccurrenceLocator["locateOccurrence"]>>;
@@ -686,6 +687,11 @@ function terminalCharacterKey(character: string): string | undefined {
     case "\x1b": return "escape";
     case " ": return "space";
     case "+": return "plus";
+    // Herdr delivers nothing for these as raw characters, and refuses form feed.
+    case "\x04": return "ctrl+d";
+    case "\x0c": return "ctrl+l";
+    case "\x12": return "ctrl+r";
+    case "\x15": return "ctrl+u";
     default: return /^\p{White_Space}$/u.test(character) ? undefined : character;
   }
 }
@@ -1743,6 +1749,7 @@ export class SessionInputHandler {
     const noLongerAuthorized = this.#authorizeSessionInput(message, ownerId, prompt.current);
     if (noLongerAuthorized !== undefined) return noLongerAuthorized;
 
+    message = this.#promptAfterReconnect(message, prompt.sender);
     const session = this.#locateSessionPane(message.nodeId, message.sessionId, message.occurrenceId);
     if (session === undefined) {
       return sessionPaneNotFound(message);
@@ -2201,6 +2208,21 @@ export class SessionInputHandler {
     return occurrence?.sessionId === sessionId
       ? { paneId: occurrence.paneId, agentId: occurrence.agentId, occurrenceId }
       : undefined;
+  }
+
+  /**
+   * A reconnect gives every lane a new occurrence, so a prompt that names the old one follows it.
+   * An ask answer does not: it belongs to the exact occurrence that asked.
+   */
+  #promptAfterReconnect(
+    message: SessionInputMessage | SessionPromptMessage, sender: PromptSender | undefined,
+  ): SessionInputMessage | SessionPromptMessage {
+    const { nodeId, sessionId, occurrenceId } = message;
+    if (message.type !== "session.prompt" || occurrenceId === undefined || sender?.via === "ask"
+      || this.#locateSessionPane(nodeId, sessionId, occurrenceId) !== undefined) return message;
+    const current = this.#occurrenceLocator?.occurrenceAfterReconnect?.(nodeId, occurrenceId);
+    return current !== undefined && this.#locator.locate(nodeId, sessionId)?.occurrenceId === current
+      ? { ...message, occurrenceId: current } : message;
   }
 
   #inputStateReader(
