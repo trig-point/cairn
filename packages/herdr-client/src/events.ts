@@ -39,6 +39,21 @@ export function parseHerdrAgentAndPaneListResponses(
   });
 }
 
+export type ListedPane = Readonly<{ paneId: string; terminalId: string }>;
+
+/** Every pane of a pane.list response, or undefined if one lacks an ID: a partial list closes nothing. */
+export function parseHerdrListedPanes(input: unknown): readonly ListedPane[] | undefined {
+  const panes = asRecord(asRecord(input, "pane.list response").result, "pane.list result").panes;
+  if (!Array.isArray(panes)) return undefined;
+  const listed = panes.flatMap((value) => {
+    const pane = asOptionalRecord(value);
+    const paneId = pane?.pane_id;
+    const terminalId = pane?.terminal_id;
+    return typeof paneId === "string" && typeof terminalId === "string" ? [{ paneId, terminalId }] : [];
+  });
+  return listed.length === panes.length ? listed : undefined;
+}
+
 export function parseHerdrFeedEvent(input: unknown): RawFeedEvent | undefined {
   const responseRecord = asRecord(input, "herdr feed message");
   const resultRecord = asOptionalRecord(responseRecord.result);

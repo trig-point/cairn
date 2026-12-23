@@ -2004,7 +2004,7 @@ void test("managed resume recovery waits for a matching provider session across 
             await connector.stop();
           } finally {
             // Feed writes can still hold the identity store lock after the connector stops.
-            await Promise.all([agentIdentities.hintWriter.idle(), agentIdentities.processes?.writer.idle(), agentIdentities.processes?.rotations.idle()]);
+            await Promise.all([agentIdentities.hintWriter.idle(), agentIdentities.processes?.rotations.idle()]);
           }
         },
       };

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { closeSync, openSync, renameSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -1401,16 +1402,16 @@ void test("two resumes of one conversation at once start exactly one agent; the 
         if (++prepared === 2) bothPrepared.resolve();
         await bothPrepared.promise;
         return await relaunchAgentIdentity(path, request, {
-          renameFile: async (source, target) => {
-            if (blockedRename !== undefined) return await rename(source, target);
-            const reader = await open(target, "r");
+          renameFile: (source, target) => {
+            if (blockedRename !== undefined) return renameSync(source, target);
+            const reader = openSync(target, "r");
             try {
-              await rename(source, target);
+              renameSync(source, target);
             } catch (error) {
               blockedRename = { pane: request.launch.launchPaneId, error };
               throw error;
             } finally {
-              await reader.close();
+              closeSync(reader);
             }
           },
           wait: () => Promise.resolve(),

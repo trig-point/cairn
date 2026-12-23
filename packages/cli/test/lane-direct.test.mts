@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { readAgentIdentities, recordAgentIdentity, recordLaunchProcesses, registerAgentIdentity, type AgentIdentityRecord, type ProviderTuple } from "@cairn/connector";
+import { readAgentIdentities, recordAgentIdentity, registerAgentIdentity, rewriteIdentityHints, type AgentIdentityRecord, type ProviderTuple } from "@cairn/connector";
 import { HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
 import { runLaneDirectCommand } from "../src/lane-direct.ts";
 
@@ -171,7 +171,7 @@ void test("register writes a missing record and reuses a matching record", async
   const prior = first.records[0]!;
   await registerAgentIdentity(storePath, { ...prior, launchSettings }, []);
   assert.ok(prior.launchTerminalId);
-  await recordLaunchProcesses(storePath, [{
+  await rewriteIdentityHints(storePath, [{
     cairnAgentId: prior.cairnAgentId, tuple: prior.tuple, launchId: prior.launchId, launchTerminalId: prior.launchTerminalId, launchProcess,
   }]);
   assert.equal(await lane.register(), 0);
