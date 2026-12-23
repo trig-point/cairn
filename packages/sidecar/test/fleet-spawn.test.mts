@@ -1516,7 +1516,7 @@ void test("browser router accepts direct agent.spawn for gemini without reading 
 });
 
 void test("a pane closes while another agent's lease is held, and not while its own agent's is", async () => {
-  for (const [held, closes] of [["another-session", true], ["own-session", false]] as const) {
+  for (const [held, feedUp, closes] of [["another-session", true, true], ["own-session", true, false], ["another-session", false, false]] as const) {
     const harness = spawnHarness();
     const leases = new LeaseRegistry({ ttlMs: 60_000, schedule: () => () => undefined });
     harness.authority.observeLeases(leases);
@@ -1525,6 +1525,8 @@ void test("a pane closes while another agent's lease is held, and not while its 
     leases.claim({ nodeId: SPAWN_NODE_ID, sessionId: held }, "operator", "claim");
     harness.authority.fenceAcknowledged(SPAWN_NODE_ID, harness.currentLeg(), { type: "connector.fence.ack",
       fence: harness.authority.inspect(SPAWN_NODE_ID).fence, legId: "spawn-leg", daemonGeneration: 1 });
+    // A feed that is down has cleared its records, so finding none says nothing about the pane.
+    if (!feedUp) harness.feedGeneration.value = undefined;
     const close = harness.port.closePane(SPAWN_NODE_ID, pane, SPAWN_REQUESTER);
     if (closes) await close;
     else await assert.rejects(close, /not-authorized/u, held);

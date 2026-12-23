@@ -785,8 +785,9 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         throw new SpawnAdapterFailure(`ownership cannot be proven for pane ${entry.paneId}`, { dispatch: "not dispatched" });
       }
       sent = false;
+      const holderKeys = closing ? this.paneLeaseKeys(entry) : undefined;
       return this.#authority.dispatch(entry.nodeId, entry.caller, action, payload as never, {
-        deadline, mutation, ...(closing ? { holderKeys: this.paneLeaseKeys(entry) } : {}), ...(beforeSend === undefined ? {} : { beforeDispatch: beforeSend }),
+        deadline, mutation, ...(holderKeys === undefined ? {} : { holderKeys }), ...(beforeSend === undefined ? {} : { beforeDispatch: beforeSend }),
         onSent: (requestId) => { sent = true; onSent?.(requestId); },
       });
     };
@@ -1070,15 +1071,17 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     return this.#feedGenerationFor(watch.nodeId) === watch.entry.feedGeneration ? this.currentRecord(watch.nodeId, watch.entry.terminalId) : undefined;
   }
 
-  /** The feed's retained record for a terminal now: subscribing replays the retained records synchronously. */
-  /** Every lease key the pane's agent can be held on. A pane with no agent has none, so nothing can hold it. */
-  private paneLeaseKeys(entry: RemoteEntry): readonly string[] {
+  /** The lease keys of the pane's agent: none when it has no agent, undefined when the feed cannot say. */
+  private paneLeaseKeys(entry: RemoteEntry): readonly string[] | undefined {
+    const generation = this.#feedGenerationFor(entry.nodeId);
+    if (generation === undefined || generation !== entry.feedGeneration) return undefined;
     const observed = this.currentRecord(entry.nodeId, entry.terminalId);
     if (observed === undefined) return [];
     const sessionId = usableSessionId(observed.record);
     return [occurrenceLeaseKey(entry.nodeId, observed.occurrenceId).sessionId, ...(sessionId === undefined ? [] : [sessionId])];
   }
 
+  /** The feed's retained record for a terminal now: subscribing replays the retained records synchronously. */
   private currentRecord(nodeId: string, terminalId: string): RawRecordObservation | undefined {
     const rows: RawRecordObservation[] = [];
     let replaying = true;
