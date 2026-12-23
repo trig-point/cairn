@@ -18,8 +18,8 @@ class ReplyTooLarge extends Error {}
 
 /** The waits of `historyRetryDelays` in review-store's judge-round.ts, which owns them; importing it would add a dependency. */
 const BUSY_WAITS = [500, 1_000];
-/** How a busy review store words a refused read and a refused write. */
-const BUSY_STORE = ['"Review history lock is busy"', '"STORE_BUSY"'];
+/** How a busy review store words a refused read or write, quoted as it arrives in the reply. */
+const BUSY_STORE = '"Review history lock is busy"';
 
 class Busy extends Error {}
 
@@ -67,7 +67,7 @@ export function routeCall(paths: HistoryPaths, dispatch: Dispatch = requestLocal
       const text = reply.result.result.content.map(part => part.text).filter(part => typeof part === "string").join("\n");
       if (reply.result.result.isError) {
         const message = `${name}: ${text}`;
-        throw BUSY_STORE.some(wording => text.includes(wording)) ? new Busy(message) : new Error(message);
+        throw text.includes(BUSY_STORE) ? new Busy(message) : new Error(message);
       }
       if (!text) throw new Error(`${name}: empty result`);
       return JSON.parse(text) as unknown;

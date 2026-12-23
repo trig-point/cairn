@@ -91,8 +91,7 @@ void test('a failed repository read is asked once and fails every pull request o
   assert.equal(requests, 1);
 });
 void test('a busy refusal is retried after each wait and then fails with its reason', async () => {
-  const busy = [{kind: 'local-unavailable', reason: 'busy'}, answer({code: 'STORE_ERROR', message: 'Review history lock is busy'}, true),
-    answer({code: 'STORE_BUSY', message: 'Writer is held'}, true)];
+  const busy = [{kind: 'local-unavailable', reason: 'busy'}, answer({code: 'STORE_ERROR', message: 'Review history lock is busy'}, true)];
   for (const refusal of busy) {
     const waits: number[] = [];
     const wait = async (milliseconds: number) => { waits.push(milliseconds); };
@@ -100,10 +99,15 @@ void test('a busy refusal is retried after each wait and then fails with its rea
     assert.deepEqual(await routeCall(paths, (async () => replies.shift()) as never, wait)('review_query', {}), []);
     assert.deepEqual(waits.splice(0), [500]);
     let requests = 0;
-    await assert.rejects(routeCall(paths, (async () => { requests++; return refusal; }) as never, wait)('review_query', {}), /review_query: .*(busy|BUSY)/);
+    await assert.rejects(routeCall(paths, (async () => { requests++; return refusal; }) as never, wait)('review_query', {}), /review_query: .*busy/);
     assert.equal(requests, 3);
     assert.deepEqual(waits, [500, 1000]);
   }
+  const attempts: (string | undefined)[] = [];
+  const record = routeCall(paths, (async (_paths: unknown, operation: {operationId?: string}) => { attempts.push(operation.operationId); return busy[1]; }) as never, async () => {});
+  await assert.rejects(record('review_record', {...round}), /review_record: .*busy/);
+  assert.match(attempts[0] ?? '', /^bot-round-sweep:/);
+  assert.deepEqual(attempts, [attempts[0], attempts[0], attempts[0]]);
 });
 void test('a refusal that only mentions the word busy is not retried', async () => {
   let requests = 0;

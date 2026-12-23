@@ -374,3 +374,20 @@ void test("keeps a single transaction across table reads and closes abandoned it
   assert.throws(() => history.readTransaction(() => history.close()), { code: "invalid-use" });
   assert.equal(history.readRound("after")?.round.round_key, "after");
 });
+
+void test("a locked history answers busy to a query and to an open", (context) => {
+  const { history, writer, open } = fixture(context);
+  const exec = DatabaseSync.prototype.exec;
+  // The opener's timeout is fixed, so shorten it once the connection exists.
+  context.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+    exec.call(this, sql);
+    if (sql === "PRAGMA query_only = ON") exec.call(this, "PRAGMA busy_timeout = 5");
+  });
+  const reader = open();
+  writer.exec("BEGIN EXCLUSIVE");
+  const busy = { code: "busy", message: "Review history lock is busy" };
+  assert.throws(() => reader.queryRounds({}, "2026-01-01T00:00:00.000Z"), busy);
+  assert.throws(() => open(), busy);
+  assert.throws(() => readScorecardSnapshot({ databasePath: history, environment: {} }, {}), busy);
+  writer.exec("ROLLBACK");
+});
