@@ -860,7 +860,7 @@ const storedAccounts = (databasePath: string) => {
   } finally { database.close(); }
 };
 const readerAccounts = (reader: ReturnType<typeof openReviewHistory>, roundKey: string) => {
-  const rows = reader.queryRounds({ roundKey });
+  const rows = reader.queryRounds({ roundKey }, new Date().toISOString());
   assert.ok(Array.isArray(rows) && rows.length > 0);
   return rows.map(row => row.judgeState.latestRun).map(run => run && "account" in run ? run.account : "no field");
 };
@@ -898,10 +898,10 @@ void privateFixtureTest("a run judged without an account setting stores no accou
 
 void test("a judge with an account setting refuses a paid round before its handoff is checked, and still takes a skip", options, async context => {
   const hello = { type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: "gateway", fence: 0 } as const;
-  const socket = fakeSocket();
   const historyAsked = Promise.withResolvers<void>();
-  const send = socket.send;
-  socket.send = (text: string) => { send(text); if (text.includes("review-history")) historyAsked.resolve(); };
+  const base = fakeSocket();
+  const send = base.send;
+  const socket = Object.assign(base, { send: (text: string) => { send(text); if (text.includes("review-history")) historyAsked.resolve(); } });
   const connector = shutdownFixture({
     reviewHistory: { dataHostNodeId: "review-host" },
     feedSource: { nodeId: "gateway", subscribe(_listener, lifecycle) { lifecycle.open(1); return () => undefined; } },
