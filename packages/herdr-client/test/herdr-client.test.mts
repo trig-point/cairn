@@ -475,10 +475,12 @@ void test("a pane list gives each pane's folder, agent and session where Herdr l
   const restored = { pane_id: "w1:p1", terminal_id: "term_6634eaeabb34f1", cwd: "/work/one", agent_status: "unknown", agent_session: session };
   const running = { ...restored, pane_id: "w2:p1", terminal_id: "term_6634eadd29d391", agent: "claude" };
   const bare = { pane_id: "w3:p1", terminal_id: "term_6634eaeabcb5e2", agent_status: "unknown" };
-  assert.deepEqual(parseHerdrListedPanes({ result: { panes: [restored, running, bare] } }), [
+  const odd = { pane_id: "w4:p1", terminal_id: "term_6634eaeabb99999", cwd: "", agent: 7, agent_session: { agent: "claude", kind: "id", source: "herdr:claude" } };
+  assert.deepEqual(parseHerdrListedPanes({ result: { panes: [restored, running, bare, odd] } }), [
     { paneId: "w1:p1", terminalId: "term_6634eaeabb34f1", cwd: "/work/one", session },
     { paneId: "w2:p1", terminalId: "term_6634eadd29d391", cwd: "/work/one", agent: "claude", session },
     { paneId: "w3:p1", terminalId: "term_6634eaeabcb5e2" },
+    { paneId: "w4:p1", terminalId: "term_6634eaeabb99999" },
   ]);
 });
 

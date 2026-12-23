@@ -50,13 +50,25 @@ export function parseHerdrListedPanes(input: unknown): readonly ListedPane[] | u
     const paneId = pane?.pane_id;
     const terminalId = pane?.terminal_id;
     if (typeof paneId !== "string" || typeof terminalId !== "string") return [];
-    const cwd = optionalString(pane?.cwd, "pane.list cwd");
-    const agent = optionalString(pane?.agent, "pane.list agent");
-    const session = parseAgentSession(pane?.agent_session);
+    const cwd = readableText(pane?.cwd);
+    const agent = readableText(pane?.agent);
+    const session = readableSession(pane?.agent_session);
     return [{ paneId, terminalId, ...(cwd === undefined ? {} : { cwd }), ...(agent === undefined ? {} : { agent }),
-      ...(session === null ? {} : { session }) }];
+      ...(session === undefined ? {} : { session }) }];
   });
   return listed.length === panes.length ? listed : undefined;
+}
+
+function readableText(input: unknown): string | undefined {
+  return typeof input === "string" && input.length > 0 ? input : undefined;
+}
+
+/** A pane fact that does not read is left out: throwing here would drop the machine's whole feed. */
+function readableSession(input: unknown): DaemonAgentSession | undefined {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return undefined;
+  const { source, agent, kind, value } = input as Record<string, unknown>;
+  if ([source, agent, kind].some((field) => readableText(field) === undefined) || typeof value !== "string") return undefined;
+  return parseAgentSession(input) ?? undefined;
 }
 
 export function parseHerdrFeedEvent(input: unknown): RawFeedEvent | undefined {
