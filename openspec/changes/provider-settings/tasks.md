@@ -40,15 +40,15 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 2.5 Later: qualify the folder that holds the provider policy (CAI-4767)
 
-  Read-only checks of the folder's storage and owner, for 2.2.
+  Starts with 2.2, when the operator wants to switch a provider off for the whole fleet. Read-only checks of the folder's storage and owner, for 2.2.
 
 - [ ] 2.6 Later: give jetragon a gateway owner account with a private folder (CAI-5247)
 
-  For 2.3 only. That a lane can make itself administrator is a separate gap, in CAI-6631 (project "Security: secrets and agent access"). It comes first.
+  Starts when 9.1 shows that Cairn needs a key store of its own. For 2.3 only. That a lane can make itself administrator is a separate gap, in CAI-6631 (project "Security: secrets and agent access"). It comes first.
 
 - [ ] 2.7 Later: hold shared service tokens on the host and serve them to named machines or crews (CAI-5238)
 
-  The operator asked for the ticket on Dec 3, 2026, and not for the build.
+  The operator asked for the ticket on Dec 3, 2026, and not for the build. Starts when the operator asks for it.
 
 ## 3. Adapter and managed admission
 
@@ -166,7 +166,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 4.29 Member install makes the gateway Codex's default on the machine (CAI-5461)
 
-  Covers a Codex that Cairn did not start. Its approach gate of Dec 8, 2026 assumed a key command that CAI-5609 removed since, so it needs a new gate.
+  Starts after 4.22, which changes the same installer. Covers a Codex that Cairn did not start. Its approach gate of Dec 8, 2026 assumed a key command that CAI-5609 removed since, so it needs a new gate.
 
 - [ ] 4.30 Later: the connector retries a stream that the relay refused before any bytes went upstream (CAI-4852)
 
@@ -182,11 +182,11 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 4.33 OPS (no PR): Claude and Codex started by hand on the M5 and the host Mac go through jetragon's gateway (CAI-2414)
 
-  jetragon, member-b and the M1 are shown. Credit Genie work on the host Mac keeps its own route.
+  Starts after 4.28 and 4.29, which change how a Claude or Codex started by hand reaches the gateway. jetragon, member-b and the M1 are shown. Credit Genie work on the host Mac keeps its own route.
 
 - [ ] 4.34 Later: a removal says so when it reaches another Docker engine than the one that holds the gateway's objects (CAI-6633)
 
-  Starts when a gateway machine changes its Docker engine, or with 4.32.
+  Starts when a gateway machine changes its Docker engine. 4.32 may be that change.
 
 ## 5. Muse lanes
 
@@ -218,7 +218,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 6.3 Register Antigravity during Windows setup (CAI-4673)
 
-  Reuse `agent-cli-lookup.ts` and the Limited-task lookup for verified Windows host and member paths. Record the chosen paths in install state. Tests: repeat apply, missing optional binary, wrong path and lookup under the actual service identities. Properties: none, Windows setup integration.
+  Starts when a Gemini lane on Windows fails because the service cannot find `agy`. The machine proofs of CAI-5720 show it; without such a failure this task is closed. Reuse `agent-cli-lookup.ts` and the Limited-task lookup for verified Windows host and member paths. Record the chosen paths in install state. Tests: repeat apply, missing optional binary, wrong path and lookup under the actual service identities. Properties: none, Windows setup integration.
 
 - [x] 6.3.1 Register Antigravity during macOS and Linux setup (CAI-5235)
 
@@ -226,7 +226,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 6.4 Bind Antigravity start and exact resume (CAI-4676, rescoped)
 
-  Read `agy --version` from the registered path, bind the observed full conversation ID and canonical workspace, and use `agy --conversation <id>` to resume. Capture the actual exe build after self-update and fresh-home color, terms and trust prompts. Tests: wrong executable, missing binary, malformed or changed version, observed binding, full ID and workspace, an unrecognized model stays unknown, and an Own-login resume keeps the original member, sign-in and workspace. Properties: resume can address only the observed conversation in its bound workspace.
+  Starts after 4.21, which changes the same code. Read `agy --version` from the registered path, bind the observed full conversation ID and canonical workspace, and use `agy --conversation <id>` to resume. Capture the actual exe build after self-update and fresh-home color, terms and trust prompts. Tests: wrong executable, missing binary, malformed or changed version, observed binding, full ID and workspace, an unrecognized model stays unknown, and an Own-login resume keeps the original member, sign-in and workspace. Properties: resume can address only the observed conversation in its bound workspace.
 
 - [ ] 6.5 Send an Antigravity lane's first prompt once, when it is ready (CAI-4678, rescoped)
 
@@ -238,7 +238,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 6.7 Later: only Cairn restores an Antigravity pane that ran on the gateway (CAI-5996)
 
-  Needed for 4.3.
+  Starts when somebody needs Antigravity lanes on the gateway. Needed for 4.3.
 
 - [ ] 6.8 Later: such a pane resumes only through a new marked launch, after Claude and Codex (CAI-6031)
 
@@ -284,23 +284,23 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 7.10 Later: local limits for assisted sign-in repairs (CAI-4373)
 
-  Task 3.2 of `fleet-agent-cli-sign-in`, which holds the details of 7.10 to 7.16.
+  Starts when signing the machines in by hand becomes a burden. Task 3.2 of `fleet-agent-cli-sign-in`, which holds the details of 7.10 to 7.16.
 
 - [ ] 7.11 Later: a direct connection between two machines for a sign-in (CAI-4374)
 
-  Task 4.1 there.
+  Starts together with 7.10. Task 4.1 there.
 
 - [ ] 7.12 Later: native sign-in on the M1 (CAI-4376)
 
-  Task 4.3 there. Also waits for CAI-4375.
+  Task 4.3 there. Starts after 7.20.
 
 - [ ] 7.13 Later: native sign-in on member-b (CAI-4377)
 
-  Task 4.4 there. Also waits for CAI-4375.
+  Task 4.4 there. Starts after 7.20.
 
 - [ ] 7.14 Later: local sign-in grants and the operator's approval (CAI-4378)
 
-  Task 4.5 there. Also waits for CAI-4375.
+  Task 4.5 there. Starts after 7.20.
 
 - [ ] 7.15 Later: run one approved sign-in attempt (CAI-4379)
 
@@ -316,7 +316,15 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 7.18 The connector reads the codex-lb accounts as that Viewer (CAI-4532)
 
-  Task 2.3 of `provider-account-usage`. Also waits for CAI-4531.
+  Task 2.3 of `provider-account-usage`. Starts after 7.17 and 7.19.
+
+- [ ] 7.19 The connector reads the Viewer's credential only from a file that its owner alone can read (CAI-4531)
+
+  Task 2.6 of `provider-account-usage`; the ticket is in the project "Security: secrets and agent access". Starts after 7.17, which fixes the format of that file.
+
+- [ ] 7.20 Later: keep the sign-in helper's rights away from lanes and review seats (CAI-4375)
+
+  Task 4.2 of `fleet-agent-cli-sign-in`; the ticket is in the same security project. Starts after 7.10 and 7.11.
 
 ## 9. Other OpenAI-compatible endpoints
 
@@ -374,7 +382,7 @@ Their numbers are not used again.
     { "task": "2.2", "ticket": "CAI-4759", "noPr": null, "dependsOn": ["2.5"], "complexity": "judgment", "gate": null },
     { "task": "2.3", "ticket": "CAI-5241", "noPr": null, "dependsOn": ["2.6", "9.1"], "complexity": "judgment", "gate": null },
     { "task": "2.5", "ticket": "CAI-4767", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
-    { "task": "2.6", "ticket": "CAI-5247", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.6", "ticket": "CAI-5247", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
     { "task": "2.7", "ticket": "CAI-5238", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-2695", "noPr": null, "dependsOn": ["2.2"], "complexity": "judgment", "gate": null },
     { "task": "3.2", "ticket": "CAI-4763", "noPr": null, "dependsOn": ["2.1", "2.2", "3.1"], "complexity": "judgment", "gate": null },
@@ -405,7 +413,7 @@ Their numbers are not used again.
     { "task": "4.30", "ticket": "CAI-4852", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
     { "task": "4.31", "ticket": "CAI-4912", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
     { "task": "4.32", "ticket": "CAI-5815", "noPr": null, "dependsOn": ["10.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.33", "ticket": "CAI-2414", "noPr": "OPS", "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.33", "ticket": "CAI-2414", "noPr": "OPS", "dependsOn": ["4.28", "4.29"], "complexity": "judgment", "gate": "none" },
     { "task": "4.34", "ticket": "CAI-6633", "noPr": null, "dependsOn": ["10.2"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
@@ -413,7 +421,7 @@ Their numbers are not used again.
     { "task": "5.5", "ticket": "CAI-4382", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
     { "task": "6.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "6.2", "ticket": "CAI-4770", "noPr": null, "dependsOn": ["6.1"], "complexity": "judgment", "gate": null },
-    { "task": "6.3", "ticket": "CAI-4673", "noPr": null, "dependsOn": ["4.21"], "complexity": "judgment", "gate": null },
+    { "task": "6.3", "ticket": "CAI-4673", "noPr": null, "dependsOn": ["6.2", "10.2"], "complexity": "judgment", "gate": null },
     { "task": "6.3.1", "ticket": "CAI-5235", "noPr": null, "dependsOn": ["6.1"], "complexity": "judgment", "gate": null },
     { "task": "6.4", "ticket": "CAI-4676", "noPr": null, "dependsOn": ["4.21", "6.6"], "complexity": "judgment", "gate": null },
     { "task": "6.5", "ticket": "CAI-4678", "noPr": null, "dependsOn": ["6.4"], "complexity": "standard", "gate": null },
@@ -431,13 +439,15 @@ Their numbers are not used again.
     { "task": "7.9", "ticket": "CAI-4465", "noPr": null, "dependsOn": ["9.2", "10.1"], "complexity": "judgment", "gate": "none" },
     { "task": "7.10", "ticket": "CAI-4373", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
     { "task": "7.11", "ticket": "CAI-4374", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.12", "ticket": "CAI-4376", "noPr": null, "dependsOn": ["7.10", "7.11"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.13", "ticket": "CAI-4377", "noPr": null, "dependsOn": ["7.10", "7.11"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.14", "ticket": "CAI-4378", "noPr": null, "dependsOn": ["7.10", "7.11"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.12", "ticket": "CAI-4376", "noPr": null, "dependsOn": ["7.20"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.13", "ticket": "CAI-4377", "noPr": null, "dependsOn": ["7.20"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.14", "ticket": "CAI-4378", "noPr": null, "dependsOn": ["7.20"], "complexity": "judgment", "gate": "none" },
     { "task": "7.15", "ticket": "CAI-4379", "noPr": null, "dependsOn": ["7.12", "7.13", "7.14"], "complexity": "judgment", "gate": "none" },
     { "task": "7.16", "ticket": "CAI-4380", "noPr": null, "dependsOn": ["7.15"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.17", "ticket": "CAI-4530", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.18", "ticket": "CAI-4532", "noPr": null, "dependsOn": ["7.17"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.17", "ticket": "CAI-4530", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "7.18", "ticket": "CAI-4532", "noPr": null, "dependsOn": ["7.17", "7.19"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.19", "ticket": "CAI-4531", "noPr": null, "dependsOn": ["7.17"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.20", "ticket": "CAI-4375", "noPr": null, "dependsOn": ["7.10", "7.11"], "complexity": "judgment", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
