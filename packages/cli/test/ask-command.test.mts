@@ -9,7 +9,7 @@ import { resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { runAskCommand } from "../src/ask-command.ts";
-import { openPlaneConnection, PlaneConnectionError, type OpenPlaneConnection } from "../src/setup-plane-client.ts";
+import { openPlaneConnection, PlaneConnectionError, type OpenPlaneConnection } from "@cairn/host-service/plane-client";
 import { SteppedAdmissionClock } from "./member-install-fixture.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 import { REMOTE_NODE, startFakePlane, type FakePlaneOptions } from "./support/setup-plane.mts";
