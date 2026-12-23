@@ -193,6 +193,14 @@ declare global {
   }
 }
 
+interface RailHarness {
+  readonly RailGroupsStore: typeof import("../src/features/fleet/state/railGroupsStore.ts").RailGroupsStore;
+  readonly RailGroupsContext: { readonly Provider: unknown };
+  readonly RailWithGroups: unknown;
+  readonly createElement: (type: unknown, props?: unknown, ...children: unknown[]) => unknown;
+  readonly createRoot: (container: HTMLElement) => { readonly render: (children: unknown) => void };
+}
+
 const id = (digit: string) => `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
 const [first, away, second, last] = [id("1"), id("2"), id("3"), id("4")];
 const laneOf = (laneId: string, name: string) => agent(laneId, name, { parentRef: { kind: "name", node: "mac", name: "web-orch" } });
@@ -214,15 +222,16 @@ async function openRail(context: BrowserContextOptions = {}): Promise<Page> {
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${origin}/`);
   await page.evaluate(async ({ origin, rows, machineFeeds, group }) => {
-    const harness = await import(`${origin}/rail-groups-browser-harness.js`);
-    const { RailRowMenu } = await import(`${origin}/src/features/fleet/components/RailRowMenu.tsx`);
+    const harness = await import(`${origin}/rail-groups-browser-harness.js`) as RailHarness;
+    const { RailRowMenu } = await import(`${origin}/src/features/fleet/components/RailRowMenu.tsx`) as
+      typeof import("../src/features/fleet/components/RailRowMenu.tsx");
     const sent: FleetRailGroupsRequestMessage[] = [];
     const opened: string[] = [];
     const store = new harness.RailGroupsStore(
       (text: string) => sent.push(JSON.parse(text) as FleetRailGroupsRequestMessage) > 0,
       () => ({ getItem: () => null, removeItem: () => undefined }),
     );
-    const root = harness.createRoot(document.getElementById("root"));
+    const root = harness.createRoot(document.getElementById("root")!);
     const show = (next: readonly AgentRow[]) => root.render(harness.createElement(harness.RailGroupsContext.Provider, { value: store },
       harness.createElement(harness.RailWithGroups, {
         rows: next,
