@@ -163,7 +163,10 @@ export function commitCount(checkout: string, commit: string, runGit = (args: re
   try {
     // The archive job's clone is shallow and counts 1; commits alone are enough to count.
     if (shallow()) git("fetch", "--quiet", "--unshallow", "--filter=tree:0", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main");
-    if (git("rev-list", "--count", `origin/main..${commit}`, "--") !== "0") return undefined;
+    if (git("rev-list", "--count", `origin/main..${commit}`, "--") !== "0") {
+      process.stderr.write(`${commit} is not on main, so the archive carries no commit count\n`);
+      return undefined;
+    }
     const count = Number(git("rev-list", "--count", commit, "--"));
     if (!shallow() && Number.isSafeInteger(count) && count > 0) return count;
   } catch (error) {
@@ -199,7 +202,6 @@ export function buildArchive(checkout: string, commit: string, out: string): { a
   const root = name.replace(/\.tar\.gz$/u, "");
   const stage = join(out, root);
   const count = commitCount(checkout, commit);
-  if (count === undefined) process.stderr.write(`${commit} is not on main, so the archive carries no commit count\n`);
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
   // A hoisted, injected deploy installs from the lockfile and copies workspace packages as real folders,
