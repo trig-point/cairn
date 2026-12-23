@@ -28,8 +28,9 @@ function spawnMessage(
   };
 }
 
-function handlerFor(harness: IdentityHarness): SpawnHandler {
+function handlerFor(harness: IdentityHarness, launches: Array<Readonly<{ model?: string; effort?: string }>> = []): SpawnHandler {
   return new SpawnHandler({
+    recordLaunch: (_nodeId, _paneId, launch) => { launches.push(launch); },
     machines: { isConnected: () => true },
     port: harness.port,
     directoryResolver: { resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }) },
@@ -117,7 +118,8 @@ void test("a resume whose start reply is lost after herdr took it is still openi
 
 void test("a resume without options replies with the saved model and effort", async () => {
   await withHarness(() => true, async (harness) => {
-    const handler = handlerFor(harness);
+    const launches: Array<Readonly<{ model?: string; effort?: string }>> = [];
+    const handler = handlerFor(harness, launches);
     const first = spawned(await handler.handleClientMessage({ ...spawnMessage("claude", "pinned-run"), model: "opus", effort: "high" }, REQUESTER));
     const firstArgs = harness.world.startArgs[0] ?? [];
     const session = firstArgs[firstArgs.indexOf("--session-id") + 1] ?? "";
@@ -126,6 +128,7 @@ void test("a resume without options replies with the saved model and effort", as
 
     const resumed = spawned(await handler.handleClientMessage(spawnMessage("claude", "back-again", session), REQUESTER));
     assert.deepEqual([resumed.model, resumed.effort], ["opus", "high"]);
+    assert.deepEqual([launches.at(-1)?.model, launches.at(-1)?.effort], ["opus", "high"]);
     assert.deepEqual(harness.world.startArgs[1], ["--model", "opus", "--effort", "high", "--resume", session]);
   });
 });

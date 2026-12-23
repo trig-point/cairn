@@ -1547,6 +1547,10 @@ void test("a Codex resume in a new pane with no model is refused, and a pane tha
   const refused = await resumeSaved(context, undefined);
   assert.equal(refused.reply.reason?.code, "resume-model-unknown", refused.harness.diagnostics.join("\n"));
   assert.equal(refused.harness.daemon.starts.length, 0);
+  const at = refused.harness.frames.length;
+  refused.harness.receive(resumePayload("codex", { workingDirectory: refused.harness.directory }), "resume-again");
+  await refused.harness.replied(at + 1);
+  assert.equal(refused.harness.reply(at).outcome, "ok", refused.harness.diagnostics.join("\n"));
   const given = await resumeSaved(context, undefined, { model: "gpt-typed" });
   assert.equal(given.reply.outcome, "ok", given.harness.diagnostics.join("\n"));
   const existing = await resumeSaved(context, undefined, {}, "existing");
@@ -1574,9 +1578,12 @@ void test("a member upgrade over a record saved without a terminal takes the run
 
 void test("a Gemini resume names the model and effort that start when the model name carries an effort", async (context) => {
   for (const row of [
-    { saved: undefined, given: { model: "gemini-4-neon-high" }, effort: "high" },
-    { saved: "gemini-4-neon-high", given: { effort: "low" }, effort: "low" },
-    { saved: undefined, given: { model: "gemini-4-neon", effort: "medium" }, effort: "medium" },
+    { saved: undefined, given: { model: "gemini-4-neon-high" }, flags: ["gemini-4-neon-high"], launch: ["gemini-4-neon", "high"] },
+    { saved: "gemini-4-neon-high", given: { effort: "low" }, flags: ["gemini-4-neon-low"], launch: ["gemini-4-neon", "low"] },
+    { saved: undefined, given: { model: "gemini-4-neon", effort: "medium" }, flags: ["gemini-4-neon-medium"], launch: ["gemini-4-neon", "medium"] },
+    { saved: undefined, given: { model: "gemini-4-carbon-high" }, flags: ["gemini-4-carbon-high"], launch: ["gemini-4-carbon-high", undefined] },
+    { saved: "gemini-4-carbon-high", given: {}, flags: ["gemini-4-carbon-high"], launch: ["gemini-4-carbon-high", undefined] },
+    { saved: undefined, given: { model: "gemini-4-carbon-high", effort: "low" }, flags: ["gemini-4-carbon", "--effort", "low"], launch: ["gemini-4-carbon", "low"] },
   ] as const) {
     const harness = await world(context);
     await recordAgentIdentity(harness.path, { cairnAgentId: KEPT_ID, herdrSession: "default", agentKind: "gemini",
@@ -1585,8 +1592,20 @@ void test("a Gemini resume names the model and effort that start when the model 
     harness.receive(resumePayload("gemini", row.given));
     await harness.replied();
     assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
-    assert.ok(JSON.stringify(harness.daemon.starts[0]?.args).includes(`"--model","gemini-4-neon-${row.effort}"`), JSON.stringify(harness.daemon.starts[0]?.args));
+    const args = JSON.stringify(harness.daemon.starts[0]?.args);
+    assert.ok(args.includes(`${JSON.stringify(["--model", ...row.flags]).slice(1, -1)},`), args);
     const launch = (await harness.records())[0]?.launchSettings;
-    for (const named of [harness.reply().result, launch]) assert.deepEqual([named?.model, named?.effort], ["gemini-4-neon", row.effort]);
+    for (const named of [harness.reply().result, launch]) assert.deepEqual([named?.model, named?.effort], row.launch);
   }
+});
+
+void test("a member upgrade takes no saved effort from a record saved without a terminal", async (context) => {
+  const harness = await world(context, { trustWorkspace: true, gatewayMember: "configured", platform: "linux" });
+  await recordAgentIdentity(harness.path, keptIdentity("claude", { launchSettings: savedLaunch }), []);
+  harness.daemon.cwd = harness.directory;
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, duringUpgrade: true, priorTerminalId: "previous",
+    legacySettings: { model: "gpt-running", permissionMode: "default" } }, 0);
+  const args = JSON.stringify(harness.daemon.starts[0]?.args);
+  assert.ok(args.includes('"--model","gpt-running"') && !args.includes("--effort"), args);
+  assert.deepEqual((await harness.records())[0]?.launchSettings, { model: "gpt-running", permissionMode: "default" });
 });

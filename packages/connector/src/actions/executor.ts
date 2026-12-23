@@ -151,7 +151,7 @@ import {
   type LaunchProgress,
   type ListedLaunch,
 } from "../launch-identity.ts";
-import { buildLaunchFlags, bypassLaunchFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, CODEX_PLUGINS_OFF_FLAGS, type CorpusMcpFlagOutcome, type LaunchRouteOutcome, type GeminiGatewayLaunchRoute, type StandardLaunchRoute } from "./launch-flags.ts";
+import { buildLaunchFlags, bypassLaunchFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, type CorpusMcpFlagOutcome, type LaunchRouteOutcome, type GeminiGatewayLaunchRoute, type StandardLaunchRoute } from "./launch-flags.ts";
 import type { FenceOutstandingSet, FenceRefusalKind } from "./fence.ts";
 import { paneOccupantFromAgentList } from "../daemon/resize.ts";
 import { PaneResizeNotAdmittedError, sameOccupant } from "./pane-resize.ts";
@@ -3676,12 +3676,13 @@ export class ActionExecutor {
 
   /** Each of model and effort: the one sent, else the one saved for this conversation. */
   private async withSavedLaunch(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
-    resume: ResumeTarget | undefined, start: Readonly<{ newResumePane: boolean; local: unknown; pinned: CheckedCodexLaunch | undefined }>,
+    resume: ResumeTarget | undefined, start: Readonly<{ newResumePane: boolean; local: LocalResume | undefined; pinned: CheckedCodexLaunch | undefined }>,
   ): Promise<Extract<ConnectorActionRequestFrame, { action: "agent.start" }>> {
     if (resume === undefined) return request;
     const stored = await this.identities?.read();
     if (stored?.kind === "unreadable") this.onDiagnostic(`Saved model unreadable for ${resume.kind} session ${resume.sessionId}.`);
-    const saved = stored?.kind === "ok" ? sessionRecords(stored.records, resume)[0]?.launchSettings : undefined;
+    // A member upgrade already sent all that applies; the record may describe an earlier launch.
+    const saved = stored?.kind === "ok" && start.local?.duringUpgrade !== true ? sessionRecords(stored.records, resume)[0]?.launchSettings : undefined;
     const launched = resumedModelAndEffort(resume.kind, request.payload, saved);
     // Only a pane made for this resume has no agent to lose; a pinned session's flags are fixed by its pin.
     const refusable = start.newResumePane && start.local === undefined && start.pinned?.launch.resumeFlags === undefined;
@@ -6445,15 +6446,20 @@ function sessionRecords(records: readonly AgentIdentityRecord[], target: ResumeT
 
 function resumedModelAndEffort(kind: ResumeTarget["kind"], sent: Readonly<{ model?: string; effort?: AgentEffortLevel }>,
   saved: SavedLaunchSettings | undefined): { model?: string; effort?: AgentEffortLevel } {
-  let model = sent.model ?? saved?.model;
-  let effort = sent.effort ?? saved?.effort;
-  if (kind === "gemini") {
-    // A gemini name can carry its effort, which must not contradict the effort that starts.
-    const named = parseGeminiModelAndEffort(model);
-    effort = sent.effort ?? (sent.model === undefined ? saved?.effort : named.effort ?? saved?.effort) ?? named.effort;
-    if (effort !== undefined) model = named.model ?? model;
-  }
+  const model = sent.model ?? saved?.model;
+  const effort = sent.effort ?? saved?.effort;
+  if (kind === "gemini") return resumedGeminiLaunch(sent, model, saved?.effort);
   return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
+}
+
+/** A gemini name can carry its effort: it is split off only where the effort starts apart from the name. */
+function resumedGeminiLaunch(sent: Readonly<{ model?: string; effort?: AgentEffortLevel }>, model: string | undefined,
+  savedEffort: AgentEffortLevel | undefined): { model?: string; effort?: AgentEffortLevel } {
+  const named = parseGeminiModelAndEffort(model);
+  const apart = sent.effort ?? (sent.model !== undefined && named.effort !== undefined ? undefined : savedEffort);
+  const effort = apart ?? (geminiNamesEffort(named.model) ? named.effort : undefined);
+  const launched = effort === undefined ? model : named.model ?? model;
+  return { ...(launched === undefined ? {} : { model: launched }), ...(effort === undefined ? {} : { effort }) };
 }
 
 function resumedLaunchReply({ resumeSessionId, model, effort }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]):

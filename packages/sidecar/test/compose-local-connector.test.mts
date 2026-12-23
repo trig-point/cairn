@@ -1797,7 +1797,11 @@ void test("an unmanaged relay start under a lane groups under its leader", async
   await assertRelayedParent("unmanaged");
 });
 
-async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged"): Promise<void> {
+void test("the composed sidecar stores the effort a resume took from its saved record", async () => {
+  await assertRelayedParent("direct", "low");
+});
+
+async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged", savedEffort?: "low"): Promise<void> {
   await withLocalWorld(async world => {
     const sessionId = "09f906d2-be78-4689-949a-7f737e528dc2";
     const keptId = "f73956b8-0748-46e7-b55e-f34d8a0531fd";
@@ -1814,7 +1818,8 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
     const entries = selectedName !== parentName ? { [selectedName]: { parentName, parentNode: leaderNode } }
       : mode === "director" ? { [parentName]: { parentName: "above-orch", parentNode: LOCAL_NODE_ID } } : {};
     await writeFile(rosterPath, JSON.stringify({ version: 2, agents: entries }));
-    assert.equal((await recordAgentIdentity(identityPath, { cairnAgentId: keptId, herdrSession: "compose", agentKind: "codex", tuple }, [])).kind, "recorded");
+    assert.equal((await recordAgentIdentity(identityPath, { cairnAgentId: keptId, herdrSession: "compose", agentKind: "codex", tuple,
+      ...(savedEffort === undefined ? {} : { launchSettings: { effort: savedEffort, permissionMode: "default" as const } }) }, [])).kind, "recorded");
     const leader = { terminal_id: parentAgentId, name: parentName, agent: "codex", agent_status: "working",
       pane_id: "parent-pane", workspace_id: "parent-workspace", role: mode === "director" ? "lane" as const : "orchestrator" as const,
       agent_session: { ...tuple, value: "leader-session" } };
@@ -1904,7 +1909,8 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
           const generation = Number(reader.prepare("SELECT generation FROM launches WHERE name = ?").get(launch.name)?.generation);
           const rebuilt = new LaunchRecordStore((nodeId, ...agent) => launches.lookup(nodeId, generation, ...agent));
           assert.partialDeepStrictEqual(rebuilt.lookup(LOCAL_NODE_ID, "spawned-local-pane", launch.name, "spawned-local-terminal", keptId),
-            { agentName: launch.name, harness: launch.kind });
+            { agentName: launch.name, harness: launch.kind,
+              ...(savedEffort === undefined ? {} : { model: launch.model, effort: savedEffort }) });
         } finally { reader.close(); }
         assert.partialDeepStrictEqual(JSON.parse(await readFile(rosterPath, "utf8")), {
           agents: { [launch.name]: { parentName, parentNode: leaderNode } },
