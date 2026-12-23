@@ -722,6 +722,7 @@ export async function buildConnector(
     managedRoutes: () => launchRoutesWith(launchRouteTable, modelGateway, true),
     harness: harnessReport,
     laneCalibrationStateRoot: connectorConfig.paths.stateRoot,
+    ownSignIn: () => fleetGateway.usesOwnSignIn(),
     launchRoute: fleetGateway.launchRoute((kind, paneId, waitMs, workingDirectory, managed, requireGateway) => launchArgsWith(
       launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,
       resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,

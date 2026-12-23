@@ -4554,7 +4554,8 @@ void test("a local Gemini gateway resume verifies the marked child and checks th
     });
     const resumed = world.executor.resumeInPane(target, 3);
     if (changed === "neither") {
-      assert.equal(await resumed, undefined);
+      // Nothing was recorded for this conversation, and the resume says so.
+      assert.equal(await resumed, "launch-settings-unavailable");
       assert.equal(readEnvironment, true);
     } else {
       await assert.rejects(resumed, { message: changed === "pane" ? "Session resume refused (not-authorized)." : cause });
