@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { REPOSITORY, archiveName, checksumLine, publicKeys } from "./archive-names.mts";
 import { systemPowerShell } from "../packages/host-service/src/windows-powershell.ts";
 import { launcherDigests, launcherHashes, launcherSource, withLauncherLock } from "../packages/cli/src/launcher-source.ts";
-import { installRecordPath, refuseReleaseReplacement } from "../packages/cli/src/release-link.ts";
+import { installRecordPath, pruneAfterUpgrade, readOldLauncher, refuseReleaseReplacement, releaseProcessQuery, type OldLauncher } from "../packages/cli/src/release-link.ts";
 import { TOOL_ENVIRONMENT_BROADCAST_SOURCE } from "../packages/cli/src/setup-tool-registry.ts";
 import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, HERDR_MANUAL_RESUME_EXIT_CODE, RELEASE_IO_CONCURRENCY, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config-values.ts";
 import { CLI_ONLY_RECEIPT_WRITER, markReceipt, ownershipBefore, readReceipt, receiptPath, recordReceipt, type Ownership, type ReceiptItem } from "../packages/contract/src/install-receipt.ts";
@@ -563,6 +563,21 @@ try {
   });
 }
 
+async function pruneOldReleases(runtime: CheckoutRuntime, checkout: string, previous: string | undefined, launcher: OldLauncher): Promise<void> {
+  if (previous === undefined || previous === checkout) return;
+  const listProcesses = async () => {
+    const query = releaseProcessQuery(runtime.platform, powerShell);
+    const result = await runtime.run(query.program, query.argumentList, false, 30_000, undefined, query.environment);
+    if (result.code !== 0) throw new Error("Cannot list processes.");
+    return result.output;
+  };
+  await checkoutStage(runtime, "old releases", "Checking old releases.", async () => {
+    const lines = await pruneAfterUpgrade({ platform: runtime.platform, environment: { ...receiptEnvironment(runtime) }, home: runtime.home,
+      tools: runtime.tools, bin: launcherBin(runtime), checkout, previous, launcher, listProcesses });
+    lines.forEach(runtime.say);
+  });
+}
+
 function legacyCompletion(path: string, head: string): string | undefined {
   if (!pathExists(path)) return undefined;
   const stamp = (JSON.parse(readFileSync(path, "utf8")) as { parts?: { agents?: { finishedAt?: string; build?: string } } } | null)?.parts?.agents;
@@ -639,6 +654,7 @@ export async function prepareCheckout(runtime: CheckoutRuntime, options: Bootstr
   if (gitVersion.code !== 0 || !gitVersion.output.startsWith("git version ")) throw new Error("Cannot verify Git version.");
   const original = runtime;
   runtime = { ...runtime, git: gitExecutable, run: (program, ...argumentsList) => original.run(program === "git" ? gitExecutable : program, ...argumentsList) };
+  const previous = launcherOnly === undefined ? readRecord(join(runtime.tools, "checkout.json"))?.checkout : undefined;
   const { checkout, head } = await selectCheckout(runtime, options);
   // Release deploys use the bootstrap launcher without rebuilding or repeating setup.
   const record = await verifyBuild(runtime, checkout, head, launcherOnly === undefined ? "bootstrap" : "launcher-only");
@@ -656,7 +672,10 @@ export async function prepareCheckout(runtime: CheckoutRuntime, options: Bootstr
       if (result.output.trim() !== "") runtime.say(result.output.trim());
       if (result.code !== 0) throw new Error(`Cannot finalize the launcher release (exit ${result.code}). Rerun the installer.`);
     }) : undefined;
+  // Read before the launcher is rewritten: it names what `cairn` ran until now, and since when.
+  const launcher = readOldLauncher(join(launcherBin(runtime), "cairn.mjs"));
   await installLauncher(runtime, record, options.cliOnly, finalize);
+  if (launcherOnly === undefined) await pruneOldReleases(runtime, record.checkout, previous, launcher);
   await markBootstrapReceipt(runtime, "end");
   return exitCode;
 }

@@ -15,7 +15,7 @@ import { bootstrapOutput, nativeRun } from "./bootstrap-tools.mts";
 
 // Written out here rather than taken from the product, so a wrong resolver cannot also fix the expectation.
 const SYSTEM_POWERSHELL = process.platform === "win32" ? join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe";
-import { installRecordPath } from "../packages/cli/src/release-link.ts";
+import { installRecordPath, pruneAfterUpgrade, releaseProcessQuery } from "../packages/cli/src/release-link.ts";
 import { GITHUB_HOST } from "../packages/contract/src/config.ts";
 import { readReceipt, receiptPath } from "../packages/contract/src/install-receipt.ts";
 import { runUninstallCommand } from "../packages/cli/test/support/isolated-install-commands.mts";
@@ -988,4 +988,55 @@ void test("bootstrap publishes the launchers when setup exits 5 for agents left 
     // Only a Windows bootstrap has a launcher release to finalize.
     assert.equal(existsSync(join(runtime.home, "finalized")), code === 5 && runtime.platform === "win32");
   }
+});
+
+void test("an upgrade from A to B to C keeps C and B and deletes A, and a failed upgrade deletes nothing", async context => {
+  const { runtime } = artifactFixture(context, () => {});
+  let setupCode = 0;
+  const run: typeof runtime.run = (command, args, interactive, timeout, cwd, environment) => {
+    if (command === "/bin/ps") return Promise.resolve({ code: 0, output: "  7 Thu Jan  1 00:00:00 2026 node unrelated.mjs\n" });
+    if (args.at(-1)?.includes("Win32_Process") === true) return Promise.resolve({ code: 0, output: JSON.stringify([{ node: true, command: "node unrelated.mjs", started: null }]) });
+    if (interactive === true && setupCode !== 0) return Promise.resolve({ code: setupCode, output: "" });
+    return runtime.run(command, args, interactive, timeout, cwd, environment);
+  };
+  const upgrade = (digit: string) => prepareCheckout({ ...runtime, run }, { ref: digit.repeat(40), setupArguments: [] });
+  const present = () => ["a", "b", "c", "d"].filter(digit => existsSync(join(runtime.tools, "releases", `cairn-${digit.repeat(40)}`)));
+  assert.equal(await upgrade("a"), 0);
+  assert.equal(await upgrade("b"), 0);
+  setupCode = 1;
+  assert.equal(await upgrade("c"), 1);
+  assert.deepEqual(present(), ["a", "b", "c"]);
+  setupCode = 0;
+  assert.equal(await upgrade("c"), 0);
+  assert.deepEqual(present(), ["b", "c"]);
+});
+
+void test("a launcher left on A by a failed launcher write keeps A at the next upgrade", async context => {
+  const { runtime } = artifactFixture(context, () => {});
+  const run: typeof runtime.run = (command, args, interactive, timeout, cwd, environment) => {
+    if (command === "/bin/ps") return Promise.resolve({ code: 0, output: "  7 Thu Jan  1 00:00:00 2026 node unrelated.mjs\n" });
+    if (args.at(-1)?.includes("Win32_Process") === true) return Promise.resolve({ code: 0, output: JSON.stringify([{ node: true, command: "node unrelated.mjs", started: null }]) });
+    return runtime.run(command, args, interactive, timeout, cwd, environment);
+  };
+  const upgrade = (digit: string) => prepareCheckout({ ...runtime, run }, { ref: digit.repeat(40), setupArguments: [] });
+  assert.equal(await upgrade("a"), 0);
+  const launcher = join(runtime.platform === "win32" ? join(dirname(runtime.tools), "bin") : join(runtime.home, ".local", "bin"), "cairn.mjs");
+  const stillOnA = readFileSync(launcher, "utf8");
+  assert.equal(await upgrade("b"), 0);
+  // The state a failed launcher write leaves: the build record names B, the launcher still names A.
+  writeFileSync(launcher, stillOnA);
+  assert.equal(await upgrade("c"), 0);
+  assert.equal(existsSync(join(runtime.tools, "releases", `cairn-${"a".repeat(40)}`)), true);
+});
+
+void test("the upgrade delete reads the real process list of this system", async () => {
+  const root = temporary(), tools = join(root, "tools"), releases = join(tools, "releases");
+  const release = (digit: string) => join(releases, `cairn-${digit.repeat(40)}`);
+  for (const digit of ["a", "b", "c"]) mkdirSync(release(digit), { recursive: true });
+  const query = releaseProcessQuery(process.platform, () => SYSTEM_POWERSHELL);
+  const listProcesses = async () => (await nativeRun(new AbortController().signal)(query.program, query.argumentList, false, SCRIPT_TEST_HANG_CEILING_MILLISECONDS, undefined, query.environment)).output;
+  // Every process here is younger than 1970, so none that hides its release blocks.
+  assert.deepEqual(await pruneAfterUpgrade({ platform: process.platform, environment: { HOME: root }, home: root, tools, bin: join(root, "bin"),
+    checkout: release("c"), previous: release("b"), launcher: { writtenAt: 0, names: [] }, listProcesses }), []);
+  assert.deepEqual(["a", "b", "c"].map(digit => existsSync(release(digit))), [false, true, true]);
 });
