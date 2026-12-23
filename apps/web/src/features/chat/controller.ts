@@ -1,4 +1,4 @@
-import type { ChatClock, ChatReadFailure, ChatSessionState } from "@cairn/chat-view/chatTypes";
+import type { ChatClock, ChatSessionState } from "@cairn/chat-view/chatTypes";
 import type { TranscriptReadMessage } from "@cairn/contract";
 
 import {
