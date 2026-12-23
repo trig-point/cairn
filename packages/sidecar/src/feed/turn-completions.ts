@@ -90,11 +90,11 @@ const expired = (lastSeenMs: number, now: number): boolean => lastSeenMs > now |
  * otherwise a working or blocked agent that turns done, or a working one that turns idle, with a higher
  * `state_change_seq` finished.
  *
- * With a checkpoint store, session-keyed rows on a machine in sequence mode are saved on each list and
- * restored at construction. A restored row is compared only while a list listener is subscribed and only
- * by a list that delivers its turn: a `completion_seq` above both its stored value and the machine's stored
- * high-water is one finish. A restored row going down, or changing without passing that high-water, means
- * Herdr restarted, and every restored row on the machine is re-baselined without a finish.
+ * With a checkpoint store, rows with a session on a machine in sequence mode are saved on each list, keyed by
+ * session and terminal, and restored at construction. A restored row is compared only while a list listener
+ * is subscribed and only by a list that delivers its turn: a `completion_seq` above both its stored value and
+ * the machine's stored high-water is one finish. A restored row going down, or changing without passing that
+ * high-water, means Herdr restarted, and every restored row on the machine is re-baselined without a finish.
  *
  * A machine's last-seen time advances only on its agent lists, so a feed that sends no list for a day expires its
  * checkpoint at the next restart.
@@ -135,7 +135,7 @@ export class TurnCompletions {
     const live = (context.subscribed ?? true) && !this.frozen;
     const machine = this.machineAt(nodeId, generation);
     const listed = new Set(rows.map(row => row.key));
-    takeOver(machine, rows, listed);
+    takeOver(machine, rows, listed, complete);
     const sequenceEvidence = rows.some(row => row.completionSeq !== undefined);
     // Age is checked on every list that compares restored rows, so neither an earlier list with no completion_seq nor
     // a sibling compared earlier can vouch for a row that waited past the limit.
@@ -247,10 +247,12 @@ export class TurnCompletions {
     const highWater = loaded.highWater;
     const moved = (value: number | undefined, stored: number | undefined): boolean => value !== undefined && value !== stored
       && ((stored !== undefined && value < stored) || (highWater !== undefined && value <= highWater));
-    const byKey = new Map(rows.map(row => [row.key, row]));
-    const restarted = rows.some(row => savedRows(machine, row, byKey).some(([, agent]) =>
-      moved(row.stateSeq, agent.stateSeq) || moved(row.completionSeq, agent.completionSeq)));
+    const restarted = rows.some((row) => {
+      const agent = machine.agents.get(row.key);
+      return agent?.restored === true && (moved(row.stateSeq, agent.stateSeq) || moved(row.completionSeq, agent.completionSeq));
+    });
     if (!restarted) return;
+    const byKey = new Map(rows.map(row => [row.key, row]));
     for (const [key, agent] of machine.agents) {
       const row = agent.restored ? byKey.get(key) : undefined;
       if (!agent.restored || row === undefined) continue;
@@ -304,20 +306,17 @@ export class TurnCompletions {
   }
 }
 
-/** The saved rows a listed row speaks for: its own, or with no record of its own, its session's rows in terminals the list lacks. */
-function savedRows(machine: MachineTurns, { key, sessionKey }: TurnRow, listed: Pick<Set<string>, "has">): [string, AgentTurns][] {
-  const own = machine.agents.get(key);
-  if (own !== undefined) return own.restored ? [[key, own]] : [];
-  const otherTerminal = `${JSON.stringify([sessionKey]).slice(0, -1)},`;
-  return [...machine.agents].filter(([savedKey, agent]) => agent.restored && !listed.has(savedKey) && (savedKey === sessionKey || savedKey.startsWith(otherTerminal)));
-}
-
-/** Older checkpoints are keyed by session alone; the first row listing that session takes its record. */
-function takeOver(machine: MachineTurns, rows: readonly TurnRow[], listed: ReadonlySet<string>): void {
-  for (const row of rows) for (const [savedKey, agent] of savedRows(machine, row, listed)) if (savedKey === row.sessionKey) {
-    machine.agents.set(row.key, agent).delete(savedKey);
+/** A new row takes one restored row of its session. A partial list proves no terminal gone, so it moves only a session-keyed one. */
+function takeOver(machine: MachineTurns, rows: readonly TurnRow[], listed: ReadonlySet<string>, complete: boolean): void {
+  for (const { key, sessionKey } of rows) {
+    if (machine.agents.has(key)) continue;
+    const otherTerminal = `${JSON.stringify([sessionKey]).slice(0, -1)},`;
+    const [savedKey, agent] = [...machine.agents].find(([candidate, { restored }]) => restored
+      && (candidate === sessionKey || (complete && !listed.has(candidate) && candidate.startsWith(otherTerminal)))) ?? [];
+    if (savedKey === undefined || agent === undefined) continue;
+    machine.agents.set(key, agent).delete(savedKey);
     machine.deleted.add(savedKey);
-    machine.dirty.add(row.key);
+    machine.dirty.add(key);
   }
 }
 

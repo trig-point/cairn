@@ -244,6 +244,16 @@ void test("the other terminal working does not end a finish held for this termin
   }
 });
 
+void test("a notice sent when the shell hold ends names the lane that finished, with the session's other terminal listed last", () => {
+  const live = world();
+  try {
+    const list = (first: Partial<RawAgentSnapshot>): void => live.laneSource.emit(agentList([{ ...lane, ...first }, { ...otherTerminal, ...busy }]));
+    list(busy); list({ ...done(40), ...inShell });
+    live.clock.advance(SHELL_HOLD_MS);
+    assert.deepEqual(live.texts(), [`${UNREPORTED} A background shell may still be running.`]);
+  } finally { live.close(); }
+});
+
 void test("a turn ending while a partial list omits the session's other terminal sends one notice, for its own terminal", () => {
   const live = world();
   try {
@@ -1100,12 +1110,37 @@ void test("a session resumed in a new terminal while the sidecar was down sends 
   const resumed = { terminal_id: "term-after-restart" };
   const checkpoint = checkpointAt(context);
   life(checkpoint, live => live.list(turn(100)));
-  assert.deepEqual(life(checkpoint, (live) => {
-    live.list(turn(105), resumed);
+  const sent = life(checkpoint, (live) => {
+    live.list({ agent_status: "idle", state_change_seq: 101 }, resumed);
     assert.deepEqual(live.texts(), []);
-    live.list({ agent_status: "working", state_change_seq: 106 }, resumed);
+    live.list({ agent_status: "working", state_change_seq: 102 }, resumed);
     live.list(turn(107), resumed);
-  }), [UNREPORTED]);
+  });
+  // No row on this machine had completion_seq before the finish, so the saved record is compared by that list.
+  assert.deepEqual(sent, [RECOVERED]);
+});
+
+void test("a session resumed in a new terminal that finished before the first list sends one recovered notice", (context) => {
+  const checkpoint = checkpointAt(context);
+  life(checkpoint, live => live.list(turn(100)));
+  assert.deepEqual(life(checkpoint, live => live.list(turn(105), { terminal_id: "term-after-restart" })), [RECOVERED]);
+});
+
+void test("a partial first comparison with a third terminal of a session does not drop another lane's recovered notice", (context) => {
+  const checkpoint = checkpointAt(context);
+  const at = (completion: number): Step => ({ agent_status: "idle", completion_seq: completion, state_change_seq: completion });
+  life(checkpoint, live => live.list(at(100), {}, undefined, [{ ...otherTerminal, ...done(110) }, siblingDone(50)]));
+  const third: RawAgentSnapshot = { ...otherTerminal, name: "agent-lane-three", pane_id: "pane-lane-three", terminal_id: "terminal-lane-three",
+    agent_status: "idle", completion_seq: 100, state_change_seq: 115 };
+  const sent = life(checkpoint, (live) => {
+    // No completion_seq on this list, so nothing is compared before the control leg is replaced.
+    const idle = (state: number): Partial<RawAgentSnapshot> => ({ agent_status: "idle", state_change_seq: state });
+    live.list({ agent_status: "idle", state_change_seq: 100 }, {}, undefined, [{ ...otherTerminal, ...idle(110) }, { ...sibling, ...idle(50) }]);
+    live.consumer.evictSessionlessRecords(LANE_NODE);
+    live.list(at(100), {}, undefined, [third, siblingDone(120)]);
+    assert.equal(live.consumer.absenceProvenFor(LANE_NODE), false);
+  });
+  assert.deepEqual(sent, [RECOVERED.replace("agent-lane ", "agent-sibling ")]);
 });
 
 void test("a restart of both the sidecar and Herdr sends nothing, and the next sidecar restart still recovers a finish", (context) => {
