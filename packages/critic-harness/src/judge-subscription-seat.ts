@@ -209,11 +209,15 @@ function captureAuth(observe: (code: number | null) => void): CliSeatCapture {
   };
 }
 
-export function verifyLogin(text: string): void {
+export function verifyLogin(text: string, account?: string): void {
   let login: Record<string, unknown>;
   try { login = parseUniqueObject(text); }
   catch { throw unavailable(); }
   if (login.loggedIn !== true || login.authMethod !== ["claude", "ai"].join(".") || login.apiProvider !== "firstParty") throw unavailable();
+  if (account === undefined) return;
+  const refuse = (reason: string) => new JudgeSeatFailure("transport_failed", reason);
+  if (typeof login.email !== "string" || !login.email) throw refuse("Claude reported no account for the review judge");
+  if (login.email.toLowerCase() !== account) throw refuse("The review judge is signed in to another account than its setting names");
 }
 
 type EvidenceProcess = (options: ReviewPreparation, signal: AbortSignal) => Promise<Buffer>;
@@ -242,8 +246,9 @@ function inspectFixture(fixture: SubscriptionFixture, command: string): void {
 
 type QualifiedRound<Result> = (score: (prompt: string) => Promise<string>, signal: AbortSignal, prepare: EvidenceProcess,
   checkScore: (launches: number) => void, makeScratch: (prefix: string) => string) => Promise<Result>;
-type Launcher = Readonly<{ command: string; prefix: string[]; check(): void;
-  profile?: string; defaultHome?: { path: string; username: string } }>;
+/** `userHome` is set on macOS, where the keychain lookup needs it; no `profile` beside it means the default login. */
+type Launcher = Readonly<{ command: string; prefix: string[]; check(): void; account?: string | undefined;
+  profile?: string; userHome?: { path: string; username: string } }>;
 
 export async function withSubscriptionFixture<Result>(work: SubscriptionWork & { fixture: SubscriptionFixture }, scores: number,
   scoreRound: QualifiedRound<Result>): Promise<Result> {
@@ -264,7 +269,8 @@ export async function withSubscriptionFixture<Result>(work: SubscriptionWork & {
   } }, scoreRound);
 }
 
-export type NativeJudgeLauncher = Readonly<{ command: string; fingerprint?: string | undefined; registryPath: string; profile: string }>;
+export type NativeJudgeLauncher = Readonly<{ command: string; fingerprint?: string | undefined; registryPath: string; profile: string;
+  account?: string | undefined }>;
 
 function nativeFile(path: string, uid: number): void {
   if (!isAbsolute(path) || realpathSync.native(path) !== path) throw unavailable();
@@ -293,7 +299,7 @@ export async function withNativeSubscriptionSeat<Result>(work: SubscriptionWork,
   scoreRound: QualifiedRound<Result>): Promise<Result> {
   if (!Number.isSafeInteger(scores) || scores < 0) throw unavailable();
   requireSubscriptionTime(work, scores + 2);
-  const { command: configuredCommand, fingerprint: configuredFingerprint, registryPath, profile } = input;
+  const { command: configuredCommand, fingerprint: configuredFingerprint, registryPath, profile, account } = input;
   const { uid, homedir, username } = userInfo();
   if (process.platform !== "darwin" && process.platform !== "linux") throw unavailable();
   // Resolved once, so every launch of a round runs one binary even if an update moves the link.
@@ -306,28 +312,28 @@ export async function withNativeSubscriptionSeat<Result>(work: SubscriptionWork,
   if (configuredFingerprint !== undefined && roundFingerprint !== configuredFingerprint) {
     throw new JudgeSeatFailure("transport_failed", "Subscription judge launcher fingerprint changed");
   }
-  if (reviewMachinePolicy("claude", homedir) !== "allowed") throw unavailable();
   if (!isAbsolute(profile) || realpathSync.native(profile) !== profile) throw unavailable();
   verifyCredentialAncestors(profile);
+  if (account !== undefined && profile === join(homedir, ".claude")) {
+    throw new JudgeSeatFailure("transport_failed", "A review judge with an account setting needs its own login folder");
+  }
   // Setting CLAUDE_CONFIG_DIR changes the macOS keychain lookup even for the default path.
-  const defaultHome = process.platform === "darwin" && profile === join(homedir, ".claude")
-    ? { path: homedir, username } : undefined;
+  const userHome = process.platform === "darwin" ? { path: homedir, username } : undefined;
+  const defaultFolder = userHome !== undefined && profile === join(homedir, ".claude");
   const profileIdentity = lstatSync(profile);
   const check = () => {
     const current = lstatSync(profile);
-    const settingsAllowed = defaultHome
-      ? reviewMachinePolicy("claude", homedir) === "allowed"
-      : !["settings.json", "settings.local.json", "managed-settings.json", "managed-settings.d",
-        "remote-settings.json", "policy-settings.json", "state"].some(name =>
-        lstatSync(join(profile, name), { throwIfNoEntry: false }) !== undefined);
+    const settingsAllowed = reviewMachinePolicy("claude", homedir, profile) === "allowed" &&
+      (defaultFolder || !["settings.json", "settings.local.json"].some(name =>
+        lstatSync(join(profile, name), { throwIfNoEntry: false }) !== undefined));
     if (!current.isDirectory() || current.uid !== uid ||
-      (defaultHome ? (current.mode & 0o022) !== 0 : (current.mode & 0o777) !== 0o700) ||
+      (defaultFolder ? (current.mode & 0o022) !== 0 : (current.mode & 0o777) !== 0o700) ||
       current.dev !== profileIdentity.dev || current.ino !== profileIdentity.ino ||
       !settingsAllowed || !verifyReviewLauncher(command, roundFingerprint)) throw unavailable();
   };
   check();
-  return await withSubscriptionLauncher(work, scores, { command, prefix: [], check,
-    ...(defaultHome ? { defaultHome } : { profile }) }, scoreRound);
+  return await withSubscriptionLauncher(work, scores, { command, prefix: [], check, account,
+    ...(userHome && { userHome }), ...(defaultFolder ? {} : { profile }) }, scoreRound);
 }
 
 function requireClaudeVersion(text: string): void {
@@ -355,11 +361,13 @@ function withSubscriptionLauncher<Result>(work: SubscriptionWork, scores: number
     const scratch = supervisor.makeScratch("cairn-judge-");
     const cwdPath = realpathSync(scratch);
     const directory = lstatSync(cwdPath, { bigint: true });
-    const { command, prefix, profile, defaultHome } = launcher;
-    const env = { HOME: defaultHome?.path ?? cwdPath, TMPDIR: cwdPath, PATH: "/usr/bin:/bin", XDG_CONFIG_HOME: cwdPath,
-      ...(defaultHome ? { USER: defaultHome.username, LOGNAME: defaultHome.username } : { CLAUDE_CONFIG_DIR: profile ?? cwdPath }),
+    const { command, prefix, profile, userHome, account } = launcher;
+    // A stored Anthropic sign-in profile can belong to another account, so every launch points away from it.
+    const env = { HOME: userHome?.path ?? cwdPath, TMPDIR: cwdPath, PATH: "/usr/bin:/bin", XDG_CONFIG_HOME: cwdPath,
+      ANTHROPIC_CONFIG_DIR: cwdPath, ...(userHome && { USER: userHome.username, LOGNAME: userHome.username }),
+      ...(userHome && profile === undefined ? {} : { CLAUDE_CONFIG_DIR: profile ?? cwdPath }),
       DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-      CLAUDE_CODE_DISABLE_CLAUDE_MD: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" };
+      CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" };
     function checkLaunch(): void {
       launcher.check();
       const cwd = lstatSync(cwdPath, { bigint: true });
@@ -380,7 +388,7 @@ function withSubscriptionLauncher<Result>(work: SubscriptionWork, scores: number
     requireClaudeVersion(await launch(["--version"], captureProbe(observe("version"))));
     work.onPhase?.("auth probe");
     const authArgs = ["auth", "status", "--json"];
-    verifyLogin(await launch(defaultHome ? [...isolatedClaudeArgs, ...authArgs] : authArgs, captureAuth(observe("auth"))));
+    verifyLogin(await launch(userHome ? [...isolatedClaudeArgs, ...authArgs] : authArgs, captureAuth(observe("auth"))), account);
     supervisor.checkScore(scores);
     return scoreRound(prompt => launch(argumentsForScore, captureScore(), prompt), supervisor.signal,
       (options, signal) => runEvidenceProcess(supervisor, scores + 1, options, signal, work.readProcessRows), supervisor.checkScore, supervisor.makeScratch);
