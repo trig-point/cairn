@@ -18,8 +18,8 @@ import { assertRecordedGrouping, flags, managed, MANAGED_TICKET_REFUSAL, pins, p
 const managedStarts = laneStartFixtureHooks(prepareManagedStarts);
 
 void test("lane start from a pane takes the Director from its stored role, not its name", () => withSharedPowerShell(async () => {
-  const fixture = await startLaneStartFixture();
-  const { root, environment, parent, agents, hooks, requests, args, options, warnings } = fixture;
+  const { root, environment, parent, agents, hooks, requests, args, options, warnings } = managedStarts();
+  const [agentCount, onRelay, rosterPath] = [agents.length, hooks.onRelay, resolveDispatchRosterPath(undefined, environment)];
   try {
     agents.push({ ...parent, name: "cairn-director-gem", paneId: "w1:p9", agentId: "director", occurrenceId: "director-occurrence", role: "director" });
     // A copy of node answers as herdr on every platform; the preload replies before node reads "agent" as a script.
@@ -32,7 +32,7 @@ void test("lane start from a pane takes the Director from its stored role, not i
       assert.equal(await runLaneStartCommand(args, { ...options, environment: inPane }), 0, warnings.join("\n"));
       return requests.at(-1)?.parentName;
     };
-    const roster = (parentName: string) => writeFile(resolveDispatchRosterPath(undefined, environment),
+    const roster = (parentName: string) => writeFile(rosterPath,
       JSON.stringify({ version: 2, agents: { caller: { parentName, parentNode: "host", pane: "w1:p9" } } }));
     hooks.onRelay = () => undefined;
     assert.equal(await from("cairn-director-gem"), "cairn-director-gem");
@@ -42,7 +42,11 @@ void test("lane start from a pane takes the Director from its stored role, not i
     hooks.refuseFeed = true;
     assert.equal(await from("caller"), "crew-orch");
     assert.match(warnings.join("\n"), /stored roles unavailable/u);
-  } finally { await fixture.close(); }
+  } finally {
+    agents.splice(agentCount);
+    Object.assign(hooks, { onRelay, refuseFeed: false });
+    await rm(rosterPath, { force: true });
+  }
 }));
 
 void test("Gemini lane options accept an effort in the model ID or an explicit effort", () => {
