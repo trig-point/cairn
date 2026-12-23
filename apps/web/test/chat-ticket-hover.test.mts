@@ -623,4 +623,11 @@ void test("a long repository is cut before the pull request's number", () => mou
     };
   });
   assert.deepEqual(parts, { numberWhole: true, nameCut: true });
+  // A truncated element clips below its own edge, which is where an underline is drawn.
+  const underlineRoom = await page.locator("[data-hover-link] span.underline").evaluateAll((spans) => spans.map((span) => {
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    return span.getBoundingClientRect().bottom - range.getBoundingClientRect().bottom >= 1.5;
+  }));
+  assert.deepEqual(underlineRoom, [true, true], "the underline under both parts of the link is drawn");
 }, GITHUB_MESSAGE, LONG_REPOSITORY));

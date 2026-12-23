@@ -119,7 +119,7 @@ export function CompactHoverBox({ kind, reference, view, href }: HoverBoxProps &
       </div>
       <a className="mx-3 flex h-[44px] shrink-0 items-center gap-1.5 border-t border-border whitespace-nowrap text-ink-2 no-underline" data-hover-link href={href} rel="noopener noreferrer" target="_blank">
         <kind.Icon aria-hidden="true" className={SMALL_ICON} />
-        <ReferenceText className="underline underline-offset-2" reference={reference} tail="-ml-1.5" />
+        <ReferenceText className="py-0.5 underline underline-offset-2" reference={reference} tail="-ml-1.5" />
         {view.state === "fresh" ? <span className="ml-auto shrink-0 pl-2 tabular-nums" data-hover-age>Fetched {view.facts.age} ago</span> : null}
         {view.state === "stale" ? (
           <span className="ml-auto flex shrink-0 items-center gap-1 pl-2 font-semibold tabular-nums text-caution" data-hover-age>
