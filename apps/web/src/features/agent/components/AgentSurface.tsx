@@ -82,6 +82,7 @@ import { useComposerLayoutRoom } from "./useComposerLayoutRoom.ts";
 import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
+import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
 import { usePaneHeightHold } from "./usePaneHeightHold.ts";
 import "./AgentSurface.css";
 import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";
@@ -1076,6 +1077,15 @@ function PromptInput({
   );
 }
 
+/** Says which plain terminal ends with an agent that runs inside one. */
+function ClosedTerminal({ machine, paneId }: Readonly<{ machine: string; paneId: string | undefined }>): React.JSX.Element | null {
+  // A terminal that is still opening has no pane yet, and neither do some agents.
+  const inside = useTerminalView()?.terminals.find((terminal) =>
+    paneId !== undefined && terminal.nodeId === machine && terminal.paneId === paneId);
+  return inside === undefined ? null
+    : <p className="m-0 text-step--1 text-caution wrap-anywhere">{`This closes terminal ${terminalName(inside)}`}</p>;
+}
+
 function KillConfirm({
   agent,
   feedState,
@@ -1103,6 +1113,7 @@ function KillConfirm({
           <dd className="m-0 font-mono text-ink wrap-anywhere">{folder}</dd>
         </dl>
       )}
+      <ClosedTerminal machine={agent.machine} paneId={agent.paneId} />
       {evidence.previousAttempt === undefined ? null : (
         <p className="m-0 text-step--1 text-caution" data-kill-last-attempt="">{evidence.previousAttempt}</p>
       )}

@@ -20,6 +20,8 @@ void test("a multi-line paste is one bracketed paste when the pane takes bracket
 void test("a paste is the plain text, line breaks as carriage returns, when bracketed paste is off", () => {
   assert.equal(terminalPasteData("first line\nsecond line", false), "first line\rsecond line");
   assert.equal(terminalPasteData("one line", false), "one line");
+  assert.equal(terminalPasteData(" \n", false), undefined);
+  assert.equal(terminalPasteData(" \n", false, true), " \r");
 });
 
 void test("a pasted end marker cannot close the bracketed paste early", () => {

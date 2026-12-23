@@ -1,7 +1,7 @@
 import { Link, useRouter } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 
-import { useTerminalClient, useTerminalView, type Terminal, type TerminalClient, type TerminalView } from "../../../shared/fleet/terminals.ts";
+import { terminalName, useTerminalClient, useTerminalView, type Terminal, type TerminalClient, type TerminalView } from "../../../shared/fleet/terminals.ts";
 import type { MachineFeed } from "../types.js";
 
 const buttonClass = "button-quiet pointer-coarse:min-h-[44px] shrink-0 disabled:opacity-50";
@@ -25,7 +25,7 @@ function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, on
   onClose: () => void;
   onCancel: () => void;
 }>): React.JSX.Element {
-  const name = terminal.label === "" ? terminal.folder : terminal.label;
+  const name = terminalName(terminal);
   const opening = terminal.state === "pending";
   return (
     <li className="grid gap-1">
