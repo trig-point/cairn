@@ -550,6 +550,9 @@ importers:
       '@cairn/corpus-core':
         specifier: workspace:*
         version: link:../corpus-core
+      '@cairn/host-service':
+        specifier: workspace:*
+        version: link:../host-service
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(zod@4.5.4)

@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { SESSION_PANE_ID } from "./corpus-launch.ts";
 import { readRegistrationRecord, type RegistrationRecord } from "./mcp-registration-record.ts";
 
 /** The corpus server a saved Claude registration launches, when it is not the one the config names. */
@@ -9,7 +10,7 @@ export function staleRegisteredServer(record: RegistrationRecord, serverPath: st
     .find((registered) => registered !== undefined && registered !== serverPath);
 }
 
-/** Why install must rerun `cairn mcp install`: the saved registration names another corpus server, or cannot be read. */
+/** Why install must rerun `cairn mcp install`: the saved registration names another corpus server, passes on no pane ID, or cannot be read. */
 export async function claudeRegistrationDrift(environment: NodeJS.ProcessEnv, nodeId: string, configPath: string,
   read: (path: string) => Promise<RegistrationRecord | undefined> = readRegistrationRecord): Promise<string | undefined> {
   let record: RegistrationRecord | undefined;
@@ -18,5 +19,7 @@ export async function claudeRegistrationDrift(environment: NodeJS.ProcessEnv, no
   if (record === undefined) return undefined;
   const config = JSON.parse(await readFile(configPath, "utf8")) as { connector?: { corpusMcpHost?: { serverPath?: string } } };
   const registered = staleRegisteredServer(record, config.connector?.corpusMcpHost?.serverPath);
-  return registered === undefined ? undefined : `Claude corpus registration names ${registered}`;
+  if (registered !== undefined) return `Claude corpus registration names ${registered}`;
+  const passesPane = [record.owned, record.pending?.proposed].every((definition) => definition === undefined || definition.registration.args.includes(`HERDR_PANE_ID=${SESSION_PANE_ID}`));
+  return passesPane ? undefined : "Claude corpus registration does not pass on the pane ID";
 }
