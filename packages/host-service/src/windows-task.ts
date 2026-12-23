@@ -800,7 +800,7 @@ function registrationProblem(
   return { step: "verify", message: `Task Scheduler read ${task.name} back wrong: ${problems.join("; ")}` };
 }
 
-/** Adds the stop's graceful note to a replaced or removed result, when the stop needed the hard path. */
+/** Adds the stop's note to a replaced or removed result, when the stop ended something the hard way. */
 function withGracefulStop(result: ServiceResult, stop: JobStop): ServiceResult {
   const graceful = gracefulStopNote(stop);
   return graceful === undefined || (result.outcome !== "replaced" && result.outcome !== "removed") ? result : { ...result, gracefulStop: graceful };

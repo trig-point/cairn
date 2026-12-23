@@ -79,7 +79,7 @@ export type ServiceResult =
       /** Set when the host file at the digest-named path had the wrong bytes and was renamed here; tasks still running it need a restart. */
       hostAlteredAside?: string;
       hostCleanup?: HostCleanup;
-      /** Set on Windows when the stop before the change needed the hard stop: why the graceful stop did not end the program. */
+      /** Set on Windows when the stop before the change ended something the hard way, and why. */
       gracefulStop?: string;
     }>
   | Readonly<{ outcome: "removed"; name: string; definitionPath: string; hostCleanup?: HostCleanup; gracefulStop?: string }>
