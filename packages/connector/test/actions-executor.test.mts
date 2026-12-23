@@ -3963,7 +3963,7 @@ void test("a quote in the pane ID leaves the pane setting out, and a Codex start
     client.enqueue("agent.start", { result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: paneId } } });
     const world = actionWorld(client, { corpusMcpFlags: () => ({ accepted: true, flags }) });
     world.executor.receive(actionRequest("agent.start", { paneId, name: "agent-a", kind: "codex", args: [] }, "own-pane"), world.link);
-    await flushActionWork();
+    await until(() => replies(world.link).length > 0);
     assert.deepEqual(client.calls[0]?.params.args, expected, paneId);
   }
 });

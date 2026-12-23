@@ -4147,7 +4147,7 @@ export class ActionExecutor {
     const routeFlags = route.flags;
     const repo = githubRepoForLaunch(github);
     const shellFlags = request.payload.kind === "codex" && repo !== undefined ? ["-c", "allow_login_shell=false"] : [];
-    // Like shellFlags, never saved with a profile: the pane differs at each resume.
+    // A profile start always gets --no-daemon (saved with the profile). The pane changes on each resume, so it is never saved.
     const ownPane = codexOwnPaneFlags(corpusFlags, request.payload.paneId, profile !== undefined);
     const profileFlags = [...routeFlags, ...request.payload.args, ...harnessFlags, ...corpusFlags];
     verifyCodexInvocation(profile, routeFlags, profileFlags, resume);

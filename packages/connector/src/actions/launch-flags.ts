@@ -251,6 +251,7 @@ export function codexCorpusMcpFlags(
 /**
  * Codex gives a session on its shared server that server's pane, so a Cairn start runs in a process of its
  * own and names its pane. Only when its flags define Cairn's server: Codex exits on a setting for an undefined one.
+ * A profile start always gets --no-daemon, which is saved with the profile; the pane is not.
  * A TOML literal string cannot hold a quote, so such a pane is left out and Cairn's tools refuse by name.
  */
 export function codexOwnPaneFlags(corpusFlags: readonly string[], paneId: string, profileStart: boolean) {

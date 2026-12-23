@@ -1189,11 +1189,11 @@ void test("Codex resumes with resume <id> first, opens no thread, and adds yolo 
   }
 });
 
-void test("a Codex resume whose flags define Cairn's server runs in its own process and names the pane it resumes into", async (t) => {
+void test("a Codex resume whose flags define Cairn's server runs in its own process and names the pane it resumes into", async (context) => {
   const corpusMcpFlags = codexCorpusMcpFlags({ kind: "codex", registrations: [],
     host: { nodePath: "/usr/local/bin/node", serverPath: "/opt/cairn/mcp/server.mjs" } });
   assert.ok(corpusMcpFlags.accepted);
-  const harness = await world(t, { corpusMcpFlags });
+  const harness = await world(context, { corpusMcpFlags });
   harness.receive(resumePayload("codex"));
   await harness.replied();
   assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
