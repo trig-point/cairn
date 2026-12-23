@@ -45,7 +45,7 @@ interface ChatHarness {
   advance(milliseconds: number): Promise<void>;
   /** Answers the read in flight, after the agent wrote this many more messages. */
   answer(newMessages?: number): Promise<void>;
-  /** Shows or hides the chat, and returns once the browser has painted it so. */
+  /** Shows or hides the chat, and returns once the browser has painted the change. */
   show(shown: boolean): Promise<void>;
   /** Sets the height of the chat's own scroll area. */
   resize(height: number): void;

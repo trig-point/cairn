@@ -452,7 +452,7 @@ function firstVisibleRow(log: HTMLElement, segments: readonly ChatSegmentView[])
   return null;
 }
 
-/** Scrolls the log, noting where it went so the scroll event that follows is not taken for the reader's. */
+/** Scrolls the log, noting where it went so the scroll event that follows is not mistaken for the reader's. */
 function scrollLog(log: HTMLElement, top: number, ownScrollTopRef: { current: number | null }): void {
   const before = log.scrollTop;
   log.scrollTop = top;
