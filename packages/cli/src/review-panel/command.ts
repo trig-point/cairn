@@ -477,9 +477,9 @@ export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId:
   return windows ? settleWindowsGate(gate, "Review seat transport failed") : gate;
 }
 
-async function listedGatewayModels(route: SeatProviderRoute | undefined, signal: AbortSignal,
-  gate: SeatProcessGate | undefined, unverifiedDrain: () => void): Promise<ReadonlySet<string> | undefined> {
-  if (!route) return undefined;
+async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], route: SeatProviderRoute | undefined,
+  signal: AbortSignal, gate: SeatProcessGate | undefined, unverifiedDrain: () => void): Promise<ReadonlySet<string> | undefined> {
+  if (!reviewable || !route || !seats.some(seat => seat.kind === "gateway")) return undefined;
   const listed = await readGatewayModels(route, signal, gate, unverifiedDrain);
   if (!(listed instanceof Error)) return listed;
   process.stderr.write("Review gateway model list could not be read; gateway seats start unchecked\n");
@@ -538,8 +538,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
     // Only gateway seats await the list, so a slow gateway delays no other seat.
-    const listing = context && !windows && options.seats.some(seat => seat.kind === "gateway")
-      ? listedGatewayModels(routes.gateway, signal, preparationGate, unverifiedDrain) : undefined;
+    const listing = listedGatewayModels(context !== null && !windows, options.seats, routes.gateway, signal, preparationGate, unverifiedDrain);
     progress();
     const logins = openSeatLogins(login, context ? options.seats : [], signal);
     const pending = new Set(options.seats.map(seat => seat.id));
