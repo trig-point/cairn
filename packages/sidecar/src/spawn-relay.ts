@@ -152,7 +152,7 @@ function startupTimedOut(cause: unknown, sent: boolean, timeout: AbortSignal, so
   return !sent && timeout.aborted && !source.aborted && !lease.aborted && cause instanceof Error && cause.message === "spawn-relay-feed-ended";
 }
 // Refused before any launch write, so the relay reports a refusal even when the pane's cleanup failed.
-const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch"]);
+const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "session-not-found"]);
 
 function relayRefusal(code: string, message: string, dispatch: string): SpawnRelayReply {
   return { relay: 1, outcome: "refused", code, message: relayErrorText(message, dispatch) };

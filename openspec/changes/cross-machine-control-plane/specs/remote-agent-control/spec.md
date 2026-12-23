@@ -217,7 +217,7 @@ The spawn form SHALL offer a Bypass permissions checkbox. When it is checked and
 - **THEN** the launch carries no permission flag and no Bypass mark, exactly as before
 
 ### Requirement: A spawn can resume a past conversation of the chosen folder
-The spawn form's Resume dropdown SHALL let the operator choose one of the folder's past conversations. The connector SHALL then launch Claude Code with `--resume <id>` or Codex with `resume <id>` first in its arguments, in a new pane in that folder, at the mode the Bypass permissions checkbox chose, and SHALL start no new session or thread. Before any daemon call the connector SHALL refuse the resume with `session-not-found` when the conversation is not held for that folder, and with `session-live` when a listed agent already runs it or Cairn's own earlier launch of it is still starting; the sidecar SHALL refuse it before creating a pane when its feed shows the conversation open, or when the connector's hello does not carry `resume: true`. A conversation with a launch record SHALL keep its Cairn agent ID; any other SHALL record the ID minted for the spawn. A resume whose start outcome is unknown when its budget ends SHALL be watched like a delivered start and SHALL never be reported failed while its history loads (CAI-2460).
+The spawn form's Resume dropdown SHALL let the operator choose one of the folder's past conversations. The connector SHALL then launch Claude Code with `--resume <id>` or Codex with `resume <id>` first in its arguments, in a new pane in that folder, at the mode the Bypass permissions checkbox chose, and SHALL start no new session or thread. Before any daemon call the connector SHALL refuse the resume with `session-not-found` when the conversation is not held for that folder, and with `session-live` when a listed agent already runs it or Cairn's own earlier launch of it is still starting; the sidecar SHALL refuse it before creating a pane when its feed shows the conversation open, or when the connector's hello does not carry `resume: true`. A conversation with a launch record SHALL keep its Cairn agent ID; any other SHALL record the ID minted for the spawn. A resume whose start outcome is unknown when its budget ends SHALL be watched like a delivered start and SHALL never be reported failed while its history loads (CAI-2460). When a resume that reaches the connector's lookup names a Codex conversation recorded in another folder, the refusal SHALL name that folder, start nothing and keep the folder out of the stored refusal and the log.
 
 #### Scenario: Resuming an ended conversation
 - **WHEN** the operator chooses a past conversation that is not running and spawns
@@ -226,6 +226,10 @@ The spawn form's Resume dropdown SHALL let the operator choose one of the folder
 #### Scenario: A conversation already open
 - **WHEN** the chosen conversation is running in a pane
 - **THEN** the resume is refused with one short line and no second copy starts
+
+#### Scenario: A Codex conversation recorded in another folder
+- **WHEN** a resume reaches the connector's lookup and Codex recorded the conversation in another folder
+- **THEN** nothing starts and the answer is "Conversation is recorded in <folder> on <machine>."
 
 #### Scenario: A machine whose connector cannot resume
 - **WHEN** the connector's hello does not offer resume

@@ -476,7 +476,7 @@ void test("managed relay replay keeps the stored profile refusal request ID", as
   assert.deepEqual(world.dispatcher.actions, ["workspace.create"]);
 });
 
-void test("managed relay returns an unreadable MCP list or another Codex version as a refusal", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+void test("managed relay returns an unreadable MCP list, another Codex version or a recorded folder as a refusal", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
   const { nodeId, ...request } = frame;
   const route = { label: "Own login", revision: "a".repeat(64) };
   const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: route.revision };
@@ -485,6 +485,9 @@ void test("managed relay returns an unreadable MCP list or another Codex version
     // packages/cli/test/lane-placement.test.mts injects this same reply to check its printed line and journal.
     [{ code: "codex-version-mismatch", requiredVersion: "0.175.0", found: "0.174.0" },
       { relay: 1, outcome: "refused", code: "codex-version-mismatch", message: "Codex 0.175.0 or newer required, found 0.174.0. (request=spawn-request-3)" }],
+    [{ code: "session-not-found", lastFolder: "/srv/work/elsewhere" },
+      { relay: 1, outcome: "refused", code: "session-not-found",
+        message: "Conversation is recorded in /srv/work/elsewhere on target. (request=spawn-request-3)" }],
   ] as const) {
     const world = spawnHarness(nodeId, { managedRouteFor: () => route, protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
     for (const capabilities of [world.capabilities, world.offered]) capabilities.add("agent.start.attempt");

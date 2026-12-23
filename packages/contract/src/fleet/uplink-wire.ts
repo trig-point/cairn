@@ -543,7 +543,14 @@ type FieldRefusalCode = "node-version-unavailable" | "codex-version-mismatch";
 export type UplinkRefusalReason =
   | Readonly<{ code: Exclude<UplinkRefusalCode, FieldRefusalCode>; cause?: StartRefusalCause }>
   | Readonly<{ code: "node-version-unavailable"; requiredNodeVersion: string }>
-  | Readonly<{ code: "codex-version-mismatch"; requiredVersion: string; found: string }>;
+  | Readonly<{ code: "codex-version-mismatch"; requiredVersion: string; found: string }>
+  // The one refusal that carries a path: a resume has to name the folder that holds the conversation.
+  | Readonly<{ code: "session-not-found"; cause?: StartRefusalCause; lastFolder: string }>;
+
+/** The sender asks before it sends: a folder the host's parser refuses would drop the whole connection. */
+export function isRefusalLastFolder(folder: string): boolean {
+  return folder.length >= 1 && folder.length <= 1_024 && !/\p{Cc}/u.test(folder);
+}
 
 function isStartRefusalCause(cause: string): cause is StartRefusalCause {
   return allowedStartRefusalCauses.has(cause);
@@ -4691,7 +4698,8 @@ function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionNa
   if (reasonFields.some((fieldName) => fieldName !== "code"
     && !(action === "agent.start" && code !== "node-version-unavailable" && code !== "codex-version-mismatch" && fieldName === "cause")
     && !(code === "node-version-unavailable" && fieldName === "requiredNodeVersion")
-    && !(code === "codex-version-mismatch" && (fieldName === "requiredVersion" || fieldName === "found")))) {
+    && !(code === "codex-version-mismatch" && (fieldName === "requiredVersion" || fieldName === "found"))
+    && !(code === "session-not-found" && action === "agent.start" && record.outcome === "refused" && fieldName === "lastFolder"))) {
     throw new UplinkWireError("Uplink refusal reason may carry only a redacted code");
   }
   for (const fieldName of ["message", "path", "stack", "absolutePath", "workingDirectory", "cwd"]) {
@@ -4717,10 +4725,15 @@ function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionNa
     return { code, requiredVersion, found };
   }
   const knownCode = (UPLINK_REFUSAL_CODES as readonly string[]).includes(code) ? code as Exclude<UplinkRefusalCode, FieldRefusalCode> : "internal";
-  if (!("cause" in reason)) return { code: knownCode };
-  const cause = requiredString(reason, "cause");
-  if (!isStartRefusalCause(cause)) throw new UplinkWireError("Invalid agent start refusal cause");
-  return { code: knownCode, cause };
+  const cause = "cause" in reason ? requiredString(reason, "cause") : undefined;
+  if (cause !== undefined && !isStartRefusalCause(cause)) throw new UplinkWireError("Invalid agent start refusal cause");
+  const refused = { code: knownCode, ...(cause === undefined ? {} : { cause }) };
+  if (!("lastFolder" in reason)) return refused;
+  const { lastFolder } = reason;
+  if (typeof lastFolder !== "string" || !isRefusalLastFolder(lastFolder)) {
+    throw new UplinkWireError("Uplink lastFolder must be a bounded folder without control characters");
+  }
+  return { ...refused, code: "session-not-found", lastFolder };
 }
 
 function parseReviewRoundCheckpointResult(value: unknown): ReviewRoundCheckpointResult {

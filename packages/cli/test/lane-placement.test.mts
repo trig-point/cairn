@@ -5,7 +5,7 @@ import test from "node:test";
 import type { SpawnRelayReply } from "@cairn/contract/fleet";
 import { withSharedPowerShell } from "@cairn/host-service";
 import { runLaneStartCommand } from "../src/lane-start.ts";
-import { confirmLanePlacement, lanePlacement, requestLanePlacement } from "../src/lane-placement.ts";
+import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, requestLanePlacement } from "../src/lane-placement.ts";
 import { identity, managed, pins, prepareManagedStarts, laneStartFixtureHooks } from "./support/lane-start-fixture.mts";
 
 const fixture = laneStartFixtureHooks(prepareManagedStarts);
@@ -196,4 +196,8 @@ void test("automatic placement refuses a mismatched offer or launch node", async
     offer: { ...offer, startId: lanePlacement(undefined).startId } }), () => assert.fail()), /lane-placement-invalid-offer/u);
   await assert.rejects(confirmLanePlacement(request, offer, () => Promise.resolve({ ...facts, outcome: "started", nodeId: "wrong-node" })),
     /lane-placement-unexpected-node/u);
+});
+
+void test("a start refused session-not-found keeps no journal entry", () => {
+  assert.equal(confirmedLaneReusable(undefined as never, undefined as never, { relay: 1, outcome: "refused", code: "session-not-found" }), true);
 });

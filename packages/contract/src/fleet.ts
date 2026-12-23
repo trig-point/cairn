@@ -279,6 +279,7 @@ export {
   type FleetDefaults,
   type FleetSettings,
   isFleetRelayUrl,
+  isRefusalLastFolder,
 } from "./fleet/uplink-wire.ts";
 export * from "./fleet/review-seat-relay.ts";
 export {
