@@ -12,7 +12,7 @@ import type { CheckedHostInstall } from "./install-shared-types.ts";
 import { resolveHostInstallRequest, validateHostFlags } from "./host-install-config.ts";
 import { runMemberInstall } from "./install-member.ts";
 import { installWait } from "./install-progress.ts";
-import { publicSetupFailureReason } from "./setup-types.ts";
+import { McpRegistrationFailed, SetupCancelled, publicSetupFailureReason } from "./setup-types.ts";
 import { LEGACY_CORPUS_CHANGED, recheckLegacyCorpus } from "./corpus-older-install.ts";
 
 import type { HostInstallRequest, InstallRequest, ParsedInstallRequest, InstallContext, InstallOutcome } from "./install-types.ts";
@@ -131,8 +131,8 @@ async function registerInstalledCorpus(request: InstallRequest, context: Install
   try {
     for (const agent of await context.repointAgentCorpus?.(outcome.nodeId) ?? []) context.print?.(`${agent} corpus registration named an earlier release; registered this release`);
   } catch (error) {
-    context.warn?.(publicSetupFailureReason(error, "Corpus registration unconfirmed."));
-    outcome = { ...outcome, claudeRegistrationFailed: true };
+    context.warn?.(publicSetupFailureReason(error, error instanceof SetupCancelled ? error.message : "Corpus registration unconfirmed."));
+    outcome = { ...outcome, claudeRegistrationFailed: true, ...(error instanceof McpRegistrationFailed ? { failedAgents: error.agents } : {}) };
   }
   // A saved registration follows the release like the config does, so a stale one is refreshed without the flag (CAI-3124).
   // A member registers the bundle, which the repoint above keeps current; an earlier build's mux record must not send it back through `cairn mcp install`.
@@ -145,5 +145,7 @@ async function registerInstalledCorpus(request: InstallRequest, context: Install
     print: context.print ?? (() => undefined), warn: context.warn ?? (() => undefined),
   }));
   const exit = await run(["install", ...(request.claudeExecutable === undefined ? [] : ["--claude-executable", request.claudeExecutable])]);
-  return exit === 0 ? outcome : { ...outcome, claudeRegistrationFailed: true };
+  if (exit === 0) return outcome;
+  context.warn?.(`claude MCP add (cairn mcp install) failed (exit ${exit}).`);
+  return { ...outcome, claudeRegistrationFailed: true, failedAgents: [...new Set(["claude" as const, ...outcome.failedAgents ?? []])] };
 }

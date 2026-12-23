@@ -342,7 +342,7 @@ export function herdrDrift(before: HerdrSnapshot, after: HerdrRead): { failures:
 /** Exits 3 and 4 come after install wrote the host, so they are failures past the line; a test keeps them equal to installCommandResult. */
 export function installExitReason(code: number | null): string {
   if (code === 3) return "install exited 3 (installed, but notifications are unconfirmed)";
-  if (code === 4) return "install exited 4 (installed, but Claude registration failed)";
+  if (code === 4) return "install exited 4 (installed, but corpus registration failed)";
   return `install exited ${String(code)}`;
 }
 

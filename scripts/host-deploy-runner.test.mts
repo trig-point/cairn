@@ -1505,7 +1505,7 @@ void test("a refused target is kept when a process still names it or the process
 void test("install exits 3 and 4 wrote the host, so the run rolls back with the exit's meaning and the target starts nothing", async (context) => {
   const cases: [number, string][] = [
     [3, "install exited 3 (installed, but notifications are unconfirmed)"],
-    [4, "install exited 4 (installed, but Claude registration failed)"],
+    [4, "install exited 4 (installed, but corpus registration failed)"],
   ];
   for (const [code, reason] of cases) {
     const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));

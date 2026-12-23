@@ -8,11 +8,12 @@ import { readClaudeCorpusDefinition } from "./mcp-install.ts";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { claudeTarget, readRegistrationRecord } from "./mcp-registration-record.ts";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
+import { redactCommandText } from "./command-redaction.ts";
 import { createSetupCliResolver } from "./setup-command-runner.ts";
 import { shellCommandLine } from "./setup-tool-platform.ts";
 import { checkInstallReceipt, markInstallReceipt, receiptSite, recordInstallWrite } from "./install-receipt-writes.ts";
 import { rootBefore, type PathRules } from "./release-paths.ts";
-import { SetupCancelled, SetupStepFailed, publicSetupFailureReason } from "./setup-types.ts";
+import { McpRegistrationFailed, SetupCancelled, SetupStepFailed, publicSetupFailureReason } from "./setup-types.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupContext, SetupStep, SetupCheck } from "./setup-runner.ts";
 import type { ToolProcessResult } from "./setup-tool-process-types.ts";
@@ -36,6 +37,38 @@ async function execute(context: McpContext, agent: Agent | "cairn", args: readon
   if (!lookup.found) throw new Error(lookup.detail);
   return runResolvedAgentCli(lookup, args, context.platform,
     (program, argv, environment) => captureLoggedToolProcess(tool, program, argv, environment));
+}
+
+/** The first line worth showing from a CLI's error, which can echo arguments and environment values. */
+function safeLine(text: string, environment: McpContext["environment"]): string {
+  let safe = text;
+  const values = Object.values(environment).filter((value): value is string => value !== undefined && value.length >= 6);
+  for (const value of values.sort((left, right) => right.length - left.length)) {
+    safe = safe.replaceAll(value, "[redacted]").replaceAll(JSON.stringify(value).slice(1, -1), "[redacted]");
+  }
+  const line = redactCommandText(safe).replace(/\b([A-Z][A-Z0-9_]+)=\S+/gu, "$1=[redacted]").split(/\r?\n/u)
+    .map(line => line.trim()).find(line => line !== "" && !/^(?:at |\(node:\d+\)|\(Use `node)/u.test(line));
+  return line?.slice(0, 200) ?? "no error text";
+}
+/** Runs one agent CLI call and names the agent, the call, its exit code and its error when it fails. */
+async function call(run: Execute, context: McpContext, agent: Agent, step: "remove" | "add" | "read-back", args: readonly string[], signal: AbortSignal): Promise<ToolProcessResult> {
+  const viaCairn = args[1] === "install";
+  const name = `${agent} MCP ${step}${viaCairn ? " (cairn mcp install)" : ""}`;
+  let result: ToolProcessResult;
+  try { result = await run(context, viaCairn ? "cairn" : agent, args, signal); }
+  catch (error) {
+    if (error instanceof SetupCancelled || signal.aborted) throw error;
+    // A deadline's message repeats the call's arguments, so it is cleaned like the CLI's own output.
+    throw new SetupStepFailed(`${name} failed: ${safeLine(error instanceof Error ? error.message : "", context.environment)}`, { cause: error });
+  }
+  const incomplete = step === "read-back" && (result.outputIncomplete === true || result.outputLimitExceeded === true);
+  if (result.exitCode === 0 && !incomplete) return result;
+  throw new SetupStepFailed(`${name} failed (exit ${result.exitCode}): ${safeLine(result.stderr.trim() || result.stdout, context.environment)}`);
+}
+/** The release folder of a registration that launches Cairn's bundle; other paths are not printed. */
+function releaseOf(args: unknown, paths: PathRules): string | undefined {
+  const server: unknown = Array.isArray(args) ? args.at(-1) : undefined;
+  return typeof server === "string" ? rootBefore(server, SERVER_BUNDLE, paths) : undefined;
 }
 
 async function installedConfig(context: McpContext) {
@@ -152,6 +185,33 @@ async function inProjectFile(start: string): Promise<boolean> {
   }
 }
 
+type Reading = Readonly<{ check: SetupCheck; stale?: true; releases?: string }>;
+/** Adds the registration, first removing an earlier release's. */
+async function write(run: Execute, context: McpContext, agent: Agent, add: string[], replacing: boolean, readBack: () => Promise<Reading>, signal: AbortSignal): Promise<void> {
+  if (replacing) {
+    try { await call(run, context, agent, "remove", removeArgs(agent), signal); }
+    catch (error) {
+      if (!(error instanceof SetupStepFailed)) throw error;
+      // Read again, because a failed call may still have changed the registration.
+      const left = await readBack();
+      if (left.stale !== true) throw error;
+      throw new SetupStepFailed(`${error.message}\nIt still names the earlier release. ${left.releases ?? ""}`.trim(), { cause: error });
+    }
+  }
+  try { await call(run, context, agent, "add", add, signal); }
+  catch (error) {
+    if (!replacing || !(error instanceof SetupStepFailed)) throw error;
+    throw new SetupStepFailed(`${error.message}\n${agent} MCP ${NAME} was removed and not added back. Run: ${shellCommandLine(context.platform, [agent, ...add])}`, { cause: error });
+  }
+}
+/** Why a repoint's read-back is not this release, or nothing when it is. */
+function readBackFailure(agent: Agent, left: Reading): string | undefined {
+  if (left.check.state === "done-and-ours") return undefined;
+  if ("reason" in left.check) return left.check.reason;
+  return left.stale === true ? `${agent} MCP read-back does not match. ${left.releases ?? ""} It still names the earlier release.`
+    : `${agent} MCP read-back found no registration.`;
+}
+
 type ClaudeSaved = Readonly<{ scope: "local" | "project" | "user"; registration: unknown } | { scope: "none" }>;
 /** Reads the saved entry Claude would resolve (local, then user, then project, as Claude Code 2.1.327 reports it) without starting the server. */
 async function claudeRegistration(context: McpContext): Promise<ClaudeSaved> {
@@ -186,7 +246,6 @@ function registrations(run: Execute, keepSpelling = false) {
   return (["claude", "codex"] as const).map(agent => {
     const unknown: SetupCheck = { state: "unknown", reason: `Cannot check ${agent} MCP ${NAME}.` };
     const conflict: SetupCheck = { state: "conflicting", reason: `${agent} MCP ${NAME} differs.` };
-    type Reading = Readonly<{ check: SetupCheck; stale?: true }>;
     // A registration written but not recorded; its read-back stays unknown so the runner cannot report it as done.
     let recordFailure: string | undefined;
     /** Records a registration only once its write is confirmed; it is an entry in the agent's own config, so it is shared (CAI-3300). */
@@ -202,7 +261,11 @@ function registrations(run: Execute, keepSpelling = false) {
       // The mux definition carries its scope in its arguments, so its env must match exactly.
       if (!matches(value, expected, agent === "claude" && await viaMux(context, agent) ? undefined : context)) {
         const ours = stale(value, expected, context) || (agent === "claude" && await earlierMux(value, expected, context));
-        return ours ? { check: { state: "absent" }, stale: true } : { check: conflict };
+        const paths = context.platform === "win32" ? win32 : posix;
+        const [wanted, found] = [releaseOf(expected.args, paths), releaseOf(record(value).args, paths)];
+        const releases = wanted === undefined || found === undefined || wanted === found ? undefined : `Expected release ${wanted}, found ${found}.`;
+        const differs = releases === undefined ? conflict : { ...conflict, reason: `${agent} MCP ${NAME} differs. ${releases}` };
+        return ours ? { check: { state: "absent" }, stale: true, ...(releases === undefined ? {} : { releases }) } : { check: differs };
       }
       return { check: { state: "done-and-ours" } };
     };
@@ -215,8 +278,7 @@ function registrations(run: Execute, keepSpelling = false) {
           if (saved.scope === "none") return { check: { state: "absent" } };
           return saved.scope === "user" ? await matching(context, saved.registration, await desired(context, agent, keepSpelling)) : { check: conflict };
         }
-        const result = await run(context, agent, ["mcp", "list", "--json"], signal);
-        if (result.outputIncomplete || result.outputLimitExceeded || result.exitCode !== 0) return { check: unknown };
+        const result = await call(run, context, agent, "read-back", ["mcp", "list", "--json"], signal);
         const found = namedEntries(JSON.parse(result.stdout)).filter(item => item.name === NAME);
         if (found.length === 0) return { check: { state: "absent" } };
         if (found.length !== 1) return { check: conflict };
@@ -227,26 +289,16 @@ function registrations(run: Execute, keepSpelling = false) {
     const apply = async (context: McpContext, signal: AbortSignal): Promise<void> => {
       const before = await inspect(context, signal);
       if (before.check.state === "done-and-ours") return;
-      if (before.check.state !== "absent") throw new Error("reason" in before.check ? before.check.reason : "MCP registration unconfirmed");
+      if (before.check.state !== "absent") throw new SetupStepFailed("reason" in before.check ? before.check.reason : `${agent} MCP registration unconfirmed`);
       signal.throwIfAborted();
       // The registration is recorded after its write is confirmed, so the receipt is checked before it.
       await checkInstallReceipt(mcpSite(context));
       if (await viaMux(context, agent)) {
-        const result = await run(context, "cairn", ["mcp", "install"], signal);
-        if (result.exitCode !== 0) throw new Error("MCP registration unconfirmed");
+        await call(run, context, agent, "add", ["mcp", "install"], signal);
         return recorded(context);
       }
       const args = addArgs(agent, await desired(context, agent, keepSpelling));
-      for (const write of before.stale === true ? [removeArgs(agent), args] : [args]) {
-        const restoring = before.stale === true && write === args;
-        let result: ToolProcessResult | undefined;
-        try { result = await run(context, agent, write, signal); }
-        catch (error) { if (!restoring || error instanceof SetupCancelled) throw error; }
-        if (result?.exitCode === 0) continue;
-        throw restoring
-          ? new SetupStepFailed(`${agent} MCP ${NAME} was removed and not added back. Run: ${shellCommandLine(context.platform, [agent, ...args])}`)
-          : new Error("MCP registration unconfirmed");
-      }
+      await write(run, context, agent, args, before.stale === true, () => inspect(context, signal), signal);
       await recorded(context);
     };
     return { agent, inspect, apply };
@@ -261,12 +313,24 @@ export async function repointStaleMcpRegistrations(context: McpContext, signal: 
   const claudeViaMux = await viaMux(context, "claude");
   // Install runs this in its own process, so the receipt run its records open must also end here (CAI-3781).
   // The Windows deploy runner passes an explicit default to this release and to the older one it rolls back to, which compares env exactly.
+  const failed: Agent[] = [];
+  const reasons: string[] = [];
   for (const { agent, inspect, apply } of registrations(run, context.platform === "win32")) {
     if (agent === "claude" && claudeViaMux) continue;
-    if ((await inspect(context, signal)).stale !== true) continue;
-    await apply(context, signal);
-    repointed.push(agent);
+    // One agent's failure must not leave the other on the earlier release.
+    try {
+      if ((await inspect(context, signal)).stale !== true) continue;
+      await apply(context, signal);
+      const failure = readBackFailure(agent, await inspect(context, signal));
+      if (failure !== undefined) throw new SetupStepFailed(failure);
+      repointed.push(agent);
+    } catch (error) {
+      if (error instanceof SetupCancelled || signal.aborted) throw error;
+      failed.push(agent);
+      reasons.push(publicSetupFailureReason(error, `${agent} MCP registration unconfirmed.`));
+    }
   }
   await markInstallReceipt(mcpSite(context), "end");
+  if (failed.length > 0) throw new McpRegistrationFailed(reasons.join("\n"), failed);
   return repointed;
 }

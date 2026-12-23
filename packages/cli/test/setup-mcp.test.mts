@@ -10,6 +10,7 @@ import { BACKUP_TEST_HANG_CEILING_MILLISECONDS as ceiling } from "./support/back
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import type { SetupContext } from "../src/setup-runner.ts";
 import { runSetupSteps } from "../src/setup-runner.ts";
+import { SetupCancelled } from "../src/setup-types.ts";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 const mux = await import("../src/mcp-mux-runtime.ts");
 mock.module("../src/mcp-mux-runtime.ts", { namedExports: { ...mux,
@@ -314,8 +315,36 @@ void test("a repoint whose add fails after the remove stops setup with the comma
     assert.equal(state.registered, undefined);
     assert.equal(outcome.exitCode, 1);
     assert.equal(outcome.stepId, `setup-mcp-${agent}`);
-    assert.equal(outcome.reason, `${agent} MCP cairn-corpus was removed and not added back. Run: ${restore.replace("<config>", environment.XDG_CONFIG_HOME ?? "")}`);
+    assert.equal(outcome.reason, `${agent} MCP add failed (exit 1): write failed\n${agent} MCP cairn-corpus was removed and not added back. Run: ${restore.replace("<config>", environment.XDG_CONFIG_HOME ?? "")}`);
   }
+});
+
+void test("a failed repoint names each agent, call, exit code and error without printing an environment value", options, async context => {
+  const old = { command: NEW_POSIX.nodePath, args: ["/old/release/packages/mcp/dist/server.mjs"] };
+  const earlier = "It still names the earlier release. Expected release /new/release, found /old/release.";
+  for (const [fail, expected] of [
+    [() => response("", 2, "cannot write synthetic-env-value TOKEN=abc\nsecond line"), `codex MCP remove failed (exit 2): cannot write [redacted] TOKEN=[redacted]\n${earlier}`],
+    [() => { throw new Error("Service PATH did not contain codex"); }, `codex MCP remove failed: Service PATH did not contain codex\n${earlier}`],
+    [() => { throw new Error("Tool command timed out"); }, `codex MCP remove failed: Tool command timed out\n${earlier}`],
+    [() => response(""), "codex MCP read-back does not match. Expected release /new/release, found /old/release. It still names the earlier release."],
+  ] as const) {
+    const { sample, selected, environment, state, run } = await registrationFixture("linux", "codex", NEW_POSIX);
+    context.after(sample.cleanup);
+    state.registered = { ...old, env: environment };
+    const scoped = { ...selected, environment: { ...selected.environment, EXAMPLE_TOKEN: "synthetic-env-value" } };
+    // Claude reads the same saved entry and its remove fails first, so Codex must still be tried.
+    const failing: typeof run = (called, agent, args, cancel) => agent === "claude" ? Promise.resolve(response("", 1, "claude broke"))
+      : args[1] === "list" ? run!(called, agent, args, cancel) : Promise.resolve().then(fail);
+    await assert.rejects(repointStaleMcpRegistrations(scoped, signal, failing), (error: Error & { agents?: readonly string[] }) => {
+      assert.deepEqual(error.agents, ["claude", "codex"]);
+      assert.equal(error.message, `claude MCP remove failed (exit 1): claude broke\n${earlier}\n${expected}`);
+      return true;
+    });
+  }
+  const { sample, selected, environment, state } = await registrationFixture("linux", "codex", NEW_POSIX);
+  context.after(sample.cleanup);
+  state.registered = { ...old, env: environment };
+  await assert.rejects(repointStaleMcpRegistrations(selected, signal, () => Promise.reject(new SetupCancelled())), SetupCancelled);
 });
 
 /** A registration fixture whose Cairn config sits at the default `HOME/.config`, scoped to `configured`, holding `registeredEnv` with spellings expanded. */
@@ -355,8 +384,11 @@ void test("setup writes no default XDG_CONFIG_HOME, a Windows install repoint ke
     context.after(sample.cleanup);
     const label = JSON.stringify({ platform, agent, configured, registeredEnv, serverPath, via });
     if (via === "setup") assert.equal((await runSetupSteps([step], scoped, { print: () => undefined })).exitCode, written === "conflict" ? 1 : 0, label);
-    // The fake CLI also mirrors every registration into `.claude.json`, so only this agent's result is asserted.
-    else assert.deepEqual((await repointStaleMcpRegistrations(scoped, signal, run)).filter(name => name === agent), written === "conflict" ? [] : [agent], label);
+    // The fake CLI mirrors every registration into `.claude.json`, so it goes to leave Claude with no entry to repoint.
+    else {
+      await rm(join(sample.home, ".claude.json"));
+      assert.deepEqual(await repointStaleMcpRegistrations(scoped, signal, run), written === "conflict" ? [] : [agent], label);
+    }
     const rewritten = written === "omitted" || written === "default";
     assert.deepEqual(state.registered, rewritten ? { command: host.nodePath, args: [host.serverPath], env: written === "default" ? scopeEnv : {} } : registered, label);
     assert.equal((await step.check(scoped, signal)).state, written === "conflict" ? "conflicting" : "done-and-ours", label);

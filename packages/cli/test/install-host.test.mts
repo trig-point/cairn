@@ -25,7 +25,7 @@ import { renderJob } from "../src/backup/job-file.ts";
 import { prepareHostFixture, fixtureCliResolver, fixtureInstallPlatform, fixtureLaunchctl, treeBytes, filesNamingOldRelease, deadSocket, liveSocket, SOCKET_FIXTURE_PARENT } from "./host-install-fixture.mts";
 import type { InstallRecord, ServicePlan } from "../src/host-install-record.ts";
 import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
-import { HostLauncherUpdateFailed, SetupStepFailed } from "../src/setup-types.ts";
+import { HostLauncherUpdateFailed, McpRegistrationFailed } from "../src/setup-types.ts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
 import { readTaskJobProcesses, serviceName, withSharedPowerShell, type ServiceManager, type ServiceTarget, type TunnelStrayInput } from "@cairn/host-service";
 import { hostServiceTarget } from "../src/host-install-services.ts";
@@ -718,12 +718,13 @@ void test("a rerun from a new release folder re-registers a Claude corpus regist
     await installed(fixture);
     const old = expectedReleaseFields(fixture.context.repositoryRoot)["connector.corpusMcpHost.serverPath"];
     const registration = claudeCorpus(old, exitCode);
-    const repointAgentCorpus = () => repointFails ? Promise.reject(new SetupStepFailed("codex MCP cairn-corpus was removed and not added back.")) : Promise.resolve(["codex"]);
+    const repointAgentCorpus = () => repointFails ? Promise.reject(new McpRegistrationFailed("codex MCP cairn-corpus was removed and not added back.", ["codex"])) : Promise.resolve(["codex"]);
     const outcome = await runInstall(rerun, { ...await nextRelease(fixture), claudeCorpus: registration, repointAgentCorpus });
     assert.deepEqual(registration.runs, [["install"]]);
     assert.ok(fixture.output.includes(`Claude corpus registration names ${old}; registering this release`), fixture.output.join("\n"));
     assert.equal(repointFails ? fixture.warnings.includes("codex MCP cairn-corpus was removed and not added back.") : fixture.output.includes("codex corpus registration named an earlier release; registered this release"), true);
     assert.equal(outcome.status === "written" && outcome.claudeRegistrationFailed, exitCode === 0 && !repointFails ? undefined : true);
+    if (repointFails) assert.equal(installCommandResult(outcome).stderr.split("\n")[0], "Install written; Codex registration failed.");
   });
 });
 

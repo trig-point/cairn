@@ -35,6 +35,10 @@ export function setupCommandName(platform: NodeJS.Platform, bootstrap?: boolean,
   return bootstrap ? (platform === "win32" ? "install.ps1" : "install.sh") : direct;
 }
 export class HostLauncherUpdateFailed extends SetupStepFailed {}
+export class McpRegistrationFailed extends SetupStepFailed {
+  public readonly agents: readonly ("claude" | "codex")[];
+  public constructor(reason: string, agents: McpRegistrationFailed["agents"]) { super(reason); this.agents = agents; }
+}
 
 // These types already carry public diagnostics; arbitrary exceptions may contain credentials.
 export function publicSetupFailureReason(error: unknown, fallback: string): string {
