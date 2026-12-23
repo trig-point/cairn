@@ -1,6 +1,7 @@
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
-import type { AgentRole, ReviewRoundCheckpointResult } from "@cairn/contract";
+import { type AgentEffortLevel, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import { normalizeRepositoryKey } from "@cairn/contract";
+import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
 import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
@@ -150,7 +151,7 @@ import {
   type LaunchProgress,
   type ListedLaunch,
 } from "../launch-identity.ts";
-import { buildLaunchFlags, bypassLaunchFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, CODEX_PLUGINS_OFF_FLAGS, type CorpusMcpFlagOutcome, type LaunchRouteOutcome, type GeminiGatewayLaunchRoute, type StandardLaunchRoute } from "./launch-flags.ts";
+import { buildLaunchFlags, bypassLaunchFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, type CorpusMcpFlagOutcome, type LaunchRouteOutcome, type GeminiGatewayLaunchRoute, type StandardLaunchRoute } from "./launch-flags.ts";
 import type { FenceOutstandingSet, FenceRefusalKind } from "./fence.ts";
 import { paneOccupantFromAgentList } from "../daemon/resize.ts";
 import { PaneResizeNotAdmittedError, sameOccupant } from "./pane-resize.ts";
@@ -460,7 +461,8 @@ export type ProcessTablePort = Readonly<{
 }>;
 
 type PendingAction = {
-  readonly request: ConnectorActionRequestFrame;
+  /** A resume replaces it once, to add the saved model and effort. */
+  request: ConnectorActionRequestFrame;
   readonly link: ActionControlLink;
   readonly deadline: Deadline;
   sidecarIncarnation: string | undefined;
@@ -543,6 +545,7 @@ const RECENT_READ_REPLY_RESERVE_MS = 250;
 
 const CLOSE_REPLY_RESERVE_MS = 250;
 const TERMINAL_RUN_REPLY_RESERVE_MS = 250;
+const shellNotAtPrompt = () => new ActionRefusalError("busy", "The terminal's shell is not at its prompt");
 // Herdr's one send refusal known to have typed nothing: the shell was not at its prompt yet.
 const TERMINAL_RUN_NOTHING_TYPED = "canonical mode with a 1024-byte limit";
 const GATEWAY_KEY_REPLY_RESERVE_MS = 1_000;
@@ -826,6 +829,8 @@ export class ActionExecutor {
     identity: AgentProfileIdentity | undefined;
   }>();
   private readonly startingClaudeSessions = new Set<string>();
+  /** Panes made for a resume and not yet started in; lost on restart, when such a start is not refused. */
+  private readonly resumePanes = new Set<string>();
   private readonly allowBypass: boolean;
   private accepting = true;
 
@@ -1680,39 +1685,48 @@ export class ActionExecutor {
   }
 
   private async executeTerminalRun(entry: PendingAction, payload: TerminalRunActionPayload): Promise<TerminalRunActionResult> {
-    const { paneId, expectedTerminalId, folder, command, nonce } = payload;
+    const { paneId, folder, command, nonce } = payload;
     const deadline = Deadline.at(entry.deadline.atMs - TERMINAL_RUN_REPLY_RESERVE_MS, this.clock);
-    const busy = () => new ActionRefusalError("busy", "The terminal's shell is not at its prompt");
     for (;;) {
       const lookedAt = this.clock();
       const found = await this.readTerminalRunShell(entry, paneId, deadline);
-      const lookMs = this.clock() - lookedAt;
       if (found !== "busy") {
         if (found.shell === undefined) return { sent: false, shell: found.name };
         const text = terminalRunLine(found.shell, folder, command, nonce);
-        try {
-          await this.requestDaemon(entry, "pane.send_input", { pane_id: paneId, text, keys: ["Enter"] }, "ok", deadline, {
-            beforeWrite: async () => {
-              const again = await this.readTerminalRunShell(entry, paneId, deadline);
-              if (again === "busy" || again.shell !== found.shell) throw busy();
-              // Last, since the Windows process table read above is slow.
-              await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
-            },
-          });
-          return { sent: true };
-        } catch (error: unknown) {
-          if (!(error instanceof HerdrDaemonResponseError)) throw error;
-          const { code, message } = error.daemonError;
-          // Herdr's text may quote the input, so none of it is kept.
-          if (code !== "pane_send_failed" || !message.includes(TERMINAL_RUN_NOTHING_TYPED)) {
-            throw new HerdrDaemonResponseError(code, "Herdr did not take the line");
-          }
-          entry.sent = false;
-        }
+        if (await this.sendTerminalRunLine(entry, payload, { shell: found.shell, text }, deadline)) return { sent: true };
       }
+      const tryMs = this.clock() - lookedAt;
       await this.waitForLaunchPoll(deadline);
-      // A look with less time than the last one took fails as unreadable, which would hide "busy".
-      if (deadline.remainingMs() <= lookMs) throw busy();
+      // A try with less time than the last one took fails as unreadable, which would hide "busy".
+      if (deadline.remainingMs() <= tryMs) throw shellNotAtPrompt();
+    }
+  }
+
+  /** False when nothing was typed and the shell may take the line on a later look. */
+  private async sendTerminalRunLine(entry: PendingAction, { paneId, expectedTerminalId }: TerminalRunActionPayload,
+    { shell, text }: Readonly<{ shell: TerminalRunShell; text: string }>, deadline: Deadline): Promise<boolean> {
+    // A shell still running its startup files can leave the prompt between the wait's look and this one.
+    const leftPrompt = shellNotAtPrompt();
+    try {
+      await this.requestDaemon(entry, "pane.send_input", { pane_id: paneId, text, keys: ["Enter"] }, "ok", deadline, {
+        beforeWrite: async () => {
+          const again = await this.readTerminalRunShell(entry, paneId, deadline);
+          if (again === "busy" || again.shell !== shell) throw leftPrompt;
+          // Last, since the Windows process table read above is slow.
+          await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
+        },
+      });
+      return true;
+    } catch (error: unknown) {
+      if (error === leftPrompt) return false;
+      if (!(error instanceof HerdrDaemonResponseError)) throw error;
+      const { code, message } = error.daemonError;
+      // Herdr's text may quote the input, so none of it is kept.
+      if (code !== "pane_send_failed" || !message.includes(TERMINAL_RUN_NOTHING_TYPED)) {
+        throw new HerdrDaemonResponseError(code, "Herdr did not take the line");
+      }
+      entry.sent = false;
+      return false;
     }
   }
 
@@ -1756,6 +1770,7 @@ export class ActionExecutor {
     for (const paneId of paneIds) {
       this.codexLaunches.delete(paneId);
       this.checkedTerminals.delete(paneId);
+      this.resumePanes.delete(paneId);
     }
     try { this.profileBindings(entry)?.forgetProfiles([...paneIds]); }
     catch (error: unknown) { this.onDiagnostic("Could not retire the closed pane's profile receipt.", error); }
@@ -3041,9 +3056,9 @@ export class ActionExecutor {
     const provenRefusal = entry.sent ? create && startRefusedWithoutEffect(error) && this.isCurrentLink(entry.link)
       : this.admit(entry).kind === "ok";
     if (disposition.kind !== "refused" || !provenRefusal
-      || !["invalid-name", "invalid-payload", "mcp-list-unavailable", "profile-unverified", "agent-cli-resolved-to-script", "session-not-found", "unsupported-action"].includes(disposition.code)) return;
+      || !["invalid-name", "invalid-payload", "mcp-list-unavailable", "profile-unverified", "agent-cli-resolved-to-script", "session-not-found", "resume-model-unknown", "unsupported-action"].includes(disposition.code)) return;
     // Older connectors replay durable refusal codes verbatim after a rollback.
-    const storedCode = disposition.code === "mcp-list-unavailable" ? "invalid-payload" : disposition.code;
+    const storedCode = disposition.code === "mcp-list-unavailable" || disposition.code === "resume-model-unknown" ? "invalid-payload" : disposition.code;
     try { attempts.refuse(id, entry.request.daemonGeneration, create, storedCode, create ? undefined : entry.request.requestId); }
     catch (writeError) { this.onDiagnostic("Could not record managed launch refusal", writeError); }
   }
@@ -3298,6 +3313,7 @@ export class ActionExecutor {
     if (claudeResume !== undefined) this.claudeResumePanes.set(pane.paneId, {
       ...binding, ...claudeResume, identity, expiresAt: this.clock() + 180_000,
     });
+    if (request.payload.resumeSessionId !== undefined) this.resumePanes.add(pane.paneId);
     if (profile === undefined) return pane;
     const profileReceipt = bindings?.bindProfile(pane, label, cwd, profile.source, this.wallClock().getTime() + 300_000);
     this.codexLaunches.set(pane.paneId, { ...binding, launch: profile.launch, used: false });
@@ -3493,12 +3509,13 @@ export class ActionExecutor {
   }
 
   private async executeAgentStart(entry: PendingAction): Promise<AgentStartActionResult> {
-    const request = entry.request;
-    if (request.action !== "agent.start") {
+    if (entry.request.action !== "agent.start") {
       throw new ActionRefusalError("internal", "agent.start received the wrong action");
     }
+    let request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }> = entry.request;
     this.requireGitHubLaneReady();
     const { attempt, paneId } = request.payload;
+    const newResumePane = this.resumePanes.delete(paneId);
     const local = this.localResumes.get(request.requestId)?.target;
     if (local !== undefined) await this.checkLocalResumePane(entry, local);
     if (attempt !== undefined && await this.readPaneTerminalId(entry, paneId) !== attempt.terminalId) {
@@ -3510,8 +3527,6 @@ export class ActionExecutor {
     const resolveRoute = () => this.resolveStartRoute(entry, request.payload, local !== undefined);
     const gemini = await this.checkStartRoute(entry, request.payload, local !== undefined, resolveRoute);
     const permissionFlags = this.agentPermissionFlags(request);
-    const launchFlags = buildLaunchFlags(request.payload);
-    if (!launchFlags.accepted) throw new ActionRefusalError("invalid-payload", launchFlags.reason);
     const settingsFlags = gemini?.childEnv === undefined ? geminiSettingsFlags(kind, this.agentProfileStateRoot)
       : { accepted: true, flags: [] } as const;
     if (!settingsFlags.accepted) {
@@ -3527,6 +3542,10 @@ export class ActionExecutor {
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
       : { kind: "claude" as const, sessionId: held.sessionId };
+    // After the Claude workspace check above, which compares what was sent with what was verified.
+    request = entry.request = await this.withSavedLaunch(request, resume, { newResumePane, local, pinned });
+    const launchFlags = buildLaunchFlags(request.payload);
+    if (!launchFlags.accepted) throw new ActionRefusalError("invalid-payload", launchFlags.reason);
     await this.placeRole(entry, request.payload, resume);
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     requireSameRepository(request.payload.expectedRepository, github);
@@ -3640,7 +3659,7 @@ export class ActionExecutor {
     const stored = await identities?.read();
     const matches = stored?.kind === "ok" && target.priorTerminalId !== undefined ? sessionRecords(stored.records, target) : [];
     const record = matches.length === 1 ? matches[0] : undefined;
-    if (record?.launchSettings !== undefined) {
+    if (record?.launchSettings !== undefined && record.launchTerminalId !== undefined) {
       if (record.herdrSession === identities?.herdrSession && record.launchPaneId === target.paneId
         && record.launchTerminalId === target.priorTerminalId && record.launchId !== undefined) {
         local.priorLaunch = record;
@@ -3663,6 +3682,24 @@ export class ActionExecutor {
     }
     this.onDiagnostic(`Launch settings unavailable for ${target.name}. Resuming with default settings.`);
     return undefined;
+  }
+
+  /** Each of model and effort: the one sent, else the one saved for this conversation. */
+  private async withSavedLaunch(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    resume: ResumeTarget | undefined, start: Readonly<{ newResumePane: boolean; local: LocalResume | undefined; pinned: CheckedCodexLaunch | undefined }>,
+  ): Promise<Extract<ConnectorActionRequestFrame, { action: "agent.start" }>> {
+    if (resume === undefined) return request;
+    const stored = await this.identities?.read();
+    if (stored?.kind === "unreadable") this.onDiagnostic(`Saved model unreadable for ${resume.kind} session ${resume.sessionId}.`);
+    // A member upgrade already sent all that applies; the record may describe an earlier launch.
+    const saved = stored?.kind === "ok" && start.local?.duringUpgrade !== true ? sessionRecords(stored.records, resume)[0]?.launchSettings : undefined;
+    const launched = resumedModelAndEffort(resume.kind, request.payload, saved);
+    // Only a pane made for this resume has no agent to lose; a pinned session's flags are fixed by its pin.
+    const refusable = start.newResumePane && start.local === undefined && start.pinned?.launch.resumeFlags === undefined;
+    if (refusable && resume.kind === "codex" && launched.model === undefined) {
+      throw new ActionRefusalError("resume-model-unknown", "No saved model for this Codex session. Give a model.");
+    }
+    return { ...request, payload: { ...request.payload, ...launched } };
   }
 
   /** A wire role wins; a resume with none takes its saved role, and an unknown one uses the name rule. */
@@ -3689,8 +3726,8 @@ export class ActionExecutor {
     return { kind: "role", agentRole };
   }
 
-  private startEnvironment(entry: PendingAction, payload: Readonly<{ kind: string; name: string }>): AgentStartEnvironment {
-    return agentStartEnvironment({ kind: payload.kind, name: payload.name, agentRole: entry.startRole });
+  private startEnvironment(entry: PendingAction, payload: Readonly<{ name: string }>): AgentStartEnvironment {
+    return agentStartEnvironment({ name: payload.name, agentRole: entry.startRole });
   }
 
   private async checkLocalResumePane(entry: PendingAction, local: LocalResume): Promise<void> {
@@ -3758,7 +3795,7 @@ export class ActionExecutor {
       identity = await this.prepareResumeIdentity(entry, { kind: "claude", sessionId: held.sessionId }, github);
       const cairnAgentId = verifiedCairnAgentId(request.payload, identity);
       const repo = githubRepoForLaunch(github);
-      const baseResult = { agentId: held.terminalId, paneId, ...identity.result, ...repositoryField(repo) };
+      const baseResult = { agentId: held.terminalId, paneId, ...identity.result, ...repositoryField(repo), ...resumedLaunchReply(request.payload) };
       let trustSeeded: TrustSeedOutcome | undefined;
       const result = (sessionId: string | null) => ({
         ...baseResult, sessionId, ...(trustSeeded === undefined ? {} : { trustSeeded }),
@@ -4016,6 +4053,7 @@ export class ActionExecutor {
       agentId: requireString(agent, "terminal_id", "agent.start agent"), paneId,
       sessionId: optionalSessionId(agent, result) ?? managedSessionId(request.payload, agent, restoring),
       ...(trustSeeded === undefined ? {} : { trustSeeded }),
+      ...resumedLaunchReply(request.payload),
       ...identity.result,
       ...repositoryField(repo),
     };
@@ -6414,6 +6452,30 @@ function managedSessionId(payload: Extract<ConnectorActionRequestFrame, { action
 function sessionRecords(records: readonly AgentIdentityRecord[], target: ResumeTarget): AgentIdentityRecord[] {
   return records.filter(record => record.agentKind === target.kind && record.tuple.agent === herdrAgentKindFor(target.kind)
     && record.tuple.kind === "id" && record.tuple.source === herdrSessionSourceFor(target.kind) && record.tuple.value === target.sessionId);
+}
+
+function resumedModelAndEffort(kind: ResumeTarget["kind"], sent: Readonly<{ model?: string; effort?: AgentEffortLevel }>,
+  saved: SavedLaunchSettings | undefined): { model?: string; effort?: AgentEffortLevel } {
+  const model = sent.model ?? saved?.model;
+  const effort = sent.effort ?? saved?.effort;
+  if (kind === "gemini") return resumedGeminiLaunch(sent, model, saved?.effort);
+  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
+}
+
+/** A gemini name can carry its effort: it is split off only where the effort starts apart from the name. */
+function resumedGeminiLaunch(sent: Readonly<{ model?: string; effort?: AgentEffortLevel }>, model: string | undefined,
+  savedEffort: AgentEffortLevel | undefined): { model?: string; effort?: AgentEffortLevel } {
+  const named = parseGeminiModelAndEffort(model);
+  const apart = sent.effort ?? (sent.model !== undefined && named.effort !== undefined ? undefined : savedEffort);
+  const effort = apart ?? (geminiNamesEffort(named.model) ? named.effort : undefined);
+  const launched = effort === undefined ? model : named.model ?? model;
+  return { ...(launched === undefined ? {} : { model: launched }), ...(effort === undefined ? {} : { effort }) };
+}
+
+function resumedLaunchReply({ resumeSessionId, model, effort }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]):
+  Pick<AgentStartActionResult, "model" | "effort"> {
+  if (resumeSessionId === undefined) return {};
+  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
 }
 
 function resumeSettingsOf(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],

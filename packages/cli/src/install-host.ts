@@ -232,7 +232,10 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
     if (error instanceof ConfigPublicationError) return withHerdrResume(checkingHostConfigFailure(error), attempt.resumeIssues);
     herdrResumeLines(attempt.resumeIssues).forEach(line => (context.warn ?? context.print)?.(line));
     throw error;
-  } finally { lock.lock.release(); }
+  } finally {
+    context.herdrResume?.push(...attempt.resumeIssues);
+    lock.lock.release();
+  }
 }
 
 async function readRecordOrUndefined(path: string): Promise<InstallRecord | undefined> {
@@ -589,6 +592,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       site, variables: plannedHerdrUserVariables(plans, context.platform), registry: context.userEnvironment, print: context.print ?? (() => undefined) }));
     await markInstallReceipt(site, "end");
     step = "readiness";
+    await restoreHerdr?.restored();
     let readiness = await finishHostReadiness(request, context, paths, manager, config, plans, record, configPlan.tunnelText);
     readiness = await linked.settle(readiness, (link) => servedRevisionProblem(config, link, context.servedRevision),
       (reason) => ({ status: "refused", reason, ...notificationRetryOutcome(record, paths.recordPath) }));

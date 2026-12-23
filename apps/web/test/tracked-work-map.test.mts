@@ -9,6 +9,7 @@ import { chooseView, mapKeel, mapViews, type MapInput } from "../src/shared/keel
 import type { MapView as MapViewComponent, viewKey as ViewKey } from "../src/features/tracked-work/map/MapView.tsx";
 import type { mapInputOf as MapInputOf, mapUnavailable as MapUnavailable } from "../src/features/tracked-work/map/mapInput.ts";
 import type { ProjectView as ProjectViewComponent, shownView as ShownView } from "../src/features/tracked-work/ProjectView.tsx";
+import { projectNoteLines, recordText } from "../src/features/tracked-work/railText.ts";
 import { mapFixture } from "./support/keel-map-sample.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
@@ -65,6 +66,26 @@ void test("the project view keeps the task panel outside both tabs, and the Map 
   assert.match(markup, /data-panel=""/u);
   assert.doesNotMatch(markup, /data-map=""/u);
   assert.match(markup, /<\/div><i data-panel=""><\/i><\/div>$/u, "the panel follows the tab content as its sibling");
+});
+
+void test("CAI-6641: the header shows one line for each owner without access, apart from the failed reads", () => {
+  const entry = trackedWorkSamplePage().rail[0] ?? assert.fail("the sample has a project");
+  const notes = projectNoteLines({ ...detail, noAccess: ["acme", "example-org"], failedReads: [{ read: "merge", subject: "other/app#1", failure: "rate-limited" }], notes: [] }, null);
+  const shown = visibleText(renderToStaticMarkup(createElement(ProjectView, { entry, notes })));
+  assert.match(shown, /No access to acme on GitHub No access to example-org on GitHub Failed reads in this project PR other\/app#1 not read: rate-limited/u);
+});
+
+void test("the header says who added the project and who set its orchestrator, and not recorded for a project from before", () => {
+  const entry = trackedWorkSamplePage().rail[0] ?? assert.fail("the sample has a project");
+  const director = { kind: "director", name: "example-director" } as const;
+  const shown = (record: Parameters<typeof recordText>[0]) => /Added by[^<]*/u.exec(renderToStaticMarkup(createElement(ProjectView, { entry, record: recordText(record) })))?.[0];
+  assert.deepEqual([
+    shown({}), shown({ addedBy: { kind: "operator" } }), shown({ addedBy: { kind: "initiative" }, orchestratorSetBy: director }),
+    shown({ addedBy: director, orchestratorSetBy: { kind: "operator" } }), shown({ orchestratorSetBy: { kind: "director", name: null } }),
+  ], [
+    "Added by: not recorded · Orchestrator set by: not recorded", "Added by: operator", "Added by: initiative · Orchestrator set by: example-director",
+    "Added by: example-director · Orchestrator set by: operator", "Added by: not recorded · Orchestrator set by: director",
+  ]);
 });
 
 const mapMarkup = (input: Parameters<typeof MapViewComponent>[0]["input"], notInKeel = 0) =>
@@ -137,4 +158,15 @@ void test("CAI-5779: a part view draws its own tasks with muted neighbors, and a
   assert.deepEqual(map.tray.map((task) => task.task), ["4.9"]);
   const markup = renderToStaticMarkup(createElement(MapView, { input: unlinked, notInKeel: 0, onOpenTask: () => undefined, freeLanes: { kind: "known", count: 1 } }));
   assert.match(visibleText(markup), /4\.9 Waiting Wave 3B/u);
+});
+
+void test("CAI-6069: a wait goes from the page task to its Map card and to the unlinked tray", () => {
+  const waitsFor = "three green nights";
+  const [first] = detail.keel!.tasks;
+  assert.equal(mapInputOf({ ...detail, keel: { ...detail.keel!, tasks: [{ ...first!, waitsFor }] } })?.tasks[0]?.waitsFor, waitsFor);
+  const input = { ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.state === "waiting" ? { ...task, waitsFor } : task)) };
+  const card = mapKeel(input, { kind: "wave", wave: 3 }).nodes.find((node) => node.id === "task:2.2");
+  assert.deepEqual(card?.chips?.at(-1), { text: "Waits for: three green nights", tone: "neutral", title: "Waits for: three green nights" });
+  assert.match(card?.ariaLabel ?? "", /waiting, Waits for: three green nights, wave 3$/u);
+  assert.match(visibleText(mapMarkup(input)), /2\.3 Waiting Waits for: three green nights/u);
 });

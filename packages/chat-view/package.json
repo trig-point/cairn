@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./agentHover": "./src/agentHover.tsx",
     "./AgentMarkdown": "./src/AgentMarkdown.tsx",
     "./CodeBlockCopy": "./src/CodeBlockCopy.tsx",
     "./GlossaryPopover": "./src/GlossaryPopover.tsx",
@@ -15,7 +16,12 @@
     "./references": "./src/references.ts",
     "./textRules": "./src/textRules.ts",
     "./TicketLink": "./src/TicketLink.tsx",
-    "./ticketFactsSource": "./src/ticketFactsSource.ts"
+    "./ticketFactsSource": "./src/ticketFactsSource.ts",
+    "./ChatPanel": "./src/ChatPanel.tsx",
+    "./chatTextSize": "./src/chatTextSize.ts",
+    "./chatTypes": "./src/chatTypes.ts",
+    "./FullOutputView": "./src/FullOutputView.tsx",
+    "./sender": "./src/sender.ts"
   },
   "scripts": {
     "build": "tsc --noEmit --project tsconfig.json",

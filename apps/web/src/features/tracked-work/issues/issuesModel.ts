@@ -34,7 +34,7 @@ function laneView(fleetAgents: readonly FleetAgent[] | null, lane: Lane): LaneVi
 }
 
 /** A row's keel cell; "none" when the project has no keel. */
-export type KeelCell = { readonly kind: "task"; readonly task: string; readonly warning?: MapTaskWarning } | { readonly kind: "outside" } | { readonly kind: "none" };
+export type KeelCell = { readonly kind: "task"; readonly task: string; readonly warning?: MapTaskWarning; readonly waitsFor?: string } | { readonly kind: "outside" } | { readonly kind: "none" };
 
 export const UNKEELED_LABEL = "Unkeeled";
 
@@ -64,6 +64,7 @@ export interface IssueRow {
 /** One lane's rows; a null lane holds open tickets no lane claims. */
 export interface LaneGroup {
   readonly lane: LaneView | null;
+  readonly orchestrator?: Assignment["orchestrator"];
   readonly rows: readonly IssueRow[];
 }
 
@@ -74,6 +75,7 @@ interface Joins {
   readonly tasks: ReadonlyMap<string, string> | null;
   readonly taskTitles: ReadonlyMap<string, string>;
   readonly taskWarnings: ReadonlyMap<string, MapTaskWarning>;
+  readonly taskWaits: ReadonlyMap<string, string>;
   readonly asks: ProjectDetail["asks"];
   readonly pullRequests: ProjectDetail["pullRequests"];
   readonly assignments: readonly Assignment[];
@@ -87,6 +89,7 @@ function joins(detail: ProjectDetail, fleetAgents: readonly FleetAgent[] | null)
     tasks: keel === null ? null : new Map(detail.taskMapping.map((entry) => [refKey(entry.issueRef), entry.task])),
     taskTitles: new Map((keel?.tasks ?? []).map((task) => [task.task, task.title])),
     taskWarnings: new Map((keel?.tasks ?? []).flatMap((task) => (task.warning === undefined ? [] : [[task.task, task.warning] as const]))),
+    taskWaits: new Map((keel?.tasks ?? []).flatMap((task) => (task.waitsFor === undefined ? [] : [[task.task, task.waitsFor] as const]))),
     asks: detail.asks,
     pullRequests: detail.pullRequests,
     assignments: detail.assignments,
@@ -97,7 +100,8 @@ function joins(detail: ProjectDetail, fleetAgents: readonly FleetAgent[] | null)
 function keelCell(joined: Joins, task: string | null, issueRef: ExternalRef | null): KeelCell {
   const taskCell = (number: string): KeelCell => {
     const warning = joined.taskWarnings.get(number);
-    return warning === undefined ? { kind: "task", task: number } : { kind: "task", task: number, warning };
+    const waitsFor = joined.taskWaits.get(number);
+    return { kind: "task", task: number, ...(warning === undefined ? {} : { warning }), ...(waitsFor === undefined ? {} : { waitsFor }) };
   };
   if (task !== null) return taskCell(task);
   if (joined.tasks === null) return { kind: "none" };
@@ -149,6 +153,7 @@ function chipTarget(rowState: RowState, lane: LaneView, issueRef: ExternalRef | 
     case "in-review":
       return reviewChip(joined, issueRef);
     case "working":
+    case "waiting-on-run":
     case "idle":
     case "unknown":
       return laneChip(lane);
@@ -158,7 +163,7 @@ function chipTarget(rowState: RowState, lane: LaneView, issueRef: ExternalRef | 
 function assignedRow(joined: Joins, assignment: Assignment, lane: LaneView): IssueRow {
   const { issueRef, task } = assignment;
   const member = issueRef === null ? null : joined.members?.get(refKey(issueRef)) ?? null;
-  // A running lane is still working the ticket; a waiting lane on an In Review ticket is waiting on the review.
+  // A lane running or waiting on its run is still working the ticket; an idle lane on an In Review ticket reads In review.
   const rowState = assignment.rowState === "idle" && isInReview(member) ? "in-review" : assignment.rowState;
   const keel = keelCell(joined, task, issueRef);
   return {
@@ -180,9 +185,9 @@ function assignedRow(joined: Joins, assignment: Assignment, lane: LaneView): Iss
  */
 export function issuesByLane(detail: ProjectDetail, fleetAgents: readonly FleetAgent[] | null): readonly LaneGroup[] {
   const joined = joins(detail, fleetAgents);
-  const groups = new Map<string, { lane: LaneView; rows: IssueRow[] }>();
+  const groups = new Map<string, { lane: LaneView; orchestrator: Assignment["orchestrator"]; rows: IssueRow[] }>();
   for (const assignment of joined.assignments) {
-    const group = groups.get(laneKey(assignment.lane)) ?? { lane: joined.laneView(assignment.lane), rows: [] };
+    const group = groups.get(laneKey(assignment.lane)) ?? { lane: joined.laneView(assignment.lane), orchestrator: assignment.orchestrator, rows: [] };
     groups.set(laneKey(assignment.lane), group);
     group.rows.push(assignedRow(joined, assignment, group.lane));
   }

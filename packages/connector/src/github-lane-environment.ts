@@ -13,7 +13,7 @@ import { normalizeRepositoryKey } from "@cairn/contract";
 import { EXPECTED_REPOSITORY_REFUSALS as REFUSALS } from "@cairn/contract/fleet";
 import { requireLaneGitIdentity, requireWindowsGitLongPaths } from "./lane-git-prerequisites.ts";
 import { quoteForPosixShell } from "./environment-probe.ts";
-import { isGroupLeader, type AgentRole } from "@cairn/contract";
+import type { AgentRole } from "@cairn/contract";
 import { roleForAgentName } from "./dispatch-roster.ts";
 import { GIT_RELAY_PATH, githubRepositoryOwner } from "./github-git-relay.ts";
 import { installWindowsGitHubLauncher, windowsGitHubLauncherDirectory, writeWindowsLauncherManifest } from "./windows-gh-launcher.ts";
@@ -444,27 +444,19 @@ export function githubLaneSetup(directory: string): string {
 /** What a start exports into its pane; undefined means the pane must not carry that name. */
 export type AgentStartEnvironment = Readonly<{
   CAIRN_AGENT_KIND: AgentRole | undefined;
-  CLAUDE_CODE_AUTO_COMPACT_WINDOW: string | undefined;
+  /** Never set: each session compacts at the number in the user's settings. */
+  CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined;
 }>;
-
-/**
- * Claude Code compaction windows, in tokens: a director or orchestrator compacts sooner than a lane.
- */
-const LEADER_COMPACT_WINDOW = "520000";
-const LANE_COMPACT_WINDOW = "650000";
 
 // With no known role, a "-director" name stays unset: agent-config's hooks then look up the live name, so a rename is followed.
 export function agentStartEnvironment(start: Readonly<{
-  kind: string; name: string; agentRole?: AgentRole | null | undefined;
+  name: string; agentRole?: AgentRole | null | undefined;
 }>): AgentStartEnvironment {
   const role = start.agentRole ?? (start.name.endsWith("-director") ? undefined : roleForAgentName(start.name));
-  return {
-    CAIRN_AGENT_KIND: role,
-    CLAUDE_CODE_AUTO_COMPACT_WINDOW: start.kind !== "claude" ? undefined : role === undefined || isGroupLeader(role) ? LEADER_COMPACT_WINDOW : LANE_COMPACT_WINDOW,
-  };
+  return { CAIRN_AGENT_KIND: role, CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined };
 }
 
-// The wire and the identity store accept only a known role, and the windows are digits.
+// The wire and the identity store accept only a known role.
 function startEnvironmentEntries(environment: AgentStartEnvironment): [string, string | undefined][] {
   return Object.entries(environment);
 }

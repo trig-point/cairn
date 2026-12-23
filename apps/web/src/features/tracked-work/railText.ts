@@ -1,5 +1,5 @@
 import type { ExternalRef } from "@cairn/contract/tracked-work";
-import type { NotReportingReason, ProjectDetail, ProjectStatus, RailEntry, SummaryDetail, TrackedWorkPage, TrackedWorkSection } from "@cairn/contract/tracked-work-page";
+import type { NamedOrchestrator, NotReportingReason, PageActor, ProjectDetail, ProjectStatus, RailEntry, SummaryDetail, TrackedWorkPage, TrackedWorkSection } from "@cairn/contract/tracked-work-page";
 import { formatEasternDate } from "../../shared/easternTime.ts";
 import { refKey } from "./issuesBottomModel.ts";
 import type { TrackedWorkRegisterOutcome } from "../transport/index.ts";
@@ -71,8 +71,27 @@ const NOT_REPORTING_TEXT = {
 /** The line for a machine that gave no lanes, chosen by its reason code and never by parsing a sentence. */
 export const notReportingText = (reason: NotReportingReason): string => NOT_REPORTING_TEXT[reason];
 
-export function orchestratorText(orchestrator: RailEntry["orchestrator"]): string {
-  return orchestrator === null ? "No orchestrator" : `${orchestrator.name} · ${orchestrator.node}`;
+/** Why the named orchestrator is not shown with a machine; a running one shows its machine instead. */
+export const ORCHESTRATOR_STATE_TEXT = {
+  ambiguous: "More than one running", unknown: "Status unknown", "not-running": "Not running",
+} as const satisfies Readonly<Record<Exclude<NamedOrchestrator["state"], "running">, string>>;
+
+/** What the menu says when a choice was not stored, or may not have been. */
+export const SAVE_TEXT = { refused: "Could not save", unknown: "Not known if saved" } as const;
+
+/** The stored name comes first, so a project never shows the lanes' guess while the operator has named someone, and the guess is marked. */
+export function orchestratorText({ namedOrchestrator: named, orchestrator }: Pick<RailEntry, "namedOrchestrator" | "orchestrator">): string {
+  if (named !== undefined && named.state !== "running") return `${named.name} · ${ORCHESTRATOR_STATE_TEXT[named.state]}`;
+  return orchestrator === null ? "No orchestrator" : `${orchestrator.name}${named === undefined ? " (from lanes)" : ""} · ${orchestrator.node}`;
+}
+
+const actorText = (actor: PageActor | undefined): string =>
+  actor === undefined ? "not recorded" : actor.kind === "director" ? actor.name ?? "director" : actor.kind;
+
+/** Who added the project and who last set its orchestrator. A project with a recorded adder has a setter once somebody sets a name. */
+export function recordText({ addedBy, orchestratorSetBy }: Pick<ProjectDetail, "addedBy" | "orchestratorSetBy">): string {
+  const added = `Added by: ${actorText(addedBy)}`;
+  return addedBy !== undefined && orchestratorSetBy === undefined ? added : `${added} · Orchestrator set by: ${actorText(orchestratorSetBy)}`;
 }
 
 /** The project's name, or its registered words until a read confirms the project. */
@@ -131,13 +150,14 @@ export function noteText(note: ProjectNote, name: (ref: ExternalRef) => string):
 }
 
 /**
- * The selected project's failed reads and its notes, as separate lists; a summary's notes replace the page's. A keel
+ * The selected project's owners without access, failed reads and notes, as separate lists; a summary's notes replace the page's. A keel
  * check skipped for a failed read is left out when that read is listed, so its reason shows once.
  */
-export function projectNoteLines(detail: ProjectDetail, summary: SummaryDetail | null): Readonly<{ failedReads: string[]; notes: string[] }> {
+export function projectNoteLines(detail: ProjectDetail, summary: SummaryDetail | null): Readonly<{ noAccess: string[]; failedReads: string[]; notes: string[] }> {
   const identifiers = new Map((detail.members ?? []).map((member) => [refKey(member.issueRef), member.identifier]));
   const name = (ref: ExternalRef) => identifiers.get(refKey(ref)) ?? ref.externalId;
   const failed = detail.failedReads ?? [];
   const listed = (note: ProjectNote) => note.code === "keel-check-unavailable" && note.reason === "failed" && failed.some(({ read }) => read === note.read);
-  return { failedReads: failed.map(failedReadText), notes: (summary?.notes ?? detail.notes).filter((note) => !listed(note)).map((note) => noteText(note, name)) };
+  const noAccess = (detail.noAccess ?? []).map((owner) => `No access to ${owner} on GitHub`);
+  return { noAccess, failedReads: failed.map(failedReadText), notes: (summary?.notes ?? detail.notes).filter((note) => !listed(note)).map((note) => noteText(note, name)) };
 }

@@ -427,6 +427,16 @@ A release that stores each tracked project's Linear project ID moves the store t
 refuses a version 5 store, so tracked work reads stay off until you restore the backup above. A restored store has
 no project IDs; the next poll of each project fills them again.
 
+A release that stores the orchestrator you name for a tracked project moves the store to version 7. An older release
+refuses a version 7 store, so tracked work reads stay off until you restore the backup above. A restored store has
+no named orchestrators; name them again.
+
+A release that records who added a tracked project and who set its orchestrator moves the store to version 8. An older
+release refuses a version 8 store, so tracked work reads stay off until you restore the backup above. Take that backup
+before upgrading. The restore also reverts the operator asks (and the rulings, if the backup has them) to the
+backup, so anything added since is gone. Run `cairn tracked-work restore <that folder> --if-unchanged` to
+refuse the restore when the asks, the rulings or your tracked projects changed after the backup.
+
 ## Uninstall details
 
 [Uninstall](day-two.md#uninstall) previews what it will remove before making changes.

@@ -105,7 +105,7 @@
   },
   "apps/web/src/features/transport/tracked-work.ts": {
     "count": 4,
-    "reason": "sendCurrent: catch without a binding; readSlice: catch without a binding; register: catch without a binding; remove: catch without a binding."
+    "reason": "sendCurrent: catch without a binding; trySend: catch without a binding; readSlice: catch without a binding; register: catch without a binding."
   },
   "apps/web/src/features/transport/usage.ts": {
     "count": 1,
@@ -628,8 +628,8 @@
     "reason": "checkPlaneAgent: silent rejection handler."
   },
   "packages/cli/src/setup-plane-client.ts": {
-    "count": 3,
-    "reason": "parsePlaneConfigJson: catch without a binding; openPlaneConnection: catch without a binding (x2)."
+    "count": 1,
+    "reason": "parsePlaneConfigJson: catch without a binding."
   },
   "packages/cli/src/setup-prerequisite-runtime.ts": {
     "count": 1,
@@ -1658,6 +1658,10 @@
   "packages/host-service/src/native-file.ts": {
     "count": 5,
     "reason": "readWindowsTokenProfile: catch without a binding; measureNativeFileReads: catch without a binding; readNativeUserPaths: catch without a binding; inspectPosixFile: catch without a binding; inspectPosixFile: silent rejection handler."
+  },
+  "packages/host-service/src/plane-client.ts": {
+    "count": 2,
+    "reason": "openPlaneConnection: catch without a binding (x2)."
   },
   "packages/host-service/src/profile-confirmation.ts": {
     "count": 1,

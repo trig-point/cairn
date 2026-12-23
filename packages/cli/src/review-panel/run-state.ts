@@ -40,7 +40,8 @@ interface ReviewRunDetails {
 }
 
 type ReviewRunManifestWithStatus<Status extends string> = ReviewRunDetails & (
-  | { readonly mode?: undefined; readonly repo: string; readonly targetBranch: string; readonly baseRemote: string }
+  | { readonly mode?: undefined; readonly repo: string; readonly targetBranch: string; readonly baseRemote: string;
+      readonly baseCommit?: string }
   | { readonly mode: "approach"; readonly ticket: string; readonly round: "R1" | "R2" | "R3"; readonly commit?: string }
 ) & { readonly status?: Status };
 

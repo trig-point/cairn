@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
 import type { SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
@@ -11,8 +11,9 @@ import { watchSeatIdle } from "./seat-launcher.ts";
 import { within } from "./seat-repo-tools.ts";
 import { CommittedPathError, createReviewSnapshot, omittedNotice, quotedPath, ReviewContextOverflow, reviewDigest, snapshotGitEnvironment, splitReviewPatch, type PatchChunk } from "./seat-snapshot.ts";
 import { discoverSeatTools, patchReceipt, trustedSeatPath, unofferedSeatTools, verifyPatchDelivery, type PatchDelivery, type ReviewSeatTools, type SeatToolDiscovery } from "./seat-tools.ts";
+import { processSignal } from "./review-admission/platform.ts";
 import { museFloorNotice, resolveQualifiedMuse, resolveReviewAgentCli, resolveReviewExecutable, reviewLauncherFingerprint, stageQualifiedMuse, verifyReviewLauncher } from "./review-launcher.ts";
-import { prepareCli, qualifyCli, qualifyCodexGateway, SeatQualificationError, SeatUnavailable, windowsReviewDirectory, type CodexGatewayRoute, type ReviewCodexStore, type ReviewPreflight } from "./seat-cli-profile.ts";
+import { prepareCli, qualifyCli, qualifyCodexGateway, SeatQualificationError, SeatUnavailable, windowsReviewDirectory, type ClaudeGatewayRoute, type CodexGatewayRoute, type ReviewCodexStore, type ReviewPreflight } from "./seat-cli-profile.ts";
 import type { ReviewProcessRows } from "./review-admission/calibration-processes.ts";
 
 type SeatKind = "codex" | "sonnet" | "conventions" | "muse";
@@ -51,6 +52,8 @@ export interface SignedInReviewSeatInput {
   readonly preparationGate?: SeatProcessGate;
   readonly qualificationGate?: SeatProcessGate;
   readonly gateway?: { readonly route: CodexGatewayRoute; readonly roundDirectory: string };
+  /** A Claude seat on the account pool; absent means the machine's own login. */
+  readonly claudeRoute?: ClaudeGatewayRoute;
   readonly observeCredentials?: (reading: ReviewPreflight, launcher: string, observedAt: number, store: ReviewCodexStore | undefined) => void;
 }
 
@@ -125,7 +128,9 @@ export function reviewSeatPlatform(platform: string): "supported" | "process-con
   return "supported";
 }
 
-function reviewCredentialObservation(observe: SignedInReviewSeatInput["observeCredentials"]) {
+function reviewCredentialObservation(input: SignedInReviewSeatInput) {
+  // The stored reading describes the machine's own login, which a pool run says nothing about.
+  const observe = input.claudeRoute ? undefined : input.observeCredentials;
   let launcher: string | undefined;
   let observedAt = Date.now();
   let store: ReviewCodexStore | undefined;
@@ -178,10 +183,15 @@ function failedReview(error: unknown, stopped: boolean, step: string, scratch: s
     reason: `CLI review checkout or inputs could not be prepared: ${step}${failedPath(error, scratch)}`, usage: null };
 }
 
+/** Where review seats keep their scratch folders. */
+export function reviewSeatScratchRoot(home = homedir()): string {
+  return process.platform === "win32" ? join(home, ".local", "state", "cairn", "review-scratch") : realpathSync.native("/tmp");
+}
+
 function separateSeatRoots(repo: string): { home: string; tempRoot: string } {
   const home = realpathSync.native(homedir());
   if (process.platform === "win32") {
-    const tempRoot = join(home, ".local", "state", "cairn", "review-scratch");
+    const tempRoot = reviewSeatScratchRoot(home);
     if (within(repo, home) || within(repo, tempRoot) || within(tempRoot, repo)) {
       throw new Error("CLI home or scratch overlaps the checkout");
     }
@@ -189,11 +199,28 @@ function separateSeatRoots(repo: string): { home: string; tempRoot: string } {
     mkdirSync(tempRoot, { recursive: true, mode: 0o700 });
     return { home, tempRoot: windowsReviewDirectory(tempRoot) };
   }
-  const tempRoot = realpathSync.native("/tmp");
+  const tempRoot = reviewSeatScratchRoot(home);
   if (within(repo, home) || within(repo, tempRoot) || within(home, tempRoot)) {
     throw new Error("CLI home or scratch overlaps the checkout");
   }
   return { home, tempRoot };
+}
+
+// A seat folder holds a login copy and is named for its process. One whose process has ended, or with no name, is removed.
+export function removeEndedSeatScratch(root: string): void {
+  const warn = (name: string, error: unknown) => process.emitWarning(`Could not remove ended review scratch ${name}: ${(error as Error).message}`);
+  try {
+    if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return;
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith(REVIEW_SEAT_SCRATCH_PREFIX)) continue;
+      const owner = /^(\d+)-/u.exec(entry.name.slice(REVIEW_SEAT_SCRATCH_PREFIX.length))?.[1];
+      if (owner !== undefined && processSignal(Number(owner)) !== "dead") continue;
+      try {
+        setViewDirectories(join(root, entry.name, "committed-view"), 0o700);
+        rmSync(join(root, entry.name), { recursive: true, force: true, maxRetries: 3 });
+      } catch (error) { warn(entry.name, error); }
+    }
+  } catch (error) { warn("root", error); }
 }
 
 function snapshotPreparationGate(gate: SeatProcessGate | undefined, deadline: number, retainScratch: () => void): SeatProcessGate | undefined {
@@ -296,7 +323,6 @@ async function runLocalSeat(launch: CliSeatCommand, signal: AbortSignal, capture
 
 function windowsSeatRefusal(input: SignedInReviewSeatInput): string | undefined {
   if (process.platform !== "win32") return undefined;
-  if (input.kind === "muse") return "Muse is not qualified on Windows";
   if (input.gateway) return "Gateway review seats are unavailable on Windows";
   if (!input.processGate || !input.preparationGate?.windowsPreparation) return "Windows CLI seats require review admission";
   return undefined;
@@ -319,7 +345,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
   let preserveScratch = false;
   let step = "resolve the checkout";
   let seatRoot: string | undefined;
-  const evidence = reviewCredentialObservation(input.observeCredentials);
+  const evidence = reviewCredentialObservation(input);
   const finish = (outcome: SeatOutcome, timedOut = false): SignedInReviewResult => ({
     ...result(preserveScratch ? { status: "harness_error", reason: "CLI process termination could not be verified" } : outcome, timedOut),
     ...(preserveScratch && { unverifiedDrain: true }),
@@ -342,7 +368,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
       return result({ status: "unavailable", reason: `${pin.command} CLI is unavailable${notice}` });
     }
     const { home, tempRoot } = separateSeatRoots(repo);
-    const seatScratch = mkdtempSync(join(input.gateway?.roundDirectory ?? tempRoot, REVIEW_SEAT_SCRATCH_PREFIX));
+    const seatScratch = mkdtempSync(join(input.gateway?.roundDirectory ?? tempRoot, `${REVIEW_SEAT_SCRATCH_PREFIX}${process.pid}-`));
     // The worker must verify both process groups before deleting the round.
     if (!input.gateway) scratch = seatScratch;
     seatRoot = seatScratch;
@@ -363,7 +389,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
     step = "prepare and qualify the CLI";
     const profile = prepareCli(pin.command, launcher.path, path,
       repo, home, seatScratch, workspace, false, view?.root, [], contributorMode,
-      () => evidence.record({ policy: "allowed" }), discovery, gateway?.route);
+      () => evidence.record({ policy: "allowed" }), discovery, gateway?.route, input.claudeRoute);
     evidence.selectedStore(profile.codexStore);
     const rulesOffered = Boolean(view?.operatorRules);
     const mode = evidenceMode(pin.command, gateway !== undefined);

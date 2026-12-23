@@ -11,7 +11,7 @@ import { resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { RULING_EXIT, runRulingCommand, type RulingIo } from "../src/ruling-command.ts";
-import { openPlaneConnection } from "../src/setup-plane-client.ts";
+import { openPlaneConnection } from "@cairn/host-service/plane-client";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 import { launchCairnBin, REFUSE_CLI_MAIN } from "./support/installation-home-guard.mts";
 import { REMOTE_NODE, startFakePlane, type FakePlaneOptions } from "./support/setup-plane.mts";

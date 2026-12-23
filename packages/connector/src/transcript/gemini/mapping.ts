@@ -1,8 +1,12 @@
 /**
  * Thin Antigravity CLI (`agy`) transcript reader for the `gemini` contract kind: reads
  * `transcript_full.jsonl` (falling back to `transcript.jsonl`) and maps user prompts, assistant
- * text, and compaction checkpoints to chat items. Every other record kind is skipped with a drop
- * count rather than throwing or dropping the rest of the conversation.
+ * text, tool calls with their results, API errors (as assistant text, as the Claude reader shows them),
+ * and compaction checkpoints to chat items. Every other record kind, background task messages among
+ * them, is skipped with a drop count rather than throwing or dropping the rest of the conversation.
+ *
+ * A call carries no id: the result of call k (from 0) of the response at step s is the GENERIC record
+ * at step s + 1 + k. A RUNNING record is never written again, so it is that call's final result.
  */
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -10,9 +14,10 @@ import { DEFAULT_GEMINI_HOME_RELATIVE_PATH, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } f
 import type { TranscriptItem } from "@cairn/contract/fleet";
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
 import {
-  changedBetween, clipOf, clipText, countDrop, describeDrops, evictIdleSessions,
-  firstIndexAtOrAfter, isRecord, itemIdFor, itemRoom, kindName, makeCursorCodec, pageAfter,
-  pageBefore, RecordChain, recordedAtOf, SessionLocks, stringField, touchLruSession,
+  boundedLine, changedBetween, clipOf, clipText, countDrop, describeDrops, evictIdleSessions,
+  firstIndexAtOrAfter, inputSummaryOf, isRecord, itemIdFor, itemRoom, kindName, makeCursorCodec,
+  outputSliceOf, pageAfter, pageBefore, RecordChain, recordedAtOf, rereadIndexedRecord, SessionLocks,
+  stringField, touchLruSession,
   type ClippedText, type Position,
 } from "../indexed-paging.ts";
 import {
@@ -29,16 +34,29 @@ const DEFAULT_IDLE_MS = 10 * 60_000;
 const DEFAULT_RECORD_PAGE_LIMIT = 20_000;
 const BUILD_ATTEMPTS = 3;
 const CURSOR_CODEC = makeCursorCodec("g1", GEMINI_VENDOR_LABEL);
+const INPUT_SUMMARY_FIELDS = ["CommandLine", "Path", "query", "Prompt", "ToolName", "Action"] as const;
+// The lines agy puts before a result's own text.
+const RESULT_HEADER_PATTERN = /^Created At: [^\n]*(?:\n|$)(?:Completed At: [^\n]*(?:\n|$))?/u;
 
-type ParsedBody = Readonly<{ kind: "you" | "agent"; text: ClippedText }> | Readonly<{ kind: "compaction" }> | Readonly<{ kind: "none" }>;
+type ToolCall = Readonly<{ callNumber: number; toolName: string; inputSummary: string }>;
+type ParsedBody =
+  | Readonly<{ kind: "you"; text: ClippedText }>
+  | Readonly<{ kind: "response"; text: ClippedText | undefined; calls: readonly ToolCall[] }>
+  | Readonly<{ kind: "result"; text: ClippedText }>
+  | Readonly<{ kind: "compaction" }>
+  | Readonly<{ kind: "none" }>;
 type ParsedRecord = Readonly<{
-  startOffset: number; digest: string; stepKey: string;
+  startOffset: number; digest: string; stepKey: string; stepIndex: number | undefined;
   recordedAt: string | null; body: ParsedBody; drops: readonly string[];
 }>;
-type IndexedItem = Readonly<{
-  itemId: string; position: Position; kind: "you" | "agent" | "divider";
-  recordedAt: string | null; text: ClippedText | null; resultCount: 0; changedAt: number;
-}>;
+type IndexedItem = {
+  readonly itemId: string; readonly position: Position; readonly kind: "you" | "agent" | "tool" | "divider";
+  readonly recordedAt: string | null; readonly toolName: string; readonly inputSummary: string;
+  text: ClippedText | null;
+  /** Where a tool call's result record starts, once it is there. */
+  resultOffset: number | undefined;
+  changedAt: number;
+};
 type FollowCursor = ReadGeminiSessionAfterResult["cursor"];
 type SessionState = { index: GeminiSessionIndex; device: string; inode: string; followCursor: FollowCursor; lastReadAt: number };
 
@@ -47,11 +65,14 @@ class GeminiSessionIndex {
   public readonly drops = new Map<string, number>();
   private readonly records = new RecordChain();
   private readonly itemsById = new Map<string, IndexedItem>();
+  private readonly toolByResultStep = new Map<number, IndexedItem>();
 
   public get endOffset(): number { return this.records.endOffset; }
   public get end(): Position { return this.records.end; }
   public isBoundary(offset: number): boolean { return this.records.isBoundary(offset); }
   public checkAt(offset: number): string | undefined { return this.records.checkAt(offset); }
+  public recordEndAt(offset: number): number | undefined { return this.records.recordEndAt(offset); }
+  public isIndexedRecord(offset: number, raw: string): boolean { return this.records.isIndexedRecord(offset, raw); }
   public itemById(itemId: string): IndexedItem | undefined { return this.itemsById.get(itemId); }
   public firstIndexAtOrAfter(position: Position): number { return firstIndexAtOrAfter(this.items, position); }
   public changedBetween(from: Position, before: number, watermark: number): number[] { return changedBetween(this.items, from, before, watermark); }
@@ -59,16 +80,54 @@ class GeminiSessionIndex {
   public apply(record: ParsedRecord, nextOffset: number): void {
     this.records.append(record.startOffset, record.digest, nextOffset);
     for (const kind of record.drops) countDrop(this.drops, kind);
-    const { body } = record;
-    if (body.kind === "none") return;
-    const itemId = itemIdFor(`${body.kind}:${record.stepKey}`);
-    if (this.itemsById.has(itemId)) { countDrop(this.drops, `duplicate-${body.kind}`); return; }
+    const { body, stepKey, stepIndex } = record;
+    switch (body.kind) {
+      case "you":
+        this.addItem(record, 0, "you", `you:${stepKey}`, body.text);
+        break;
+      case "compaction":
+        this.addItem(record, 0, "divider", `compaction:${stepKey}`, null);
+        break;
+      case "response": {
+        if (body.text !== undefined) this.addItem(record, 0, "agent", `agent:${stepKey}`, body.text);
+        for (const call of body.calls) {
+          const item = this.addItem(record, call.callNumber + 1, "tool", `tool:${stepKey}:${call.callNumber}`, null, call);
+          if (item !== undefined && stepIndex !== undefined) this.toolByResultStep.set(stepIndex + 1 + call.callNumber, item);
+        }
+        break;
+      }
+      case "result":
+        this.applyResult(record, body.text);
+        break;
+      case "none":
+        break;
+    }
+  }
+
+  private applyResult(record: ParsedRecord, text: ClippedText): void {
+    const item = record.stepIndex === undefined ? undefined : this.toolByResultStep.get(record.stepIndex);
+    if (item === undefined || item.resultOffset !== undefined) {
+      countDrop(this.drops, item === undefined ? "orphan-tool-result" : "duplicate-tool-result");
+      return;
+    }
+    item.text = text;
+    item.resultOffset = record.startOffset;
+    item.changedAt = record.startOffset;
+  }
+
+  private addItem(
+    record: ParsedRecord, sub: number, kind: IndexedItem["kind"], key: string, text: ClippedText | null, call?: ToolCall,
+  ): IndexedItem | undefined {
+    const itemId = itemIdFor(key);
+    if (this.itemsById.has(itemId)) { countDrop(this.drops, `duplicate-${kind}`); return undefined; }
     const item: IndexedItem = {
-      itemId, position: { offset: record.startOffset, sub: 0 }, kind: body.kind === "compaction" ? "divider" : body.kind,
-      recordedAt: record.recordedAt, text: body.kind === "compaction" ? null : body.text, resultCount: 0, changedAt: record.startOffset,
+      itemId, position: { offset: record.startOffset, sub }, kind, recordedAt: record.recordedAt,
+      toolName: call?.toolName ?? "", inputSummary: call?.inputSummary ?? "", text,
+      resultOffset: undefined, changedAt: record.startOffset,
     };
     this.itemsById.set(itemId, item);
     this.items.push(item);
+    return item;
   }
 }
 
@@ -108,10 +167,27 @@ export class GeminiTranscriptReader implements TranscriptReader {
       evictIdleSessions(this.sessions, this.now(), this.options.idleMilliseconds ?? DEFAULT_IDLE_MS);
       const state = await this.refresh(request.sessionId);
       request.signal.throwIfAborted();
-      if (state?.index.itemById(request.itemId) === undefined) {
+      const item = state?.index.itemById(request.itemId);
+      if (state === undefined || item === undefined) {
         throw new TranscriptReadRefusal("not-found", "the Gemini session holds no item with that id");
       }
-      throw new TranscriptReadRefusal("output-unavailable", "the item is not a tool call with a recorded result");
+      if (item.kind !== "tool" || item.resultOffset === undefined) {
+        throw new TranscriptReadRefusal("output-unavailable", "the item is not a tool call with a recorded result");
+      }
+      const raw = await rereadIndexedRecord(
+        state.index,
+        item.resultOffset,
+        (end) => readGeminiSessionBackwards({
+          geminiHome: this.options.geminiHome, sessionId: request.sessionId, limit: 1,
+          cursor: { sessionId: request.sessionId, device: state.device, inode: state.inode, offset: end, direction: "before" },
+          ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }),
+        }),
+        GEMINI_VENDOR_LABEL,
+        refusalFor,
+      );
+      request.signal.throwIfAborted();
+      // The reread matched the index's check, so the line is the object that was indexed.
+      return outputSliceOf(resultTextOf(JSON.parse(raw) as Record<string, unknown>), request.offset, request.maxBytes);
     });
   }
 
@@ -216,6 +292,12 @@ function refusalFor(error: unknown): unknown {
 function toTranscriptItem(item: IndexedItem): TranscriptItem {
   const base = { itemId: item.itemId, recordedAt: item.recordedAt, revision: 0 };
   if (item.kind === "divider") return { ...base, kind: "divider", reason: "compaction" };
+  if (item.kind === "tool") {
+    return {
+      ...base, revision: item.resultOffset === undefined ? 0 : 1, kind: "tool", toolName: item.toolName,
+      inputSummary: item.inputSummary, text: item.text?.text ?? null, clip: clipOf(item.text), abandoned: false,
+    };
+  }
   return { ...base, kind: item.kind, text: item.text?.text ?? "", clip: clipOf(item.text), abandoned: false };
 }
 
@@ -224,21 +306,25 @@ function parseGeminiRecord(rawRecord: GeminiRawRecord, clipBytes: number): Parse
   const fallbackKey = `@${String(rawRecord.startOffset)}`;
   let value: unknown;
   try { value = JSON.parse(rawRecord.raw); } catch {
-    return { startOffset: rawRecord.startOffset, digest, stepKey: fallbackKey, recordedAt: null, body: { kind: "none" }, drops: ["malformed-json"] };
+    return { startOffset: rawRecord.startOffset, digest, stepKey: fallbackKey, stepIndex: undefined, recordedAt: null, body: { kind: "none" }, drops: ["malformed-json"] };
   }
   if (!isRecord(value)) {
-    return { startOffset: rawRecord.startOffset, digest, stepKey: fallbackKey, recordedAt: null, body: { kind: "none" }, drops: ["non-object"] };
+    return { startOffset: rawRecord.startOffset, digest, stepKey: fallbackKey, stepIndex: undefined, recordedAt: null, body: { kind: "none" }, drops: ["non-object"] };
   }
   const stepIndex = typeof value.step_index === "number" && Number.isSafeInteger(value.step_index) && value.step_index >= 0 ? value.step_index : undefined;
   const drops: string[] = [];
   const body = bodyOf(value, clipBytes, drops);
-  return { startOffset: rawRecord.startOffset, digest, stepKey: stepIndex === undefined ? fallbackKey : String(stepIndex), recordedAt: recordedAtOf(value.created_at), body, drops };
+  return { startOffset: rawRecord.startOffset, digest, stepKey: stepIndex === undefined ? fallbackKey : String(stepIndex), stepIndex, recordedAt: recordedAtOf(value.created_at), body, drops };
 }
 
 function bodyOf(record: Record<string, unknown>, clipBytes: number, drops: string[]): ParsedBody {
   if (record.type === "USER_INPUT") return userInputBody(record, clipBytes, drops);
   if (record.type === "PLANNER_RESPONSE") return plannerBody(record, clipBytes, drops);
+  if (record.type === "GENERIC") return { kind: "result", text: clipText(resultTextOf(record), clipBytes) };
   if (record.type === "CHECKPOINT") return { kind: "compaction" };
+  if (record.type === "ERROR_MESSAGE" && stringField(record, "error")?.trim()) {
+    return { kind: "response", text: clipText(record.error as string, clipBytes), calls: [] };
+  }
   drops.push(kindName("record:", record.type));
   return { kind: "none" };
 }
@@ -253,14 +339,27 @@ function userInputBody(record: Record<string, unknown>, clipBytes: number, drops
 }
 
 function plannerBody(record: Record<string, unknown>, clipBytes: number, drops: string[]): ParsedBody {
-  const hasTools = Array.isArray(record.tool_calls) && record.tool_calls.length > 0;
-  const content = typeof record.content === "string" && record.content.trim().length > 0 ? clipText(record.content, clipBytes) : undefined;
-  if (content !== undefined) {
-    if (hasTools) drops.push("planner-tool-calls");
-    return { kind: "agent", text: content };
-  }
-  drops.push(hasTools ? "planner-tool-only" : typeof record.thinking === "string" && record.thinking.length > 0 ? "planner-thinking-only" : "planner-empty");
+  const calls = toolCallsOf(record.tool_calls, drops);
+  const text = typeof record.content === "string" && record.content.trim().length > 0 ? clipText(record.content, clipBytes) : undefined;
+  if (text !== undefined || calls.length > 0) return { kind: "response", text, calls };
+  drops.push(typeof record.thinking === "string" && record.thinking.length > 0 ? "planner-thinking-only" : "planner-empty");
   return { kind: "none" };
+}
+
+// A call that cannot be read keeps its number, so the calls after it still find their own results.
+function toolCallsOf(value: unknown, drops: string[]): ToolCall[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((call: unknown, callNumber) => {
+    if (!isRecord(call)) { drops.push("tool-call:malformed"); return []; }
+    const name = stringField(call, "name");
+    return [{ callNumber, toolName: name === undefined ? "unknown" : boundedLine(name), inputSummary: inputSummaryOf(call.args, INPUT_SUMMARY_FIELDS) }];
+  });
+}
+
+function resultTextOf(record: Record<string, unknown>): string {
+  const content = stringField(record, "content")?.replace(RESULT_HEADER_PATTERN, "") ?? "";
+  const error = stringField(record, "error");
+  return record.status === "ERROR" ? error ?? content : content;
 }
 
 function unwrapUserRequest(content: string): string {

@@ -29,29 +29,40 @@ export function keylessBalancerHead(balancer: ModelBalancerId): string {
   return `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`;
 }
 
-/**
- * A CONNECT through TeamClaude with the key: 200 means the auth gate let it through, 407 that it
- * did not. The tunnel is destroyed before any TLS byte, so nothing reaches an upstream.
- */
-export const teamClaudeVerdict = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS): Promise<KeyVerdict> => new Promise((settle) => {
+/** The HTTP status a CONNECT got, or why it got none. */
+export type TunnelReply = number | "timeout" | "closed" | "aborted";
+
+/** A CONNECT through TeamClaude with the key. The tunnel is destroyed before any TLS byte, so nothing reaches an upstream. */
+export const teamClaudeTunnel = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS,
+  signal?: AbortSignal): Promise<TunnelReply> => new Promise((settle) => {
+  if (signal?.aborted) return settle("aborted");
   const socket = connect({ host: "127.0.0.1", port });
   let reply = "";
-  const finish = (verdict: KeyVerdict): void => {
+  const abort = () => finish("aborted");
+  const finish = (result: TunnelReply): void => {
+    signal?.removeEventListener("abort", abort);
     socket.destroy();
-    settle(verdict);
+    settle(result);
   };
-  socket.setTimeout(timeoutMilliseconds, () => finish("unknown"));
-  socket.on("error", () => finish("unknown"));
+  signal?.addEventListener("abort", abort, { once: true });
+  socket.setTimeout(timeoutMilliseconds, () => finish("timeout"));
+  socket.on("error", () => finish("closed"));
   socket.on("connect", () => {
     socket.write(teamClaudeConnectHead(TEAMCLAUDE_PROBE_TARGET, key));
   });
   socket.on("data", (chunk: Buffer) => {
     reply += chunk.toString("latin1");
     const lineEnd = reply.indexOf("\r\n");
-    if (lineEnd >= 0) finish(verdictOf(/^HTTP\/1\.[01] (\d{3}) /u.exec(reply.slice(0, lineEnd + 1))?.[1], 407));
+    if (lineEnd >= 0) finish(Number(/^HTTP\/1\.[01] (\d{3}) /u.exec(reply.slice(0, lineEnd + 1))?.[1] ?? 0));
   });
-  socket.on("close", () => finish("unknown"));
+  socket.on("close", () => finish("closed"));
 });
+
+/** 200 means the auth gate let the key through, 407 that it did not. */
+export const teamClaudeVerdict = async (port: number, key: string, timeoutMilliseconds?: number): Promise<KeyVerdict> => {
+  const reply = await teamClaudeTunnel(port, key, timeoutMilliseconds);
+  return typeof reply === "number" ? verdictOf(String(reply), 407) : "unknown";
+};
 
 /** codex-lb's model catalog behind its key gate; it answers from its own registry, not upstream. */
 export const codexLbVerdict = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS): Promise<KeyVerdict> =>

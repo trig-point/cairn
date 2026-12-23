@@ -12,12 +12,12 @@ import { SPAWN_PERSON_GATE_REASONS, isAgentRole, isLaneTicketKey, parseSpawnRela
 import { LOCAL_RESUME_BUDGET_MS, loadSpawnRelayKey, parseLocalResume, requestLocalResume, requestSpawnRelay, readVerifiedAgentProfile, readWritableDispatchRoster, roleForAgentName, type WritableDispatchRoster } from "@cairn/connector";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
-import { agentKindAcceptsEffort, isGroupLeader, supportedAgentKindFor, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
-import { CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract/connect-retry";
+import { agentKindAcceptsEffort, isGroupLeader, supportedAgentKindFor, UNRECORDED_LAUNCH_VALUE, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
+import { describeConnectCause, CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract/connect-retry";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
-import { planeWaitLine, type PlaneConnection, type PlaneRetryOptions } from "./setup-plane-client.ts";
+import { planeWaitLine, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "@cairn/host-service/plane-client";
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
-import { checkLane, LANE_APPROVAL_CHECKER_MISSING, LaneCheckReason, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName } from "./managed-lane-start.ts";
+import { checkLane, LANE_APPROVAL_CHECKER_MISSING, LaneCheckReason, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName, readLocalFleetAgents, type FleetAgent } from "./managed-lane-start.ts";
 import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, readLanePlacement, replayedLane, requestLanePlacement, type PlacementRequest } from "./lane-placement.ts";
 import { openLaneStartJournal, type SavedLaneStart } from "./lane-start-journal.ts";
 import { runLaneCanaryCommand } from "./lane-canary.ts";
@@ -328,7 +328,8 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
     ...(values.standalone === true ? { standalone: true } : {}), ...(values.ticket === undefined ? {} : { ticket: values.ticket }) };
 }
 
-async function callerParent(config: CairnConfig, environment: NodeJS.ProcessEnv): Promise<string | undefined> {
+async function callerParent(config: CairnConfig, environment: NodeJS.ProcessEnv,
+  readAgents: () => Promise<readonly FleetAgent[]>): Promise<string | undefined> {
   const pane = environment.HERDR_PANE_ID;
   if (pane === undefined || pane.trim() === "") return undefined;
   const result = await execute("herdr", ["agent", "get", pane], {
@@ -340,11 +341,18 @@ async function callerParent(config: CairnConfig, environment: NodeJS.ProcessEnv)
     || candidate.pane_id !== pane) throw new Error("parent-unconfirmed");
   const role = isAgentRole(candidate.role) ? candidate.role : roleForAgentName(candidate.name);
   if (isGroupLeader(role)) return candidate.name;
+  const agents = await readAgents();
+  if (isGroupLeader(agents.find(agent => agent.paneId === pane && agent.name === candidate.name)?.role)) return candidate.name;
+  const leads = (name: string) => {
+    const rows = agents.filter(agent => agent.name === name);
+    return isGroupLeader((rows.length === 1 ? rows[0]?.role : undefined) ?? roleForAgentName(name));
+  };
   const roster = await readWritableDispatchRoster(resolveDispatchRosterPath(config.fleet.dispatchRosterPath, environment));
-  return parentOrchestrator(candidate.name, candidate.pane_id, config.daemon.nodeId, roster);
+  return parentOrchestrator(candidate.name, candidate.pane_id, config.daemon.nodeId, roster, leads);
 }
 
-function parentOrchestrator(name: string, pane: string, nodeId: string, roster: WritableDispatchRoster): string | undefined {
+function parentOrchestrator(name: string, pane: string, nodeId: string, roster: WritableDispatchRoster,
+  leads: (name: string) => boolean): string | undefined {
   const entry = roster.agents[name];
   if (entry === undefined) return undefined;
   if ((entry.pane !== undefined && entry.pane !== pane) || (entry.parentNode !== undefined && entry.parentNode !== nodeId)) {
@@ -354,7 +362,7 @@ function parentOrchestrator(name: string, pane: string, nodeId: string, roster: 
   let parentName = entry.parentName;
   while (!visited.has(parentName)) {
     visited.add(parentName);
-    if (roleForAgentName(parentName) === "orchestrator") return parentName;
+    if (leads(parentName)) return parentName;
     const parent = roster.agents[parentName];
     if (parent === undefined || parent.parentNode !== undefined && parent.parentNode !== nodeId) throw new Error("parent-unconfirmed");
     parentName = parent.parentName;
@@ -436,6 +444,12 @@ function warnRefusedStart(reply: Extract<SpawnRelayReply, { outcome: "refused" }
   return 1;
 }
 
+// The sidecar sends the unrecorded value when neither the request nor a saved record named one.
+function printLaunched({ model, effort }: Readonly<{ model?: string | undefined; effort?: string | undefined }>, print: (line: string) => void): void {
+  const named = (value: string | undefined) => value === undefined || value === UNRECORDED_LAUNCH_VALUE ? "machine default" : value;
+  if (model !== undefined) print(`model ${named(model)}, effort ${named(effort)}`);
+}
+
 function printReply(reply: SpawnRelayReply, name: string, grouping: string, print: (line: string) => void, warn: (line: string) => void,
   guarded: boolean): number {
   if (reply.outcome === "placement") return printPlacementReply(reply, warn);
@@ -444,6 +458,7 @@ function printReply(reply: SpawnRelayReply, name: string, grouping: string, prin
     print(`started ${name} on ${reply.nodeId} in ${reply.paneId}${grouping}${describeBrief(reply)}`);
     print(`Cairn agent ID ${reply.agentId}`);
     print(`workspace trust: ${reply.trustSeeded ?? "unreported"}`);
+    printLaunched(reply, print);
   } else {
     print(`agent may be starting${reply.nodeId === undefined ? "" : ` on ${reply.nodeId}`}${reply.paneId === undefined ? "" : ` in ${reply.paneId}`}`);
     if (reply.code !== undefined) warn(reasonLine(reply.code, reply.message));
@@ -505,6 +520,12 @@ function failureDetail(error: unknown): string | undefined {
     "local-socket-failed", "local-socket-ended", "local-socket-timeout", "local-socket-too-large", "local-socket-extra-bytes",
     "lane-placement-invalid-offer", "lane-placement-unexpected-node", "lane-start-state-unavailable", "lane-start-ticket-mismatch"];
   return known.includes(error.message) ? error.message : "unexpected-error";
+}
+
+function storedRolesFailure(error: unknown): string | undefined {
+  if (error instanceof LaneParentFeedUnavailable) return error.message;
+  const cause = error instanceof PlaneConnectionError ? error.connectCause : undefined;
+  return cause === undefined ? failureDetail(error) : describeConnectCause(cause);
 }
 
 type LaneStartOptions = ProgressContext & Readonly<{
@@ -743,11 +764,23 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
       const connector = config.connector;
       if (connector === undefined) { options.warn("cairn: connector not configured"); return exitCode; }
       const guarded = ticket !== undefined;
-      stage = "parent-unconfirmed";
-      const parentName = guarded || standalone === true ? command.parentName : command.parentName ?? await callerParent(config, options.environment);
       stage = "spawn-relay-unavailable";
       const { credential, key } = await loadRelayIdentity();
       try {
+        stage = "parent-unconfirmed";
+        // Only the plane knows stored roles; without it the agent names still decide.
+        const readAgents = async () => {
+          try {
+            return await readLocalFleetAgents(connector.uplink, credential, options.signal);
+          } catch (error: unknown) {
+            endLine();
+            options.warn(reasonLine("stored roles unavailable", storedRolesFailure(error)));
+            return [];
+          }
+        };
+        const parentName = guarded || standalone === true ? command.parentName
+          : command.parentName ?? await callerParent(config, options.environment, readAgents);
+        stage = "spawn-relay-unavailable";
         const socket = resolveSpawnRelaySocketPath(connector.paths.stateRoot);
         const send = (payload: SpawnRelayRequest, signal?: AbortSignal) =>
           requestSpawnRelay(socket, key, payload, signal === undefined ? undefined : () => signal);

@@ -12,6 +12,10 @@
       "types": "./dist/cliproxy-management.d.ts",
       "import": "./dist/cliproxy-management.js"
     },
+    "./plane-client": {
+      "types": "./dist/plane-client.d.ts",
+      "import": "./dist/plane-client.js"
+    },
     "./native-file": {
       "types": "./dist/native-file.d.ts",
       "import": "./dist/native-file.js"
@@ -68,6 +72,10 @@
     "@cairn/contract": "workspace:*",
     "bcryptjs": "3.0.3",
     "jose": "6.2.12",
+    "ws": "8.21.3",
     "yaml": "2.9.0"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.1"
   }
 }

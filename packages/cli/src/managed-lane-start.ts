@@ -13,7 +13,7 @@ import {
 } from "@cairn/contract/fleet";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS } from "@cairn/contract/connect-retry";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
-import { openPlaneConnectionWithRetry, type PlaneConnection, type PlaneRetryOptions } from "./setup-plane-client.ts";
+import { openPlaneConnectionWithRetry, type PlaneConnection, type PlaneRetryOptions } from "@cairn/host-service/plane-client";
 
 const execute = promisify(execFile);
 const APPROVAL_TIMEOUT_MS = 45_000;
@@ -177,11 +177,12 @@ export class LaneParentNotFound extends Error {}
 /** A searched machine's feed is down, so its rows may hide the parent. */
 export class LaneParentFeedUnavailable extends Error {}
 
-export async function observeManagedGrouping(
-  uplink: NonNullable<CairnConfig["connector"]>["uplink"], credential: MachineCredential,
-  { name: parentName, node: savedNode }: Readonly<{ name: string; node?: string | undefined }>,
-  targetNode: string | undefined, signal: AbortSignal | undefined, planeRetry: PlaneRetryOptions = {},
-): Promise<ManagedGrouping> {
+type Uplink = NonNullable<CairnConfig["connector"]>["uplink"];
+
+/** A plane connection that already holds the fleet's current roster. */
+async function openFleetFeed(
+  uplink: Uplink, credential: MachineCredential, signal: AbortSignal | undefined, planeRetry: PlaneRetryOptions,
+): Promise<PlaneConnection> {
   const url = new URL(LANE_UPLINK_PATH, uplink.url);
   if (url.protocol !== "wss:" && (url.protocol !== "ws:" || !isLoopbackBind(url.hostname.replace(/^\[|\]$/gu, "")))) {
     throw new Error("managed-feed-requires-tls");
@@ -195,6 +196,31 @@ export async function observeManagedGrouping(
     const feedId = "managed-lane-feed";
     const fenceId = `managed-lane-fence-${randomUUID()}`;
     await awaitFeedSnapshot(plane, { feedId, fenceId, nodeId: credential.nodeId, signal: opening, onFeedError: () => new Error("managed-feed-refused") });
+    return plane;
+  } catch (error) {
+    plane.close();
+    throw error;
+  }
+}
+
+/** This machine's agents, whose roles include the stored and designated ones. */
+export async function readLocalFleetAgents(uplink: Uplink, credential: MachineCredential, signal: AbortSignal | undefined): Promise<FleetAgent[]> {
+  const plane = await openFleetFeed(uplink, credential, signal, {});
+  try {
+    const roster = readFleetRoster(plane.history(), credential.nodeId);
+    // An unread feed lists no agents, which must not pass for agents with no stored role.
+    if (roster.feed(credential.nodeId) !== "available") throw new LaneParentFeedUnavailable(`${credential.nodeId} feed unavailable`);
+    return roster.agents.filter(agent => agent.nodeId === credential.nodeId);
+  } finally { plane.close(); }
+}
+
+export async function observeManagedGrouping(
+  uplink: Uplink, credential: MachineCredential,
+  { name: parentName, node: savedNode }: Readonly<{ name: string; node?: string | undefined }>,
+  targetNode: string | undefined, signal: AbortSignal | undefined, planeRetry: PlaneRetryOptions = {},
+): Promise<ManagedGrouping> {
+  const plane = await openFleetFeed(uplink, credential, signal, planeRetry);
+  try {
     const sourceNode = credential.nodeId;
     const roster = readFleetRoster(plane.history(), sourceNode);
     const { agents } = roster;

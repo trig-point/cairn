@@ -12,3 +12,14 @@ export const agent = ({ id, ticket, parent, role, state = "running", node = "m5"
     ...(parent === undefined ? {} : { parentRef: { kind: "name", node: parentNode, value: parent } }),
   },
 }) as unknown as AttributedAgentStateMessage;
+
+/** The node an entry gets when the test names none. */
+export const DEFAULT_NODE = agent({ id: "any" }).nodeId;
+
+/** The row a Herdr restart leaves: no name, and the one Cairn remembered. */
+export function restoredAgent(lane: Lane, restoredName: string): AttributedAgentStateMessage {
+  const row = agent({ ...lane, label: `unnamed agent (${lane.id})` });
+  const message = { ...row.message, restoredName };
+  delete message.agentName;
+  return { ...row, message };
+}

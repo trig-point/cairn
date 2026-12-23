@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 
-import { ChatPanel, ChatUnavailable, type ChatPanelProps } from "./ChatView.tsx";
+import { ChatPanel, ChatUnavailable, type ChatPanelProps } from "./AgentChat.tsx";
 import { CHAT_HISTORY_ITEM_CAP } from "./controller.ts";
 import { ChatEchoStore, echoAnchor, matchEchoes, type ChatSentPrompt } from "./echo.ts";
 import { emptyTranscriptThread, mergeTranscriptRun, orderedTranscript, type TranscriptItem, type TranscriptRun } from "./merge.ts";

@@ -633,7 +633,9 @@ void test("member replacement resumes saved sessions through the connector witho
       `cairn lane resume ${agent.name} --kind ${agent.agent} --pane ${agent.pane_id} --terminal after-${agent.pane_id} --cwd '${cwd}' --session ${agent.agent_session.value}`).sort());
   const command = installCommandResult(result);
   assert.equal(command.exitCode, 5);
-  assert.deepEqual(command.stderr.trimEnd().split("\n").sort(), [
+  const printed = command.stderr.trimEnd().split("\n");
+  assert.equal(printed.pop(), "5 agents need a manual resume.");
+  assert.deepEqual(printed.sort(), [
     `herdr-resume-defaulted (${retrying.pane_id}): ${retrying.name}: launch-settings-unavailable`,
     ...[worker, noAnswer, refused, exhausted, expired].map(agent =>
       `herdr-resume-unconfirmed (${agent.pane_id}): ${agent.name}: ${agent === noAnswer ? "Session resume is unconfirmed"
@@ -716,8 +718,8 @@ void test("member restore names each lane when the connector fence never settles
   assert.equal(fixture.clock.now() - samples[0]!, 15_000);
   const command = installCommandResult(result);
   assert.equal(command.exitCode, 5);
-  assert.deepEqual(command.stderr.trimEnd().split("\n"), agents.map(agent =>
-    `herdr-resume-unconfirmed (${agent.pane_id}): ${agent.name}: Connector fence did not settle`));
+  assert.deepEqual(command.stderr.trimEnd().split("\n"), [...agents.map(agent =>
+    `herdr-resume-unconfirmed (${agent.pane_id}): ${agent.name}: Connector fence did not settle`), "2 agents need a manual resume."]);
 });
 
 void test("member restore retries after the fence rises at the Herdr launch write", launchdOnly, async (context) => {
@@ -929,6 +931,7 @@ void test("same-identity reruns preserve publisher, routes, capacity and non-own
   raw.connector!.session.defaultGeometryWidth = 160;
   raw.connector!.reviewGateway = { role: "client", relayUrl: "wss://127.0.0.1", listenPort: 43187 };
   raw.machine = { capacity: { maxConcurrentTasks: 7 } };
+  raw.connector!.reviewSeatsUsePool = true;
   await writeFile(fixture.paths.configPath, JSON.stringify(raw));
   await runMemberInstall(rerun, fixture.context);
   const next = await config(fixture);
@@ -937,6 +940,7 @@ void test("same-identity reruns preserve publisher, routes, capacity and non-own
   assert.equal(next.connector?.session.defaultGeometryWidth, 160);
   assert.deepEqual(next.connector?.reviewGateway, raw.connector!.reviewGateway);
   assert.deepEqual(next.machine, raw.machine);
+  assert.equal(next.connector?.reviewSeatsUsePool, true);
 }));
 
 void test("host role, changed node and malformed config remain refusals", async () => sandbox(async (fixture) => {

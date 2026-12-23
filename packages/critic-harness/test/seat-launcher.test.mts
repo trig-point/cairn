@@ -20,7 +20,8 @@ import { Worker } from "node:worker_threads";
 import { deflateSync } from "node:zlib";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
-import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
+import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
+import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, removeEndedSeatScratch, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
 import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
@@ -495,6 +496,40 @@ else console.log(JSON.stringify({ loggedIn: true, authMethod: ${JSON.stringify([
     false, repo, [], false, undefined, discoverSeatTools(repo, undefined));
   await qualifyCli(profile, "claude-sonnet-5-5", Date.now() + 10_000, AbortSignal.timeout(10_000));
   assert.equal(profile.review("claude-sonnet-5-5", "high", "prompt").env.CLAUDE_CONFIG_DIR, undefined);
+});
+
+void test("a pool Claude seat and an own-login seat each accept only their own login report", { skip: process.platform === "win32" }, async context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-claude-pool-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  for (const directory of ["repo", "workspace", "home"]) mkdirSync(join(scratch, directory));
+  const command = join(scratch, "claude");
+  writeFileSync(command, `#!/usr/bin/env node
+if (process.argv[2] === "--version") console.log("2.1.333 (Claude Code)");
+else console.log(JSON.stringify({ loggedIn: true, authMethod: require("node:fs").readFileSync(__dirname + "/method", "utf8"), apiProvider: "firstParty" }));
+`, { mode: 0o700 });
+  const repo = join(scratch, "repo");
+  const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
+  let round = 0;
+  const qualify = async (method: string, pooled: boolean, admitted: SeatProcessGate | null = gate) => {
+    writeFileSync(join(scratch, "method"), method);
+    const seat = join(scratch, `seat-${++round}`);
+    mkdirSync(seat);
+    const profile = prepareCli("claude", command, dirname(process.execPath), repo, join(scratch, "home"), seat, join(scratch, "workspace"),
+      false, repo, [], false, undefined, discoverSeatTools(repo, undefined), undefined, pooled ? { env: { ANTHROPIC_AUTH_TOKEN: "placeholder" } } : undefined);
+    await qualifyCli(profile, "claude-sonnet-5-6", Date.now() + 10_000, AbortSignal.timeout(10_000), admitted ?? undefined);
+    const { env, args } = profile.review("claude-sonnet-5-6", "high", "prompt");
+    return Object.assign({ settings: JSON.parse(args[args.indexOf("--settings") + 1]!) as { env?: unknown; disableAllHooks: boolean } }, env);
+  };
+  const own = ["claude", "ai"].join(".");
+  const pooled = await qualify("oauth_token", true);
+  assert.equal(pooled.ANTHROPIC_AUTH_TOKEN, "placeholder");
+  assert.equal(pooled.CLAUDE_CONFIG_DIR, join(scratch, "seat-1", "claude"));
+  assert.deepEqual([pooled.settings.env, pooled.settings.disableAllHooks], [{ ANTHROPIC_AUTH_TOKEN: "placeholder" }, true]);
+  const ownSeat = await qualify(own, false);
+  assert.deepEqual([ownSeat.CLAUDE_CONFIG_DIR, ownSeat.settings.env], [undefined, undefined]);
+  await assert.rejects(qualify(own, true), /subscription login check failed/u);
+  await assert.rejects(qualify("oauth_token", false), /subscription login check failed/u);
+  await assert.rejects(qualify("oauth_token", true, null), /requires review admission/u);
 });
 
 void test("a CLI seat's read_file and grep return the reviewed commit, not stale or edited files on disk", { skip: process.platform === "win32" }, async context => {
@@ -1295,21 +1330,22 @@ void test("maps CLI quota receipts and requires successful Muse stream evidence"
 
 /** A Muse install as its updater leaves it: the wrapper, the version file it reads, and that build. */
 function museInstall(directory: string, version: string, content = `${version}\n`) {
+  const windows = process.platform === "win32";
   mkdirSync(directory, { recursive: true });
-  writeFileSync(join(directory, "muse"), "", { mode: 0o700 });
+  writeFileSync(join(directory, windows ? "muse.cmd" : "muse"), "", { mode: 0o700 });
   writeFileSync(join(directory, ".muse-version"), content);
-  const build = join(directory, `muse-bin-${version}`);
+  const build = join(directory, `muse-bin-${version}${windows ? ".exe" : ""}`);
   writeFileSync(build, `#!/bin/sh\necho "Muse Code ${version.split("-")[0]} (${version})"\n`, { mode: 0o700 });
   return build;
 }
 
 function museScratch(context: TestContext): string {
-  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-muse-install-")));
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-muse-install-")));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
   return scratch;
 }
 
-void test("resolves the Muse build that .muse-version names and refuses every changed install", { skip: process.platform === "win32" }, context => {
+void test("resolves the Muse build that .muse-version names and refuses every changed install", context => {
   const scratch = museScratch(context);
   const repo = join(scratch, "repo");
   mkdirSync(repo);
@@ -1325,6 +1361,7 @@ void test("resolves the Muse build that .muse-version names and refuses every ch
   }
   const floor = install("1.5.4");
   assert.equal(resolveQualifiedMuse(repo, [floor.directory]), floor.build);
+  assert.equal(resolveQualifiedMuse(repo, [dirname(floor.build)]), floor.build, "a stored build is found again from its folder");
   const linkedAway = (target: string) => {
     const moved = join(scratch, `elsewhere-${installs++}`);
     renameSync(target, moved);
@@ -1340,29 +1377,48 @@ void test("resolves the Muse build that .muse-version names and refuses every ch
     ["linked build", () => { const made = install(); linkedAway(made.build); return made.directory; }],
     ["missing build", () => { const made = install(); rmSync(made.build); return made.directory; }],
   ];
-  for (const [name, broken] of refusals) assert.equal(resolveQualifiedMuse(repo, [broken()]), undefined, name);
+  for (const [name, broken] of refusals.filter(([name]) => !(fileSymlinkSkip && name.startsWith("linked")))) assert.equal(resolveQualifiedMuse(repo, [broken()]), undefined, name);
   const later = install();
   assert.equal(resolveQualifiedMuse(repo, [install("1.5.3").directory, later.directory]), undefined, "no other muse is tried");
   const next = museInstall(later.directory, "1.7.0-R3.1");
   assert.equal(resolveQualifiedMuse(repo, [later.directory]), next);
 });
 
-void test("a Muse build is staged and version-checked against its own file", { skip: process.platform === "win32" }, async context => {
+void test("a Muse build is staged and version-checked against its own file", async context => {
   const scratch = museScratch(context);
   const source = museInstall(join(scratch, "install"), "1.6.0-R2.1");
   const staging = (name: string) => { const directory = join(scratch, name); mkdirSync(directory); return directory; };
   const staged = stageQualifiedMuse(source, staging("measured-now"), undefined);
-  assert.equal(staged.path, join(scratch, "measured-now", "muse-bin-1.6.0-R2.1"));
+  assert.equal(staged.path, join(scratch, "measured-now", basename(source)));
   assert.equal(staged.digest, reviewLauncherFingerprint(source));
   assert.throws(() => stageQualifiedMuse(source, staging("unmeasured"), null), /not fingerprinted/u);
   const qualify = (command: string) => qualifyCli({ binary: "muse", command, cwd: scratch, env: process.env, scratch, toolSurface: [],
     review: () => assert.fail("No review starts here") }, "muse-wonder-1.0", Date.now() + readTestTimeout(), new AbortController().signal);
-  await qualify(staged.path);
-  const renamed = join(scratch, "muse-bin-1.6.1-R3.1");
-  writeFileSync(renamed, readFileSync(source), { mode: 0o700 });
-  await assert.rejects(qualify(renamed), /Muse version could not be verified/u);
+  // The fixture build is a shell script, which native Windows cannot start.
+  if (process.platform !== "win32") {
+    await qualify(staged.path);
+    const renamed = join(scratch, "muse-bin-1.6.1-R3.1");
+    writeFileSync(renamed, readFileSync(source), { mode: 0o700 });
+    await assert.rejects(qualify(renamed), /Muse version could not be verified/u);
+  }
   writeFileSync(source, "#!/bin/sh\nexit 0\n");
   assert.throws(() => stageQualifiedMuse(source, staging("changed"), staged.digest), /changed during preparation/u);
+});
+
+void test("a seat folder left by an ended panel is removed and every other folder stays", context => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-ended-scratch-")));
+  context.after(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, "scratch"), outside = join(base, "outside");
+  removeEndedSeatScratch(root);
+  mkdirSync(root); mkdirSync(outside);
+  writeFileSync(join(outside, "kept"), "");
+  const made = (name: string) => mkdtempSync(join(root, name));
+  const unnamed = made("cairn-cli-seat-"), ended = made("cairn-cli-seat-2147483646-"),
+    live = made(`cairn-cli-seat-${process.pid}-`), other = made("unrelated-");
+  symlinkSync(outside, join(ended, "linked"), "junction");
+  removeEndedSeatScratch(root);
+  assert.deepEqual([unnamed, ended, live, other].map(path => existsSync(path)), [false, false, true, true]);
+  assert.equal(existsSync(join(outside, "kept")), true, "a link out of the folder is not followed");
 });
 
 void test("any sign of a Muse tool, or no model intent, makes the seat unavailable", () => {
@@ -1842,6 +1898,80 @@ else if (args[0] === "exec") {
   }
 });
 
+function missingSettings(launch: string, args: readonly string[]): string[] {
+  const given = (flag: string, value: string) => args.some((arg, at) => arg === flag && args[at + 1] === value);
+  return [
+    ...given("-c", "agents.enabled=false") ? [] : [`${launch}: helper agents are on`],
+    ...given("--disable", "goals") ? [] : [`${launch}: goals are on`],
+  ];
+}
+
+void test("a Codex review seat starts with helper agents and goals switched off", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-seat-helpers-")));
+  const original = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
+  context.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    for (const name of readdirSync(root).filter(entry => entry.startsWith("cairn-cli-seat-"))) {
+      setViewDirectories(join(root, name, "committed-view"), 0o700);
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const repo = join(root, "repo");
+  const head = checkout(repo);
+  const receipt = join(root, "argv.json");
+  const answer = "The Codex fixture checked the supplied repository evidence.\nAPPROVE";
+  const { executable, environment } = await loginShellAgent(root, "codex", `
+const args = process.argv.slice(2);
+if (args[0] === "--version") console.log("codex-cli 0.172.0");
+else if (args.includes("login")) console.log("Logged in using ChatGPT");
+else if (args[0] === "debug") console.log(JSON.stringify({models:[{slug:"gpt-6.2-sol"}]}));
+else if (args[0] === "exec") require("node:stream/consumers").text(process.stdin).then(prompt => {
+  const fs = require("node:fs");
+  const qualification = prompt.includes("Cairn gateway ready");
+  fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({ qualification, args }) + "\\n");
+  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: qualification ? "Cairn gateway ready" : ${JSON.stringify(answer)} }));
+  console.log(JSON.stringify({type:"turn.completed"}));
+});
+else process.exitCode = 3;
+`);
+  symlinkSync("/usr/bin/git", join(dirname(executable), "git"));
+  const authority = join(root, "authority");
+  mkdirSync(authority);
+  writeFileSync(join(authority, "auth.json"), "fixture", { mode: 0o600 });
+  Object.assign(process.env, { PATH: dirname(executable), CODEX_HOME: authority });
+  const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
+  const review = { repo, head, baseRef: head, kind: "codex" as const, prompt: "Review fixture" };
+  const seat = approachSeats.find(candidate => candidate.kind === "codex")!;
+  const routes = {
+    direct: () => launchSignedInReviewSeat({ ...review,
+      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }),
+    gateway: () => launchSignedInReviewSeat({ ...review, operatorRules: "Fixture rules", codexCommand: executable,
+      gateway: { route: { flags: ["-c", "model_provider='fixture'"], pool: "codex-cap", metered: false }, roundDirectory: root },
+      preparationGate: gate, processGate: gate }),
+    approach: async () => launchApproachSeat({ seat, cwd: repo, round: "R1", prompt: "Review fixture", signal: context.signal,
+      launcher: await approachLauncher(seat, repo, [], environment), processGate: gate, preparationGate: gate,
+      unverifiedDrain: () => assert.fail("fixture did not drain") }),
+  };
+  const failures: string[] = [];
+  for (const [route, launch] of Object.entries(routes)) {
+    rmSync(receipt, { force: true });
+    const result = await launch();
+    const status = "outcome" in result ? result.outcome.status : result.exitCode === 0 ? "reviewed" : result.reason;
+    if (status !== "reviewed") failures.push(`${route}: ${status}`);
+    const launches = existsSync(receipt) ? readFileSync(receipt, "utf8").trim().split("\n")
+      .map(line => JSON.parse(line) as { qualification: boolean; args: string[] }) : [];
+    const kinds = launches.map(entry => entry.qualification ? "qualification" : "review");
+    const expected = route === "gateway" ? ["qualification", "review"] : ["review"];
+    if (kinds.join() !== expected.join()) failures.push(`${route}: launched ${kinds.join() || "nothing"}`);
+    failures.push(...launches.flatMap(({ args }, index) => missingSettings(`${route} ${kinds[index]}`, args)));
+  }
+  assert.ok(failures.length === 0, failures.join("; "));
+});
+
 void test("keeps Codex credentials and refresh lock in the authoritative profile", { skip: process.platform === "win32" }, (context) => {
   const scratch = mkdtempSync(join("/tmp", "cairn-seat-auth-"));
   const original = process.env.CODEX_HOME;
@@ -2080,6 +2210,13 @@ void test("launches a pinned seat and isolates credential and route failures", {
   assert.match(calls[0]?.body ?? "", /Private focus; \/etc\/passwd is text\./u);
   assert.doesNotMatch(calls[0]?.body ?? "", /fixture-only/u);
   assert.match(calls[0]?.body ?? "", /"name":"read_file"/u);
+  // Git alone is supervised, so the seat keeps the review tools a preparation gate would refuse.
+  let gitRuns = 0;
+  const gitGate: SeatProcessGate = start => { gitRuns += 1; return Promise.resolve(start(() => undefined)); };
+  // The absent credential stops the seat after its setup, so the fixture receives no request.
+  const noCredential = { ...options.route, credentialHeaderFile: join(scratch, "absent") };
+  assert.equal((await launchReviewSeat({ ...options, route: noCredential, gitGate, tools: {} })).status, "unavailable");
+  assert.ok(gitRuns > 0);
   const previousConfig = process.env.XDG_CONFIG_HOME;
   process.env.XDG_CONFIG_HOME = "relative";
   try { assert.equal(discoverSeatTools(realpathSync.native(repo), undefined).corpus, undefined); }

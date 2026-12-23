@@ -4,14 +4,19 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ProjectDetail, TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
-import type { FleetAgent, IssuesView as IssuesViewComponent, TaskOpenRequest } from "../src/features/tracked-work/index.ts";
+import type { FleetAgent, IssuesView as IssuesViewComponent, orchestratorMenu as orchestratorMenuFunction, orchestratorNames as orchestratorNamesFunction, ProjectView as ProjectViewComponent, TaskOpenRequest } from "../src/features/tracked-work/index.ts";
 import { askOn } from "../src/features/tracked-work/issues/issuesModel.ts";
+import { ceiling, withBrowser } from "./layout-range-browser-helpers.mts";
+import { closeDashboardPage, openDashboardPage, storyFleet } from "./support/fleet-dashboard-page.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 let IssuesView: typeof IssuesViewComponent;
+let ProjectView: typeof ProjectViewComponent;
+let orchestratorMenu: typeof orchestratorMenuFunction;
+let orchestratorNames: typeof orchestratorNamesFunction;
 before(async () => {
   const [feature] = await loadWebSsrModules(["/src/features/tracked-work/index.ts"]);
-  ({ IssuesView } = feature as { IssuesView: typeof IssuesViewComponent });
+  ({ IssuesView, ProjectView, orchestratorMenu, orchestratorNames } = feature as typeof import("../src/features/tracked-work/index.ts"));
 });
 
 const selected = (page: TrackedWorkPage): ProjectDetail => {
@@ -180,6 +185,15 @@ void test("CAI-5714: an ask on a started ticket opens the oldest ask over its bl
   assert.deepEqual(eligible, ["ask_OLD", "ask_OLD", "ask_OLD", "ask_OLD", null, null], "a closed ticket's ask gives no chip, as the sidecar's rule");
 });
 
+void test("CAI-6644: a lane waiting on its run shows Waiting on run with the Working dot, also on a ticket In Review", () => {
+  const detail = selected(webV1WorstCasePage);
+  const assignments = detail.assignments.map((assignment) => (assignment.issueRef?.externalId === "CAI-2024" ? { ...assignment, rowState: "waiting-on-run" as const } : assignment));
+  const members = (detail.members ?? []).map((member) => (member.identifier === "CAI-2024" ? { ...member, workflowStateName: "In Review" } : member));
+  const found = row(render({ ...detail, assignments, members, asks: [] }), "CAI-2024");
+  assert.equal(chip(found)?.[2], "waiting-on-run");
+  assert.match(found, /class="overview-dot overview-dot--working"><\/span>Waiting on run<\/span>/u);
+});
+
 void test("CAI-6173: a stalled keel task shows Stalled beside its task with the reason as a tooltip", () => {
   const detail = selected(webV1WorstCasePage);
   // CAI-2024 is a started ticket outside the keel; mapping it to the first task gives it a keel cell.
@@ -189,4 +203,70 @@ void test("CAI-6173: a stalled keel task shows Stalled beside its task with the 
   const html = render({ ...detail, keel, taskMapping: [...detail.taskMapping, { task, issueRef }] });
   assert.match(row(html, "CAI-2024"), /<span class="tracked-issues__stalled" title="No lane or PR">Stalled<\/span>/u);
   assert.doesNotMatch(render(detail), /tracked-issues__stalled/u);
+});
+
+void test("CAI-5428: a lane of another orchestrator names it in the lane head, only while the project has a stored name", () => {
+  const sampleDetail = selected(trackedWorkSamplePage());
+  const [mine, theirs] = sampleDetail.assignments;
+  assert.ok(mine && theirs);
+  const leader = (name: string) => ({ agentId: name, name, node: "mini" });
+  const detail = { ...sampleDetail, assignments: [{ ...mine, orchestrator: leader("providers-orch") }, { ...theirs, orchestrator: leader("other-orch") }] };
+  const others = (namedOrchestrator?: string) => [...renderToStaticMarkup(createElement(IssuesView, { detail, namedOrchestrator, fleetAgents: null, onOpenTask: () => undefined }))
+    .matchAll(/data-other-crew="">([^<]*(?:<!-- -->)?[^<]*)</gu)].map((match) => match[1]!.replace("<!-- -->", ""));
+  assert.deepEqual(others("providers-orch"), ["Orchestrator: other-orch"]);
+  assert.deepEqual(others(), []);
+});
+
+void test("CAI-5428: the picker offers each live leader and restored orchestrator once by its real name, and no lane, unnamed, starting, stub, offline or not yet confirmed row", () => {
+  const live = { feed: "live", liveness: "live" } as const;
+  const named = (name: string, fields: object = {}) => ({ ...live, name, agentName: name, ...fields });
+  const restored = (name: string, fields: object = {}) => ({ ...live, name, agentName: null, publishedName: "unnamed agent (w1:p1)", ...fields });
+  const leaders = [named("web-orch"), named("cairn-director"), named("web-orch"), named("unnamed agent (w1:p2)", { agentName: null }), named("starting-orch", { liveness: "pending" }), named("gone-orch", { rosterPending: true })];
+  const agents = [...leaders, named("build-lane"), restored("providers-orch"), restored("old-lane"), restored("orch-helper", { role: "lane" }), restored("ended-orch", { rosterPending: true }), restored("stub-orch", { isParentStub: true }), restored("offline-orch", { feed: "unreachable" })];
+  assert.deepEqual(orchestratorNames(leaders, agents), ["cairn-director", "providers-orch", "web-orch"]);
+});
+
+void test("CAI-5428: the menu holds a choice while it saves, goes back with Could not save on a refusal, and always lists the stored name", () => {
+  const guessed = trackedWorkSamplePage().rail[0]!;
+  const entry = { ...guessed, orchestrator: null, namedOrchestrator: { name: "providers-orch", state: "not-running" as const } };
+  const shown = (...input: Parameters<typeof orchestratorMenu>) => { const { value, state, problem } = orchestratorMenu(...input); return [value, state, problem]; };
+  assert.deepEqual(orchestratorMenu(entry, ["web-orch"], { kind: "none" }),
+    { value: "providers-orch", names: ["providers-orch", "web-orch"], notSet: "Not set", state: "Not running", problem: null });
+  assert.deepEqual(shown(entry, ["web-orch"], { kind: "saving", name: "web-orch" }), ["web-orch", null, null]);
+  assert.deepEqual(shown(entry, ["web-orch"], { kind: "refused" }), ["providers-orch", "Not running", "Could not save"]);
+  assert.deepEqual(shown(entry, ["web-orch"], { kind: "unknown", name: null, over: entry }), ["providers-orch", "Not running", "Not known if saved"]);
+  assert.deepEqual(shown({ ...entry }, ["web-orch"], { kind: "unknown", name: null, over: entry }), ["providers-orch", "Not running", null], "the next page answers it");
+  assert.deepEqual(shown(entry, ["web-orch"], { kind: "saved", name: null, over: entry }), [null, null, null], "shown until the next page answers");
+  assert.deepEqual(shown({ ...entry }, ["web-orch"], { kind: "saved", name: null, over: entry }), ["providers-orch", "Not running", null], "the next page decides");
+  assert.equal(orchestratorMenu(guessed, [], { kind: "none" }).notSet, `Not set: ${guessed.orchestrator!.name} (from lanes)`);
+  const header = renderToStaticMarkup(createElement(ProjectView, { entry, orchestrators: { names: ["web-orch"], onSet: () => Promise.resolve("saved" as const) } }));
+  assert.match(header, /<option value="providers-orch" selected="">providers-orch<\/option><option value="web-orch">/u);
+});
+
+void test("CAI-5428: choosing a name on the page sends it, disables the menu until the answer, and then shows the stored name, also when the project is too large to show", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    for (const project of ["review-service", "tracker"]) {
+      const page = await openDashboardPage(browser, { width: 1280, height: 800 }, { trackedWork: true, route: `/tracked-work?project=${project}`,
+        snapshot: storyFleet((rows) => rows.map((row, index) => (index === 0 ? { ...row, name: "web-orch", agentName: "web-orch", role: "orchestrator" } : row))) });
+      const menu = page.getByRole("combobox", { name: "Orchestrator" });
+      await menu.waitFor();
+      await page.evaluate(() => { window.holdReply = true; });
+      await menu.selectOption("web-orch");
+      assert.deepEqual([await menu.isDisabled(), await menu.inputValue()], [true, "web-orch"], project);
+      await page.evaluate(() => window.releaseReply?.());
+      await page.locator("[data-orchestrator-state]").getByText("Not running").waitFor();
+      assert.deepEqual([await menu.isDisabled(), await menu.inputValue()], [false, "web-orch"], project);
+      await closeDashboardPage(page);
+    }
+  });
+});
+
+void test("CAI-6069: an in-flight row whose task waits for an event shows it, and other rows do not", () => {
+  const detail = selected(webV1WorstCasePage);
+  const issueRef = { connectionId: "linear-personal", externalId: "CAI-2024" };
+  const task = detail.keel!.tasks[0]!.task;
+  const keel = { ...detail.keel!, tasks: detail.keel!.tasks.map((entry) => (entry.task === task ? { ...entry, state: "in-flight", waitsFor: "three green nights" } as const : entry)) };
+  const html = render({ ...detail, keel, taskMapping: [...detail.taskMapping, { task, issueRef }] });
+  assert.match(row(html, "CAI-2024"), />Waits for: three green nights<\/span>$/u);
+  assert.equal(html.split("Waits for:").length, 2);
 });

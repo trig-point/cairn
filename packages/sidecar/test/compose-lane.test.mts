@@ -489,6 +489,14 @@ function replyTo(messages: readonly ServerMessage[], requestId: string, type: st
   return messages.find((message) => message.type === type && "requestId" in message && message.requestId === requestId);
 }
 
+async function exchange(connection: Readonly<{ socket: WebSocket; messages: ServerMessage[] }>,
+  message: ClientMessage & { requestId: string }): Promise<ServerMessage | undefined> {
+  connection.socket.send(serializeFrame(message));
+  const reply = () => connection.messages.find(frame => "requestId" in frame && frame.requestId === message.requestId);
+  await waitFor(() => reply() !== undefined, message.requestId);
+  return reply();
+}
+
 void test("CAI-5905: a lane clears a parent only under its own lease, and a lease another owner holds stays with it", async (context) => {
   const world = await startWorld(context, undefined, { parentSet: true });
   const lane = await openLane(world);
@@ -528,6 +536,31 @@ void test("CAI-5905: a lane clears a parent only under its own lease, and a leas
   clearParent("leased", granted.epoch);
   assert.partialDeepStrictEqual(await answer(lane, "leased"), { type: "agent.parent.set.result", outcome: "updated" });
   assert.deepEqual(world.actionRequests.filter(request => request.action === "agent.parent.set").map(request => request.payload.parent), [null]);
+});
+
+void test("a lane is re-parented onto a Director whose role was stored after the last agent listing", async (context) => {
+  const world = await startWorld(context, {}, { parentSet: true });
+  const lane = await openLane(world);
+  const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  lane.socket.send(serializeFrame({ type: "agent.feed.subscribe", requestId: "lane-feed" }));
+  world.control.send(agentList("idle", [{
+    terminal_id: "director-terminal", agent_status: "idle", agent: "claude", name: "cairn-director-gem",
+    agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "director-session" },
+    pane_id: "director-pane", workspace_id: "director-workspace",
+  }]));
+  const row = (sessionId: string) => lane.messages.find(message => message.type === "agent.state" && message.sessionId === sessionId);
+  await waitFor(() => row(SESSION_ID) !== undefined && row("director-session") !== undefined, "both agents");
+  const child = row(SESSION_ID);
+  const director = row("director-session");
+  assert.ok(child?.type === "agent.state" && child.occurrenceId && director?.type === "agent.state");
+  const role = await exchange(browser, { type: "agent.roles.request", requestId: "director-role", operation: { action: "set",
+    ref: { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", "director-session"]) }, role: "director" } });
+  assert.equal(role?.type, "agent.roles.snapshot");
+  const granted = await exchange(lane, { type: "lease.claim", requestId: "lane-claim", nodeId: LANE_NODE_ID, sessionId: SESSION_ID });
+  assert.ok(granted?.type === "lease.granted");
+  assert.partialDeepStrictEqual(await exchange(lane, { type: "agent.parent.set", requestId: "onto-director", nodeId: LANE_NODE_ID,
+    agentId: child.agentId, occurrenceId: child.occurrenceId, epoch: granted.epoch, parentNodeId: LANE_NODE_ID, parentAgentId: director.agentId,
+  }), { type: "agent.parent.set.result", outcome: "updated" });
 });
 
 void test("a lane dial with the machine's credential gets a browser hello and leaves that machine's connector attached and feeding", async (context) => {
@@ -603,30 +636,24 @@ void test("the operator answer to an inbox escalation is sent to the director's 
   const agent = state();
   assert.ok(agent?.type === "agent.state" && agent.occurrenceId);
   const ref = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
-  const request = async (connection: typeof lane, message: ClientMessage & { requestId: string }) => {
-    connection.socket.send(serializeFrame(message));
-    const reply = () => connection.messages.find(frame => "requestId" in frame && frame.requestId === message.requestId);
-    await waitFor(() => reply() !== undefined, message.requestId);
-    return reply();
-  };
-  const role = await request(browser, { type: "agent.roles.request", requestId: "director-role",
+  const role = await exchange(browser, { type: "agent.roles.request", requestId: "director-role",
     operation: { action: "set", ref, role: "director" } });
   assert.equal(role?.type, "agent.roles.snapshot");
-  const designation = await request(browser, { type: "operator.ask.request", requestId: "set-director",
+  const designation = await exchange(browser, { type: "operator.ask.request", requestId: "set-director",
     operation: { action: "set-director", ref, occurrenceId: agent.occurrenceId, expected: null } });
   assert.ok(designation?.type === "operator.ask.result" && designation.result.kind === "director");
   const id = randomUUID();
-  const posted = await request(lane, { type: "director.inbox.request", requestId: "post", paneId: PANE_ID,
+  const posted = await exchange(lane, { type: "director.inbox.request", requestId: "post", paneId: PANE_ID,
     operation: { action: "post", id, body: { kind: "decision", ticket: "CAI-6096", need: "Choose", evidence: "#3057" } } });
   assert.ok(posted?.type === "director.inbox.result" && posted.result.kind === "entry");
-  const escalated = await request(lane, { type: "director.inbox.request", requestId: "escalate", paneId: PANE_ID,
+  const escalated = await exchange(lane, { type: "director.inbox.request", requestId: "escalate", paneId: PANE_ID,
     operation: { action: "escalate", id } });
   assert.ok(escalated?.type === "director.inbox.result" && escalated.result.kind === "entry" && escalated.result.entry.askId);
   assert.equal(world.actionRequests.filter(frame => frame.action === "agent.prompt").length, 0);
-  const opened = await request(browser, { type: "operator.ask.request", requestId: "open-ask", operation: { action: "get", id: escalated.result.entry.askId } });
+  const opened = await exchange(browser, { type: "operator.ask.request", requestId: "open-ask", operation: { action: "get", id: escalated.result.entry.askId } });
   assert.ok(opened?.type === "operator.ask.result" && opened.result.kind === "detail");
   const { ask } = opened.result;
-  const answered = await request(browser, { type: "operator.ask.request", requestId: "answer-ask",
+  const answered = await exchange(browser, { type: "operator.ask.request", requestId: "answer-ask",
     operation: { action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: "Ship" } });
   assert.ok(answered?.type === "operator.ask.result" && answered.result.kind === "detail");
   assert.equal(answered.result.ask.delivery, "sending");

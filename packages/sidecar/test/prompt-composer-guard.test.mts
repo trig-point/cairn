@@ -169,10 +169,10 @@ void test("a notice is typed during the parent's turn and only a lane's report r
   const noticeReceipts: string[] = [];
   reports.onReportAttempts({ queued: report => events.push({ ...report, attemptId: typeof report.attemptId }),
     written: (_id, occurrenceId) => events.push(["receipt", occurrenceId]), settled: (_id, outcome, closing) => events.push([outcome, closing]) });
-  reports.submitNotice(noticeTarget, noticeText, { written: () => noticeReceipts.push("written"), settled: written => noticeReceipts.push(`settled ${written}`) });
+  reports.submitNotice(noticeTarget, noticeText, { written: () => noticeReceipts.push("written"), settled: outcome => noticeReceipts.push(`settled ${outcome}`) });
   await drainMicrotasks();
   assert.deepEqual(payloads, [{ paneId: PANE_ID, text: noticeText }]);
-  assert.deepEqual([events, noticeReceipts], [[], ["written", "settled true"]]);
+  assert.deepEqual([events, noticeReceipts], [[], ["written", "settled written"]]);
   assert.equal(leases.heldLeases().length, 0);
   reports.submit({ ...promptMessage(noticeTarget.occurrenceId), prompt: "lane to orch: REPORT lane DONE [send 12345678]" }, senderContext);
   await drainMicrotasks();
@@ -228,10 +228,10 @@ void test("a report's log lines name the sending lane and the target lane, and u
 
 void test("an offline target refuses a notice at submit time with a notice log", () => {
   const { reports, logs, payloads } = noticeReportPath("", false, false);
-  const settled: boolean[] = [];
-  reports.submitNotice(noticeTarget, noticeText, { written: () => settled.push(true), settled: written => settled.push(written) });
+  const settled: (boolean | string)[] = [];
+  reports.submitNotice(noticeTarget, noticeText, { written: () => settled.push(true), settled: outcome => settled.push(outcome) });
   assert.match(logs[1] ?? "", /^notice not sent: machine-not-connected /u);
-  assert.deepEqual([payloads, settled], [[], [false]]);
+  assert.deepEqual([payloads, settled], [[], ["not-written"]]);
 });
 
 void test("menu and open-question refusals log a notice as not sent once", async () => {

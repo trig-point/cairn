@@ -52,8 +52,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/install-herdr-consent.test.mts": {
-    "count": 14,
-    "reason": "measured when this guard was added; not reduced yet"
+    "count": 20,
+    "reason": "14 measured when this guard was added; the CAI-6477 cases add a real spawn relay and a named-session install"
   },
   "packages/cli/test/install-host-release-link.test.mts": {
     "count": 7,
@@ -92,8 +92,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/lane-start.test.mts": {
-    "count": 48,
-    "reason": "measured when this guard was added; not reduced yet"
+    "count": 69,
+    "reason": "real lane starts: the herdr caller cases run on Windows too, plus the stored-role parent test"
   },
   "packages/cli/test/lane-starts.test.mts": {
     "count": 6,
@@ -128,8 +128,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/setup-command-flows.test.mts": {
-    "count": 43,
-    "reason": "measured when this guard was added; not reduced yet"
+    "count": 47,
+    "reason": "43 measured when this guard was added; the CAI-6477 case runs one whole setup command"
   },
   "packages/cli/test/setup-command-tools.test.mts": {
     "count": 13,
@@ -336,8 +336,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/host-service/test/windows-task.test.mts": {
-    "count": 25,
-    "reason": "measured when this guard was added; not reduced yet"
+    "count": 28,
+    "reason": "measured when this guard was added; not reduced yet; CAI-6480 added three packaged-stop cases"
   },
   "packages/host-service/test/windows-user-path.test.mts": {
     "count": 18,

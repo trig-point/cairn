@@ -1,8 +1,7 @@
 import { KEEL_CHANGES_PATH, type KeelSource, type TrackedItem } from "@cairn/contract/tracked-work";
-import type { NotReportingReason } from "@cairn/contract/tracked-work-page";
-import type { NoticeReceipts, NoticeTarget, ReportPrompts } from "./router/report-prompts.ts";
+import type { NoticeReceipts, NoticeTarget, ReportOutcome, ReportPrompts } from "./router/report-prompts.ts";
 import { deriveAttention, type AssignmentClaim } from "./tracked-work-attention.ts";
-import { claimsFromRoster, ticketIndex, type FleetReading } from "./tracked-work-owners.ts";
+import { claimsFromRoster, findOrchestrator, ROSTER_NOT_CURRENT, ticketIndex, type FleetReading, type OrchestratorReading } from "./tracked-work-owners.ts";
 import { buildKeelTicketResolver, neglectWindows, outsideKeel, type ConnectionPolicy, type OutsideKeelMember } from "./tracked-work-page.ts";
 import { loadItemEvidence } from "./tracked-work-read.ts";
 import type { ItemEvidence } from "./tracked-work-state.ts";
@@ -14,10 +13,9 @@ const KEEL_NOTICES_IN_FLIGHT = 4;
 const KEEL_NOTICE_LISTED_MAX = 10;
 const TITLE_MAX = 80;
 const PROJECT_NAME_MAX = 120;
+const ORCHESTRATOR_NAME_MAX = 80;
 /** After a restart, machines reconnect and resend rosters; until then a missing orchestrator proves nothing. */
 export const KEEL_NOTICE_STARTUP_GRACE_MS = 5 * 60_000;
-/** A connected machine with no current roster may hold the orchestrator, so nobody is chosen while one exists. */
-const ROSTER_NOT_CURRENT: ReadonlySet<NotReportingReason> = new Set(["roster-not-sent", "roster-stale"]);
 
 export type KeelNoticeOptions = Readonly<{
   store: TrackedWorkStore;
@@ -47,8 +45,9 @@ function sendKeelNotice(reports: KeelNoticeOptions["reports"], target: NoticeTar
 }
 
 /**
- * Tells a keeled project's orchestrator, or the director when none of its lanes has one, about open tickets outside
- * the keel. Each ticket is announced once per item until it enters the keel, closes, or leaves the project.
+ * Tells a keeled project's orchestrator about open tickets outside the keel: the one the operator named, else the one
+ * its lanes have. The director hears when the named one is not running or not unique, or when no lane has one.
+ * Each ticket is announced once per item until it enters the keel, closes, or leaves the project.
  */
 export class KeelNotices {
   readonly #options: KeelNoticeOptions;
@@ -87,11 +86,11 @@ export class KeelNotices {
     if (outside.kind !== "confirmed" || recorded === undefined) return;
     const unannounced = members.filter((member) => member.category !== "triage" && !recorded.has(member.issueRef.externalId));
     if (unannounced.length === 0 || !this.#mayStart(item.itemId, evaluatedAt, pass)) return;
-    const target = this.#recipient(input, pass);
+    const { target, why = "" } = this.#recipient(input, pass) ?? {};
     if (target === undefined || (this.#targetFloors.get(targetKey(target)) ?? -Infinity) > evaluatedAt) return;
     const listed = unannounced.slice(0, KEEL_NOTICE_LISTED_MAX);
     (pass.started ??= new Set()).add(item.itemId);
-    this.#send(input, target, listed, noticeText(outside.projectName, outside.source, listed, unannounced.length - listed.length));
+    this.#send(input, target, listed, noticeText(outside.projectName, outside.source, listed, unannounced.length - listed.length) + why);
   }
 
   /** A fresh membership can change which tickets another keel names for the owner. */
@@ -132,17 +131,26 @@ export class KeelNotices {
     return !this.#pending.has(itemId) && pass.started?.has(itemId) !== true && this.#pending.size < KEEL_NOTICES_IN_FLIGHT && (this.#itemFloors.get(itemId) ?? -Infinity) <= at;
   }
 
-  /** The leading live lane's orchestrator as the board names it, or the director once a current roster shows none. */
-  #recipient({ item, evidence, evaluatedAt, policy }: KeelNoticeInput, pass: KeelNoticePass): NoticeTarget | undefined {
+  /** The project's orchestrator as the board names it, or the director once a current roster shows none; `why` ends a notice the named one misses. */
+  #recipient({ item, evidence, evaluatedAt, policy }: KeelNoticeInput, pass: KeelNoticePass): Readonly<{ target: NoticeTarget | undefined; why?: string }> | undefined {
     if (evaluatedAt - this.#startedAt < KEEL_NOTICE_STARTUP_GRACE_MS) return undefined;
     const fleet = this.#fleetOf(pass);
     if (fleet === null || [...fleet.notReporting.values()].some(({ reason }) => ROSTER_NOT_CURRENT.has(reason))) return undefined;
+    if (item.orchestratorName !== undefined) {
+      const found = findOrchestrator(item.orchestratorName, fleet);
+      if (found.state === "running") return { target: paneOf(found.agent) };
+      return found.state === "unknown" ? undefined : { target: this.#directorPane(fleet), why: missedText(item.orchestratorName, found.state) };
+    }
     const claims = this.#claimsOf(pass, fleet);
     const { orchestrator } = deriveAttention({ item, evidence, evaluatedAt, policy: policy.derive, neglectWindowMs: this.#neglect, claims }).lanes;
     if (orchestrator !== null) {
       const row = fleet.roster.find(({ nodeId, message }) => nodeId === orchestrator.node && message.agentId === orchestrator.agentId);
-      return row?.message.sessionId == null ? undefined : { nodeId: row.nodeId, sessionId: row.message.sessionId, occurrenceId: row.message.occurrenceId };
+      return { target: paneOf(row) };
     }
+    return { target: this.#directorPane(fleet) };
+  }
+
+  #directorPane(fleet: FleetReading): NoticeTarget | undefined {
     return fleet.stamping.size === 0 ? undefined : this.#read("director", () => this.#options.director()) ?? undefined;
   }
 
@@ -185,7 +193,7 @@ export class KeelNotices {
     };
     sendKeelNotice(this.#options.reports, target, text, {
       written: this.#guarded(() => this.#record(itemId, listed)),
-      settled: this.#guarded(settled),
+      settled: this.#guarded((outcome: ReportOutcome) => settled(outcome === "written")),
     });
   }
 
@@ -205,6 +213,13 @@ export class KeelNotices {
     };
   }
 }
+
+/** Undefined while the agent has no session to write to, so the notice waits for it. */
+const paneOf = (row: FleetReading["roster"][number] | undefined): NoticeTarget | undefined =>
+  row?.message.sessionId == null ? undefined : { nodeId: row.nodeId, sessionId: row.message.sessionId, occurrenceId: row.message.occurrenceId };
+
+const missedText = (name: string, state: Exclude<OrchestratorReading["state"], "running" | "unknown">): string =>
+  state === "ambiguous" ? ` More than one agent is named ${bounded(name, ORCHESTRATOR_NAME_MAX)}, its orchestrator.` : ` Its orchestrator ${bounded(name, ORCHESTRATOR_NAME_MAX)} is not running.`;
 
 const targetKey = ({ nodeId, sessionId }: NoticeTarget): string => JSON.stringify([nodeId, sessionId]);
 

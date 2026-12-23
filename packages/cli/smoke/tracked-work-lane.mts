@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { MAX_TRACKED_WORK_REPLY_BYTES, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type ServerMessage } from "@cairn/contract";
 import { decodeTrackedWorkPage, decodeTrackedWorkSlice, decodeTrackedWorkSummary } from "@cairn/contract/tracked-work-page";
-import { loadLanePlaneEndpoint, openPlaneConnection, type PlaneConnection } from "../src/setup-plane-client.ts";
+import { loadLanePlaneEndpoint, openPlaneConnection, type PlaneConnection } from "@cairn/host-service/plane-client";
 
 const SMOKE_DEADLINE_MS = 120_000;
 const BURST_BATCH = 20;
@@ -80,6 +80,9 @@ async function main(): Promise<void> {
     const remove = await exchange(plane, { type: "tracked-work.remove", requestId: randomUUID(), version: "1", itemId: unusedItemId }, signal);
     assert.deepEqual(refusal(remove), { type: "error", code: "unauthorized", message: "A lane connection cannot send tracked-work.remove", fieldPath: "type" });
     line("remove", { ...refusal(remove), itemIdUnused: true });
+    const orchestrator = await exchange(plane, { type: "tracked-work.orchestrator.set", requestId: randomUUID(), version: "1", itemId: unusedItemId, name: null }, signal);
+    assert.deepEqual(refusal(orchestrator), { type: "error", code: "unauthorized", message: "A lane connection cannot send tracked-work.orchestrator.set", fieldPath: "type" });
+    line("orchestrator", { ...refusal(orchestrator), itemIdUnused: true });
 
     const burstRequest = JSON.stringify({ ...ALL_DIRECTORS, project: null });
     let answered = 0;
