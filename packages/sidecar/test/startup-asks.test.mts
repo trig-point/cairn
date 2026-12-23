@@ -23,7 +23,7 @@ const SECRET = "sk-test-not-a-real-key";
 const OPERATOR = { operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Number.MAX_SAFE_INTEGER } };
 const TRUST_SCREEN = `${SECRET}\nDo you trust this folder?`;
 
-async function world(context: TestContext, { screen = TRUST_SCREEN as string | Error } = {}) {
+async function world(context: TestContext, { screen = TRUST_SCREEN }: { screen?: string | Error } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "startup-asks-"));
   function connect() {
     const lanes = new ScriptedFeedSource("lanes");
@@ -232,7 +232,7 @@ void test("no client can answer, change, withdraw or take over a start-up ask", 
     [{ action: "update", id, body: "changed" }, lane],
     [{ action: "withdraw", id }, lane],
   ] as const) {
-    const reply = await live.request(operation as AskOperation, caller);
+    const reply = await live.request(operation, caller);
     assert.ok(reply.type === "error" && reply.message === "Answer in the agent's terminal", `${operation.action}: ${JSON.stringify(reply)}`);
   }
   await live.request({ action: "get", id }, lane);
