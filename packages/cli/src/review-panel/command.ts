@@ -8,12 +8,12 @@ import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
-  resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, windowsGatewayReason,
+  readGatewayModels, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, windowsGatewayReason,
   type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
-import { buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
+import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
@@ -29,7 +29,7 @@ type PanelOptions = Exclude<ReturnType<typeof parseReviewPanelOptions>, "help">;
 type StartOptions = (PanelOptions & { mode?: undefined }) | (ApproachOptions & { briefHash: string });
 type Seat = PanelOptions["seats"][number];
 type Billing = PanelEnvelope["billing"];
-type PanelLaunchResult = SignedInReviewResult & Pick<PanelSeatResult, "idleStalls">;
+type PanelLaunchResult = SignedInReviewResult & Pick<PanelSeatResult, "idleStalls"> & { readonly discarded?: SeatOutcome };
 type Checkout = { readonly repo: string; readonly headSha: string; readonly treeClean: boolean };
 type SeatContext = { readonly repo: string; readonly head: string; readonly baseRef: string; readonly prompt: string;
   readonly timeoutMs: number; readonly signal: AbortSignal; readonly processGate: SeatProcessGate;
@@ -132,6 +132,8 @@ function mapApiResult(result: ReviewSeatResult, pool: ReviewPool): PanelLaunchRe
     costUsd: null, rateCardId: null, costUnavailable: pool === "dollars" ? "Rate card unavailable" : null,
   };
   const providerFinishReason = result.providerFinishReason;
+  const discarded = result.discardedReview === undefined ? {}
+    : { discarded: classifyCompletedReview(result.discardedReview, usage, servedModelIdentity(raw?.servedModel)) };
   if (result.status === "reviewed") {
     const outcome = classifyCompletedReview(result.review, usage, servedModelIdentity(raw?.servedModel));
     return { ...idleStalls, timedOut: false, outcome: { ...outcome, providerFinishReason },
@@ -140,7 +142,7 @@ function mapApiResult(result: ReviewSeatResult, pool: ReviewPool): PanelLaunchRe
   const { status, reason } = result;
   const outcome: SeatOutcome = status === "unavailable" || status === "harness_error"
     ? { status, reason, providerFinishReason } : { status, reason, usage, providerFinishReason };
-  return { ...idleStalls, timedOut: result.timedOut ?? false, outcome, ...(result.unverifiedDrain ? { unverifiedDrain: true } : {}) };
+  return { ...idleStalls, ...discarded, timedOut: result.timedOut ?? false, outcome, ...(result.unverifiedDrain ? { unverifiedDrain: true } : {}) };
 }
 
 export async function launchSeat(seat: Seat, context: SeatContext, options: PanelOptions, routes: ApiRoutes, profile: ReturnType<typeof reviewPanelProfile>, evidenceDirectory?: string,
@@ -477,6 +479,18 @@ export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId:
   return windows ? settleWindowsGate(gate, "Review seat transport failed") : gate;
 }
 
+async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], route: SeatProviderRoute | undefined,
+  signal: AbortSignal, gate: SeatProcessGate, stop: () => void): Promise<ReadonlySet<string> | undefined> {
+  if (!reviewable || !route || !seats.some(seat => seat.kind === "gateway")) return undefined;
+  let drained = true;
+  const listed = await readGatewayModels(route, signal, gate, () => { drained = false; stop(); });
+  // No gateway seat starts after a list process whose end is unknown.
+  if (!drained) throw new Error("Gateway model list exit unverified");
+  if (!(listed instanceof Error)) return listed;
+  process.stderr.write("Review gateway model list could not be read; gateway seats start unchecked\n");
+  return undefined;
+}
+
 async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
@@ -486,7 +500,9 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login } = execution;
   const { manifest, runDir, sidecarDir } = prepareRun(options, runId, isolated);
   let recorded = manifest;
-  const finalize = (terminal: ReviewRunTerminalStatus) => finishReviewRunManifest(runDir, recorded, terminal);
+  // Zero until a seat starts, unknown while seats run, then their real outcomes.
+  let completedReviews: number | undefined = 0;
+  const finalize = (terminal: ReviewRunTerminalStatus) => finishReviewRunManifest(runDir, recorded, terminal, undefined, completedReviews);
   const started = performance.now();
   const signal = AbortSignal.any([budget, abort.signal]);
   const windows = process.platform === "win32";
@@ -528,6 +544,9 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const billed = await billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null);
     const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
+    // Only gateway seats await the list, so a slow gateway delays no other seat.
+    const listing = listedGatewayModels(context !== null && !windows, options.seats, routes.gateway, signal,
+      preparationGate ?? admitPreparation(), () => { unverifiedDrain(); abort.abort(); });
     progress();
     const logins = openSeatLogins(login, context ? options.seats : [], signal);
     const pending = new Set(options.seats.map(seat => seat.id));
@@ -537,6 +556,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
         catch { process.stderr.write("Review startup remains reserved\n"); }
       }
     };
+    completedReviews = undefined;
     const finished = await Promise.allSettled(options.seats.map(async seat => {
       const processGate = panelSeatGate(admission, runId, signal, abort, seat.id, () => seatStartedOrFailed(seat.id));
       const seatPreparation = admitPreparation(seat.id);
@@ -544,35 +564,43 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       const startedAt = new Date().toISOString();
       const seatStart = performance.now();
       let result: PanelLaunchResult;
+      let unverified = false;
       try {
+        const gatewayModels = seat.kind === "gateway" ? await listing : undefined;
         const seatLogin = await logins.for(seat);
         const remaining = Math.floor(options.timeoutMs - (performance.now() - started));
         result = context === null
           ? { timedOut: false, outcome: { status: "config_error", reason: "Review checkout or base could not be verified", usage: null } }
           : remaining < 1
             ? { timedOut: true, outcome: { status: "no_output", reason: "Review budget expired", usage: null } }
+          : gatewayModels && !gatewayModels.has(seat.model)
+            ? { timedOut: false, outcome: { status: "unavailable", reason: `Gateway model list has no model ${seat.model}` } }
             : await launchSeat(seat, { ...context, timeoutMs: remaining, processGate, ...preparation, ...(seatTools.tools && { tools: seatTools.tools }) },
             options, routes, profile, evidenceDirectory, rules.text, seatLogin);
         if (result.unverifiedDrain) {
+          unverified = true;
           unverifiedDrain();
           abort.abort();
           result = { ...result, outcome: { status: "harness_error", reason: "Seat exit unverified" } };
         }
       } catch {
+        unverified = true;
         unverifiedDrain();
         result = { timedOut: false, outcome: { status: "harness_error", reason: "Seat could not complete" } };
       } finally { seatStartedOrFailed(seat.id); }
+      const { discarded, ...launched } = result;
       const outcome: PanelSeatResult = { seat, route: recordedSeatRoute(seat, routes, login), startedAt, durationMs: Math.round(performance.now() - seatStart),
-        durationSource: "measured", ...result, timedOut: result.timedOut || (budget.aborted && result.outcome.status !== "reviewed") };
+        durationSource: "measured", ...launched, timedOut: result.timedOut || (budget.aborted && result.outcome.status !== "reviewed") };
       try { writeSeatSidecar(sidecarDir, outcome); }
       catch { sidecarErrors.push({ seatId: seat.id, reason: "Seat sidecar could not be written" }); }
       settled += 1;
-      return outcome;
+      return { seatResult: outcome, counted: unverified ? outcome.outcome : discarded ?? outcome.outcome, unverified };
     })).finally(logins.release);
     const results = finished.map(result => {
       if (result.status === "rejected") throw result.reason;
-      return result.value;
+      return result.value.seatResult;
     });
+    completedReviews = recordedReviewCount(finished.flatMap(seat => seat.status === "fulfilled" ? [seat.value] : []));
     await confirmPinnedCheckout(options, context, sidecarDir);
     const envelope = buildPanelEnvelope(results, {
       ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,

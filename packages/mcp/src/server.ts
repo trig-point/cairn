@@ -2,8 +2,8 @@
 /*
  * @cairn/mcp: AIDB MCP server (C27.0).
  *
- * The thin host. It creates the server, registers the corpus tools with the write forwarder,
- * connects stdio and reports the live build. Review and research stay in aidb (CAI-1895).
+ * The thin host. It creates the server, registers the corpus tools with the write forwarder and
+ * the named director's two Tracked work tools, connects stdio and reports the live build. Review and research stay in aidb (CAI-1895).
  *
  * Transport: local stdio (C27 design §6). HARD stdio constraints: JSON-RPC
  * only on stdout, ALL logs/audit on stderr. `console.log` is therefore banned
@@ -20,6 +20,7 @@ import {sanitizeReadPath} from "@cairn/corpus-core/read-path";
 
 import {armBundleStalenessWarning, createBundleStalenessCheck} from "./bundle-staleness.ts";
 import {warnOncePerProcess} from "./config-warning.ts";
+import {registerDirectorTools} from "./director-tools.ts";
 import {createForwardWrite} from "./forward/forward-write.ts";
 import {createForwardRead} from "./forward/forward-read.ts";
 import {createPublicationReader} from "./publication.ts";
@@ -78,6 +79,8 @@ registerCorpusTools(server, {
 	publisherEnvironment: process.env,
 });
 
+registerDirectorTools(server, {environment: process.env});
+
 async function main(): Promise<void> {
 	const transport = new StdioServerTransport();
 	await server.connect(transport);
@@ -85,7 +88,7 @@ async function main(): Promise<void> {
 	armBundleStalenessWarning(transport, BUILD_HASH, checkBundleStaleness);
 	console.error(
 		`[cairn-mcp] aidb server ready - v${SERVER_VERSION}, build ${BUILD_HASH} @ ${BUILD_TIME} (stdio). ` +
-		`Tools: aidb_conventions, aidb_write, aidb_update, aidb_propose_topic, create_handoff, knowledge_read, knowledge_record, knowledge_name_topic, aidb_search, aidb_get, aidb_backlinks, aidb_graph, aidb_topics, aidb_recurrence, aidb_disposition_lookup, aidb_find_duplicates, aidb_suggest_labels, aidb_suggest_bridges, cockpit_handoff, index_status.`,
+		`Tools: aidb_conventions, aidb_write, aidb_update, aidb_propose_topic, create_handoff, knowledge_read, knowledge_record, knowledge_name_topic, aidb_search, aidb_get, aidb_backlinks, aidb_graph, aidb_topics, aidb_recurrence, aidb_disposition_lookup, aidb_find_duplicates, aidb_suggest_labels, aidb_suggest_bridges, cockpit_handoff, index_status, tracked_work_add_project, tracked_work_set_orchestrator.`,
 	);
 
 	// Non-blocking: warm the dense cache + self-test search without delaying boot.

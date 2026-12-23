@@ -21,7 +21,7 @@ void test("E1 complete independent P1/P3 argv and environment model, relative pa
   const fixture = await launchFixture();
   try {
     const inputs = { ...fixture.inputs, environment: { ...fixture.inputs.environment, HTTP_PROXY: "poison", HTTPS_PROXY: "poison",
-      NODE_OPTIONS: "--no-warnings", NODE_PATH: "/poison", DYLD_INSERT_LIBRARIES: "/poison", CAIRN_UNKNOWN: "poison",
+      NODE_OPTIONS: "--no-warnings", NODE_PATH: "/poison", DYLD_INSERT_LIBRARIES: "/poison", CAIRN_UNKNOWN: "poison", HERDR_PANE_ID: "w9:p9",
       MCPMUX_ACTIVE_ENGINE_FILE: "/poison", MCP_MUX_DAEMON: "/poison", AWS_SECRET_ACCESS_KEY: "fixture-only" } };
     const ambientLock = process.env.CAIRN_CORPUS_WRITE_LOCK_DB;
     let releaseProbe!: (version: string) => void;
@@ -40,13 +40,15 @@ void test("E1 complete independent P1/P3 argv and environment model, relative pa
     assert.equal(process.env.CAIRN_CORPUS_WRITE_LOCK_DB, ambientLock);
     const expected = allowedEnvironment(fixture.home, definition.namespace, fixture.paths.configHome, inputs.publisher.canonical.authoringRoot);
     assert.deepEqual(definition.environment, expected);
+    assert.equal(definition.registration.args.some(word => word.includes("w9:p9")), false);
     const mux = `${fixture.home}/.local/share/cairn/tools/mcp-mux/0.31.0/darwin-arm64/mcp-mux`;
     const prefix = ["-i", ...Object.entries(expected).map(([key, value]) => `${key}=${value}`), mux];
     assert.deepEqual(definition.registration, { command: "/usr/bin/env", args: [...prefix, "--isolated", process.execPath, fixture.serverPath], env: {} });
     assert.deepEqual(corpusControlInvocation(definition, ["status"]), { command: "/usr/bin/env", args: [...prefix, "status"], env: {} });
     assert.deepEqual(corpusControlInvocation(definition, definition.registration.args.slice(prefix.length), fixture.home), { ...definition.registration, cwd: fixture.home });
     assert.equal(definition.installIdentity, sha({ releaseSlot: fixture.releaseSlot, configPath: fixture.paths.configPath }));
-    const { TMPDIR, TMP, TEMP, ...revisionEnvironment } = expected;
+    const { TMPDIR, TMP, TEMP, HERDR_PANE_ID, ...revisionEnvironment } = expected;
+    assert.equal(HERDR_PANE_ID, "${HERDR_PANE_ID:-}");
     assert.deepEqual([TMPDIR, TMP, TEMP], [definition.namespace, definition.namespace, definition.namespace]);
     assert.equal(definition.environmentRevision, sha({ environment: revisionEnvironment, muxPath: mux, nodePath: process.execPath,
       serverPath: fixture.serverPath, pinDigest: "1a08b1375d4f3eee3604402cdd44df2b2817b3844d39a68a4293b3847ab77aab" }));

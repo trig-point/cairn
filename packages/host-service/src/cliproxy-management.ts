@@ -7,7 +7,7 @@ export type CliproxyDocker = Readonly<{
     signal?: AbortSignal, output?: (chunk: string, stream: "stdout" | "stderr") => void) => Promise<Readonly<{ exitCode: number }>>;
 }>;
 
-export const CLIPROXY_CURL_IMAGE = "curlimages/curl@sha256:1501f7cbeae5e1669b57df757eae2ffa1530e143d957c46e2a60e37da93c7bf7";
+export const CLIPROXY_CURL_IMAGE = "curlimages/curl@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40";
 const CONTAINER_ID = /^[0-9a-f]{64}$/u;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/u;
 const CONFIG_ETAG = /^"[0-9a-f]{64}"$/u;

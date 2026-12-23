@@ -37,6 +37,8 @@ interface ReviewRunDetails {
   readonly pid: number;
   readonly sidecarDir?: string;
   readonly endedAt?: string;
+  /** Seats that returned a complete review with a verdict; absent when the count is not known. */
+  readonly completedReviews?: number;
 }
 
 type ReviewRunManifestWithStatus<Status extends string> = ReviewRunDetails & (
@@ -99,8 +101,10 @@ export function finishReviewRunManifest(
   manifest: ReviewRunManifest,
   status: ReviewRunTerminalStatus,
   endedAt: string = new Date().toISOString(),
+  completedReviews?: number,
 ): void {
-  writeReviewRunManifest(runDirectory, {...manifest, status, endedAt});
+  writeReviewRunManifest(runDirectory, {...manifest, status, endedAt,
+    ...(completedReviews === undefined ? {} : {completedReviews})});
 }
 
 export function readReviewRunManifest(runDirectory: string): ReviewRunManifestReadResult {
