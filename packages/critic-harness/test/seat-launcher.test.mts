@@ -20,6 +20,7 @@ import { Worker } from "node:worker_threads";
 import { deflateSync } from "node:zlib";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
+import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
 import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
 import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
@@ -1295,21 +1296,22 @@ void test("maps CLI quota receipts and requires successful Muse stream evidence"
 
 /** A Muse install as its updater leaves it: the wrapper, the version file it reads, and that build. */
 function museInstall(directory: string, version: string, content = `${version}\n`) {
+  const windows = process.platform === "win32";
   mkdirSync(directory, { recursive: true });
-  writeFileSync(join(directory, "muse"), "", { mode: 0o700 });
+  writeFileSync(join(directory, windows ? "muse.cmd" : "muse"), "", { mode: 0o700 });
   writeFileSync(join(directory, ".muse-version"), content);
-  const build = join(directory, `muse-bin-${version}`);
+  const build = join(directory, `muse-bin-${version}${windows ? ".exe" : ""}`);
   writeFileSync(build, `#!/bin/sh\necho "Muse Code ${version.split("-")[0]} (${version})"\n`, { mode: 0o700 });
   return build;
 }
 
 function museScratch(context: TestContext): string {
-  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-muse-install-")));
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-muse-install-")));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
   return scratch;
 }
 
-void test("resolves the Muse build that .muse-version names and refuses every changed install", { skip: process.platform === "win32" }, context => {
+void test("resolves the Muse build that .muse-version names and refuses every changed install", context => {
   const scratch = museScratch(context);
   const repo = join(scratch, "repo");
   mkdirSync(repo);
@@ -1325,6 +1327,7 @@ void test("resolves the Muse build that .muse-version names and refuses every ch
   }
   const floor = install("1.5.4");
   assert.equal(resolveQualifiedMuse(repo, [floor.directory]), floor.build);
+  assert.equal(resolveQualifiedMuse(repo, [dirname(floor.build)]), floor.build, "a stored build is found again from its folder");
   const linkedAway = (target: string) => {
     const moved = join(scratch, `elsewhere-${installs++}`);
     renameSync(target, moved);
@@ -1340,27 +1343,30 @@ void test("resolves the Muse build that .muse-version names and refuses every ch
     ["linked build", () => { const made = install(); linkedAway(made.build); return made.directory; }],
     ["missing build", () => { const made = install(); rmSync(made.build); return made.directory; }],
   ];
-  for (const [name, broken] of refusals) assert.equal(resolveQualifiedMuse(repo, [broken()]), undefined, name);
+  for (const [name, broken] of refusals.filter(([name]) => !(fileSymlinkSkip && name.startsWith("linked")))) assert.equal(resolveQualifiedMuse(repo, [broken()]), undefined, name);
   const later = install();
   assert.equal(resolveQualifiedMuse(repo, [install("1.5.3").directory, later.directory]), undefined, "no other muse is tried");
   const next = museInstall(later.directory, "1.7.0-R3.1");
   assert.equal(resolveQualifiedMuse(repo, [later.directory]), next);
 });
 
-void test("a Muse build is staged and version-checked against its own file", { skip: process.platform === "win32" }, async context => {
+void test("a Muse build is staged and version-checked against its own file", async context => {
   const scratch = museScratch(context);
   const source = museInstall(join(scratch, "install"), "1.6.0-R2.1");
   const staging = (name: string) => { const directory = join(scratch, name); mkdirSync(directory); return directory; };
   const staged = stageQualifiedMuse(source, staging("measured-now"), undefined);
-  assert.equal(staged.path, join(scratch, "measured-now", "muse-bin-1.6.0-R2.1"));
+  assert.equal(staged.path, join(scratch, "measured-now", basename(source)));
   assert.equal(staged.digest, reviewLauncherFingerprint(source));
   assert.throws(() => stageQualifiedMuse(source, staging("unmeasured"), null), /not fingerprinted/u);
   const qualify = (command: string) => qualifyCli({ binary: "muse", command, cwd: scratch, env: process.env, scratch, toolSurface: [],
     review: () => assert.fail("No review starts here") }, "muse-wonder-1.0", Date.now() + readTestTimeout(), new AbortController().signal);
-  await qualify(staged.path);
-  const renamed = join(scratch, "muse-bin-1.6.1-R3.1");
-  writeFileSync(renamed, readFileSync(source), { mode: 0o700 });
-  await assert.rejects(qualify(renamed), /Muse version could not be verified/u);
+  // The fixture build is a shell script, which native Windows cannot start.
+  if (process.platform !== "win32") {
+    await qualify(staged.path);
+    const renamed = join(scratch, "muse-bin-1.6.1-R3.1");
+    writeFileSync(renamed, readFileSync(source), { mode: 0o700 });
+    await assert.rejects(qualify(renamed), /Muse version could not be verified/u);
+  }
   writeFileSync(source, "#!/bin/sh\nexit 0\n");
   assert.throws(() => stageQualifiedMuse(source, staging("changed"), staged.digest), /changed during preparation/u);
 });

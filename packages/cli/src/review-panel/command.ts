@@ -144,9 +144,6 @@ function mapApiResult(result: ReviewSeatResult, pool: ReviewPool): PanelLaunchRe
 
 export async function launchSeat(seat: Seat, context: SeatContext, options: PanelOptions, routes: ApiRoutes, profile: ReturnType<typeof reviewPanelProfile>, evidenceDirectory?: string,
   operatorRules?: string): Promise<PanelLaunchResult> {
-  if (process.platform === "win32" && seat.kind === "muse") {
-    return { timedOut: false, outcome: { status: "unavailable", reason: "Muse is not qualified on Windows" } };
-  }
   if (seat.kind !== "direct" && seat.kind !== "gateway") {
     const expectedLauncher = profile[seat.kind];
     return launchSignedInReviewSeat({ ...context, kind: seat.kind, expectedLauncher,

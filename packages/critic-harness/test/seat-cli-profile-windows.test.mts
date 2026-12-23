@@ -1,21 +1,23 @@
 import assert from "node:assert/strict";
-import fs, { mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fs, { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { prepareCli, qualifyCli, reviewCodexStore, reviewMachinePolicy, SeatUnavailable } from "../src/seat-cli-profile.ts";
+import { museMachineConfigRefusal, prepareCli, qualifyCli, readMuseContributorMode, reviewCodexStore, reviewMachinePolicy, SeatUnavailable } from "../src/seat-cli-profile.ts";
+import { approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
+import { launchSignedInReviewSeat } from "../src/seat-signed-in.ts";
 import type { SeatProcessGate } from "../src/seat-cli-process.ts";
 import { readReviewCredentials } from "../src/review-credentials.ts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
 
-void test("Windows credential readings mark Muse unavailable and keep the CLI roster supported", () => {
+void test("Windows credential readings leave Muse policy unknown and keep the CLI roster supported", () => {
   const rows = readReviewCredentials("fixture", "win32", 100, { home: "fixture" });
   assert.deepEqual(Object.fromEntries(rows.map(({ seat, platform, policy }) => [seat, [platform, policy]])), {
     "codex-gpt-6.2-sol": ["supported", "unknown"],
     sonnet: ["supported", "unknown"],
     conventions: ["supported", "unknown"],
-    "musewonder-1.0": ["isolation-unqualified", "unavailable"],
+    "musewonder-1.0": ["supported", "unknown"],
   });
 });
 
@@ -44,7 +46,7 @@ void test("Windows Codex profile links the live auth and lock outside the checko
   assert.equal(readlinkSync(join(config, "auth.lock")), lock);
   assert.equal(profile.env.TEMP, scratch);
   assert.equal(profile.env.USERPROFILE, join(scratch, "home"));
-  assert.equal(reviewMachinePolicy("muse", home), "unavailable");
+  assert.equal(reviewMachinePolicy("muse", home), "unknown");
 });
 
 void test("Windows Codex reports missing file symlink permission", { skip: process.platform !== "win32" }, context => {
@@ -86,4 +88,116 @@ void test("Windows admitted sign-out refuses the seat without rejecting the prep
   assert.equal(panel.signal.aborted, false);
   assert.equal(pids.length, 2);
   assert.ok(pids.every(pid => pid && pid !== process.pid));
+});
+
+/** The shape `muse config status --json` printed on native Windows with no machine source present. */
+function museConfigReport(change: (sources: Array<Record<string, string>>) => void = () => {}, schema = 1) {
+  const sources = ["system_file", "windows_machine_policy"].flatMap(kind =>
+    ["defaults", "policy"].map(plane => ({ plane, source_class: kind, state: "absent" })));
+  change(sources);
+  return JSON.stringify({ schema_version: schema, pinned_at: "runtime_open", sources }, null, 2);
+}
+
+void test("Muse machine configuration is accepted only when every known source is absent", () => {
+  assert.equal(museMachineConfigRefusal(museConfigReport()), undefined);
+  const refusals: ReadonlyArray<readonly [string, string]> = [
+    [museConfigReport(sources => { sources[3]!.state = "loaded"; }), "policy windows_machine_policy is loaded"],
+    [museConfigReport(sources => { sources.push({ plane: "policy", source_class: "cloud", state: "absent" }); }), "unexpected source policy cloud is absent"],
+    [museConfigReport(sources => { sources[1] = { ...sources[0]! }; }), "unexpected source defaults system_file is absent"],
+    [museConfigReport(sources => { sources.pop(); }), "policy windows_machine_policy is not reported"],
+    [museConfigReport(() => {}, 2), "unreadable output"],
+    ["null", "unreadable output"],
+    ["not a report", "unreadable output (SyntaxError)"],
+  ];
+  for (const [report, refusal] of refusals) assert.equal(museMachineConfigRefusal(report), refusal);
+});
+
+function museFixture(context: TestContext) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-muse-windows-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home"), scratch = join(home, "scratch"), workspace = join(scratch, "workspace");
+  const repo = join(root, "checkout"), config = join(home, ".config", "muse");
+  for (const directory of [workspace, repo, config]) mkdirSync(directory, { recursive: true });
+  context.mock.property(process, "env", { ...process.env, XDG_CONFIG_HOME: undefined, MUSE_AUTH_PATH: undefined });
+  return { root, home, scratch, workspace, repo, config };
+}
+
+const windowsOnly = { skip: process.platform !== "win32" };
+
+void test("Windows Muse stages only a singly linked login from an unlinked folder", windowsOnly, context => {
+  const { root, home, scratch, workspace, repo, config } = museFixture(context);
+  let allowed = 0;
+  const prepare = () => {
+    rmSync(join(scratch, "config"), { recursive: true, force: true });
+    return prepareCli("muse", process.execPath, "", repo, home, scratch, workspace, false, undefined, [], false, () => { allowed++; });
+  };
+  const signedOut = prepare();
+  assert.equal(existsSync(signedOut.env.MUSE_AUTH_PATH!), false);
+  assert.equal(signedOut.env.USERPROFILE, join(scratch, "home"));
+  assert.equal(allowed, 0, "no machine source has been read yet");
+  const auth = join(config, "auth.json"), login = '{"providers":{"meta":{"mechanism":"oauth"}}}';
+  const settings = join(config, "settings.json");
+  writeFileSync(auth, login);
+  writeFileSync(settings, '{"contributor_mode_enabled":true}');
+  assert.equal(readFileSync(prepare().env.MUSE_AUTH_PATH!, "utf8"), login);
+  assert.equal(readMuseContributorMode(repo, home), true);
+  linkSync(auth, join(root, "auth-copy.json"));
+  linkSync(settings, join(root, "settings-copy.json"));
+  assert.throws(prepare, /Muse auth path is unqualified/u);
+  assert.equal(readMuseContributorMode(repo, home), false);
+  rmSync(join(root, "auth-copy.json"));
+  rmSync(join(root, "settings-copy.json"));
+  const linked = join(root, "linked");
+  symlinkSync(config, linked, "junction");
+  process.env.MUSE_AUTH_PATH = join(linked, "auth.json");
+  assert.throws(prepare, /Muse auth path is unqualified/u);
+});
+
+/** A copy of node.exe under a Muse build name, so the real Windows job launcher runs it. */
+function museProbe(context: TestContext) {
+  const { scratch, workspace } = museFixture(context);
+  const command = join(scratch, "muse-bin-1.6.0-R2.1.exe");
+  copyFileSync(process.execPath, command);
+  const pids: Array<number | undefined> = [];
+  const deadline = Date.now() + 15_000;
+  const qualify = (gate: SeatProcessGate) => qualifyCli({ binary: "muse" as const, command, cwd: workspace, env: process.env, scratch,
+    toolSurface: [], review: () => assert.fail("Qualification launched a review") }, "muse-wonder-1.0", deadline,
+  new AbortController().signal, gate);
+  return { workspace, pids, qualify };
+}
+
+void test("Windows Muse version probe runs in an admitted job", windowsOnly, async context => {
+  const { pids, qualify } = museProbe(context);
+  const gate: SeatProcessGate = action => Promise.resolve(action(pid => pids.push(pid)));
+  await assert.rejects(qualify(gate), { message: "Muse version could not be verified" });
+  assert.equal(pids.length, 1);
+  assert.ok(pids[0] && pids[0] !== process.pid);
+});
+
+void test("Windows Muse runs only after its own machine report shows every source absent", windowsOnly, async context => {
+  const { workspace, pids, qualify } = museProbe(context);
+  writeFileSync(join(workspace, "config.js"), 'process.stdout.write(require("node:fs").readFileSync("report.json", "utf8"));');
+  const afterVersion = () => {
+    let calls = 0;
+    // The copied node.exe cannot print a Muse version, so that probe is answered and only the report probe launches.
+    return ((action: (record: (pid: number | undefined) => void) => unknown) => Promise.resolve(calls++ === 0
+      ? { outcome: { status: "reviewed", text: "", usage: null }, canRemoveScratch: true, timedOut: false }
+      : action(pid => pids.push(pid)))) as SeatProcessGate;
+  };
+  writeFileSync(join(workspace, "report.json"), museConfigReport(sources => { sources[0]!.state = "loaded"; }));
+  await assert.rejects(qualify(afterVersion()),
+    { axis: "policy", message: "CLI startup configuration is unqualified: defaults system_file is loaded" });
+  writeFileSync(join(workspace, "report.json"), museConfigReport());
+  await qualify(afterVersion());
+  assert.equal(pids.length, 2);
+  assert.ok(pids.every(pid => pid && pid !== process.pid));
+});
+
+void test("Windows Muse review seat needs admission and the approach seat is refused by name", windowsOnly, async () => {
+  const review = await launchSignedInReviewSeat({ kind: "muse", repo: "fixture", head: "HEAD", baseRef: "main", prompt: "Review" });
+  assert.deepEqual(review.outcome, { status: "unavailable", reason: "Windows CLI seats require review admission" });
+  const gate: SeatProcessGate = () => assert.fail("Nothing launches");
+  const approach = await launchApproachSeat({ seat: approachSeats.find(seat => seat.kind === "muse")!, round: "R1", prompt: "Review",
+    signal: new AbortController().signal, processGate: gate, preparationGate: gate, unverifiedDrain: () => {}, launcher: null, cwd: "fixture" });
+  assert.deepEqual(approach, { exitCode: 3, reason: "Muse approach seats are unavailable on Windows" });
 });

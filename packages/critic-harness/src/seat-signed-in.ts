@@ -296,7 +296,6 @@ async function runLocalSeat(launch: CliSeatCommand, signal: AbortSignal, capture
 
 function windowsSeatRefusal(input: SignedInReviewSeatInput): string | undefined {
   if (process.platform !== "win32") return undefined;
-  if (input.kind === "muse") return "Muse is not qualified on Windows";
   if (input.gateway) return "Gateway review seats are unavailable on Windows";
   if (!input.processGate || !input.preparationGate?.windowsPreparation) return "Windows CLI seats require review admission";
   return undefined;
