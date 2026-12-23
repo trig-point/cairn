@@ -105,6 +105,7 @@ import { killSurfaceForConfirmation } from "./killSurface.ts";
 import { KillProcessReport } from "./KillProcessReport.tsx";
 import { stuckRailActions } from "./StuckRailActions.tsx";
 import { agentNameHeading, railRowShell } from "./RailRowShell.tsx";
+import { LiveAgents } from "../LiveAgents.tsx";
 import {
   killTargetForAgent,
   sendAnswerForAgent,
@@ -995,11 +996,13 @@ export function PreSessionAgentPage(): React.JSX.Element {
     phoneBack: phoneBackFor(navigate, needsYouItems(fleetQuery.data), null),
   });
   return (
-    <Shell
-      {...chrome}
-      center={preSessionCenter.element}
-      phoneFullScreen={preSessionCenter.fullScreen}
-    />
+    <LiveAgents snapshot={liveSnapshot}>
+      <Shell
+        {...chrome}
+        center={preSessionCenter.element}
+        phoneFullScreen={preSessionCenter.fullScreen}
+      />
+    </LiveAgents>
   );
 }
 
@@ -1179,35 +1182,37 @@ export function AgentPage(): React.JSX.Element {
   });
 
   return (
-    <Shell
-      {...fleetShellChrome({
-        snapshot,
-        attentionItems,
-        selection: rowSelectionOf(selectedAgent),
-        expandedGroupIds,
-        railWidthControls,
-        onAgentSelect: navigateToAgent,
-        onPreSessionSelect: preSessionNavigator((target) => void navigate(target)),
-        onGroupToggle: (groupId) => toggleGroup(groupId),
-        railGroups,
-        headerNote: overviewCard === null ? undefined : (
-          <Link
-            className="text-step--1 text-ink-2 underline decoration-border-strong underline-offset-4 hover:text-accent"
-            hash={overviewCard}
-            to="/"
-          >
-            lanes overview
-          </Link>
-        ),
-        agentMenuItems: overviewCard === null ? [] : [{
-          label: "Lanes overview",
-          onSelect: () => {
-            void navigate({ to: "/", hash: overviewCard });
-          },
-        }],
-      })}
-      center={center.element}
-      phoneFullScreen={center.fullScreen}
-    />
+    <LiveAgents snapshot={snapshot}>
+      <Shell
+        {...fleetShellChrome({
+          snapshot,
+          attentionItems,
+          selection: rowSelectionOf(selectedAgent),
+          expandedGroupIds,
+          railWidthControls,
+          onAgentSelect: navigateToAgent,
+          onPreSessionSelect: preSessionNavigator((target) => void navigate(target)),
+          onGroupToggle: (groupId) => toggleGroup(groupId),
+          railGroups,
+          headerNote: overviewCard === null ? undefined : (
+            <Link
+              className="text-step--1 text-ink-2 underline decoration-border-strong underline-offset-4 hover:text-accent"
+              hash={overviewCard}
+              to="/"
+            >
+              lanes overview
+            </Link>
+          ),
+          agentMenuItems: overviewCard === null ? [] : [{
+            label: "Lanes overview",
+            onSelect: () => {
+              void navigate({ to: "/", hash: overviewCard });
+            },
+          }],
+        })}
+        center={center.element}
+        phoneFullScreen={center.fullScreen}
+      />
+    </LiveAgents>
   );
 }

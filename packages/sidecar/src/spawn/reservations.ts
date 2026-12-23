@@ -341,6 +341,10 @@ export class LaneReservations {
     return this.withLaunchStore(target.management, launches => launches.transaction(() => launches.insert(randomUUID(), target, record)));
   }
 
+  public describeLaunch(nodeId: string, paneId: string, record: AgentLaunchRecord): void {
+    this.withLaunchStore(false, launches => launches.describe(nodeId, paneId, record));
+  }
+
   public requireLaunchSlot(target: LaunchTarget): void {
     this.withLaunchStore(target.management, launches => launches.requireSlot(target));
   }
@@ -1495,6 +1499,8 @@ function recoveredReply(row: Row, live: AgentStateMessage): AgentSpawnedMessage 
     ...(ungrouped ? {} : { parentRef }),
     ...(result.groupingStatus === "standalone" ? {} : { groupingStatus: result.groupingStatus }),
     groupingReason: result.groupingReason, trustSeeded: result.trustSeeded,
+    ...(result.model === undefined ? {} : { model: result.model }),
+    ...(result.effort === undefined ? {} : { effort: result.effort }),
     ...(cairnAgentId === undefined || identity === undefined ? {} : { cairnAgentId, cairnAgentIdStatus: identity }),
     cairnAgentIdReason: result.identityReason,
   }).data;

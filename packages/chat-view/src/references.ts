@@ -7,6 +7,8 @@ export interface ReferenceFacts {
   /** The `owner/repo` the agent's current session was started in. */
   readonly githubRepo?: string | undefined;
   readonly teamKeys?: LinearTeamKeysResponse | undefined;
+  /** The names that link to a live agent. */
+  readonly agentNames?: readonly string[] | undefined;
 }
 
 const TOUCHES_BEFORE = /(?:[\p{L}\p{N}_\-/\\@#]|[\p{L}\p{N}]\.)$/u;
@@ -27,7 +29,8 @@ function standsAlone(text: string, start: number, end: number): boolean {
 export type Reference =
   | Readonly<{ kind: "ticket"; key: string }>
   | Readonly<{ kind: "pull-request"; repository: string; number: number }>
-  | Readonly<{ kind: "commit"; repository: string; hash: string }>;
+  | Readonly<{ kind: "commit"; repository: string; hash: string }>
+  | Readonly<{ kind: "agent"; name: string }>;
 
 /** A rule that links each standalone match `address` can name. */
 function linkRule(pattern: RegExp, address: (match: RegExpExecArray, before: string) => string | undefined, reference: (match: RegExpExecArray) => Reference): TextRule {
@@ -77,6 +80,12 @@ function commits(githubRepo: string | undefined): TextRule {
   }, ([hash]) => ({ kind: "commit", repository: githubRepo ?? "", hash }));
 }
 
-export function referenceRules({ githubRepo, teamKeys }: ReferenceFacts): readonly TextRule[] {
-  return [pullRequests(githubRepo), ticketKeys(teamKeys), commits(githubRepo)];
+// Longest first, so a name that starts another never cuts it short. The link reads the agent's address itself.
+function agents(names: readonly string[]): TextRule {
+  const escaped = [...names].sort((left, right) => right.length - left.length).map((name) => name.replace(/[$()*+.?[\\\]^{|}]/gu, "\\$&"));
+  return linkRule(new RegExp(escaped.join("|"), "gu"), () => "#", ([name]) => ({ kind: "agent", name }));
+}
+
+export function referenceRules({ githubRepo, teamKeys, agentNames = [] }: ReferenceFacts): readonly TextRule[] {
+  return [pullRequests(githubRepo), ticketKeys(teamKeys), commits(githubRepo), ...(agentNames.length === 0 ? [] : [agents(agentNames)])];
 }
