@@ -51,6 +51,8 @@ export type OnboardingClaim = Readonly<{ repository: string; newestPullRequest: 
 type Row = {
   request: Request;
   onboarding?: OnboardingClaim;
+  /** The onboarding lane got its brief; absent means that nothing proved it. */
+  briefed?: true;
   placement?: { startId: string; route: ManagedRoute };
   // Count attempts recorded for tickets or keepOpen if a capacity policy is later enabled.
   ticketOnly?: true;
@@ -540,10 +542,31 @@ export class LaneReservations {
   private requireUnclaimed(claim: OnboardingClaim): void {
     // Saving a claim that cannot be read back would stop the store from opening.
     if (!isOnboardingClaim(claim)) throw new ReservationRefused("Invalid onboarding claim");
-    for (const row of this.#rows.values()) {
-      if (row.phase !== "done" && row.onboarding?.repository === claim.repository
-        && row.onboarding.newestPullRequest === claim.newestPullRequest) throw new OnboardingAlreadyStarted();
+    if (this.onboardingAttempt(claim) !== undefined) throw new OnboardingAlreadyStarted();
+  }
+
+  /** The unfinished start that holds this claim. */
+  public onboardingAttempt(claim: OnboardingClaim) {
+    for (const { request, binding, phase, onboarding, briefed } of this.#rows.values()) {
+      if (phase !== "done" && onboarding?.repository === claim.repository && onboarding.newestPullRequest === claim.newestPullRequest) {
+        return { nodeId: request.nodeId, pane: binding, briefed: briefed === true };
+      }
     }
+    return undefined;
+  }
+
+  /** Saves that this start's lane got its brief. False when only this host run will know it. */
+  public confirmOnboardingBrief(startId: string): boolean {
+    const row = this.#rows.get(rowKey(startId, true));
+    if (row?.onboarding === undefined || row.phase === "done") return true;
+    const briefed: Row = { ...row, briefed: true };
+    try { this.store(briefed); }
+    catch (error) {
+      if (!(error instanceof ReservationRefused)) throw error;
+      this.index(briefed);
+      return false;
+    }
+    return true;
   }
 
   private async replay(key: string, row: Row, read?: ReadStartAttempt, browser?: BrowserReplay) {

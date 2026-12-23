@@ -1432,3 +1432,23 @@ void test("freeing one repository leaves the onboarding claim on another", () =>
     assert.throws(onboardingStart(pool, 3, other).reserve, OnboardingAlreadyStarted);
   } finally { pool.close(); }
 });
+
+void test("a confirmed brief is saved for its own claimed start only, and a failed write of it is no failure", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-onboarding-briefed-"));
+  const path = join(folder, "lane-attempts.sqlite");
+  let pool = openOnboardingPool(path);
+  context.after(async () => { pool.close(); await rm(folder, { recursive: true, force: true }); });
+  const other = { ...onboarding, repository: "owner/other" };
+  const first = sendOnboarding(pool, 1);
+  const second = sendOnboarding(pool, 2, other);
+  assert.equal(pool.confirmOnboardingBrief(first.logical.requestId), true);
+  assert.deepEqual([pool.onboardingAttempt(onboarding)?.briefed, pool.onboardingAttempt(other)?.briefed], [true, false]);
+  pool.close();
+  pool = openOnboardingPool(path);
+  assert.equal(pool.onboardingAttempt(onboarding)?.briefed, true);
+  const blocker = new DatabaseSync(path);
+  blocker.exec("CREATE TRIGGER fail_brief BEFORE UPDATE ON lane_attempts BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  blocker.close();
+  assert.equal(pool.confirmOnboardingBrief(second.logical.requestId), false);
+  assert.equal(pool.onboardingAttempt(other)?.briefed, true);
+});
