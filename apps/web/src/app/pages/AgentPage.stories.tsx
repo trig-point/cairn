@@ -374,7 +374,7 @@ export const AgentOpenWithNativeRows: Story = {
   render: () => <NativeRowsAgentPage />,
 };
 
-/** A Claude agent, whose touch key row adds Shift+Tab, Ctrl-X and Ctrl-S: eleven keys. */
+/** A Claude agent, whose touch key row adds Shift+Tab, Ctrl-X and Ctrl-S. */
 export const AgentOpenWithNativeRowsClaude: Story = {
   render: () => <NativeRowsAgentPage harness="claude" />,
 };

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { renameSync } from "node:fs";
-import { readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { loadConfig, resolveConfigFilePath, resolveDispatchRosterPath, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import type { SpawnRelayReply } from "@cairn/contract/fleet";
+import { UNRECORDED_LAUNCH_VALUE } from "@cairn/contract";
 import { withSharedPowerShell } from "@cairn/host-service";
 import { parseLaneStartArguments, runLaneStartCommand, undoGitBashPathConversion } from "../src/lane-start.ts";
 import { runLaneCanaryCommand } from "../src/lane-canary.ts";
@@ -12,9 +13,50 @@ import { runLaneCanaryCommand } from "../src/lane-canary.ts";
 import "../src/managed-lane-start.ts";
 import "../src/lane-placement.ts";
 import "../src/lane-start-journal.ts";
-import { assertRecordedGrouping, flags, managed, MANAGED_TICKET_REFUSAL, pins, prepareManagedStarts, startLaneStartFixture, laneStartFixtureHooks, writeApprovalChecker } from "./support/lane-start-fixture.mts";
+import { assertRecordedGrouping, flags, installFakeHerdr, managed, MANAGED_TICKET_REFUSAL, pins, prepareManagedStarts, startLaneStartFixture, laneStartFixtureHooks, writeApprovalChecker } from "./support/lane-start-fixture.mts";
 
 const managedStarts = laneStartFixtureHooks(prepareManagedStarts);
+
+void test("lane start from a pane takes the Director from its stored role, not its name", () => withSharedPowerShell(async () => {
+  const { root, environment, parent, agents, statuses, hooks, requests, args, options, warnings, progress } = managedStarts();
+  const [agentCount, onRelay, rosterPath] = [agents.length, hooks.onRelay, resolveDispatchRosterPath(undefined, environment)];
+  const hostStatus = statuses[0]!;
+  try {
+    agents.push({ ...parent, name: "cairn-director-gem", paneId: "w1:p9", agentId: "director", occurrenceId: "director-occurrence", role: "director" });
+    const herdr = await installFakeHerdr(root);
+    const from = async (name: string) => {
+      const inPane = { ...environment, ...herdr,
+        CAIRN_TEST_PARENT_REPLY: JSON.stringify({ result: { agent: { name, pane_id: "w1:p9" } } }) };
+      // A terminal shows warnings and progress together.
+      const warn = (line: string) => { options.warn(line); progress.push(`${line}\n`); };
+      assert.equal(await runLaneStartCommand(args, { ...options, environment: inPane, warn }), 0, warnings.join("\n"));
+      return requests.at(-1)?.parentName;
+    };
+    const roster = (parentName: string) => writeFile(rosterPath,
+      JSON.stringify({ version: 2, agents: { caller: { parentName, parentNode: "host", pane: "w1:p9" } } }));
+    hooks.onRelay = () => undefined;
+    assert.equal(await from("cairn-director-gem"), "cairn-director-gem");
+    await roster("cairn-director-gem");
+    assert.equal(await from("caller"), "cairn-director-gem");
+    await roster("crew-orch");
+    hooks.refuseFeed = true;
+    assert.equal(await from("caller"), "crew-orch");
+    assert.match(progress.join(""), /^cairn: stored roles unavailable: managed-feed-refused$/mu);
+    hooks.refuseFeed = false;
+    statuses[0] = { ...hostStatus, status: "feed-unavailable" };
+    assert.equal(await from("caller"), "crew-orch");
+    assert.equal(warnings.at(-1), "cairn: stored roles unavailable: host feed unavailable");
+    statuses[0] = hostStatus;
+    hooks.unauthorized = true;
+    assert.equal(await from("caller"), "crew-orch");
+    assert.equal(warnings.at(-1), "cairn: stored roles unavailable: HTTP 401");
+  } finally {
+    agents.splice(agentCount);
+    statuses[0] = hostStatus;
+    Object.assign(hooks, { onRelay, refuseFeed: false, unauthorized: false });
+    await rm(rosterPath, { force: true });
+  }
+}));
 
 void test("Gemini lane options accept an effort in the model ID or an explicit effort", () => {
   const args = ["start", "worker", "--machine", "member", "--kind", "gemini",
@@ -87,10 +129,13 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.deepEqual(resumes.at(-1), { type: "session.resume", kind: "codex", name: "worker", cwd: root,
         paneId: "w1:p1", terminalId: "terminal", sessionId: resumeSessionId });
     });
+    const usualReply = hooks.reply;
+    hooks.reply = { ...facts, outcome: "started", model: "gpt-saved", effort: UNRECORDED_LAUNCH_VALUE };
     assert.equal(await runLaneStartCommand([...args, "--parent", "crew-orch", "--bypass"], options), 0);
+    hooks.reply = usualReply;
     assert.deepEqual(requests[0], { relay: 1, nodeId: "member", name: "worker", kind: "codex", workingDirectory: "C:\\work",
       firstPrompt: brief, parentName: "crew-orch", ...pins, permissionMode: "bypass", keepOpen: false });
-    await context.test("confirmed start names its explicit parent", () => { assert.deepEqual(output, ["started worker on member in w1:p1 under crew-orch", "Cairn agent ID cairn-agent", "workspace trust: unreported", "brief submitted"]); });
+    await context.test("confirmed start names its explicit parent", () => { assert.deepEqual(output, ["started worker on member in w1:p1 under crew-orch", "Cairn agent ID cairn-agent", "workspace trust: unreported", "model gpt-saved, effort machine default", "brief submitted"]); });
     assert.deepEqual([warnings, clock.pendingTimers()], [[], 0]);
     assert.equal(await runLaneStartCommand(args, options), 0);
     assert.equal(output.at(-1), "No parent orchestrator");
@@ -189,44 +234,41 @@ void test("the command dispatches one authenticated request and reports confirme
       hooks.onRelay = relayHook;
     });
     assert.equal(await runLaneStartCommand(args, { ...options, environment: { ...environment, HERDR_PANE_ID: "w1:p1", PATH: root } }), 1);
-    if (process.platform !== "win32") {
-      await writeFile(join(root, "herdr.mts"), '#!/usr/bin/env node\nimport assert from "node:assert/strict";\nassert.deepEqual(process.argv.slice(2), ["agent", "get", "w1:p9"]);\nprocess.stdout.write(process.env.CAIRN_TEST_PARENT_REPLY ?? "");\n', { mode: 0o700 });
-      await symlink(join(root, "herdr.mts"), join(root, "herdr"));
-      const parentEnvironment = { ...environment, HERDR_PANE_ID: "w1:p9", PATH: `${root}:${dirname(process.execPath)}`,
-        CAIRN_TEST_PARENT_REPLY: JSON.stringify({ result: { agent: { name: "caller", pane_id: "w1:p9" } } }) };
-      const parentOptions = { ...options, environment: parentEnvironment };
-      const rosterPath = resolveDispatchRosterPath(undefined, environment);
-      await writeFile(rosterPath, JSON.stringify({ version: 2, agents: { caller: { parentName: "middle", parentNode: "host", pane: "w1:p9" }, middle: { parentName: "crew-orch", parentNode: "host" } } }));
-      hooks.reply = { ...facts, outcome: "started" };
-      assert.equal(await runLaneStartCommand(args, parentOptions), 0);
-      assert.equal(requests.at(-1)?.parentName, "crew-orch");
-      const beforeRefusals = requests.length;
-      const expectParentRefusal = async (detail = "") => {
-        assert.equal(await runLaneStartCommand(args, parentOptions), 1);
-        assert.equal(warnings.at(-1), `cairn: parent-unconfirmed${detail}`);
-      };
-      for (const caller of [{ parentName: "crew-orch", pane: "w1:stale" }, { parentName: "caller" },
-        { parentName: "missing" }, { parentName: "other-orch", parentNode: "other" }, { parentName: "middle" }]) {
-        const middle = { parentName: "other-orch", parentNode: "other" };
-        await writeFile(rosterPath, JSON.stringify({ version: 2, agents: caller.parentName === "middle" ? { caller, middle } : { caller } }));
-        await expectParentRefusal();
-      }
-      for (const agent of [{}, { name: " " }, { name: "caller", pane_id: " " }, { name: "crew-orch", pane_id: "w1:stale" }, { name: "caller" }]) {
-        parentEnvironment.CAIRN_TEST_PARENT_REPLY = JSON.stringify({ result: { agent } });
-        await expectParentRefusal();
-      }
-      parentEnvironment.CAIRN_TEST_PARENT_REPLY = "PRIVATE-MALFORMED-REPLY";
-      await expectParentRefusal(": invalid-json");
-      assert.equal(requests.length, beforeRefusals);
-      parentEnvironment.CAIRN_TEST_PARENT_REPLY = JSON.stringify({ result: { agent: { name: "crew-orch", pane_id: "w1:p9" } } });
-      assert.equal(await runLaneStartCommand(args, parentOptions), 0);
-      assert.equal(requests.at(-1)?.parentName, "crew-orch");
-      await context.test("lane start infers a director caller without an orch name", async () => {
-        parentEnvironment.CAIRN_TEST_PARENT_REPLY = JSON.stringify({ result: { agent: { name: "crew-lead", pane_id: "w1:p9", role: "director" } } });
-        assert.equal(await runLaneStartCommand(args, parentOptions), 0);
-        assert.equal(requests.at(-1)?.parentName, "crew-lead");
-      });
+    const herdr = await installFakeHerdr(root);
+    const parentEnvironment: NodeJS.ProcessEnv = { ...environment, ...herdr,
+      CAIRN_TEST_PARENT_REPLY: JSON.stringify({ result: { agent: { name: "caller", pane_id: "w1:p9" } } }) };
+    const parentOptions = { ...options, environment: parentEnvironment };
+    const rosterPath = resolveDispatchRosterPath(undefined, environment);
+    await writeFile(rosterPath, JSON.stringify({ version: 2, agents: { caller: { parentName: "middle", parentNode: "host", pane: "w1:p9" }, middle: { parentName: "crew-orch", parentNode: "host" } } }));
+    hooks.reply = { ...facts, outcome: "started" };
+    assert.equal(await runLaneStartCommand(args, parentOptions), 0);
+    assert.equal(requests.at(-1)?.parentName, "crew-orch");
+    const beforeRefusals = requests.length;
+    const expectParentRefusal = async (detail = "") => {
+      assert.equal(await runLaneStartCommand(args, parentOptions), 1);
+      assert.equal(warnings.at(-1), `cairn: parent-unconfirmed${detail}`);
+    };
+    for (const caller of [{ parentName: "crew-orch", pane: "w1:stale" }, { parentName: "caller" },
+      { parentName: "missing" }, { parentName: "other-orch", parentNode: "other" }, { parentName: "middle" }]) {
+      const middle = { parentName: "other-orch", parentNode: "other" };
+      await writeFile(rosterPath, JSON.stringify({ version: 2, agents: caller.parentName === "middle" ? { caller, middle } : { caller } }));
+      await expectParentRefusal();
     }
+    for (const agent of [{}, { name: " " }, { name: "caller", pane_id: " " }, { name: "crew-orch", pane_id: "w1:stale" }, { name: "caller" }]) {
+      parentEnvironment.CAIRN_TEST_PARENT_REPLY = JSON.stringify({ result: { agent } });
+      await expectParentRefusal();
+    }
+    parentEnvironment.CAIRN_TEST_PARENT_REPLY = "PRIVATE-MALFORMED-REPLY";
+    await expectParentRefusal(": invalid-json");
+    assert.equal(requests.length, beforeRefusals);
+    parentEnvironment.CAIRN_TEST_PARENT_REPLY = JSON.stringify({ result: { agent: { name: "crew-orch", pane_id: "w1:p9" } } });
+    assert.equal(await runLaneStartCommand(args, parentOptions), 0);
+    assert.equal(requests.at(-1)?.parentName, "crew-orch");
+    await context.test("lane start infers a director caller without an orch name", async () => {
+      parentEnvironment.CAIRN_TEST_PARENT_REPLY = JSON.stringify({ result: { agent: { name: "crew-lead", pane_id: "w1:p9", role: "director" } } });
+      assert.equal(await runLaneStartCommand(args, parentOptions), 0);
+      assert.equal(requests.at(-1)?.parentName, "crew-lead");
+    });
     await writeApprovalChecker(fixture);
     await context.test("ordinary ticketed starts require approval and a confirmed parent without a profile", async () => {
       const ticketed = managed.slice(1);
@@ -267,11 +309,9 @@ void test("the command dispatches one authenticated request and reports confirme
     }
     assert.equal(await runLaneStartCommand(args.map(value => value === briefPath ? join(root, "missing") : value), options), 1);
     await writeFile(briefPath, brief);
-    if (process.platform !== "win32") {
-      const longParent = `${"x".repeat(1024)}-orch`;
-      await writeFile(join(root, "herdr.mts"), `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(JSON.stringify({ result: { agent: { name: longParent, pane_id: "w1:p9" } } }))});\n`, { mode: 0o700 });
-      assert.equal(await runLaneStartCommand(args, { ...options, environment: { ...environment, HERDR_PANE_ID: "w1:p9", PATH: `${root}:${dirname(process.execPath)}` } }), 1);
-    }
+    const longParent = `${"x".repeat(1024)}-orch`;
+    assert.equal(await runLaneStartCommand(args, { ...options, environment: { ...environment, ...herdr,
+      CAIRN_TEST_PARENT_REPLY: JSON.stringify({ result: { agent: { name: longParent, pane_id: "w1:p9" } } }) } }), 1);
     key.fill(0);
     assert.equal(await runLaneStartCommand(args, options), 1);
     await writeFile(configPath, JSON.stringify({ ...config, connector: undefined, fleet: { reviewResearchHostNodeId: "host" } }));

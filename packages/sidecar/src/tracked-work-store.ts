@@ -31,6 +31,7 @@ import {
   type TrackedItem,
   type TrackedState,
 } from "@cairn/contract/tracked-work";
+import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 
 export type TrackedWorkDatabase = Pick<DatabaseSync, "exec" | "close" | "isTransaction"> & {
@@ -59,6 +60,8 @@ export type UpdateResult =
   | Readonly<{ kind: "not-found" }>
   | Invalid
   | Busy;
+
+export type OrchestratorResult = Readonly<{ kind: "saved" | "not-found" }> | Invalid | Busy;
 
 /** Role, subject and scope are fixed when the refresh begins; the commit writes exactly this scope. */
 export type RefreshTicket<Role extends EvidenceRole> = Readonly<{
@@ -169,6 +172,7 @@ export const MIGRATIONS = [
   `ALTER TABLE tracked_items ADD COLUMN initiative_id TEXT; ${INITIATIVES_TABLE}`,
   "ALTER TABLE tracked_items ADD COLUMN canonical_project_id TEXT",
   "CREATE TABLE keel_notices (item_id TEXT NOT NULL, issue_id TEXT NOT NULL, noticed_at TEXT NOT NULL, PRIMARY KEY (item_id, issue_id)) STRICT",
+  "ALTER TABLE tracked_items ADD COLUMN orchestrator_name TEXT",
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -436,6 +440,16 @@ export class TrackedWorkStore {
       if (row !== undefined) return { kind: "updated", item: this.item(itemId) ?? readItem(row) };
       const current = this.item(itemId);
       return current === undefined ? { kind: "not-found" } : { kind: "conflict", item: current };
+    });
+  }
+
+  /** The operator's own input: `version` stays, so an orchestrator's pending update never conflicts with it. Null clears the name. */
+  public setOrchestratorName(itemId: string, name: string | null): OrchestratorResult {
+    const parsed = orchestratorNameSchema.nullable().safeParse(name);
+    if (!parsed.success) return invalid(parsed.error.issues);
+    return writeTransaction(this.#database, (): OrchestratorResult => {
+      const saved = this.#database.prepare("UPDATE tracked_items SET orchestrator_name = ? WHERE item_id = ?").run(parsed.data, itemId);
+      return { kind: saved.changes === 1 ? "saved" : "not-found" };
     });
   }
 
@@ -800,6 +814,7 @@ function readItem(row: Row): TrackedItem {
     keelSource: row.keel_source === null ? null : keelSourceSchema.parse(JSON.parse(text(row.keel_source))),
     canonicalProjectId: row.canonical_project_id === null ? null : storedUuid(row.canonical_project_id),
     ...(row.initiative_id === null ? {} : { initiative: { initiativeId: text(row.initiative_id), name: text(row.initiative_name) } }),
+    ...(row.orchestrator_name === null ? {} : { orchestratorName: orchestratorNameSchema.parse(row.orchestrator_name) }),
     itemId: text(row.item_id),
     abandonment: abandonedAt === null ? null : { recordedAt: abandonedAt },
     registeredAt: text(row.registered_at),

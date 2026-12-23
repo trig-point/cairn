@@ -20,7 +20,7 @@ export {
   SIDECAR_WEBSOCKET_PATH,
   SETUP_PROBE_DIRECTORY,
 } from "./protocol.ts";
-export { directorForLegacyPeer, isAgentRole, isGroupLeader, type AgentRole } from "./agent-role.ts";
+export { directorForLegacyPeer, isAgentRole, isGroupLeader, roleForAgentName, type AgentRole } from "./agent-role.ts";
 export {
   PROMPT_SENDER_ID_PATTERN, PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS,
   formatPromptSenderLine, isSlashPrompt, parsePromptSenderHeaders, prependPromptSenderLine, resolveRelativeAgentSender,
@@ -172,6 +172,7 @@ export {
 export type { AgentEffortLevel } from "./agent-effort.ts";
 export { PANE_READ_COVERAGES, isPaneReadCoverage, type PaneReadCoverage } from "./pane-read-coverage.ts";
 export * from "./fleet/provider-account-usage.ts";
+export * from "./launchd-missing.ts";
 export { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, REVIEW_ROUND_DEADLINE_MS, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult, type ReviewRoundCheckpointRefusal } from "./review-round-checkpoint.ts";
 export { parseReviewRoundReceipt, receiptTuple, reviewRoundObject, validReviewRoundAnswer, type ReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "./review-round-receipt.ts";
 

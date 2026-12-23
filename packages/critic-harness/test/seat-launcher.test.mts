@@ -1842,6 +1842,80 @@ else if (args[0] === "exec") {
   }
 });
 
+function missingSettings(launch: string, args: readonly string[]): string[] {
+  const given = (flag: string, value: string) => args.some((arg, at) => arg === flag && args[at + 1] === value);
+  return [
+    ...given("-c", "agents.enabled=false") ? [] : [`${launch}: helper agents are on`],
+    ...given("--disable", "goals") ? [] : [`${launch}: goals are on`],
+  ];
+}
+
+void test("a Codex review seat starts with helper agents and goals switched off", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-seat-helpers-")));
+  const original = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
+  context.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    for (const name of readdirSync(root).filter(entry => entry.startsWith("cairn-cli-seat-"))) {
+      setViewDirectories(join(root, name, "committed-view"), 0o700);
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const repo = join(root, "repo");
+  const head = checkout(repo);
+  const receipt = join(root, "argv.json");
+  const answer = "The Codex fixture checked the supplied repository evidence.\nAPPROVE";
+  const { executable, environment } = await loginShellAgent(root, "codex", `
+const args = process.argv.slice(2);
+if (args[0] === "--version") console.log("codex-cli 0.172.0");
+else if (args.includes("login")) console.log("Logged in using ChatGPT");
+else if (args[0] === "debug") console.log(JSON.stringify({models:[{slug:"gpt-6.2-sol"}]}));
+else if (args[0] === "exec") require("node:stream/consumers").text(process.stdin).then(prompt => {
+  const fs = require("node:fs");
+  const qualification = prompt.includes("Cairn gateway ready");
+  fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({ qualification, args }) + "\\n");
+  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: qualification ? "Cairn gateway ready" : ${JSON.stringify(answer)} }));
+  console.log(JSON.stringify({type:"turn.completed"}));
+});
+else process.exitCode = 3;
+`);
+  symlinkSync("/usr/bin/git", join(dirname(executable), "git"));
+  const authority = join(root, "authority");
+  mkdirSync(authority);
+  writeFileSync(join(authority, "auth.json"), "fixture", { mode: 0o600 });
+  Object.assign(process.env, { PATH: dirname(executable), CODEX_HOME: authority });
+  const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
+  const review = { repo, head, baseRef: head, kind: "codex" as const, prompt: "Review fixture" };
+  const seat = approachSeats.find(candidate => candidate.kind === "codex")!;
+  const routes = {
+    direct: () => launchSignedInReviewSeat({ ...review,
+      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }),
+    gateway: () => launchSignedInReviewSeat({ ...review, operatorRules: "Fixture rules", codexCommand: executable,
+      gateway: { route: { flags: ["-c", "model_provider='fixture'"], pool: "codex-cap", metered: false }, roundDirectory: root },
+      preparationGate: gate, processGate: gate }),
+    approach: async () => launchApproachSeat({ seat, cwd: repo, round: "R1", prompt: "Review fixture", signal: context.signal,
+      launcher: await approachLauncher(seat, repo, [], environment), processGate: gate, preparationGate: gate,
+      unverifiedDrain: () => assert.fail("fixture did not drain") }),
+  };
+  const failures: string[] = [];
+  for (const [route, launch] of Object.entries(routes)) {
+    rmSync(receipt, { force: true });
+    const result = await launch();
+    const status = "outcome" in result ? result.outcome.status : result.exitCode === 0 ? "reviewed" : result.reason;
+    if (status !== "reviewed") failures.push(`${route}: ${status}`);
+    const launches = existsSync(receipt) ? readFileSync(receipt, "utf8").trim().split("\n")
+      .map(line => JSON.parse(line) as { qualification: boolean; args: string[] }) : [];
+    const kinds = launches.map(entry => entry.qualification ? "qualification" : "review");
+    const expected = route === "gateway" ? ["qualification", "review"] : ["review"];
+    if (kinds.join() !== expected.join()) failures.push(`${route}: launched ${kinds.join() || "nothing"}`);
+    failures.push(...launches.flatMap(({ args }, index) => missingSettings(`${route} ${kinds[index]}`, args)));
+  }
+  assert.ok(failures.length === 0, failures.join("; "));
+});
+
 void test("keeps Codex credentials and refresh lock in the authoritative profile", { skip: process.platform === "win32" }, (context) => {
   const scratch = mkdtempSync(join("/tmp", "cairn-seat-auth-"));
   const original = process.env.CODEX_HOME;

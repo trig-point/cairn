@@ -64,6 +64,7 @@ export interface IssueRow {
 /** One lane's rows; a null lane holds open tickets no lane claims. */
 export interface LaneGroup {
   readonly lane: LaneView | null;
+  readonly orchestrator?: Assignment["orchestrator"];
   readonly rows: readonly IssueRow[];
 }
 
@@ -180,9 +181,9 @@ function assignedRow(joined: Joins, assignment: Assignment, lane: LaneView): Iss
  */
 export function issuesByLane(detail: ProjectDetail, fleetAgents: readonly FleetAgent[] | null): readonly LaneGroup[] {
   const joined = joins(detail, fleetAgents);
-  const groups = new Map<string, { lane: LaneView; rows: IssueRow[] }>();
+  const groups = new Map<string, { lane: LaneView; orchestrator: Assignment["orchestrator"]; rows: IssueRow[] }>();
   for (const assignment of joined.assignments) {
-    const group = groups.get(laneKey(assignment.lane)) ?? { lane: joined.laneView(assignment.lane), rows: [] };
+    const group = groups.get(laneKey(assignment.lane)) ?? { lane: joined.laneView(assignment.lane), orchestrator: assignment.orchestrator, rows: [] };
     groups.set(laneKey(assignment.lane), group);
     group.rows.push(assignedRow(joined, assignment, group.lane));
   }

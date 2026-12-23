@@ -5,6 +5,7 @@
     "paths": {
       "@/*": ["apps/web/src/*"],
       "@cairn/agent-environment": ["packages/agent-environment/src/index.ts"],
+      "@cairn/chat-view/agentHover": ["packages/chat-view/src/agentHover.tsx"],
       "@cairn/chat-view/AgentMarkdown": ["packages/chat-view/src/AgentMarkdown.tsx"],
       "@cairn/chat-view/CodeBlockCopy": ["packages/chat-view/src/CodeBlockCopy.tsx"],
       "@cairn/chat-view/GlossaryPopover": ["packages/chat-view/src/GlossaryPopover.tsx"],

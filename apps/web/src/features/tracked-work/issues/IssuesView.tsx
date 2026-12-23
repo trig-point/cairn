@@ -26,6 +26,8 @@ interface IssuesViewSlots {
 
 interface IssuesViewProps extends IssuesViewSlots {
   readonly detail: ProjectDetail;
+  /** The name the operator stored for the project; a lane led by anyone else then says who leads it. */
+  readonly namedOrchestrator?: string | undefined;
   /** The live fleet's agents, or null before the fleet is read; a lane links to Fleet only when exactly one agent matches it. */
   readonly fleetAgents: readonly FleetAgent[] | null;
   /** The one way a task or ticket opens; every task number and title on the view calls it. */
@@ -43,6 +45,7 @@ interface ViewInput {
   readonly fleetAgents: readonly FleetAgent[] | null;
   readonly onOpenTask: OpenTask;
   readonly lanesSetUp: boolean;
+  readonly namedOrchestrator?: string | undefined;
 }
 
 function LaneName({ view }: { readonly view: LaneView }): React.JSX.Element {
@@ -100,14 +103,16 @@ function Row({ row, onOpenTask }: { readonly row: IssueRow; readonly onOpenTask:
   );
 }
 
-function LaneGroupBox({ group, onOpenTask, lanesSetUp }: { readonly group: LaneGroup; readonly onOpenTask: OpenTask; readonly lanesSetUp: boolean }): React.JSX.Element {
+function LaneGroupBox({ group, namedOrchestrator, onOpenTask, lanesSetUp }: { readonly group: LaneGroup; readonly namedOrchestrator: string | undefined; readonly onOpenTask: OpenTask; readonly lanesSetUp: boolean }): React.JSX.Element {
   const { lane } = group;
   const count = group.rows.length;
+  const otherCrew = namedOrchestrator !== undefined && group.orchestrator !== undefined && group.orchestrator.name !== namedOrchestrator ? group.orchestrator.name : null;
   return (
     <GroupBox className="tracked-issues__lane" label={lane?.lane.name ?? (lanesSetUp ? "No lane" : "Tickets")}>
       <div className="tracked-issues__lane-head">
         {lane === null ? lanesSetUp && <span>No lane</span> : <LaneName view={lane} />}
         {lane !== null && <span className="tracked-issues__muted">{lane.lane.node}</span>}
+        {otherCrew !== null && <span className="tracked-issues__muted" data-other-crew="">Orchestrator: {otherCrew}</span>}
         <span className="tracked-issues__muted">{count} {count === 1 ? "ticket" : "tickets"}</span>
       </div>
       <GroupLanes>
@@ -119,7 +124,7 @@ function LaneGroupBox({ group, onOpenTask, lanesSetUp }: { readonly group: LaneG
   );
 }
 
-function IssuesByLane({ detail, fleetAgents, onOpenTask, lanesSetUp }: ViewInput): React.JSX.Element {
+function IssuesByLane({ detail, fleetAgents, onOpenTask, lanesSetUp, namedOrchestrator }: ViewInput): React.JSX.Element {
   const groups = issuesByLane(detail, fleetAgents);
   const total = groups.reduce((sum, group) => sum + group.rows.length, 0);
   // A fleet missing one machine still reports lanes not set up while the other machines' claims fill lane groups.
@@ -131,14 +136,14 @@ function IssuesByLane({ detail, fleetAgents, onOpenTask, lanesSetUp }: ViewInput
       </h3>
       {total === 0 && detail.members !== null && !hasOtherOpen(detail) && <p className="tracked-issues__muted">No open tickets</p>}
       {groups.map((group) => (
-        <LaneGroupBox key={group.lane === null ? "unclaimed" : `${group.lane.lane.node}/${group.lane.lane.agentId}`} group={group} onOpenTask={onOpenTask} lanesSetUp={lanesSetUp} />
+        <LaneGroupBox key={group.lane === null ? "unclaimed" : `${group.lane.lane.node}/${group.lane.lane.agentId}`} group={group} namedOrchestrator={namedOrchestrator} onOpenTask={onOpenTask} lanesSetUp={lanesSetUp} />
       ))}
     </section>
   );
 }
 
 /** The selected project's Issues view: the keel line, the next step, tickets by lane, and the slots the rest of the page fills. */
-export function IssuesView({ detail, fleetAgents, onOpenTask, lanesSetUp = true, notInKeel, otherOpen, completed, blockedBy, pullRequests, taskPanel }: IssuesViewProps): React.JSX.Element {
+export function IssuesView({ detail, namedOrchestrator, fleetAgents, onOpenTask, lanesSetUp = true, notInKeel, otherOpen, completed, blockedBy, pullRequests, taskPanel }: IssuesViewProps): React.JSX.Element {
   const keel = keelLine(notInKeel ?? detail.keelNotes.notInKeel.length);
   const side = [blockedBy, pullRequests].some((slot) => slot !== undefined && slot !== null && slot !== false);
   return (
@@ -147,7 +152,7 @@ export function IssuesView({ detail, fleetAgents, onOpenTask, lanesSetUp = true,
       <NextStep detail={detail} fleetAgents={fleetAgents} onOpenTask={onOpenTask} lanesSetUp={lanesSetUp} />
       <div className="tracked-issues__columns" data-side={side ? "" : undefined}>
         <div className="tracked-issues__column">
-          <IssuesByLane detail={detail} fleetAgents={fleetAgents} onOpenTask={onOpenTask} lanesSetUp={lanesSetUp} />
+          <IssuesByLane namedOrchestrator={namedOrchestrator} detail={detail} fleetAgents={fleetAgents} onOpenTask={onOpenTask} lanesSetUp={lanesSetUp} />
           {otherOpen}
           {completed}
         </div>

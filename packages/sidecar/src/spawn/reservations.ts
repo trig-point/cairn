@@ -341,6 +341,10 @@ export class LaneReservations {
     return this.withLaunchStore(target.management, launches => launches.transaction(() => launches.insert(randomUUID(), target, record)));
   }
 
+  public describeLaunch(nodeId: string, paneId: string, record: AgentLaunchRecord): void {
+    this.withLaunchStore(false, launches => launches.describe(nodeId, paneId, record));
+  }
+
   public requireLaunchSlot(target: LaunchTarget): void {
     this.withLaunchStore(target.management, launches => launches.requireSlot(target));
   }
@@ -1012,9 +1016,13 @@ export class LaneReservations {
         ...(row.createdAt === undefined ? {} : { createdAt: row.createdAt }), ...(row.liveAt === undefined ? {} : { liveAt: row.liveAt }) }];
     });
     const listed = new Set(reservations.map(row => row.startAttemptId));
-    return [...reservations, ...(this.withLaunchStore(false, launches => launches.held(nodeId)) ?? []).flatMap(launch =>
-      !this.releasableLaunch(launch) || listed.has(launch.id) ? [] : [{ startAttemptId: launch.id, name: launch.name,
-        ...(launch.paneId === null ? {} : { paneId: launch.paneId }) }])];
+    return [...reservations, ...(this.withLaunchStore(false, launches => launches.held(nodeId)) ?? []).flatMap(launch => {
+      const releasable = this.releasableLaunch(launch);
+      // An ended launch that cannot be released yet still occupies the slot.
+      if (listed.has(launch.id) || (!releasable && launch.phase !== "ended")) return [];
+      return [{ startAttemptId: launch.id, name: launch.name,
+        ...(launch.paneId === null ? {} : { paneId: launch.paneId }), ...(releasable ? {} : { held: true }) }];
+    })];
   }
 
   private canReleaseRow(key: string, row: Row): row is Row & { phase: "create" | "start" | "live" } {
@@ -1491,6 +1499,8 @@ function recoveredReply(row: Row, live: AgentStateMessage): AgentSpawnedMessage 
     ...(ungrouped ? {} : { parentRef }),
     ...(result.groupingStatus === "standalone" ? {} : { groupingStatus: result.groupingStatus }),
     groupingReason: result.groupingReason, trustSeeded: result.trustSeeded,
+    ...(result.model === undefined ? {} : { model: result.model }),
+    ...(result.effort === undefined ? {} : { effort: result.effort }),
     ...(cairnAgentId === undefined || identity === undefined ? {} : { cairnAgentId, cairnAgentIdStatus: identity }),
     cairnAgentIdReason: result.identityReason,
   }).data;

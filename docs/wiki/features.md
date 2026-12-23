@@ -47,8 +47,9 @@ The composer under the terminal or chat sends a prompt to the agent.
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
 - On a touch screen, Terminal view adds a row of keys under the composer: `Esc`, `Tab`, `Ctrl`
-  (sticky), the arrow keys and `^C`, plus `⇧Tab` and a few shortcuts for Claude Code and Codex.
-  Swipe the row sideways to see them all.
+  (sticky), the arrow keys, `^C`, `^D`, `^U`, `^L`, `^R` and `Enter`, plus `⇧Tab` and a few
+  shortcuts for Claude Code and Codex. Swipe the row sideways to see them all; `Enter` stays put.
+  The row sits above the phone's keyboard while it is open.
 
 ## Operator asks and answers
 
@@ -205,9 +206,10 @@ including `--template` for saved spawn templates.
 - When a start fails, **Retry start** tries again and **Edit request** goes back to the form.
 
 The home page has a collapsed **Stuck starts** section. **Check starts** lists starts that never
-finished on each machine, with **Check pane**, **Release** and **Cancel** for each. From a
-terminal, `cairn lane starts list --machine <node>` lists them and
-`cairn lane starts clear <attempt-id> --machine <node>` clears one.
+finished on each machine, with **Check pane**, **Release** and **Cancel** for each. If a released
+start still holds the machine's launch slot, its row reads `Launch slot is still held` and has no
+buttons until the slot can be freed. From a terminal, `cairn lane starts list --machine <node>`
+lists them and `cairn lane starts clear <attempt-id> --machine <node>` clears one.
 
 ## Corpus and agent documents
 

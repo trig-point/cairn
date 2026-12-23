@@ -1,5 +1,5 @@
 import { useNavigate, useParams } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 import {
   applyFeeds,
@@ -16,8 +16,9 @@ import { PaneRecentProvider } from "../../features/recent-history/index.ts";
 import { createTerminalWire, TERMINAL_PANE, useTerminalPane } from "../../features/terminal/index.ts";
 import { resolveSidecarWebSocketUrl } from "../../features/transport/index.ts";
 import { machineUnavailablePredicate } from "../../shared/chromeFormat.ts";
+import { usePaneHeightHold } from "../../shared/usePaneHeightHold.ts";
 import type { MachineFeed } from "../../shared/fleet/model.js";
-import { needsTerminalUpdate, useTerminalClient, useTerminalView, type Terminal, type TerminalView } from "../../shared/fleet/terminals.ts";
+import { needsTerminalUpdate, terminalName, useTerminalClient, useTerminalView, type Terminal, type TerminalView } from "../../shared/fleet/terminals.ts";
 import { useOptionalAuth } from "../auth.js";
 import { Shell } from "../layout/Shell.tsx";
 import { agentNavigator, fleetShellChrome } from "./AgentPage.tsx";
@@ -77,9 +78,10 @@ export function TerminalPage(): React.JSX.Element {
 /** A stream that stopped with an error: the page holds its socket until the terminal can be attached again. */
 function useStreamStop(id: string, view: TerminalView, row: Terminal | undefined, blocker: string | undefined) {
   const [stop, setStop] = useState<Readonly<{ reason: string | undefined; signedOut: boolean; away: boolean }> | undefined>(undefined);
+  const [inputProblem, setInputProblem] = useState<string | undefined>(undefined);
   const wire = useMemo(() => createTerminalWire(id, (code, reason) => {
     setStop({ reason, signedOut: code === "unauthorized", away: false });
-  }), [id]);
+  }, setInputProblem), [id]);
   // Only the list says that a terminal is gone, and it stays gone while the list is read again.
   const missing = view !== undefined && view.denied !== true && view.problem === undefined && row === undefined;
   const [gone, setGone] = useState(false);
@@ -91,7 +93,7 @@ function useStreamStop(id: string, view: TerminalView, row: Terminal | undefined
     if (blocker !== undefined && blocker !== "Loading" && !stop.away) setStop({ ...stop, reason: undefined, away: true });
     if (blocker === undefined && stop.away) setStop(undefined);
   }
-  return { wire, stop, gone, signedOut, restart: () => setStop(undefined) };
+  return { wire, inputProblem, stop, gone, signedOut, restart: () => setStop(undefined) };
 }
 
 function shownLine({ signedOut, gone, reason, current, paneError }: Readonly<{
@@ -107,6 +109,27 @@ function shownLine({ signedOut, gone, reason, current, paneError }: Readonly<{
   return current ?? reason ?? paneError ?? undefined;
 }
 
+function TerminalBody({ pane, notice, pageRef, onArea }: Readonly<{
+  pageRef: React.RefObject<HTMLElement | null>;
+  pane: React.ReactNode;
+  notice: React.ReactNode;
+  onArea: (area: CSSProperties | undefined) => void;
+}>): React.JSX.Element {
+  const regionRef = useRef<HTMLDivElement>(null);
+  const paneBoxRef = useRef<HTMLDivElement>(null);
+  const area = usePaneHeightHold(regionRef, paneBoxRef, false, pageRef);
+  useLayoutEffect(() => onArea(area), [area, onArea]);
+  return (
+    // Laid over the terminal: a line that took height would resize the shell.
+    <div className="relative min-h-0 flex-1" ref={regionRef}>
+      <div className="absolute inset-0 overflow-y-auto overscroll-contain">
+        <div className="h-full" ref={paneBoxRef}>{pane}</div>
+      </div>
+      {notice}
+    </div>
+  );
+}
+
 function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
   const navigate = useNavigate();
   const auth = useOptionalAuth();
@@ -120,14 +143,14 @@ function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
 
   const row = view?.terminals.find((terminal) => terminal.id === id);
   const [name, setName] = useState<string | undefined>(undefined);
-  const shownName = row === undefined ? name : row.label === "" ? row.folder : row.label;
+  const shownName = row === undefined ? name : terminalName(row);
   if (shownName !== name) setName(shownName);
   const blocker = fleet === undefined
     ? "Loading"
     : attachBlocker(view, row, fleet.feeds.find((feed) => feed.machine === row?.nodeId));
   const [started, setStarted] = useState(false);
   if (blocker === undefined && !started) setStarted(true);
-  const { wire, stop, gone, signedOut, restart } = useStreamStop(id, view, row, blocker);
+  const { wire, inputProblem, stop, gone, signedOut, restart } = useStreamStop(id, view, row, blocker);
   const pane = useTerminalPane({
     ...TERMINAL_PANE,
     paneId: id,
@@ -143,23 +166,28 @@ function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
   });
   // A list being read again says nothing about a terminal already on screen.
   const current = started && blocker === "Loading" ? undefined : blocker;
-  const line = shownLine({ signedOut, gone, reason: stop?.reason, current, paneError: pane.protocolError });
+  const line = shownLine({ signedOut, gone, reason: stop?.reason, current, paneError: inputProblem ?? pane.protocolError });
   const paneRetry = pane.notConnected ? pane.retry : undefined;
   const retry = signedOut || gone || current !== undefined ? undefined : stop === undefined ? paneRetry : restart;
 
+  const pageRef = useRef<HTMLElement>(null);
+  const [visibleArea, setVisibleArea] = useState<CSSProperties | undefined>(undefined);
+
   const center = (
-    <section className="flex h-full min-h-0 flex-col gap-2 p-2" aria-label="Terminal">
+    <section className="flex h-full min-h-0 flex-col gap-2 bg-bg p-2 has-[[data-terminal-key-row]]:pb-0" style={visibleArea} aria-label="Terminal" ref={pageRef}>
       <div className="flex items-center gap-2">
         <button type="button" className="button-quiet pointer-coarse:min-h-[44px] sm:hidden"
           onClick={() => void navigate({ to: "/" })}>Back</button>
         <h1 className="m-0 min-w-0 flex-1 truncate text-step-0 font-semibold text-ink">{shownName ?? "Terminal"}</h1>
       </div>
-      {/* Laid over the terminal: a line that took height would resize the shell. */}
-      <div className="relative min-h-0 flex-1">
-        {started ? pane.paneContent : null}
-        <TerminalNotice line={line ?? pane.scrollbackLabel}
-          onRetry={retry} />
-      </div>
+      <TerminalBody
+        pageRef={pageRef}
+        pane={started ? pane.paneContent : null}
+        notice={<TerminalNotice line={line ?? pane.scrollbackLabel} onRetry={retry} />}
+        onArea={setVisibleArea}
+      />
+      {/* From the first frame: a bar that arrived later would leave the held box its height too tall. */}
+      {pane.keyRow}
     </section>
   );
 
