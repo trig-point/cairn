@@ -99,7 +99,7 @@ import { resumeClaudeInPane } from "./claude-resume-pane.ts";
 import { readClaudeResumeApproval } from "./claude-resume-approval.ts";
 import { ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
 import { powershellPrivacy } from "./model-gateway/windows-privacy.ts";
-import { launchArgsWith, launchRoutesWith, ModelGateway } from "./model-gateway/index.ts";
+import { launchArgsWith, launchRoutesWith, ModelGateway, type ModelGatewayOptions } from "./model-gateway/index.ts";
 import { createReviewGateway } from "./model-gateway/review-gateway.ts";
 import { gatewayCaReport } from "./gateway-ca-report.ts";
 import { FleetGatewayFollower } from "./fleet-gateway-follower.ts";
@@ -896,11 +896,14 @@ function tapGatewayFeed(modelGateway: ModelGateway | undefined, source: HerdrSoc
 }
 
 /** The gateway runs in this process only; its route reaches spawned agents through their launch lines. */
-export function createModelGateway(config: CairnConfig, secret: string, nodeId: string): ModelGateway | undefined {
+export function createModelGateway(config: CairnConfig, secret: string, nodeId: string,
+  overrides: Pick<ModelGatewayOptions, "keyAdmin" | "clock" | "windowsPrivacy"> = {}): ModelGateway | undefined {
   const connectorConfig = requireConnectorConfig(config);
   if (connectorConfig.modelGateway === undefined) return undefined;
   return new ModelGateway({
+    ...overrides,
     config: connectorConfig.modelGateway,
+    ...(connectorConfig.codexGatewayImage === undefined ? {} : { codexImage: connectorConfig.codexGatewayImage }),
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     secret,
     nodeId,

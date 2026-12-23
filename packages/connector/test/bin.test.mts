@@ -29,6 +29,7 @@ import {
   ConnectorStartupError,
   buildConnector,
   createConnectorDirectoryListing,
+  createModelGateway,
   createTrustSeeder,
   requireConnectorConfig,
   closeOperationStore,
@@ -47,7 +48,8 @@ import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import { linkDirectory } from "../../../test-support/symlink.mts";
 import { canonicalCorpus } from "./support/canonical-corpus.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
-import { SteppedClock } from "./support/gateway-balancers.mts";
+import { FakeBalancers, SteppedClock } from "./support/gateway-balancers.mts";
+import { fixtureWindowsPrivacy, makePrivateFixtureDirectory, privateFixtureTest, profileScratchParent } from "./support/native-private-fixture.mts";
 import { ShutdownBudget } from "../src/shutdown.ts";
 import { UplinkTestGuard } from "./support/uplink-test-guard.mts";
 import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
@@ -2186,6 +2188,26 @@ function connectorConfigInput(
     },
   };
 }
+
+void privateFixtureTest("the config's codexGatewayImage reaches the gateway machine's key admin", { timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
+  const root = await makePrivateFixtureDirectory("cairn-codex-image-", profileScratchParent());
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const containers = { claude: "gw-teamclaude", codex: "gw-codex-lb" };
+  const imageId = `sha256:${"c".repeat(64)}`;
+  const modelGateway = { mode: "gateway" as const, relayUrl: "wss://127.0.0.1", clientKeyPath: join(root, "client-key"), codex: { port: 2455 } };
+  for (const [name, codexGatewayImage] of [["named", imageId], ["unnamed", undefined]] as const) {
+    const fake = new FakeBalancers(containers);
+    fake.containerInspect.codex = [fake.containerId("codex"), true, "codex-lb:local", imageId].map((field) => JSON.stringify(field)).join(" ") + "\n";
+    fake.imageInspect.codex = "[]\n";
+    const input = connectorConfigInput(0, "/credentials/machine.json", 20, undefined, join(root, name));
+    const config = configSchema.parse({ ...input, connector: { ...input.connector, modelGateway, ...(codexGatewayImage === undefined ? {} : { codexGatewayImage }) } });
+    const gateway = createModelGateway(config, "fixture-secret", "gateway", { clock: new SteppedClock(), windowsPrivacy: fixtureWindowsPrivacy,
+      keyAdmin: { docker: fake.docker, probes: fake.probes, containers, findGemini: () => Promise.resolve(undefined) } });
+    const issued = await gateway!.keys.issue("alpha");
+    if (codexGatewayImage === undefined) assert.deepEqual(issued, { kind: "refused", code: "gateway-container-mismatch" });
+    else assert.equal(issued.kind, "ok");
+  }
+});
 
 void test("the trust seeder completes onboarding only with a Claude gateway", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-seeder-gate-")));

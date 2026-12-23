@@ -348,6 +348,7 @@ void test("reruns preserve later corpus, member, Access, routes, passphrase and 
     config.corpus = { ...config.corpus, canonicalNodeId: "canonical-node" };
     config.connector!.corpusPublisher = { nodePath: process.execPath, serverPath: "/custom/server.mjs" };
     config.connector!.agentRoutes = { codex: { label: "custom", modelProvider: "chosen" } };
+    config.connector!.codexGatewayImage = `sha256:${"c".repeat(64)}`;
     config.sidecar.fleet!.machines.push({ nodeId: "member-node", credentialPath: join(fixture.root, "member.json") });
     config.sidecar.access = { operatorEmail: `operator@${DOMAIN}`, teamDomain: `team.${DOMAIN}`, audienceTag: "a".repeat(64) };
     await writeFile(fixture.paths.configPath, JSON.stringify(config, null, 2) + "\n");
@@ -357,6 +358,7 @@ void test("reruns preserve later corpus, member, Access, routes, passphrase and 
       assert.deepEqual(next.corpus, config.corpus);
       assert.deepEqual(next.connector?.corpusPublisher, config.connector?.corpusPublisher);
       assert.deepEqual(next.connector?.agentRoutes, config.connector?.agentRoutes);
+      assert.equal(next.connector?.codexGatewayImage, config.connector!.codexGatewayImage);
       assert.deepEqual(next.sidecar.access, config.sidecar.access);
       assert.deepEqual(next.sidecar.fleet?.machines, config.sidecar.fleet?.machines);
       assert.equal(next.sidecar.authToken, token);

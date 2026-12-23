@@ -4,8 +4,8 @@ import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import {
   GATEWAY_KEY_PLACEHOLDER_PREFIX,
   MODEL_GATEWAY_CONTAINER_NAMES,
-  MODEL_GATEWAY_IMAGES,
   gatewayKeyName,
+  isAcceptedGatewayImage,
   isGatewayKeyFingerprint,
   isGatewayKeyNodeId,
   managedGatewayKeyOwner,
@@ -38,7 +38,8 @@ export type BalancerKeyAdminOptions = Readonly<{
   ports: Partial<Record<Balancer, number>>;
   clock: RelayClock;
   containers?: Readonly<Record<Balancer, string>>;
-  images?: Readonly<Record<Balancer, Readonly<{ reference: string; repoDigest: string }>>>;
+  /** The codex-lb image ID the gateway's owner named, accepted beside the pin. */
+  codexImage?: string;
   probes?: KeyAcceptanceProbes;
   acceptancePollMilliseconds?: number;
   generateKey?: () => string;
@@ -656,7 +657,6 @@ export class BalancerKeyAdmin {
   }
 
   async #verifyContainers(served: readonly Balancer[], budget: Budget, refresh = false): Promise<Readonly<{ ids: ContainerIds }> | Readonly<{ refusal: GatewayKeyRefusal }>> {
-    const images = this.#options.images ?? MODEL_GATEWAY_IMAGES;
     const ids: Partial<Record<Balancer, string>> = {};
     for (const balancer of served) {
       const pinnedId = this.#pinnedIds[balancer];
@@ -670,14 +670,17 @@ export class BalancerKeyAdmin {
       if (container === undefined || unreachable(container.exitCode)) return { refusal: "gateway-container-unreachable" };
       const [containerId, running, reference, imageId] = parseJsonFields(container.stdout);
       if (container.exitCode !== 0 || typeof containerId !== "string" || !/^[a-f0-9]{64}$/u.test(containerId) || running !== true
-        || !pinnedReference(reference, images[balancer]) || typeof imageId !== "string") {
+        || typeof imageId !== "string") {
         return { refusal: "gateway-container-mismatch" };
       }
-      const image = await this.#docker(["image", "inspect", "--format", "{{json .RepoDigests}}", imageId], undefined, budget, INSPECT_CAP_MILLISECONDS);
-      if (image === undefined || unreachable(image.exitCode)) return { refusal: "gateway-container-unreachable" };
-      const digests: unknown = parseJsonFields(image.stdout)[0];
-      if (image.exitCode !== 0 || !Array.isArray(digests) || !digests.includes(images[balancer].repoDigest)) {
-        return { refusal: "gateway-container-mismatch" };
+      const named = balancer === "codex" ? this.#options.codexImage : undefined;
+      if (!isAcceptedGatewayImage(balancer, { reference, imageId, repoDigests: [] }, named)) {
+        const image = await this.#docker(["image", "inspect", "--format", "{{json .RepoDigests}}", imageId], undefined, budget, INSPECT_CAP_MILLISECONDS);
+        if (image === undefined || unreachable(image.exitCode)) return { refusal: "gateway-container-unreachable" };
+        const repoDigests: unknown = parseJsonFields(image.stdout)[0];
+        if (image.exitCode !== 0 || !Array.isArray(repoDigests) || !isAcceptedGatewayImage(balancer, { reference, imageId, repoDigests }, named)) {
+          return { refusal: "gateway-container-mismatch" };
+        }
       }
       this.#pinnedIds[balancer] = containerId;
       ids[balancer] = containerId;
@@ -744,12 +747,6 @@ export class BalancerKeyAdmin {
       await new Promise<void>((wake) => clock.setTimeout(wake, pause));
     }
   }
-}
-
-/** Docker records a run by tag, repo@digest or tag@digest; the RepoDigests check still decides the image. */
-function pinnedReference(reference: unknown, image: Readonly<{ reference: string; repoDigest: string }>): boolean {
-  const digest = image.repoDigest.slice(image.repoDigest.indexOf("@"));
-  return reference === image.reference || reference === image.repoDigest || reference === `${image.reference}${digest}`;
 }
 
 function withoutGeminiConfirmation(entry: GatewayKeyRecord): GatewayKeyRecord {
