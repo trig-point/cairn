@@ -19,9 +19,7 @@ export type PaneCheck = (paneId: string) => Promise<PaneRefusal | undefined>;
 type Parents = Readonly<{ pids: ReadonlySet<number>; cut?: unknown }>;
 type WindowsProcess = Readonly<{ pid: number; parent: number; started: string }>;
 
-// Named imports: with no module cache, PowerShell searches every module for these two commands, which can take seconds.
 const PARENTS_SCRIPT = `try {
-  Import-Module -Name CimCmdlets, Microsoft.PowerShell.Utility
   $rows = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId, CreationDate -ErrorAction Stop | ForEach-Object {
     @{ pid = [long]$_.ProcessId; parent = [long]$_.ParentProcessId; started = $(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '' }) } })
   Emit @{ status = 'read'; rows = $rows }

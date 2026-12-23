@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import type { DirectorInboxResultMessage } from "@cairn/contract";
 import type { PaneCheck } from "@cairn/host-service/plane-client";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
@@ -39,7 +40,7 @@ async function herdr(context: TestContext, root: string) {
 async function member(context: TestContext, paneId: string, url?: string) {
   const root = await mkdtemp(join(tmpdir(), "cairn-director-"));
   context.after(() => rm(root, { recursive: true, force: true }));
-  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), HERDR_PANE_ID: paneId };
+  const environment = { ...windowsChildVariables(process.env), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), HERDR_PANE_ID: paneId };
   const secret = randomBytes(32).toString("base64url");
   const protocols = machineSubprotocols(secret);
   if (url !== undefined) {
