@@ -173,6 +173,22 @@ void test("invalid bodies fail before opening the plane connection", { timeout }
   assert.deepEqual(host.received, []);
 });
 
+void test("a session whose pane is not certain is refused by name and never connects", { timeout }, async context => {
+  const host = await plane(context, ({ requestId }) => [{ type: "director.inbox.result", requestId, result: { kind: "unread", entries: [], hasMore: false } }]);
+  const { environment } = await member(context, "member-director", host.endpoint.url);
+  const { HERDR_PANE_ID: paneId, ...withoutPane } = environment;
+  const background = { ...environment, CLAUDE_JOB_DIR: "/jobs/a1b2" };
+  for (const [session, reason] of [[background, "background-session"], [withoutPane, "no-pane-id"]] as const) {
+    const refused = await call(session, "read");
+    assert.equal(refused.code, 2, refused.stderr);
+    assert.partialDeepStrictEqual(JSON.parse(refused.stdout), { ok: false, code: "invalid", reason });
+  }
+  assert.deepEqual(host.received, []);
+  const normal = await call({ ...environment, CLAUDE_JOB_DIR: " " }, "read");
+  assert.equal(normal.code, 0, normal.stderr);
+  assert.partialDeepStrictEqual(host.received.at(-1), { paneId });
+});
+
 void test("missing config and a closed host have different exit codes", { timeout }, async context => {
   const missing = await member(context, "member-director");
   const closed = await startFakePlane({ statuses: [], path: "/lane" });
