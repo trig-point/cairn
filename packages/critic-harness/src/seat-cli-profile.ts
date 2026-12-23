@@ -25,6 +25,9 @@ type Json = Record<string, unknown>;
 
 export type CodexGatewayRoute = Readonly<{ flags: readonly string[]; pool: ReviewPool; metered: boolean }>;
 
+/** What a Claude seat adds to its environment to reach the model through the account pool. */
+export type ClaudeGatewayRoute = Readonly<{ env: Readonly<Record<string, string>> }>;
+
 export class SeatUnavailable extends Error {
   public readonly axis: "policy" | "login" | undefined;
   public constructor(message: string, axis?: "policy" | "login") {
@@ -59,12 +62,13 @@ export function reviewCliQualification(binary: Exclude<Binary, "muse">, version:
   };
 }
 
-function qualifyingLogin(binary: Binary, output: string): Qualification["login"] {
+// The pool's placeholder token and the machine's own login report different methods; neither passes for the other.
+function qualifyingLogin(binary: Binary, output: string, pooled = false): Qualification["login"] {
   if (binary === "codex") return output.split(/\r?\n/u).includes("Logged in using ChatGPT") ? "signed-in" : "unqualified";
   if (binary !== "claude") return "unknown";
   try {
     const login = JSON.parse(output) as Json;
-    return login.loggedIn === true && login.authMethod === ["claude", "ai"].join(".") && login.apiProvider === "firstParty"
+    return login.loggedIn === true && login.authMethod === (pooled ? "oauth_token" : ["claude", "ai"].join(".")) && login.apiProvider === "firstParty"
       ? "signed-in" : "unqualified";
   } catch { return "unknown"; }
 }
@@ -82,6 +86,7 @@ interface CliProfile {
   toolSurface: readonly string[];
   gateway?: CodexGatewayRoute;
   codexStore?: ReviewCodexStore;
+  claudeRoute?: ClaudeGatewayRoute;
   review(model: string, effort: string, prompt: string, useTools?: boolean): CliSeatCommand;
 }
 
@@ -319,9 +324,23 @@ function prepareMuse(scratch: string, repo: string, home: string, env: NodeJS.Pr
   } catch { throw new SeatUnavailable("Muse auth path is unqualified"); }
 }
 
+// A new config directory has no login (the macOS keychain entry is per directory): wanted for a pool seat, so
+// only its token signs it in. A panel seat on the machine's own login keeps the default profile.
+function claudeConfig(env: NodeJS.ProcessEnv, scratch: string, isolated: boolean, route: ClaudeGatewayRoute | undefined): void {
+  if (!isolated && !route) return;
+  const config = join(scratch, "claude");
+  mkdirSync(config, { mode: 0o700 });
+  Object.assign(env, { CLAUDE_CONFIG_DIR: config }, route?.env);
+}
+
+// Repeated in the settings, which Claude Code applies over what a wrapper on PATH exported. It holds no key.
+function seatSettings(route: ClaudeGatewayRoute | undefined): string {
+  return route ? JSON.stringify({ ...JSON.parse(claudeSettings) as Json, env: route.env }) : claudeSettings;
+}
+
 export function prepareCli(binary: Binary, command: string, path: string, repo: string, home: string, scratch: string, cwd: string,
   standardTier = false, view?: string, excluded: readonly string[] = [], contributorMode = false, onPolicy?: () => void,
-  discovery?: SeatToolDiscovery, gateway?: CodexGatewayRoute): CliProfile {
+  discovery?: SeatToolDiscovery, gateway?: CodexGatewayRoute, claudeRoute?: ClaudeGatewayRoute): CliProfile {
   checkMachineStartup(binary, home, onPolicy);
   checkCheckoutStartup(cwd, home);
   const { USER, LOGNAME, LANG, LC_ALL, LC_CTYPE, TERM } = process.env;
@@ -366,17 +385,12 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
     Object.assign(env, { MAX_THINKING_TOKENS: "20000", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", XDG_CACHE_HOME: join(scratch, "cache") });
     if (view !== undefined) Object.assign(env, { CLAUDE_CODE_DISABLE_CLAUDE_MD: "1" });
-    // A panel seat keeps the default profile: a new config directory has no login (the macOS keychain entry is per directory).
-    if (view !== undefined && !discovery) {
-      const config = join(scratch, "claude");
-      mkdirSync(config, { mode: 0o700 });
-      Object.assign(env, { CLAUDE_CONFIG_DIR: config });
-    }
-    return { ...base, review: (model, effort, input) => ({ command, cwd, env, input, args: [
+    claudeConfig(env, scratch, view !== undefined && !discovery, claudeRoute);
+    return { ...base, ...(claudeRoute && { claudeRoute }), review: (model, effort, input) => ({ command, cwd, env, input, args: [
       "-p", "--model", model, "--effort", effort, "--permission-mode", "plan",
       "--restricted", ...(view === undefined ? ["--safe-mode"] : []), "--tools", "", "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: mcpConfig }),
       ...(view === undefined ? [] : ["--allowedTools", base.toolSurface.join(",")]),
-      "--setting-sources", "", "--disable-slash-commands", "--settings", claudeSettings,
+      "--setting-sources", "", "--disable-slash-commands", "--settings", seatSettings(claudeRoute),
       "--no-session-persistence", "--output-format", "stream-json", "--verbose",
     ] }) };
   }
@@ -473,6 +487,9 @@ export async function qualifyCli(profile: CliProfile, model: string, deadline: n
   observe?: (reading: Qualification) => void): Promise<void> {
   if (profile.binary === "muse") return qualifyMuse(profile, deadline, signal, gate, unverifiedDrain, checkLaunch);
   let drainUnverified = false;
+  const pooled = profile.claudeRoute !== undefined;
+  // The route's listener runs on this event loop, so a synchronous check could never be answered.
+  if (pooled && !gate) throw new SeatUnavailable("Claude pool qualification requires review admission");
   async function inspect(args: string[], loginStatus = false): Promise<string> {
     signal.throwIfAborted();
     const timeout = Math.max(1, Math.min(5_000, deadline - Date.now()));
@@ -485,7 +502,7 @@ export async function qualifyCli(profile: CliProfile, model: string, deadline: n
           drainUnverified = true;
           unverifiedDrain();
         }) }, AbortSignal.any([signal, AbortSignal.timeout(timeout)]), gate)).toString("utf8").trim();
-      if (loginExit === 0 || loginExit === 1 && qualifyingLogin(profile.binary, output) === "unqualified") return output;
+      if (loginExit === 0 || loginExit === 1 && qualifyingLogin(profile.binary, output, pooled) === "unqualified") return output;
       throw new Error("CLI preflight failed");
     }
     if (process.platform === "win32") throw new SeatUnavailable("Windows CLI qualification requires review admission");
@@ -523,7 +540,7 @@ export async function qualifyCli(profile: CliProfile, model: string, deadline: n
       }] }), { mode: 0o600, flag: "wx" });
       return;
     }
-    const login = qualifyingLogin("claude", await inspect(["auth", "status", "--json"], true));
+    const login = qualifyingLogin("claude", await inspect(["auth", "status", "--json"], true), pooled);
     observe?.({ ...prior, login });
     if (login !== "signed-in") throw new Error();
   } catch {

@@ -463,7 +463,7 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
   assert.equal(await restoreGate.verify(), undefined);
   try {
     await (await member.start()).geminiReady;
-    assert.match(JSON.stringify(await launchArgsWith(table, member, "gemini", "w1:p1", WAIT_MS, member.route, undefined, undefined, undefined, undefined, true)),
+    assert.match(JSON.stringify(await launchArgsWith(table, member, "gemini", "w1:p1", WAIT_MS, member.route, undefined, undefined, undefined, undefined, true, true)),
       /gateway-offline/u);
     await (await gateway.start()).geminiReady;
     const baseUrl = gateway.route.geminiBaseUrl;
@@ -476,7 +476,8 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
     assert.equal(catalog.status, 200);
     assert.equal(await catalog.text(), body);
     await until(() => harness.relay.counts().idlePool === 2);
-    assert.equal(launchRoutesWith(table, member, true).gemini?.label, "Gemini gateway");
+    // Test contract corrected because: a start gets the gateway only when it asks, so neither report offers the gateway.
+    assert.equal(launchRoutesWith(table, member, true).gemini?.label, "Own login");
     for (const attempt of [
       { keylessStatus: 200, status: 200, body: '{"models":[{"name":"models/example"}]}', detail: /HTTP 200|balancer-unreachable/u },
       { keylessStatus: 401, status: 401, body: canary, detail: /Gemini client key rejected/u },
@@ -495,8 +496,8 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
     assert.equal(catalogOnly, true);
     assert.deepEqual(await member.sampleHealth(), { gemini: { reachable: true, ageMs: 0 } });
     member.daemonGenerationChanged(2);
-    assert.deepEqual(launchRoutesWith(table, member).gemini, { route: "unusable", reason: "herdr-config-unverified" });
-    assert.equal(launchRoutesWith(table, member, true).gemini, undefined);
+    assert.deepEqual(launchRoutesWith(table, member).gemini, { route: "none" });
+    assert.equal(launchRoutesWith(table, member, true).gemini?.label, "Own login");
   } finally {
     await member.stop();
     await gateway.stop();
@@ -635,7 +636,8 @@ void test("Gemini spawn reports that the gateway needs reinstall when the pool h
   try {
     pool.start();
     await until(() => harness.relay.counts().idlePool === 2);
-    assert.deepEqual(await launchArgsWith(table, member, "gemini", "w1:p1", WAIT_MS, member.route, undefined, undefined, undefined, undefined, true),
+    // Test contract corrected because: the gateway route is built only for a start that asks for it.
+    assert.deepEqual(await launchArgsWith(table, member, "gemini", "w1:p1", WAIT_MS, member.route, undefined, undefined, undefined, undefined, true, true),
       { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", geminiGateway: true,
         reason: "Gateway lacks gemini; rerun the gateway install with gemini." });
   } finally {
@@ -712,4 +714,14 @@ void test("the gateway pool answers inside the relay's open deadline: silence is
     await silent.close();
     await harness.close();
   }
+});
+
+void test("an own-login Gemini start never probes the gateway that serves Gemini", async () => {
+  const gateway = {
+    route: { covers: () => true },
+    probe: () => assert.fail("an own-login start probed the gateway"),
+  } as unknown as Parameters<typeof launchArgsWith>[1];
+  const files = new ClaudeSettingsFiles({ routeDirectory: tmpdir() });
+  const outcome = await launchArgsWith(table, gateway, "gemini", "w1:p1", WAIT_MS, files);
+  assert.equal(outcome.accepted && outcome.childEnv, undefined);
 });

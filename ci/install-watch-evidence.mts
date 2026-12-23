@@ -24,12 +24,20 @@ export type Result = { outcome: "passed" | "failed" | "not tested"; stage?: Inst
 type Download = (name: string, file: string) => Promise<unknown>;
 export type Evidence = Read<Result> & { lastStage?: InstallStage };
 
+/** The newest `count` commits main had at `start`, newest first. */
+export async function findSlotBuilds(command: Command, start: number, count: number): Promise<string[]> {
+  const query = new URLSearchParams({ sha: "main", until: new Date(start).toISOString(), per_page: String(count) });
+  const rows = (await command(["api", `repos/${buildRepository}/commits?${query}`, "--jq", ".[] | [.sha,.commit.committer.date] | @tsv"])).trimEnd().split("\n");
+  return rows.map(row => {
+    const [build, date] = row.split("\t");
+    const committed = timestamp(date);
+    if (!sha(build) || !Number.isFinite(committed) || committed > start) throw new Error("MAIN_REF_INVALID");
+    return build;
+  });
+}
+
 export async function findSlotBuild(command: Command, start: number): Promise<string> {
-  const query = new URLSearchParams({ sha: "main", until: new Date(start).toISOString(), per_page: "1" });
-  const [build, date] = (await command(["api", `repos/${buildRepository}/commits?${query}`, "--jq", ".[0] | [.sha,.commit.committer.date] | @tsv"])).trimEnd().split("\t");
-  const committed = timestamp(date);
-  if (!sha(build) || !Number.isFinite(committed) || committed > start) throw new Error("MAIN_REF_INVALID");
-  return build;
+  return (await findSlotBuilds(command, start, 1))[0]!;
 }
 
 export async function readPublisherListing(command: Command, endpoint: URL | string, deadline: number): Promise<unknown> {

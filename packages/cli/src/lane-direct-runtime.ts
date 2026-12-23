@@ -108,7 +108,7 @@ export async function openDirectRuntime(options: DirectOptions): Promise<DirectR
     startCodexThreadServer: (args, invocation, diagnostic = warn) => createCodexAppServer(
       { ...transcript, ...(codexExecutablePath === undefined ? {} : { codexExecutablePath }) }, diagnostic, timer, args, invocation, environment),
     startMuseSessionServer: cwd => createMuseServeClient(cwd, warn),
-    startGeminiSessionServer: cwd => createGeminiAcpClient(cwd, warn, { ...environment, [AGY_PATH_KEY]: geminiExecutable }, false),
+    startGeminiSessionServer: cwd => createGeminiAcpClient(cwd, warn, { ...environment, [AGY_PATH_KEY]: geminiExecutable }, undefined),
   });
   return {
     allowBypass: connector.allowBypass, identities, socket: decodeUnixSocketPath(config.daemon.stateFeedUrl),
@@ -171,7 +171,7 @@ export async function openDirectRuntime(options: DirectOptions): Promise<DirectR
             remainingMs: remainingProviderTime(),
             invocation: { cwd, executable: codexExecutablePath!, environment: { ...environment, CODEX_HOME: codexHome } } });
         },
-        openGemini: async cwd => await identities.openGeminiSession!({ cwd, signal: providerSignal(options), remainingMs: remainingProviderTime() }),
+        openGemini: async cwd => await identities.openGeminiSession!({ cwd, signal: providerSignal(options), remainingMs: remainingProviderTime(), gatewayRoute: undefined }),
       };
     },
   };

@@ -237,7 +237,7 @@ function sharedWindowsReads() {
     child.stdout.end(`cairn-task-result:${JSON.stringify({ status: "resolved", path: "C:\\cairn-shared", source: null })}\n`);
     child.stdout.once("end", () => { child.emit("close", 0); });
   };
-  const presence = () => new AgentCliPresenceProbe({ ...options, installedAgentKinds: ["claude"], geminiGateway: true });
+  const presence = () => new AgentCliPresenceProbe({ ...options, installedAgentKinds: ["claude"] });
   const signIn = () => readAgentSignIn("claude", { ...options, deadlineMs: 100 });
   return { spawned, timer, read, answerAbsent, presence, signIn };
 }

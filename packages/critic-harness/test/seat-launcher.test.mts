@@ -498,6 +498,40 @@ else console.log(JSON.stringify({ loggedIn: true, authMethod: ${JSON.stringify([
   assert.equal(profile.review("claude-sonnet-5-5", "high", "prompt").env.CLAUDE_CONFIG_DIR, undefined);
 });
 
+void test("a pool Claude seat and an own-login seat each accept only their own login report", { skip: process.platform === "win32" }, async context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-claude-pool-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  for (const directory of ["repo", "workspace", "home"]) mkdirSync(join(scratch, directory));
+  const command = join(scratch, "claude");
+  writeFileSync(command, `#!/usr/bin/env node
+if (process.argv[2] === "--version") console.log("2.1.333 (Claude Code)");
+else console.log(JSON.stringify({ loggedIn: true, authMethod: require("node:fs").readFileSync(__dirname + "/method", "utf8"), apiProvider: "firstParty" }));
+`, { mode: 0o700 });
+  const repo = join(scratch, "repo");
+  const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
+  let round = 0;
+  const qualify = async (method: string, pooled: boolean, admitted: SeatProcessGate | null = gate) => {
+    writeFileSync(join(scratch, "method"), method);
+    const seat = join(scratch, `seat-${++round}`);
+    mkdirSync(seat);
+    const profile = prepareCli("claude", command, dirname(process.execPath), repo, join(scratch, "home"), seat, join(scratch, "workspace"),
+      false, repo, [], false, undefined, discoverSeatTools(repo, undefined), undefined, pooled ? { env: { ANTHROPIC_AUTH_TOKEN: "placeholder" } } : undefined);
+    await qualifyCli(profile, "claude-sonnet-5-6", Date.now() + 10_000, AbortSignal.timeout(10_000), admitted ?? undefined);
+    const { env, args } = profile.review("claude-sonnet-5-6", "high", "prompt");
+    return Object.assign({ settings: JSON.parse(args[args.indexOf("--settings") + 1]!) as { env?: unknown; disableAllHooks: boolean } }, env);
+  };
+  const own = ["claude", "ai"].join(".");
+  const pooled = await qualify("oauth_token", true);
+  assert.equal(pooled.ANTHROPIC_AUTH_TOKEN, "placeholder");
+  assert.equal(pooled.CLAUDE_CONFIG_DIR, join(scratch, "seat-1", "claude"));
+  assert.deepEqual([pooled.settings.env, pooled.settings.disableAllHooks], [{ ANTHROPIC_AUTH_TOKEN: "placeholder" }, true]);
+  const ownSeat = await qualify(own, false);
+  assert.deepEqual([ownSeat.CLAUDE_CONFIG_DIR, ownSeat.settings.env], [undefined, undefined]);
+  await assert.rejects(qualify(own, true), /subscription login check failed/u);
+  await assert.rejects(qualify("oauth_token", false), /subscription login check failed/u);
+  await assert.rejects(qualify("oauth_token", true, null), /requires review admission/u);
+});
+
 void test("a CLI seat's read_file and grep return the reviewed commit, not stale or edited files on disk", { skip: process.platform === "win32" }, async context => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-committed-seat-")));
   const original = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
@@ -2175,6 +2209,13 @@ void test("launches a pinned seat and isolates credential and route failures", {
   assert.match(calls[0]?.body ?? "", /Private focus; \/etc\/passwd is text\./u);
   assert.doesNotMatch(calls[0]?.body ?? "", /fixture-only/u);
   assert.match(calls[0]?.body ?? "", /"name":"read_file"/u);
+  // Git alone is supervised, so the seat keeps the review tools a preparation gate would refuse.
+  let gitRuns = 0;
+  const gitGate: SeatProcessGate = start => { gitRuns += 1; return Promise.resolve(start(() => undefined)); };
+  // The absent credential stops the seat after its setup, so the fixture receives no request.
+  const noCredential = { ...options.route, credentialHeaderFile: join(scratch, "absent") };
+  assert.equal((await launchReviewSeat({ ...options, route: noCredential, gitGate, tools: {} })).status, "unavailable");
+  assert.ok(gitRuns > 0);
   const previousConfig = process.env.XDG_CONFIG_HOME;
   process.env.XDG_CONFIG_HOME = "relative";
   try { assert.equal(discoverSeatTools(realpathSync.native(repo), undefined).corpus, undefined); }
