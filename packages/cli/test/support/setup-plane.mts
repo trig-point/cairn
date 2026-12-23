@@ -131,6 +131,7 @@ export async function startFakePlane(options: FakePlaneOptions): Promise<FakePla
 
 /** The replies a test scripted for this message, or undefined when the fake answers it itself. */
 function scriptedReplies(message: ClientMessage, options: FakePlaneOptions): readonly ServerMessage[] | undefined {
+  if (message.type === "session.prompt" && message.requestId === "setup-check-prompt" && options.checkPromptError === "held") return [];
   if (message.type === "operator.ask.request") return options.askReplies?.(message) ?? [];
   if (message.type === "operator.ruling.request") return options.rulingReplies?.(message);
   if (message.type.startsWith("tracked-work.")) return options.trackedWorkReplies?.(message);
@@ -287,7 +288,6 @@ function answerPrompt(message: Extract<ClientMessage, { type: "session.prompt" }
     return;
   }
   if (options.checkPromptError && !brief) {
-    if (options.checkPromptError === "held") return;
     reply(options.checkPromptError === "pending"
       ? { type: "prompt.pending", requestId, nodeId, sessionId, epoch, waitedMs: 15_000, deliveryNote: "Enter sent; activity not observed." }
       : { type: "error", requestId, code: "not-found", message: "Prompt refused" });
