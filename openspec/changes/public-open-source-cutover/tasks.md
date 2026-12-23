@@ -68,7 +68,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [ ] 3.18 Rebuild both Windows install guests before their 90-day Windows evaluation ends, about Feb 5, 2027
   Waits until Jan 11, 2027. First try whether `slmgr /rearm` extends the evaluation.
 - [ ] 3.19 Remove Codex's sandbox accounts from the remaining places in the UM870's user folder
-  Waits. The 18 places that mattered were cleaned on Dec 22; the trigger for the rest is on the ticket.
+  Waits. The places that mattered were cleaned on Dec 22; the trigger for the rest is on the ticket.
 - [ ] 3.20 Run the moved install workflow test cases in private `trig-point/cairn-install-ops`
 - [x] 3.21 Let the watcher silence check report a nightly install run that failed or did not finish, and end red whenever it sends a message
 - [x] 3.22 Check that only admin accounts can reach the UM870's runner folder after a sandboxed Codex session
