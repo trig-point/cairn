@@ -33,7 +33,7 @@ type PanelLaunchResult = SignedInReviewResult & Pick<PanelSeatResult, "idleStall
 type Checkout = { readonly repo: string; readonly headSha: string; readonly treeClean: boolean };
 type SeatContext = { readonly repo: string; readonly head: string; readonly baseRef: string; readonly prompt: string;
   readonly timeoutMs: number; readonly signal: AbortSignal; readonly processGate: SeatProcessGate;
-  readonly preparationGate?: SeatProcessGate; readonly qualificationGate?: SeatProcessGate; readonly tools?: ReviewSeatTools;
+  readonly preparationGate?: SeatProcessGate; readonly qualificationGate?: SeatProcessGate; readonly gitGate?: SeatProcessGate; readonly tools?: ReviewSeatTools;
   readonly gitCommand?: string };
 type ApiRoutes = Readonly<Record<SeatProviderRoute["kind"], SeatProviderRoute | undefined>>;
 const maxPromptBytes = 256 * 1024;
@@ -459,6 +459,13 @@ function settleWindowsGate(gate: SeatProcessGate, failure: string): SeatProcessG
   };
 }
 
+function seatGates(seat: Seat, supervised: boolean, listens: boolean, own: SeatProcessGate, shared: () => SeatProcessGate) {
+  if (supervised) return { preparationGate: own };
+  if (!listens) return seat.kind === "muse" ? { qualificationGate: own } : {};
+  // No seat ID, so a failed preparation stops only its seat. An API seat keeps its tools, which a preparation gate refuses.
+  return seat.kind === "gateway" || seat.kind === "direct" ? { gitGate: shared() } : { preparationGate: shared() };
+}
+
 export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId: string, signal: AbortSignal,
   abort: AbortController, seat: string, started: () => void): SeatProcessGate {
   const windows = process.platform === "win32";
@@ -533,12 +540,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const finished = await Promise.allSettled(options.seats.map(async seat => {
       const processGate = panelSeatGate(admission, runId, signal, abort, seat.id, () => seatStartedOrFailed(seat.id));
       const seatPreparation = admitPreparation(seat.id);
-      const preparation = {
-        ...(calibration || windows ? { preparationGate: seatPreparation }
-          : seat.kind === "muse" ? { qualificationGate: seatPreparation } : {}),
-        // Checked off the event loop that serves the pool listener; without a seat ID a failed check stops only this seat.
-        ...(logins.stallable(seat) && { qualificationGate: admitPreparation() }),
-      };
+      const preparation = seatGates(seat, calibration || windows, logins.listens, seatPreparation, admitPreparation);
       const startedAt = new Date().toISOString();
       const seatStart = performance.now();
       let result: PanelLaunchResult;

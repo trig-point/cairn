@@ -2,22 +2,18 @@ import { openReviewClaudeRoute } from "@cairn/connector";
 import { ConfigResolutionError, loadConfigSync, type CairnConfig } from "@cairn/contract/config";
 import type { ClaudeGatewayRoute } from "@cairn/critic-harness";
 
-/** Which login this machine's config picks for the panel's Codex and Claude seats. */
+/** Which login this machine's config picks for the panel's Claude seats. */
 export type SeatLogin =
   | Readonly<{ kind: "own" }>
   | Readonly<{ kind: "pool"; connector: NonNullable<CairnConfig["connector"]> }>
   | Readonly<{ kind: "unreadable"; reason: string }>;
-
-function usesOwnOrPoolLogin(seat: Readonly<{ kind: string }>): boolean {
-  return seat.kind === "codex" || usesClaude(seat);
-}
 
 export function usesClaude(seat: Readonly<{ kind: string }>): boolean {
   return seat.kind === "sonnet" || seat.kind === "conventions";
 }
 
 export function readSeatLogin(seats: readonly Readonly<{ kind: string }>[]): SeatLogin {
-  if (!seats.some(usesOwnOrPoolLogin)) return { kind: "own" };
+  if (!seats.some(usesClaude)) return { kind: "own" };
   try {
     const { connector } = loadConfigSync();
     return connector?.reviewSeatsUsePool === true ? { kind: "pool", connector } : { kind: "own" };
@@ -32,8 +28,8 @@ export function readSeatLogin(seats: readonly Readonly<{ kind: string }>[]): Sea
 
 export type SeatLoginRoute = Readonly<{ refusal?: string; claudeRoute?: ClaudeGatewayRoute }>;
 export type SeatLogins = Readonly<{
-  /** True while the round owns a listener, which no seat may then stall by blocking the event loop. */
-  stallable(seat: Readonly<{ kind: string }>): boolean;
+  /** True while the round owns a listener, which nothing may then stall by blocking the event loop. */
+  listens: boolean;
   for(seat: Readonly<{ kind: string }>): Promise<SeatLoginRoute>;
   release(): Promise<void>;
 }>;
@@ -42,10 +38,11 @@ export type SeatLogins = Readonly<{
 export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind: string }>[], signal: AbortSignal): SeatLogins {
   const opening = login.kind === "pool" && seats.some(usesClaude) ? openReviewClaudeRoute(login.connector, { signal }) : undefined;
   return {
-    stallable: seat => opening !== undefined && usesOwnOrPoolLogin(seat),
+    listens: opening !== undefined,
     async for(seat) {
-      if (login.kind === "unreadable") return usesOwnOrPoolLogin(seat) ? { refusal: login.reason } : {};
-      if (opening === undefined || !usesClaude(seat)) return {};
+      if (!usesClaude(seat)) return {};
+      if (login.kind === "unreadable") return { refusal: login.reason };
+      if (opening === undefined) return {};
       const route = await opening;
       return "refusal" in route ? { refusal: route.refusal } : { claudeRoute: { env: route.env } };
     },

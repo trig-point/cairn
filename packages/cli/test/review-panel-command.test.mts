@@ -645,6 +645,18 @@ void test("Claude seats take the login the config picks, and the pool listener c
   mkdirSync(bin);
   writeFileSync(join(bin, "claude"), poolClaude, { mode: 0o700 });
   writeFileSync(join(bin, "codex"), panelCodex, { mode: 0o700 });
+  const realGit = (process.env.PATH ?? "").split(delimiter).map(directory => join(directory, "git")).find(path => existsSync(path) && path !== join(bin, "git"));
+  assert.ok(realGit, "fixture needs Git");
+  // The snapshot's diff first needs an answer from the pool listener, which a Git run that blocks its event loop never gets.
+  writeFileSync(join(bin, "git"), `#!/bin/sh
+case " $* " in *" diff "*) if [ -f "${bin}/git-needs-listener" ]; then node "${bin}/knock.cjs" || exit 1; echo ran >> "${bin}/git-knocked"; fi ;; esac
+exec "${realGit}" "$@"
+`, { mode: 0o700 });
+  writeFileSync(join(bin, "knock.cjs"), `const socket = require("node:net").connect(Number(require("node:fs").readFileSync(__dirname + "/port", "utf8")), "127.0.0.1",
+  () => socket.write(["CONNECT", "git.invalid:1", "HTTP/1.1"].join(" ") + "\\r\\n\\r\\n"));
+socket.setTimeout(8000, () => process.exit(1));
+socket.once("data", () => { socket.destroy(); });
+`);
   const priorCodexHome = process.env.CODEX_HOME;
   context.after(() => {
     if (priorCodexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = priorCodexHome;
@@ -741,6 +753,12 @@ void test("Claude seats take the login the config picks, and the pool listener c
   assert.equal(existsSync(join(bin, "codex-reviews")), true);
   rmSync(join(bin, "needs-listener"));
 
+  rmSync(join(bin, "port"));
+  writeFileSync(join(bin, "git-needs-listener"), "");
+  assert.deepEqual(claudeStates((await run("git-shares-loop")).seats), reviewed);
+  assert.equal(existsSync(join(bin, "git-knocked")), true);
+  rmSync(join(bin, "git-needs-listener"));
+
   const stopOpening = new AbortController();
   onProbe = () => stopOpening.abort();
   assert.deepEqual(claudeStates((await run("stopped-opening", stopOpening.signal)).seats),
@@ -765,9 +783,10 @@ void test("Claude seats take the login the config picks, and the pool listener c
   assert.deepEqual((await run("not-answering")).seats, both("unavailable", "pool", "The gateway answered HTTP 407"));
 
   configure("broken", "{");
-  const broken = await run("unreadable");
-  assert.deepEqual(broken.seats.map(([state, , reason]) => [state, String(reason).split(" (")[0]]),
-    both("unavailable", "The Cairn config could not be read"));
+  rmSync(join(bin, "codex-reviews"));
+  const broken = await run("unreadable", undefined, withCodex);
+  assert.deepEqual(broken.seats.slice(0, 3).filter(seat => String(seat[2]).startsWith("The Cairn config could not be read")).length, 2);
+  assert.equal(existsSync(join(bin, "codex-reviews")), true);
   assert.equal(broken.launches, "");
 });
 

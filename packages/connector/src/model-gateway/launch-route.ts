@@ -293,7 +293,10 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     let ingress: LaneIngress;
     let unreachable = false;
     try { ingress = await this.openIngress(upstreamPort, undefined, () => { unreachable = true; }); }
-    catch (error: unknown) { return { refusal: `The pool listener could not open: ${String(error)}` }; }
+    catch (error: unknown) {
+      const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "unknown";
+      return { refusal: `The pool listener could not open (${code})` };
+    }
     const { env } = this.claudeSettings(ingress.port);
     // A bound port proves nothing: only an accepted tunnel does. No model request is made.
     const reply = await teamClaudeTunnel(ingress.port, env.ANTHROPIC_AUTH_TOKEN, options.timeoutMs, options.signal);

@@ -2209,6 +2209,13 @@ void test("launches a pinned seat and isolates credential and route failures", {
   assert.match(calls[0]?.body ?? "", /Private focus; \/etc\/passwd is text\./u);
   assert.doesNotMatch(calls[0]?.body ?? "", /fixture-only/u);
   assert.match(calls[0]?.body ?? "", /"name":"read_file"/u);
+  // Git alone is supervised, so the seat keeps the review tools a preparation gate would refuse.
+  let gitRuns = 0;
+  const gitGate: SeatProcessGate = start => { gitRuns += 1; return Promise.resolve(start(() => undefined)); };
+  // The absent credential stops the seat after its setup, so the fixture receives no request.
+  const noCredential = { ...options.route, credentialHeaderFile: join(scratch, "absent") };
+  assert.equal((await launchReviewSeat({ ...options, route: noCredential, gitGate, tools: {} })).status, "unavailable");
+  assert.ok(gitRuns > 0);
   const previousConfig = process.env.XDG_CONFIG_HOME;
   process.env.XDG_CONFIG_HOME = "relative";
   try { assert.equal(discoverSeatTools(realpathSync.native(repo), undefined).corpus, undefined); }
