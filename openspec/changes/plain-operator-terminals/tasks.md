@@ -49,7 +49,7 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
   Landed in #285, merged as `3fedc0eaf`.
 - [x] 3.9 CAI-6597 An agent posts an ask's command with the CLI, and an ask's run names its terminal to the operator
   Landed in #294, merged as `39abe9757`.
-- [ ] 3.10 CAI-6598 The card of an Operator Ask shows the running terminal in place
+- [x] 3.10 CAI-6598 The card of an Operator Ask shows the running terminal in place
   Tests: the card shows the terminal only while a run is going; the end of a run replaces it; the terminal page keeps its behavior.
 - [ ] 3.11 CAI-6533 A second press of Open terminal after a lost answer does not open a second terminal
   Waits for its trigger: duplicate terminals show up in the Terminals list.

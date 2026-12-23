@@ -419,7 +419,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - The launch settings are saved now. What is missing is a change made inside the session.
 - [ ] 12.5 CAI-5318 `cairn lane start --resume` finds a Codex session by its ID whatever `--cwd` says, or names the folder it started in (depends on: 12.3, 12.7)
   - Same resume path as 12.3.
-- [ ] 12.6 CAI-5273 After a machine reboot, attached agents come back through the connector with login, model, effort and mode, and Herdr starts none of them itself (depends on: 12.31)
+- [ ] 12.6 CAI-5273 After a machine reboot, attached agents come back through the connector with login, model, effort and mode, and Herdr starts none of them itself (depends on: 12.31, 12.39)
   - Its approach gate is done and covers 12.29 to 12.33. Built in the order 12.29, 12.30, 12.31, 12.6, 12.32, 12.33. It also waits for CAI-6477 in setup-uninstall-and-deploys, and replaces CAI-5387 there.
   - Holds CAI-5708 too: Herdr's own restore of agy lanes.
 - [x] 12.7 CAI-6529 `cairn lane start` without a ticket says "started, not grouped" when the parent link was not stored (depends on: 12.3)
@@ -462,15 +462,19 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [x] 12.28 CAI-6685 A lane's parent is woken once when the lane stops without a report, and not for further turns after its report
 - [x] 12.29 CAI-6689 An agent resumed in its pane keeps its permission mode, model and effort, and starts on the login its machine uses
 - [x] 12.30 CAI-6690 The connector remembers which agents were attached when Herdr or the machine stopped
-- [ ] 12.31 CAI-6691 After Herdr restarts, the connector resumes each Claude agent that was attached and lists every other one with a reason (depends on: 12.29, 12.30, 12.37)
+- [ ] 12.31 CAI-6691 After Herdr restarts, the connector resumes each Claude agent that was attached and lists every other one with a reason (depends on: 12.29, 12.30, 12.37, 12.38)
 - [ ] 12.32 CAI-6692 After Herdr restarts, attached Codex and Gemini agents come back through the connector too (depends on: 12.6)
-- [ ] 12.33 CAI-6693 The web app shows which agents did not come back after a restart (depends on: 12.6)
+- [ ] 12.33 CAI-6693 The web app shows which agents did not come back after a restart (depends on: 12.6, 12.39)
 - [ ] 12.34 CAI-6701 Renaming an agent in Cairn Web gives its session back when the rename is done
   - Waits for its trigger: a stop is refused after a rename, or the next change to the rename.
 - [ ] 12.35 CAI-6706 A lane moved to another orchestrator while its report is still queued also tells the new one that it finished
   - Waits for its trigger: an orchestrator misses such a finish, or the next change to the finished notice.
-- [ ] 12.36 CAI-6707 A resume that ends unconfirmed or whose first write failed says the truth about the agent's saved record
-- [ ] 12.37 CAI-6725 Updates of the agents' saved records are worked out from the store at the moment they are written, so a waiting write never wins over a newer list (depends on: 12.30)
+- [x] 12.36 CAI-6707 A resume that ends unconfirmed or whose first write failed says the truth about the agent's saved record
+- [x] 12.37 CAI-6725 Updates of the agents' saved records are worked out from the store at the moment they are written, so a waiting write never wins over a newer list (depends on: 12.30)
+- [ ] 12.38 CAI-6737 After a Herdr restart the connector can tell what each pane holds, and the attached mark follows its agent and says whether it was working (depends on: 12.37)
+  - First of three pull requests split from 12.31. Covered by the approach gate of 12.6.
+- [ ] 12.39 CAI-6738 The agents that did not come back after a Herdr restart are listed for every machine by a `cairn lane` command and a director tool, each with its reason and command (depends on: 12.31)
+  - Third of three pull requests split from 12.31. Covered by the approach gate of 12.6.
 
 ## Keel
 
@@ -640,7 +644,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.3", "ticket": "CAI-5289", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.4", "ticket": "CAI-5336", "noPr": null, "dependsOn": ["12.3", "12.5"], "complexity": "judgment", "gate": "none" },
     { "task": "12.5", "ticket": "CAI-5318", "noPr": null, "dependsOn": ["12.3", "12.7"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.6", "ticket": "CAI-5273", "noPr": null, "dependsOn": ["12.31"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.6", "ticket": "CAI-5273", "noPr": null, "dependsOn": ["12.31", "12.39"], "complexity": "judgment", "gate": "none" },
     { "task": "12.7", "ticket": "CAI-6529", "noPr": null, "dependsOn": ["12.3"], "complexity": "standard", "gate": "none" },
     { "task": "12.8", "ticket": "CAI-5310", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.9", "ticket": "CAI-5926", "noPr": null, "dependsOn": ["1.66", "1.69", "1.70"], "complexity": "standard", "gate": "none" },
@@ -665,13 +669,15 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.28", "ticket": "CAI-6685", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.29", "ticket": "CAI-6689", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.30", "ticket": "CAI-6690", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "12.31", "ticket": "CAI-6691", "noPr": null, "dependsOn": ["12.29", "12.30", "12.37"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.31", "ticket": "CAI-6691", "noPr": null, "dependsOn": ["12.29", "12.30", "12.37", "12.38"], "complexity": "judgment", "gate": "none" },
     { "task": "12.32", "ticket": "CAI-6692", "noPr": null, "dependsOn": ["12.6"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.33", "ticket": "CAI-6693", "noPr": null, "dependsOn": ["12.6"], "complexity": "standard", "gate": "none" },
+    { "task": "12.33", "ticket": "CAI-6693", "noPr": null, "dependsOn": ["12.6", "12.39"], "complexity": "standard", "gate": "none" },
     { "task": "12.34", "ticket": "CAI-6701", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.35", "ticket": "CAI-6706", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.36", "ticket": "CAI-6707", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.37", "ticket": "CAI-6725", "noPr": null, "dependsOn": ["12.30"], "complexity": "judgment", "gate": "none" }
+    { "task": "12.37", "ticket": "CAI-6725", "noPr": null, "dependsOn": ["12.30"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.38", "ticket": "CAI-6737", "noPr": null, "dependsOn": ["12.37"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.39", "ticket": "CAI-6738", "noPr": null, "dependsOn": ["12.31"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

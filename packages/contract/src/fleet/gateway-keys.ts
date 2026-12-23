@@ -26,6 +26,21 @@ export const MODEL_GATEWAY_IMAGES = {
   },
 } as const;
 
+/** What Docker reported about a balancer's container and its image. */
+export type ReportedGatewayImage = Readonly<{ reference: unknown; imageId: unknown; repoDigests: readonly unknown[] }>;
+
+/**
+ * Whether a balancer's container runs an image Cairn may manage: the one its owner named by ID, or
+ * the pin. Docker records a run of the pin by tag, repo@digest or tag@digest, and a local tag can
+ * point anywhere, so the pin also needs its digest in the image's digests.
+ */
+export function isAcceptedGatewayImage(kind: ModelBalancerId, reported: ReportedGatewayImage, namedImageId?: string): boolean {
+  if (namedImageId !== undefined && reported.imageId === namedImageId) return true;
+  const { reference, repoDigest } = MODEL_GATEWAY_IMAGES[kind];
+  const taggedDigest = `${reference}${repoDigest.slice(repoDigest.indexOf("@"))}`;
+  return [reference, repoDigest, taggedDigest].some((form) => form === reported.reference) && reported.repoDigests.includes(repoDigest);
+}
+
 /** Models the Gemini gateway serves. The member listener refuses any other, and each upstream key is written with all of them. */
 export const GEMINI_GATEWAY_MODELS = [
   "gemini-4-neon", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
