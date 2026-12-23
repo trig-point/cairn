@@ -938,7 +938,8 @@ export class TrackedWorkRefresher {
       if (sent) this.#statusTicks.set(key, { scheduledAt, failures });
       if (result.outcome === "failed") this.#diagnostics(`Tracked work: PR status ${ref.externalId}: ${result.failure}.`);
       const begun = this.#begin(ref, { role: "pr-status" }, startedAt, item.itemId);
-      if (begun.kind === "begun") this.#commit(begun.ticket, confirmFailure(result, row, confirmationTick));
+      // Read again: another item that links this pull request may have stored a draft or a new head while this read waited.
+      if (begun.kind === "begun") this.#commit(begun.ticket, confirmFailure(result, this.#store.readObservation(ref, { role: "pr-status" }), confirmationTick));
     }
   }
 

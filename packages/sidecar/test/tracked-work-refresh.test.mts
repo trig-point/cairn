@@ -819,6 +819,24 @@ void test("failure confirmation waits a full scheduled interval after the first 
   }
 });
 
+void test("a draft read stored by one item resets the failure another item is waiting to confirm", async () => {
+  const drafts = [false, false, true, false, false, false];
+  const run = mergeSetup({ caps: { pointsSharePercent: 100 }, status: () => Promise.resolve(statusReply("FAILURE", drafts.shift())) });
+  run.addProject("project-2");
+  run.link("first", [cairnPr(1)], X, "started");
+  run.link("second", [cairnPr(1)], X, "started", "project-2");
+  await run.poll(0);
+  const checksAt = async (minute: number) => {
+    run.fireDue(minute);
+    await run.refresher.idle();
+    return stored(run.store.readObservation({ connectionId: "github-work", externalId: cairnPr(1) }, { role: "pr-status" })).confirmed?.snapshot?.checks;
+  };
+  assert.deepEqual([await checksAt(2), drafts.length], ["pending", 4], "both items read the pull request");
+  assert.deepEqual([await checksAt(4), drafts.length], ["pending", 2], "the draft between two ready failures starts the wait again");
+  assert.deepEqual([await checksAt(6), drafts.length], ["failed", 0]);
+  await run.refresher.stop();
+});
+
 void test("draft and head changes reset failure confirmation and closed PRs wait for a membership pass", async () => {
   let draft = true;
   let oid = "a".repeat(40);
