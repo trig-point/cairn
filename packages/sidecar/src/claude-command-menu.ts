@@ -1,6 +1,6 @@
 export type MenuRow = Readonly<{ raw: string; plain: string }>;
 
-const MENU_ENTRY = /^(\s*)(?:(\u276f)\s+)?(\/\S+)(\s{2,}|$)/u;
+const MENU_ENTRY = /^(\s*)(?:(\u276f)\s+)?(\/\S+)(?: \S+)*?(\s{2,}|$)/u;
 const PAINT_CHANGE = new RegExp(`${String.fromCharCode(27)}\\[(0|38;[0-9;]+)?m`, "gu");
 
 /** The colour the command on a row was painted in, or undefined for the terminal's own. */

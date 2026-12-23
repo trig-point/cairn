@@ -290,7 +290,9 @@ const CLAUDE_COLOUR_ONLY_EXIT_MENU = CLAUDE_EXIT_MENU.replace("\u276f /", "  /")
 
 void test("Claude's exit draft is recognised while its command menu stands in place of the footer", () => {
   assert.notEqual(CLAUDE_COLOUR_ONLY_EXIT_MENU, CLAUDE_EXIT_MENU);
-  for (const screen of [CLAUDE_EXIT_MENU, CLAUDE_WINDOWS_EXIT_MENU, CLAUDE_COLOUR_ONLY_EXIT_MENU]) {
+  const aliased = CLAUDE_WINDOWS_EXIT_MENU.replace("/exit                    Exit", "/exit (quit)             Exit");
+  assert.notEqual(aliased, CLAUDE_WINDOWS_EXIT_MENU);
+  for (const screen of [CLAUDE_EXIT_MENU, CLAUDE_WINDOWS_EXIT_MENU, CLAUDE_COLOUR_ONLY_EXIT_MENU, aliased]) {
     assert.equal(recognizeClaudeDraft(screen, "/exit"), true, screen);
     assert.equal(recognizeEmptyPrompt(screen, "claude"), false, screen);
   }
