@@ -278,6 +278,8 @@ const ACTION_AUTHORITY = {
   "terminal.run.read": { mutation: false, scope: "read", evidence: "none" },
   "agent.rename": { mutation: true, scope: "lease", evidence: "none" },
   "agent.parent.set": { mutation: true, scope: "lease", evidence: "none" },
+  // It writes the machine's ticket record, not the pane, so an open lane's lease must not refuse it.
+  "agent.ticket.set": { mutation: true, scope: "spawn", evidence: "none" },
   // The spawn form's list of past conversations reads session stores and changes nothing.
   "agent.sessions.list": { mutation: false, scope: "read", evidence: "none" },
   // Gateway keys touch the balancers and a key file, never the daemon or a pane, so no fence applies.

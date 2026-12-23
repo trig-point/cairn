@@ -74,6 +74,7 @@ const EXPECTED_ROWS: ReadonlyArray<
   { action: "terminal.run.read", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.rename", mutation: true, scope: "lease", evidence: "none" },
   { action: "agent.parent.set", mutation: true, scope: "lease", evidence: "none" },
+  { action: "agent.ticket.set", mutation: true, scope: "spawn", evidence: "none" },
   { action: "agent.sessions.list", mutation: false, scope: "read", evidence: "none" },
   { action: "gateway.key.issue", mutation: false, scope: "read", evidence: "none" },
   { action: "gateway.key.store", mutation: false, scope: "read", evidence: "none" },
@@ -793,7 +794,7 @@ void test("every mutation that names a pane passes the terminal write check befo
   // Written out so that a new mutation fails here until someone decides whether it names a pane.
   const namesPane: Readonly<Record<string, boolean>> = {
     "pane.input": true, "agent.prompt": true, "pane.keys": true, "pane.close": true, "pane.resize": true, "terminal.close": true, "terminal.run": true,
-    "agent.start": true, "agent.forget": true, "agent.rename": true, "agent.parent.set": true,
+    "agent.start": true, "agent.forget": true, "agent.rename": true, "agent.parent.set": true, "agent.ticket.set": true,
     "bulk-move.hold": false, "agent.start.attempt": false, "workspace.create": false, "review-round.write": false,
     "corpus.write": false, "corpus.approval.save": false, "corpus.promote": false, "corpus.discard": false, "terminal.open": false,
   };

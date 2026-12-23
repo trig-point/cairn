@@ -259,6 +259,7 @@ export const UPLINK_ACTION_NAMES = [
   "transcript.item.read",
   "agent.rename",
   "agent.parent.set",
+  "agent.ticket.set",
   "agent.sessions.list",
   "gateway.key.issue",
   "gateway.key.store",
@@ -1232,6 +1233,7 @@ type UplinkActionRequest =
   | Readonly<{ action: "bulk-move.hold"; payload: Readonly<{ operationId: string }> }>
   | Readonly<{ action: "agent.start.attempt"; payload: StartAttemptActionPayload }>
   | Readonly<{ action: "agent.parent.set"; payload: Readonly<{ paneId: string; occupant: PaneOccupant; parent: AgentParentLink | null }> }>
+  | Readonly<{ action: "agent.ticket.set"; payload: Readonly<{ paneId: string; occupant: PaneOccupant; ticket: string }> }>
   | Readonly<{ action: "workspace.create"; payload: WorkspaceCreateActionPayload }>
   | Readonly<{ action: "agent.start"; payload: AgentStartActionPayload }>
   | Readonly<{ action: "pane.occupancy"; payload: PaneTargetActionPayload }>
@@ -1615,7 +1617,7 @@ type UplinkSuccessfulActionReply =
       result: AgentForgetActionResult;
     }>)
   | (UplinkActionReplyBase & Readonly<{
-      action: "agent.parent.set";
+      action: "agent.parent.set" | "agent.ticket.set";
       outcome: "ok";
       result: Readonly<Record<string, never>>;
     }>)
@@ -1775,6 +1777,7 @@ export type ConnectorHelloFrame = Readonly<{
   directorRole?: true;
   startLaunchProof?: true;
   agentParentSet?: true;
+  agentTicketSet?: true;
   /** Whether this machine's config allows a bypass start. Absent means it cannot start one. */
   bypass?: HelloBypass;
   /** Present when agent.start can resume a past conversation; absent means it cannot. */
@@ -3420,6 +3423,11 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       const payload = asRecord(record.payload, "Uplink agent.parent.set payload");
       return { ...base, action, payload: { paneId: requiredString(payload, "paneId"), occupant: parsePaneOccupant(payload.occupant), parent: parseAgentParentLink(payload.parent) } };
     }
+    case "agent.ticket.set": {
+      const payload = asRecord(record.payload, "Uplink agent.ticket.set payload");
+      if (!isLaneTicketKey(payload.ticket)) throw new UplinkWireError("Uplink agent.ticket.set ticket is not a ticket key");
+      return { ...base, action, payload: { paneId: requiredString(payload, "paneId"), occupant: parsePaneOccupant(payload.occupant), ticket: payload.ticket } };
+    }
     case "corpus.write":
       return { ...base, action, payload: parseCorpusWritePayload(record.payload) };
     case "review-round.checkpoint":
@@ -4844,7 +4852,8 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         ...replyTiming,
       };
     case "agent.parent.set":
-      asRecord(record.result, "Uplink agent.parent.set result");
+    case "agent.ticket.set":
+      asRecord(record.result, `Uplink ${action} result`);
       return { type: "connector.action.reply", requestId, action, outcome, result: {}, ...replyTiming };
     case "agent.rename":
       return {
@@ -5229,6 +5238,7 @@ function parseHelloFrame(
     ...(record.judgeHistory === "request" || record.judgeHistory === "serve" ? { judgeHistory: record.judgeHistory } : {}),
     ...(record.managedStartAttempts === true ? { managedStartAttempts: true as const } : {}),
     ...(record.agentParentSet === undefined ? {} : { agentParentSet: parentSetHelloFlag(record.agentParentSet) }),
+    ...(record.agentTicketSet === true ? { agentTicketSet: true as const } : {}),
     ...(bypass === undefined ? {} : { bypass }),
     ...(resume === undefined ? {} : { resume }),
     ...(gatewayKey === undefined ? {} : { gatewayKey }),
