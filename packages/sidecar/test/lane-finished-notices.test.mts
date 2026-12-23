@@ -1126,6 +1126,18 @@ void test("a session resumed in a new terminal that finished before the first li
   assert.deepEqual(life(checkpoint, live => live.list(turn(105), { terminal_id: "term-after-restart" })), [RECOVERED]);
 });
 
+void test("a session new to the sidecar takes over no other session's saved record, so its first number is a baseline", (context) => {
+  const checkpoint = checkpointAt(context);
+  life(checkpoint, live => live.list(turn(100)));
+  const idle: RawAgentSnapshot = { ...sibling, agent_status: "idle", completion_seq: 105, state_change_seq: 105 };
+  assert.deepEqual(life(checkpoint, (live) => {
+    live.laneSource.emit(agentList([idle]));
+    assert.deepEqual(live.texts(), []);
+    live.laneSource.emit(agentList([{ ...sibling, agent_status: "working", state_change_seq: 106 }]));
+    live.laneSource.emit(agentList([siblingDone(110)]));
+  }), [UNREPORTED.replace("agent-lane ", "agent-sibling ")]);
+});
+
 void test("a partial first comparison with a third terminal of a session does not drop another lane's recovered notice", (context) => {
   const checkpoint = checkpointAt(context);
   const at = (completion: number): Step => ({ agent_status: "idle", completion_seq: completion, state_change_seq: completion });
