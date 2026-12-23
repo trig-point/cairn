@@ -461,8 +461,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Also waits for CAI-6529. Covered by the approach gate of 4.13.
 - [x] 12.28 CAI-6685 A lane's parent is woken once when the lane stops without a report, and not for further turns after its report
 - [x] 12.29 CAI-6689 An agent resumed in its pane keeps its permission mode, model and effort, and starts on the login its machine uses
-- [ ] 12.30 CAI-6690 The connector remembers which agents were attached when Herdr or the machine stopped
-- [ ] 12.31 CAI-6691 After Herdr restarts, the connector resumes each Claude agent that was attached and lists every other one with a reason (depends on: 12.29, 12.30)
+- [x] 12.30 CAI-6690 The connector remembers which agents were attached when Herdr or the machine stopped
+- [ ] 12.31 CAI-6691 After Herdr restarts, the connector resumes each Claude agent that was attached and lists every other one with a reason (depends on: 12.29, 12.30, 12.37)
 - [ ] 12.32 CAI-6692 After Herdr restarts, attached Codex and Gemini agents come back through the connector too (depends on: 12.6)
 - [ ] 12.33 CAI-6693 The web app shows which agents did not come back after a restart (depends on: 12.6)
 - [ ] 12.34 CAI-6701 Renaming an agent in Cairn Web gives its session back when the rename is done
@@ -470,7 +470,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.35 CAI-6706 A lane moved to another orchestrator while its report is still queued also tells the new one that it finished
   - Waits for its trigger: an orchestrator misses such a finish, or the next change to the finished notice.
 - [ ] 12.36 CAI-6707 A resume that ends unconfirmed or whose first write failed says the truth about the agent's saved record
-  - Waits for its trigger: 12.31, which resumes agents through the same function, or someone meets the wrong sentence.
+- [ ] 12.37 CAI-6725 Updates of the agents' saved records are worked out from the store at the moment they are written, so a waiting write never wins over a newer list (depends on: 12.30)
 
 ## Keel
 
@@ -665,12 +665,13 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.28", "ticket": "CAI-6685", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.29", "ticket": "CAI-6689", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.30", "ticket": "CAI-6690", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "12.31", "ticket": "CAI-6691", "noPr": null, "dependsOn": ["12.29", "12.30"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.31", "ticket": "CAI-6691", "noPr": null, "dependsOn": ["12.29", "12.30", "12.37"], "complexity": "judgment", "gate": "none" },
     { "task": "12.32", "ticket": "CAI-6692", "noPr": null, "dependsOn": ["12.6"], "complexity": "judgment", "gate": "none" },
     { "task": "12.33", "ticket": "CAI-6693", "noPr": null, "dependsOn": ["12.6"], "complexity": "standard", "gate": "none" },
     { "task": "12.34", "ticket": "CAI-6701", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.35", "ticket": "CAI-6706", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.36", "ticket": "CAI-6707", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "12.36", "ticket": "CAI-6707", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.37", "ticket": "CAI-6725", "noPr": null, "dependsOn": ["12.30"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
