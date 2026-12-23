@@ -67,8 +67,8 @@ function connect(router: MessageRouter, laneNodeId: string | undefined,
   return socket;
 }
 
-const usageGet = { type: "usage.get", requestId: "usage-probe", version: 1 };
-const usage: UsageSnapshot = { version: 1, evaluatedAt: "2026-11-22T00:00:00.000Z", nextFreshnessInMs: null,
+const usageGet = { type: "usage.get", requestId: "usage-probe", version: 2 };
+const usage: UsageSnapshot = { version: 2, evaluatedAt: "2026-11-22T00:00:00.000Z", nextFreshnessInMs: null,
   providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } };
 
 function sendUsage(socket: LaneTestSocket, frame = usageGet): void {
@@ -83,8 +83,8 @@ void test("usage checks authority and version before returning a strict bounded 
     readUsageSnapshot: () => { reads += 1; return { ...usage, email: "private@example.invalid", credential: "private-credential" }; } });
   const operator = connect(router, undefined, { operatorAuthenticated: true });
   for (const [socket, frame, code, requestId] of [
-    [connect(router, undefined, { setupHostCurrent: () => true }), { ...usageGet, version: 2 }, "unauthorized", usageGet.requestId],
-    [operator, { ...usageGet, version: 2 }, "unknown-message-type", usageGet.requestId],
+    [connect(router, undefined, { setupHostCurrent: () => true }), { ...usageGet, version: 3 }, "unauthorized", usageGet.requestId],
+    [operator, { ...usageGet, version: 3 }, "unknown-message-type", usageGet.requestId],
     [operator, { ...usageGet, type: "usage.snapshot", requestId: "x".repeat(65) }, "unknown-message-type", undefined],
     [operator, usageGet, "internal", usageGet.requestId],
   ] as const) {

@@ -1502,7 +1502,7 @@ export class FleetConnector {
       : new ReviewCapacityHeartbeat(this.options.reviewCapacity, this.onDiagnostic);
     const usage = this.options.providerUsage === undefined ? undefined
       : new ProviderUsageHeartbeat(this.options.providerUsage, () => token === this.activeControlToken
-        && this.revocationAwaitingReceipt === undefined ? this.reviewHistoryLink() : undefined);
+        && this.revocationAwaitingReceipt === undefined ? this.reviewHistoryLink() : undefined, this.onDiagnostic);
     const socket = this.dial(token, revokeRequestId, calibration, reviewCapacity, usage);
     if (socket === undefined) {
       return;

@@ -2,7 +2,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import type { LocalProviderUsage } from "@cairn/contract/config";
 import {
   MAX_PROVIDER_USAGE_ACCOUNTS, PROVIDER_USAGE_VERSION,
-  type ProviderUsageAccount, type ProviderUsageUpdate, type ProviderUsageWindow,
+  type ProviderAccountState, type ProviderUsageAccount, type ProviderUsageUpdate, type ProviderUsageWindow,
 } from "@cairn/contract/fleet";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { readPrivateClientKey } from "../model-gateway/client-key.ts";
@@ -104,10 +104,20 @@ function window(remaining: unknown, reset: unknown, minutes: unknown, expectedMi
   return { status: "available", percentUsed: 100 - remaining, resetAt, measuredAt: null };
 }
 
+function accountState(status: unknown): ProviderAccountState {
+  if (WINDOWED_STATUSES.has(status)) return "active";
+  switch (status) {
+    case "reauth_required": return "sign-in-required";
+    case "deactivated": return "refused";
+    case "paused": return "off";
+    default: return "unknown";
+  }
+}
+
 function accountRow(account: Record<string, unknown>, observedAt: string, secrets: readonly string[]): ProviderUsageAccount {
   const usage = WINDOWED_STATUSES.has(account.status) ? record(account.usage) : undefined;
   return {
-    provider: header.provider, observedAt,
+    provider: header.provider, observedAt, accountState: accountState(account.status),
     displayLabel: usageDisplayLabel(account.alias, [account.accountId, account.email], secrets),
     fiveHour: usage === undefined ? unavailableWindow
       : window(usage.primaryRemainingPercent, account.resetAtPrimary, account.windowMinutesPrimary, 300),

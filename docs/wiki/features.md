@@ -255,7 +255,10 @@ repository's **Releases** on GitHub.
 ## Usage and Fleet Health
 
 - **Usage** (`/usage`) shows each Claude and Codex account with its 5-hour and weekly meters, how
-  much is used, and when each resets.
+  much is used, and when each resets. Under an account's name it says **Needs sign-in**, **Access
+  refused**, **Turned off** or **State unknown**; an account that is working has no such line. After
+  the gateway's account manager restarts, gets new tokens or ends a hold, an account can look like it
+  is working until its next refused request.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the
   evidence is. A live inference gateway reads **Reachable**. An unhealthy service has a **Troubleshoot**

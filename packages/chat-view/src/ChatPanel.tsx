@@ -911,7 +911,7 @@ export function ChatPanelView({
         toolCalls={toolCalls}
         toolRowsOpen={toolRowsOpen}
       />
-      <ChatFooter agentName={agentName} onShowTerminal={onShowTerminal} status={footer} />
+      <ChatFooter onShowTerminal={onShowTerminal} status={footer} />
     </section>
   );
 }

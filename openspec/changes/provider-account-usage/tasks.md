@@ -36,6 +36,9 @@ Estimates include hand-written tests. Each checkbox maps to one implementation P
 - [x] 4.2 Add the `cairn usage` command
   Build on CLI command dispatch, `setup-plane-client.ts` and the existing machine-authenticated plane connection. Verify one validated JSON snapshot on stdout with exit 0 or 2, no output and exit 64 for malformed input, and a sanitized stderr diagnostic with exit 1 for request failure. Smoke-test from a machine without either dashboard after the relevant readers are available. Estimate: 210 to 330 lines.
 
+- [ ] 4.3 Say when a gateway account needs a new sign-in, is refused or is turned off (CAI-5010)
+  Build on both readers, the usage schemas, `ProviderUsageHeartbeat` and the Usage page. Adds one state per account and moves the usage wire to version 2. Estimate: 300 to 450 lines.
+
 Before enabling usage, compare a real remote CLI read with the authenticated plane reply and the web page. Exercise a source outage and recovery as described in the design. Use sanitized evidence.
 
 ## Keel
@@ -54,7 +57,8 @@ Before enabling usage, compare a real remote CLI read with the authenticated pla
     { "task": "3.1", "ticket": null, "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": null },
     { "task": "3.2", "ticket": null, "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": null },
     { "task": "4.1", "ticket": "CAI-4347", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": null },
-    { "task": "4.2", "ticket": "CAI-4348", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": null }
+    { "task": "4.2", "ticket": "CAI-4348", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": null },
+    { "task": "4.3", "ticket": "CAI-5010", "noPr": null, "dependsOn": ["4.1", "4.2"], "complexity": "judgment", "gate": null }
   ]
 }
 ```
