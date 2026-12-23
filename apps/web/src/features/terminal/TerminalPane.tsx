@@ -45,7 +45,6 @@ import {
 import {
   TerminalKeyRow,
   TerminalPaneContent,
-  type TerminalKeyRowProps,
 } from "./view.ts";
 import type { PaneWire } from "./wire.ts";
 import { createStickyCtrl, type StickyCtrl } from "./stickyCtrl.ts";
@@ -126,8 +125,6 @@ export interface UseTerminalPaneOptions extends PaneConnectionConfig {
   readonly leaseState?: PaneLeaseReading;
   /** The agent's harness, which picks the touch key row's set; absent or unchecked gets the common row. */
   readonly harness?: string | undefined;
-  /** True where the page draws the touch key row itself, as the phone does under its composer. */
-  readonly keyRowApart?: boolean | undefined;
   readonly noticesApart?: boolean;
   /** Set for a plain terminal, whose typed text goes out under its ID and whose size needs no lease. */
   readonly wire?: PaneWire;
@@ -140,7 +137,7 @@ export interface UseTerminalPaneResult {
   readonly epochReason: PaneFrameEpochReason | undefined;
   readonly scrollbackLabel: string | undefined;
   readonly paneContent: React.JSX.Element;
-  /** With `keyRowApart`, the touch key row for the page to place; otherwise null. */
+  /** The touch key row for the page to place; null without a touch screen. */
   readonly keyRow: React.JSX.Element | null;
   readonly protocolError: string | null;
   /** The stream has failed long enough to show the failure; `retry` reopens it at once. */
@@ -269,7 +266,7 @@ function watchScrollIntent(host: HTMLElement, rows: () => number, onIntent: (lin
   };
 }
 
-// The phone draws the key row under the composer, outside the pane's root, but it is still the pane's.
+// Pages draw the key row outside the pane's root, but it is still the pane's.
 function insidePane(paneRoot: Element | null | undefined, target: EventTarget | null): boolean {
   if (target instanceof Element && target.closest("[data-terminal-key-row]") !== null) {
     return true;
@@ -330,19 +327,10 @@ function touchKeyRow(
   harness: string | undefined,
   ctrlHeld: boolean,
   onKey: (key: TerminalRowKey) => void,
-): TerminalKeyRowProps | undefined {
-  return coarsePointer ? { keys: terminalKeysForHarness(harness), ctrlHeld, onKey } : undefined;
-}
-
-/** The key row sits in the pane unless the page places it, as the phone does under its composer. */
-function keyRowPlacement(
-  apart: boolean,
-  keyRow: TerminalKeyRowProps | undefined,
-): { readonly inPane: TerminalKeyRowProps | undefined; readonly separate: React.JSX.Element | null } {
-  if (!apart) {
-    return { inPane: keyRow, separate: null };
-  }
-  return { inPane: undefined, separate: keyRow === undefined ? null : <TerminalKeyRow {...keyRow} /> };
+): React.JSX.Element | null {
+  return coarsePointer
+    ? <TerminalKeyRow keys={terminalKeysForHarness(harness)} ctrlHeld={ctrlHeld} onKey={onKey} />
+    : null;
 }
 
 /**
@@ -476,7 +464,6 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     nativeRows,
     nativeColumns,
     harness,
-    keyRowApart,
   } = options;
   const wireRef = useRef(options.wire);
   wireRef.current = options.wire;
@@ -1280,7 +1267,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   }, [handleMachineEvent, nodeId, occurrenceId, paneId, sessionId]);
 
   const currentFrameState = machineState.connectionState;
-  const keyRow = keyRowPlacement(keyRowApart === true, touchKeyRow(coarsePointer, harness, ctrlHeld, handleRowKey));
+  const keyRow = touchKeyRow(coarsePointer, harness, ctrlHeld, handleRowKey);
   const paneContent = (
     <TerminalPaneContent
       frameState={currentFrameState}
@@ -1291,7 +1278,6 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       scrollbackLabel={scrollbackLabel}
       noticesApart={options.noticesApart}
       fittedPane={watcherPane}
-      keyRow={keyRow.inPane}
     />
   );
 
@@ -1302,7 +1288,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     epochReason: machineState.epochReason,
     scrollbackLabel,
     paneContent,
-    keyRow: keyRow.separate,
+    keyRow,
     protocolError: waitingForConnector
       ? connectorWaitOverdue ? CONNECTOR_WAIT_OVERDUE_NOTICE : CONNECTOR_WAIT_NOTICE
       : protocolError,

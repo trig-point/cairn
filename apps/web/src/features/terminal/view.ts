@@ -20,8 +20,6 @@ export interface TerminalPaneContentProps {
   /** What the history above could not cover, drawn while the viewer is at its top. */
   readonly scrollbackLabel?: string | undefined;
   readonly noticesApart?: boolean | undefined;
-  /** Present on a touch screen: the keys its soft keyboard lacks, drawn under the terminal. */
-  readonly keyRow?: TerminalKeyRowProps | undefined;
 }
 
 export interface TerminalKeyRowProps {
@@ -87,7 +85,6 @@ export function TerminalPaneContent({
   onBackToLive,
   scrollbackLabel,
   noticesApart = false,
-  keyRow,
 }: TerminalPaneContentProps): JSX.Element {
   const epochReason = noticesApart ? undefined : resetReason;
   const epochReasonElement = createElement(
@@ -102,8 +99,7 @@ export function TerminalPaneContent({
     "div",
     {
       className: [
-        "relative grid h-full min-h-0 grid-cols-[minmax(0,1fr)]",
-        keyRow === undefined ? "grid-rows-[auto_minmax(0,1fr)]" : "grid-rows-[auto_minmax(0,1fr)_auto]",
+        "relative grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)]",
         epochReason === undefined ? "" : "gap-1",
       ].join(" ").trim(),
     },
@@ -131,7 +127,7 @@ export function TerminalPaneContent({
           },
           scrollbackLabel,
         ),
-    // Laid over the terminal's own grid area, out of flow, so showing it never refits the pane or covers the key row.
+    // Laid over the terminal's own grid area, out of flow, so showing it never refits the pane.
     onBackToLive === undefined
       ? null
       : createElement(
@@ -144,8 +140,5 @@ export function TerminalPaneContent({
           },
           "Back to live",
         ),
-    keyRow === undefined
-      ? null
-      : createElement("div", { className: "col-start-1 row-start-3" }, createElement(TerminalKeyRow, keyRow)),
   );
 }

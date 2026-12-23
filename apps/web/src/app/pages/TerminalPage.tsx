@@ -118,7 +118,7 @@ function TerminalBody({ pane, notice, pageRef, onArea }: Readonly<{
   const regionRef = useRef<HTMLDivElement>(null);
   const paneBoxRef = useRef<HTMLDivElement>(null);
   const area = usePaneHeightHold(regionRef, paneBoxRef, false, pageRef);
-  useLayoutEffect(() => onArea(area), [area?.height, onArea]);
+  useLayoutEffect(() => onArea(area), [area, onArea]);
   return (
     // Laid over the terminal: a line that took height would resize the shell.
     <div className="relative min-h-0 flex-1" ref={regionRef}>
@@ -161,8 +161,6 @@ function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
     wire,
     // Anything the pane would say inside its own box would take rows from the shell.
     noticesApart: true,
-    // Outside the pane's scroller, so the keys stay at the page's foot.
-    keyRowApart: true,
     // A terminal has no lease. Unclaimed, the pane sends its size on focus and on change, and never retries.
     leaseState: { kind: "unclaimed", epoch: 1 },
   });

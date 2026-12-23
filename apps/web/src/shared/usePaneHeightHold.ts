@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 
 import { beginLayoutMove } from "./layoutSettling.ts";
 
@@ -157,5 +157,5 @@ export function usePaneHeightHold(
     endKeyboardHoldRef.current = null;
   }, []);
 
-  return pageHeight === undefined ? undefined : { height: pageHeight };
+  return useMemo(() => pageHeight === undefined ? undefined : { height: pageHeight }, [pageHeight]);
 }
