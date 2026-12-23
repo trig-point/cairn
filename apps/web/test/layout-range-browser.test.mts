@@ -128,7 +128,11 @@ void test("on the inner screen notices show beside Kill without resizing the pag
       const quiet = await show("none");
       assert.equal(quiet.notice, "");
       assert.deepEqual(await show("seen"), { ...quiet, notice: "Sent" });
-      const neighbour = page.locator("[data-agent-top-bar] button").filter(collapsed ? { has: page.locator(".lucide-chevron-down") } : { hasText: "Kill" }).first();
+      const arrow = page.getByRole("button", { name: `${collapsed ? "Expand" : "Collapse"} agent header` });
+      const [bar, handle] = await Promise.all([page.locator("[data-agent-top-bar]").boundingBox(), arrow.boundingBox()]);
+      assert.ok(bar && handle);
+      assert.equal(handle.x, bar.x, "the arrow stays at the start of the header");
+      const neighbour = collapsed ? arrow : page.locator("[data-agent-top-bar] button").filter({ hasText: "Kill" }).first();
       const [beside, sent] = await Promise.all([neighbour.boundingBox(), page.getByText("Sent", { exact: true }).boundingBox()]);
       assert.ok(beside && sent);
       assert.ok(sent.x >= beside.x + beside.width && sent.x < beside.x + beside.width + 24, JSON.stringify({ beside, sent }));
