@@ -115,8 +115,8 @@ void test("the fleet connection lists roles after hello and hands the reply to t
     protocolVersion: PROTOCOL_VERSION_MIN, protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MIN } });
   const list = sent.find((frame) => frame.type === "agent.roles.request");
   assert.deepEqual(list?.operation, { action: "list" });
-  receive({ type: "agent.roles.snapshot", requestId: list!.requestId, entries: [] });
+  receive({ type: "agent.roles.snapshot", requestId: list.requestId, entries: [] });
   assert.deepEqual(bridge.agentRoles.view(), { kind: "ready", entries: [] });
-  bridge.callbacks.onClose(new Event("close") as CloseEvent);
+  bridge.callbacks.onClose({} as CloseEvent);
   assert.deepEqual(bridge.agentRoles.view(), { kind: "unavailable" });
 });

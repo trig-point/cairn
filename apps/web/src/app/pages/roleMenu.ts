@@ -25,8 +25,8 @@ export function useRoleMenu(row: AgentRow): Readonly<{ submenu: RailRowSubmenu; 
       : view.kind === "signed-out" ? "Sign in first"
         : view.kind === "unavailable" ? "Roles unavailable"
           : undefined;
-  const choose = async (role: StoredAgentRole | null): Promise<void> => {
-    if (client === undefined || view.kind !== "ready") return;
+  const choose = async (role: StoredAgentRole | null): Promise<string | null> => {
+    if (client === undefined || view.kind !== "ready") return null;
     setNotice(null);
     // A clear covers every ref holding a role, or the older one would take over.
     const held = refs.filter((ref) => storedRoleEntry([ref], view.entries) !== undefined);
@@ -34,9 +34,9 @@ export function useRoleMenu(row: AgentRow): Readonly<{ submenu: RailRowSubmenu; 
     try {
       for (const ref of targets) await client.change(ref, role);
     } catch (error) {
-      const reason = error instanceof Error ? error.message : "Role not saved";
-      setNotice(reason);
+      return error instanceof Error ? error.message : "Role not saved";
     }
+    return null;
   };
   return {
     submenu: {
@@ -46,7 +46,7 @@ export function useRoleMenu(row: AgentRow): Readonly<{ submenu: RailRowSubmenu; 
       items: ROLE_CHOICES.map(([label, role]) => ({
         label,
         checked: (current?.role ?? null) === role,
-        onSelect: () => void choose(role),
+        onSelect: () => void choose(role).then(setNotice),
       })),
     },
     notice,
