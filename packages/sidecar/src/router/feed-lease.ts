@@ -34,6 +34,7 @@ import type {
   AgentForgetMessage,
   AgentRenameMessage,
   AgentParentSetMessage,
+  AgentTicketSetMessage,
   AgentRestartMessage,
   GlossaryDefineMessage,
 } from "@cairn/contract";
@@ -61,6 +62,7 @@ import type { PaneResizeHandler } from "../resize/index.ts";
 import type { AgentForgetHandler } from "../forget/index.ts";
 import type { AgentRenameHandler } from "../rename/index.ts";
 import type { AgentParentHandler } from "../parent/index.ts";
+import type { AgentTicketHandler } from "../ticket/index.ts";
 import type { AgentRestartHandler } from "../restart/index.ts";
 import { type CorpusApprovalMessage } from "@cairn/contract";
 import type { CorpusApprovalHandler } from "../corpus-approval/index.ts";
@@ -139,6 +141,7 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   forgetHandler?: AgentForgetHandler;
   renameHandler?: AgentRenameHandler;
   parentHandler?: AgentParentHandler;
+  ticketHandler?: AgentTicketHandler;
   restartHandler?: AgentRestartHandler;
   corpusInboxHandler?: CorpusInboxHandler;
   corpusApprovalHandler?: CorpusApprovalHandler;
@@ -243,6 +246,7 @@ export class FeedLeaseRouterController {
   private readonly forgetHandler: AgentForgetHandler | undefined;
   private readonly renameHandler: AgentRenameHandler | undefined;
   private readonly parentHandler: AgentParentHandler | undefined;
+  private readonly ticketHandler: AgentTicketHandler | undefined;
   private readonly restartHandler: AgentRestartHandler | undefined;
   private readonly corpusInboxHandler: CorpusInboxHandler | undefined;
   private readonly corpusApprovalHandler: CorpusApprovalHandler | undefined;
@@ -296,6 +300,7 @@ export class FeedLeaseRouterController {
     this.forgetHandler = options.forgetHandler;
     this.renameHandler = options.renameHandler;
     this.parentHandler = options.parentHandler;
+    this.ticketHandler = options.ticketHandler;
     this.restartHandler = options.restartHandler;
     this.corpusInboxHandler = options.corpusInboxHandler;
     this.corpusApprovalHandler = options.corpusApprovalHandler;
@@ -531,6 +536,7 @@ export class FeedLeaseRouterController {
           },
       "agent.rename": this.renameDisposition(),
       "agent.parent.set": this.parentDisposition(),
+      "agent.ticket.set": this.ticketDisposition(),
       "agent.restart": this.restartDisposition(),
       "agent.question.answer": this.answerHandler === undefined
         ? { kind: "unsupported" }
@@ -1796,6 +1802,17 @@ export class FeedLeaseRouterController {
     let response: ServerMessage;
     try { response = await this.parentHandler.handle(message, context.ownerId, current); }
     catch { response = { type: "error", requestId: message.requestId, code: "internal", message: "Parent assignment unavailable" }; }
+    if (this.isLiveConnection(context)) context.send(response);
+  }
+
+  private ticketDisposition(): RouterDispositionTable["agent.ticket.set"] {
+    return this.ticketHandler === undefined ? { kind: "unsupported" } : { kind: "handler", handle: (message, context) => this.setTicket(message, context) };
+  }
+
+  private async setTicket(message: AgentTicketSetMessage, context: RouterHandlerContext): Promise<void> {
+    const current = () => this.hasMutationCredential(context);
+    if (this.ticketHandler === undefined || !this.requireCurrent(message.requestId, context, current())) return;
+    const response = await this.ticketHandler.handle(message, context.ownerId, current);
     if (this.isLiveConnection(context)) context.send(response);
   }
 

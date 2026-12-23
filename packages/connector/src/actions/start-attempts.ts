@@ -125,6 +125,9 @@ export class StartAttempts {
           marker TEXT NOT NULL, cwd TEXT NOT NULL, source TEXT NOT NULL, expires INTEGER NOT NULL,
           claimed INTEGER NOT NULL DEFAULT 0 CHECK (claimed IN (0, 1))
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS lane_ticket_changes (
+          agent TEXT PRIMARY KEY NOT NULL, ticket TEXT NOT NULL, settlement INTEGER NOT NULL
+        ) STRICT;
       `);
       const columns = database.prepare("PRAGMA table_info(launch_settlements)").all();
       if (!columns.some(column => column.name === "proof")) database.exec("ALTER TABLE launch_settlements ADD COLUMN proof TEXT");
@@ -321,6 +324,15 @@ export class StartAttempts {
     const columns = database.prepare("PRAGMA table_info(start_attempts)").all();
     if (!columns.some(column => column.name === "ticket")) database.exec("ALTER TABLE start_attempts ADD COLUMN ticket TEXT");
     database.prepare("UPDATE start_attempts SET ticket = ? WHERE id = ? AND ticket IS NULL").run(ticket, attemptId);
+  }
+
+  /** Keeps the newest launch journaled so far beside the ticket, so only a launch after this change can replace it. */
+  public setLaneTicket(cairnAgentId: string, ticket: string): void {
+    this.writeReceipt(database => database.prepare(`
+      INSERT INTO lane_ticket_changes (agent, ticket, settlement)
+      SELECT ?, ?, COALESCE(MAX(rowid), 0) FROM launch_settlements WHERE true
+      ON CONFLICT(agent) DO UPDATE SET ticket = excluded.ticket, settlement = excluded.settlement
+    `).run(cairnAgentId, ticket).changes === 1);
   }
 
   public canRetireLauncher(requestId: string): boolean {
@@ -686,25 +698,39 @@ export function startAttemptsPath(stateRoot: string, nodeId: string): string {
 /**
  * Each ID's newest launch in journal order that is not proven ineffective decides its ticket, and
  * only a ready one with a recorded key supplies it. An older key never stands in for a newer launch.
+ * A changed ticket wins until such a launch is journaled after the change.
  */
 export function readLaneTickets(database: DatabaseSync, cairnAgentIds: readonly string[]): ReadonlyMap<string, string> {
   const tickets = new Map<string, string>();
-  // Until a ticketed start adds the column, every lane reads unknown.
-  const columns = database.prepare("PRAGMA table_info(start_attempts)").all();
-  if (cairnAgentIds.length === 0 || !columns.some(column => column.name === "ticket")) return tickets;
+  const names = new Set(database.prepare(`
+    SELECT name FROM pragma_table_info('start_attempts') UNION ALL SELECT name FROM sqlite_schema WHERE name = 'lane_ticket_changes'
+  `).all().map(row => row.name));
+  // A store file its writer has not filled yet holds no launches.
+  if (cairnAgentIds.length === 0 || !names.has("id")) return tickets;
+  // The first ticketed start adds the ticket column, and only a writer adds the change table.
+  const launchTicket = names.has("ticket") ? "attempt.ticket" : "NULL";
+  const changes = names.has("lane_ticket_changes") ? "lane_ticket_changes" : "(SELECT NULL AS agent, NULL AS ticket, NULL AS settlement)";
+  // One statement reads launches and changes from one snapshot.
   const rows = database.prepare(`
-    SELECT agent, outcome, ticket FROM (
-      SELECT json_extract(receipt.result, '$.cairnAgentId') AS agent, settlement.outcome, attempt.ticket,
+    WITH asked AS MATERIALIZED (SELECT value AS agent FROM json_each(?)),
+    launches AS (
+      SELECT json_extract(receipt.result, '$.cairnAgentId') AS agent, settlement.rowid AS launch, settlement.outcome, ${launchTicket} AS ticket,
         row_number() OVER (PARTITION BY json_extract(receipt.result, '$.cairnAgentId') ORDER BY settlement.rowid DESC) AS newest
       FROM launch_settlements AS settlement
         JOIN start_receipts AS receipt ON receipt.id = settlement.attempt
         JOIN start_attempts AS attempt ON attempt.id = settlement.attempt
       WHERE (settlement.outcome IS NULL OR settlement.outcome = 'ready')
-        AND json_extract(receipt.result, '$.cairnAgentId') IN (SELECT value FROM json_each(?))
-    ) WHERE newest = 1
+        AND json_extract(receipt.result, '$.cairnAgentId') IN (SELECT agent FROM asked)
+    )
+    SELECT asked.agent, CASE
+      WHEN change.settlement >= COALESCE(launches.launch, 0) THEN change.ticket
+      WHEN launches.outcome = 'ready' THEN launches.ticket
+    END AS ticket
+    FROM asked LEFT JOIN launches ON launches.agent = asked.agent AND newest = 1
+      LEFT JOIN ${changes} AS change ON change.agent = asked.agent
   `).all(JSON.stringify([...new Set(cairnAgentIds)]));
-  for (const { agent, outcome, ticket } of rows) {
-    if (typeof agent === "string" && outcome === "ready" && isLaneTicketKey(ticket)) tickets.set(agent, ticket);
+  for (const { agent, ticket } of rows) {
+    if (typeof agent === "string" && isLaneTicketKey(ticket)) tickets.set(agent, ticket);
   }
   return tickets;
 }
