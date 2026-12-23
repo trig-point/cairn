@@ -9,8 +9,7 @@ import { connect, createServer, type AddressInfo } from "node:net";
 import { deflateSync } from "node:zlib";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
-import { once } from "node:events";
-import { createServer } from "node:http";
+import { createServer as createHttpServer } from "node:http";
 import { text } from "node:stream/consumers";
 import { approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
   refusePausedSeats, reviewSeatScratchRoot, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
@@ -226,7 +225,7 @@ void test("a run records each seat that finished a review, also one whose result
   gitIn(repo, ["update-ref", "refs/remotes/fixture/main", "HEAD"]);
   let moveHead = false;
   let answer = "";
-  const server = createServer((request, response) => {
+  const server = createHttpServer((request, response) => {
     void text(request).then(body => {
       const { model } = JSON.parse(body) as { model: string };
       if (moveHead) commit();
