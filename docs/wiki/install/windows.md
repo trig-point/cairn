@@ -19,7 +19,9 @@ If checking or unpacking fails, see [Download and unpack problems](troubleshooti
 & {
   $ErrorActionPreference = 'Stop'
   $bundle = (Get-ChildItem -Filter 'cairn-bootstrap-*.tar.gz' | Sort-Object LastWriteTime | Select-Object -Last 1).Name
-  $expected = (Get-Content -LiteralPath "$bundle.sha256" -Raw).Split(' ')[0]
+  $sum = "$bundle.sha256", "$bundle.sha256.txt" | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  if (-not $sum) { throw "Missing checksum file $bundle.sha256" }
+  $expected = (Get-Content -LiteralPath $sum -Raw).Split(' ')[0]
   if ((Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash -ne $expected) { throw 'Installer checksum failed.' }
   tar -xzf $bundle
   if ($LASTEXITCODE -ne 0) { throw 'Installer extraction failed.' }
