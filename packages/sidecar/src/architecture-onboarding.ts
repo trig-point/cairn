@@ -5,7 +5,7 @@ import { EXPECTED_REPOSITORY_REFUSALS, type SpawnRelayReply } from "@cairn/contr
 import type { OnboardingView, RepositoryMaps, StartRefusal } from "./architecture-maps.ts";
 import { onboardingBrief } from "./architecture-onboarding-brief.ts";
 import type { ManagedRelayFrame, SpawnRelay } from "./spawn-relay.ts";
-import { ONBOARDING_STARTED } from "./spawn/index.ts";
+import { ONBOARDING_STARTED, UPGRADE_NEEDED } from "./spawn/index.ts";
 import type { LaneReservations } from "./spawn/reservations.ts";
 
 export type OnboardingStartAnswer = "started" | "signed-out" | typeof ONBOARDING_STARTED | StartRefusal;
@@ -13,20 +13,24 @@ type StartFailure = NonNullable<RepositoryRow["startFailure"]>;
 
 const NAME_LENGTH = 32;
 
-/** The hash keeps two owners' repositories of one name apart, and ends the name, so no suffix can read as a role. */
-export function onboardingLaneName(repository: string): string {
-  const hash = createHash("sha256").update(repository).digest("hex").slice(0, 8);
+/**
+ * The hash keeps two owners' repositories of one name apart. The start's own part lets a retry run beside an open
+ * lane, because a machine refuses a name in use, and it ends the name, so no suffix can read as a role.
+ */
+export function onboardingLaneName(repository: string, startId: string): string {
+  const ending = `${createHash("sha256").update(repository).digest("hex").slice(0, 8)}-${startId.slice(0, 6)}`;
   const words = repository.slice(repository.indexOf("/") + 1).replace(/[^a-z0-9]+/gu, "-");
-  const name = `map-${words.slice(0, NAME_LENGTH - "map--".length - hash.length)}-${hash}`.replace(/-+/gu, "-");
-  return roleForAgentName(name) === "lane" ? name : `map-${hash}`;
+  const name = `map-${words.slice(0, NAME_LENGTH - "map--".length - ending.length)}-${ending}`.replace(/-+/gu, "-");
+  return roleForAgentName(name) === "lane" ? name : `map-${ending}`;
 }
 
 /** Why a start gave no briefed lane, in fixed words: the reply's own text can hold an error of the machine. */
-function startFailure(reply: SpawnRelayReply): StartFailure {
+function startFailure(reply: SpawnRelayReply, machine: string): StartFailure {
   if (reply.outcome === "started-not-delivered" || reply.outcome === "delivery-unconfirmed") return { code: "brief-not-sent", message: "The lane did not get its brief" };
   if (reply.outcome === "placement" && reply.status === "confirm") return { code: "offer-changed", message: "The machine's model route changed" };
   const code = reply.outcome === "refused" ? reply.code : "start-failed";
   if (code === ONBOARDING_STARTED) return { code, message: "Onboarding already started" };
+  if (code === UPGRADE_NEEDED) return { code, message: `Upgrade Cairn on ${machine}` };
   const folder = Object.values(EXPECTED_REPOSITORY_REFUSALS).find(line => "message" in reply && reply.message?.includes(line));
   if (folder !== undefined) return { code: "folder-refused", message: folder };
   if (reply.outcome === "placement" && reply.status !== "reusable") return { code: "start-unconfirmed", message: "The start was not confirmed" };
@@ -116,7 +120,7 @@ export class OnboardingStarts implements OnboardingView {
         if (!reservations.confirmOnboardingBrief(startId)) diagnostics(`The brief of ${claim.repository} arrived, but that was not saved`);
         return;
       }
-      this.#failures.set(claim.repository, startFailure(reply));
+      this.#failures.set(claim.repository, startFailure(reply, request.machine));
       diagnostics(`Onboarding start failed for ${claim.repository}: ${JSON.stringify(reply)}`);
     } catch (error: unknown) {
       this.#failures.set(claim.repository, { code: "start-failed", message: "The lane did not start" });
@@ -133,7 +137,7 @@ export class OnboardingStarts implements OnboardingView {
       ...launch, placement, firstPrompt,
       type: "connector.agent.spawn",
       requestId: `onboarding-${startId}`,
-      name: onboardingLaneName(repository),
+      name: onboardingLaneName(repository, startId),
       workingDirectory: folder,
       keepOpen: false,
     };

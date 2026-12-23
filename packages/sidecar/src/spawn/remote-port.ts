@@ -49,6 +49,7 @@ import {
   type StartAgentOptions,
   type StartedAgent,
   type StartedAgentState,
+  UPGRADE_NEEDED,
 } from "./index.ts";
 
 const REQUIRED_CAPABILITIES = [
@@ -1299,7 +1300,7 @@ function expectedRepositoryField(requester: SpawnRequester, nodeId: string, vers
   const { expectedRepository } = requester;
   if (expectedRepository === undefined) return {};
   if (!supportsExpectedRepository(version)) {
-    throw new SpawnAdapterFailure(`Upgrade Cairn on ${nodeId} to start a lane for ${expectedRepository}`, { dispatch: "not dispatched" });
+    throw new SpawnAdapterFailure(`Upgrade Cairn on ${nodeId} to start a lane for ${expectedRepository}`, { code: UPGRADE_NEEDED, dispatch: "not dispatched" });
   }
   return { expectedRepository };
 }

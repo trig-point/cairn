@@ -252,6 +252,8 @@ function managedPlacementError(response: PlacementResponse, requestId: string, e
 
 /** The `onStartRefused` code of a claim that another start holds. */
 export const ONBOARDING_STARTED = "onboarding-started";
+/** The `onStartRefused` code of a machine whose Cairn cannot check the expected repository. */
+export const UPGRADE_NEEDED = "upgrade-needed";
 export const NOT_DISPATCHED = "not dispatched";
 export const DISPATCH_UNCONFIRMED = "dispatch unconfirmed";
 const CANARY_CLOSE_RESERVE_MS = 5_000;
@@ -1061,7 +1063,7 @@ export class SpawnHandler {
         withCodexResume(message, spawnRequester),
       );
     } catch (error: unknown) {
-      return this.createPaneFailure(message, error);
+      return this.createPaneFailure(message, error, spawnRequester);
     }
 
     spawnRequester.onPaneCreated?.(createdPane);
@@ -1533,7 +1535,7 @@ export class SpawnHandler {
     return open === undefined ? undefined : `Already open in ${open.name}.`;
   }
 
-  private createPaneFailure(message: AgentSpawnMessage, error: unknown): ErrorMessage {
+  private createPaneFailure(message: AgentSpawnMessage, error: unknown, requester: SpawnRequester): ErrorMessage {
     if (error instanceof ReservationRefused) {
       return this.preSendError(message, "spawn-failed", withDispatchDetail(error.message, "not dispatched"));
     }
@@ -1545,6 +1547,7 @@ export class SpawnHandler {
         `Machine ${message.nodeId} cannot act yet because it lacks ${error.action} (not dispatched)`,
       );
     }
+    if (error instanceof SpawnAdapterFailure && error.code === UPGRADE_NEEDED) requester.onStartRefused?.(error.code);
     return this.errorMessage(
       message, "spawn-failed",
       `Could not create a pane for agent ${message.name} on machine ${message.nodeId}: ${describeFailure(error)}`,

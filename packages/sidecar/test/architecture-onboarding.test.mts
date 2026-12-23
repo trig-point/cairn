@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { herdrSessionSourceFor, isValidAgentName, type AgentStateMessage, type RepositoryOnboardingStart, type RepositoryRow } from "@cairn/contract";
-import { MAP_FILE_LIMITS, MAX_BOXES, MAX_CONNECTIONS, MAX_DETAILS_LENGTH, MAX_POINTERS } from "@cairn/contract/architecture";
+import { CONNECTION_KINDS, MAP_FILE_LIMITS, MAX_BOXES, MAX_CONNECTIONS, MAX_DETAILS_LENGTH, MAX_POINTERS, REPOSITORY_MAP_BRANCH } from "@cairn/contract/architecture";
 import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { CONNECTOR_PROTOCOL_VERSION, EXPECTED_REPOSITORY_REFUSALS } from "@cairn/contract/fleet";
 import { roleForAgentName } from "@cairn/connector";
@@ -42,17 +42,32 @@ async function world(context: TestContext) {
   context.after(async () => { pool.close(); await rm(directory, { recursive: true, force: true }); });
   const route = (revision: string) => ({ label: "Own login", revision: revision.repeat(64) });
   const seen = { map: undefined as string | undefined, headFails: false, pulls: NO_PULLS, access: true, connected: true, operator: true,
-    accepts: true, lane: "waiting" as AgentStateMessage["state"], routes: [route("a")], gate: Promise.resolve(), prompts: [] as string[] };
-  const machine = spawnHarness(MACHINE, { managedRouteFor: () => seen.routes[0], protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
+    accepts: true, protocol: CONNECTOR_PROTOCOL_VERSION, startRefusal: undefined as string | undefined, lane: "waiting" as AgentStateMessage["state"], routes: [route("a")], gate: Promise.resolve(), prompts: [] as string[] };
+  const machine = spawnHarness(MACHINE, { managedRouteFor: () => seen.routes[0], protocolFor: () => seen.protocol });
   machine.capabilities.add("agent.start.attempt");
+  const names = new Set<string>();
+  let pane = { workspaceId: "workspace-0", paneId: "pane-0", terminalId: "terminal-0" };
+  let panes = 0;
   machine.dispatcher.onDispatch = action => {
+    if (action === "workspace.create") {
+      panes += 1;
+      pane = { workspaceId: `workspace-${panes}`, paneId: `pane-${panes}`, terminalId: `terminal-${panes}` };
+      machine.dispatcher.queue(action, { outcome: "ok", result: pane });
+    }
     if (action !== "agent.start") return;
-    machine.dispatcher.queue(action, { outcome: "ok", result: { agentId: "terminal-1", sessionId: SESSION, paneId: "pane-1" } });
-    machine.records.emit(machine.observation({ name: onboardingLaneName(REPOSITORY),
-      agent_session: { agent: "codex", source: herdrSessionSourceFor("codex"), kind: "id", value: SESSION } }, "new"));
+    const { name } = machine.dispatcher.payloads.at(-1) as { name: string };
+    // As the real machine does while the pane of the agent with this name is open.
+    const code = names.has(name) ? "name-taken" : "launch-precondition-failed";
+    if (seen.startRefusal !== undefined || names.has(name)) {
+      return machine.dispatcher.queue(action, { outcome: "refused", reason: { code, ...(seen.startRefusal === undefined ? {} : { cause: seen.startRefusal }) } });
+    }
+    names.add(name);
+    machine.dispatcher.queue(action, { outcome: "ok", result: { agentId: pane.terminalId, sessionId: SESSION, paneId: pane.paneId } });
+    machine.records.emit(machine.observation({ name, terminal_id: pane.terminalId, pane_id: pane.paneId, workspace_id: pane.workspaceId,
+      agent_session: { agent: "codex", source: herdrSessionSourceFor("codex"), kind: "id", value: SESSION } }, `launch-${panes}`));
   };
-  const lane = (): AgentStateMessage => ({ type: "agent.state", name: "lane", parentAgentId: null, questionId: null, agentId: "terminal-1", occurrenceId: "new",
-    sessionId: SESSION, paneId: "pane-1", state: seen.lane, inputReady: true });
+  const lane = (): AgentStateMessage => ({ type: "agent.state", name: "lane", parentAgentId: null, questionId: null, agentId: pane.terminalId, occurrenceId: `launch-${panes}`,
+    sessionId: SESSION, paneId: pane.paneId, state: seen.lane, inputReady: true });
   const store = new ArchitectureStore(join(directory, "architecture.json"), message => assert.fail(message));
   for (const repository of [REPOSITORY, BUNDLED]) store.record(repository, new Date(0).toISOString());
   const host = () => {
@@ -112,7 +127,7 @@ void test("one start answers before the lane runs, delivers the brief once, and 
   await settled();
   assert.deepEqual(seen.prompts, [`${onboardingBrief(REPOSITORY, undefined)}\nNo parent orchestrator`]);
   const payload = machine.dispatcher.payloads[machine.dispatcher.actions.indexOf("agent.start")];
-  assert.partialDeepStrictEqual(payload, { name: onboardingLaneName(REPOSITORY), expectedRepository: REPOSITORY });
+  assert.partialDeepStrictEqual(payload, { expectedRepository: REPOSITORY });
   assert.equal(await step(), "Lane waiting");
   seen.lane = "running";
   assert.equal(await step(), "Drafting map");
@@ -137,6 +152,25 @@ void test("of two starts at once one runs, and its claim refuses the next until 
   assert.deepEqual([await release(), await release()], [true, false]);
   assert.equal(await start(), "started");
   await settled();
+  assert.equal(seen.prompts.length, 2);
+});
+
+void test("a retry after a closed pull request starts while the first lane's pane is still open", options, async context => {
+  const { seen, start, step, row, settled } = await world(context);
+  await start();
+  await settled();
+  seen.pulls = { ...NO_PULLS, closed: pull(4) };
+  assert.equal(await start(), "started");
+  await settled();
+  assert.deepEqual([(await row()).startFailure, await step(), seen.prompts.length], [undefined, "Lane waiting", 2]);
+});
+
+void test("a machine whose Cairn is too old says to upgrade it", options, async context => {
+  const { seen, machine, start, row, settled } = await world(context);
+  seen.protocol = 60;
+  await start();
+  await settled();
+  assert.deepEqual([(await row()).startFailure, machine.dispatcher.actions], [{ code: "upgrade-needed", message: `Upgrade Cairn on ${MACHINE}` }, []]);
 });
 
 void test("a start made under the old name holds the repository under its new one", options, async context => {
@@ -185,7 +219,7 @@ void test("each refusal before the start reaches no machine", options, async con
 });
 
 void test("a failed start says why in fixed words until the next one", options, async context => {
-  const { seen, machine, start, row, settled, route } = await world(context);
+  const { seen, machine, start, row, settled, route, release } = await world(context);
   const gate = Promise.withResolvers<void>();
   seen.gate = gate.promise;
   await start();
@@ -195,11 +229,16 @@ void test("a failed start says why in fixed words until the next one", options, 
   gate.resolve();
   await settled();
   assert.deepEqual([(await row()).startFailure?.code, machine.dispatcher.actions], ["offer-changed", []]);
-  machine.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "launch-precondition-failed", cause: EXPECTED_REPOSITORY_REFUSALS.otherRepository } });
+  seen.startRefusal = EXPECTED_REPOSITORY_REFUSALS.otherRepository;
   assert.equal(await start(), "started");
   await settled();
   assert.deepEqual((await row()).startFailure, { code: "folder-refused", message: EXPECTED_REPOSITORY_REFUSALS.otherRepository });
   assert.deepEqual(seen.prompts, []);
+  seen.startRefusal = undefined;
+  await release();
+  await start();
+  await settled();
+  assert.deepEqual([(await row()).startFailure, seen.prompts.length], [undefined, 1]);
 });
 
 void test("the brief holds the contract's limits, and a placeholder without a value is an error", () => {
@@ -207,6 +246,8 @@ void test("the brief holds the contract's limits, and a placeholder without a va
   assert.ok(brief.startsWith(`Draft the architecture map of ${REPOSITORY} and`));
   assert.ok(brief.includes(`Limits: ${MAX_BOXES} boxes, ${MAX_CONNECTIONS} connections, ${MAX_POINTERS} pointers, ${MAP_FILE_LIMITS.pointerFiles} different files, ${MAP_FILE_LIMITS.fileBytes / 1024} KB per file, ${MAP_FILE_LIMITS.mapBytes / 1024} KB for the map.`));
   assert.ok(brief.includes(`\`details\` at most ${MAX_DETAILS_LENGTH}.`));
+  assert.ok(brief.includes(`push it to the remote branch \`${REPOSITORY_MAP_BRANCH}\``) && brief.includes(`Write one file, \`${REPOSITORY_MAP_FILE}\``));
+  assert.ok(brief.includes(`\`kind\` is one of ${CONNECTION_KINDS.join(", ")}.`));
   assert.doesNotMatch(brief, /\{\{|## Repair/u);
   assert.throws(() => fillBrief("{{known}} {{unknown}}", { known: 1 }), /no value for unknown/u);
 });
@@ -223,7 +264,8 @@ void test("an invalid map with no accepted copy starts a repair, with its reason
 });
 
 void test("a lane name is valid, differs between owners, and never reads as a leader's", () => {
-  const names = ["owner/repo", "other/repo", "owner/orch", "owner/my_orch.tools", "owner/the-director", `owner/${"long.".repeat(20)}`, "owner/___"].map(onboardingLaneName);
+  const names = ["owner/repo", "other/repo", "owner/orch", "owner/my_orch.tools", "owner/the-director", `owner/${"long.".repeat(20)}`, "owner/___"].map(name => onboardingLaneName(name, SESSION));
+  names.push(onboardingLaneName(REPOSITORY, "22222222-2222-4222-8222-222222222222"));
   assert.equal(new Set(names).size, names.length);
   for (const name of names) assert.deepEqual([isValidAgentName(name), roleForAgentName(name), name.endsWith("-director")], [true, "lane", false], name);
 });
