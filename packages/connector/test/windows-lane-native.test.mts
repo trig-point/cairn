@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,7 @@ import { configureGitHubWorktree, installGitHubLaneCommands } from "../src/githu
 import { installWindowsGitHubLauncher, writeWindowsLauncherManifest } from "../src/windows-gh-launcher.ts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
+import { removeScratch } from "./support/remove-scratch.mts";
 // The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
 const scratchBase = process.platform === "win32" ? realpathSync.native(tmpdir()) : tmpdir();
 
@@ -60,13 +61,13 @@ void test("native Windows runtime reads the pin and executes the installed node.
     await writeFile(pinPath, "0.0.0\n");
     assert.deepEqual(await runPinned("0.0.0"), { kind: "refused", requiredNodeVersion: "0.0.0" });
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await removeScratch(root);
   }
 });
 
 void test("the unpinned warning reports the version found on lane PATH", nativeWindows, async context => {
   const root = await mkdtemp(join(scratchBase, "cairn-node-path-"));
-  context.after(() => rm(root, { recursive: true, force: true }));
+  context.after(() => removeScratch(root));
   const repository = join(root, "repository");
   const bin = join(root, "bin");
   await mkdir(repository);
@@ -81,7 +82,7 @@ void test("the unpinned warning reports the version found on lane PATH", nativeW
 
 void test("native fixture Git leaves the pinned Node first even when Git ships a node.exe", nativeWindows, async context => {
   const root = await mkdtemp(join(scratchBase, "cairn-fixture-git-"));
-  context.after(() => rm(root, { recursive: true, force: true }));
+  context.after(() => removeScratch(root));
   const pinnedNode = join(root, "pinned");
   const nativeGit = join(root, "native-git");
   const where = join(process.env.SystemRoot!, "System32", "where.exe");
@@ -131,7 +132,7 @@ void test("concurrent Corepack setups keep the first admitted pnpm shim usable",
     if (local === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = local;
     server.close();
-    await rm(root, { recursive: true, force: true });
+    await removeScratch(root);
   });
   const installed = join(root, "Cairn", "tools", `node-v${process.versions.node}`);
   const dist = join(installed, "node_modules", "corepack", "dist");
@@ -191,4 +192,14 @@ void test("concurrent Corepack setups keep the first admitted pnpm shim usable",
     await second.result;
   }
   assert.deepEqual(await second.result, admitted);
+});
+
+void test("a cleanup that hits EBUSY names the holder and throws the first error", async context => {
+  const busy = Object.assign(new Error("resource busy"), { code: "EBUSY", path: "held.exe" });
+  const written = context.mock.method(process.stderr, "write", () => true);
+  await assert.rejects(removeScratch("root", () => Promise.reject(busy), path => Promise.resolve(`held by probe of ${path}`)), error => error === busy);
+  await assert.rejects(removeScratch("root", () => Promise.reject(busy), () => Promise.reject(new Error("refused"))), error => error === busy);
+  const lines = written.mock.calls.map(call => call.arguments[0]);
+  written.mock.restore();
+  assert.deepEqual(lines, ["EBUSY on held.exe: held by probe of held.exe\n", "EBUSY on held.exe: holder question failed: Error: refused\n"]);
 });

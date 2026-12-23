@@ -522,13 +522,13 @@ const noSources: UsageSnapshot["providers"] = {
 
 function usageReply(harness: FleetHelloHarness, nextFreshnessInMs: number | null): string {
   const request = JSON.parse(harness.sentPayloads.at(-1)!) as { type: string; requestId: string; version: number };
-  assert.deepEqual(request, { type: "usage.get", requestId: request.requestId, version: 1 });
+  assert.deepEqual(request, { type: "usage.get", requestId: request.requestId, version: 2 });
   assert.match(request.requestId, /^web-usage-/u);
   const snapshot: UsageSnapshot = {
-    version: 1, evaluatedAt: usageObservedAt, nextFreshnessInMs,
+    version: 2, evaluatedAt: usageObservedAt, nextFreshnessInMs,
     providers: nextFreshnessInMs === null ? noSources : {
       claude: { status: "fresh", observedAt: usageObservedAt, accounts: [{
-        provider: "claude", displayLabel: "Work", observedAt: usageObservedAt,
+        provider: "claude", displayLabel: "Work", observedAt: usageObservedAt, accountState: "active",
         fiveHour: { status: "available", percentUsed: 42, measuredAt: usageObservedAt, resetAt: null, stale: false },
         weekly: { status: "unavailable" },
       }] },
@@ -551,7 +551,7 @@ void test("a Usage page reply leaves the wake probe pending for its own snapshot
   assert.deepEqual(usage.read(), { kind: "ready", providers: noSources });
   context.mock.timers.tick(3_000);
   assert.notEqual(lastWakeRequest(fleet.harness), requestId, "the probe retries while awaiting its own reply");
-  const snapshot = { version: 1, evaluatedAt: usageObservedAt, nextFreshnessInMs: null, providers: noSources };
+  const snapshot = { version: 2, evaluatedAt: usageObservedAt, nextFreshnessInMs: null, providers: noSources };
   fleet.sockets[0]!.onmessage?.(new MessageEvent("message", {
     data: JSON.stringify({ type: "usage.snapshot", requestId, snapshot: JSON.stringify(snapshot) }),
   }));
@@ -566,7 +566,7 @@ void test("snapshot and error replies from an earlier wake probe cannot settle t
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const socket = fleet.sockets[0]!;
   const { usage } = fleet.harness.bridge;
-  const snapshot = { version: 1, evaluatedAt: usageObservedAt, nextFreshnessInMs: null, providers: noSources };
+  const snapshot = { version: 2, evaluatedAt: usageObservedAt, nextFreshnessInMs: null, providers: noSources };
   const deliver = (frame: object) => socket.onmessage?.(new MessageEvent("message", { data: JSON.stringify(frame) }));
 
   fleet.controller.recoverOnWake(fleet.harness.bridge.checkOnWake);

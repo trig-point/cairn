@@ -22,6 +22,8 @@ export type LinearSnapshot = Readonly<{
   registry: TrackerDriverRegistry;
   connections: TrackedWorkAccess["connections"];
   policies: ReadonlyMap<string, ConnectionPolicy>;
+  /** The organization of each Settings connection; a config connection names only its workspace. */
+  organizations: ReadonlyMap<string, string>;
 }>;
 
 export type DriverTuning = Omit<LinearDriverOptions, "connectionId" | "connection" | "keySource" | "quota">;
@@ -74,6 +76,7 @@ export function reconcileLinearConnections(input: Readonly<{
 }>): Readonly<{ snapshot: LinearSnapshot; diagnostics: readonly string[] }> {
   const entries: (readonly [string, LinearDriverConnection, LinearKeySource])[] = Object.entries(input.config)
     .map(([name, { tokenPath, ...connection }]) => [name, connection, keyFileSource(tokenPath)]);
+  const organizations = new Map<string, string>();
   const diagnostics: string[] = [];
   const settings = input.settings;
   if (settings !== undefined && settings.rows.length > 0) {
@@ -86,6 +89,7 @@ export function reconcileLinearConnections(input: Readonly<{
         diagnostics.push(`Linear connection ${row.name} from Settings is also in the host config, which is used instead.`);
       } else {
         entries.push([row.name, settingsConnection(row.workspace), vaultKeySource(settings.vault, row.name)]);
+        organizations.set(row.name, row.organizationId);
       }
     }
   }
@@ -96,6 +100,7 @@ export function reconcileLinearConnections(input: Readonly<{
       registry: new TrackerDriverRegistry(drivers),
       connections: entries.map(([connectionId, { workspace }]) => (workspace === undefined ? { connectionId } : { connectionId, workspace })),
       policies: new Map(entries.map(([connectionId, connection]) => [connectionId, connectionPolicy(connection)])),
+      organizations,
     },
     diagnostics,
   };

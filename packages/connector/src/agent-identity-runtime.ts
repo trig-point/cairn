@@ -5,12 +5,11 @@ import {
   deleteAgentIdentity,
   readAgentIdentities,
   recordAgentIdentity,
-  recordLaunchProcesses,
   recordSessionRotations,
   relaunchAgentIdentity,
   rewriteIdentityHints,
-  type IdentityHintUpdate,
-  type LaunchProcessUpdate,
+  type IdentityDecision,
+  type IdentityUpdate,
   type SessionRotation,
 } from "./agent-identities.ts";
 import type { AgentProcessReader } from "./agent-process-reader.ts";
@@ -22,8 +21,8 @@ import type { AgentIdentityPort } from "./actions/executor.ts";
 import type { UplinkTimer } from "./uplink/socket.ts";
 import type { codexAppServerFromConfig } from "./transcript/codex/app-server.ts";
 
-/** Persists store updates off the feed path, one write at a time, keeping only the newest batch. */
-export class IdentityHintWriter<Update = IdentityHintUpdate> {
+/** Persists store updates off the feed path, one write at a time. Waiting batches join, in order, so none is lost. */
+export class IdentityHintWriter<Update = IdentityUpdate | IdentityDecision> {
   readonly #rewrite: (updates: readonly Update[]) => Promise<void>;
   readonly #onDiagnostic: (message: string, error?: unknown) => void;
   #writing: Promise<void> | undefined;
@@ -37,8 +36,12 @@ export class IdentityHintWriter<Update = IdentityHintUpdate> {
     this.#onDiagnostic = onDiagnostic;
   }
 
+  public get busy(): boolean {
+    return this.#writing !== undefined;
+  }
+
   public write(updates: readonly Update[]): void {
-    this.#next = updates;
+    this.#next = [...(this.#next ?? []), ...updates];
     this.#writing ??= this.#drain().finally(() => {
       this.#writing = undefined;
     });
@@ -71,7 +74,6 @@ export type ConnectorAgentIdentities = Readonly<{
   /** Absent, the Bypass mark follows the launch session alone and a new session is never followed, as when a process cannot be read. */
   processes?: Readonly<{
     reader: AgentProcessReader;
-    writer: IdentityHintWriter<LaunchProcessUpdate>;
     rotations: IdentityHintWriter<SessionRotation>;
   }>;
 }>;
@@ -94,10 +96,6 @@ export function createAgentIdentities(options: Readonly<{
     ...(options.processReader === undefined ? {} : {
       processes: {
         reader: options.processReader,
-        writer: new IdentityHintWriter<LaunchProcessUpdate>(
-          async (updates) => await recordLaunchProcesses(options.path, updates),
-          options.onDiagnostic,
-        ),
         rotations: new IdentityHintWriter<SessionRotation>(
           async (updates) => await recordSessionRotations(options.path, updates),
           options.onDiagnostic,

@@ -6,6 +6,7 @@ import { readProtectedText } from "./admission-files.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { readInstallRecord } from "./host-install-record.ts";
 import { observeGatewayFeed } from "./host-install-readiness.ts";
+import { configuredCodexGatewayImage } from "./gateway-docker-endpoint.ts";
 import { inspectGatewayBalancer, terminalLoginPrompt } from "./model-gateway-install.ts";
 import { checkLocalSetupGateway, checkMemberSetupGateway } from "./setup-gateway.ts";
 import type { ModelGatewayDockerAdapter, ModelGatewayRuntime } from "./model-gateway-runtime.ts";
@@ -49,9 +50,10 @@ export async function checkSetupGateway(context: SetupDockerContext, request: Ho
     const nodeId = context.answers.destination.modelGatewayMachine;
     if (nodeId === null) return { state: "conflicting", reason: "No gateway was selected." };
     const selection = { nodeId, balancers: context.answers.gatewayKinds };
+    const codexGatewayImage = configuredCodexGatewayImage(context.environment);
     if (nodeId === request.nodeId) return await checkLocalSetupGateway({ selection, record: record.modelGateway,
       installedHost: { state: "done-and-ours" }, signal,
-      inspect: (_gateway, balancer) => inspectGatewayBalancer({ ...setupGatewayTools(context, signal), stateDirectory: paths.cairnState, record, balancer, signal, ...(print === undefined ? {} : { print }) }),
+      inspect: (_gateway, balancer) => inspectGatewayBalancer({ ...setupGatewayTools(context, signal), codexGatewayImage, stateDirectory: paths.cairnState, record, balancer, signal, ...(print === undefined ? {} : { print }) }),
     });
     const text = await readProtectedText(paths.configPath, { platform: context.platform });
     if (text === undefined) return { state: "unknown", reason: "Cannot read the host configuration." };

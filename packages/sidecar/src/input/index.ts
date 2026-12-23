@@ -45,6 +45,7 @@ import { codexPasteMarker, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
 import { readComposer } from "@cairn/connector";
 import { claudeFooterIndex } from "../claude-footer.ts";
+import type { SentImageRow, SentImageStore } from "../sent-images.ts";
 import { PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
 import {
   LeaseRegistry,
@@ -405,14 +406,17 @@ function pendingOutcome(text: PromptTextObservation | undefined): PromptStartOut
 
 export type PromptSenderRecorder = Readonly<{
   mintDeliveryId(): string;
-  recordDelivery(record: Readonly<{ deliveryId: string; nodeId: string; sessionId: string; sender: PromptSender }>): boolean;
+  recordDelivery(record: Readonly<{ deliveryId: string; nodeId: string; sessionId: string; sender: PromptSender; images?: readonly SentImageRow[] | undefined }>): boolean;
   deleteDelivery(deliveryId: string): void;
 }>;
+
+type SavedImages = Readonly<{ deliveryId: string; images: readonly SentImageRow[] }>;
 
 export interface SessionInputHandlerOptions {
   readonly questionNeedsOpen?: (nodeId: string, sessionId: string, agentId?: string) => boolean;
   readonly onFollowUpWritten?: (nodeId: string, occurrenceId: string, startedAfterWrite?: boolean) => void;
   readonly promptSender?: PromptSenderRecorder | undefined;
+  readonly sentImages?: Pick<SentImageStore, "save" | "settle" | "discard"> | undefined;
   readonly leases: LeaseRegistry;
   readonly locator: SessionLocator;
   readonly isConnectedFor?: (nodeId: string) => boolean;
@@ -892,6 +896,7 @@ export class SessionInputHandler {
   readonly #questionNeedsOpen: SessionInputHandlerOptions["questionNeedsOpen"];
   readonly #onFollowUpWritten: SessionInputHandlerOptions["onFollowUpWritten"];
   readonly #promptSender: PromptSenderRecorder | undefined;
+  readonly #sentImages: SessionInputHandlerOptions["sentImages"];
   readonly #leases: LeaseRegistry;
   readonly #locator: SessionLocator;
   readonly #isConnectedFor: ((nodeId: string) => boolean) | undefined;
@@ -917,6 +922,7 @@ export class SessionInputHandler {
     this.#questionNeedsOpen = options.questionNeedsOpen;
     this.#onFollowUpWritten = options.onFollowUpWritten;
     this.#promptSender = options.promptSender;
+    this.#sentImages = options.sentImages;
     assertPositiveFinite(options.deliveryTimeoutMs, "deliveryTimeoutMs");
     assertPositiveFinite(options.pollIntervalMs, "pollIntervalMs");
     assertPositiveInteger(options.observationLines, "observationLines");
@@ -1860,6 +1866,7 @@ export class SessionInputHandler {
     message: SessionPromptMessage,
     origin: InputOrigin | undefined,
     sender: PromptSender | undefined,
+    saved: SavedImages | undefined,
   ): Readonly<{ deliveredPrompt: string; deliveryId?: string }> {
     const effectiveSender: PromptSender | undefined = sender
       ?? (origin === "operator" ? { kind: "operator", via: "web" } : undefined);
@@ -1867,14 +1874,24 @@ export class SessionInputHandler {
       return { deliveredPrompt: message.prompt };
     }
     try {
-      const deliveryId = this.#promptSender.mintDeliveryId();
-      if (this.#promptSender.recordDelivery({ deliveryId, nodeId: message.nodeId, sessionId: message.sessionId, sender: effectiveSender })) {
+      const deliveryId = saved?.deliveryId ?? this.#promptSender.mintDeliveryId();
+      if (this.#promptSender.recordDelivery({ deliveryId, nodeId: message.nodeId, sessionId: message.sessionId, sender: effectiveSender, images: saved?.images })) {
         return { deliveredPrompt: prependPromptSenderLine(message.prompt, effectiveSender, deliveryId), deliveryId };
       }
     } catch {
       // Best-effort sender recording: deliver the prompt unverified if the store fails.
     }
     return { deliveredPrompt: message.prompt };
+  }
+
+  /** Saves the images of the operator's own prompt from the page; images from asks, lanes and automations are never kept. */
+  async #saveSentImages(
+    message: SessionPromptMessage, attachments: readonly EncodedPromptAttachment[], origin: InputOrigin | undefined, sender: PromptSender | undefined,
+  ): Promise<SavedImages | undefined> {
+    if (origin !== "operator" || sender?.kind !== "operator" || sender.via !== "web"
+      || this.#promptSender === undefined || this.#sentImages === undefined) return undefined;
+    const deliveryId = this.#promptSender.mintDeliveryId();
+    return { deliveryId, images: await this.#sentImages.save(deliveryId, message.nodeId, attachments) };
   }
 
   #deleteRecordedDelivery(deliveryId: string | undefined): void {
@@ -1908,12 +1925,14 @@ export class SessionInputHandler {
       this.#supersedePredecessors(tracked);
     };
     let recordedDeliveryId: string | undefined;
+    let saved: SavedImages | undefined;
     try {
+      if (message.attachments !== undefined) saved = await this.#saveSentImages(message, message.attachments, admission.origin, sender);
       const writeIssuedAt = this.#now();
       watch.markWriteIssued();
       try {
         onPromptWriteIssued?.();
-        const stamped = this.#stampPrompt(message, admission.origin, sender);
+        const stamped = this.#stampPrompt(message, admission.origin, sender, saved);
         recordedDeliveryId = stamped.deliveryId;
         await this.#port.submitPrompt(
           message.nodeId,
@@ -1940,8 +1959,11 @@ export class SessionInputHandler {
         if (provesNothingTyped(failure)) {
           onPromptNotTyped?.(failure.composerBusy === true);
         }
-        if (provesNothingTyped(failure) || failure instanceof PromptAttachmentRefusal || admissionVerdictFromFailure(failure) !== undefined) {
+        // An image refusal is proven before typing unless it says the delivery is unconfirmed, which a held prompt does too.
+        const refusedBeforeTyping = failure instanceof PromptAttachmentRefusal && failure.routerCode !== "delivery-unconfirmed";
+        if (provesNothingTyped(failure) || refusedBeforeTyping || admissionVerdictFromFailure(failure) !== undefined) {
           this.#deleteRecordedDelivery(recordedDeliveryId);
+          recordedDeliveryId = undefined;
         }
         if (failure instanceof PromptAttachmentRefusal) {
           return createError(message.requestId, failure.routerCode, failure.message);
@@ -1991,6 +2013,10 @@ export class SessionInputHandler {
         ...((outcome.note ?? baselineNote) === undefined ? {} : { deliveryNote: outcome.note ?? baselineNote }),
       });
     } finally {
+      if (saved !== undefined) {
+        this.#sentImages?.settle(saved.deliveryId);
+        if (recordedDeliveryId === undefined) this.#sentImages?.discard(saved.deliveryId);
+      }
       this.#stopPromptWatch(watch);
     }
   }

@@ -6,11 +6,11 @@ import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rea
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { GITHUB_HOST, SETUP_CLOUDFLARE_API, SOURCE_REVISION_FILE_NAME, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config.ts";
+import { SETUP_CLOUDFLARE_API, SOURCE_REVISION_FILE_NAME, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config.ts";
 import { BUILD_CAPABILITIES_FILE } from "../packages/contract/src/release-build.ts";
 import { HOST_INSTALL_BUILT_FILES } from "../packages/contract/src/install-config.ts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
-import { REPOSITORY, TAG_PREFIX, archiveName, isRepositoryName, bootstrapName, bootstrapKeys, checksumLine, publicKeys } from "./archive-names.mts";
+import { TAG_PREFIX, archiveName, bootstrapName, bootstrapKeys, bootstrapDownloads, checksumLine, publicKeys } from "./archive-names.mts";
 import { stageBootstrap } from "./archive-bootstrap.mts";
 import { confirmedPageReleases, type PublicRelease } from "./deploy-release.mts";
 import { isMainModule } from "./main-module.mts";
@@ -156,7 +156,26 @@ function symlinksUnder(directory: string): string[] {
   return found;
 }
 
-export function stampBuildCapabilities(stage: string, commit: string): void {
+/** `git rev-list --count` as a full clone gives it. Undefined off main: the fleet page compares counts, which order only main's commits. */
+export function commitCount(checkout: string, commit: string, runGit = (args: readonly string[]) => run("git", args, checkout)): number | undefined {
+  const git = (...args: string[]) => runGit(args).trim();
+  const shallow = () => git("rev-parse", "--is-shallow-repository") !== "false";
+  try {
+    // The archive job's clone is shallow and counts 1. With --filter=tree:0, git 2.56 crashes here once main has moved past the commit.
+    if (shallow()) git("fetch", "--quiet", "--unshallow", "--filter=blob:none", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main");
+    if (git("rev-list", "--count", `origin/main..${commit}`, "--") !== "0") {
+      process.stderr.write(`${commit} is not on main, so the archive carries no commit count\n`);
+      return undefined;
+    }
+    const count = Number(git("rev-list", "--count", commit, "--"));
+    if (!shallow() && Number.isSafeInteger(count) && count > 0) return count;
+  } catch (error) {
+    throw new Error(`Cannot count the commits of ${commit}: full history is unavailable`, { cause: error });
+  }
+  throw new Error(`Cannot count the commits of ${commit}: the clone is still shallow or the count is empty`);
+}
+
+export function stampBuildCapabilities(stage: string, commit: string, count: number | undefined): void {
   const manifest = run(process.execPath, ["--input-type=module", "-e", `
     import { supportsRevocationStateVersion } from "@cairn/contract/fleet-revocation";
     import { PROTOCOL_VERSION_MIN, PROTOCOL_VERSION_MAX } from "@cairn/contract/protocol";
@@ -170,8 +189,9 @@ export function stampBuildCapabilities(stage: string, commit: string): void {
       browserProtocol: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
       connectorProtocol: { min: CONNECTOR_PROTOCOL_VERSION_MIN, max: CONNECTOR_PROTOCOL_VERSION },
       trackedWorkStoreVersion: SCHEMA_VERSION,
+      commitCount: process.argv[2] === undefined ? undefined : Number(process.argv[2]),
     }));
-  `, commit], stage);
+  `, commit, ...(count === undefined ? [] : [String(count)])], stage);
   if (manifest.length === 0) throw new Error("Archive build capabilities could not be verified");
   writeFileSync(join(stage, BUILD_CAPABILITIES_FILE), manifest);
 }
@@ -181,6 +201,7 @@ export function buildArchive(checkout: string, commit: string, out: string): { a
   const name = archiveName(commit);
   const root = name.replace(/\.tar\.gz$/u, "");
   const stage = join(out, root);
+  const count = commitCount(checkout, commit);
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
   // A hoisted, injected deploy installs from the lockfile and copies workspace packages as real folders,
@@ -225,7 +246,7 @@ export function buildArchive(checkout: string, commit: string, out: string): { a
   // Verify the tree runs with only node on PATH (no pnpm, no checkout tools).
   const version = run(process.execPath, [join(stage, "packages", "cli", "dist", "bin.js"), "--version"], stage, { PATH: dirname(process.execPath) }).trim();
   if (version !== `cairn ${commit}`) throw new Error(`Archive CLI reported "${version}", expected "cairn ${commit}"`);
-  stampBuildCapabilities(stage, commit);
+  stampBuildCapabilities(stage, commit, count);
   run(process.execPath, ["--input-type=module", "-e", 'import { inspectAgentEnvironment } from "@cairn/agent-environment"; const { node } = inspectAgentEnvironment({ environment: process.env, repositoryRoot: process.cwd(), runningNodeVersion: process.versions.node }); if (node.status !== "matches") throw new Error(JSON.stringify(node));'], stage, { PATH: dirname(process.execPath) });
   const archive = join(out, name);
   run("tar", ["-czf", archive, "-C", out, root], out);
@@ -580,16 +601,6 @@ export async function deployPage(
 }
 
 const USAGE = "Usage: build-archive.mts pack | pack-bootstrap --commit <sha> --out <dir> | prune --repo <owner/name> [--keep <n>] | publish-public --commit <sha> --dir <dir> | deploy-page --commit <sha> --repo <owner/name>";
-
-export function bootstrapDownloads(environment: NodeJS.ProcessEnv): { url: string; source: string } {
-  const repository = environment.GITHUB_REPOSITORY ?? REPOSITORY;
-  if (!isRepositoryName(repository)) {
-    throw new Error("GITHUB_REPOSITORY must be owner/name");
-  }
-  const host = environment.CAIRN_DOWNLOADS_HOST;
-  if (host) return { url: `https://${host}`, source: host };
-  return { url: `https://${GITHUB_HOST}/${repository}/releases/download`, source: `GitHub Releases for ${repository}` };
-}
 
 const readbackNonce = () => `${process.env.GITHUB_RUN_ID ?? Date.now()}-${process.env.GITHUB_RUN_ATTEMPT ?? 1}`;
 

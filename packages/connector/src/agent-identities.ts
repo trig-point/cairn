@@ -1,15 +1,14 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { readFileSync, statSync } from "node:fs";
+import { mkdir, readFile } from "node:fs/promises";
+import { readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
-import { createReplacingCommit, type ReplacingCommitOptions } from "@cairn/contract/config-writer";
+import { retryWindowsFileReplace, type ReplacingCommitOptions } from "@cairn/contract/config-writer";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
 import { acquireRosterKernelLock } from "./dispatch-roster-kernel-lock.ts";
 import { githubRepositoryOwner } from "./github-git-relay.ts";
-import { writeFileDurably } from "./durable-write.ts";
+import { SYSTEM_DURABLE_WRITE_OPERATIONS, writeFileDurably } from "./durable-write.ts";
 
 /** The file beside the dispatch roster that holds each web spawn's Cairn agent ID (CAI-2034). */
 export const AGENT_IDENTITIES_FILE_NAME = "agent-identities.json";
@@ -55,7 +54,20 @@ export type AgentIdentityRecord = Readonly<{
   githubRepo?: string;
   /** The current launch checked githubRepo; if absent, only the resume check reads it. */
   githubRepoVerified?: true;
+  /** The agent was running in this folder, and complete lists have not shown it gone since. */
+  attached?: AttachedMark;
 }>;
+
+type AttachedMark = Readonly<{
+  cwd: string;
+  /** Mid-turn as of the last complete list. */
+  working?: boolean;
+  /** Its terminal listed another session that the record did not follow. */
+  otherSession?: true;
+}>;
+
+/** A null mark removes it. */
+export type AttachmentUpdate = Readonly<{ cairnAgentId: string; attached: AttachedMark | null }>;
 
 /** A pid alone can be reused; with its start time it names one process. */
 export type ProcessIdentity = Readonly<{ pid: number; startedAtMs: number }>;
@@ -94,6 +106,16 @@ export type IdentityHintUpdate = Readonly<{
   lastBoundTerminalId: string;
   lastBoundPaneId: string;
   lastName?: string;
+}>;
+
+export type IdentityUpdate = IdentityHintUpdate | LaunchProcessUpdate | AttachmentUpdate;
+
+/** What one complete list changes, worked out from the records read under the store's lock. */
+export type IdentityDecision = (records: readonly AgentIdentityRecord[]) => readonly IdentityUpdate[];
+
+/** How the store's rename is retried on Windows; a test replaces the rename and the wait. */
+export type StoreReplaceOptions = Pick<ReplacingCommitOptions, "platform" | "wait"> & Readonly<{
+  renameFile?: (fromPath: string, toPath: string) => void;
 }>;
 
 type StoredRecord = Omit<AgentIdentityRecord, "cairnAgentId">;
@@ -176,7 +198,7 @@ export async function recordAgentIdentity(
     return true;
   }, (reason) => {
     outcome = { kind: "store-unreadable", reason };
-  }, record.codexProfileDigest !== undefined);
+  });
   return outcome;
 }
 
@@ -216,7 +238,7 @@ export async function registerAgentIdentity(
     if (records.has(candidate.cairnAgentId)) throw new Error("Cairn ID already exists.");
     records.set(candidate.cairnAgentId, storedOf(candidate));
     return true;
-  }, reason => { throw new Error(`Identity store is unreadable (${reason}).`); }, false, createReplacingCommit());
+  }, reason => { throw new Error(`Identity store is unreadable (${reason}).`); });
   return registered;
 }
 
@@ -272,11 +294,9 @@ function launchFieldsOf(record: StoredRecord): LaunchFields {
 export async function relaunchAgentIdentity(
   identitiesPath: string,
   request: RelaunchIdentityRequest,
-  replaceOptions?: Pick<ReplacingCommitOptions, "renameFile" | "wait">,
+  replaceOptions?: StoreReplaceOptions,
 ): Promise<RelaunchIdentityOutcome> {
   let outcome: RelaunchIdentityOutcome = { kind: "changed" };
-  // On Windows even another reader in this process can block replacement.
-  const replaceFile = createReplacingCommit(replaceOptions);
   await mutateAgentIdentities(identitiesPath, (records) => {
     const current = records.get(request.cairnAgentId);
     if (current === undefined
@@ -291,7 +311,7 @@ export async function relaunchAgentIdentity(
     return true;
   }, (reason) => {
     outcome = { kind: "store-unreadable", reason };
-  }, false, replaceFile);
+  }, replaceOptions);
   return outcome;
 }
 
@@ -302,30 +322,8 @@ export async function deleteAgentIdentity(identitiesPath: string, cairnAgentId: 
     if (records.get(cairnAgentId)?.launchId !== expectedLaunchId) return false;
     deleted = records.delete(cairnAgentId);
     return deleted;
-  }, (reason) => { if (expectedLaunchId !== undefined) throw new Error(reason); }, false, createReplacingCommit());
+  }, (reason) => { if (expectedLaunchId !== undefined) throw new Error(reason); });
   return deleted;
-}
-
-/** Writes each record's launch process once; a record that has one, has gone or was relaunched since the read is skipped. */
-export async function recordLaunchProcesses(
-  identitiesPath: string,
-  updates: readonly LaunchProcessUpdate[],
-): Promise<void> {
-  await mutateAgentIdentities(identitiesPath, (records) => {
-    let changed = false;
-    for (const update of updates) {
-      const current = records.get(update.cairnAgentId);
-      if (current === undefined || current.launchProcess !== undefined
-        || current.launchId !== update.launchId
-        || current.launchTerminalId !== update.launchTerminalId
-        || !sameProviderTuple(current.tuple, update.tuple)) {
-        continue;
-      }
-      records.set(update.cairnAgentId, { ...current, launchProcess: { ...update.launchProcess } });
-      changed = true;
-    }
-    return changed;
-  }, () => undefined);
 }
 
 /**
@@ -337,7 +335,6 @@ export async function recordSessionRotations(
   identitiesPath: string,
   updates: readonly SessionRotation[],
 ): Promise<void> {
-  const replaceFile = createReplacingCommit();
   await mutateAgentIdentities(identitiesPath, (records) => {
     let changed = false;
     for (const update of updates) {
@@ -356,43 +353,68 @@ export async function recordSessionRotations(
       changed = true;
     }
     return changed;
-  }, () => undefined, false, replaceFile);
+  }, () => undefined);
 }
 
-/** Rewrites display hints; a record that has gone or a store that has turned unreadable is skipped. */
+/**
+ * Applies updates and decisions in order, in one write, each decision on the records as the entries before it left
+ * them. A record that has gone or an unreadable store is skipped, and nothing is written when no entry changes a record.
+ */
 export async function rewriteIdentityHints(
   identitiesPath: string,
-  updates: readonly IdentityHintUpdate[],
+  updates: readonly (IdentityUpdate | IdentityDecision)[],
 ): Promise<void> {
   await mutateAgentIdentities(identitiesPath, (records) => {
     let changed = false;
-    for (const update of updates) {
-      const current = records.get(update.cairnAgentId);
-      if (current === undefined) {
-        continue;
+    for (const entry of updates) {
+      const decided = typeof entry === "function"
+        ? entry([...records].map(([cairnAgentId, stored]) => ({ cairnAgentId, ...stored })))
+        : [entry];
+      for (const update of decided) {
+        const current = records.get(update.cairnAgentId);
+        const next = current === undefined ? undefined : updatedRecord(current, update);
+        if (next === undefined || JSON.stringify(next) === JSON.stringify(current)) {
+          continue;
+        }
+        records.set(update.cairnAgentId, next);
+        changed = true;
       }
-      records.set(update.cairnAgentId, {
-        ...current,
-        lastBoundTerminalId: update.lastBoundTerminalId,
-        lastBoundPaneId: update.lastBoundPaneId,
-        ...(update.lastName === undefined ? {} : { lastName: update.lastName }),
-      });
-      changed = true;
     }
     return changed;
   }, () => undefined);
+}
+
+/** A launch process is written once, and not to a record that was relaunched since it was read. */
+function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRecord | undefined {
+  if ("launchProcess" in update) {
+    const stale = current.launchProcess !== undefined
+      || current.launchId !== update.launchId
+      || current.launchTerminalId !== update.launchTerminalId
+      || !sameProviderTuple(current.tuple, update.tuple);
+    return stale ? undefined : { ...current, launchProcess: { ...update.launchProcess } };
+  }
+  if ("attached" in update) {
+    if (update.attached !== null) return { ...current, attached: { ...update.attached } };
+    const unmarked = { ...current };
+    delete (unmarked as { attached?: AttachedMark }).attached;
+    return unmarked;
+  }
+  return {
+    ...current,
+    lastBoundTerminalId: update.lastBoundTerminalId,
+    lastBoundPaneId: update.lastBoundPaneId,
+    ...(update.lastName === undefined ? {} : { lastName: update.lastName }),
+  };
 }
 
 async function mutateAgentIdentities(
   identitiesPath: string,
   mutation: (records: Map<string, StoredRecord>) => boolean,
   onUnreadable: (reason: string) => void,
-  durable = false,
-  replaceFile: (source: string, target: string) => Promise<void> = rename,
+  replaceOptions: StoreReplaceOptions = {},
 ): Promise<void> {
   await mkdir(dirname(identitiesPath), { recursive: true });
   const lock = await acquireRosterKernelLock(agentIdentitiesLockPath(identitiesPath));
-  let temporaryPath: string | undefined;
   try {
     const read = await readAgentIdentities(identitiesPath);
     if (read.kind === "unreadable") {
@@ -404,24 +426,29 @@ async function mutateAgentIdentities(
       return;
     }
     const contents = { version: 1, records: Object.fromEntries(records) };
-    if (durable) {
-      const result = writeFileDurably(identitiesPath, `${JSON.stringify(contents, null, 2)}\n`, 0o600);
-      if (!result.written) throw new Error(result.error);
-      return;
-    }
-    temporaryPath = `${identitiesPath}.${String(process.pid)}.${randomUUID()}.tmp`;
-    await writeFile(temporaryPath, `${JSON.stringify(contents, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-    await replaceFile(temporaryPath, identitiesPath);
-    temporaryPath = undefined;
+    await writeStore(identitiesPath, `${JSON.stringify(contents, null, 2)}\n`, replaceOptions);
   } finally {
-    try {
-      if (temporaryPath !== undefined) {
-        await unlink(temporaryPath).catch(() => undefined);
-      }
-    } finally {
-      await lock.release();
-    }
+    await lock.release();
   }
+}
+
+/**
+ * Flushed to disk, because one damaged record makes the whole store unreadable. On Windows even a
+ * reader in this process can block the rename, so a transient refusal writes again.
+ */
+async function writeStore(path: string, contents: string, options: StoreReplaceOptions): Promise<void> {
+  const renameFile = options.renameFile ?? renameSync;
+  await retryWindowsFileReplace(() => {
+    let renameError: Error | undefined;
+    const result = writeFileDurably(path, contents, 0o600, {
+      ...SYSTEM_DURABLE_WRITE_OPERATIONS,
+      rename: (from, to) => {
+        try { renameFile(from, to); } catch (error: unknown) { renameError = error as Error; throw error; }
+      },
+    });
+    // The retry reads the error code, which the durable write's own message does not keep.
+    return result.written ? Promise.resolve() : Promise.reject(renameError ?? new Error(result.error));
+  }, options);
 }
 
 type FileIdentity = Readonly<{ inode: number; size: number; mtimeMs: number }>;
@@ -569,7 +596,19 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
     ...(value.permissionMode === undefined ? {} : { permissionMode: "bypass" as const }),
     ...sessionFields,
     ...(value.githubRepoVerified === true ? { githubRepoVerified: true as const } : {}),
+    ...storedAttached(value),
   };
+}
+
+/** A malformed mark is dropped alone; the next complete list writes it again. */
+function storedAttached(value: Record<string, unknown>): Pick<AgentIdentityRecord, "attached"> {
+  const { attached } = value;
+  if (!isRecord(attached) || !isText(attached.cwd)) return {};
+  return { attached: {
+    cwd: attached.cwd,
+    ...(typeof attached.working === "boolean" ? { working: attached.working } : {}),
+    ...(attached.otherSession === true ? { otherSession: true as const } : {}),
+  } };
 }
 
 export function parseProcessIdentity(value: unknown): ProcessIdentity | undefined {

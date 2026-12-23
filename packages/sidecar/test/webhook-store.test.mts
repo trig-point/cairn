@@ -70,6 +70,18 @@ void test("a receipt and its project work survive a restart together, or neither
     assert.equal(store.accept(delivery("event-1"), NOW), "accepted");
   });
 
+  await context.test("a served read removes only the signal it began after, and a project that still waits goes behind the others", () => {
+    const store = open(join(directory, `store-${files += 1}.sqlite`));
+    const signal = (externalId: string) => assert.equal(store.accept({ ...delivery(`${externalId}-${files += 1}`), hints: [{ projectRef: { connectionId: "linear-work", externalId }, forcedIssueIds: [] }] }, NOW), "accepted");
+    const waiting = () => store.pending().map(({ projectRef: { externalId }, generation }) => `${externalId} ${generation}`);
+    for (const externalId of ["c", "b", "a"]) signal(externalId);
+    const [first, second] = store.pending();
+    signal("c");
+    assert.deepEqual([store.settle(first!, true), waiting()], [true, ["b 1", "a 1", "c 2"]]);
+    assert.deepEqual([store.settle(second!, false), waiting()], [true, ["a 1", "c 2", "b 1"]]);
+    assert.deepEqual([store.settle(second!, true), waiting()], [true, ["a 1", "c 2"]]);
+  });
+
   await context.test("work over a project's forced-issue bound is refused whole, receipt included", () => {
     const store = open(join(directory, `store-${files += 1}.sqlite`));
     const tooMany = [...Array(WEBHOOK_STORE_LIMITS.forcedIssuesPerProject + 1).keys()].map((index) => `issue-${index}`);

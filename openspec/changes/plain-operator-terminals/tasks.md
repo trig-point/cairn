@@ -49,11 +49,11 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
   Landed in #285, merged as `3fedc0eaf`.
 - [x] 3.9 CAI-6597 An agent posts an ask's command with the CLI, and an ask's run names its terminal to the operator
   Landed in #294, merged as `39abe9757`.
-- [ ] 3.10 CAI-6598 The card of an Operator Ask shows the running terminal in place
+- [x] 3.10 CAI-6598 The card of an Operator Ask shows the running terminal in place
   Tests: the card shows the terminal only while a run is going; the end of a run replaces it; the terminal page keeps its behavior.
 - [ ] 3.11 CAI-6533 A second press of Open terminal after a lost answer does not open a second terminal
   Waits for its trigger: duplicate terminals show up in the Terminals list.
-- [ ] 3.12 CAI-6614 On a phone, a finger swipe in a terminal scrolls back through older output, on the agent page too
+- [x] 3.12 CAI-6614 On a phone, a finger swipe in a terminal scrolls back through older output, on the agent page too
   Tests: a swipe down asks for older rows once and scrolls; a tap asks for none; a swipe on a plain terminal's page does the same; the wheel keeps its behavior.
 - [x] 3.13 CAI-6636 Run on an ask's card waits for a shell that is still starting, instead of ending as "The shell was busy"
   Tests: a shell that turns busy once while it starts still gets the command, once; a shell that stays busy is refused as today.
@@ -61,10 +61,12 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
   Tests: Enter sends a return on both pages; the bar and the last line stay above the keyboard when the page shrinks with it and when it does not; the rail and header stay reachable on a wide touch screen.
 - [ ] 3.15 CAI-6651 Text typed or pasted just before the operator leaves a page is delivered or named as lost
   Waits for its trigger: one report by the operator, or one seen case, of text that never arrived. The sidecar skips input that still waits when the browser's connection closes, on the agent page too.
-- [ ] 3.16 CAI-6682 The terminal's page and an ask's card can share one terminal panel, with no change to the page
+- [x] 3.16 CAI-6682 The terminal's page and an ask's card can share one terminal panel, with no change to the page
   Tests: none new; the existing cases of the terminal page prove the move.
 - [x] 3.17 CAI-6688 Flake: the web test "the key bar stays above an open keyboard" still times out sometimes
   Tests: the same test waits on something the page shows.
+- [x] 3.18 CAI-6753 Flake: the ask-reply test "a terminal that mounts under an open reply keyboard" sees 3 scrolls instead of 1
+  Tests: the same test waits for the browser's own resize event before it moves the focus.
 
 ## Keel
 
@@ -98,7 +100,8 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
     { "task": "3.14", "ticket": "CAI-6640", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
     { "task": "3.15", "ticket": "CAI-6651", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
     { "task": "3.16", "ticket": "CAI-6682", "noPr": null, "dependsOn": ["3.12"], "complexity": "standard", "gate": "none" },
-    { "task": "3.17", "ticket": "CAI-6688", "noPr": null, "dependsOn": ["3.14"], "complexity": "standard", "gate": "none" }
+    { "task": "3.17", "ticket": "CAI-6688", "noPr": null, "dependsOn": ["3.14"], "complexity": "standard", "gate": "none" },
+    { "task": "3.18", "ticket": "CAI-6753", "noPr": null, "dependsOn": ["3.10"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

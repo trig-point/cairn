@@ -55,6 +55,39 @@ Cairn SHALL contact only the TeamClaude status and codex-lb account reads and th
 
 A successful inventory SHALL contain one row per account. Each row SHALL carry its provider, a safe dashboard label or an explicit missing-label state, and its last successful observation time. Each window SHALL carry percent used on the 0 to 100 scale, UTC reset time and upstream measurement time when supplied, or an explicit unavailable state without numeric values.
 
+Each row SHALL also carry one account state from a closed list. A row without it, or with a balancer's own status word, SHALL be refused.
+
+- `active`: signed in and not refused, as far as the balancer reported last. An account with used-up quota is active.
+- `sign-in-required`: the operator has to sign in again.
+- `refused`: the provider refused the account, its key or its billing, also for a temporary hold.
+- `off`: the operator took the account out of use. A cordoned account may finish its conversations.
+- `unknown`: the balancer reported something Cairn does not know.
+
+The state is what the balancer last saw. After a balancer restart, new tokens or the end of a hold, an account reads `active` until its next refused request. Cairn SHALL NOT guess past that.
+
+#### Scenario: An account needs a new sign-in
+
+- **WHEN** a balancer reports that an account's sign-in was rejected
+- **THEN** the row carries `sign-in-required` and the Usage page shows `Needs sign-in` under its label
+- **AND** the row carries the quota windows that the balancer still gives; a signed-out Codex account has none
+
+#### Scenario: An account is refused, turned off or unrecognized
+
+- **WHEN** a row's state is `refused`, `off` or `unknown`
+- **THEN** the Usage page shows `Access refused`, `Turned off` or `State unknown` under its label
+- **AND** an `active` row shows no such line
+
+#### Scenario: One balancer value is unrecognized
+
+- **WHEN** one account carries a status, error code or field value the connector does not know
+- **THEN** only that row is `unknown`
+- **AND** the connector logs the provider and the number of unknown rows when that number changes, never the value
+
+#### Scenario: A connector of another usage version
+
+- **WHEN** the connector and the plane speak different usage versions
+- **THEN** that connector's providers are unavailable with reason `incompatible`
+
 #### Scenario: Claude reports fractional consumption
 
 - **WHEN** TeamClaude returns an Anthropic account with valid 5-hour and weekly fractions used and epoch-millisecond reset times
@@ -148,6 +181,11 @@ The plane SHALL offer a read-only usage request to authenticated operators and a
 
 - **WHEN** all configured providers were read fresh and an account has an unavailable, stale or unknown-age window
 - **THEN** the CLI prints the snapshot with the window state and exits 0
+
+#### Scenario: An account is signed out
+
+- **WHEN** all configured providers were read fresh and an account's state is not `active`
+- **THEN** the CLI prints the snapshot with that state and exits 0
 
 #### Scenario: CLI inputs are malformed
 

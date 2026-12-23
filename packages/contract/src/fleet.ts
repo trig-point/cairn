@@ -71,6 +71,7 @@ export {
   MODEL_GATEWAY_CONTAINER_NAMES,
   MODEL_GATEWAY_IMAGES,
   gatewayKeyName,
+  isAcceptedGatewayImage,
   isGatewayKeyFingerprint,
   isGatewayKeyNodeId,
   managedGatewayKeyOwner,
@@ -138,6 +139,7 @@ export {
   CORPUS_WRITE_REFUSAL_REASONS,
   UPLINK_ACTION_NAMES,
   UPLINK_REFUSAL_CODES,
+  SIGN_IN_START_REFUSALS,
   type AgentSessionsListActionResult,
   CAIRN_AGENT_ID_PATTERN,
   type AgentIdentityRecordOutcome,
@@ -278,6 +280,7 @@ export {
   type FleetDefaults,
   type FleetSettings,
   isFleetRelayUrl,
+  isRefusalLastFolder,
 } from "./fleet/uplink-wire.ts";
 export * from "./fleet/review-seat-relay.ts";
 export {

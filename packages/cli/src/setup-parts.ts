@@ -22,8 +22,8 @@ export type PartStamp = () => Entry;
 type SetupPartStamp = () => Entry | Promise<Entry>;
 
 /** Prerequisites gate part invocations only, on an entry being present; its build is for diagnosis. The full check opens the app through the tunnel. */
-type Gated = RunnablePart | "check" | "machine-check";
-const NEEDS: Readonly<{ [Part in Gated]: readonly RunnablePart[] }> = { install: [], connect: ["install"], agents: ["install"], check: ["install", "connect", "agents"], "machine-check": ["install", "agents"] };
+type Gated = RunnablePart | "check";
+const NEEDS: Readonly<{ [Part in Gated]: readonly RunnablePart[] }> = { install: [], connect: ["install"], agents: ["install"], check: ["install", "connect", "agents"] };
 
 export function setupPartsPath(environment: ConfigEnvironment): string {
   return join(dirname(resolveSetupLockPath(environment)), "setup-parts.json");

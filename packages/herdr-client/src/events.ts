@@ -39,6 +39,38 @@ export function parseHerdrAgentAndPaneListResponses(
   });
 }
 
+export type ListedPane = Readonly<{ paneId: string; terminalId: string; cwd?: string; agent?: string; session?: DaemonAgentSession }>;
+
+/** Every pane of a pane.list response, or undefined if one lacks an ID: a partial list closes nothing. */
+export function parseHerdrListedPanes(input: unknown): readonly ListedPane[] | undefined {
+  const panes = asRecord(asRecord(input, "pane.list response").result, "pane.list result").panes;
+  if (!Array.isArray(panes)) return undefined;
+  const listed = panes.flatMap((value) => {
+    const pane = asOptionalRecord(value);
+    const paneId = pane?.pane_id;
+    const terminalId = pane?.terminal_id;
+    if (typeof paneId !== "string" || typeof terminalId !== "string") return [];
+    const cwd = readableText(pane?.cwd);
+    const agent = readableText(pane?.agent);
+    const session = readableSession(pane?.agent_session);
+    return [{ paneId, terminalId, ...(cwd === undefined ? {} : { cwd }), ...(agent === undefined ? {} : { agent }),
+      ...(session === undefined ? {} : { session }) }];
+  });
+  return listed.length === panes.length ? listed : undefined;
+}
+
+function readableText(input: unknown): string | undefined {
+  return typeof input === "string" && input.length > 0 ? input : undefined;
+}
+
+/** A pane fact that does not read is left out: throwing here would drop the machine's whole feed. */
+function readableSession(input: unknown): DaemonAgentSession | undefined {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return undefined;
+  const { source, agent, kind, value } = input as Record<string, unknown>;
+  if ([source, agent, kind].some((field) => readableText(field) === undefined) || typeof value !== "string") return undefined;
+  return parseAgentSession(input) ?? undefined;
+}
+
 export function parseHerdrFeedEvent(input: unknown): RawFeedEvent | undefined {
   const responseRecord = asRecord(input, "herdr feed message");
   const resultRecord = asOptionalRecord(responseRecord.result);

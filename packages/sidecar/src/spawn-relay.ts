@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { LANE_CANARY_FOLDER, LANE_CANARY_NAME, startOnlyFailure } from "@cairn/connector";
 import { isProfileSpawnRefusal, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS,
   type ConnectorAgentSpawnFrame, type SpawnRelayReply, type SpawnStartupReason as StartupReason,
-  type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
+  SIGN_IN_START_REFUSALS, type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
 import { checkSpawnProfile, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnErrorDetails,
@@ -118,7 +118,7 @@ function startupFinalLineClass(text: string): StartupShape["finalLineClass"] {
 }
 function unmatchedStartupShape(text: string): StartupShape {
   return {
-    lineCount: Math.min(text.length === 0 ? 0 : text.split(/\r?\n/u).length, 80),
+    lineCount: Math.min(text.length === 0 ? 0 : text.split(/\r?\n/u).length, STARTUP_SCREEN_LINES),
     finalLineClass: startupFinalLineClass(text),
     knownFragments: {
       claude: /claude/iu.test(text), codex: /codex/iu.test(text), welcome: /welcome/iu.test(text),
@@ -132,7 +132,9 @@ function isStartupShellPrompt(text: string): boolean {
   const lastLine = text.trimEnd().split("\n").at(-1);
   return lastLine !== undefined && /^(?:[\w.-]+@[\w.-]+(?:[ \t:]+[^\r\n]*)?[$%#]|[\w.-]+:[^\r\n]+\s[\w.-]+\$|PS [^\r\n]+>)\s*$/u.test(lastLine);
 }
-const startupClassifiers: readonly Readonly<{ code: StartupReason; matches: (text: string) => boolean }>[] = [
+/** How far back a start-up screen is read. */
+export const STARTUP_SCREEN_LINES = 80;
+export const startupClassifiers: readonly Readonly<{ code: StartupReason; matches: (text: string) => boolean }>[] = [
   { code: "hooks-review", matches: text => /hooks need review/iu.test(text) },
   { code: "custom-api-key", matches: text => /detected a custom api key/iu.test(text) && /use this (?:api )?key/iu.test(text) },
   { code: "folder-trust", matches: text => /trust (?:this folder|the files in this folder|this workspace)/iu.test(text) || /(?:trust|safety check)[\s\S]*yes, i trust this folder/iu.test(text) },
@@ -152,7 +154,8 @@ function startupTimedOut(cause: unknown, sent: boolean, timeout: AbortSignal, so
   return !sent && timeout.aborted && !source.aborted && !lease.aborted && cause instanceof Error && cause.message === "spawn-relay-feed-ended";
 }
 // Refused before any launch write, so the relay reports a refusal even when the pane's cleanup failed.
-const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch"]);
+const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "session-not-found"]);
+const MANAGED_SIGN_IN_REFUSALS: ReadonlySet<string> = new Set(SIGN_IN_START_REFUSALS);
 
 function relayRefusal(code: string, message: string, dispatch: string): SpawnRelayReply {
   return { relay: 1, outcome: "refused", code, message: relayErrorText(message, dispatch) };
@@ -327,7 +330,7 @@ export class SpawnRelay {
       ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, ...(ticket === undefined ? {} : { ticket }),
       keepOpen,
       // The spawn handler reports stale-fence only after the pane has read empty and closed, so the start can be offered again.
-      onStartRefused: code => { refusalCode = host !== undefined || CONFIRMED_START_REFUSALS.has(code) || code === "stale-fence" ? code : undefined; },
+      onStartRefused: code => { refusalCode = host !== undefined || CONFIRMED_START_REFUSALS.has(code) || MANAGED_SIGN_IN_REFUSALS.has(code) || code === "stale-fence" ? code : undefined; },
       ...host,
       admissionPayload, kickoffBytes: kickoffBytes(firstPrompt),
       ...(frame.kind === "muse" || frame.kind === "gemini" || resumeSessionId !== undefined ? { profile: null, ...relayProfileException(frame) } : {
@@ -471,7 +474,7 @@ export class SpawnRelay {
     try {
       // Fixed public fields keep pane contents and read errors out of diagnostics.
       const text = await Promise.race([
-        observer.readRecent(nodeId, paneId, 80),
+        observer.readRecent(nodeId, paneId, STARTUP_SCREEN_LINES),
         new Promise<never>((_resolve, reject) => {
           expired = () => { reject(new Error("pane-read-unavailable")); };
           deadline.addEventListener("abort", expired, { once: true });

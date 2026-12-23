@@ -4,6 +4,8 @@ import type { RawAgentSnapshot, RawCairnAgentIdStatus, RawFeedEvent } from "@cai
 import type {
   AgentIdentityRecord,
   AgentIdentityStoreRead,
+  AttachmentUpdate,
+  IdentityDecision,
   IdentityHintUpdate,
   LaunchProcessUpdate,
   ProcessIdentity,
@@ -271,20 +273,144 @@ function hintUpdates(
   return updates;
 }
 
+export type ListedPane = Readonly<{ paneId: string; terminalId: string }>;
+
+/** When each marked record's agent was first seen gone, by record ID. Never stored. */
+export type GoneSince = ReadonlyMap<string, number>;
+
+/** Holds the counts the last applied list left. A feed gap makes a new one, so older lists cannot touch it. */
+export type GoneCounts = { since: GoneSince };
+
+/** Everything ends within this in a shutdown or a power cut, so the mark survives one. */
+const ATTACHED_GONE_MS = 60_000;
+
+/** What the connector knows about one fresh complete list beyond its agents. */
+export type AttachmentView = Readonly<{ panes: readonly ListedPane[]; counts: GoneCounts; nowMs: number }>;
+
+/**
+ * The attached marks a complete list changes. A mark is set where the record is bound. It goes at
+ * once when another record binds on its pane, and after ATTACHED_GONE_MS with its agent gone.
+ * Until then it follows its terminal to a new pane ID and notes another session listed there.
+ */
+function attachmentUpdates(
+  agents: readonly RawAgentSnapshot[],
+  records: readonly AgentIdentityRecord[],
+  stamps: readonly AgentIdentityStamp[],
+  view: AttachmentView,
+  rotating: ReadonlySet<string>,
+): Readonly<{ updates: readonly (AttachmentUpdate | IdentityHintUpdate)[]; goneSince: GoneSince }> {
+  const bound = new Map(stamps.flatMap((entry, index) => {
+    const agent = agents[index];
+    return entry.cairnAgentId === null || agent === undefined ? [] : [[entry.cairnAgentId, agent] as const];
+  }));
+  const boundPanes = new Set([...bound.values()].map((agent) => agent.pane_id));
+  const updates: (AttachmentUpdate | IdentityHintUpdate)[] = [];
+  const goneSince = new Map<string, number>();
+  for (const record of records) {
+    const { cairnAgentId, attached } = record;
+    const agent = bound.get(cairnAgentId);
+    if (agent !== undefined) {
+      updates.push(...boundMark(record, agent));
+      continue;
+    }
+    if (attached === undefined) continue;
+    const paneId = view.panes.find((pane) => pane.terminalId === record.lastBoundTerminalId)?.paneId;
+    const lastBoundPaneId = paneId ?? record.lastBoundPaneId;
+    if (lastBoundPaneId !== undefined && boundPanes.has(lastBoundPaneId)) {
+      updates.push({ cairnAgentId, attached: null });
+      continue;
+    }
+    updates.push(...paneMove(record, paneId), ...otherSessionNote(record, attached, agents, rotating));
+    if (hasLeft(record, agents, view.panes)) {
+      const since = view.counts.since.get(cairnAgentId) ?? view.nowMs;
+      // Kept after the removal too, so a dropped write is made again by the next list.
+      goneSince.set(cairnAgentId, since);
+      if (view.nowMs - since >= ATTACHED_GONE_MS) updates.push({ cairnAgentId, attached: null });
+    }
+  }
+  return { updates, goneSince };
+}
+
+/** The mark of a bound agent, when this list changes it. A bound agent lists the record's own session. */
+function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot): readonly AttachmentUpdate[] {
+  const { cairnAgentId, attached } = record;
+  const cwd = agent.cwd || attached?.cwd;
+  const working = agent.agent_status === "working" || agent.agent_status === "blocked";
+  if (!cwd || (cwd === attached?.cwd && working === attached.working && !attached.otherSession)) return [];
+  return [{ cairnAgentId, attached: { cwd, working } }];
+}
+
+/** The pane ID a marked record's terminal now has, when it moved. */
+function paneMove(record: AgentIdentityRecord, paneId: string | undefined): readonly IdentityHintUpdate[] {
+  const { cairnAgentId, lastBoundTerminalId, lastBoundPaneId } = record;
+  if (paneId === undefined || lastBoundTerminalId === undefined || paneId === lastBoundPaneId) return [];
+  return [{ cairnAgentId, lastBoundTerminalId, lastBoundPaneId: paneId }];
+}
+
+function otherSessionNote(record: AgentIdentityRecord, attached: NonNullable<AgentIdentityRecord["attached"]>,
+  agents: readonly RawAgentSnapshot[], rotating: ReadonlySet<string>): readonly AttachmentUpdate[] {
+  const { cairnAgentId } = record;
+  const otherSession = !rotating.has(cairnAgentId) && listsAnotherSession(record, agents);
+  if (otherSession === undefined || otherSession === (attached.otherSession === true)) return [];
+  const mark = { cwd: attached.cwd, ...(attached.working === undefined ? {} : { working: attached.working }) };
+  return [{ cairnAgentId, attached: otherSession ? { ...mark, otherSession } : mark }];
+}
+
+/** Undefined when the record's terminal lists no session of its kind, which says nothing either way. */
+function listsAnotherSession(record: AgentIdentityRecord, agents: readonly RawAgentSnapshot[]): boolean | undefined {
+  const listed = agents.filter((agent) => agent.terminal_id === record.lastBoundTerminalId
+    && supportedAgentKindFor(agent.agent) === record.agentKind && listedTuple(agent) !== undefined);
+  return listed.length === 0 ? undefined : !listed.some((agent) => sameListedTuple(agent, record.tuple));
+}
+
+/**
+ * Its pane is closed, or its terminal holds no agent of its kind. A pane with a new terminal is
+ * neither. A pane moved to another workspace gets a new ID, so the terminal is looked for first.
+ */
+function hasLeft(record: AgentIdentityRecord, agents: readonly RawAgentSnapshot[], panes: readonly ListedPane[]): boolean {
+  const { lastBoundTerminalId, lastBoundPaneId } = record;
+  if (!panes.some((pane) => pane.terminalId === lastBoundTerminalId)) {
+    return !panes.some((pane) => pane.paneId === lastBoundPaneId);
+  }
+  return !agents.some((agent) => agent.terminal_id === lastBoundTerminalId
+    && supportedAgentKindFor(agent.agent) === record.agentKind);
+}
+
+/** Muse records cannot bind rows or show Bypass until session binding lands. */
+function bindable(records: readonly AgentIdentityRecord[], herdrSession: string): readonly AgentIdentityRecord[] {
+  return records.filter((record) => record.herdrSession === herdrSession && record.agentKind !== "muse");
+}
+
+/** The hints and attached marks a list changes in these records. */
+function recordChanges(agents: readonly RawAgentSnapshot[], records: readonly AgentIdentityRecord[], view: AttachmentView | undefined,
+  readings: ProcessReadings) {
+  const stamps = stamp(agents, records);
+  const rotating = new Set(sessionRotations(agents, records, readings).map((rotation) => rotation.cairnAgentId));
+  // Without a pane list nothing can be told gone, so no count runs.
+  const attachment = view === undefined ? undefined : attachmentUpdates(agents, records, stamps, view, rotating);
+  return { hints: hintUpdates(agents, records, stamps), attachment };
+}
+
 /** Stamps every agent of a complete list; any other event passes through unchanged. */
 export function stampFeedEvent(
   event: RawFeedEvent,
   store: AgentIdentityStoreRead,
   herdrSession: string,
   readings: ProcessReadings = () => undefined,
+  view?: AttachmentView,
 ): Readonly<{
   event: RawFeedEvent;
   hints: readonly IdentityHintUpdate[];
   launchProcesses: readonly LaunchProcessUpdate[];
   sessionRotations: readonly SessionRotation[];
+  attachments: readonly (AttachmentUpdate | IdentityHintUpdate)[];
+  /** The hints and marks again, for the records and gone counts as they are when written. Puts the new counts in the view. */
+  decide?: IdentityDecision;
+  /** For a list that is not queued. Absent when this event could not be judged. */
+  goneSince?: GoneSince;
 }> {
   if (event.event !== "agent.list") {
-    return { event, hints: [], launchProcesses: [], sessionRotations: [] };
+    return { event, hints: [], launchProcesses: [], sessionRotations: [], attachments: [] };
   }
   if (store.kind === "unreadable") {
     return {
@@ -295,14 +421,15 @@ export function stampFeedEvent(
       hints: [],
       launchProcesses: [],
       sessionRotations: [],
+      attachments: [],
     };
   }
-  // Muse records cannot bind rows or show Bypass until session binding lands.
-  const records = store.records.filter((record) => record.herdrSession === herdrSession && record.agentKind !== "muse");
+  const records = bindable(store.records, herdrSession);
   const stamps = stamp(event.agents, records);
   const labels = label(event.agents, records, stamps);
   const marks = bypassMarks(event.agents, records, readings);
   const recordsById = new Map(records.map((record) => [record.cairnAgentId, record]));
+  const { hints, attachment } = recordChanges(event.agents, records, view, readings);
   return {
     event: {
       ...event,
@@ -321,8 +448,15 @@ export function stampFeedEvent(
         };
       }),
     },
-    hints: hintUpdates(event.agents, records, stamps),
+    hints,
+    decide: (current) => {
+      const changes = recordChanges(event.agents, bindable(current, herdrSession), view, readings);
+      if (view !== undefined && changes.attachment !== undefined) view.counts.since = changes.attachment.goneSince;
+      return [...changes.hints, ...changes.attachment?.updates ?? []];
+    },
     launchProcesses: launchProcessUpdates(event.agents, records, readings, herdrSession),
     sessionRotations: sessionRotations(event.agents, records, readings),
+    attachments: attachment?.updates ?? [],
+    ...(attachment === undefined ? {} : { goneSince: attachment.goneSince }),
   };
 }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { closeSync, openSync, renameSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -37,7 +38,7 @@ import { GITHUB_HOST, resolveSpawnRelaySocketPath, type CairnConfig } from "@cai
 import { createTrustSeeder } from "../src/bin.ts";
 import { FleetConnector, readLegacyLaunchSettings } from "../src/index.ts";
 import { claudeProjectKey } from "../src/sessions/claude.ts";
-import { createSessionLister, SessionListRefusal, type SessionLister } from "../src/sessions/index.ts";
+import { CodexSessionElsewhere, createSessionLister, SessionListRefusal, type SessionLister } from "../src/sessions/index.ts";
 import { clearDispatchRosterParent, forgetDispatchRosterAgent, readWritableDispatchRoster, restoreDispatchRosterParent, setDispatchRosterParent } from "../src/roster-mutation.ts";
 import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSocket } from "./support/fake-socket.mts";
@@ -172,7 +173,7 @@ class ResumeDaemon {
   }
 }
 
-type FindAnswer = boolean | SessionListRefusal | HerdrDaemonClientError;
+type FindAnswer = boolean | SessionListRefusal | HerdrDaemonClientError | CodexSessionElsewhere;
 
 function startRecords(directory: string, daemon: ResumeDaemon, options: Readonly<{ startAttempts?: true; socketIdentity?: string | undefined }>,
   clock: () => number, diagnostics: string[]) {
@@ -187,6 +188,12 @@ function startRecords(directory: string, daemon: ResumeDaemon, options: Readonly
     processStartResolutionMs: 1, clock: clock, timer: () => undefined, diagnose: message => diagnostics.push(message),
   });
   return { attempts, unrouted };
+}
+
+function admission(options: Readonly<{ admitted?: true; startAttempts?: true }>, unanswered: () => boolean) {
+  if (options.admitted !== true) return {};
+  const fence = { admit: () => ({ kind: "ok" as const }), outstandingChanged: () => undefined };
+  return { isAdmittedLink: unanswered, ...(options.startAttempts === true ? { fence } : {}) };
 }
 
 async function world(t: test.TestContext, options: Readonly<{
@@ -292,6 +299,7 @@ async function world(t: test.TestContext, options: Readonly<{
   };
   const frames: string[] = [];
   const link: ActionControlLink = { send: (text: string) => frames.push(text) };
+  const timers = new Set<() => void>();
   const relayUrl = "wss://localhost";
   const claudeCaCertPath = join(directory, "gateway-ca.pem");
   const route = options.gatewayMember === "configured" ? {
@@ -341,8 +349,8 @@ async function world(t: test.TestContext, options: Readonly<{
     maxOutstandingActions: 8,
     isCurrentLink: (candidate) => candidate === link,
     // Only the workspace create is admitted: an admitted agent.start would need a real pane shell.
-    ...(options.admitted === true ? { isAdmittedLink: () => frames.length === 0 } : {}),
-    timer: () => () => undefined,
+    ...admission(options, () => frames.length === 0),
+    timer: (callback) => { timers.add(callback); return () => timers.delete(callback); },
     ...(options.identities === "absent" ? {} : { identities }),
     ...(options.recordRoster === true ? { rosterMutation: {
       setParent: async (entry) => await setDispatchRosterParent({ rosterPath }, entry),
@@ -375,8 +383,9 @@ async function world(t: test.TestContext, options: Readonly<{
     const read = await readAgentIdentities(path);
     return read.kind === "ok" ? read.records : [];
   };
+  const passDeadline = () => { nowMs += 600_000; for (const fire of [...timers]) fire(); };
   const replied = async (count = 1): Promise<void> => await until(() => frames.length >= count, `${String(count)} replies`);
-  return { directory, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, executor,
+  return { directory, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, passDeadline, executor,
     claudeHome, attempts, unrouted, resume: executor.resumeInPane.bind(executor), fenceOutstanding: executor.fenceOutstandingSet };
 }
 
@@ -1401,16 +1410,16 @@ void test("two resumes of one conversation at once start exactly one agent; the 
         if (++prepared === 2) bothPrepared.resolve();
         await bothPrepared.promise;
         return await relaunchAgentIdentity(path, request, {
-          renameFile: async (source, target) => {
-            if (blockedRename !== undefined) return await rename(source, target);
-            const reader = await open(target, "r");
+          renameFile: (source, target) => {
+            if (blockedRename !== undefined) return renameSync(source, target);
+            const reader = openSync(target, "r");
             try {
-              await rename(source, target);
+              renameSync(source, target);
             } catch (error) {
               blockedRename = { pane: request.launch.launchPaneId, error };
               throw error;
             } finally {
-              await reader.close();
+              closeSync(reader);
             }
           },
           wait: () => Promise.resolve(),
@@ -1461,6 +1470,23 @@ void test("a conversation the machine cannot find is refused session-not-found, 
 
     assert.equal(harness.reply().reason?.code, code);
     assert.deepEqual(harness.log, ["find"], "nothing reaches herdr or the store");
+  }
+});
+
+void test("a Codex conversation recorded elsewhere is refused with its folder, which the connector neither stores nor logs", async (t) => {
+  for (const [folder, lastFolder] of [["/srv/work/elsewhere", "/srv/work/elsewhere"], ["/srv/work/two\nlines", undefined]] as const) {
+    const harness = await world(t, { startAttempts: true, admitted: true, find: new CodexSessionElsewhere(folder) });
+    const pane = { workspaceId: "work", paneId: "w1:p1", terminalId: "term-w1:p1" };
+    harness.attempts!.consumeCreate("elsewhere", 0);
+    harness.attempts!.bind("elsewhere", 0, pane);
+    harness.receive(resumePayload("codex", { attempt: { id: "elsewhere", terminalId: pane.terminalId } }));
+    await harness.replied();
+
+    assert.deepEqual(harness.reply().reason,
+      { code: "session-not-found", cause: "session-not-found", ...(lastFolder === undefined ? {} : { lastFolder }) });
+    assert.deepEqual(harness.daemon.starts, []);
+    assert.deepEqual(harness.attempts!.read("elsewhere", false, 0), { kind: "bound", pane, start: "revoked", refusal: "session-not-found" });
+    assert.equal(harness.diagnostics.some(line => line.includes("/srv/work/")), false, harness.diagnostics.join("\n"));
   }
 });
 
@@ -1864,12 +1890,19 @@ void test("a resume in a pane is refused, and starts nothing, where its recorded
     ["the record moves to another conversation", { ownLogins: true, allowBypass: true }, /\(session-live\)\.$/u, "record-moves"],
     ["the record cannot be put back", { ownLogins: true, allowBypass: true },
       /\(name-taken\)\. Its saved record could not be restored\.$/u, "write-back-fails"],
+    ["the first write of the record fails", { ownLogins: true, allowBypass: true }, /\(bypass-unrecorded\)\.$/u, "first-write-fails"],
+    ["the record cannot be put back after the deadline", { ownLogins: true, allowBypass: true },
+      /^Session resume is unconfirmed\. Its saved record could not be restored\.$/u, "deadline-then-write-back-fails"],
   ] as const) {
     let writes = 0;
-    const harness = await paneWithRecord(context, fail !== "write-back-fails" ? machine : { ...machine,
-      relaunch: (path, request) => ++writes === 1 ? relaunchAgentIdentity(path, request) : Promise.reject(new Error("disk full")) }, paneSettings);
+    const writeBackFails = fail === "write-back-fails" || fail === "deadline-then-write-back-fails";
+    const harness = await paneWithRecord(context, { ...machine, relaunch: (path, request) => {
+      if (++writes === 1 ? fail !== "first-write-fails" : !writeBackFails) return relaunchAgentIdentity(path, request);
+      if (fail === "deadline-then-write-back-fails") harness.passDeadline();
+      return Promise.reject(new Error("disk full"));
+    } }, paneSettings);
     let written = await readFile(harness.path, "utf8");
-    if (fail === "herdr-refuses" || fail === "write-back-fails") {
+    if (fail === "herdr-refuses" || writeBackFails) {
       harness.daemon.runStart = () => Promise.reject(new HerdrDaemonResponseError("agent_name_taken", "name taken"));
     }
     if (fail === "record-moves") changeAtFirstPaneRead(harness, async () => {
@@ -1879,7 +1912,7 @@ void test("a resume in a pane is refused, and starts nothing, where its recorded
     await assert.rejects(resumeInPane(harness), { message: refusal }, row);
     assert.equal(harness.daemon.starts.length, 0, row);
     const kept = await readFile(harness.path, "utf8");
-    if (fail === "write-back-fails") assert.notEqual(kept, written, row);
+    if (writeBackFails) assert.notEqual(kept, written, row);
     else assert.equal(kept, written, row);
   }
 });

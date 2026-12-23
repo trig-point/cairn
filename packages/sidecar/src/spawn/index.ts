@@ -1833,6 +1833,11 @@ export class SpawnHandler {
     if (failure.code === "stale-fence") {
       return await this.staleFenceStart(message, createdPane, requester, failure.message, dispatch);
     }
+    if (failure.code === "session-not-found") {
+      requester.onStartRefused?.(failure.code);
+      // The port wrote this sentence, request ID included, because only it reads the reason.
+      return await this.resumeRefusalWithPaneCleanup(message, createdPane, requester, failure.message, dispatch);
+    }
     const resumeLine = resumeRefusalLine(failure.code, message.nodeId);
     if (resumeLine !== undefined) {
       return await this.resumeRefusalWithPaneCleanup(message, createdPane, requester, withDispatchDetail(resumeLine, dispatch), dispatch);
@@ -2458,6 +2463,7 @@ function describePaneOccupancy(occupancy: PaneOccupancy): string {
 function agentCliRefusalLine(code: string | undefined, nodeId: string): string {
   switch (code) {
     case "claude-signed-out": return `Claude Code is not signed in on ${nodeId}; run claude auth login`;
+    case "claude-never-opened": return `Claude Code was never opened on ${nodeId}; run claude once`;
     case "codex-signed-out": return `Codex is not signed in on ${nodeId}; run codex login`;
     case "muse-signed-out": return `Muse sign-in required on ${nodeId}`;
     case "gemini-signed-out": return `Gemini is not signed in on ${nodeId}; run agy and sign in`;
@@ -2481,10 +2487,7 @@ function launchedWith({ model, effort }: Readonly<{ model?: unknown; effort?: un
 
 function resumeRefusalLine(code: string | undefined, nodeId: string): string | undefined {
   if (code === "resume-model-unknown") return "No saved model for this Codex session. Give a model.";
-  if (code === "session-live") {
-    return `Already open on ${nodeId}.`;
-  }
-  return code === "session-not-found" ? `Conversation not found on ${nodeId}.` : undefined;
+  return code === "session-live" ? `Already open on ${nodeId}.` : undefined;
 }
 
 function describeCloseFailure(

@@ -744,6 +744,13 @@ void test("sidecar config rejects multiline, empty and padded director copy crew
   assert.deepEqual(result.error?.issues.map(issue => issue.path), [0, 1, 2, 3, 4, 5].map(index => ["sidecar", "directorCopyCrews", index]));
 });
 
+void test("sidecar config takes the machines whose sent images are not kept, and refuses a blank or misspelled entry", () => {
+  const config = validConfigInput();
+  const parse = (sentImages: unknown) => configSchema.safeParse({ ...config, sidecar: { ...config.sidecar, sentImages } });
+  assert.deepEqual(parse({ notKeptOn: ["laptop-a"] }).data?.sidecar.sentImages, { notKeptOn: ["laptop-a"] });
+  for (const invalid of [{ notKeptOn: [" "] }, { notKeptOn: "laptop-a" }, { notKeptOn: [], notKeptFor: ["laptop-a"] }, {}]) assert.equal(parse(invalid).success, false, JSON.stringify(invalid));
+});
+
 void test("sidecar config accepts only boolean auto-close switches", () => {
   const config = validConfigInput();
   const parse = (laneAutoClose: unknown) => configSchema.safeParse({ ...config, sidecar: { ...config.sidecar, laneAutoClose } });
@@ -1252,6 +1259,21 @@ void test("only the gateway machine names a Docker endpoint, and only an authent
     ...["tcp://localhost:2375", "ssh://gateway-guest", "ssh://cairn:secret@gateway-guest", "ssh://-oProxyCommand@gateway-guest",
       "ssh://cairn@-oProxyCommand=x", "ssh://cairn@gateway-guest/run/docker-socket", "unix:///run/docker-socket"].map((dockerHost) => ({ ...gateway, dockerHost })),
   ]) assert.equal(configSchema.safeParse(withModelGateway(block)).success, false, JSON.stringify(block));
+});
+
+void test("the gateway's codex-lb image is one full image ID, on a machine in any gateway mode", () => {
+  const imageId = `sha256:${"a1".repeat(32)}`;
+  const withImage = (codexGatewayImage: unknown, modelGateway?: unknown) => {
+    const input = validConfigInput();
+    return configSchema.safeParse({ ...input, connector: { ...input.connector, ...(modelGateway === undefined ? {} : { modelGateway }), codexGatewayImage } });
+  };
+  for (const modelGateway of [undefined, VALID_MODEL_GATEWAY, { ...VALID_MODEL_GATEWAY, mode: "gateway" }]) {
+    assert.equal(withImage(imageId, modelGateway).data?.connector?.codexGatewayImage, imageId, JSON.stringify(modelGateway));
+  }
+  for (const refused of ["", "codex-lb:main-5b4b395", "sha256:5b4b395ef897", imageId.slice("sha256:".length), imageId.toUpperCase(),
+    `${imageId}0`, `codex-lb@${imageId}`, `${imageId}\n`, null, [imageId]]) {
+    assert.deepEqual(withImage(refused).error?.issues.map(({ path }) => path), [["connector", "codexGatewayImage"]], JSON.stringify(refused));
+  }
 });
 
 void test("yo adapter accepts either key and enforces role, relay URL and port constraints", () => {

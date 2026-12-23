@@ -18,8 +18,10 @@ export type UninstallEnvironment = ConfigEnvironment & Readonly<{ LOCALAPPDATA?:
   PATH?: string | undefined; Path?: string | undefined; CAIRN_LAUNCHER?: string; SystemRoot?: string }>;
 type Paths = ReturnType<typeof resolveHostInstallPaths>;
 
+// The images the operator sent, which the sidecar keeps in a folder named after its fleet state file.
+const SENT_IMAGES_SUFFIX = ".sent-images";
 // Credentials and keys go first: a record-less rerun refuses while either remains, so a failure later still leaves a rerun that finishes.
-const STATE_TREES = ["credentials", "keys", "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "corpus", "narrowed-folders", "ask-receipts"];
+const STATE_TREES = ["credentials", "keys", "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "corpus", "narrowed-folders", "ask-receipts", `fleet-revocation.json${SENT_IMAGES_SUFFIX}`];
 const STATE_FILES = ["setup-lock.db", ...withJournals("setup-lock.db.admission"),
   ...Object.values(installLockDiagnosticPaths("setup-lock.db.admission")), "setup-parts.json", "deploy-keys.json", "setup-known-hosts.json", "corpus-bootstrap.json", "corpus-bootstrap-known-hosts", ...withJournals("corpus-write-lock.db"),
   "fleet-revocation.json", "fleet-revocation.json.lock", "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",
@@ -41,7 +43,7 @@ export type ConfiguredState = Readonly<{ roster?: string | undefined; notificati
 
 /** The files Cairn writes at configured paths; a configured folder is never planned, only named once it would be empty. */
 async function configuredEntries(configured: ConfiguredState, kept: KeptPath[]): Promise<StateEntry[]> {
-  const groups: [string, string, string[]][] = [];
+  const groups: [setting: string, folder: string, files: string[], trees?: string[]][] = [];
   if (configured.roster !== undefined && isAbsolute(configured.roster)) {
     const identities = join(dirname(configured.roster), "agent-identities.json");
     groups.push(["fleet.dispatchRosterPath", dirname(configured.roster), [configured.roster, `${configured.roster}.lock`, identities, `${identities}.lock`]]);
@@ -54,14 +56,14 @@ async function configuredEntries(configured: ConfiguredState, kept: KeptPath[]):
     const store = resolveArchitectureStorePath(configured.fleetState);
     const folder = dirname(store);
     const staged = (await directoryNames(folder)).filter((name) => name.startsWith(basename(store)) && WRITER_STAGE.test(name.slice(basename(store).length)));
-    groups.push(["sidecar.fleet.statePath", folder, [store, ...staged.map((name) => join(folder, name))]]);
+    groups.push(["sidecar.fleet.statePath", folder, [store, ...staged.map((name) => join(folder, name))], [`${configured.fleetState}${SENT_IMAGES_SUFFIX}`]]);
   }
   const entries: StateEntry[] = [];
-  for (const [setting, folder, files] of groups) {
+  for (const [setting, folder, files, trees = []] of groups) {
     try { await qualifyPath(folder, []); } catch { continue; }
-    entries.push(...files.map((path) => ({ path, kind: "file" as const })));
+    entries.push(...files.map((path) => ({ path, kind: "file" as const })), ...trees.map((path) => ({ path, kind: "tree" as const })));
     const names = await directoryNames(folder);
-    if (names.length > 0 && names.every((name) => files.includes(join(folder, name)))) kept.push({ path: folder, reason: `your config's ${setting}; now empty`, removable: true });
+    if (names.length > 0 && names.every((name) => [...files, ...trees].includes(join(folder, name)))) kept.push({ path: folder, reason: `your config's ${setting}; now empty`, removable: true });
   }
   return entries;
 }

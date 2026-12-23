@@ -65,6 +65,7 @@ export {
   MAX_PROMPT_ATTACHMENT_BYTES,
   MAX_PROMPT_ATTACHMENT_TOTAL_BYTES,
   PROMPT_ATTACHMENTS_CAPABILITY,
+  SENT_IMAGE_PATH_PREFIX,
   attachmentPromptText,
   checkEncodedPromptAttachments,
   decodedBase64Length,
@@ -75,6 +76,7 @@ export {
   type EncodedPromptAttachment,
   type PromptAttachmentProblem,
   type PromptImageType,
+  type SentImage,
 } from "./prompt-attachments.ts";
 export {
   DAEMON_PROTOCOL_LAYOUTS,
@@ -102,6 +104,10 @@ export {
   groupFleetAgents,
   isReadyWithoutSession,
   isRunningWithoutSession,
+  isStartingAgentStuck,
+  isSetupCheckAgentName,
+  setupCheckAgentNamePrefix,
+  startingStuckThresholdSeconds,
   realAgentName,
 } from "./fleet/agent-grouping.ts";
 export { sameLaunchSeat, type LaunchSeat } from "./fleet/launch-seat.ts";
@@ -177,7 +183,7 @@ export * from "./launchd-missing.ts";
 export { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, REVIEW_ROUND_DEADLINE_MS, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult, type ReviewRoundCheckpointRefusal } from "./review-round-checkpoint.ts";
 export { parseReviewRoundReceipt, receiptTuple, reviewRoundObject, validReviewRoundAnswer, type ReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "./review-round-receipt.ts";
 
-export { isLinearKey, LINEAR_CONNECTIONS_PATH, LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_WORKSPACE_MAX, LINEAR_WORKSPACE_PATTERN, linearConnectionChangeSchema, linearConnectionNameSchema, linearConnectionRowSchema, linearConnectionsResponseSchema, linearKeySchema, linearVaultRowsSchema, linearWorkspaceSchema, LINEAR_VAULT_MAX_ROWS, type LinearConnectionChange, type LinearConnectionRow, type LinearConnectionsResponse, type LinearVaultRows } from "./linear-connections.ts";
+export { isLinearKey, LINEAR_CONNECTIONS_PATH, LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_WORKSPACE_MAX, LINEAR_WORKSPACE_PATTERN, linearConnectionChangeSchema, linearConnectionNameSchema, linearConnectionRowSchema, linearConnectionsResponseSchema, linearKeySchema, linearVaultRowsSchema, linearWebhookRowsSchema, linearWorkspaceSchema, LINEAR_VAULT_MAX_ROWS, type LinearConnectionChange, type LinearConnectionRow, type LinearConnectionsResponse, type LinearVaultRows, type LinearWebhookRow } from "./linear-connections.ts";
 export { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, githubAccessResponseSchema, type GitHubAccessChange, type GitHubAccessRow } from "./github-access.ts";
 export { PROVIDER_SETTINGS_PATH, providerModeChangeSchema, providerModesConfigSchema, requestProviderModes, type ProviderModeChange, type ProviderModes } from "./provider-settings.ts";
 export { RECENT_LANES_LIMIT, RECENT_LANES_PATH, recentClosedLanesResponseSchema, requestRecentClosedLanes, type RecentClosedLane } from "./recent-lanes.ts";

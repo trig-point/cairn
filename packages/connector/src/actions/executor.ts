@@ -89,6 +89,7 @@ import {
   MANAGED_CODEX_VERSION,
   codexVersionRefusalLine,
   isHarnessVersion,
+  isRefusalLastFolder,
   isSupportedManagedCodexVersion,
   sameAgentProfileIdentity,
   spawnProfileRefusal,
@@ -130,7 +131,7 @@ import {
 } from "@cairn/contract/fleet";
 import type { DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import { OwnedSocket, neverThrows } from "../uplink/socket.ts";
-import { directoryAliases, SessionListRefusal, type SessionLister } from "../sessions/index.ts";
+import { CodexSessionElsewhere, directoryAliases, SessionListRefusal, type SessionLister } from "../sessions/index.ts";
 import type {
   AgentIdentityRecord,
   AgentIdentityStoreRead,
@@ -291,6 +292,8 @@ export type ActionExecutorOptions = Readonly<{
   probeAgentCliPresence?: (kind: SupportedAgentKind) => Promise<"present" | "missing" | undefined>;
   /** Resolves true only on a clear signed-out answer; anything unreadable lets the start go on. */
   probeAgentSignedOut?: (kind: "claude" | "codex" | "muse", waitMs: number) => Promise<boolean>;
+  /** Resolves true only when Claude would stop at its first-start screens. */
+  probeClaudeNeverOpened?: () => Promise<boolean>;
   client: ActionDaemonRequestClient;
   directoryListing?: ConfiguredDirectoryListingPort;
   directoryResolver?: ConfiguredDirectoryResolverPort;
@@ -635,6 +638,24 @@ class CodexVersionRefusalError extends ActionRefusalError {
   }
 }
 
+class RecordedFolderRefusalError extends ActionRefusalError {
+  public readonly lastFolder: string;
+
+  public constructor(lastFolder: string) {
+    super("session-not-found", "The Codex conversation is recorded in another folder");
+    this.lastFolder = lastFolder;
+  }
+}
+
+/** A folder the wire cannot carry falls back to the plain refusal. */
+function sessionFindFailure(error: unknown): unknown {
+  if (error instanceof GeminiGatewayAcpRefusal) return geminiLaunchRefused(error.refusal);
+  if (error instanceof SessionListRefusal) return new ActionRefusalError(error.code, error.message);
+  if (!(error instanceof CodexSessionElsewhere)) return error;
+  return isRefusalLastFolder(error.recordedFolder) ? new RecordedFolderRefusalError(error.recordedFolder)
+    : new ActionRefusalError("session-not-found", error.message);
+}
+
 /** The longest a lane pane's `codex --version` may run before it is interrupted and treated as unreadable. */
 const CODEX_VERSION_PROBE_MS = 5_000;
 
@@ -748,7 +769,10 @@ type LocalResumeAttempt = {
   permissionNotice?: "permission-defaulted" | "bypass-denied";
   reply: (result: ConnectorActionReplyFrame) => void;
   settledUnwritten?: Promise<boolean>;
-  identityUnconfirmed?: true;
+  /** The write of this launch into the saved record failed. */
+  identityWriteFailed?: true;
+  /** Undoing that write failed, so the saved record may still name this launch. */
+  identityRestoreFailed?: true;
 };
 
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
@@ -763,6 +787,12 @@ function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorA
     return reason.cause === GATEWAY_CONFIGURATION_CAUSE ? `${name} gateway route missing or invalid` : `${name} gateway unavailable`;
   }
   return `Session resume refused (${reason.code}).`;
+}
+
+// No answer may hide that the saved record might not be as it was.
+function withRecordWarning(answer: string, local: LocalResumeAttempt): string {
+  if (local.identityRestoreFailed !== true) return answer;
+  return `${/[.!?]$/u.test(answer) ? answer : `${answer}.`} Its saved record could not be restored.`;
 }
 
 export class ActionExecutor {
@@ -796,6 +826,7 @@ export class ActionExecutor {
   private readonly agentCliPresence: ActionExecutorOptions["agentCliPresence"];
   private readonly probeAgentCliPresence: ActionExecutorOptions["probeAgentCliPresence"];
   private readonly probeAgentSignedOut: ActionExecutorOptions["probeAgentSignedOut"];
+  private readonly probeClaudeNeverOpened: ActionExecutorOptions["probeClaudeNeverOpened"];
   private readonly workspaceEnvironment: typeof prepareWindowsLaneEnvironment;
   private readonly githubLaneCommands: ActionExecutorOptions["githubLaneCommands"];
   private readonly githubLaneReady: ActionExecutorOptions["githubLaneReady"];
@@ -895,6 +926,7 @@ export class ActionExecutor {
     this.agentCliPresence = options.agentCliPresence;
     this.probeAgentCliPresence = options.probeAgentCliPresence;
     this.probeAgentSignedOut = options.probeAgentSignedOut;
+    this.probeClaudeNeverOpened = options.probeClaudeNeverOpened;
     this.identities = options.identities;
     this.startProcessReader = options.startProcessReader;
     this.hasGeminiChildEnvironment = options.hasGeminiChildEnvironment ?? hasGeminiChildEnvironment;
@@ -1073,13 +1105,11 @@ export class ActionExecutor {
       this.localResumes.delete(requestId);
     }
     if (reply.outcome === "ok" && "sessionId" in reply.result && reply.result.sessionId === target.sessionId) return resumeNotice(local);
-    if (reply.outcome === "unknown" || reply.outcome === "ok") throw new Error("Session resume is unconfirmed.");
+    if (reply.outcome === "unknown" || reply.outcome === "ok") throw new Error(withRecordWarning("Session resume is unconfirmed.", local));
     const { reason } = reply;
     if (reason.code === "stale-fence" && unwritten === true) throw new UnwrittenResumeFenceError();
     const refusal = resumeRefusalLine(target.kind, reason);
-    // A refusal never hides that the saved record may not be as it was.
-    throw new Error(local.identityUnconfirmed === true
-      ? `${/[.!?]$/u.test(refusal) ? refusal : `${refusal}.`} Its saved record could not be restored.` : refusal);
+    throw new Error(withRecordWarning(refusal, local));
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
@@ -1172,7 +1202,8 @@ export class ActionExecutor {
     this.armDeadline(entry);
     const running = this.run(entry);
     const local = this.localResumes.get(request.requestId);
-    if (local !== undefined) local.settledUnwritten = running.then(() => !entry.sent && local.identityUnconfirmed !== true);
+    if (local !== undefined) local.settledUnwritten = running.then(() => !entry.sent
+      && local.identityWriteFailed !== true && local.identityRestoreFailed !== true);
   }
 
   public get observationCount(): number {
@@ -3549,11 +3580,14 @@ export class ActionExecutor {
   }
 
   private async checkAgentSignedOut(entry: PendingAction, kind: "claude" | "codex" | "muse" | "gemini"): Promise<void> {
-    if (kind === "gemini") return;
-    if (this.isAdmittedLink?.(entry.link) === true
-      && await this.probeAgentSignedOut?.(kind, Math.floor(entry.deadline.remainingMs() / 2)) === true) {
+    if (kind === "gemini" || this.isAdmittedLink?.(entry.link) !== true) return;
+    if (await this.probeAgentSignedOut?.(kind, Math.floor(entry.deadline.remainingMs() / 2)) === true) {
       this.onDiagnostic(`agent.start refused: ${kind} is not signed in`);
       throw new ActionRefusalError(`${kind}-signed-out`, `${kind} is not signed in`);
+    }
+    if (kind === "claude" && await this.probeClaudeNeverOpened?.() === true) {
+      this.onDiagnostic("agent.start refused: claude was never opened");
+      throw new ActionRefusalError("claude-never-opened", "claude was never opened");
     }
   }
 
@@ -5189,11 +5223,7 @@ export class ActionExecutor {
         ...(kind === "claude" && this.localResumes.has(request.requestId) ? { movedClaude: true as const } : {}),
       });
     } catch (error: unknown) {
-      if (error instanceof GeminiGatewayAcpRefusal) throw geminiLaunchRefused(error.refusal);
-      if (error instanceof SessionListRefusal) {
-        throw new ActionRefusalError(error.code, error.message);
-      }
-      throw error;
+      throw sessionFindFailure(error);
     }
     if (!found) {
       throw new ActionRefusalError("session-not-found", `${kind} conversation ${sessionId} is not held for ${workingDirectory}`);
@@ -5260,7 +5290,7 @@ export class ActionExecutor {
       paneTerminalId: async () => await this.readPaneTerminalId(entry, paneId),
       assertRunnable: () => this.assertRunnable(entry),
       refuse: (code, message) => new ActionRefusalError(code, message),
-      ...(local === undefined ? {} : { onStoreWriteFailure: () => { local.identityUnconfirmed = true; } }),
+      ...(local === undefined ? {} : { onStoreWriteFailure: () => { local.identityWriteFailed = true; } }),
       onDiagnostic: (message) => this.onDiagnostic(message),
     });
   }
@@ -5299,7 +5329,7 @@ export class ActionExecutor {
       await identity.restoreUnlaunched();
     } catch (error: unknown) {
       const local = this.localResumes.get(entry.request.requestId);
-      if (local !== undefined) local.identityUnconfirmed = true;
+      if (local !== undefined) local.identityRestoreFailed = true;
       this.onDiagnostic("could not clear an unlaunched resume identity", error);
     }
   }
@@ -5918,6 +5948,7 @@ export class ActionExecutor {
     code: UplinkRefusalCode,
     allowStaleLink = false,
     cause?: string,
+    lastFolder?: string,
   ): void {
     const originalCode = code;
     const busy = entry.fallbackBusy;
@@ -5941,7 +5972,8 @@ export class ActionExecutor {
       requestId: entry.request.requestId,
       action: entry.request.action,
       outcome: "refused",
-      reason: this.actionRefusalReason(entry.request, entry.link, code, code === originalCode ? cause : undefined),
+      reason: this.actionRefusalReason(entry.request, entry.link, code, code === originalCode ? cause : undefined,
+        code === originalCode ? lastFolder : undefined),
       ...this.replyTiming(entry),
     }, allowStaleLink);
   }
@@ -6023,7 +6055,8 @@ export class ActionExecutor {
     if (disposition.kind === "expiry") {
       this.settleForExpiry(entry);
     } else if (disposition.kind === "refused") {
-      this.settleRefused(entry, disposition.code, disposition.allowStaleLink, startRefusalCause(error));
+      this.settleRefused(entry, disposition.code, disposition.allowStaleLink, startRefusalCause(error),
+        error instanceof RecordedFolderRefusalError ? error.lastFolder : undefined);
     } else if (entry.sent) {
       this.settleUnknown(entry);
     } else {
@@ -6342,7 +6375,8 @@ export class ActionExecutor {
     this.sendReply(link, reply, allowStaleLink);
   }
 
-  private actionRefusalReason(request: ConnectorActionRequestFrame, link: ActionControlLink, code: UplinkRefusalCode, detail?: string) {
+  private actionRefusalReason(request: ConnectorActionRequestFrame, link: ActionControlLink, code: UplinkRefusalCode, detail?: string,
+    lastFolder?: string) {
     if (code === "mcp-list-unavailable" && !this.localResumes.has(request.requestId)
       && !this.isAdmittedLink?.(link)) {
       code = "invalid-payload";
@@ -6355,7 +6389,9 @@ export class ActionExecutor {
       : code === "gateway-unreachable" ? GATEWAY_UNAVAILABLE_CAUSE : reason.code);
     const startReason = { ...reason, cause };
     this.onDiagnostic(`agent.start refused: ${JSON.stringify(startReason)}`);
-    return this.localResumes.has(request.requestId) || this.supportsStartRefusalCause?.(link) === true ? startReason : reason;
+    const sent = this.localResumes.has(request.requestId) || this.supportsStartRefusalCause?.(link) === true ? startReason : reason;
+    // Added after the log line, which never holds a path.
+    return lastFolder === undefined ? sent : { ...sent, code: "session-not-found" as const, lastFolder };
   }
 
   private sendUnsupported(request: ConnectorActionRequestFrame, link: ActionControlLink): void {

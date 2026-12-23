@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 import { CONNECTOR_PROTOCOL_VERSION, serializeFrame, type FeedEventListener } from "@cairn/contract/fleet";
-import type { LaunchProcessUpdate } from "../src/agent-identities.ts";
+import { readAgentIdentities, rewriteIdentityHints, type LaunchProcessUpdate } from "../src/agent-identities.ts";
 import { createAgentIdentities, IdentityHintWriter } from "../src/agent-identity-runtime.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
 import { fakeSockets } from "./support/fake-socket.mts";
@@ -20,6 +20,28 @@ const STARTED = Date.UTC(2026, 9, 7, 6, 30, 1);
 async function until(condition: () => boolean, what: string): Promise<void> {
   assert.equal(await waitUntil(condition, CONNECTOR_TEST_HANG_CEILING_MS), true, `waited for ${what}`);
 }
+
+void test("a launch process waiting behind a held write survives a later batch without it", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-writer-queue-"));
+  context.after(async () => await rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "agent-identities.json");
+  const { cairnAgentId, ...launch } = bypassRecord({ launchId: "launch-1" });
+  await writeFile(path, JSON.stringify({ version: 1, records: { [cairnAgentId]: launch } }));
+  const held = Promise.withResolvers<void>();
+  const writer = new IdentityHintWriter(async (updates) => {
+    await held.promise;
+    await rewriteIdentityHints(path, updates);
+  }, assert.fail);
+  const hint = (lastBoundPaneId: string) => ({ cairnAgentId, lastBoundTerminalId: "term-1", lastBoundPaneId });
+  writer.write([hint("w1:p1")]);
+  writer.write([{ cairnAgentId, launchId: "launch-1", launchProcess: BYPASS_LAUNCH_PROCESS, launchTerminalId: launch.launchTerminalId!, tuple: launch.tuple }]);
+  writer.write([hint("w1:p2")]);
+  held.resolve();
+  await writer.idle();
+  const read = await readAgentIdentities(path);
+  assert.ok(read.kind === "ok");
+  assert.deepEqual([read.records[0]?.launchProcess, read.records[0]?.lastBoundPaneId], [BYPASS_LAUNCH_PROCESS, "w1:p2"]);
+});
 
 void test("a failed start-time read is retried on the next list", async () => {
   let startReads = 0;
@@ -71,8 +93,8 @@ void test("a resubscribed feed uses only process readings from the new subscript
     onDiagnostic: assert.fail,
   });
   const launchUpdates: LaunchProcessUpdate[] = [];
-  const writer = new IdentityHintWriter<LaunchProcessUpdate>((updates) => {
-    launchUpdates.push(...updates);
+  const writer = new IdentityHintWriter((updates) => {
+    launchUpdates.push(...updates.filter((update) => "launchProcess" in update));
     return Promise.resolve();
   }, assert.fail);
   const sockets = fakeSockets();
@@ -87,8 +109,8 @@ void test("a resubscribed feed uses only process readings from the new subscript
     } },
     agentIdentities: {
       ...identities,
-      hintWriter: new IdentityHintWriter(() => Promise.resolve(), assert.fail),
-      processes: { reader, writer, rotations: new IdentityHintWriter(() => Promise.resolve(), assert.fail) },
+      hintWriter: writer,
+      processes: { reader, rotations: new IdentityHintWriter(() => Promise.resolve(), assert.fail) },
     },
   });
   const admit = () => {

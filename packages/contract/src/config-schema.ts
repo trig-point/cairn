@@ -17,6 +17,7 @@ import {
 import { MAX_PROCESS_OBSERVATION_PIDS } from "./process-observation.ts";
 import { REVIEW_ROUND_TOKEN_DIRECTORY_RULE, reviewRoundTokenDirectoryAllowed } from "./review-round-token-directory.ts";
 import { isGatewayKeyNodeId } from "./fleet/gateway-keys.ts";
+import { IMAGE_ID } from "./install-receipt.ts";
 import { fleetCrewIdSchema, fleetNodeRoleSchema, fleetRoleMatchesCrew } from "./fleet/registry-role.ts";
 import { askLabelField } from "./message-table.ts";
 import { LINEAR_CONNECTION_NAME_MAX, LINEAR_WORKSPACE_PATTERN } from "./linear-connections.ts";
@@ -471,6 +472,8 @@ export const configSchemaForHome = (home?: string) => zod
           .refine((crew) => crew.trim().length > 0, { abort: true, params: { rule: "Crew name must not be empty" } })
           .refine((crew) => crew === crew.trim(), { abort: true, params: { rule: "Use one line without leading or trailing whitespace" } })
           .regex(new RegExp(askLabelField.pattern, "u"))).optional(),
+        // Node IDs of the machines whose sent images the host never keeps.
+        sentImages: zod.object({ notKeptOn: zod.array(zod.string().trim().min(1)) }).strict().optional(),
         // Omitted on machines without a web build; HTTP then names the missing configuration.
         webBuildDirectory: zod.string().min(1).optional(),
         // Absent on a sidecar that is not behind Cloudflare Access, which verifies no assertion and
@@ -800,6 +803,9 @@ export const configSchemaForHome = (home?: string) => zod
         yoAdapter: reviewGatewaySchema,
         reviewGateway: reviewGatewaySchema,
         providerUsage: localProviderUsageSchema.optional(),
+        // Beside modelGateway for the same reason as reviewSeatsUsePool.
+        codexGatewayImage: zod.string().regex(IMAGE_ID, "Use the full image ID: sha256: and 64 hex digits").optional().describe(
+          "The image ID of the codex-lb build this gateway machine runs in place of Cairn's pin: the container's .Image from docker container inspect."),
         transcript: zod
           .object({
             // Absent, each reader uses its CLI's own home under the user's home directory.

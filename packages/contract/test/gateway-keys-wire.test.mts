@@ -7,6 +7,7 @@ import {
   MODEL_GATEWAY_IMAGES,
   UplinkWireError,
   gatewayKeyName,
+  isAcceptedGatewayImage,
   managedGatewayKeyOwner,
   parseConnectorFrame,
   parseGatewayCleanupStatus,
@@ -40,6 +41,36 @@ void test("gateway defaults and image tables contain exactly the declared entrie
   });
   assert.equal(CLIPROXYAPI_HOST_PORT, 8317);
   assert.deepEqual(DEFAULT_GATEWAY_CLIENT_PORTS, { claude: 13456, codex: 12455, gemini: 18317 });
+});
+
+void test("a balancer's image is accepted by its owner's named ID, or by the pin's name together with the pin's digest", () => {
+  const repository = [["ghcr", "io"].join("."), "soju06", "codex-lb"].join("/");
+  const digest = "@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832";
+  const otherDigest = `@sha256:${"0".repeat(64)}`;
+  const [tag, pin] = [`${repository}:1.25.0-beta.9`, `${repository}${digest}`];
+  const [running, other] = [`sha256:${"a".repeat(64)}`, `sha256:${"b".repeat(64)}`];
+  const local = "codex-lb:main-5b4b395";
+  for (const [label, accepted, reference, imageId, repoDigests, named] of [
+    ["the named ID under a local tag", true, local, running, [], running],
+    ["the pin's tag", true, tag, running, [pin], undefined],
+    ["the pin's repo@digest", true, pin, running, [pin], undefined],
+    ["the pin's tag@digest", true, `${tag}${digest}`, running, [`other${otherDigest}`, pin], undefined],
+    ["the pin while another image is named", true, tag, running, [pin], other],
+    ["a local tag with nothing named", false, local, running, [], undefined],
+    ["a local tag while another image is named", false, local, running, [], other],
+    ["an ID Docker did not report, with nothing named", false, local, undefined, [], undefined],
+    ["the first digits of the named ID", false, local, running.slice(0, 19), [], running],
+    ["the pin's tag without its digest", false, tag, running, [], undefined],
+    ["the pin's tag on another digest", false, tag, running, [`${repository}${otherDigest}`], undefined],
+    ["the pin's digest under another repository", false, tag, running, [`other/codex-lb${digest}`], undefined],
+    ["a local tag on the pin's image", false, local, running, [pin], undefined],
+    ["the pin's repository with another digest", false, `${repository}${otherDigest}`, running, [pin], undefined],
+    ["another tag with the pin's digest", false, `${repository}:1.24.0${digest}`, running, [pin], undefined],
+    ["no reported name", false, undefined, running, [pin], undefined],
+  ] as const) {
+    assert.equal(isAcceptedGatewayImage("codex", { reference, imageId, repoDigests }, named), accepted, label);
+  }
+  assert.equal(isAcceptedGatewayImage("claude", { reference: tag, imageId: running, repoDigests: [pin] }), false, "another balancer's pin");
 });
 
 const KEY = "fixture-key:0001:placeholder";

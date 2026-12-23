@@ -1,4 +1,5 @@
 import type { InstallOutcome } from "./install-types.ts";
+import { GATEWAY_SIGN_IN_COMPLETE } from "./model-gateway-record.ts";
 import { herdrResumeLines } from "./install-herdr-lanes.ts";
 import type { SetupCheck, SetupContext, SetupStep } from "./setup-runner.ts";
 import { SETUP_RESTART_STEP_CEILING_MS } from "./setup-restart-ceiling.ts";
@@ -23,7 +24,7 @@ export function createSetupGatewaySignIn<Answers>(options: {
     const restore = options.suspendQuestions?.();
     try {
       const install = () => options.install(context, signal, line => {
-        if (line === "Gateway sign-in complete.") observed = true;
+        if (line === GATEWAY_SIGN_IN_COMPLETE) observed = true;
         options.print(line);
       }, handoffs);
       // The install asks the person to start and finish each sign-in.

@@ -10,7 +10,7 @@ import { afterEach, test } from "node:test";
 
 import type { HarnessReading, HarnessVersion } from "@cairn/contract/fleet";
 
-import { parseConnectorFrame } from "@cairn/contract/fleet";
+import { classifyHarness, parseConnectorFrame } from "@cairn/contract/fleet";
 
 import { FleetConnector } from "../src/index.ts";
 import { GIT_DEADLINE_MS, GIT_KILL_GRACE_MS, createRunGit, readCheckout, systemRunGit } from "../src/harness-git.ts";
@@ -130,6 +130,34 @@ void test("missing config homes report not tracked", async () => {
   assert.deepEqual(probe.sample()?.claudeConfig, { status: "unknown", reason: "not-tracked" });
   assert.deepEqual(probe.sample()?.routing, { claude: { status: "read", value: { kind: "not-set" } }, codex: { status: "read", value: { kind: "not-set" } } });
   assert.deepEqual(probe.sample()?.cairn, { status: "unknown", reason: "not-a-release" });
+});
+
+void test("an installed release is ordered by the commit count packed with it, only when the file names its build", async () => {
+  const build = "a".repeat(40);
+  const release = async (commit: string, stamp: object) => {
+    const root = scratch();
+    writeFileSync(join(root, "pnpm-workspace.yaml"), "");
+    writeFileSync(join(root, "package.json"), JSON.stringify({ version: "1.0.0" }));
+    writeFileSync(join(root, "BUILD_CAPABILITIES.json"), JSON.stringify(stamp));
+    const { probe } = probeIn(root, { releaseBuild: commit });
+    await probe.refresh();
+    return probe.sample();
+  };
+  const host = await release(build, { build, commitCount: 20 });
+  const drift = async (stamp: object) => classifyHarness(host, await release("b".repeat(40), stamp)).cairn;
+  assert.deepEqual(await drift({ build: "b".repeat(40), commitCount: 19 }), { state: "behind" });
+  assert.deepEqual(await drift({ build: "b".repeat(40), commitCount: 21 }), { state: "ahead" });
+  for (const stamp of [{ build: "c".repeat(40), commitCount: 19 }, { build: "b".repeat(40) }, { build: "b".repeat(40), commitCount: 0 }, { build: "b".repeat(40), commitCount: 1.5 }]) {
+    assert.deepEqual(await drift(stamp), { state: "differs" }, JSON.stringify(stamp));
+  }
+  const root = scratch();
+  const head = checkout(root);
+  writeFileSync(join(root, "pnpm-workspace.yaml"), "");
+  writeFileSync(join(root, "package.json"), JSON.stringify({ version: "1.0.0" }));
+  writeFileSync(join(root, "BUILD_CAPABILITIES.json"), JSON.stringify({ build: head, commitCount: 99 }));
+  const { probe } = probeIn(root, { releaseBuild: head });
+  await probe.refresh();
+  assert.deepEqual(probe.sample()?.cairn, { status: "read", value: { version: "1.0.0", build: head, generation: 1 } });
 });
 
 void test("plain config files are not tracked and a restored checkout is read on refresh", async () => {

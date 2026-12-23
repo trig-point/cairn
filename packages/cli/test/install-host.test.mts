@@ -34,6 +34,8 @@ import { installCommandResult } from "../src/install-command-result.ts";
 import { plutilStyle } from "./support/plutil-layout.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { withLauncherLock } from "../src/launcher-source.ts";
+import { receiptPath } from "@cairn/contract/install-receipt";
+import type { ConfigEnvironment } from "@cairn/contract/config";
 
 const posixModes = { skip: process.platform === "win32" ? "Windows ACLs do not implement POSIX permission bits" : false };
 const launchdOnly = { skip: process.platform === "win32" ? "This case inspects launchd plists and Unix socket files" : false };
@@ -348,6 +350,7 @@ void test("reruns preserve later corpus, member, Access, routes, passphrase and 
     config.corpus = { ...config.corpus, canonicalNodeId: "canonical-node" };
     config.connector!.corpusPublisher = { nodePath: process.execPath, serverPath: "/custom/server.mjs" };
     config.connector!.agentRoutes = { codex: { label: "custom", modelProvider: "chosen" } };
+    config.connector!.codexGatewayImage = `sha256:${"c".repeat(64)}`;
     config.sidecar.fleet!.machines.push({ nodeId: "member-node", credentialPath: join(fixture.root, "member.json") });
     config.sidecar.access = { operatorEmail: `operator@${DOMAIN}`, teamDomain: `team.${DOMAIN}`, audienceTag: "a".repeat(64) };
     await writeFile(fixture.paths.configPath, JSON.stringify(config, null, 2) + "\n");
@@ -357,6 +360,7 @@ void test("reruns preserve later corpus, member, Access, routes, passphrase and 
       assert.deepEqual(next.corpus, config.corpus);
       assert.deepEqual(next.connector?.corpusPublisher, config.connector?.corpusPublisher);
       assert.deepEqual(next.connector?.agentRoutes, config.connector?.agentRoutes);
+      assert.equal(next.connector?.codexGatewayImage, config.connector!.codexGatewayImage);
       assert.deepEqual(next.sidecar.access, config.sidecar.access);
       assert.deepEqual(next.sidecar.fleet?.machines, config.sidecar.fleet?.machines);
       assert.equal(next.sidecar.authToken, token);
@@ -760,12 +764,15 @@ async function tunnel(fixture: Fixture): Promise<HostInstallRequest> {
 void test("tunnel routing is persisted, identical reruns change no byte or job, and hostname changes require overwrite", async () => {
   await sandbox(async (fixture) => {
     await installed(fixture);
+    // The identical rerun below covers the folder too: it changes no byte, and the receipt names it once.
+    assert.ok((await stat(join(fixture.context.environment.HOME!, ".cairn", "setup-check"))).isDirectory());
     await installed(fixture, await tunnel(fixture));
     const before = await treeBytes(fixture.root);
     fixture.launchctl.calls.length = 0;
     const taskCount = fixture.scheduler?.operations.length;
     await installed(fixture, rerun);
     assert.deepEqual(await treeBytes(fixture.root), before);
+    assert.deepEqual(await probeFolderRecords(fixture.context.environment, fixture.context.platform), ["created"]);
     assert.equal(fixture.launchctl.calls.filter((call) => ["bootstrap", "bootout"].includes(call[1]!)).length, 0);
     if (fixture.scheduler !== undefined) assert.equal(fixture.scheduler.operations.length, taskCount);
     const changed = { ...rerun, uplinkHostname: `changed.${DOMAIN}` };
@@ -1181,3 +1188,9 @@ void test("macOS host setup registers one Antigravity pair and refuses a changed
   assert.equal(changed.status, "refused");
   assert.match(changed.reason, /Antigravity paths changed/u);
 }));
+
+/** The receipt lines that name the setup check folder, as written; reading them back would merge a second record into the first. */
+async function probeFolderRecords(environment: ConfigEnvironment, platform: NodeJS.Platform): Promise<unknown[]> {
+  const lines = (await readFile(receiptPath(environment, platform)!, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { path?: string; ownership?: string });
+  return lines.filter(line => line.path === join(environment.HOME!, ".cairn", "setup-check")).map(line => line.ownership);
+}

@@ -1441,7 +1441,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       return record === undefined ? [] : [{ record, snapshot, key: agentKey(record) }];
     });
     const rows: TurnRow[] = listed.map(({ key, record, snapshot }) => ({
-      key, status: snapshot.agent_status, completionSeq: snapshot.completion_seq, stateSeq: snapshot.state_change_seq, hasSession: record.sessionId != null,
+      key, terminalId: snapshot.terminal_id, status: snapshot.agent_status, completionSeq: snapshot.completion_seq, stateSeq: snapshot.state_change_seq, hasSession: record.sessionId != null,
       delivered: record.message !== undefined,
     }));
     const complete = this.absenceProven(machine);

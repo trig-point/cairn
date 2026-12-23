@@ -6,13 +6,16 @@ import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, GITHUB_PULL_REQUEST_PATH, G
 import { chromium, type Browser, type Page } from "playwright";
 import type { AskReply, DirectorRow } from "../src/app/pages/OperatorAsksPage.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { closeDashboardPage, openDashboardPage, storyFleet, workingLanesFleet, laneOrchestrator, type DashboardPageOptions } from "./support/fleet-dashboard-page.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 let renderReply: typeof AskReply;
 let renderDirector: typeof DirectorRow;
+let pollMilliseconds: number;
 before(async () => {
-  const [page] = await loadWebSsrModules(["/src/app/pages/OperatorAsksPage.tsx"]);
+  const [page, asks] = await loadWebSsrModules(["/src/app/pages/OperatorAsksPage.tsx", "/src/app/operator-asks.tsx"]);
+  pollMilliseconds = (asks as { ASK_POLL_MILLISECONDS: number }).ASK_POLL_MILLISECONDS;
   ({ AskReply: renderReply, DirectorRow: renderDirector } = page as { AskReply: typeof AskReply; DirectorRow: typeof DirectorRow });
 });
 
@@ -279,6 +282,34 @@ void test("an open hover stays through the delivery poll and sends no second loo
     assert.equal(await ticketBox(page).filter({ hasText: TITLE }).count(), 1);
     assert.deepEqual(await lookups(page), [[], ["CAI-6476"]]);
   }));
+
+void test("a start-up ask offers the agent's terminal in place of the reply form", () => {
+  const startup = { nodeId: "mac", agentId: "term_1", occurrenceId: "occurrence-1" };
+  return withPage({ route: "/operator-asks/ask_HOVER", askDetails: [{ ...storedAsk, options: [], startup }] }, async (page) => {
+    const link = page.getByRole("link", { name: "Open terminal" });
+    await link.waitFor();
+    assert.equal(await link.getAttribute("href"), "/agents/on/mac/term_1?occurrence=occurrence-1&view=ask-terminal");
+    assert.equal(await page.getByRole("textbox", { name: "Reply" }).count(), 0);
+  });
+});
+
+void test("an open start-up ask is read again, an ordinary open ask is not", async () => {
+  const startup = { nodeId: "mac", agentId: "term_1", occurrenceId: "occurrence-1" };
+  const cases: ReadonlyArray<readonly [OperatorAsk, boolean]> = [[{ ...storedAsk, options: [], startup }, true], [storedAsk, false]];
+  for (const [ask, readAgain] of cases) {
+    const page = await openDashboardPage(browser, { width: 1280, height: 800 }, {
+      route: "/operator-asks/ask_HOVER", asks: 0, askDetails: [ask], prepare: context => context.clock.install(),
+    });
+    try {
+      await page.getByRole("heading", { name: ask.title }).waitFor();
+      await page.evaluate(() => window.storyAsks!.reads("hold"));
+      await page.clock.runFor(pollMilliseconds);
+      assert.equal(await page.evaluate(() => window.storyAsks!.unanswered() > 0), readAgain, String(readAgain));
+    } finally {
+      await closeDashboardPage(page);
+    }
+  }
+});
 
 const REFERENCES = "See #157, octo/other#9 and commit a1b2c3d4.";
 const NAMED = `${GITHUB_WEB_ORIGIN}/octo/other/pull/9`;
@@ -554,5 +585,255 @@ void test("a pull request link in an ask shows the same hover", () => {
     await advance(page, 250);
     const box = page.locator("[data-pull-request-popover][data-state=open]");
     await box.filter({ hasText: TITLE }).filter({ hasText: "Approved" }).filter({ hasText: "3 passed" }).waitFor();
+  });
+});
+
+const ROW = { id: TERMINAL, nodeId: "mac", folder: "/work/a  folder", label: "", openedAt: 1, state: "open", paneId: "p1", terminalId: "t1" };
+const PHONE = { width: 412, height: 915 };
+
+declare global {
+  interface Window {
+    pane: ReturnType<typeof import("./support/fake-pane-socket.mts").installFakePaneSocket>;
+    scrolled: number;
+    resized: boolean;
+    goneShown: boolean;
+    focusAtKeys: string[];
+  }
+}
+
+function terminalFleet(mac: "live" | "dropped" = "live") {
+  const fleet = storyFleet(rows => rows);
+  return { ...fleet, feeds: fleet.feeds.map(feed => feed.machine !== "mac" ? feed
+    : { ...feed, feed: mac, machineName: "m1", terminals: true, actionCapabilities: ["pane.input" as const] }) };
+}
+
+/** The ask's page with a pane socket that records, before any terminal is listed. */
+const withPane = (ask: OperatorAsk, body: (page: Page) => Promise<void>, options: { touch?: boolean; viewport?: typeof PHONE } = {}) =>
+  withPage({ route: `/operator-asks/${RUN_ASK}`, askDetails: [ask], snapshot: terminalFleet(),
+    ...(options.touch === true ? { context: { hasTouch: true, isMobile: true } } : {}) }, async (page) => {
+    await card(page).waitFor();
+    await page.evaluate(async (origin) => {
+      const module = await import(/* @vite-ignore */ `${origin}/test/support/fake-pane-socket.mts`) as typeof import("./support/fake-pane-socket.mts");
+      window.pane = module.installFakePaneSocket();
+    }, sharedWebTestServerUrl());
+    await body(page);
+  }, options.viewport);
+
+const paneSent = (page: Page, type: string) => page.evaluate((wanted) => window.pane.sent.filter(frame => frame.type === wanted), type);
+async function nthPane(page: Page, type: string, count = 1) {
+  await page.waitForFunction(([wanted, needed]) => window.pane.sent.filter(frame => frame.type === wanted).length >= Number(needed), [type, count] as const);
+  return (await paneSent(page, type))[count - 1]!;
+}
+const emitPane = (page: Page, message: Record<string, unknown>) => page.evaluate((reply) => window.pane.emit(reply), message);
+
+async function list(page: Page, ...rows: unknown[]): Promise<void> {
+  const { requestId } = await nextFrame(page, "terminal.list.subscribe");
+  await receive(page, { type: "terminal.list", requestId, terminals: rows });
+}
+
+/** Answers the first attach and size as the host does, so the card ends with a drawn, sized terminal. */
+async function attach(page: Page): Promise<void> {
+  const { requestId } = await nthPane(page, "pane.attach");
+  const answer = { operatorTerminalId: TERMINAL, epoch: 1, sequence: 1, geometry: { width: 80, height: 24 }, full: true };
+  await emitPane(page, { type: "pane.attached", requestId, operatorTerminalId: TERMINAL, sequence: 1 });
+  await emitPane(page, { ...answer, type: "pane.snapshot", requestId, truncated: false, epochReason: "resubscribe", data: Buffer.from("Password:").toString("base64") });
+  await panel(page).getByText("Password:").waitFor();
+  const resize = await nthPane(page, "pane.resize");
+  await emitPane(page, { type: "pane.resized", requestId: resize.requestId, operatorTerminalId: TERMINAL, outcome: "applied", geometry: resize.geometry });
+}
+
+const panel = (page: Page) => card(page).locator("[data-ask-terminal]");
+const shell = (page: Page) => panel(page).locator(".xterm-helper-textarea");
+const running = async (page: Page): Promise<void> => {
+  await list(page, ROW);
+  await attach(page);
+};
+const endStream = async (page: Page, message: string): Promise<void> => {
+  const { requestId } = await nthPane(page, "pane.attach");
+  await emitPane(page, { type: "error", requestId, code: "feed-unavailable", message });
+};
+const holdReads = async (page: Page): Promise<void> => { await page.evaluate(() => window.storyAsks!.reads("hold")); };
+const answerReads = async (page: Page): Promise<void> => { await page.evaluate(() => window.storyAsks!.reads("answer")); };
+const heldRead = (page: Page, after = 0) => page.waitForFunction((count) => window.storyAsks!.unanswered() > count, after);
+const watchForGone = (page: Page) => page.evaluate(() => {
+  window.goneShown = false;
+  new MutationObserver(() => { window.goneShown ||= document.body.textContent?.includes("Terminal is gone") === true; })
+    .observe(document.body, { subtree: true, childList: true, characterData: true });
+});
+const boxHeight = async (page: Page): Promise<number> => Math.round((await panel(page).boundingBox())!.height);
+
+void test("a sending run has no panel and sends no size, and once running the card sends one size with no tap", () =>
+  withPane(ran("sending"), async (page) => {
+    await card(page).getByText("Sending").waitFor();
+    assert.equal(await card(page).getByRole("link", { name: "Open terminal" }).count(), 1);
+    assert.equal(await card(page).getByRole("button", { name: "Close" }).count(), 1);
+    assert.equal(await panel(page).count(), 0);
+    assert.deepEqual(await sentFrames(page, "terminal.list.subscribe"), []);
+    assert.deepEqual(await paneSent(page, "pane.attach"), []);
+    await stored(page, ran("running"));
+    await running(page);
+    assert.equal((await paneSent(page, "pane.resize")).length, 1);
+  }));
+
+void test("an ended run replaces the terminal with no gone line, also when the first read still says running", () =>
+  withPane(ran("running"), async (page) => {
+    await running(page);
+    const height = await boxHeight(page);
+    await watchForGone(page);
+    await holdReads(page);
+    await list(page);
+    await heldRead(page);
+    await card(page).getByRole("link", { name: "Open terminal" }).waitFor({ state: "detached" });
+    assert.equal(await card(page).getByRole("button", { name: "Close" }).count(), 0);
+    assert.equal(await runButton(page).isDisabled(), true);
+    const answered = await page.evaluate(() => window.storyAsks!.answered());
+    await answerReads(page);
+    // The next poll goes out only once the answer before it was handled.
+    await page.waitForFunction((count) => window.storyAsks!.answered() > count + 1, answered);
+    assert.equal(await panel(page).getByRole("alert").count(), 0);
+    await stored(page, ran("exited", { exitCode: 7 }));
+    await card(page).getByText("Exited with code 7").waitFor();
+    assert.equal(await page.evaluate(() => window.goneShown), false);
+    assert.equal(await shell(page).count(), 0);
+    assert.equal(await boxHeight(page), height);
+    assert.equal(await panel(page).getByText("Exited with code 7").count(), 1);
+    const output = await nextFrame(page, "operator.ask.output");
+    await receive(page, { type: "operator.ask.result", requestId: output.requestId,
+      result: { kind: "output", askId: RUN_ASK, runId: RUN_ID, exitCode: 7, output: "denied" } });
+    assert.equal(await panel(page).getByText("Output", { exact: true }).count(), 1);
+  }));
+
+void test("a gone terminal shows its held line when the read fails", () =>
+  withPane(ran("running"), async (page) => {
+    await running(page);
+    await holdReads(page);
+    await list(page);
+    await heldRead(page);
+    assert.equal(await panel(page).getByRole("alert").count(), 0);
+    await page.evaluate(() => window.storyAsks!.reads("fail"));
+    await panel(page).getByRole("alert").filter({ hasText: "Terminal is gone" }).waitFor();
+  }));
+
+void test("a stop while the run goes on says the machine is offline once, after the ask was read", () =>
+  withPane(ran("running"), async (page) => {
+    await running(page);
+    await holdReads(page);
+    await endStream(page, "Machine mac has no connector connection");
+    await heldRead(page);
+    assert.equal(await panel(page).getByRole("alert").count(), 0);
+    await page.evaluate((next) => window.storyFleet!.push(next), terminalFleet("dropped"));
+    await answerReads(page);
+    await panel(page).getByRole("alert").filter({ hasText: "m1 is offline" }).waitFor();
+    assert.equal(await card(page).getByText(/is offline/u).count(), 1);
+    assert.equal(await panel(page).getByRole("button", { name: "Retry" }).count(), 0);
+  }));
+
+void test("the reply keeps its text and focus while the terminal mounts, polls and resizes, and its typing sends no terminal keys", () =>
+  withPane(ran("sending"), async (page) => {
+    const reply = page.getByRole("textbox", { name: "Reply" });
+    await reply.fill("Half");
+    await stored(page, ran("running"));
+    await running(page);
+    const answered = await page.evaluate(() => window.storyAsks!.answered());
+    await page.waitForFunction((count) => window.storyAsks!.answered() > count, answered);
+    await page.setViewportSize({ width: 1100, height: 700 });
+    await page.keyboard.type(" an answer");
+    assert.deepEqual(await reply.evaluate((field: HTMLTextAreaElement) => [field === document.activeElement, field.value]), [true, "Half an answer"]);
+    assert.deepEqual(await paneSent(page, "terminal.keys"), []);
+  }));
+
+void test("a key bar tap with the reply focused moves the focus to the terminal before the key is sent", () =>
+  withPane(ran("running"), async (page) => {
+    await running(page);
+    const reply = page.getByRole("textbox", { name: "Reply" });
+    await reply.fill("Half");
+    await reply.tap();
+    await page.evaluate(() => {
+      window.focusAtKeys = [];
+      const record = window.pane.sent.push.bind(window.pane.sent);
+      window.pane.sent.push = (...frames) => {
+        if (frames[0]?.type === "terminal.keys") window.focusAtKeys.push(document.activeElement?.className ?? "");
+        return record(...frames);
+      };
+    });
+    await panel(page).getByRole("toolbar", { name: "Terminal keys" }).getByRole("button", { name: /esc/iu }).tap();
+    await nthPane(page, "terminal.keys");
+    assert.deepEqual(await page.evaluate(() => window.focusAtKeys), ["xterm-helper-textarea"]);
+    await page.keyboard.type("hunter2");
+    assert.equal(await reply.inputValue(), "Half");
+  }, { touch: true, viewport: PHONE }));
+
+void test("a key bar tap before the terminal has its input field takes the focus from the reply", () =>
+  withPane(ran("running"), async (page) => {
+    const reply = page.getByRole("textbox", { name: "Reply" });
+    await reply.tap();
+    assert.equal(await shell(page).count(), 0);
+    await panel(page).getByRole("toolbar", { name: "Terminal keys" }).getByRole("button", { name: /esc/iu }).tap();
+    await page.keyboard.type("hunter2");
+    assert.equal(await reply.inputValue(), "");
+  }, { touch: true, viewport: PHONE }));
+
+const spyOnScroll = (page: Page) => page.evaluate(() => {
+  window.scrolled = 0;
+  const scroll: unknown = Reflect.get(Element.prototype, "scrollIntoView");
+  Element.prototype.scrollIntoView = function (options) { window.scrolled += 1; (scroll as (this: Element, options?: boolean | ScrollIntoViewOptions) => void).call(this, options); };
+});
+
+void test("a terminal that mounts under an open reply keyboard sends its size and scrolls only once the focus is in it", () =>
+  withPane(ran("sending"), async (page) => {
+    await page.setViewportSize({ width: 412, height: 495 });
+    const reply = page.getByRole("textbox", { name: "Reply" });
+    await reply.tap();
+    await spyOnScroll(page);
+    await stored(page, ran("running"));
+    await running(page);
+    await page.evaluate(() => {
+      window.resized = false;
+      window.visualViewport!.addEventListener("resize", () => { window.resized = true; }, { once: true });
+    });
+    await page.setViewportSize({ width: 412, height: 480 });
+    // The browser reports the new size a frame later. After the focus, each report would scroll once more.
+    await page.waitForFunction(() => window.resized);
+    assert.equal(await page.evaluate(() => window.scrolled), 0);
+    await shell(page).focus();
+    assert.equal(await page.evaluate(() => window.scrolled), 1);
+    await page.setViewportSize({ width: 412, height: 495 });
+    await page.waitForFunction(() => window.scrolled > 1);
+    const box = (await panel(page).boundingBox())!;
+    const appBar = await page.locator("[data-shell-center]").evaluate(center => center.getBoundingClientRect().top);
+    assert.equal(Math.round(box.height), 360);
+    assert.ok(box.y >= appBar - 1 && box.y + box.height <= 496, JSON.stringify({ box, appBar }));
+  }, { touch: true, viewport: PHONE }));
+
+void test("focus on a button in the terminal's box scrolls nothing, and focus on the terminal's field does", () =>
+  withPane(ran("running"), async (page) => {
+    await running(page);
+    await endStream(page, "Another terminal holds this pane");
+    const retry = panel(page).getByRole("button", { name: "Retry" });
+    await retry.waitFor();
+    await spyOnScroll(page);
+    await retry.focus();
+    await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
+    assert.equal(await page.evaluate(() => window.scrolled), 0);
+    await shell(page).focus();
+    assert.equal(await page.evaluate(() => window.scrolled), 1);
+  }));
+
+void test("the terminal stays mounted when its ask is answered during the run", () =>
+  withPane(ran("running"), async (page) => {
+    await running(page);
+    await shell(page).evaluate(field => { field.dataset.kept = "yes"; });
+    await stored(page, { ...ran("running"), status: "answered", answer: "Done", delivery: "delivered" });
+    await page.getByRole("button", { name: "Send reply" }).waitFor({ state: "detached" });
+    assert.equal(await shell(page).getAttribute("data-kept"), "yes");
+    assert.equal((await paneSent(page, "pane.attach")).length, 1);
+  }));
+
+void test("an expanded history row links a running terminal and holds no panel", () => {
+  const ask: OperatorAsk = { ...ran("running"), status: "answered", answer: "Done", delivery: "delivered" };
+  return withPage({ route: "/operator-asks", asks: 1, askDetails: [ask], listedAsks: [ask] }, async (page) => {
+    await page.getByText(ask.title).click();
+    await card(page).getByRole("link", { name: "Open terminal" }).waitFor();
+    assert.equal(await page.locator("[data-ask-terminal]").count(), 0);
   });
 });

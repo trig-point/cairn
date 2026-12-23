@@ -100,7 +100,7 @@ void test("the catalog is read once per interval, and a status Linear rejects dr
 void test("with no room past one follow-up read's reserve, every mirror send defers and nothing is sent", async () => {
   const now = () => new Date("2026-12-05T12:00:00.000Z");
   const quota = new LinearQuota(now);
-  for (let sends = 0; sends < 750; sends += 1) quota.settle((quota.admit() as { spend: { at: number; points: number } }).spend, 1);
+  for (let sends = 0; sends < 1_000; sends += 1) quota.settle((quota.admit() as { spend: { at: number; points: number } }).spend, 1);
   assert.equal(quota.headroom(), null, "a follow-up read still fits");
   const { mirror, calls } = linear({}, { quota, now });
   assert.deepEqual(await mirror.readProject("tracked-work", signal), { kind: "deferred", reason: "hourly-request-budget" });

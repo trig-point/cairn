@@ -14,6 +14,7 @@ import {
   parseHerdrFeedEvent,
 } from "../src/index.ts";
 import { EventStreamReceiver } from "../src/event-stream-receiver.ts";
+import { parseHerdrListedPanes } from "../src/events.ts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 
 const AGENT_LIST_METHOD = "agent.list";
@@ -456,6 +457,31 @@ void test("smoke: the socket source reaches a live daemon socket and reports its
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(temporaryDirectory, { force: true, recursive: true });
   }
+});
+
+void test("a pane list gives every pane's IDs, or nothing when one is missing", async () => {
+  const captured = JSON.parse(await readFile(new URL("./fixtures/read-345-r2-pane-list.json", import.meta.url), "utf8")) as
+    { result: { panes: Record<string, unknown>[] } };
+  const ids = captured.result.panes.map((pane) => ({ paneId: pane.pane_id, terminalId: pane.terminal_id }));
+  assert.ok(ids.length > 1);
+  assert.deepEqual(parseHerdrListedPanes(captured)?.map(({ paneId, terminalId }) => ({ paneId, terminalId })), ids);
+  delete captured.result.panes[1]!.terminal_id;
+  assert.equal(parseHerdrListedPanes(captured), undefined);
+});
+
+// Panes as Herdr 0.9.5 listed them after a restart with its own resume off: one with a saved session, one without.
+void test("a pane list gives each pane's folder, agent and session where Herdr lists them", () => {
+  const session = { agent: "claude", kind: "id", source: "herdr:claude", value: "11111111-2222-4333-8444-555555555555" };
+  const restored = { pane_id: "w1:p1", terminal_id: "term_6634eaeabb34f1", cwd: "/work/one", agent_status: "unknown", agent_session: session };
+  const running = { ...restored, pane_id: "w2:p1", terminal_id: "term_6634eadd29d391", agent: "claude" };
+  const bare = { pane_id: "w3:p1", terminal_id: "term_6634eaeabcb5e2", agent_status: "unknown" };
+  const odd = { pane_id: "w4:p1", terminal_id: "term_6634eaeabb99999", cwd: "", agent: 7, agent_session: { agent: "claude", kind: "id", source: "herdr:claude" } };
+  assert.deepEqual(parseHerdrListedPanes({ result: { panes: [restored, running, bare, odd] } }), [
+    { paneId: "w1:p1", terminalId: "term_6634eaeabb34f1", cwd: "/work/one", session },
+    { paneId: "w2:p1", terminalId: "term_6634eadd29d391", cwd: "/work/one", agent: "claude", session },
+    { paneId: "w3:p1", terminalId: "term_6634eaeabcb5e2" },
+    { paneId: "w4:p1", terminalId: "term_6634eaeabb99999" },
+  ]);
 });
 
 void test("the internal event stream receiver dispatches acknowledgement, blank line, and event in one chunk", () => {

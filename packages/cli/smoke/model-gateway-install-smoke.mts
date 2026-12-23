@@ -68,7 +68,7 @@ async function runSmoke(): Promise<void> {
     const record: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null };
     const skipLogin = () => Promise.resolve(false);
     const firstOutput: string[] = [], rerunOutput: string[] = [];
-    const firstProblem = await installModelGateway({ adapter, stateDirectory: scratchDirectory, rerunCommand: "cairn model-gateway login", platform: process.platform, record, balancers: ["claude", "codex"],
+    const firstProblem = await installModelGateway({ adapter, codexGatewayImage: undefined, stateDirectory: scratchDirectory, rerunCommand: "cairn model-gateway login", platform: process.platform, record, balancers: ["claude", "codex"],
       persist: () => Promise.resolve(), print: (line) => firstOutput.push(line), planOverride: plan, confirmTeamClaudeLogin: skipLogin, confirmTeamClaudeCompany: skipLogin });
     writeSafeLine(process.stdout, `SMOKE_FRESH_INSTALL_EXIT=${firstProblem === undefined ? 0 : 1}`);
     if (firstProblem !== "TeamClaude login incomplete.") {
@@ -80,7 +80,7 @@ async function runSmoke(): Promise<void> {
     writeSafeLine(process.stdout, "SMOKE_TEAMCLAUDE_SERVER_ABSENT_EXIT=0");
     await assertSmokeContainersRunning(adapter, [containers[1]!, containers[2]!]);
 
-    const rerunProblem = await installModelGateway({ adapter, stateDirectory: scratchDirectory, rerunCommand: "cairn model-gateway login", platform: process.platform, record, balancers: ["claude", "codex"],
+    const rerunProblem = await installModelGateway({ adapter, codexGatewayImage: undefined, stateDirectory: scratchDirectory, rerunCommand: "cairn model-gateway login", platform: process.platform, record, balancers: ["claude", "codex"],
       persist: () => Promise.resolve(), print: (line) => rerunOutput.push(line), planOverride: plan, confirmTeamClaudeLogin: skipLogin, confirmTeamClaudeCompany: skipLogin });
     writeSafeLine(process.stdout, `SMOKE_EMPTY_VOLUME_RERUN_EXIT=${rerunProblem === undefined ? 0 : 1}`);
     if (rerunProblem !== "TeamClaude login incomplete.") throw new Error(rerunProblem ?? "Skipped login unexpectedly completed install.");
