@@ -25,6 +25,7 @@ type Runtime = {
   checkAgent?: typeof checkPlaneAgent;
   progress?: (progress: SetupPlaneProgress) => void;
   pause?: (signal: AbortSignal) => Promise<void>;
+  only?: string;
 };
 
 function pauseOptions(pause: Runtime["pause"]): Pick<Runtime, "pause"> {
@@ -86,20 +87,32 @@ function agentFailure(result: Awaited<ReturnType<typeof checkPlaneAgent>>): NonN
   return { machine, kind, stage, reason };
 }
 
+/** The machines to check: the named one, or every reported one once none expected is missing. */
+function targetStatuses(statuses: Map<string, AgentFeedStatusMessage>, only: string | undefined, expected: readonly string[], visit: (node: string) => void): Iterable<[string, AgentFeedStatusMessage]> {
+  if (only !== undefined) {
+    const named = statuses.get(only);
+    if (named === undefined) throw new Error("The fleet does not report this machine.");
+    if (named.status !== "feed-available") throw new Error("Machine is offline.");
+    return [[only, named]];
+  }
+  for (const node of new Set(expected)) {
+    visit(node);
+    if (!statuses.has(node)) throw new Error("Machine is missing from the fleet snapshot.");
+  }
+  return statuses;
+}
+
 export async function checkSetupPlane(expected: readonly string[], environment: NodeJS.ProcessEnv, signal: AbortSignal, runtime: Runtime = {}): Promise<SetupPlaneReport> {
   const report: SetupPlaneReport = { version: 1, ok: false, machines: [], results: [] };
-  let machine = expected[0] ?? "unknown";
+  const { only } = runtime;
+  let machine = only ?? expected[0] ?? "unknown";
   let kind: "claude" | "codex" | "unknown" = "unknown";
   try {
     if (expected.length === 0 || expected.some(node => !node.trim())) throw new Error("Expected machines are required.");
-    const endpoint = await (runtime.loadEndpoint ?? loadSetupHostEndpoint)(environment, machine);
+    const endpoint = await (runtime.loadEndpoint ?? loadSetupHostEndpoint)(environment, expected[0]!);
     const open = runtime.openPlane ?? openPlaneConnection;
-    const statuses = await readFleetSnapshot(endpoint, open, machine, signal);
-    for (const node of new Set([...expected, ...endpoint.expectedMachines ?? []])) {
-      machine = node;
-      if (!statuses.has(node)) throw new Error("Machine is missing from the fleet snapshot.");
-    }
-    for (const [nodeId, status] of statuses) {
+    const statuses = await readFleetSnapshot(endpoint, open, expected[0]!, signal);
+    for (const [nodeId, status] of targetStatuses(statuses, only, [...expected, ...endpoint.expectedMachines ?? []], node => { machine = node; })) {
       machine = nodeId;
       if (status.status !== "feed-available") throw new Error("Machine feed is unavailable.");
       const inventory = installedKinds(status);
@@ -141,11 +154,11 @@ export async function runSetupPlaneCli(args: readonly string[], environment: Nod
   process.on("SIGINT", cancel); process.on("SIGTERM", cancel);
   let exitCode = 1;
   try {
-    const { values } = parseArgs({ args: [...args], allowPositionals: false, options: { machine: { type: "string" }, host: { type: "string" }, "cancel-via-stdin": { type: "boolean" } } });
+    const { values } = parseArgs({ args: [...args], allowPositionals: false, options: { machine: { type: "string" }, host: { type: "string" }, only: { type: "string" }, "cancel-via-stdin": { type: "boolean" } } });
     if (values.machine === undefined || values.host === undefined) throw new Error("Machine and host are required.");
     if (values["cancel-via-stdin"]) disposeStdin = listenForStdinCancel(runtime.input ?? process.stdin, cancel);
     const result = await checkSetupPlane([...new Set([values.machine, values.host])], environment, controller.signal,
-      { progress: progress => print(JSON.stringify({ version: 1, progress })), ...pauseOptions(runtime.pause) });
+      { progress: progress => print(JSON.stringify({ version: 1, progress })), ...pauseOptions(runtime.pause), ...(values.only === undefined ? {} : { only: values.only }) });
     print(JSON.stringify(result));
     exitCode = result.ok ? 0 : 1;
   } catch (error) {

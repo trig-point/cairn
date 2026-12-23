@@ -235,6 +235,12 @@ export type ActionControlBufferedBytes = (link: ActionControlLink) => number;
 
 export type ActionTimer = (callback: () => void, delayMs: number) => () => void;
 
+/** Where a ticket change finds the agent ID its lane is bound to, and asks for the list that shows the change. */
+export type LaneIdentityPort = Readonly<{
+  boundAgentId(event: RawFeedEvent, terminalId: string): string | undefined;
+  refresh(): void;
+}>;
+
 export interface ActionRosterMutation {
   setParent(entry: Readonly<{
     agentName: string;
@@ -358,6 +364,7 @@ export type ActionExecutorOptions = Readonly<{
   supportsStartRefusalCause?: (link: ActionControlLink) => boolean;
   rosterMutation?: ActionRosterMutation;
   parentAssignment?: (event: Extract<RawFeedEvent, { event: "agent.list" }>, terminalId: string, parent: AgentParentLink | null, check: (committing?: boolean) => Promise<void>) => Promise<void>;
+  laneIdentity?: LaneIdentityPort | undefined;
   /**
    * Pre-accepts Claude Code's workspace trust for the spawn's directory on this machine. Absent
    * leaves every agent.start unseeded and its reply without the outcome field.
@@ -677,6 +684,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   // Forget reads pane_not_found on close as a pane already gone rather than a refusal.
   "agent.forget": new Map(),
   "agent.parent.set": new Map([["pane_not_found", "not-found"]]),
+  "agent.ticket.set": new Map(),
   "agent.rename": new Map([
     ["agent_name_taken", "name-taken"],
     ["invalid_agent_name", "invalid-name"],
@@ -821,6 +829,7 @@ export class ActionExecutor {
   private readonly supportsStartRefusalCause: ActionExecutorOptions["supportsStartRefusalCause"];
   private readonly rosterMutation: ActionRosterMutation | undefined;
   private readonly parentAssignment: ActionExecutorOptions["parentAssignment"];
+  private readonly laneIdentity: LaneIdentityPort | undefined;
   private readonly seedTrust: ActionExecutorOptions["seedTrust"];
   private readonly pending = new Map<string, PendingAction>();
   /** Aborted by stop(): work that outlives its action, such as archiving an unlaunched thread. */
@@ -924,6 +933,7 @@ export class ActionExecutor {
     this.supportsStartRefusalCause = options.supportsStartRefusalCause;
     this.rosterMutation = options.rosterMutation;
     this.parentAssignment = options.parentAssignment;
+    this.laneIdentity = options.laneIdentity;
     this.seedTrust = options.seedTrust;
     this.promptAttachments = options.promptAttachments;
     this.sessionLister = options.sessionLister;
@@ -960,7 +970,7 @@ export class ActionExecutor {
     return [...this.supportedActions].filter(
       (actionName) => actionName !== "terminal.open" && actionName !== "terminal.list" && actionName !== "terminal.close"
         && actionName !== "terminal.run" && actionName !== "terminal.run.read"
-        && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.start.attempt"
+        && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.ticket.set" && actionName !== "agent.start.attempt"
         && actionName !== "bulk-move.hold" && actionName !== "review-round.write" && actionName !== "review-round.checkpoint"
         && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save"
         && (!["directory.list", "directory.resolve"].includes(actionName) || hasConfiguredRoot)
@@ -1307,6 +1317,8 @@ export class ActionExecutor {
         return await this.executeAgentRename(entry);
       case "agent.parent.set":
         return await this.executeAgentParent(entry);
+      case "agent.ticket.set":
+        return await this.executeAgentTicket(entry, entry.request.payload);
       case "review-round.checkpoint": {
         const result = await this.reviewRoundCheckpoint!(entry.request.payload, entry.deadline.remainingMs(), entry.abort.signal);
         return "refused" in result ? result : { ...result, nodeId: this.nodeId };
@@ -2348,6 +2360,28 @@ export class ActionExecutor {
       // Only the atomic rename can change the assignment; listing reads leave it unsent.
       if (committing === true) entry.sent = true;
     });
+    return {};
+  }
+
+  private async executeAgentTicket(entry: PendingAction,
+    { paneId, occupant, ticket }: Extract<ConnectorActionRequestFrame, { action: "agent.ticket.set" }>["payload"],
+  ): Promise<Readonly<Record<string, never>>> {
+    const { laneIdentity, startAttempts } = this;
+    if (laneIdentity === undefined || startAttempts === undefined) throw new ActionRefusalError("unsupported-action", "Lane tickets unavailable");
+    const listing = await this.requestDaemon(entry, "agent.list", {}, "agent_list", undefined, { readOnly: true });
+    if (!sameOccupant(occupant, paneOccupantFromAgentList(listing, paneId))) throw new ActionRefusalError("not-found", "Agent has changed");
+    const agentId = laneIdentity.boundAgentId(parseRawFeedEvent({ event: "agent.list", agents: listing.agents }), occupant.terminalId);
+    if (agentId === undefined) throw new ActionRefusalError("not-found", "Agent has no Cairn agent ID");
+    const admission = this.admit(entry);
+    if (admission.kind !== "ok") throw new ActionRefusalError(refusalCodeForAdmission(admission.kind), "Ticket change refused");
+    try { startAttempts.setLaneTicket(agentId, ticket); }
+    catch (error: unknown) {
+      this.onDiagnostic("Lane ticket not changed", error);
+      throw new ActionRefusalError("internal", "Ticket write failed");
+    }
+    // Committed: a reply lost from here on is unconfirmed, never a refusal.
+    entry.sent = true;
+    laneIdentity.refresh();
     return {};
   }
 

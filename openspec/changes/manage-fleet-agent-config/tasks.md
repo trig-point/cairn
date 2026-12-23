@@ -43,7 +43,11 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
 - [x] 5.7 A fix list for a lane goes out through one command that adds the approved lines (CAI-6629) (merged: agent-config #683)
 - [x] 5.8 The hourly sync installs Codex's hooks, skills and helpers on every machine, or reports red (CAI-5842)
 - [ ] 5.9 A failed hourly sync on Windows or WSL tells the director and shows as failed, instead of result 0 and an ask to the operator (CAI-6648)
-- [ ] 5.10 Claude hooks on native Windows start node directly, the hooks that can block a command included, so they no longer time out when many start at once (CAI-5420). First show on a fresh native pane that the Herdr state feed still reports and clears
+- [ ] 5.10 Claude hooks on native Windows start node directly, so one hook start costs 2 processes instead of about 15 (CAI-5420)
+- [ ] 5.11 Native Windows no longer registers two Claude hooks that do nothing there: the Herdr state feed and kill-guard's session start (CAI-6710)
+- [ ] 5.12 A hook that sends two telemetry events reads the key file and the repository once, not twice (CAI-6711)
+- [ ] 5.13 A guard in Codex answers and ends before its telemetry is sent, so a refusal is not lost when time runs out (CAI-6709). Blocking the command when a guard fails (CAI-4231, listed under 2.4) waits for this
+- [ ] 5.14 The Claude status line on native Windows starts node directly (CAI-6712)
 
 ## Keel
 
@@ -76,7 +80,11 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
     { "task": "5.7", "ticket": "CAI-6629", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.8", "ticket": "CAI-5842", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.9", "ticket": "CAI-6648", "noPr": null, "dependsOn": ["5.8"], "complexity": "standard", "gate": "none" },
-    { "task": "5.10", "ticket": "CAI-5420", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
+    { "task": "5.10", "ticket": "CAI-5420", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.11", "ticket": "CAI-6710", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.12", "ticket": "CAI-6711", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.13", "ticket": "CAI-6709", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.14", "ticket": "CAI-6712", "noPr": null, "dependsOn": ["5.10"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

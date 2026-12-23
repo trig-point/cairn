@@ -18,6 +18,7 @@ import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
+import { roundStop, roundStopReason } from "../src/review-panel/round-stop.ts";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "../src/review-panel/run-state.ts";
@@ -863,7 +864,7 @@ socket.once("data", () => { socket.destroy(); });
   const stopOpening = new AbortController();
   onProbe = () => stopOpening.abort();
   assert.deepEqual(claudeStates((await run("stopped-opening", stopOpening.signal)).seats),
-    both("unavailable", "The round stopped before the gateway answered"));
+    both("unavailable", "Round stopped: Review panel was cancelled"));
   onProbe = undefined;
 
   writeFileSync(join(bin, "signed-out"), "");
@@ -1099,14 +1100,13 @@ void test("Muse contributor changes withdraw calibration until the setting is re
   assert.deepEqual((await ReviewAdmission.readCapacity(service, fixtureHost())).calibration, approval.measurement);
 });
 
-// A one-commit repository over an empty tree, so the panel has a clean head and base without running git.
 /** The curl that reads the list. With `lose`, its exit never reaches the panel. */
-function watchListProcess(context: TestContext, lose?: (child: EventEmitter) => void) {
+function watchListProcess(context: TestContext, lose?: (child: EventEmitter) => void, path = "/v1/models") {
   const seen = { args: [] as string[] };
   const registerOnce = Reflect.get(EventEmitter.prototype, "once");
   context.mock.method(EventEmitter.prototype, "once", function (this: EventEmitter & { spawnargs?: string[] },
     event: string | symbol, listener: (...args: unknown[]) => void) {
-    if (event !== "close" || !this.spawnargs?.some(arg => arg.endsWith("/v1/models"))) return registerOnce.call(this, event, listener);
+    if (event !== "close" || !this.spawnargs?.some(arg => arg.endsWith(path))) return registerOnce.call(this, event, listener);
     seen.args = this.spawnargs;
     if (!lose) return registerOnce.call(this, event, listener);
     lose(this);
@@ -1116,9 +1116,12 @@ function watchListProcess(context: TestContext, lose?: (child: EventEmitter) => 
 }
 
 type Listing = { status: number; body: unknown; held?: (response: ServerResponse, sidecars: string) => void };
+type Launch = ReviewAdmission["launch"];
+/** What a test does to a round: a model request it holds open, or its own answer to a seat's launch. */
+type Disturbance = { heldModel?: () => void; seatLaunch?: (launch: Launch) => Launch };
 
 async function gatewayRound(context: TestContext, listing: Listing, include = "qwen3.8,glm-5.3",
-  aroundListLaunch = <Result,>(start: () => Result): Result => start()) {
+  aroundListLaunch = <Result,>(start: () => Result): Result => start(), disturbance: Disturbance = {}) {
   const { scratch, prompt } = requestSandbox(context);
   const repo = join(scratch, "repo");
   emptyCommitCheckout(repo);
@@ -1133,6 +1136,7 @@ async function gatewayRound(context: TestContext, listing: Listing, include = "q
       const models = request.url === "/v1/models";
       const listed = request.method === "GET" && /^Bearer \S/u.test(request.headers.authorization ?? "");
       requests.push(models ? listed ? "list" : "bad list request" : (JSON.parse(body) as { model: string }).model);
+      if (!models && disturbance.heldModel) return void disturbance.heldModel();
       response.writeHead(models ? listing.status : 400, { "content-type": "application/json" });
       const answer = () => response.end(JSON.stringify(models ? listing.body : { error: "request-refused" }));
       if (!models || !listing.held) return void answer();
@@ -1162,19 +1166,21 @@ async function gatewayRound(context: TestContext, listing: Listing, include = "q
     const admission = await ReviewAdmission.open(directory, fixtureHost());
     const launch = admission.launch.bind(admission);
     admission.launch = (id, signal, action, role, seat) => {
+      if (role === "seat" && disturbance.seatLaunch) return disturbance.seatLaunch(launch)(id, signal, action, role, seat);
       if (role !== "preparation" || seat !== undefined) return launch(id, signal, action, role, seat);
       listLaunches += 1;
       return launch(id, signal, record => aroundListLaunch(() => action(record)), role, seat);
     };
     return admission;
   };
-  await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", "gateway-round", "--repo", repo, "--base-remote", "fixture",
+  const exitCode = await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", "gateway-round", "--repo", repo, "--base-remote", "fixture",
     "--include", include,
     "--sidecar-dir", join(scratch, "sidecars")], line => output.push(line), { openAdmission });
   assert.equal(output.length, 1, stderr.join(""));
   const envelope = JSON.parse(output[0]!) as PanelEnvelope;
   const seats = new Map(envelope.seats.map(seat => [seat.id, [seat.outcome.status, "reason" in seat.outcome ? seat.outcome.reason : ""]]));
-  return { requests, seats, listLaunches, stderr: stderr.join("") };
+  const stopped = stderr.join("").split("\n").filter(line => line.startsWith("Review round stopped: "));
+  return { requests, seats, listLaunches, stderr: stderr.join(""), exitCode, stopReason: envelope.stopReason, stopped };
 }
 
 const refused = (model: string) => ["config_error", `Gateway answered HTTP 400 for model ${model}: request-refused`];
@@ -1201,8 +1207,82 @@ void test("a model list process whose end is unverified stops the round before a
     try { return start(); }
     finally { context.mock.timers.reset(); }
   });
-  for (const id of ["qwen3.8-gw", "glm-gw"]) assert.deepEqual(round.seats.get(id), ["harness_error", "Seat could not complete"]);
+  const stop = "Gateway model list exit unverified";
+  for (const id of ["qwen3.8-gw", "glm-gw"]) assert.deepEqual(round.seats.get(id), ["harness_error", `Round stopped: ${stop}`]);
+  assert.deepEqual([round.exitCode, round.stopReason, round.stopped], [2, stop, [`Review round stopped: ${stop}`]]);
   assert.deepEqual(round.requests.filter(request => request !== "list"), []);
+});
+
+const emptyList = { status: 200, body: { object: "list", data: [] } };
+
+function assertStopped(round: Awaited<ReturnType<typeof gatewayRound>>, stop: string, seats: Record<string, string>) {
+  assert.deepEqual([round.exitCode, round.stopReason, round.stopped], [2, stop, [`Review round stopped: ${stop}`]]);
+  assert.deepEqual(Object.fromEntries([...round.seats].map(([id, outcome]) => [id, outcome[1]])), seats);
+}
+
+/** Runs `stop` once both seats' model requests are held open. */
+function whenBothSeatsAsk(stop: () => void): Disturbance {
+  let asked = 0;
+  return { heldModel: () => { asked += 1; if (asked === 2) stop(); } };
+}
+
+async function assertBothStopped(context: TestContext, stop: () => void, reason: string) {
+  const round = await gatewayRound(context, emptyList, undefined, undefined, whenBothSeatsAsk(stop));
+  assertStopped(round, reason, { "qwen3.8-gw": `Round stopped: ${reason}`, "glm-gw": `Round stopped: ${reason}` });
+}
+
+void test("a process signal that stops a round is named in the result and on each seat", posix, async context => {
+  await assertBothStopped(context, () => process.emit("SIGTERM", "SIGTERM"), "Review panel received SIGTERM");
+});
+
+void test("a spent time budget that stops a round is named in the result and on each seat", posix, async context => {
+  const budget = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  // The round's own budget is the default 20 minutes; every other timer stays real.
+  context.mock.method(AbortSignal, "timeout", (ms: number) => ms === 1_200_000 ? budget.signal : timeout(ms));
+  await assertBothStopped(context, () => budget.abort(new DOMException("fixture", "TimeoutError")), "Review budget expired");
+});
+
+void test("a refused seat launch is named on its seat and as the stop of the others", posix, async context => {
+  const asked = Promise.withResolvers<void>();
+  const data = ["glm-5.3", "qwen3.8-2.4t-a95b"].map(id => ({ id, object: "model" }));
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data } }, "qwen3.8,glm-5.3,kimi-k3.1-pro", undefined, {
+    heldModel: asked.resolve,
+    seatLaunch: launch => (...parameters) => parameters[4] !== "glm-gw" ? launch(...parameters)
+      : asked.promise.then(() => { throw new Error("Review ownership unknown"); }),
+  });
+  const stop = "Launch refused for seat glm-gw: Review ownership unknown";
+  assertStopped(round, stop, { "qwen3.8-gw": `Round stopped: ${stop}`, "glm-gw": stop,
+    "kimi-k3.1-pro-gw": "Gateway model list has no model kimi-k3.1-pro" });
+});
+
+void test("a seat process that fails unverified is named as the stop and keeps its own reason", posix, async context => {
+  const asked = Promise.withResolvers<void>();
+  watchListProcess(context, child => {
+    void asked.promise.then(() => {
+      child.emit("error", new Error("fixture"));
+      context.mock.timers.tick(3000);
+      context.mock.timers.reset();
+    });
+  }, "/chat/completions");
+  const round = await gatewayRound(context, emptyList, "qwen3.8", undefined, {
+    heldModel: asked.resolve,
+    seatLaunch: launch => (id, signal, action, role, seat) => launch(id, signal, record => {
+      context.mock.timers.enable({ apis: ["setTimeout"] });
+      return action(record);
+    }, role, seat),
+  });
+  assertStopped(round, "Seat process failed for seat qwen3.8-gw: Seat route could not be reached", { "qwen3.8-gw": "Seat exit unverified" });
+});
+
+void test("a stop reason repeats Cairn's own error text and no other", () => {
+  const reason = (message: string) => roundStopReason(AbortSignal.abort(roundStop("Launch refused", { error: new Error(message) })));
+  assert.deepEqual([reason("Review launch lock unavailable"), reason("ENOENT: /srv/fixture/authorization.header")],
+    ["Launch refused: Review launch lock unavailable", "Launch refused"]);
+  const kind = (error?: Error) => roundStop("Launch refused", { error }).name;
+  const named = Object.assign(new Error("fixture"), { name: "AbortError" });
+  assert.deepEqual([kind(), kind(new DOMException("fixture", "TimeoutError")), kind(new Error("fixture")), kind(named)],
+    ["AbortError", "TimeoutError", "Error", "Error"]);
 });
 
 async function assertSeatsStart(context: TestContext, listing: { status: number; body: unknown }) {

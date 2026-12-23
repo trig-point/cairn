@@ -1181,8 +1181,9 @@ export async function terminalLoginPrompt(question: string, signal?: AbortSignal
 
 type GatewayInspectionInputs = {
   adapter: ModelGatewayDockerAdapter; stateDirectory: string; record: InstallRecord;
-  balancer: "claude" | "codex"; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride;
+  balancer: ModelBalancerId; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride;
   dashboardSessionTransport?: DashboardSessionTransport;
+  print?: (line: string) => void;
 };
 
 export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): Promise<import("./setup-types.ts").SetupCheck> {
@@ -1196,7 +1197,7 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
     const plan = buildPlan(inputs.stateDirectory, inputs.planOverride, [inputs.balancer]);
     if (plan === undefined) return unavailable;
     if (inputs.record.modelGateway?.publicCaPath !== plan.publicCaPath) return { state: "conflicting", reason: "Gateway certificate path differs." };
-    const container = inputs.balancer === "claude" ? plan.teamClaude : plan.codexLb;
+    const container = { claude: plan.teamClaude, codex: plan.codexLb, gemini: plan.cliproxy }[inputs.balancer];
     const observed = await inspectContainer(adapter, container);
     if ("reason" in observed) return unavailable;
     if (!observed.exists) return { state: "absent" };
@@ -1210,9 +1211,25 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
     if (hasOnlyLegacyRestartPolicy(container, observed.settings, defaults, inactiveOwned)) return { state: "absent" };
     if (containerDifferences(container, observed.settings, defaults, inactiveOwned).length > 0) return { state: "conflicting", reason: "Gateway container settings differ." };
     if (!observed.running || observed.settings.restarting) return { state: "absent" };
+    if (inputs.balancer === "gemini") return await inspectGeminiPool(inputs, adapter, container.name);
     return await inspectGatewayAccounts(inputs, adapter, plan, observed.settings.id);
   } catch { inputs.signal.throwIfAborted(); return unavailable; }
   finally { inputs.signal.throwIfAborted(); }
+}
+
+// Setup has no Gemini sign-in step, so an answering management API is enough, even with no keys.
+async function inspectGeminiPool(inputs: GatewayInspectionInputs, adapter: ModelGatewayDockerAdapter, name: string): Promise<import("./setup-types.ts").SetupCheck> {
+  const { cliproxyDiagnostic, openInstalledGeminiPool } = await import("./cliproxy-install.ts");
+  const { cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
+  try {
+    const signal = cliproxyDeadline(inputs.signal);
+    await (await openInstalledGeminiPool(adapter, inputs.record.modelGateway, signal, name)).list(signal);
+    return { state: "done-and-ours" };
+  } catch (error) {
+    inputs.signal.throwIfAborted();
+    inputs.print?.(cliproxyDiagnostic(error, "CLIProxyAPI did not answer."));
+    return { state: "absent" };
+  }
 }
 
 async function readGatewayPublicCa(path: string): Promise<string | undefined> {

@@ -45,7 +45,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - Covers CAI-4605.
 - [ ] 3.2 CAI-6639 On Windows, lane start and `cairn setup check` name a Claude that is not signed in or stands at its first-start screen
   - A new person waited 9 minutes in silence on Dec 22.
-- [ ] 3.3 CAI-4986 `cairn setup check` can check one machine
+- [x] 3.3 CAI-4986 `cairn setup check` can check one machine
   - A member's last step then starts no agents on other machines.
 - [ ] 3.4 CAI-3494 A passing setup check records no false lease warning
 - [ ] 3.5 CAI-4589 A failed Mac install, setup or health stage shows its first error line in the run summary
@@ -53,7 +53,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 
 ## 4. The install pages
 
-- [ ] 4.1 CAI-6638 The Windows install page names Git's long paths setting and the firewall dialog for cloudflared
+- [x] 4.1 CAI-6638 The Windows install page names Git's long paths setting and the firewall dialog for cloudflared
   - Covers CAI-4083.
 - [ ] 4.2 CAI-4021 The download step in the install pages handles a `.txt` checksum file and a long unpack path (depends on: 4.1)
   - Both happen before Cairn's own script runs. The two notes in the troubleshooting page then go.
