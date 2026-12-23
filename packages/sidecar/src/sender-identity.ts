@@ -262,7 +262,9 @@ export class SenderIdentityStore {
         // A record outlives the limit while its images are kept, or removed to make room, which the page must still report.
         const expired = recordedAt - DELIVERY_RETENTION_MS;
         db.prepare("DELETE FROM sent_images WHERE state = 'not-kept' AND delivery_id IN (SELECT delivery_id FROM prompt_deliveries WHERE recorded_at < ?)").run(expired);
-        db.prepare("DELETE FROM prompt_deliveries WHERE recorded_at < ? AND delivery_id NOT IN (SELECT delivery_id FROM sent_images)").run(expired);
+        // The records before it in its session stay too: an agent can merge both prompts into one turn, which is named from its first line on.
+        db.prepare("WITH newest AS MATERIALIZED (SELECT node_id, session_id, MAX(prompt_deliveries.rowid) AS last FROM sent_images JOIN prompt_deliveries USING (delivery_id) GROUP BY node_id, session_id) "
+          + "DELETE FROM prompt_deliveries WHERE recorded_at < ? AND rowid > COALESCE((SELECT last FROM newest WHERE newest.node_id = prompt_deliveries.node_id AND newest.session_id = prompt_deliveries.session_id), 0)").run(expired);
       });
       this.#loggedFailure = false;
       return true;

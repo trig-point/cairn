@@ -421,6 +421,18 @@ void test("a record outlives 30 days while its image is kept or gone for room, a
   assert.deepEqual(states, [[["operator", "kept"]], [["operator", "gone"]], [[undefined, undefined]]]);
 });
 
+void test("after 30 days a kept image is still named in a turn that began with a prompt without one", { timeout: ceiling }, async (context) => {
+  let nowMs = 1_000;
+  const store = await deliveryStore(context, {}, () => nowMs);
+  sendImages(store, SEND_ONE, 0);
+  sendImages(store, SEND_TWO, 1);
+  sendImages(store, SEND_THREE, 0);
+  nowMs += 31 * 24 * 60 * 60 * 1_000;
+  store.recordDelivery({ deliveryId: SEND_FOUR, nodeId: "worker-a", sessionId: "another-session", sender: OPERATOR });
+  assert.deepEqual(imageIds(store, turn(`${stamp(SEND_ONE)}\nlook\n${stamp(SEND_TWO)}\nhere`)), [[`${SEND_TWO}-1`]]);
+  assert.deepEqual(annotate(store, `${stamp(SEND_THREE)}\nlater`), [[`${stamp(SEND_THREE)}\nlater`, undefined]], "a record after the last image still expires");
+});
+
 void test("only a live operator's history page names a sent image", { timeout: ceiling }, async (context) => {
   const store = await deliveryStore(context, {});
   sendImages(store, SEND_ONE, 1);

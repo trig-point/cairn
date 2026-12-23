@@ -56,6 +56,9 @@ void test("the oldest finished message makes room with all its images, and a mes
   assert.equal(await store.read(`${SECOND}-1`), undefined);
   assert.deepEqual(await send(store, "d".repeat(16), 2), ["not-kept", "not-kept"]);
   assert.deepEqual(await files(), [`${FIRST}-1`, `${THIRD}-1`]);
+  for (const deliveryId of ["d".repeat(16), THIRD, FIRST]) store.settle(deliveryId);
+  assert.deepEqual(await send(store, "e".repeat(16), 2), ["kept", "kept"]);
+  assert.deepEqual(await files(), [`${THIRD}-1`, `${"e".repeat(16)}-1`, `${"e".repeat(16)}-2`], "of two finished messages, the one sent first goes");
 });
 
 void test("a save past its limit and a folder that cannot be made private keep nothing and never reject", async (context) => {
