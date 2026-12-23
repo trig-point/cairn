@@ -67,9 +67,14 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
 - [x] 3.18 The tracked work board splits a wave bigger than the lanes free right now into parts (4A, 4B), computed live, with the tasks that block the next wave in the first part (CAI-5779) (merged: #2844)
 - [x] 3.19 The tracked work page's Notes list is collapsed by default behind a toggle that shows the note count (CAI-5906) (merged: #2924)
 - [x] 3.20 A team with no configured review states reads its "In Review" issues as in review, and the page stops saying "Review state not set" (CAI-5907) (merged: #2926)
-- [ ] 3.21 Define the started-ticket PR evidence roles and read check status from GitHub (CAI-6312)
+- [x] 3.21 Define the started-ticket PR evidence roles and read check status from GitHub (CAI-6312) (merged: #13)
 - [ ] 3.22 Schedule started-ticket PR reads and include their status on the page and summary (CAI-6316)
+  An open pull request also clears the warning "No lane or PR" on its row (from CAI-6185).
 - [ ] 3.23 Show In CI and CI failed on the Tracked Work board (CAI-6286)
+- [ ] 3.24 Show a task that belongs to another project with its key, project and state, and open it there (CAI-6188)
+- [ ] 3.25 Show a task without a ticket with its title on the map (CAI-6174)
+- [ ] 3.26 Say on a task that it waits for an outside event (CAI-6069)
+  Needs a design: older hosts read the keel block strictly. Until then such a task needs a blocker in Linear, or 6.22 calls it forgotten.
 
 Tasks 1.2, 1.3 and 2.2 can land after the tasks that read their observations. Until a reader lands, its required read stays unread, so the item shows Not read yet or In review for that step, never a later state.
 
@@ -119,6 +124,8 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
 - [ ] 6.21 agent-config: the notice about ready tickets reaches today's orchestrators, on any machine (CAI-6620)
 - [ ] 6.22 The board shows a ready ticket that has no lane, and since when (CAI-6627)
   The host remembers when a task became ready, across a restart, and forgets it when the task stops being ready. A lane that Cairn recorded or an open pull request ends the wait; a machine that is not connected gives no verdict. Tests: the time survives a restart; blocked and ready again starts a new time; a lane or a pull request ends it; the longest wait comes first.
+- [ ] 6.23 Specify how work without a Linear ticket starts, ships and is recorded through a Markdown file (CAI-4714)
+  Moved here on Dec 22, 2026. Placed, not started. It is a spec change and needs an approach review.
   6.11 to 6.21 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
@@ -190,6 +197,9 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "3.21", "ticket": "CAI-6312", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.22", "ticket": "CAI-6316", "noPr": null, "dependsOn": ["3.21"], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.23", "ticket": "CAI-6286", "noPr": null, "dependsOn": ["3.22"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.24", "ticket": "CAI-6188", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "3.25", "ticket": "CAI-6174", "noPr": null, "dependsOn": ["3.24"], "complexity": "standard", "gate": "none" },
+    { "task": "3.26", "ticket": "CAI-6069", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-5280", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "4.2", "ticket": "CAI-5281", "noPr": null, "dependsOn": ["2.1", "6.4", "6.22"], "complexity": "judgment", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-5284", "noPr": null, "dependsOn": ["2.2"], "complexity": "mechanical", "gate": "none" },
@@ -217,7 +227,8 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.19", "ticket": "CAI-5780", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "6.20", "ticket": "CAI-5792", "noPr": null, "dependsOn": ["3.5"], "complexity": "mechanical", "gate": "mutation" },
     { "task": "6.21", "ticket": "CAI-6620", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "6.22", "ticket": "CAI-6627", "noPr": null, "dependsOn": ["3.21"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.22", "ticket": "CAI-6627", "noPr": null, "dependsOn": ["3.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.23", "ticket": "CAI-4714", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },

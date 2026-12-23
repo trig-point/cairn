@@ -41,6 +41,14 @@ export function spawnCairnBin(executable: string, argumentsList: readonly string
   return spawnSync(executable, argumentsList, { ...options, windowsHide: true });
 }
 
+/** Node arguments that fail the start when it loads the module every other command shares. */
+export const REFUSE_CLI_MAIN = ["--import", `data:text/javascript,${encodeURIComponent(`
+  import { registerHooks } from "node:module";
+  registerHooks({ load(url, context, next) {
+    if (/\\/cli-main\\.[jt]s$/u.test(url)) throw new Error("this command must start without cli-main");
+    return next(url, context);
+  } });`)}`];
+
 /** Starts the CLI with piped stdio the caller controls; `exited` settles once the child exits and its output has drained. */
 export function launchCairnBin(executable: string, argumentsList: readonly string[], environment: NodeJS.ProcessEnv) {
   requireIsolatedInstallHome(environment);

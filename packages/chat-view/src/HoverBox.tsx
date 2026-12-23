@@ -1,20 +1,25 @@
-import { CircleAlert, CircleDot, Info, RefreshCw, TriangleAlert, type LucideIcon } from "lucide-react";
+import { CircleAlert, Info, RefreshCw, TriangleAlert, type LucideIcon } from "lucide-react";
+import type { ReactNode } from "react";
 
 /** What a kind of reference supplies to both boxes. */
 export interface HoverKind {
+  /** Names the link's and the box's data attributes. */
+  readonly slug: string;
   readonly noun: string;
   readonly Icon: LucideIcon;
-  /** The detailed box's height, fixed so it does not move when the facts arrive. */
+  /** The detailed box's least height, so the facts arriving do not move it. */
   readonly detailedHeight: string;
 }
 
-export interface HoverFacts {
-  readonly title: string;
-  readonly status: string;
-  /** The detailed box's labelled rows. */
-  readonly rows: readonly (readonly [label: string, value: string])[];
-  /** The compact box's one line of other facts. */
-  readonly line: string;
+/** A kind's facts, laid out for each box. */
+export interface HoverContent {
+  /** The state beside the detailed box's reference. */
+  readonly badge?: string | undefined;
+  readonly detailed: ReactNode;
+  readonly compact: ReactNode;
+}
+
+export interface HoverFacts extends HoverContent {
   /** How long ago the facts were read, such as "20 sec". */
   readonly age: string;
 }
@@ -37,18 +42,30 @@ function Bar({ className }: { className: string }): React.JSX.Element {
   return <span aria-hidden="true" className={`block rounded-[1px] ${className}`} data-hover-bar />;
 }
 
+/** A long repository is cut before the number after it, which is what tells the reference apart. */
+function ReferenceText({ reference, className, tail }: { reference: string; className: string; tail: string }): React.JSX.Element {
+  const at = reference.indexOf("#");
+  if (at < 0) return <span className={`min-w-0 truncate ${className}`}>{reference}</span>;
+  return (
+    <>
+      <span className={`min-w-0 truncate ${className}`}>{reference.slice(0, at)}</span>
+      <span className={`shrink-0 ${tail} ${className}`}>{reference.slice(at)}</span>
+    </>
+  );
+}
+
 /** The box a mouse or keyboard opens. */
 export function DetailedHoverBox({ kind, reference, view }: HoverBoxProps): React.JSX.Element {
   const facts = "facts" in view ? view.facts : undefined;
   return (
-    <article className={`flex w-[min(348px,calc(100vw-16px))] flex-col rounded-[var(--radius)] border border-border bg-surface text-left text-ink shadow-md ${kind.detailedHeight}`} data-hover-box="detailed" data-hover-state={view.state}>
+    <article className={`flex w-[min(348px,calc(100vw-16px))] flex-col leading-[normal] rounded-[var(--radius)] border border-border bg-surface text-left text-ink shadow-md ${kind.detailedHeight}`} data-hover-box="detailed" data-hover-state={view.state}>
       <div className="flex min-h-10 items-center gap-2 border-b border-border px-3.5">
         <kind.Icon aria-hidden="true" className="size-[15px] shrink-0 text-ink-2" />
-        <span className="min-w-0 truncate font-mono text-step--1">{reference}</span>
-        {facts === undefined ? null : <span className="ml-auto shrink-0 rounded-[var(--radius)] border border-border px-1.5 py-px text-step--1 font-medium text-ink-2">{facts.status}</span>}
+        <ReferenceText className="font-mono text-step--1" reference={reference} tail="-ml-2" />
+        {facts?.badge === undefined ? null : <span className="ml-auto shrink-0 rounded-[var(--radius)] border border-border px-1.5 py-px text-step--1 font-medium text-ink-2">{facts.badge}</span>}
       </div>
       {facts === undefined ? (
-        <div className="flex min-h-0 flex-1 flex-col gap-1.5 px-3.5 py-3" role="status">
+        <div className="flex flex-auto flex-col gap-1.5 px-3.5 py-3" role="status">
           <p className="m-0 flex items-center gap-2 text-step-1 font-medium">
             {view.state === "offline" ? <TriangleAlert aria-hidden="true" className="size-4 shrink-0 text-caution" /> : <Info aria-hidden="true" className="size-4 shrink-0 text-ink-2" />}
             {"notice" in view ? view.notice : null}
@@ -57,16 +74,8 @@ export function DetailedHoverBox({ kind, reference, view }: HoverBoxProps): Reac
         </div>
       ) : (
         <>
-          <div className={`flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden px-3.5 py-3 ${view.state === "stale" ? "text-ink-2" : ""}`}>
-            <p className="m-0 line-clamp-3 text-step-1 font-semibold leading-[1.33]">{facts.title}</p>
-            <dl className="m-0 mt-auto grid grid-cols-[max-content_1fr] gap-x-3.5 gap-y-[3px] text-step--1">
-              {facts.rows.map(([label, value]) => (
-                <div className="contents" key={label}>
-                  <dt className="text-ink-2">{label}</dt>
-                  <dd className="m-0 min-w-0 truncate font-medium">{value}</dd>
-                </div>
-              ))}
-            </dl>
+          <div className={`flex flex-auto flex-col gap-1.5 px-3.5 py-3 ${view.state === "stale" ? "text-ink-2" : ""}`}>
+            {facts.detailed}
           </div>
           <div className={`flex min-h-[31px] items-center gap-1.5 rounded-b-[var(--radius)] border-t border-border px-3.5 text-step--1 ${view.state === "stale" ? "bg-caution/5 font-semibold text-caution" : "bg-bg-sunk/40 text-ink-2"}`} data-hover-age>
             {view.state === "stale" ? <TriangleAlert aria-hidden="true" className={SMALL_ICON} /> : <RefreshCw aria-hidden="true" className={SMALL_ICON} />}
@@ -92,40 +101,32 @@ function CompactBody({ view }: { view: HoverView }): React.JSX.Element {
   }
   if ("notice" in view) {
     return (
-      <span className="flex items-center gap-1.5 text-step-0 font-semibold leading-[18px]" role="status">
+      <span className="flex items-center gap-1.5 text-step-0 font-semibold" role="status">
         {view.state === "offline" ? <CircleAlert aria-hidden="true" className={`${ICON} text-caution`} /> : <Info aria-hidden="true" className={`${ICON} text-ink-2`} />}
         {view.notice}
       </span>
     );
   }
-  const stale = view.state === "stale" ? "text-ink-2" : "";
-  return (
-    <>
-      <span className={`line-clamp-2 text-step-0 leading-[18px] ${stale}`}>{view.facts.title}</span>
-      <span className={`mt-1.5 flex items-center gap-1.5 text-step-0 font-semibold leading-[18px] ${stale}`}>
-        <CircleDot aria-hidden="true" className={ICON} />
-        <span className="min-w-0 truncate">{view.facts.status}</span>
-      </span>
-      <span className="mt-0.5 block truncate text-ink-2">{view.facts.line}</span>
-    </>
-  );
+  return <div className={view.state === "stale" ? "contents text-ink-2" : "contents"}>{view.facts.compact}</div>;
 }
 
 /** The box a tap opens; its bottom row is the link itself. */
 export function CompactHoverBox({ kind, reference, view, href }: HoverBoxProps & { href: string }): React.JSX.Element {
   return (
-    <div className="flex h-[max(142px,calc(142px*var(--ui-zoom,1)))] w-[min(320px,calc(100vw-16px))] flex-col rounded-[1px] border border-border bg-surface text-left text-step--1 leading-4 text-ink shadow-md" data-hover-box="compact" data-hover-state={view.state}>
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-3 pt-2.5">
+    <div className="flex min-h-[max(142px,calc(142px*var(--ui-zoom,1)))] w-[min(320px,calc(100vw-16px))] flex-col rounded-[1px] border border-border bg-surface text-left text-step--1 leading-[normal] text-ink shadow-md" data-hover-box="compact" data-hover-state={view.state}>
+      <div className="flex flex-auto flex-col px-3 pt-2.5">
         <CompactBody view={view} />
       </div>
-      <a className="mx-3 flex h-[44px] shrink-0 items-center gap-1.5 border-t border-border whitespace-nowrap text-ink-2 no-underline" data-hover-link href={href} rel="noopener noreferrer" target="_blank">
+      <a className="mx-3 flex min-h-[44px] shrink-0 flex-wrap content-center items-center gap-x-1.5 border-t border-border whitespace-nowrap text-ink-2 no-underline" data-hover-link href={href} rel="noopener noreferrer" target="_blank">
         <kind.Icon aria-hidden="true" className={SMALL_ICON} />
-        <span className="min-w-0 truncate underline underline-offset-2">{reference}</span>
-        {view.state === "fresh" ? <span className="ml-auto shrink-0 pl-2 tabular-nums" data-hover-age>Fetched {view.facts.age} ago</span> : null}
+        <span className="flex min-w-0 flex-1 basis-[11ch] items-center gap-1.5">
+          <ReferenceText className="py-0.5 underline underline-offset-2" reference={reference} tail="-ml-1.5" />
+        </span>
+        {view.state === "fresh" ? <span className="ml-auto min-w-0 whitespace-normal pl-2 text-right tabular-nums" data-hover-age>Fetched {view.facts.age} ago</span> : null}
         {view.state === "stale" ? (
-          <span className="ml-auto flex shrink-0 items-center gap-1 pl-2 font-semibold tabular-nums text-caution" data-hover-age>
+          <span className="ml-auto flex min-w-0 items-center gap-1 whitespace-normal pl-2 text-right font-semibold tabular-nums text-caution" data-hover-age>
             <TriangleAlert aria-hidden="true" className={SMALL_ICON} />
-            {view.facts.age} old, refresh failed
+            <span>{view.facts.age} old, refresh failed</span>
           </span>
         ) : null}
         {view.state === "loading" ? <span className="ml-auto shrink-0 pl-2">{view.notice}</span> : null}

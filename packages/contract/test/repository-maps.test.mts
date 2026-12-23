@@ -51,9 +51,11 @@ void test("the repository list response takes every status and refuses a row out
     ...["unread", "no-map", "could-not-check", "accepted"].map((state) => ({ map: { state } })),
     { lastReadAt: null },
     { closedPullRequest: `${GITHUB_WEB_ORIGIN}/owner/repo/pull/2` },
+    { startFailure: { code: "start-failed", message: "The lane did not start" } },
   ]) assert.equal(accepts(change), true, JSON.stringify(change));
   for (const change of [
     { extra: true },
+    { startFailure: { code: "start-failed" } },
     { repository: "Owner/Repo" },
     { onboarding: { state: "onboarding", step: "Drafting", pullRequest: `${GITHUB_WEB_ORIGIN.replace("https:", "http:")}/owner/repo/pull/1` } },
     { onboarding: { state: "onboarded", step: "Drafting" } },

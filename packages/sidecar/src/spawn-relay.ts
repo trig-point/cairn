@@ -66,6 +66,9 @@ type StartupShape = Readonly<{
 type StartOnlyFrame = Extract<ConnectorAgentSpawnFrame, { startOnly: true }>;
 type PromptRelayFrame = Exclude<ConnectorAgentSpawnFrame, StartOnlyFrame>;
 type TargetedRelayFrame = PromptRelayFrame & { nodeId: string };
+export type ManagedRelayFrame = Extract<ConnectorAgentSpawnFrame, { placement: unknown }>;
+/** What only the host may ask of a start. No frame field carries it, so no lane or browser can send it. */
+export type HostStart = Required<Pick<SpawnRequester, "expectedRepository" | "onboarding">>;
 
 async function exists(path: string): Promise<boolean> {
   return lstat(path).then(() => true, (error: NodeJS.ErrnoException) => {
@@ -209,13 +212,20 @@ export class SpawnRelay {
   }
   public async relay(source: string, request: ConnectorAgentSpawnFrame, sourceSignal: AbortSignal): Promise<SpawnRelayReply> {
     if (request.startOnly === true) return await this.startOnly(source, request, sourceSignal);
+    return await this.startAndBrief(source, request, sourceSignal);
+  }
+  /** The host's own managed start, briefed under a lease like a relayed one. */
+  public async relayForHost(source: string, request: ManagedRelayFrame, host: HostStart, signal: AbortSignal): Promise<SpawnRelayReply> {
+    return await this.startAndBrief(source, request, signal, host);
+  }
+  private async startAndBrief(source: string, request: PromptRelayFrame, sourceSignal: AbortSignal, host?: HostStart): Promise<SpawnRelayReply> {
     if (sourceSignal.aborted) return relayRefusal("source-revoked", "", NOT_DISPATCHED);
     const leaseLost = new AbortController();
     const timeout = (this.#options.timeoutSignal ?? AbortSignal.timeout)(SPAWN_RELAY_TIMEOUT_MS - 5_000 - STARTUP_READ_BUDGET_MS);
     const signal = AbortSignal.any([leaseLost.signal, sourceSignal, timeout]);
     const ownerId = `node:${source}`;
     const spawned = "placement" in request
-      ? await this.startManaged(source, request, ownerId, signal)
+      ? await this.startManaged(source, request, ownerId, signal, host)
       : await this.startForRelay(source, request, ownerId, signal);
     if (!("type" in spawned)) return spawned;
     const frame = { ...request, nodeId: spawned.nodeId, firstPrompt: `${request.firstPrompt}\n${kickoffLine(request, spawned)}` };
@@ -290,8 +300,8 @@ export class SpawnRelay {
       startOnly: { remainingMs, diagnose: async (paneId, budget) => (await this.startupReason(frame.nodeId, paneId, budget)).reasonCode },
     });
   }
-  private async startManaged(source: string, frame: Extract<ConnectorAgentSpawnFrame, { placement: unknown }>,
-    ownerId: string, signal: AbortSignal): Promise<AgentSpawnedMessage | SpawnRelayReply> {
+  private async startManaged(source: string, frame: ManagedRelayFrame,
+    ownerId: string, signal: AbortSignal, host?: HostStart): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, keepOpen, ...intent } = frame;
     void type;
     const { resumeSessionId } = intent;
@@ -314,10 +324,12 @@ export class SpawnRelay {
       ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, ...(ticket === undefined ? {} : { ticket }),
       keepOpen,
       // The spawn handler reports stale-fence only after the pane has read empty and closed, so the start can be offered again.
-      onStartRefused: code => { refusalCode = CONFIRMED_START_REFUSALS.has(code) || code === "stale-fence" ? code : undefined; },
+      onStartRefused: code => { refusalCode = host !== undefined || CONFIRMED_START_REFUSALS.has(code) || code === "stale-fence" ? code : undefined; },
+      ...host,
       admissionPayload, kickoffBytes: kickoffBytes(firstPrompt),
       ...(frame.kind === "muse" || frame.kind === "gemini" || resumeSessionId !== undefined ? { profile: null, ...relayProfileException(frame) } : {
         readApprovedProfile: async () => {
+          if (host !== undefined) return await this.#options.readSpawnProfile?.(signal) ?? null;
           const approved = await this.approveProfile(frame.profile, signal);
           return typeof approved === "string" ? "unavailable" : approved;
         },

@@ -151,6 +151,18 @@ function observePatchChunk(event: Json, receive?: (chunk: PatchChunk) => void): 
   if (typeof path === "string" && first?.type === "text" && typeof first.text === "string") receive({ path, text: first.text });
 }
 
+const museModelOperation = "model.meta.response";
+
+/** Muse is launched with no tools, so any sign of one in its stream disqualifies the seat. */
+function museToolUse(kind: unknown, payload: Json): string | undefined {
+  const operation = record(payload.event)?.operation;
+  const intent = kind === "task.lifecycle.side_effect_intent" && operation !== museModelOperation;
+  if (intent || typeof operation === "string" && operation.startsWith("tool:")) {
+    return typeof operation === "string" && operation ? surprise("operation", operation) : "unreadable operation";
+  }
+  return kind === "tool.result" ? "tool result" : undefined;
+}
+
 function museProviderFacets(kind: unknown, payload: Json): Json[] {
   if (kind !== "task.lifecycle.status") return [];
   const details = record(record(payload.event)?.details);
@@ -241,6 +253,7 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   let toolFailureCount = 0;
   let unexpectedTools = false;
   let claudeInit = false;
+  let museModelRequested = false;
   const surprises = new Set<string>();
   function validateToolSurface(event: Json): void {
     if (cli === "codex") unexpectedTools ||= codexToolEvent(event, tools);
@@ -260,6 +273,10 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
     const kind = event.payload_type;
     const payload = record(event.payload);
     if (!payload) { malformed = true; return; }
+    const toolUse = museToolUse(kind, payload);
+    if (toolUse) surprises.add(toolUse);
+    unexpectedTools ||= toolUse !== undefined;
+    museModelRequested ||= kind === "task.lifecycle.side_effect_intent" && record(payload.event)?.operation === museModelOperation;
     if (kind === "run.model.configured") configured = payload.model_id;
     if (kind === "run.terminal.completed") {
       if (terminal || payload.terminal !== "completed" || payload.reason != null) malformed = true;
@@ -319,6 +336,10 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
     finish(exit): SeatOutcome {
       if (unexpectedTools || (toolFree && (exit.droppedRow || startMissing(exit.code)))) {
         return { status: "unavailable", reason: unqualifiedReason(surprises, startMissing(exit.code)) };
+      }
+      // Without its own model intent, a stream cannot show that intents are reported at all.
+      if (cli === "muse" && exit.code === 0 && !museModelRequested) {
+        return { status: "unavailable", reason: "Muse stream shows no model request, so tool use cannot be ruled out" };
       }
       if (failed || exit.code !== 0) {
         const blocked = subscriptionFailure(exit.code, exit.diagnostic);

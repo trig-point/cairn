@@ -1272,3 +1272,27 @@ void test("the reserved canary directory refuses Git ancestry and directory link
   assert.partialDeepStrictEqual(await relay.relay("target", start, context.signal), { outcome: "start-only", code: "invalid-canary-folder" });
   assert.equal(starts, 0);
 });
+
+void test("the host's own start carries its claim, repository and published profile, which no frame can", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options } = harness();
+  const requesters: SpawnRequester[] = [];
+  options.spawn.handleManagedMessage = (message, requester) => {
+    requesters.push(requester);
+    return Promise.resolve({ ...spawned, requestId: message.requestId });
+  };
+  const relay = new SpawnRelay({ ...options, readSpawnProfile: () => Promise.resolve(approvedProfile) });
+  const { nodeId, ...payload } = frame;
+  const managed = { ...payload, workingDirectory: ".", placement: { mode: "explicit", version: "1", nodeId, startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } } as const;
+  const host = { expectedRepository: "owner/name", onboarding: { repository: "owner/name", newestPullRequest: 7 } };
+  const signal = new AbortController().signal;
+  assert.equal((await relay.relayForHost("host", managed, host, signal)).outcome, "started");
+  await relay.relay("source", { ...managed, ...host }, signal);
+  const [own, relayed] = requesters;
+  assert.partialDeepStrictEqual(own, host);
+  assert.deepEqual([relayed?.expectedRepository, relayed?.onboarding], [undefined, undefined]);
+  assert.deepEqual([await own?.readApprovedProfile?.(), await relayed?.readApprovedProfile?.()], [approvedProfile, "unavailable"]);
+  assert.doesNotThrow(() => parseConnectorFrame(JSON.stringify(managed)));
+  for (const field of ["expectedRepository", "onboarding"] as const) {
+    assert.throws(() => parseConnectorFrame(JSON.stringify({ ...managed, [field]: host[field] })), /invalid-fields/u);
+  }
+});

@@ -4,13 +4,12 @@ import { spawnSync } from "node:child_process";
 import { runReviewPreparation, runSeatCli, type SeatProcessGate } from "./seat-cli-process.ts";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CliSeatCommand } from "./seat-cli-process.ts";
 import { readRegularFile, within } from "./seat-repo-tools.ts";
 import type { ToolSchema } from "./core/tool-schema.ts";
 import { externalToolPath, repositoryTools, seatToolList, type SeatToolDiscovery } from "./seat-tools.ts";
-import { museQualifiedVersion } from "./review-launcher.ts";
 import { fileStamp, readBounded, verifyCredentialAncestors } from "./seat-credential.ts";
 
 export const committedServerName = "committed_view";
@@ -47,12 +46,11 @@ function meetsVersionFloor(version: string, floor: string): boolean {
 
 export const claudeReviewFloor = "2.1.330";
 
-export function reviewCliQualification(binary: Binary, version: string, login = ""): Qualification {
+export function reviewCliQualification(binary: Exclude<Binary, "muse">, version: string, login = ""): Qualification {
   const cliVersion = harnessVersionIn(version);
-  const qualified = binary === "muse" ? version === `Muse Code ${museQualifiedVersion.split("-")[0]} (${museQualifiedVersion})`
-    : cliVersion !== undefined && (binary === "codex"
-      ? version === `codex-cli ${cliVersion}` && meetsVersionFloor(cliVersion, REVIEW_CODEX_FLOOR)
-      : version === `${cliVersion} (Claude Code)` && meetsVersionFloor(cliVersion, claudeReviewFloor));
+  const qualified = cliVersion !== undefined && (binary === "codex"
+    ? version === `codex-cli ${cliVersion}` && meetsVersionFloor(cliVersion, REVIEW_CODEX_FLOOR)
+    : version === `${cliVersion} (Claude Code)` && meetsVersionFloor(cliVersion, claudeReviewFloor));
   return {
     version: qualified ? "qualified" : "unsupported",
     ...(cliVersion === undefined ? {} : { cliVersion }),
@@ -372,7 +370,8 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
 
 async function qualifyMuse(profile: CliProfile, signal: AbortSignal, gate?: SeatProcessGate,
   unverifiedDrain?: () => void, checkLaunch?: () => void): Promise<void> {
-  const expected = `Muse Code ${museQualifiedVersion.split("-")[0]} (${museQualifiedVersion})`;
+  const build = basename(profile.command).replace(/^muse-bin-/u, "");
+  const expected = `Muse Code ${build.split("-")[0]} (${build})`;
   const preparation: SeatProcessGate | undefined = gate && (start => gate(start, "preparation").catch(error => {
     if (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) throw error;
     throw new SeatQualificationError("Muse version probe could not be admitted");
