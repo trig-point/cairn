@@ -16,6 +16,7 @@
       "@cairn/host-service": ["../host-service/src/index.ts"],
       "@cairn/host-service/cliproxy-install": ["../host-service/src/cliproxy-install.ts"],
       "@cairn/host-service/cliproxy-management": ["../host-service/src/cliproxy-management.ts"],
+      "@cairn/host-service/plane-client": ["../host-service/src/plane-client.ts"],
       "@cairn/host-service/native-file/testing": ["../host-service/src/native-file.testing.ts"],
       "@cairn/sidecar": ["../sidecar/src/index.ts"],
       "@cairn/sidecar/registry-install": ["../sidecar/src/registry-install.ts"]

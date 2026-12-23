@@ -4,7 +4,10 @@ export { railSelectionSuppressionClass } from "./components/railDragSelection.ts
 export { StuckRowActions } from "./components/StuckRowActions.js";
 export { RailRowMenu } from "./components/RailRowMenu.tsx";
 export { StatusWordBadge } from "./components/StatusWordBadge.tsx";
-export { groupAgents } from "./rollup.js";
+export { groupAgents, workingLanesStatus } from "./rollup.js";
+export { groupRows } from "./railGroupsPlacement.ts";
+export { startingAgeText } from "./startingAge.ts";
+export { feedAsOfText } from "./rowReadings.ts";
 export {
   applyFeeds,
   dropUnreachable,
@@ -25,7 +28,7 @@ export { StatusCounts } from "./overview/StatusCounts.tsx";
 export { machineAgentCounts, overviewCardAnchor } from "./overview/overviewModel.ts";
 export { FleetCount } from "./components/FleetCount.tsx";
 export { newGroupMenuItem, useNewGroupClosesWithPage } from "./newGroupMenuItem.ts";
-export type { RailRowMenuItem } from "./components/RailRowMenu.tsx";
+export type { RailRowMenuItem, RailRowSubmenu } from "./components/RailRowMenu.tsx";
 export {
   isReadyWithoutSession,
   isStartingAgentStuck,

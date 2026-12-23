@@ -94,7 +94,6 @@ import {
 } from "../../shared/fleet/selection.js";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
 import { pinnedOccurrenceView } from "../../features/spawn/index.ts";
-import { useLayoutRange } from "../../shared/layoutRange.ts";
 import { formatTransportNotice } from "../../shared/fleet/transport.js";
 import { isReadyWithoutSession, isRunningWithoutSession } from "../../features/fleet/startingAge.js";
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
@@ -105,6 +104,7 @@ import { killSurfaceForConfirmation } from "./killSurface.ts";
 import { KillProcessReport } from "./KillProcessReport.tsx";
 import { stuckRailActions } from "./StuckRailActions.tsx";
 import { agentNameHeading, railRowShell } from "./RailRowShell.tsx";
+import { LiveAgents } from "../LiveAgents.tsx";
 import {
   killTargetForAgent,
   sendAnswerForAgent,
@@ -836,7 +836,6 @@ export function PreSessionAgentPage(): React.JSX.Element {
   useNewGroupClosesWithPage();
   const railWidthControls = useRailWidthControls();
   const pinnedOccurrence = occurrence ?? "";
-  const phoneRange = useLayoutRange() === "phone";
   const leaseKey = occurrenceLeaseKey(nodeId, pinnedOccurrence, agentId);
   const occurrenceSendRecords = useSendRecords(
     pinnedOccurrence.length === 0 ? null : leaseKey,
@@ -896,7 +895,6 @@ export function PreSessionAgentPage(): React.JSX.Element {
     onSendKeys: handleSendKeys,
     ...(leaseState === undefined ? {} : { leaseState }),
     harness: agent?.harness,
-    keyRowApart: phoneRange,
     noticesApart: true,
   });
 
@@ -995,11 +993,13 @@ export function PreSessionAgentPage(): React.JSX.Element {
     phoneBack: phoneBackFor(navigate, needsYouItems(fleetQuery.data), null),
   });
   return (
-    <Shell
-      {...chrome}
-      center={preSessionCenter.element}
-      phoneFullScreen={preSessionCenter.fullScreen}
-    />
+    <LiveAgents snapshot={liveSnapshot}>
+      <Shell
+        {...chrome}
+        center={preSessionCenter.element}
+        phoneFullScreen={preSessionCenter.fullScreen}
+      />
+    </LiveAgents>
   );
 }
 
@@ -1012,7 +1012,6 @@ export function AgentPage(): React.JSX.Element {
   const routeSearch = useSearch({ from: "/_authenticated/agents/$sessionId" });
   const routeSelection = selectionFromRoute(sessionId, routeSearch);
   const overviewViewRequested = isOverviewView(location.searchStr);
-  const phoneRange = useLayoutRange() === "phone";
   const fleetQuery = useFleetSnapshot();
   const auth = useOptionalAuth();
   const paneSnapshot = fleetQuery.data === undefined
@@ -1083,7 +1082,6 @@ export function AgentPage(): React.JSX.Element {
     onPaste: handlePaste,
     ...(paneLeaseState === undefined ? {} : { leaseState: paneLeaseState }),
     harness: paneAgent?.harness,
-    keyRowApart: phoneRange,
     noticesApart: true,
   });
   const sendRecordAgent = actionRow(fleetQuery.data, actionSelection);
@@ -1179,35 +1177,37 @@ export function AgentPage(): React.JSX.Element {
   });
 
   return (
-    <Shell
-      {...fleetShellChrome({
-        snapshot,
-        attentionItems,
-        selection: rowSelectionOf(selectedAgent),
-        expandedGroupIds,
-        railWidthControls,
-        onAgentSelect: navigateToAgent,
-        onPreSessionSelect: preSessionNavigator((target) => void navigate(target)),
-        onGroupToggle: (groupId) => toggleGroup(groupId),
-        railGroups,
-        headerNote: overviewCard === null ? undefined : (
-          <Link
-            className="text-step--1 text-ink-2 underline decoration-border-strong underline-offset-4 hover:text-accent"
-            hash={overviewCard}
-            to="/"
-          >
-            lanes overview
-          </Link>
-        ),
-        agentMenuItems: overviewCard === null ? [] : [{
-          label: "Lanes overview",
-          onSelect: () => {
-            void navigate({ to: "/", hash: overviewCard });
-          },
-        }],
-      })}
-      center={center.element}
-      phoneFullScreen={center.fullScreen}
-    />
+    <LiveAgents snapshot={snapshot}>
+      <Shell
+        {...fleetShellChrome({
+          snapshot,
+          attentionItems,
+          selection: rowSelectionOf(selectedAgent),
+          expandedGroupIds,
+          railWidthControls,
+          onAgentSelect: navigateToAgent,
+          onPreSessionSelect: preSessionNavigator((target) => void navigate(target)),
+          onGroupToggle: (groupId) => toggleGroup(groupId),
+          railGroups,
+          headerNote: overviewCard === null ? undefined : (
+            <Link
+              className="text-step--1 text-ink-2 underline decoration-border-strong underline-offset-4 hover:text-accent"
+              hash={overviewCard}
+              to="/"
+            >
+              lanes overview
+            </Link>
+          ),
+          agentMenuItems: overviewCard === null ? [] : [{
+            label: "Lanes overview",
+            onSelect: () => {
+              void navigate({ to: "/", hash: overviewCard });
+            },
+          }],
+        })}
+        center={center.element}
+        phoneFullScreen={center.fullScreen}
+      />
+    </LiveAgents>
   );
 }

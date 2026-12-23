@@ -5,6 +5,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   errorSchema,
   type ErrorMessage,
+  type PromptSender,
   type ServerMessage,
 } from "@cairn/contract";
 import {
@@ -21,6 +22,7 @@ import {
 } from "../src/input/index.ts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { FeedConsumer } from "../src/feed/consumer.ts";
+import type { RawAgentSnapshot } from "../src/feed/index.ts";
 import { ScriptedFeedSource, agentList, rawAgent } from "./feed-question-harness.mts";
 
 const test = (name: string, body: TestFn) => runTest(name, {
@@ -187,6 +189,7 @@ function createInputMessage(
     readonly requestId: string;
     readonly nodeId: string;
     readonly sessionId: string;
+    readonly occurrenceId: string;
     readonly epoch: number;
     readonly data: string;
   }> = {},
@@ -207,6 +210,7 @@ function createPromptMessage(
     readonly requestId: string;
     readonly nodeId: string;
     readonly sessionId: string;
+    readonly occurrenceId: string;
     readonly epoch: number;
     readonly prompt: string;
   }> = {},
@@ -384,6 +388,166 @@ void test("a disconnected prompt revalidates after reconnect or expires as machi
   }
 });
 
+async function createReconnectFixture() {
+  const composer = await readFile(new URL("./fixtures/prompt/claude-windows-idle.txt", import.meta.url), "utf8");
+  const { nodeId, sessionId } = LEASE_KEY;
+  const source = new ScriptedFeedSource(nodeId);
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 30_000 });
+  const registry = createRegistry();
+  const port = new FakePort();
+  const clock = createFakeMonotonicClock();
+  const epoch = claimLease(registry, "owner-a");
+  const wakes = new Set<() => void>();
+  const held = Promise.withResolvers<void>();
+  const link = { control: true, fence: true };
+  const handler = createHandlerWithRegistry(registry, {
+    locate: (node, session) => consumer.locateSession(node, session),
+  }, port, {
+    readRecent: () => Promise.resolve([...port.promptCalls.map((call) => call.prompt), composer].join("\n")),
+  }, {
+    occurrenceLocator: consumer, now: clock.now, timer: clock.timer,
+    isConnectedFor: () => link.control,
+    isReadyForPrompt: () => link.fence && consumer.rosterGenerationFor(nodeId) !== undefined,
+    onReconnect: (_node, wake) => {
+      const stopRoster = consumer.onRosterComplete(wake);
+      wakes.add(wake);
+      held.resolve();
+      return () => { stopRoster(); wakes.delete(wake); };
+    },
+  });
+  source.open(1);
+  source.emit(agentList([rawAgent("a")]));
+  const occurrenceId = consumer.locateSession(nodeId, sessionId)?.occurrenceId;
+  assert.ok(occurrenceId);
+  const connect = () => {
+    Object.assign(link, { control: true, fence: true });
+    for (const wake of [...wakes]) wake();
+  };
+  const send = (prompt: string, sender?: PromptSender) => handler.handleClientMessage(
+    createPromptMessage({ requestId: prompt, epoch, prompt, occurrenceId }), "owner-a",
+    undefined, undefined, undefined, "operator", undefined, undefined, undefined, sender === undefined ? {} : { sender },
+  );
+  return {
+    source, consumer, port, clock, handler, link, epoch, occurrenceId, connect, send,
+    drop: () => {
+      Object.assign(link, { control: false, fence: false });
+      source.close("uplink disconnected");
+    },
+    returnWith: (agents: readonly RawAgentSnapshot[]) => {
+      source.open(2);
+      source.emit(agentList(agents));
+      connect();
+    },
+    waiting: (pending: Promise<ServerMessage>) => Promise.race([
+      held.promise, pending.then((reply) => assert.fail(`prompt settled before the reconnect: ${JSON.stringify(reply)}`)),
+    ]),
+    assertDelivered: (replies: readonly ServerMessage[], prompts: readonly string[]) => {
+      assert.deepEqual(replies.map((reply) => reply.type), prompts.map(() => "prompt.accepted"));
+      assert.deepEqual(port.promptCalls, prompts.map((prompt) => ({ nodeId, paneId: "pane-a", prompt })));
+    },
+    assertRefused: (reply: ServerMessage) => {
+      assertErrorResponse(reply, "not-found");
+      assert.deepEqual([port.promptCalls, port.textCalls], [[], []]);
+    },
+  };
+}
+
+async function withReconnect(body: (fixture: Awaited<ReturnType<typeof createReconnectFixture>>) => Promise<void>) {
+  const fixture = await createReconnectFixture();
+  try { await body(fixture); } finally { fixture.consumer.close(); }
+}
+
+void test("a prompt held through a dropped connection reaches the same terminal and session once", () => withReconnect(async (fixture) => {
+  fixture.drop();
+  const pending = fixture.send("held");
+  await fixture.waiting(pending);
+  fixture.returnWith([rawAgent("a")]);
+  fixture.assertDelivered([await fixture.clock.run(pending)], ["held"]);
+}));
+
+void test("two prompts sent during one dropped connection each arrive once and in order", () => withReconnect(async (fixture) => {
+  fixture.drop();
+  const pending = [fixture.send("first"), fixture.send("second")];
+  await fixture.waiting(pending[0]!);
+  fixture.returnWith([rawAgent("a")]);
+  fixture.assertDelivered(await fixture.clock.run(Promise.all(pending)), ["first", "second"]);
+}));
+
+void test("a prompt sent after the roster returns waits for the fence acknowledgement and arrives once", () => withReconnect(async (fixture) => {
+  fixture.drop();
+  fixture.source.open(2);
+  fixture.source.emit(agentList([rawAgent("a")]));
+  fixture.link.control = true;
+  const pending = fixture.send("before fence");
+  await fixture.waiting(pending);
+  assert.deepEqual(fixture.port.promptCalls, []);
+  fixture.connect();
+  fixture.assertDelivered([await fixture.clock.run(pending)], ["before fence"]);
+}));
+
+void test("a prompt that first arrives after the reconnect with the old occurrence is delivered once", () => withReconnect(async (fixture) => {
+  fixture.drop();
+  fixture.returnWith([rawAgent("a")]);
+  fixture.assertDelivered([await fixture.clock.run(fixture.send("late"))], ["late"]);
+}));
+
+void test("a prompt with a current occurrence waits out a control drop while the feed stays up", () => withReconnect(async (fixture) => {
+  fixture.link.control = false;
+  const pending = fixture.send("feed up");
+  await fixture.waiting(pending);
+  fixture.connect();
+  fixture.assertDelivered([await fixture.clock.run(pending)], ["feed up"]);
+}));
+
+void test("an old occurrence is still followed after a second routine agent list", () => withReconnect(async (fixture) => {
+  fixture.drop();
+  fixture.returnWith([rawAgent("a")]);
+  fixture.source.emit(agentList([rawAgent("a")]));
+  fixture.assertDelivered([await fixture.clock.run(fixture.send("routine"))], ["routine"]);
+}));
+
+void test("a prompt is refused when its session came back in a new terminal", () => withReconnect(async (fixture) => {
+  fixture.drop();
+  fixture.returnWith([rawAgent("a", { terminal_id: "terminal-new" })]);
+  fixture.assertRefused(await fixture.clock.run(fixture.send("new terminal")));
+}));
+
+void test("a prompt is refused when its terminal came back with another session", () => withReconnect(async (fixture) => {
+  fixture.drop();
+  fixture.returnWith([rawAgent("a", { agent_session: rawAgent("b").agent_session })]);
+  assert.equal(fixture.consumer.occurrenceAfterReconnect(LEASE_KEY.nodeId, fixture.occurrenceId), undefined);
+  fixture.assertRefused(await fixture.clock.run(fixture.send("other session")));
+}));
+
+void test("a prompt is refused when its session came back in two panes", () => withReconnect(async (fixture) => {
+  fixture.drop();
+  fixture.returnWith([rawAgent("a"), rawAgent("b", { agent_session: rawAgent("a").agent_session })]);
+  fixture.assertRefused(await fixture.clock.run(fixture.send("two panes")));
+}));
+
+void test("a prompt is refused when its lane was restarted after the reconnect", () => withReconnect(async (fixture) => {
+  fixture.drop();
+  fixture.returnWith([rawAgent("a")]);
+  fixture.source.emit(agentList([]));
+  fixture.source.emit(agentList([rawAgent("a")]));
+  fixture.assertRefused(await fixture.clock.run(fixture.send("restarted")));
+}));
+
+void test("terminal input that names the old occurrence is refused after a reconnect", () => withReconnect(async (fixture) => {
+  fixture.drop();
+  fixture.returnWith([rawAgent("a")]);
+  const { epoch, occurrenceId } = fixture;
+  fixture.assertRefused(await fixture.clock.run(
+    fixture.handler.handleClientMessage(createInputMessage({ epoch, occurrenceId }), "owner-a"),
+  ));
+}));
+
+void test("an ask answer that names the old occurrence is refused after a reconnect", () => withReconnect(async (fixture) => {
+  fixture.drop();
+  fixture.returnWith([rawAgent("a")]);
+  fixture.assertRefused(await fixture.clock.run(fixture.send("ask answer", { kind: "operator", via: "ask" })));
+}));
+
 // Test contract corrected because: a daemon acknowledgement is the delivered stage only; a slash
 // prompt with no observed start now settles as pending (remote-agent-control, CAI-2038).
 void test("a slash prompt the daemon accepts without an echo is delivered and pending", async () => {
@@ -420,6 +584,22 @@ void test("a slash prompt the daemon accepts without an echo is delivered and pe
     prompt: "/model",
   }]);
   assert.equal(observer.reads.length, 0);
+});
+
+void test("a submitted prompt is seen above a captured box with the compaction notice on its own row", async () => {
+  const composer = await readFile(new URL("./fixtures/prompt/claude-2.1.355-mac-compact-percent-idle-ansi.txt", import.meta.url), "utf8");
+  const clock = createFakeMonotonicClock();
+  const registry = createRegistry();
+  const observer = new FakeObserver();
+  observer.responses.push(composer, `hello world\n${composer}`);
+  const handler = createHandlerWithRegistry(registry, new FakeLocator(), new FakePort(), observer, {
+    now: clock.now, timer: clock.timer, deliveryTimeoutMs: 10, pollIntervalMs: 3,
+  });
+  const epoch = claimLease(registry, "owner-a");
+
+  const response = await clock.run(handler.handleClientMessage(createPromptMessage({ epoch, prompt: "hello world" }), "owner-a"));
+
+  assert.equal(response.type, "prompt.accepted");
 });
 
 void test("accepts a prompt observed through ANSI styling and terminal wrapping", async () => {

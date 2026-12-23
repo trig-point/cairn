@@ -1,5 +1,5 @@
 import { KEEL_CHANGES_PATH, type KeelSource, type TrackedItem } from "@cairn/contract/tracked-work";
-import type { NoticeReceipts, NoticeTarget, ReportPrompts } from "./router/report-prompts.ts";
+import type { NoticeReceipts, NoticeTarget, ReportOutcome, ReportPrompts } from "./router/report-prompts.ts";
 import { deriveAttention, type AssignmentClaim } from "./tracked-work-attention.ts";
 import { claimsFromRoster, findOrchestrator, ROSTER_NOT_CURRENT, ticketIndex, type FleetReading, type OrchestratorReading } from "./tracked-work-owners.ts";
 import { buildKeelTicketResolver, neglectWindows, outsideKeel, type ConnectionPolicy, type OutsideKeelMember } from "./tracked-work-page.ts";
@@ -193,7 +193,7 @@ export class KeelNotices {
     };
     sendKeelNotice(this.#options.reports, target, text, {
       written: this.#guarded(() => this.#record(itemId, listed)),
-      settled: this.#guarded(settled),
+      settled: this.#guarded((outcome: ReportOutcome) => settled(outcome === "written")),
     });
   }
 

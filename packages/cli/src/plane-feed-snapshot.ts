@@ -1,5 +1,5 @@
 import type { ServerMessage } from "@cairn/contract";
-import type { PlaneConnection } from "./setup-plane-client.ts";
+import type { PlaneConnection } from "@cairn/host-service/plane-client";
 
 /** Subscribes to the agent feed and resolves once the feed's initial replay is in the plane's history. */
 export async function awaitFeedSnapshot(plane: PlaneConnection, { feedId, fenceId, nodeId, signal, fromIndex, onFeedError }: Readonly<{

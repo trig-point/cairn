@@ -6,7 +6,7 @@ import { occurrenceLeaseKey } from "@cairn/sidecar";
 import { installProgressClock, installWait, type ProgressContext } from "./install-progress.ts";
 import { readFleetRoster, type FleetAgent, type FleetRoster } from "./managed-lane-start.ts";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
-import type { PlaneConnection } from "./setup-plane-client.ts";
+import type { PlaneConnection } from "@cairn/host-service/plane-client";
 
 export const LANE_STOP_USAGE = "  cairn lane stop <lane> [--machine <node>]\n"
   + "  Closes a lane's pane on any machine. Only its parent orchestrator, the director or the operator may.\n"

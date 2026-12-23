@@ -4,6 +4,7 @@ import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, t
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 
+import { AgentNamesContext } from "./agentHover.tsx";
 import { rehypeImagesAsLinks, type ImagePolicy } from "./markdownImages.ts";
 import { CodeBlockWithCopy } from "./CodeBlockCopy.tsx";
 import type { GlossarySource } from "./glossarySource.ts";
@@ -12,7 +13,7 @@ import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "./localLinks.ts";
 import { markdownBudgetExceeded } from "./markdownBudget.ts";
 import type { Reference, ReferenceFacts } from "./references.ts";
 import type { TicketFactsSource } from "./ticketFactsSource.ts";
-import { ReferenceLink } from "./TicketLink.tsx";
+import { AgentLink, ReferenceLink } from "./TicketLink.tsx";
 
 interface TreeNode {
   type: string;
@@ -72,7 +73,7 @@ function InlineCode({ className, children, node }: ComponentProps<"code"> & Extr
 const TicketFactsInMessage = createContext<TicketFactsSource | null>(null);
 
 // A link gets a hover only for the mark a text rule left, never for what its address looks like.
-function Anchor({ children, href, title, node, ...rest }: ComponentProps<"a"> & ExtraProps): React.JSX.Element {
+function Anchor({ children, href, title, node, ...rest }: ComponentProps<"a"> & ExtraProps): React.ReactNode {
   const source = useContext(TicketFactsInMessage);
   const reference = (node?.data as { reference?: Reference } | undefined)?.reference;
   const attributes = {
@@ -82,6 +83,10 @@ function Anchor({ children, href, title, node, ...rest }: ComponentProps<"a"> & 
     target: href?.startsWith(`${CORPUS_PATH}?`) ? undefined : "_blank",
     title,
   };
+  if (reference?.kind === "agent") {
+    // The rule's address is a placeholder, so without a hover source the name stays text.
+    return source === null ? children : <AgentLink attributes={attributes} key={reference.name} name={reference.name} source={source}>{children}</AgentLink>;
+  }
   if (source === null || reference === undefined || href === undefined) return <a {...attributes}>{children}</a>;
   // Keyed on the address, so a link that changes place never takes over another link's facts.
   return <ReferenceLink attributes={attributes} href={href} key={href} reference={reference} source={source}>{children}</ReferenceLink>;
@@ -189,7 +194,8 @@ export interface AgentMarkdownProps extends ReferenceFacts {
 
 /** An agent's message as markdown, under the shared sanitize schema; a link the browser cannot open is plain text. */
 export const AgentMarkdown = memo(function AgentMarkdown({ text, glossary = null, ticketFacts = null, githubRepo, teamKeys, renderMarkdown }: AgentMarkdownProps): React.JSX.Element {
-  const plugins = useMemo(() => rehypePluginsFor({ githubRepo, teamKeys }), [githubRepo, teamKeys]);
+  const agentNames = useContext(AgentNamesContext);
+  const plugins = useMemo(() => rehypePluginsFor({ githubRepo, teamKeys, agentNames }), [githubRepo, teamKeys, agentNames]);
   if (markdownBudgetExceeded(text)) {
     return <PlainText reason="too-large" text={text} />;
   }

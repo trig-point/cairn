@@ -15,6 +15,7 @@ export const MAP_STYLE = {
   } satisfies Record<MapTaskState, { label: string; tone: ChipTone }>,
   stalled: { label: "Stalled", tone: "warning" } satisfies { label: string; tone: ChipTone },
   stalledReason: (warning: MapTaskWarning): string => (warning.reason === "no-lane-or-pr" ? "No lane or PR" : `Waits on ${warning.tasks.join(", ")}`),
+  waitsFor: (event: string): string => `Waits for: ${event}`,
   allViews: "All sections and waves",
   sectionsHeading: "Sections",
   wavesHeading: "Waves",

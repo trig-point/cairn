@@ -345,7 +345,7 @@ void test("a reference whose repository or team the page cannot vouch for stays 
 void test("only the current session's messages link bare numbers and hashes", () => withPage(async (page) => {
   const hrefs = await page.evaluate(async ({ origin, teamKeys }) => {
     const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as unknown as HarnessModules;
-    const chat = await import(`${origin}/src/features/chat/ChatView.tsx`) as typeof import("../src/features/chat/ChatView.tsx");
+    const chat = await import(`${origin}/src/features/chat/AgentChat.tsx`) as typeof import("../src/features/chat/AgentChat.tsx");
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);

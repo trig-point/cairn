@@ -2,9 +2,15 @@ import assert from "node:assert/strict";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
 import test, { type TestContext } from "node:test";
+import type { RetryClock } from "@cairn/contract/connect-retry";
 import { WebSocketServer } from "ws";
-import { openPlaneConnection, openPlaneConnectionWithRetry, PlaneConnectionError, type PlaneConnection, type PlaneEndpoint } from "../src/setup-plane-client.ts";
-import { SteppedAdmissionClock } from "./member-install-fixture.mts";
+import { openPlaneConnection, openPlaneConnectionWithRetry, PlaneConnectionError, type PlaneConnection, type PlaneEndpoint } from "../src/plane-client.ts";
+
+/** A retry clock whose waits pass at once, so the test owns the elapsed time. */
+function steppedClock(): RetryClock {
+  let instant = 0;
+  return { now: () => instant, wait: milliseconds => { instant += milliseconds; return Promise.resolve(); } };
+}
 
 function endpointAt(port: number): PlaneEndpoint {
   return { url: `ws://127.0.0.1:${String(port)}/ws`, origin: `http://127.0.0.1:${String(port)}`, protocols: ["cairn-auth-v1"], headers: {}, credentialFiles: ["credential.json"] };
@@ -47,7 +53,7 @@ const refusedOnce = () => Promise.reject(new PlaneConnectionError("plane connect
 const connection = { close: () => undefined } as unknown as PlaneConnection;
 
 void test("the plane is retried while it refuses, and the connection that opens is returned", async () => {
-  const clock = new SteppedAdmissionClock();
+  const clock = steppedClock();
   let opens = 0;
   const opened = await openPlaneConnectionWithRetry(endpoint, new AbortController().signal, { clock,
     open: () => ++opens < 4 ? refusedOnce() : Promise.resolve(connection) });
@@ -55,7 +61,7 @@ void test("the plane is retried while it refuses, and the connection that opens 
 });
 
 void test("a plane refused past the budget fails naming the last cause, with a progress line after 2 s", async () => {
-  const clock = new SteppedAdmissionClock();
+  const clock = steppedClock();
   const lines: string[] = [];
   let opens = 0;
   const failure = await openPlaneConnectionWithRetry(endpoint, new AbortController().signal, { clock, report: line => lines.push(line),
@@ -68,7 +74,7 @@ void test("a plane refused past the budget fails naming the last cause, with a p
 });
 
 void test("a refusal that is not a restart is not retried", async () => {
-  const clock = new SteppedAdmissionClock();
+  const clock = steppedClock();
   let opens = 0;
   const unauthorized = new PlaneConnectionError("plane connection failed (HTTP 401)", { status: 401 });
   const hello = new Error("plane refused the hello: unauthorized: no");

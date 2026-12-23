@@ -270,7 +270,7 @@ type QuestionReadTag = Readonly<{
 export type MachineVersionMismatch = NonNullable<ContractAgentFeedStatusMessage["versionMismatch"]>;
 
 /** One lease target a completed roster lists: a session, or a launch that has none yet. */
-export type RosterTarget = Readonly<{ occurrenceId: string; sessionId: string | undefined }>;
+export type RosterTarget = Readonly<{ terminalId: string; occurrenceId: string; sessionId: string | undefined }>;
 
 export type RosterCompleteListener = (nodeId: string) => void;
 
@@ -298,6 +298,8 @@ type MachineState = {
   // The lease targets the last completed roster listed when the feed was lost, kept until the next
   // completed roster so a session that departed before the loss cannot be claimed again meanwhile.
   lastCompletedRoster: readonly RosterTarget[] | undefined;
+  // Occurrence ids from before the last feed loss, each with the id its terminal and session got after it.
+  reconnectedOccurrences: ReadonlyMap<string, string>;
   everOpened: boolean;
   unavailableReason: string;
   unavailable: NonNullable<ContractAgentFeedStatusMessage["unavailable"]>;
@@ -385,6 +387,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       inventoryActivity: new Map(),
       retainedInventory: undefined,
       lastCompletedRoster: undefined,
+      reconnectedOccurrences: new Map(),
       everOpened: false,
       unavailableReason: "feed has not opened",
       unavailable: "never-connected",
@@ -999,6 +1002,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return undefined;
   }
 
+  /** The occurrence that carried on from one the last feed loss ended, in the same terminal with the same session. */
+  public occurrenceAfterReconnect(nodeId: string, occurrenceId: string): string | undefined {
+    return this.machines.get(nodeId)?.reconnectedOccurrences.get(occurrenceId);
+  }
+
   /**
    * The retained record for one agent, including the two fields getRoster cannot expose. A kill
    * fences on the generation and refuses an unannounced record, so both must cross the boundary.
@@ -1414,6 +1422,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
     const rosterArrived = !machine.rosterComplete;
     machine.rosterComplete = true;
+    machine.reconnectedOccurrences = carriedOccurrences(machine);
     machine.lastCompletedRoster = undefined;
     // After the rows, so a reader that sees true already holds them.
     if (rosterArrived) this.publish(this.statusMessage(machine));
@@ -2363,9 +2372,21 @@ function readyRows(snapshots: readonly RawAgentSnapshot[]) {
 }
 
 function listedTargets(machine: MachineState): readonly RosterTarget[] {
-  return Array.from(machine.agents.values(), (record) => ({
+  return Array.from(machine.agents, ([terminalId, record]) => ({
+    terminalId,
     occurrenceId: record.occurrenceId,
     sessionId: record.sessionId,
+  }));
+}
+
+/** Only the first roster after a loss has a saved one to compare, so a routine list keeps the ids it carried. */
+function carriedOccurrences(machine: MachineState): ReadonlyMap<string, string> {
+  if (machine.lastCompletedRoster === undefined) return machine.reconnectedOccurrences;
+  const byTerminal = new Map(listedTargets(machine).map((target) => [target.terminalId, target]));
+  return new Map(machine.lastCompletedRoster.flatMap(({ terminalId, occurrenceId, sessionId }) => {
+    const current = byTerminal.get(terminalId);
+    return current === undefined || sessionId === undefined || current.sessionId !== sessionId
+      ? [] : [[occurrenceId, current.occurrenceId]] as const;
   }));
 }
 

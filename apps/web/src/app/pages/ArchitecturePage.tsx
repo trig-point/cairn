@@ -68,9 +68,9 @@ export function ArchitecturePage(): React.JSX.Element {
         </span>
       }
       center={<div className="p-4">
-        {phone ? <p>Open this page on a larger screen.</p>
-          : showsList ? <RepositoryList access={access} />
-          : map()}
+        {phone ? <p>Open this page on a larger screen.</p> : null}
+        {/* Only hidden on a phone: a window made narrow must not drop an open dialog. */}
+        {showsList ? <div hidden={phone}><RepositoryList access={access} /></div> : phone ? null : map()}
       </div>}
     />
   );
