@@ -4,7 +4,8 @@ import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import type { StartReply } from "./connector-uplink/machine-authority.ts";
 import { REPOSITORY_SOURCES, type TrackedWorkStore } from "./tracked-work-store.ts";
 
-type Sighting = Readonly<{ firstSeenAt: string; lastSeenAt: string }>;
+/** `movedTo` is not checked on load: an unusable one is ignored rather than making the file unreadable. */
+type Sighting = Readonly<{ firstSeenAt: string; lastSeenAt: string; movedTo?: unknown }>;
 /** Other keys, such as stored maps, are carried through every write as they were read. */
 type ArchitectureDocument = Readonly<{ version: 1; repositories: Readonly<Record<string, Sighting>>; [key: string]: unknown }>;
 
@@ -31,6 +32,25 @@ function withSighting(document: ArchitectureDocument, repository: string, at: st
   return { ...document, repositories: { ...document.repositories, [repository]: { ...held, firstSeenAt, lastSeenAt } } };
 }
 
+/** The last name of a repository's chain of moves. A chain that loops is no move. */
+function presentName(document: ArchitectureDocument, repository: string): string {
+  const passed = new Set([repository]);
+  let name = repository;
+  for (;;) {
+    const next = document.repositories[name]?.movedTo;
+    if (typeof next !== "string" || next === name || normalizeRepositoryKey(next) !== next) return name;
+    if (passed.has(next)) return repository;
+    passed.add(next);
+    name = next;
+  }
+}
+
+function withMove(sighting: Sighting, movedTo: string | undefined): Sighting {
+  const next: { -readonly [Field in keyof Sighting]: Sighting[Field] } = { ...sighting, movedTo };
+  if (movedTo === undefined) delete next.movedTo;
+  return next;
+}
+
 /** What is kept of one repository's map. The accepted model is unchecked here: its reader runs the current check. */
 export type StoredMap = Readonly<{
   checkedAt: string;
@@ -47,7 +67,8 @@ function isStoredMap(value: unknown): value is StoredMap {
 }
 
 export type RepositoryListing =
-  | Readonly<{ kind: "read"; repositories: readonly Readonly<{ repository: string; lastSeenAt: string }>[] }>
+  /** `repositories` holds present names only; `moved` leads each old name to its present one. */
+  | Readonly<{ kind: "read"; repositories: readonly Readonly<{ repository: string; lastSeenAt: string }>[]; moved: ReadonlyMap<string, string> }>
   | Readonly<{ kind: "unreadable" }>;
 
 /** Takes a repository in any accepted form; one that names no repository changes nothing. */
@@ -87,8 +108,30 @@ export class ArchitectureStore {
     await this.#queue;
     const document = await this.#current();
     if (document === undefined) return { kind: "unreadable" };
-    return { kind: "read", repositories: Object.entries(document.repositories)
-      .map(([repository, { lastSeenAt }]) => ({ repository, lastSeenAt: new Date(lastSeenAt).toISOString() })) };
+    const moved = new Map<string, string>();
+    const used = new Map<string, number>();
+    for (const [repository, { lastSeenAt }] of Object.entries(document.repositories)) {
+      const name = presentName(document, repository);
+      if (name !== repository) moved.set(repository, name);
+      used.set(name, Math.max(used.get(name) ?? 0, Date.parse(lastSeenAt)));
+    }
+    return { kind: "read", repositories: [...used].map(([repository, at]) => ({ repository, lastSeenAt: new Date(at).toISOString() })), moved };
+  }
+
+  /** Remembers a repository's new name with its own entry; `undefined` drops the move. */
+  // The new name gets an entry, so it can move again and stays listed if this move is dropped. It is the present
+  // name, so its own move goes in the same write and learned moves cannot loop.
+  public saveMove(repository: string, movedTo: string | undefined): void {
+    this.#update(document => {
+      const held = document.repositories[repository];
+      if (held === undefined || held.movedTo === movedTo) return undefined;
+      const repositories = { ...document.repositories, [repository]: withMove(held, movedTo) };
+      if (movedTo !== undefined) {
+        const target = repositories[movedTo] ?? { firstSeenAt: held.firstSeenAt, lastSeenAt: held.lastSeenAt };
+        repositories[movedTo] = withMove(target, undefined);
+      }
+      return { ...document, repositories };
+    });
   }
 
   /** A repository whose stored map has an unknown form has none. Undefined when the store cannot be read. */

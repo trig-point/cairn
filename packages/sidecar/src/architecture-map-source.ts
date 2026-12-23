@@ -1,5 +1,6 @@
 import { REPOSITORY_MAP_BRANCH } from "@cairn/contract/architecture";
 import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
+import { normalizeRepositoryKey } from "@cairn/contract";
 import { MAP_READ_CAPS, type PullRequestLookup, type RepositoryMapSource } from "./architecture-maps.ts";
 import { REVISION, record, type GitHubMergeReader } from "./tracked-work-github.ts";
 
@@ -17,8 +18,11 @@ const PULLS = (states: string) => `pullRequests(headRefName: $branch, states: ${
 
 const couldNot = (reason: string): CouldNotRead => ({ kind: "could-not-check", reason });
 
-/** Reads pull requests on the map's branch, and a repository's files at one commit, from GitHub with that repository owner's key only. */
-export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall">): RepositoryMapSource {
+/**
+ * Reads pull requests on the map's branch, and a repository's files at one commit, from GitHub with that repository
+ * owner's key. Other owners' keys are asked only for the new name of a repository that key cannot see.
+ */
+export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall" | "readNameThroughOtherOwners">): RepositoryMapSource {
   /** Any error fails the call: a partial reply would make a file look missing. */
   async function ask(repository: string, parameters: string, selection: string, variables: Fields, signal: AbortSignal) {
     const [owner, name] = repository.toLowerCase().split("/") as [string, string];
@@ -81,8 +85,11 @@ export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall">): Re
 
   function lookedUp(repository: string, value: unknown): PullRequestLookup {
     const found = record(value);
-    if (found === undefined) return couldNot("repository-unreadable");
-    if (String(found.nameWithOwner).toLowerCase() !== repository) return couldNot("repository-mismatch");
+    if (found === undefined) return { ...couldNot("repository-unreadable"), unseen: true };
+    if (String(found.nameWithOwner).toLowerCase() !== repository) {
+      const moved = normalizeRepositoryKey(String(found.nameWithOwner));
+      return moved === undefined ? couldNot("repository-mismatch") : { kind: "moved", repository: moved };
+    }
     const base = record(found.defaultBranchRef)?.name;
     if (typeof base !== "string") return couldNot("no default branch");
     const open = own(found.open, base);
@@ -117,9 +124,13 @@ export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall">): Re
           const alias = Array.isArray(each.path) ? String(each.path[0]) : "";
           return alias === `repo${index}` || !/^repo\d+$/u.test(alias);
         });
-        return error === undefined ? lookedUp(repository, reply.data[`repo${index}`]) : couldNot(`read-error: ${String(error.message)}`);
+        if (error === undefined) return lookedUp(repository, reply.data[`repo${index}`]);
+        const failed = couldNot(`read-error: ${String(error.message)}`);
+        const unseen = error.type === "NOT_FOUND" && Array.isArray(error.path) && error.path[0] === `repo${index}`;
+        return unseen && record(reply.data[`repo${index}`]) === undefined ? { ...failed, unseen: true as const } : failed;
       });
     },
+    movedName: (repository, signal) => github.readNameThroughOtherOwners(repository, signal),
     async head(repository, signal) {
       const asked = await ask(repository, "", "defaultBranchRef { target { oid } }", {}, signal);
       if (asked.kind !== "found") return asked;
