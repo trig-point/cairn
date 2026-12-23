@@ -31,6 +31,7 @@ function connectorOn(
   socketFactory?: FleetConnectorOptions["socketFactory"],
   presence?: FleetConnectorOptions["agentCliPresence"],
   probePresence?: FleetConnectorOptions["probeAgentCliPresence"],
+  neverOpened?: FleetConnectorOptions["probeClaudeNeverOpened"],
 ): FleetConnector {
   return new FleetConnector({
     nodeLock: { path: "/fixture/node.lock", release: () => Promise.resolve() },
@@ -60,6 +61,7 @@ function connectorOn(
     observationFactory: fakeObservations().factory,
     ...(presence === undefined ? {} : { agentCliPresence: presence }),
     ...(probePresence === undefined ? {} : { probeAgentCliPresence: probePresence }),
+    probeClaudeNeverOpened: neverOpened ?? (() => Promise.resolve(false)),
     ...(directoryListing === undefined ? {} : { directoryListing }),
     ...(daemonClient === undefined ? {} : { daemonClient }),
     ...(fleetSettings === undefined ? {} : { fleetSettings }),
@@ -500,6 +502,21 @@ for (const omitted of [false, true]) for (const kind of ["claude", "codex"] as c
     const reply = socket.sent.map((frame) => parseConnectorFrame(frame)).find((frame) => frame.type === "connector.action.reply");
     assert.deepEqual(reply, { type: "connector.action.reply", requestId: "missing-kind", action: "agent.start", outcome: "refused", reason: { code: `${kind}-cli-missing` } });
     assert.deepEqual(calls, []);
+  } finally { await connector.stop(); }
+});
+
+void test("FleetConnector hands its first-start probe to agent.start", async () => {
+  const socket = fakeSocket();
+  const calls: string[] = [];
+  const connector = connectorOn(socket, [], undefined, { request: (_node, method) => { calls.push(method); return Promise.resolve({ type: "ok" }); } }, undefined, undefined, undefined,
+    () => ({ claude: "present" }), undefined, () => Promise.resolve(true));
+  try {
+    connector.start(); socket.open();
+    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: "node-a", fence: 0 }));
+    socket.receive(serializeFrame({ type: "connector.action.request", requestId: "unopened", nodeId: "node-a", action: "agent.start", budgetMs: 1000, fence: 0, daemonGeneration: 0, payload: { kind: "claude", paneId: "pane-a", name: "agent-a", args: [] } }));
+    assert.equal(await waitUntil(() => socket.sent.some((frame) => parseConnectorFrame(frame).type === "connector.action.reply"), CONNECTOR_TEST_HANG_CEILING_MS), true);
+    const reply = socket.sent.map((frame) => parseConnectorFrame(frame)).find((frame) => frame.type === "connector.action.reply");
+    assert.partialDeepStrictEqual({ reply, calls }, { reply: { outcome: "refused", reason: { code: "claude-never-opened" } }, calls: [] });
   } finally { await connector.stop(); }
 });
 

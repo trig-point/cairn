@@ -38,6 +38,11 @@ messages instead of a terminal picture (`apps/web/src/features/chat/`).
 
 The composer under the terminal or chat sends a prompt to the agent.
 
+The host keeps its own copy of each image you send, up to 2 GB total. When it needs room, the images of
+the oldest message go first. To keep none from a machine, list its node ID in the host's machine config
+and restart Cairn: `"sidecar": { "sentImages": { "notKeptOn": ["<node ID>"] } }`. The agent still gets
+the images.
+
 - Type `/` at the start of an empty composer to open a command picker headed `<kind> commands`. It
   lists the agent's built-in and custom commands that match what you type. Use the arrow keys and
   Enter to pick one, or Esc to close it.
@@ -127,7 +132,8 @@ reads this machine's record of what was posted for a pane, without asking the ho
 A director reads its own inbox with `cairn director`: `read`, `ack <id>`, `escalate <id>`,
 `post --kind decision|blocked|named-result --body-file <json>`, and `status` to write or `--read`
 its status. Run it from the director's pane. A Claude background session is refused, because its
-pane can be another session's.
+pane can be another session's. So is a session whose pane was moved to another workspace: resume it
+through Cairn. Codex must run without its shared server (`codex --no-daemon`).
 
 Replies go to `--pane`, or to the pane in `HERDR_PANE_ID`; with neither, the ask only alerts you.
 `--ticket` puts the ask on that ticket's row in Tracked work, where it reads **Needs you**. See

@@ -163,6 +163,8 @@ export class JourneyHarness {
     const home = await mkdtemp(join(this.root, `${label}-`));
     const environment = { HOME: home, XDG_CONFIG_HOME: join(home, "c"), XDG_STATE_HOME: join(home, "s"), PATH: `${join(this.root, "bin")}:${dirname(process.execPath)}:/usr/bin:/bin`, SHELL: "/bin/sh", TERM: "xterm-256color", PROCESS_LAUNCHED_BY_Q: "1", CAIRN_INSTALLED_AGENT_KINDS: "claude" };
     await mkdir(join(environment.XDG_CONFIG_HOME, "cairn"), { recursive: true, mode: 0o700 });
+    // A stand-in Claude never runs first-start screens, so its home says it has been opened.
+    await writeFile(join(home, ".claude.json"), '{"hasCompletedOnboarding":true}\n', { mode: 0o600 });
     this.environments.push(environment);
     return environment;
   }

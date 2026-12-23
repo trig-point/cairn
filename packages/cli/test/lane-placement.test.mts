@@ -5,7 +5,7 @@ import test from "node:test";
 import type { SpawnRelayReply } from "@cairn/contract/fleet";
 import { withSharedPowerShell } from "@cairn/host-service";
 import { runLaneStartCommand } from "../src/lane-start.ts";
-import { confirmLanePlacement, lanePlacement, requestLanePlacement } from "../src/lane-placement.ts";
+import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, requestLanePlacement } from "../src/lane-placement.ts";
 import { identity, managed, pins, prepareManagedStarts, laneStartFixtureHooks } from "./support/lane-start-fixture.mts";
 
 const fixture = laneStartFixtureHooks(prepareManagedStarts);
@@ -73,6 +73,12 @@ void test("an offer or reusable refusal on replay leaves the start read-only", (
   }
   assert.deepEqual(requests.slice(before), [requests[before], requests[before]]);
 }));
+
+void test("a start refused for a missing sign-in or first start keeps no journal entry", () => {
+  for (const code of ["claude-never-opened", "claude-signed-out", "codex-signed-out", "muse-signed-out", "gemini-signed-out"]) {
+    assert.equal(confirmedLaneReusable(undefined as never, undefined as never, { relay: 1, outcome: "refused", code }), true, code);
+  }
+});
 
 void test("a saved start replay prints the original release reason", () => withSharedPowerShell(async () => {
   const { requests, hooks, callCli } = fixture();
