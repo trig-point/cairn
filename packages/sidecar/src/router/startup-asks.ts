@@ -269,13 +269,7 @@ export class StartupAsks {
       this.leaveQuestion(row, screen.kind === "unread");
       return;
     }
-    row.early = undefined;
-    // Only letters count, so a spinner, a clock or a percentage is no change.
-    if (!row.extended && early !== undefined && screen.kind === "unknown" && screen.letters !== early) {
-      row.extended = true;
-      this.arm(row, (MOVING_LIMIT_SECONDS - startingStuckThresholdSeconds) * 1_000);
-      return;
-    }
+    if (this.holdsBack(row, screen, early)) return;
     // At an empty prompt the agent is ready, whatever older words are above it. Its next state starts a new clock.
     const refusal = screen.kind === "ready" ? undefined : this.post(row,
       screen.kind === "known" ? screen.words : screen.kind === "unread" ? "Screen not read" : notReady(row.extended ? MOVING_LIMIT_SECONDS : startingStuckThresholdSeconds));
@@ -285,6 +279,15 @@ export class StartupAsks {
     }
     this.options.onError(new Error(`Start-up ask not posted: ${refusal}`));
     this.arm(row, RETRY_MS);
+  }
+
+  /** The one extension. Only letters count, so a spinner, a clock or a percentage is no change. */
+  private holdsBack(row: Row, screen: Screen, early: string | undefined): boolean {
+    row.early = undefined;
+    if (row.extended || early === undefined || screen.kind !== "unknown" || screen.letters === early) return false;
+    row.extended = true;
+    this.arm(row, (MOVING_LIMIT_SECONDS - startingStuckThresholdSeconds) * 1_000);
+    return true;
   }
 
   /** Without a matched screen nothing is raised. A failed read is tried again with a later complete list. */
