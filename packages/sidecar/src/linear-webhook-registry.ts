@@ -1,8 +1,6 @@
 import { linearWebhookRowsSchema, type LinearWebhookRow } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
-import type { LeaseScheduler } from "./lease/index.ts";
 import type { WebhookSigner } from "./linear-webhook.ts";
-import type { LinearSnapshot } from "./tracked-work-linear-connections.ts";
 
 /** `unknown` when Linear has no such webhook or will not show it to this key; `quota` when the hourly budget had no room to ask. */
 export type WebhookRead =
@@ -15,8 +13,9 @@ export type WebhookReader = Readonly<{ readWebhook(webhookId: string, signal: Ab
 export const readsWebhooks = <Driver extends object>(driver: Driver): driver is Driver & WebhookReader => "readWebhook" in driver;
 
 type Signer = Required<WebhookSigner>;
-type Connections = Pick<LinearSnapshot, "connections" | "organizations">;
-type RegistryOptions = Readonly<{ vault: CredentialVault; retryMs: number; schedule: LeaseScheduler; diagnostics: (message: unknown) => void; onLoaded: () => void }>;
+/** The part of the reconciled connections that says whose each stored webhook is. */
+type Connections = Readonly<{ connections: readonly Readonly<{ connectionId: string; workspace?: string }>[]; organizations: ReadonlyMap<string, string> }>;
+type RegistryOptions = Readonly<{ vault: CredentialVault; retryMs: number; schedule: (delayMs: number, callback: () => void) => () => void; diagnostics: (message: unknown) => void; onLoaded: () => void }>;
 type Running = Readonly<{ cancel: AbortController; done: Promise<void> }>;
 
 /** The longest wait between two reads of a vault that does not answer. */

@@ -474,7 +474,7 @@ void test("beside an unreadable secret file, stored webhooks answer 503 until th
     // The Keychain stand-in the vault's own tests use, so the vault itself is the real one.
     const linearWebhookVault = linearWebhooksVault(statePath, { platform: "darwin", keychain: () => promise.then(() => `password=${JSON.stringify([firstHook, secondHook])}\n`) } as unknown as Parameters<typeof linearWebhooksVault>[1]);
     return {
-      config: { sidecar: { port: 18788, webhooks: { port, linear: { connectionId: "first", organizationId: first.organizationId, secretPath: join(directory, "absent.secret") } } }, modelRelay: { port: 18790 }, daemon: { nodeId: "host-node" } } as unknown as CairnConfig,
+      config: { sidecar: { port: 18788, webhooks: { port, linear: { connectionId: "first", organizationId: ORGANIZATION, secretPath: join(directory, "absent.secret") } } }, modelRelay: { port: 18790 }, daemon: { nodeId: "host-node" } } as unknown as CairnConfig,
       statePath, diagnostics: (message) => messages.push(String(message)), quota: new LinearQuota(() => new Date(NOW)), linearWebhookVault,
       linearVault: { label: "Linear", read: () => Promise.resolve(JSON.stringify([first])), takeWriteLock: () => Promise.resolve(undefined), write: () => Promise.resolve() },
       fetchRequest: (() => Promise.reject(new Error("offline"))),

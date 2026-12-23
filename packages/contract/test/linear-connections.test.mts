@@ -37,7 +37,7 @@ void test("the webhook vault holds one active webhook for each organization, and
     ["two active rows for one organization", [first, { ...active(), organizationId: first.organizationId }]],
     ["one webhook in two rows", [first, { ...cleanup, webhookId: first.webhookId }]],
     ["a secret that is not 64 hex digits", [{ ...first, secret: "5e" }]],
-    ["an unknown field", [{ ...first, url: "https://hooks.example.com/linear" }]],
+    ["an unknown field", [{ ...first, url: "/linear" }]],
     ["a cleanup row with a secret", [{ ...cleanup, secret: first.secret }]],
     ["more rows than the vault may hold", Array.from({ length: LINEAR_VAULT_MAX_ROWS + 1 }, active)],
   ] as const;
