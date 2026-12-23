@@ -607,20 +607,9 @@ async function prepareModelGatewayInstall(inputs: GatewayPreflightInputs, select
   const claude = plan.balancers.includes("claude");
   const caPathProblem = claude ? await checkCaPath(plan.publicCaPath, recordedCaPath === plan.publicCaPath) : undefined;
   if (caPathProblem !== undefined) return { reason: caPathProblem };
-  // An existing codex-lb was checked by the image it runs, so this run needs no pin for it.
-  const pins = new Set(selectedContainers(plan, true)
-    .filter((container) => container.kind !== "codex-lb" || existingContainers.get(container.name)?.exists !== true).map((container) => container.image));
-  if (!check) for (const image of pins) {
-    const available = await inspectImageSettings(inputs.adapter, image, true);
-    if ("reason" in available) return available;
-  }
-  if (!claude) {
-    for (const image of pins) {
-      const digestProblem = await verifyPinnedImageDigest(inputs.adapter, image, check);
-      if (digestProblem !== undefined) return { reason: digestProblem };
-    }
-    return { plan, existingContainers, accountState: undefined };
-  }
+  const pinProblem = await preparePinnedImages(inputs.adapter, plan, existingContainers, check);
+  if (pinProblem !== undefined) return { reason: pinProblem };
+  if (!claude) return { plan, existingContainers, accountState: undefined };
   const loginOwnershipProblem = unownedLoginHelperProblem(inputs.record, plan.teamClaudeLogin,
     existingContainers.get(plan.teamClaudeLogin.name));
   if (loginOwnershipProblem !== undefined) return { reason: loginOwnershipProblem };
@@ -630,6 +619,23 @@ async function prepareModelGatewayInstall(inputs: GatewayPreflightInputs, select
     volumes.get(plan.teamClaude.volume) === true, check);
   if ("reason" in accountPreflight) return { reason: accountPreflight.reason };
   return { plan, existingContainers, ...accountPreflight };
+}
+
+/** Pulls each absent pin this run may start a container from. With Claude, the account preflight decides which digests to verify. */
+async function preparePinnedImages(adapter: ModelGatewayDockerAdapter, plan: ModelGatewayPlan, existingContainers: ReadonlyMap<string, ExistingContainer>, check: boolean): Promise<string | undefined> {
+  // An existing codex-lb was checked by the image it runs, so this run needs no pin for it.
+  const pins = new Set(selectedContainers(plan, true)
+    .filter((container) => container.kind !== "codex-lb" || existingContainers.get(container.name)?.exists !== true).map((container) => container.image));
+  if (!check) for (const image of pins) {
+    const available = await inspectImageSettings(adapter, image, true);
+    if ("reason" in available) return available.reason;
+  }
+  if (plan.balancers.includes("claude")) return undefined;
+  for (const image of pins) {
+    const digestProblem = await verifyPinnedImageDigest(adapter, image, check);
+    if (digestProblem !== undefined) return digestProblem;
+  }
+  return undefined;
 }
 
 async function checkCliproxyOwnership(inputs: GatewayPreflightInputs, plan: ModelGatewayPlan): Promise<string | undefined> {
