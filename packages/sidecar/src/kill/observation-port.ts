@@ -36,7 +36,9 @@ export class RemoteKillObservationPort implements KillObservationPort {
     this.#clock = options.clock ?? monotonicNowMs;
   }
 
-  public async captureProcesses(request: Parameters<KillObservationPort["captureProcesses"]>[0]): Promise<CaptureEvidence> {
+  public async captureProcesses(
+    request: Parameters<KillObservationPort["captureProcesses"]>[0] & Readonly<{ conversationId?: string }>,
+  ): Promise<CaptureEvidence> {
     if (!this.#advertises(request.nodeId, "pane.processes")) {
       return { kind: "unobserved", reason: "unsupported" };
     }
@@ -45,6 +47,7 @@ export class RemoteKillObservationPort implements KillObservationPort {
         paneId: request.paneId,
         agentKind: request.agentKind,
         maxProcesses: request.maxProcesses,
+        ...(request.conversationId === undefined ? {} : { conversationId: request.conversationId }),
       }, { deadline: this.#deadline(), mutation: false }),
       (settlement) => settlement.result,
     );

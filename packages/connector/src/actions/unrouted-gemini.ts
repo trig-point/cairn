@@ -104,7 +104,11 @@ export class UnroutedGemini {
   private lane(target: Pick<GeminiGatewayLane, "paneId" | "workspaceId" | "terminalId">, session: string | undefined): GeminiGatewayLane | null | undefined {
     try {
       const identity = this.options.daemonIdentity();
-      return identity === undefined ? null : this.options.attempts.geminiGatewayLane(target, identity, session);
+      if (identity !== undefined) return this.options.attempts.geminiGatewayLane(target, identity, session);
+      // A Windows pipe has no socket identity; only a pane or conversation the gateway used is unreadable.
+      const { attempts } = this.options;
+      return attempts.hasGeminiGatewayLane(target.paneId)
+        || (session !== undefined && attempts.geminiGatewayConversation(session)) ? null : undefined;
     } catch { return null; }
   }
 
@@ -238,7 +242,7 @@ function verifiedConversation(attempts: StartAttempts, lane: GeminiGatewayLane, 
 
 function isOtherAgent(agent: unknown): boolean { return typeof agent === "string" && agent !== "agy"; }
 
-function isAgy(info: unknown): boolean { return posix.basename(harnessArgv(info)?.[0] ?? "") === "agy"; }
+export function isAgy(info: unknown): boolean { return posix.basename(harnessArgv(info)?.[0] ?? "") === "agy"; }
 
 function conversationOf(argv: readonly string[], reported: string | undefined): string | undefined {
   const flags = argv.flatMap((arg, index) => arg === "--conversation" ? [argv[index + 1]]

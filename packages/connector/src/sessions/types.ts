@@ -39,7 +39,7 @@ export type SessionFindRequest = SessionListRequest & Readonly<{
   sessionId: string;
   /** A local Claude resume may also find a conversation Claude moved under its worktree's project key. */
   movedClaude?: true;
-  gatewayRoute?: GeminiGatewayLaunchRoute;
+  gatewayRoute: GeminiGatewayLaunchRoute | undefined;
 }>;
 
 export type SessionLister = Readonly<{

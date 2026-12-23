@@ -161,7 +161,7 @@ class FakePort implements RestartPort {
   startStep: RestartStep = { kind: "done" };
   typeStep: RestartStep = { kind: "done" };
   enterStep: RestartStep = { kind: "done" };
-  process = { pid: 140, startedAtMs: 1_000 };
+  process = { pid: 140, startedAtMs: 1_000, conversation: "own-login" as const };
 
   public readProcess(): Promise<typeof this.process | undefined> {
     return Promise.resolve(this.process);
@@ -592,7 +592,7 @@ void test("a Gemini switch confirms the replacement process has the requested mo
       let readReplacement = false;
       target.port.readProcess = () => {
         readReplacement = true;
-        return Promise.resolve({ pid: 175, startedAtMs: 2_000, permissionMode: correctMode ? mode : previousMode });
+        return Promise.resolve({ pid: 175, startedAtMs: 2_000, conversation: "own-login", permissionMode: correctMode ? mode : previousMode });
       };
       target.port.screen = emptyBox;
       target.feed.apply({ ...snapshot, permission_mode: mode === "bypass" ? "bypass" : undefined }, "occurrence-2");
@@ -624,7 +624,8 @@ void test("Gemini requires an explicit direct route before contacting the connec
   }
 });
 
-void test("Gemini restart withholds a direct report only for the member that acknowledged the fleet gateway", async () => {
+// Test contract corrected because: a none report stands for every member; the switch is decided by the conversation's own login.
+void test("Gemini restart keeps a member's none report whether or not it acknowledged the fleet gateway", async () => {
   const gateway = { mode: "gateway", relayUrl: "ws://127.0.0.1", gatewayNodeId: "gateway" } as const;
   const configured = { ...gateway, balancers: ["claude", "gemini"] } as const;
   for (const capable of [false, true]) {
@@ -650,30 +651,45 @@ void test("Gemini restart withholds a direct report only for the member that ack
       return server;
     }, async server => {
       assert.equal(server.launchRoutesFor(NODE_ID)?.gemini?.route, "none");
-      const expected = capable ? "configured" : "none";
-      for (const selection of [configured, gateway, { ...gateway, balancersUnavailable: true }] as const) {
-        assert.equal(server.launchRoutesFor(NODE_ID, selection)?.gemini?.route, expected);
-      }
-      assert.equal(server.launchRoutesFor(NODE_ID, { ...gateway, balancers: ["claude"] })?.gemini?.route, "none");
-      const target = geminiWorld({ geminiRouteFor: nodeId => server.launchRoutesFor(nodeId, configured)?.gemini });
+      const target = geminiWorld({ geminiRouteFor: nodeId => server.launchRoutesFor(nodeId)?.gemini });
       const pending = target.switchMode();
-      if (capable) {
-        assert.equal(errorOf(await pending).message, "Gemini gateway cannot switch permissions");
-        assert.deepEqual(target.port.writes(), []);
-      } else {
-        await until(() => hasWrite(target.port, "type"), "older member sends exit text");
-        target.port.screen = GEMINI_MENU;
-        target.feed.roster();
-        await until(() => hasWrite(target.port, "keys"), "older member submits exit");
-        departs(target);
-        await until(() => hasWrite(target.port, "start"), "older member relaunches");
-        target.port.readProcess = () => Promise.resolve({ pid: 175, startedAtMs: 2_000, permissionMode: "bypass" });
-        target.port.screen = GEMINI_EMPTY;
-        target.feed.apply(target.snapshot, "occurrence-2");
-        assert.equal(resultOf(await pending).outcome, "restarted");
-      }
+      await until(() => hasWrite(target.port, "type"), "the member sends exit text");
+      target.port.screen = GEMINI_MENU;
+      target.feed.roster();
+      await until(() => hasWrite(target.port, "keys"), "the member submits exit");
+      departs(target);
+      await until(() => hasWrite(target.port, "start"), "the member relaunches");
+      target.port.readProcess = () => Promise.resolve({ pid: 175, startedAtMs: 2_000, permissionMode: "bypass", conversation: "own-login" });
+      target.port.screen = GEMINI_EMPTY;
+      target.feed.apply(target.snapshot, "occurrence-2");
+      assert.equal(resultOf(await pending).outcome, "restarted");
     });
   }
+});
+
+void test("Gemini switches permissions only for a conversation the member reports as own-login", async () => {
+  for (const [conversation, message] of [
+    ["gateway", "Gemini gateway cannot switch permissions"],
+    ["unreadable", "Gemini conversation records cannot be read"],
+  ] as const) {
+    for (const read of [1, 2] as const) {
+      const target = geminiWorld();
+      const asked: Array<string | undefined> = [];
+      target.port.readProcess = (...request: readonly unknown[]) => {
+        asked.push(request[3] as string | undefined);
+        const { conversation: own, ...process } = target.port.process;
+        return Promise.resolve({ ...process, permissionMode: "default" as const, conversation: asked.length < read ? own : conversation });
+      };
+      assert.equal(errorOf(await target.switchMode()).message, message, `${String(conversation)} at read ${String(read)}`);
+      assert.deepEqual(asked, Array.from({ length: read }, () => SESSION_ID));
+      assert.deepEqual(target.port.writes(), []);
+    }
+  }
+  const own = geminiWorld();
+  const pending = own.switchMode();
+  await until(() => hasWrite(own.port, "type"), "an own-login conversation is switched");
+  own.timers.fireAll();
+  await pending;
 });
 
 void test("Gemini rechecks the gateway route after process reads and before typing exit", async () => {

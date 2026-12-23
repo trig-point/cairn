@@ -44,7 +44,8 @@ const launcher = (follower: FleetGatewayFollower) => {
 };
 const refusalOf = (outcome: LaunchRouteOutcome) => outcome.accepted ? undefined : { code: outcome.code, reason: outcome.reason };
 
-void test("a Gemini fleet refuses a real member with no Gemini route and keeps Claude and Codex", () => scratch(async directory => {
+// Test contract corrected because: only a start that asks for the gateway needs the member's Gemini route.
+void test("a Gemini fleet refuses a gateway start on a member with no Gemini route and keeps Claude and Codex", () => scratch(async directory => {
   const caPath = join(directory, "gateway-ca.pem");
   const install = buildInstallConfig({ role: "member", nodeId: "member", uplinkUrl: "ws://127.0.0.1:8422/connector",
     environment: { HOME: directory } });
@@ -58,8 +59,10 @@ void test("a Gemini fleet refuses a real member with no Gemini route and keeps C
   const follower = follow(directory, memberRoute, { now });
   follower.acknowledged(fleet);
   const { launch, calls } = launcher(follower);
-  assert.deepEqual(refusalOf(await launch("gemini")), { code: "gateway-unreachable",
-    reason: "model gateway unreachable: This machine has no gemini route; rerun this machine's install." });
+  assert.deepEqual(refusalOf(await follower.launchRoute(() => accepted)("gemini", "pane-1", 1_000, undefined, false, true)),
+    { code: "gateway-unreachable", reason: "model gateway unreachable: no gateway route on this machine; rerun its install" });
+  assert.deepEqual(await launch("gemini"), accepted);
+  calls.length = 0;
   assert.equal(follower.laneQualification("gemini"), "unavailable");
   assert.deepEqual(follower.healthRoutes(), ["claude", "codex"]);
   for (const kind of ["claude", "codex"]) assert.deepEqual(await launch(kind), accepted);
