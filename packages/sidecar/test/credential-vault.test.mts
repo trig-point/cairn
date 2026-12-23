@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { after } from "node:test";
 import { inspect } from "node:util";
-import { LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_VAULT_MAX_ROWS, LINEAR_WORKSPACE_MAX, linearVaultRowsSchema } from "@cairn/contract";
+import { LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_VAULT_MAX_ROWS, LINEAR_WORKSPACE_MAX, linearVaultRowsSchema, linearWebhookRowsSchema } from "@cairn/contract";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, githubAccessVaultSchema } from "@cairn/contract/config";
 import { inspectNativeFile, nativeHandleIdentity, type NativeFileReading } from "@cairn/host-service";
 import { toolRun } from "@cairn/host-service/native-file/testing";
 import { ConfigPublicationError, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import {
-  githubAccessVault, KEYCHAIN_MAX_BUFFER, linearConnectionsVault, readCredentialVault, replaceVaultFile, WINDOWS_VAULT_MAX_BYTES,
+  githubAccessVault, KEYCHAIN_MAX_BUFFER, linearConnectionsVault, linearWebhooksVault, readCredentialVault, replaceVaultFile, WINDOWS_VAULT_MAX_BYTES,
   type CredentialVault, type CredentialVaultOperations,
 } from "../src/credential-vault.ts";
 
@@ -50,10 +50,12 @@ const token = GITHUB_FINE_GRAINED_TOKEN_PREFIX + "Fixture".repeat(5);
 const githubRows = [{ owner: "trig-point", expiresAt: null, status: "readable", generation: randomUUID(), token }];
 const linearRow = (name: string, key: string) => ({ name, workspace: name, organizationId: randomUUID(), key, generation: randomUUID(), checkedAt: "2026-12-11T12:00:00.000Z" });
 const linearRows = [linearRow("personal", "lin_api_fixture")];
+const webhookRows = [{ organizationId: randomUUID(), workspace: "acme", webhookId: randomUUID(), secret: "5e".repeat(32), createdAt: "2026-12-23T12:00:00.000Z" }];
 
 const VAULTS = [
   { label: "GitHub", open: githubAccessVault, request: (account: string) => `protocol=https\nhost=cairn-github-access.invalid\nusername=${account}\n`, file: "github-access/tokens.dpapi", schema: githubAccessVaultSchema, rows: githubRows },
   { label: "Linear", open: linearConnectionsVault, request: (account: string) => `protocol=https\nhost=cairn-linear-connections.invalid\nusername=${account}\n`, file: "linear-connections/connections.dpapi", schema: linearVaultRowsSchema, rows: linearRows },
+  { label: "Linear webhook", open: linearWebhooksVault, request: (account: string) => `protocol=https\nhost=cairn-linear-webhooks.invalid\nusername=${account}\n`, file: "linear-webhooks/webhooks.dpapi", schema: linearWebhookRowsSchema, rows: webhookRows },
 ] as const;
 
 void test("each vault keeps its own Keychain entry and DPAPI file, and an existing vault reads through the factory on both platforms", async () => {

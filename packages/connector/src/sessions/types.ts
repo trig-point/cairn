@@ -44,7 +44,10 @@ export type SessionFindRequest = SessionListRequest & Readonly<{
 
 export type SessionLister = Readonly<{
   list(request: SessionListRequest): Promise<SessionListResult>;
-  /** Whether that conversation is held for that folder; throws SessionListRefusal when the store cannot be read. */
+  /**
+   * Whether that conversation is held for that folder; throws SessionListRefusal when the store cannot be read.
+   * A Codex thread recorded in another folder throws CodexSessionElsewhere: callers start on any truthy answer.
+   */
   find(request: SessionFindRequest): Promise<boolean>;
 }>;
 
@@ -55,6 +58,17 @@ export class SessionListRefusal extends Error {
   public constructor(message: string) {
     super(message);
     this.name = "SessionListRefusal";
+  }
+}
+
+/** Not a SessionListRefusal: the store was read, and the caller needs to know which folder holds the thread. */
+export class CodexSessionElsewhere extends Error {
+  public readonly recordedFolder: string;
+
+  public constructor(recordedFolder: string) {
+    super("The Codex conversation is recorded in another folder");
+    this.name = "CodexSessionElsewhere";
+    this.recordedFolder = recordedFolder;
   }
 }
 

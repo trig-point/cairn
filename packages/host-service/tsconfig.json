@@ -5,6 +5,7 @@
     "noEmit": true,
     "paths": {
       "@cairn/agent-environment": ["../agent-environment/src/index.ts"],
+      "@cairn/herdr-client": ["../herdr-client/src/index.ts"],
       "@cairn/host-service/native-file/testing": ["./src/native-file.testing.ts"],
       "@cairn/contract/connect-retry": ["../contract/src/connect-retry.ts"],
       "@cairn/contract/config": ["../contract/src/config.ts"],

@@ -417,7 +417,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - A resume without `--model` also erases the saved model. `cairn lane reopen` is not affected while the lane's saved row exists.
 - [ ] 12.4 CAI-5336 A pane restarted or resumed by session comes back at the effort and model the operator set in that session (depends on: 12.3, 12.5)
   - The launch settings are saved now. What is missing is a change made inside the session.
-- [ ] 12.5 CAI-5318 `cairn lane start --resume` finds a Codex session by its ID whatever `--cwd` says, or names the folder it started in (depends on: 12.3, 12.7)
+- [ ] 12.5 CAI-5318 `cairn lane start --resume` finds a Codex session by its ID whatever `--cwd` says, or names the folder it is recorded in (depends on: 12.3, 12.7)
   - Same resume path as 12.3.
 - [ ] 12.6 CAI-5273 After a machine reboot, attached agents come back through the connector with login, model, effort and mode, and Herdr starts none of them itself (depends on: 12.31, 12.39)
   - Its approach gate is done and covers 12.29 to 12.33. Built in the order 12.29, 12.30, 12.31, 12.6, 12.32, 12.33. It also waits for CAI-6477 in setup-uninstall-and-deploys, and replaces CAI-5387 there.

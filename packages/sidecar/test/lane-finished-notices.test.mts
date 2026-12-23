@@ -172,6 +172,80 @@ void test("a lower value after a Herdr restart is a new baseline unless the lane
   } finally { live.close(); }
 });
 
+// Rows read from Herdr 0.9.5 around a restart. No list without the agent reaches the host here, so its turn row survives.
+void test("an agent that comes back in a new terminal sends no notice until it finishes a turn there", () => {
+  const live = world();
+  try {
+    live.list({ agent_status: "working", state_change_seq: 4 });
+    live.laneSource.close("daemon restarted"); live.laneSource.open(2);
+    const resumed = { terminal_id: "term-after-restart" };
+    live.list({ agent_status: "idle", state_change_seq: 1 }, resumed);
+    assert.deepEqual(live.texts(), []);
+    live.list({ agent_status: "working", state_change_seq: 2 }, resumed);
+    live.list({ agent_status: "done", completion_seq: 3, state_change_seq: 3 }, resumed);
+    assert.equal(live.texts().length, 1);
+  } finally { live.close(); }
+});
+
+const otherTerminal = { ...lane, name: "agent-lane-two", pane_id: "pane-lane-two", terminal_id: "terminal-lane-two" };
+
+void test("one session open in two terminals sends four notices for two turns, one per terminal each, in either row order", () => {
+  const second = UNREPORTED.replace("agent-lane ", "agent-lane-two ");
+  for (const reversed of [false, true]) {
+    const live = world();
+    try {
+      const list = (step: Step): void => {
+        const rows = [{ ...lane, ...step }, { ...otherTerminal, ...busy }];
+        live.laneSource.emit(agentList(reversed ? rows.toReversed() : rows));
+      };
+      list(busy); list(turn(40)); list(turn(40)); list(turn(42));
+      assert.deepEqual(live.texts().toSorted(), [UNREPORTED, UNREPORTED, second, second], `reversed: ${reversed}`);
+    } finally { live.close(); }
+  }
+});
+
+void test("one of a session's two terminals goes while the other works on: its turn sends one notice, when it ends", () => {
+  for (const [name, stays] of [["the second goes", lane], ["the first goes", otherTerminal]] as const) {
+    const live = world();
+    try {
+      live.laneSource.emit(agentList([{ ...lane, ...busy }, { ...otherTerminal, ...busy }]));
+      live.laneSource.emit(agentList([{ ...stays, ...busy }]));
+      assert.deepEqual(live.texts(), [], name);
+      live.laneSource.emit(agentList([{ ...stays, ...done(40) }]));
+      assert.equal(live.texts().length, 1, name);
+    } finally { live.close(); }
+  }
+});
+
+void test("a turn ending while a partial list omits the session's other terminal sends one notice per terminal", () => {
+  const live = world();
+  try {
+    live.laneSource.emit(agentList([{ ...lane, ...busy }, { ...otherTerminal, ...busy }]));
+    live.consumer.evictSessionlessRecords(LANE_NODE);
+    live.laneSource.emit(agentList([{ ...otherTerminal, ...done(40) }]));
+    assert.equal(live.consumer.absenceProvenFor(LANE_NODE), false);
+    assert.deepEqual(live.texts(), []);
+    live.laneSource.emit(agentList([{ ...lane, ...busy }, { ...otherTerminal, ...done(40) }]));
+    assert.deepEqual(live.texts().toSorted(), [UNREPORTED, UNREPORTED.replace("agent-lane ", "agent-lane-two ")]);
+  } finally { live.close(); }
+});
+
+void test("an agent resumed in a new terminal whose first list is partial sends no notice until it finishes a turn", () => {
+  const live = world();
+  try {
+    live.list({ agent_status: "working", state_change_seq: 4 }, {}, undefined, [sibling]);
+    live.consumer.evictSessionlessRecords(LANE_NODE);
+    const resumed = { terminal_id: "term-after-restart" };
+    live.list({ agent_status: "idle", state_change_seq: 5 }, resumed);
+    assert.equal(live.consumer.absenceProvenFor(LANE_NODE), false);
+    live.list({ agent_status: "idle", state_change_seq: 5 }, resumed);
+    assert.deepEqual(live.texts(), []);
+    live.list({ agent_status: "working", state_change_seq: 6 }, resumed);
+    live.list({ agent_status: "done", completion_seq: 7, state_change_seq: 7 }, resumed);
+    assert.equal(live.texts().length, 1);
+  } finally { live.close(); }
+});
+
 void test("a reconnect to a Herdr 0.9.1 list without completion_seq reads the 0.9.1 fallback", () => {
   const live = world();
   try {

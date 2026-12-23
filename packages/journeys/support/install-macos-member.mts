@@ -163,7 +163,7 @@ async function launchMemberGuest(task: MemberTask, folder: string): Promise<void
   const archive = join(folder, "workspace.tar.gz");
   await packHarness(archive);
   // No sign-in is carried: the published build needs no GitHub token, and the stand-in model is the only agent path.
-  for (const [target, contents] of [[work("workspace.tar.gz"), await readFile(archive)], [work("install-guests.mts"), await readFile(config.tool)],
+  for (const [target, contents] of [[work("workspace.tar.gz"), await readFile(archive)],
     [work("task.json"), JSON.stringify(task)]] as const) await privateIn(config, target, contents);
   await rm(archive);
   await launchPhase(folder, "inputs staged");

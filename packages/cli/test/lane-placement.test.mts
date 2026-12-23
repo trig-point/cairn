@@ -130,7 +130,7 @@ void test("a confirmed capacity refusal or new route allows a fresh preview", pl
   await placementContext.test("the CLI says an unreadable MCP list is safe to retry", () => {
     assert.deepEqual([retryable.exit, retryable.stderr.includes("Nothing started. Safe to retry.")], [1, true]);
   });
-  // Same reply as the relay test "managed relay returns an unreadable MCP list or another Codex version as a refusal" produces with the real recovery reader.
+  // Same reply as the relay test "managed relay returns an unreadable MCP list, another Codex version or a recorded folder as a refusal" produces with the real recovery reader.
   refusal = { relay: 1, outcome: "refused", code: "codex-version-mismatch", message: "Codex 0.175.0 or newer required, found 0.174.0. (request=spawn-request-3)" };
   const mismatch = await callCli(managed, command);
   const mismatchId = lastPlacement().placement.startId;
@@ -202,4 +202,8 @@ void test("automatic placement refuses a mismatched offer or launch node", async
     offer: { ...offer, startId: lanePlacement(undefined).startId } }), () => assert.fail()), /lane-placement-invalid-offer/u);
   await assert.rejects(confirmLanePlacement(request, offer, () => Promise.resolve({ ...facts, outcome: "started", nodeId: "wrong-node" })),
     /lane-placement-unexpected-node/u);
+});
+
+void test("a start refused session-not-found keeps no journal entry", () => {
+  assert.equal(confirmedLaneReusable(undefined as never, undefined as never, { relay: 1, outcome: "refused", code: "session-not-found" }), true);
 });

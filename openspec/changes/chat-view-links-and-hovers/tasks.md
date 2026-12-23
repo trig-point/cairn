@@ -83,7 +83,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   No change was needed: Claude Code 2.1.357 records the command with the tag that the chat hides.
   Tests: the record gives no message; a message that only mentions the command stays.
 - [ ] 5.4 Show who started a lane as the sender of its brief (CAI-5979)
-  Waits for CAI-6719 (task 6.34 of the tracked-work-items change), which gives the caller's own pane or refuses.
+  It uses the check of the pane from tasks 6.34 and 6.36 of the tracked-work-items change, both merged. An approach review comes first.
   Tests: the brief shows the starting orchestrator; an unproven sender stays "Unverified".
 - [x] 5.5 Draw block characters in code without gaps (CAI-3497) (merged: #344)
   A QR code in a code block cannot be scanned today. Tests: rows of half blocks touch each other in a browser; ordinary code keeps its line height.
@@ -107,10 +107,12 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   The log stays at the top then, so nothing asks for the next page. Start it when the operator meets it, or a check on a long chat shows it. Tests: a second request at the top loads the next page.
 - [ ] 5.15 Send no message while the agent's own input holds a half-typed line (CAI-6724)
   Both go out as one message today, and the chat says "Sent". Start it when that happens to the operator. Tests: the message is refused by name and the line stays; an empty input sends as today.
-- [ ] 5.16 Keep each image the operator sends on the host, and serve it to his browser only (CAI-6733)
+- [x] 5.16 Keep each image the operator sends on the host, and serve it to his browser only (CAI-6733) (merged: #470)
   The agents' own histories hold only the image's path. The host keeps a copy, capped at 2 GB, dropping the oldest message's images first; a full store never blocks a message. A setting leaves a machine out. Tests: saved before typing; refused to every other reader; uninstall removes the folder.
 - [ ] 5.17 Keep the reader's place when a message grows while the chat is hidden, a tool row opens, or Tool calls is switched (CAI-6736)
   Three small cases that 5.2 leaves; the next scroll already corrects them. Deferred until the next change to the saved place in `ChatPanel.tsx`, or until the operator reports it. Tests: one step for each case in the browser case of 5.2.
+- [ ] 5.18 Remove the setting that leaves a machine out of the kept images (CAI-6746)
+  Nobody uses `sentImages.notKeptOn`: the operator keeps the images of every machine. Deferred, about 40 lines, most of them removed. Tests: the cases for the setting go; "not kept" stays for a full or failing store.
 
 ## Keel
 
@@ -154,7 +156,8 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.14", "ticket": "CAI-6722", "noPr": null, "dependsOn": ["5.2"], "complexity": "standard", "gate": "none" },
     { "task": "5.15", "ticket": "CAI-6724", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.16", "ticket": "CAI-6733", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "5.17", "ticket": "CAI-6736", "noPr": null, "dependsOn": ["5.2"], "complexity": "standard", "gate": "none" }
+    { "task": "5.17", "ticket": "CAI-6736", "noPr": null, "dependsOn": ["5.2"], "complexity": "standard", "gate": "none" },
+    { "task": "5.18", "ticket": "CAI-6746", "noPr": null, "dependsOn": ["5.16"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

@@ -6,7 +6,7 @@ import { findGeminiSession, findMuseSession } from "./muse.ts";
 import { SessionListRefusal, type SessionFindRequest, type SessionLister } from "./types.ts";
 
 export { directoryAliases } from "./aliases.ts";
-export { SessionListRefusal, type SessionLister } from "./types.ts";
+export { CodexSessionElsewhere, SessionListRefusal, type SessionLister } from "./types.ts";
 
 export type SessionListerOptions = Readonly<{
   claudeHome: string;
