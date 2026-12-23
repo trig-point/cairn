@@ -25,8 +25,8 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [ ] 2.3 CAI-6258 The deploy watchdog reads the FAILED receipt of an update and alerts at once (depends on: 2.2)
   - Today it stays silent for up to 20 minutes.
 - [ ] 2.4 CAI-5963 The deploy watchdog runs on a fleet machine that is always on, not on a VM that is updated itself (depends on: 2.2)
-  - Decided on Dec 22: the M1, after it has shown that it stays awake by itself (CAI-6613).
-- [ ] 2.5 CAI-5964 During a jetragon host deploy, no new lane is dispatched to jetragon, and the hold is released on every outcome (depends on: 2.4)
+  - Decided on Dec 22: a Mac that is always on, after it has shown that it stays awake by itself (CAI-6613).
+- [ ] 2.5 CAI-5964 No new lane is started on the host during a host update, and the hold ends on every outcome (depends on: 2.4)
   - Waits for a lane that is started during an update and harmed by it.
 - [ ] 2.6 CAI-5999 The host update accepts a Herdr pane without a name
   - It compares panes by their ID.
@@ -75,20 +75,20 @@ Nobody works on these. Each ticket names what has to happen first.
 
 - [ ] 6.1 CAI-3637 Install runs test both directions at once on four disposable machines: Mac host with Windows member, Windows host with Mac member
   - Waits for the Windows member test guest (CAI-6486).
-- [ ] 6.2 CAI-4539 Promote and cold-boot the ready Mac test host image on the M1
+- [ ] 6.2 CAI-4539 The ready image of the Mac test host is cold-booted, proven and swapped in
 - [ ] 6.3 CAI-4515 The installed browser journey runs on its own from a ready Mac test host, without a fresh install (depends on: 6.2)
 - [ ] 6.4 CAI-4552 The Mac uninstall stage runs on its own from the ready Mac image (depends on: 6.2)
 - [ ] 6.5 CAI-4562 A branch Install run can select the pull request's build, and receipts name it
 - [ ] 6.6 CAI-4573 A failed Install check starts one fix lane, reruns the failed stage, and stops with an alert after one failed rerun (depends on: 6.5)
-  - Until then install-ops-orch looks at a failed night and starts the fix itself.
+  - Until then the install crew looks at a failed night and starts the fix itself.
 - [ ] 6.7 CAI-4051 The downloads page and latest links move to a build only after Install runs passes it on Windows and macOS
-- [ ] 6.8 CAI-4055 OPS (no PR): an agent installs by hand on the UM870 and the M1 before any release that changes setup, bootstrap or install docs
-- [ ] 6.9 CAI-4099 SPIKE (no PR): verify that install runs on the M1 touch nothing of the operator's production Cairn there
-- [ ] 6.10 CAI-4157 OPS (no PR): the M1's install runner runs as its own macOS user and needs no login after a reboot
+- [ ] 6.8 CAI-4055 OPS (no PR): an agent installs by hand on both test machines before a release that changes setup, bootstrap or the install pages
+- [ ] 6.9 CAI-4099 SPIKE (no PR): verify that install runs on the Mac test host touch nothing of the Cairn that is in use there
+- [ ] 6.10 CAI-4157 OPS (no PR): the Mac test host's install runner runs as its own macOS user and needs no login after a restart
 - [ ] 6.11 CAI-4313 The install run's browser check signs in through Access with an email code, the way a person does
 - [ ] 6.12 CAI-4541 Answers-mode setup installs a gateway with verified existing sign-ins
 - [ ] 6.13 CAI-4596 A cancelled Install run still uninstalls and releases its test machine
-- [ ] 6.14 CAI-3730 Replica sign-in status accepts a rejected TeamClaude refresh token
+- [ ] 6.14 CAI-3730 The test machines' sign-in status notices a refused Claude refresh token
 - [ ] 6.15 CAI-3826 The Windows install nightly fails when any process the install starts shows a visible window on the guest desktop
 
 ## 7. Rare faults that wait
@@ -101,7 +101,7 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 - [ ] 7.4 CAI-5856 After the runner installs a host release, the go script runs every post-deploy check as one command and writes one clearance file
 - [ ] 7.5 CAI-5397 After a macOS member upgrade restores the old service, a timed-out first PID read reports "activation unconfirmed", instead of "not running" while the job runs
 - [ ] 7.6 CAI-5292 On Windows, uninstall's detached cleanup holds the review lock until its deletes finish, so a review can't start and lose its files
-- [ ] 7.7 CAI-5145 A jetragon deploy no longer leaves lanes dead after their model stream disconnects: drain working lanes first, or resume or report a lane cut off mid-request
+- [ ] 7.7 CAI-5145 A host update leaves no lane dead after its model stream was cut
 - [ ] 7.8 CAI-5052 On macOS, agent CLI lookups through an injected runner still wait for profile workers after a fatal login-shell exit
 - [ ] 7.9 CAI-4868 Member setup reports done without applying a new gateway port when the host can't read its install record
 - [ ] 7.10 CAI-4776 Windows setup refuses an elevated shell before it looks up or runs any tool
@@ -133,11 +133,11 @@ The nightly install runs moved to test machines at home. These tickets are cance
 - [ ] 9.4 CAI-4738 The per-run AWS Windows guest serves an install runner then an uninstall runner, each bound to its own instance, stage and attempt, switched off (depends on: 9.1)
 - [ ] 9.5 CAI-4786 The per-run AWS Windows Install controller recovers owned resources after a crash, switched off: takeover saved durably, pruning only on terminal command proof (depends on: 9.1)
 - [ ] 9.6 CAI-4582 An opt-in Install run launches the per-run AWS Windows machine, exports its evidence, and terminates it (depends on: 9.2, 9.3, 9.4, 9.1)
-- [ ] 9.7 CAI-4569 The Windows host route uses the per-run AWS instance, and the Cloudzy route is removed (depends on: 9.6)
+- [ ] 9.7 CAI-4569 The Windows host route uses the per-run AWS instance (depends on: 9.6)
 - [ ] 9.8 CAI-4574 The Windows uninstall stage runs on its own from an installed Windows image (depends on: 9.7)
 - [ ] 9.9 CAI-4640 A guided script removes the AWS setup for the Windows Install route without touching a live run (depends on: 9.6)
 - [ ] 9.10 CAI-4597 When no Windows machine can be selected, the Windows Install result says so (WINDOWS_ROUTE_UNAVAILABLE) instead of only "not tested (machine-ready)"
-- [ ] 9.11 CAI-4459 Installed journeys run on the M1 Tart host with the AWS Windows member
+- [ ] 9.11 CAI-4459 Installed journeys run on the Mac test host with the AWS Windows member
 - [ ] 9.12 CAI-4091 Cloud install runs keep failure captures on the runner and copy raw captures to a private store, with no PowerShell Direct
 - [ ] 9.13 CAI-4090 The cloud preflight checks the Windows machine against the contract and stops as "harness blocked" naming the failed item
 
