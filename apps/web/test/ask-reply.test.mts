@@ -313,6 +313,20 @@ void test("an ask and an answer without a repository keep bare numbers and hashe
   });
 });
 
+void test("an agent's name in an ask links to its page and shows the same box", () => {
+  const ask: OperatorAsk = { ...storedAsk, body: "cairn-web-cai-2565 is waiting on you." };
+  return withPage({ route: "/operator-asks/ask_HOVER", askDetails: [ask] }, async (page) => {
+    const named = page.locator('a[data-agent-link="cairn-web-cai-2565"]');
+    await named.hover();
+    await advance(page, 250);
+    const shown = page.locator("[data-agent-popover][data-state=open]");
+    await shown.filter({ hasText: "jetliner" }).filter({ hasText: "question" }).waitFor();
+    await named.click();
+    await page.waitForFunction(() => window.dashboardHistory!.location.pathname !== "/operator-asks/ask_HOVER");
+    assert.equal(await page.evaluate(() => window.dashboardHistory!.location.pathname), "/agents/session-cairn-web-cai-2565");
+  });
+});
+
 void test("a pull request link in an ask shows the same hover", () => {
   const ask: OperatorAsk = { ...storedAsk, body: "See #157.", githubRepo: "Owner/Name" };
   return withPage({ route: "/operator-asks/ask_HOVER", askDetails: [ask] }, async (page) => {

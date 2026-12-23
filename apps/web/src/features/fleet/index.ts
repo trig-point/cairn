@@ -4,7 +4,9 @@ export { railSelectionSuppressionClass } from "./components/railDragSelection.ts
 export { StuckRowActions } from "./components/StuckRowActions.js";
 export { RailRowMenu } from "./components/RailRowMenu.tsx";
 export { StatusWordBadge } from "./components/StatusWordBadge.tsx";
-export { groupAgents } from "./rollup.js";
+export { groupAgents, workingLanesStatus } from "./rollup.js";
+export { startingAgeText } from "./startingAge.ts";
+export { feedAsOfText } from "./rowReadings.ts";
 export {
   applyFeeds,
   dropUnreachable,

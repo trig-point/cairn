@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { after, before } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   GITHUB_COMMIT_PATH, GITHUB_PULL_REQUEST_PATH, GITHUB_WEB_ORIGIN, LINEAR_TICKET_PATH, LINEAR_WEB_ORIGIN,
   type GitHubCommit, type GitHubLookupRefusal, type GitHubPullRequest, type LinearTicketRefusal,
@@ -7,6 +8,7 @@ import {
 import type { ReactNode } from "react";
 import { chromium, type Browser, type Page, type Route } from "playwright";
 
+import { closeDashboardPage, openDashboardPage } from "./support/fleet-dashboard-page.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
@@ -26,7 +28,15 @@ interface TicketHarness {
   advance(milliseconds: number): Promise<void>;
   /** Renders the same message again without the agent's repository, as a new session does. */
   dropRepository(): Promise<void>;
+  /** Replaces the page's live agents, as a fleet change does. */
+  setAgents(agents: readonly StoryAgent[]): Promise<void>;
+  /** The agent pages the links asked the app to open. */
+  readonly opened: string[];
+  /** How many times a message under the provider has rendered. */
+  renders(): number;
 }
+
+type StoryAgent = Readonly<{ name: string; machine: string; href: string; state: string; doing: string }>;
 
 declare global {
   interface Window {
@@ -45,6 +55,9 @@ const readReply = (key: string) => ({
   readAt: new Date(NOW - 20_000).toISOString(),
 });
 
+// The URL the dev server gives the renderer's own import, so both share the live agent contexts.
+const AGENT_MODULE = `/@fs${pathToFileURL(fileURLToPath(import.meta.resolve("@cairn/chat-view/agentHover"))).pathname}`;
+
 let browser: Browser;
 
 before(async () => {
@@ -60,7 +73,7 @@ interface Host {
   answer(body: unknown, status?: number): Promise<void>;
 }
 
-async function mount(body: (page: Page, host: Host) => Promise<void>, text = MESSAGE, githubRepo?: string): Promise<void> {
+async function mount(body: (page: Page, host: Host) => Promise<void>, text = MESSAGE, githubRepo?: string, agents: readonly StoryAgent[] = []): Promise<void> {
   const context = await browser.newContext({ viewport: { width: 1000, height: 700 }, hasTouch: true });
   context.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   try {
@@ -77,10 +90,11 @@ async function mount(body: (page: Page, host: Host) => Promise<void>, text = MES
     await context.route(`${LINEAR_WEB_ORIGIN}/**`, (route) => route.fulfill({ status: 200, contentType: "text/plain", body: "ticket" }));
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
     await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-    await page.evaluate(async ({ origin, messageText, start, repository }) => {
+    await page.evaluate(async ({ origin, agentModule, messageText, start, repository, liveAgents }) => {
       const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as unknown as HarnessModules;
       const markdown = await import(`${origin}/@id/@cairn/chat-view/AgentMarkdown`) as typeof import("@cairn/chat-view/AgentMarkdown");
       const facts = await import(`${origin}/src/features/transport/ticket-facts.ts`) as typeof import("../src/features/transport/ticket-facts.ts");
+      const live = await import(`${origin}${agentModule}`) as typeof import("@cairn/chat-view/agentHover");
       await import(`${origin}/src/styles.css`);
       (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
       let now = start;
@@ -111,12 +125,25 @@ async function mount(body: (page: Page, host: Host) => Promise<void>, text = MES
       document.body.replaceChildren(control("before"), chat, control("after"));
       const teamKeys = { teams: [{ key: "CAI", workspace: "example", shared: false }], incomplete: null };
       // React's StrictMode element type; the harness exports no StrictMode, and Chat View runs under it in development.
+      const opened: string[] = [];
+      let shown = liveAgents;
+      let renders = 0;
+      const counted = createElement(markdown.AgentMarkdown, { text: "", renderMarkdown: () => { renders += 1; return null; } });
       const message = (githubRepo: string | undefined) => createElement(Symbol.for("react.strict_mode"), null,
-        createElement(markdown.AgentMarkdown, { text: messageText, githubRepo, teamKeys, ticketFacts: recorded }));
+        createElement(live.LiveAgentsProvider, { agents: shown.map((agent) => ({ ...agent, open: (href: string) => { opened.push(href); } })) },
+          createElement(markdown.AgentMarkdown, { text: messageText, githubRepo, teamKeys, ticketFacts: recorded }), counted));
       const root = createRoot(chat);
       await act(() => root.render(message(repository)));
+      const painted = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
       window.ticketHarness = {
         reads,
+        opened,
+        renders: () => renders,
+        async setAgents(next) {
+          shown = next;
+          root.render(message(repository));
+          await painted();
+        },
         async dropRepository() {
           root.render(message(undefined));
           await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -130,7 +157,7 @@ async function mount(body: (page: Page, host: Host) => Promise<void>, text = MES
           await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
         },
       };
-    }, { origin: sharedWebTestServerUrl(), messageText: text, start: NOW, repository: githubRepo });
+    }, { origin: sharedWebTestServerUrl(), messageText: text, start: NOW, repository: githubRepo, liveAgents: agents, agentModule: AGENT_MODULE });
     await page.locator("a[aria-haspopup=dialog]").first().waitFor();
     await body(page, {
       async answer(reply, status = 200) {
@@ -661,3 +688,85 @@ void test("a long repository is cut before the pull request's number", () => mou
   await useTallFont(page, 135);
   assert.deepEqual(await rowFaults(page), [], "320 px wide, a wider font, at 1.5");
 }, GITHUB_MESSAGE, LONG_REPOSITORY));
+
+const BUILDER: StoryAgent = { name: "lane-7", machine: "Studio", href: "/agents/session-lane-7?node=studio", state: "working", doing: "working · 3m" };
+const AGENT_MESSAGE = "I handed the fix to lane-7 and told the director.";
+const agentLink = (page: Page, name = "lane-7") => page.locator(`a[data-agent-link="${name}"]`);
+const agentBox = (page: Page) => page.locator("[data-agent-popover][data-state=open] [data-hover-box]");
+const setAgents = (page: Page, agents: readonly StoryAgent[]) => page.evaluate((next) => window.ticketHarness.setAgents(next), agents);
+const linkedNames = (page: Page) => page.locator("a[data-agent-link]").allTextContents();
+
+void test("one live agent's name links and shows its machine and state in both boxes, with no lookup", () => mount(async (page) => {
+  assert.deepEqual(await linkedNames(page), ["lane-7"], "a plain word is not a name to link");
+  await rest(page, agentLink(page));
+  const detailed = await agentBox(page).innerText();
+  for (const expected of ["lane-7", "working", "Studio", "working · 3m"]) assert.ok(detailed.includes(expected), expected);
+  assert.doesNotMatch(detailed, /Fetched|Last checked/u);
+  assert.deepEqual(await openSize(page), [348, 187]);
+  await leave(page);
+  await agentLink(page).tap();
+  const compact = await agentBox(page).innerText();
+  for (const expected of ["lane-7", "working", "Studio", "working · 3m"]) assert.ok(compact.includes(expected), expected);
+  assert.deepEqual([await agentBox(page).getAttribute("data-hover-box"), await openSize(page)], ["compact", [320, 142]]);
+  await page.locator("[data-agent-popover] [data-hover-link]").click();
+  await agentLink(page).click();
+  assert.deepEqual(await page.evaluate(() => window.ticketHarness.opened), [BUILDER.href, BUILDER.href]);
+  assert.deepEqual([await agentLink(page).getAttribute("href"), await reads(page)], [BUILDER.href, []]);
+  await page.mouse.click(990, 690);
+  await useTallFont(page);
+  await page.setViewportSize({ width: 320, height: 700 });
+  await setZoom(page, 1.5);
+  await agentLink(page).tap();
+  assert.deepEqual(await cutLines(page), [], "compact, a wider font, 320 px at 1.5");
+}, AGENT_MESSAGE, undefined, [BUILDER, { ...BUILDER, name: "director" }]));
+
+void test("a name two agents have, or none, stays plain text, and a link goes when the second one appears", () => mount(async (page) => {
+  await setAgents(page, [BUILDER, { ...BUILDER, machine: "Laptop" }]);
+  assert.deepEqual(await linkedNames(page), []);
+  await setAgents(page, []);
+  assert.deepEqual(await linkedNames(page), []);
+  assert.equal((await page.locator("[data-chat-markdown]").first().innerText()).trim(), AGENT_MESSAGE);
+}, AGENT_MESSAGE, undefined, [BUILDER]));
+
+void test("an agent that leaves stops being a link and its open box closes, and a new state renders no message", () => mount(async (page) => {
+  const before = await page.evaluate(() => window.ticketHarness.renders());
+  await rest(page, agentLink(page));
+  await setAgents(page, [{ ...BUILDER, state: "idle", doing: "idle · 1m" }]);
+  await agentBox(page).getByText("idle · 1m").waitFor();
+  assert.equal(await page.evaluate(() => window.ticketHarness.renders()), before);
+  await setAgents(page, []);
+  await page.locator("[role=dialog]").waitFor({ state: "detached" });
+  assert.deepEqual(await linkedNames(page), []);
+}, AGENT_MESSAGE, undefined, [BUILDER]));
+
+const AROUND_NAMES = [
+  "Ask lane-7, or `lane-7`, about it.",
+  "Not xlane-7, lane-70, lane-7-old, Lane-7, src/lane-7, lane-7.md or https://example.com/lane-7",
+  "```\nlane-7\n```",
+].join("\n\n");
+
+void test("a name links whole and in its own spelling, never inside a longer word, a path, an address or a code block", () => mount(async (page) => {
+  assert.deepEqual(await linkedNames(page), ["lane-7", "lane-7"]);
+  assert.equal(await page.locator("code a[data-agent-link]").count(), 1);
+}, AROUND_NAMES, undefined, [BUILDER]));
+
+void test("a ticket key wins over an agent of the same name", () => mount(async (page) => {
+  assert.equal(await link(page, "CAI-6476").count(), 1);
+  assert.deepEqual(await linkedNames(page), []);
+}, "See CAI-6476.", undefined, [{ ...BUILDER, name: "CAI-6476" }]));
+
+void test("in the open chat an agent's name opens its page as its Fleet row does", async () => {
+  const page = await openDashboardPage(browser, { width: 1280, height: 800 }, { route: "/agents/session-claude-cairn-orch", hovers: true });
+  try {
+    const named = page.locator('[data-chat-markdown] a[data-agent-link="cairn-web-cai-2565"]');
+    await named.hover();
+    await page.evaluate(() => window.storyHovers!.advance(250));
+    const shown = await agentBox(page).innerText();
+    for (const expected of ["jetliner", "question"]) assert.ok(shown.includes(expected), expected);
+    await named.click();
+    await page.locator('[data-agent-name="cairn-web-cai-2565"][aria-current]').first().waitFor();
+    assert.equal(await page.evaluate(() => window.dashboardHistory!.location.pathname), "/agents/session-cairn-web-cai-2565");
+  } finally {
+    await closeDashboardPage(page);
+  }
+});

@@ -1,6 +1,7 @@
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { createContext, useContext, useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 
+import { AGENT_KIND, agentContent, LinkableAgentsContext, type LinkableAgent } from "./agentHover.tsx";
 import { commitSubject } from "./commitHover.tsx";
 import { CompactHoverBox, DetailedHoverBox, type HoverView } from "./HoverBox.tsx";
 import { POPOVER_MOTION_CLASSES, useHoverPopover, usePopoverContainer } from "./hoverPopover.ts";
@@ -48,7 +49,7 @@ function viewOf({ read, problem, offline }: Lookup, now: number): HoverView {
   };
 }
 
-function subjectOf(source: TicketFactsSource, reference: Reference): HoverSubject {
+function subjectOf(source: TicketFactsSource, reference: Exclude<Reference, { kind: "agent" }>): HoverSubject {
   switch (reference.kind) {
     case "ticket": return ticketSubject(source, reference.key);
     case "pull-request": return pullRequestSubject(source, reference);
@@ -58,19 +59,31 @@ function subjectOf(source: TicketFactsSource, reference: Reference): HoverSubjec
 
 export interface ReferenceLinkProps {
   readonly source: TicketFactsSource;
-  readonly reference: Reference;
+  readonly reference: Exclude<Reference, { kind: "agent" }>;
   readonly href: string;
   /** What the plain link would carry. */
   readonly attributes: ComponentProps<"a">;
   readonly children: ReactNode;
 }
 
+type Attributes = ComponentProps<"a">;
+
+/** A live agent's name as a link to its page; plain text once the page has no one agent of that name. */
+export function AgentLink({ source, name, attributes, children }: { source: TicketFactsSource; name: string; attributes: Attributes; children: ReactNode }): ReactNode {
+  const agent = useContext(LinkableAgentsContext).get(name);
+  if (agent === undefined) return children;
+  return <HoverLink attributes={{ ...attributes, href: agent.href, target: undefined }} href={agent.href} opens={agent} source={source} subject={{ kind: AGENT_KIND, reference: name, live: agentContent(agent) }}>{children}</HoverLink>;
+}
+
 /**
  * A ticket, pull request or commit link that shows its facts. A moving mouse or keyboard focus that rests on it opens the detailed box,
  * a tap opens the compact one, and Enter or a click follows the link.
  */
-export function ReferenceLink({ source, reference, href, attributes, children }: ReferenceLinkProps): React.JSX.Element {
-  const subject = subjectOf(source, reference);
+export function ReferenceLink({ source, reference, ...props }: ReferenceLinkProps): React.JSX.Element {
+  return <HoverLink {...props} source={source} subject={subjectOf(source, reference)} />;
+}
+
+function HoverLink({ source, subject, href, attributes, children, opens }: Omit<ReferenceLinkProps, "reference"> & { subject: HoverSubject; opens?: LinkableAgent }): React.JSX.Element {
   const { kind } = subject;
   const [lookup, setLookup] = useState<Lookup>({});
   const [compact, setCompact] = useState(false);
@@ -79,7 +92,7 @@ export function ReferenceLink({ source, reference, href, attributes, children }:
   const container = usePopoverContainer();
 
   const lookUp = (): void => {
-    if (reading.current) return;
+    if (subject.live !== undefined || reading.current) return;
     reading.current = true;
     // Facts stay, and an earlier failure or refusal gives way while the host is asked again.
     setLookup(({ read }) => ({ read }));
@@ -91,6 +104,13 @@ export function ReferenceLink({ source, reference, href, attributes, children }:
   const { open, trigger, content, restoringFocus, show, scheduleOpen, cancelTimers, cancelPendingOpen, move, out, contentProps } =
     useHoverPopover<HTMLAnchorElement>({ clock: source.clock, onOpen: lookUp });
 
+  // A plain click stays in the app; one with a modifier or another button is the browser's.
+  const openInApp = opens === undefined ? undefined : (event: MouseEvent): void => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    opens.open(opens.href);
+  };
+
   const click = (event: MouseEvent): void => {
     const pointerType = pressedWith.current;
     pressedWith.current = null;
@@ -101,10 +121,11 @@ export function ReferenceLink({ source, reference, href, attributes, children }:
       return;
     }
     cancelTimers();
+    openInApp?.(event);
   };
 
   // Read once per render, so an open box's ages are those of its last change.
-  const view = viewOf(lookup, source.clock.now());
+  const view: HoverView = subject.live === undefined ? viewOf(lookup, source.clock.now()) : { state: "fresh", facts: subject.live };
   const boxProps = { kind, reference: lookup.read?.reference ?? subject.reference, view };
 
   return (
@@ -143,7 +164,7 @@ export function ReferenceLink({ source, reference, href, attributes, children }:
           role="dialog"
           sideOffset={4}
         >
-          {compact ? <CompactHoverBox {...boxProps} href={href} /> : <DetailedHoverBox {...boxProps} />}
+          {compact ? <CompactHoverBox {...boxProps} href={href} onOpen={openInApp} /> : <DetailedHoverBox {...boxProps} />}
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>
     </PopoverPrimitive.Root>

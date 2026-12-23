@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { APPROVE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, type AskOperation, type DirectorSnapshot, type OperatorAsk } from "@cairn/contract";
@@ -7,6 +7,8 @@ import { Shell } from "../layout/Shell.tsx";
 import { easternTime } from "../../shared/easternTime.ts";
 import { ASK_POLL_MILLISECONDS, askQueryKey, useAskList, useAskSession } from "../operator-asks.tsx";
 import { OperatorText } from "./OperatorText.tsx";
+import { LiveAgents } from "../LiveAgents.tsx";
+import { applyFeeds, dropUnreachable, useFleetSnapshot } from "../../features/fleet/index.ts";
 import type { OperatorAskClient } from "../../features/transport/index.ts";
 
 const lateReceiptPollWindowMs = 30_000;
@@ -20,13 +22,15 @@ const checkpointTime = new Intl.DateTimeFormat("en-US", {
 export function AskPage({ title, children, back }: {
   title: string; children: ReactNode; back?: typeof OPERATOR_ASKS_PATH | typeof OPERATOR_ANSWERS_PATH;
 }): React.JSX.Element {
-  return <Shell backToAgents railless center={(
+  const fleet = useFleetSnapshot().data;
+  const snapshot = useMemo(() => fleet === undefined ? undefined : dropUnreachable(applyFeeds(fleet)), [fleet]);
+  return <Shell backToAgents railless center={(<LiveAgents snapshot={snapshot}>
     <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-5 px-5 py-8">
       {back !== undefined && <Link className="text-ink-2 underline" to={back}>{back === OPERATOR_ASKS_PATH ? "Back to asks" : "Back to answers"}</Link>}
       <h1 className="m-0 break-words text-step-3 font-semibold">{title}</h1>
       {children}
     </div>
-  )} />;
+  </LiveAgents>)} />;
 }
 
 function AskMetadata({ ask }: { ask: Pick<OperatorAsk, "crew" | "machine" | "createdAt" | "status"> }): React.JSX.Element {
