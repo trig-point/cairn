@@ -18,7 +18,7 @@ class RoundStop extends DOMException {
   readonly refused: boolean;
   constructor(message: string, seat: string | undefined, refused: boolean, cause: unknown) {
     // Readers of an abort reason go by its name, so a stop keeps the name of what it was given.
-    const name = cause === undefined ? "AbortError" : cause instanceof Error ? cause.name : "Error";
+    const name = cause === undefined ? "AbortError" : cause instanceof DOMException ? cause.name : "Error";
     super(message, name);
     this.cause = cause;
     this.seat = seat;
