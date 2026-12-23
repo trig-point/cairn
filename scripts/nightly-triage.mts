@@ -37,7 +37,7 @@ type Proposal = { kind: "real" | "flake" | "infrastructure" | "incident"; cause:
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const marker = "NIGHTLY_TRIAGE_RESULT ";
 const diagnosticMarker = "NIGHTLY_TEST_DIAGNOSTICS ";
-const testJobs = new Set(["windows", "windows-restart", "macos", "checks", "journeys"]);
+const testJobs = new Set(["windows", "macos", "checks", "journeys"]);
 const prerequisiteJobs = new Set(["select", "route"]);
 // The nightly matrix: its job id is GITHUB_JOB inside a leg, and each leg is listed as "windows (<leg>)".
 const windowsLegsId = "windows-legs";

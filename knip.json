@@ -25,7 +25,8 @@
   "workspaces": {
     "packages/journeys": {
       "entry": ["test/**/*.test.mts", "support/install-windows-member.mts", "support/sidecar.mts", "support/stand-in.mts", "support/tree-fixture.mts",
-        "support/gateway-installed-host.mts", "support/gateway-platform.mts", "support/gateway-installed.mts", "support/install-windows.mts" // Installed journey adapters are entry points for the paired drivers.
+        "support/gateway-installed-host.mts", "support/gateway-platform.mts", "support/gateway-installed.mts", "support/install-windows.mts", // Installed journey adapters are entry points for the paired drivers.
+        "support/install-build.mts", "support/install-preflight.mts" // The private install workflows run these drivers from a public checkout.
       ],
       "project": ["support/**/*.mts", "test/**/*.mts"],
       "ignoreDependencies": [
