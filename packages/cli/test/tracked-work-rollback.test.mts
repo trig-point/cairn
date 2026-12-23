@@ -68,9 +68,9 @@ void test("CAI-5651: a rollback puts the version 1 store and the asks back so th
   withDatabase(asksPath, (database) => insertAsk(database, "ask-2"));
   // The previous release accepts only a version 1 store.
   const previousReleaseOpens = () => withDatabase(storePath, (database) => assert.equal(database.prepare("PRAGMA user_version").get()?.user_version, 1));
-  assert.throws(previousReleaseOpens, /6 !== 1/u);
+  assert.throws(previousReleaseOpens, /7 !== 1/u);
   assert.deepEqual(await run("restore", folder), { code: 0, lines: [
-    `Restored tracked-work: version 6 replaced by version 1, sha256 ${hashes[0]}`,
+    `Restored tracked-work: version 7 replaced by version 1, sha256 ${hashes[0]}`,
     `Restored operator-asks: version 0 replaced by version 0, sha256 ${hashes[1]}`,
   ] });
   previousReleaseOpens();
@@ -131,6 +131,19 @@ void test("guarded restore refuses a strict edit on the row whose cached ID also
   });
   assert.deepEqual(live(), before);
   assert.equal(existsSync(`${storePath}.restore`) || existsSync(`${asksPath}.restore`), false);
+});
+
+void test("CAI-5428: guarded restore refuses to drop an orchestrator named after the backup", async (context) => {
+  const { run, storePath, folder, live } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  const opened = TrackedWorkStore.open(storePath);
+  if (opened.kind !== "opened") return assert.fail(opened.kind);
+  try { assert.deepEqual(opened.store.setOrchestratorName("item-1", "providers-orch"), { kind: "saved" }); } finally { opened.store.close(); }
+  const before = live();
+  assert.deepEqual(await run("restore", folder, "--if-unchanged"), {
+    code: 2, lines: ["Restore blocked by changes in tracked-work.tracked_items."],
+  });
+  assert.deepEqual(live(), before);
 });
 
 void test("guarded restore refuses an asks write held only in the WAL", async (context) => {

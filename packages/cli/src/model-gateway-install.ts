@@ -18,6 +18,7 @@ import type { ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, Docker
 import { readCodexAccountPresence, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { installWait, type InstallProgress } from "./install-progress.ts";
+import { removeContainer, removeVolume } from "./uninstall-docker.ts";
 import { showBrowserPage, type DashboardBrowser } from "./dashboard-browser.ts";
 import { discardTypedAhead } from "./terminal-typed-ahead.ts";
 import { desktopPasteFiles, readPastedValue, type PasteFiles } from "./setup-handoffs.ts";
@@ -400,7 +401,7 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   });
   if ("reason" in preflight) return preflight.reason;
   for (const resource of inputs.record.modelGateway?.resources ?? []) {
-    if (resource.kind === "container" && MODEL_BALANCER_IDS.some((kind) => !balancers.includes(kind)
+    if (resource.kind === "container" && MODEL_BALANCER_IDS.some((kind) => kind !== "gemini" && !balancers.includes(kind)
       && (resource.image === MODEL_GATEWAY_IMAGES[kind].reference || resource.image === MODEL_GATEWAY_IMAGES[kind].repoDigest))) inputs.print(`Left Docker container ${resource.name} unchanged.`);
   }
   const persist = inputs.persist;
@@ -414,8 +415,102 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
     inputs.record.modelGateway = { ...inputs.record.modelGateway, balancers };
     await inputs.persist();
   }
-  if (problem === undefined && inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "end");
-  return problem;
+  const removalProblem = problem ?? await removeDeselectedGemini(inputs, plan);
+  if (removalProblem === undefined && inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "end");
+  return removalProblem;
+}
+
+function recordedGemini(record: InstallRecord, plan: ModelGatewayPlan) {
+  const resources = record.modelGateway?.resources ?? [];
+  return {
+    container: resources.find((entry) => entry.kind === "container" && entry.name === plan.cliproxy.name) as ModelGatewayContainerRecord | undefined,
+    volume: resources.find((entry) => entry.kind === "volume" && entry.name === plan.cliproxy.volume),
+  };
+}
+
+/** `byHand` is set only when no rerun can get past what stopped the removal. */
+type RemovalStop = Readonly<{ what: string; byHand?: Readonly<{ look: string; remove: readonly string[] }> }>;
+
+/** Runs after the record without Gemini is saved, so an interrupted removal leaves the entries for the next run to finish. */
+async function removeDeselectedGemini(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan): Promise<string | undefined> {
+  const named = recordedGemini(inputs.record, plan);
+  if (plan.balancers.includes("gemini") || named.container === undefined && named.volume === undefined) return undefined;
+  const stop = await installWait(inputs, "removing Gemini gateway", inputs.clock ?? admissionClock, async (endLine) => {
+    // A lost create reply leaves a container that only the volume entry points to.
+    if (named.container === undefined) await adoptUnrecordedContainers(inputs, { ...plan, balancers: ["gemini"] });
+    return removeGeminiObjects(inputs, plan, (line) => { endLine(); inputs.print(line); });
+  });
+  if (stop !== undefined) return removalStopMessage(inputs, stop);
+  inputs.print("Removed the Gemini gateway and its keys.");
+  return undefined;
+}
+
+function removalStopMessage(inputs: ModelGatewayResourceInputs, { what, byHand }: RemovalStop): string {
+  const docker = inputs.adapter.commandPrefix ?? "docker";
+  const next = byHand === undefined ? `${what}. Run again: ${inputs.rerunCommand}.`
+    : `${what}, so Cairn left it. Check: ${docker} ${byHand.look}. Remove by hand: ${byHand.remove.map((command) => `${docker} ${command}`).join(", ")}. Then run: ${inputs.rerunCommand}.`;
+  return `${next} A Gemini revoke is not confirmed until then.`;
+}
+
+function leftContainer(name: string, why: string): RemovalStop {
+  return { what: `Docker container ${name} ${why}`, byHand: { look: `container inspect ${name}`, remove: [`container rm --force ${name}`] } };
+}
+
+function leftVolume(name: string, why: string, containers: readonly string[]): RemovalStop {
+  const remove = [...containers.map((container) => `container rm --force ${container}`), `volume rm ${name}`];
+  return { what: `Docker volume ${name} ${why}`, byHand: { look: `volume inspect ${name}`, remove } };
+}
+
+async function listContainerNames(adapter: ModelGatewayDockerAdapter, filter: string): Promise<string[] | undefined> {
+  const listing = await runCaptured(adapter, ["container", "ls", "--all", "--filter", filter, "--format", "{{.Names}}"]);
+  return "reason" in listing ? undefined : lines(listing.stdout);
+}
+
+type GeminiState = Readonly<{ present: boolean; volumeExists: boolean }>;
+
+/** Everything that is checked before the first removal. */
+async function inspectGeminiRemoval(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan): Promise<GeminiState | RemovalStop> {
+  const { container, volume } = recordedGemini(inputs.record, plan);
+  const { name, volume: volumeName } = plan.cliproxy;
+  const names = await listContainerNames(inputs.adapter, `name=^/${name}$`);
+  if (names === undefined) return { what: `Docker container ${name} could not be listed` };
+  const present = names.includes(name);
+  if (present && container === undefined) return leftContainer(name, "is not confirmed as Cairn's");
+  if (present && container?.created === false) return leftContainer(name, "was not created by the install");
+  if (present && container?.containerId === undefined) return leftContainer(name, "has no recorded ID");
+  const inventory = volume === undefined ? { exists: false } : await inspectVolume(inputs.adapter, volumeName);
+  if ("reason" in inventory) return { what: `Docker volume ${volumeName} could not be listed` };
+  if (!inventory.exists) return { present, volumeExists: false };
+  const users = present ? [name] : [];
+  if (volume?.created === false) return leftVolume(volumeName, "was not created by the install", users);
+  const label = await volumeLabelState(inputs.adapter, volumeName);
+  if (label === "unread") return { what: `Docker volume ${volumeName} could not be inspected` };
+  if (label === "other") return leftVolume(volumeName, "does not carry Cairn's label", users);
+  return { present, volumeExists: true };
+}
+
+async function removeGeminiObjects(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan,
+  print: (line: string) => void): Promise<RemovalStop | undefined> {
+  const state = await inspectGeminiRemoval(inputs, plan);
+  if ("what" in state) return state;
+  const { container, volume } = recordedGemini(inputs.record, plan);
+  print("Removing Gemini deletes its Google keys and every machine's access to Gemini.");
+  const problems: string[] = [];
+  if (container !== undefined && !await removeContainer(inputs.adapter, container, print, problems)) {
+    return problems[0] === undefined ? leftContainer(container.name, "was replaced") : { what: problems[0] };
+  }
+  if (state.volumeExists) await removeVolume(inputs.adapter, plan.cliproxy.volume, print, problems);
+  if (problems[0] !== undefined) return volumeRemovalStop(inputs.adapter, plan.cliproxy.volume, problems[0]);
+  const gateway = inputs.record.modelGateway!;
+  inputs.record.modelGateway = { ...gateway, resources: gateway.resources.filter((entry) => entry !== container && entry !== volume) };
+  await inputs.persist();
+  return undefined;
+}
+
+// Docker keeps a volume any container mounts, so a rerun cannot get past another container's mount.
+async function volumeRemovalStop(adapter: ModelGatewayDockerAdapter, name: string, problem: string): Promise<RemovalStop> {
+  const users = await listContainerNames(adapter, `volume=${name}`);
+  return users === undefined || users.length === 0 ? { what: problem } : leftVolume(name, `is used by ${users.join(", ")}`, users);
 }
 
 /**
@@ -1298,11 +1393,16 @@ async function ensureGatewayVolume(inputs: ModelGatewayResourceInputs, name: str
 
 /** An unreadable label counts as no label, so a Docker hiccup never makes Cairn claim a volume it did not create. */
 async function volumeCarriesLabel(adapter: ModelGatewayDockerAdapter, name: string): Promise<boolean> {
+  return await volumeLabelState(adapter, name) === "cairn";
+}
+
+async function volumeLabelState(adapter: ModelGatewayDockerAdapter, name: string): Promise<"cairn" | "other" | "unread"> {
   const [key = "", value = ""] = CAIRN_CREATED_LABEL.split("=");
   try {
     const result = await adapter.run(["volume", "inspect", "--format", `{{index .Labels "${key}"}}`, name], "capture");
-    return result.exitCode === 0 && result.stdout.trim() === value;
-  } catch { return false; }
+    if (result.exitCode !== 0) return "unread";
+    return result.stdout.trim() === value ? "cairn" : "other";
+  } catch { return "unread"; }
 }
 
 async function ensureGatewayContainer(inputs: ModelGatewayResourceInputs, container: ContainerPlan, existing: ExistingContainer | undefined,

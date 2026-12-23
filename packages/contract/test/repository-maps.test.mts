@@ -48,17 +48,23 @@ void test("the repository list response takes every status and refuses a row out
     {},
     { onboarding: { state: "onboarding", step: "Drafting" } },
     ...["onboarded", "not-onboarded", "unread"].map((state) => ({ onboarding: { state } })),
-    ...["unread", "no-map", "could-not-check", "accepted"].map((state) => ({ map: { state } })),
+    ...["unread", "no-map", "accepted"].map((state) => ({ map: { state } })),
+    { map: { state: "could-not-check", reason: "rate limited" } },
+    { outdatedLinks: 2 },
     { lastReadAt: null },
     { closedPullRequest: `${GITHUB_WEB_ORIGIN}/owner/repo/pull/2` },
+    { startFailure: { code: "start-failed", message: "The lane did not start" } },
   ]) assert.equal(accepts(change), true, JSON.stringify(change));
   for (const change of [
     { extra: true },
+    { startFailure: { code: "start-failed" } },
     { repository: "Owner/Repo" },
     { onboarding: { state: "onboarding", step: "Drafting", pullRequest: `${GITHUB_WEB_ORIGIN.replace("https:", "http:")}/owner/repo/pull/1` } },
     { onboarding: { state: "onboarded", step: "Drafting" } },
     { onboarding: { state: "onboarding" } },
     { map: { state: "invalid" } },
+    { map: { state: "could-not-check" } },
+    { outdatedLinks: 0 },
     { closedPullRequest: "#2" },
     { lastReadAt: "2026-01-02T03:04:05-05:00" },
     { lastSeenAt: null },
@@ -76,6 +82,8 @@ void test("the map response carries a model with its commit, or neither", () => 
   const accepts = (response: object) => repositoryMapResponseSchema.safeParse(response).success;
   assert.equal(accepts({ model, commit, refreshing: false, layout: "layered" }), true);
   assert.equal(accepts({ model: null, commit: null, refreshing: true, layout: "force" }), true);
+  assert.equal(accepts({ model, commit, refreshing: false, layout: "layered", outdated: pointers, repository: "owner/repo" }), true);
+  assert.equal(accepts({ model: null, commit: null, refreshing: false, layout: "layered", outdated: pointers }), false);
   assert.equal(accepts({ model, commit: null, refreshing: false, layout: "layered" }), false);
   assert.equal(accepts({ model: null, commit, refreshing: false, layout: "layered" }), false);
   for (const wrong of ["0".repeat(39), "0".repeat(41), "A".repeat(40), "g".repeat(40), "main"]) {

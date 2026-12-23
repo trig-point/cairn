@@ -12,7 +12,7 @@ import { CHAT_SANITIZE_SCHEMA, rehypeLocalLinksAsText } from "./localLinks.ts";
 import { markdownBudgetExceeded } from "./markdownBudget.ts";
 import type { Reference, ReferenceFacts } from "./references.ts";
 import type { TicketFactsSource } from "./ticketFactsSource.ts";
-import { TicketLink } from "./TicketLink.tsx";
+import { ReferenceLink } from "./TicketLink.tsx";
 
 interface TreeNode {
   type: string;
@@ -83,8 +83,8 @@ function Anchor({ children, href, title, node, ...rest }: ComponentProps<"a"> & 
     title,
   };
   if (source === null || reference === undefined || href === undefined) return <a {...attributes}>{children}</a>;
-  // Keyed on the address, so a link that changes place never takes over another ticket's facts.
-  return <TicketLink attributes={attributes} href={href} key={href} source={source} ticketKey={reference.key}>{children}</TicketLink>;
+  // Keyed on the address, so a link that changes place never takes over another link's facts.
+  return <ReferenceLink attributes={attributes} href={href} key={href} reference={reference} source={source}>{children}</ReferenceLink>;
 }
 
 // Every image becomes a link to its address, so agent text can never make the page fetch a URL on its own.
@@ -181,7 +181,7 @@ export interface AgentMarkdownProps extends ReferenceFacts {
   readonly text: string;
   /** Inline code that reads like a term gets a definition hover only when this is given; Chat View passes it. */
   readonly glossary?: GlossarySource | null | undefined;
-  /** A ticket link gets a hover with its live facts only when this is given; Chat View passes it. */
+  /** A ticket, pull request or commit link gets a hover with its live facts only when this is given; Chat View passes it. */
   readonly ticketFacts?: TicketFactsSource | null | undefined;
   /** Replaces the markdown renderer; tests use it to make a render fail. */
   readonly renderMarkdown?: ((text: string) => ReactNode) | undefined;

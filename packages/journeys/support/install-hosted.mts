@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // The hosted install check: one stage per workflow step on a fresh GitHub-hosted runner, with no secrets and no tunnel.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { resolveConfigFilePath } from "@cairn/contract/config";
-import { SIDECAR_HEALTHZ_PATH } from "@cairn/contract";
+import { SIDECAR_HEALTHZ_PATH, missingLaunchdService } from "@cairn/contract";
 import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { resolveSetupLockPath } from "@cairn/contract/install-config";
 import { readReceipt, receiptPath, type ReceiptRun } from "@cairn/contract/install-receipt";
@@ -23,16 +24,20 @@ export const DRIVER_STAGES = ["fetch", "installer-refusal", "install", "setup", 
 export type DriverStage = typeof DRIVER_STAGES[number];
 /** Each stage's own limit; its workflow step allows two minutes more, so the driver records the failure before the runner kills the step. */
 export const STAGE_MINUTES = { plant: 2, "gui-probe": 1, fetch: 8, "installer-refusal": 5, install: 12, setup: 12, "health-local": 4, "product-uninstall": 8, checks: 4 } as const;
-export type PlanState = { installStarted: boolean; guiDomain?: boolean; outcomes: Partial<Record<HostedStage, HostedOutcome>> };
+export type PlanState = { installStarted: boolean; guiDomain?: boolean; guiError?: string; outcomes: Partial<Record<HostedStage, HostedOutcome>> };
 type State = PlanState & { machine: InstallMachine; nodeId: string; bootstrap?: string; cli?: string; planted?: Planted;
   runningBefore?: string[]; keysBefore?: string[]; unavailable?: Partial<Record<CheckStage, string>>; uninstallOutput?: string };
-type Run = (program: string, args: string[], options?: { cwd?: string; timeout?: number; signal?: AbortSignal | undefined }) => Promise<{ code: number; stdout: string; output: string }>;
+type Run = (program: string, args: string[], options: { cwd?: string; timeout?: number; signal: AbortSignal }) => Promise<{ code: number; stdout: string; output: string }>;
 
 const NODE_ID = "hosted";
 const notTested = (reason: string) => ({ run: false as const, reason });
+type Decision = { run: true } | { run: false; reason: string; failed?: true };
+
+const noGui = ({ guiDomain, guiError }: PlanState): Decision => guiDomain === false ? notTested("no gui domain")
+  : { run: false, failed: true, reason: guiError ? `gui probe failed: ${guiError}` : "gui domain not probed" };
 
 /** Whether a stage runs on this platform given what earlier stages left; uninstall and its checks run whenever install began writing. */
-export function stageDecision(platform: InstallPlatform, stage: DriverStage, state: PlanState): { run: true } | { run: false; reason: string } {
+export function stageDecision(platform: InstallPlatform, stage: DriverStage, state: PlanState): Decision {
   const passed = (prior: HostedStage) => state.outcomes[prior] === "passed";
   if (stage === "fetch") return { run: true };
   if (platform === "windows") return stage !== "installer-refusal" ? notTested("elevated runner") : passed("fetch") ? { run: true } : notTested("fetch did not pass");
@@ -40,7 +45,7 @@ export function stageDecision(platform: InstallPlatform, stage: DriverStage, sta
   if (stage === "install") return passed("fetch") ? { run: true } : notTested("fetch did not pass");
   if (stage === "product-uninstall" || stage === "checks") return state.installStarted ? { run: true } : notTested("install never started");
   if (!passed("install")) return notTested("install did not pass");
-  if (state.guiDomain !== true) return notTested(state.guiDomain === false ? "no gui domain" : "gui domain not probed");
+  if (state.guiDomain !== true) return noGui(state);
   return stage === "health-local" && !passed("setup") ? notTested("setup did not pass") : { run: true };
 }
 
@@ -67,28 +72,56 @@ export function hostAnswers(nodeId: string) {
     cloudflare: { domain, browserHostname: `browser.${domain}`, uplinkHostname: `uplink.${domain}`, allowedEmail: FIXTURE_EMAIL } } };
 }
 
-// On macOS the command leads its own process group, so a limit also stops the installer's Node children, not only the shell.
-const run: Run = (program, args, { cwd, timeout = 600_000, signal } = {}) => new Promise((resolveRun, reject) => {
-  const limit = AbortSignal.any([AbortSignal.timeout(timeout), ...signal ? [signal] : []]), group = process.platform !== "win32";
+/** Every process still linked under `pid`; a failed listing is logged and finds none. */
+function descendants(pid: number): number[] {
+  const listing = spawnSync("/bin/ps", ["-axo", "pid=,ppid="], { encoding: "utf8", timeout: 3_000 });
+  if (listing.status !== 0) { console.error(`Could not list the descendants of ${pid}`); return []; }
+  const rows = listing.stdout.trim().split("\n").map(row => row.trim().split(/\s+/u).map(Number));
+  const tree = new Set([pid]);
+  for (let size = 0; size !== tree.size;) {
+    size = tree.size;
+    for (const [child, parent] of rows) if (tree.has(parent!)) tree.add(child!);
+  }
+  return [...tree];
+}
+
+/** Ends the command's group, then descendants leading their own groups. */
+function stopTree(pid: number): void {
+  // Listed before the kill: once a parent dies, its children no longer link to it.
+  const found = descendants(pid);
+  for (const target of [-pid, ...found]) {
+    try { process.kill(target, "SIGKILL"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") console.error(`Could not stop process ${target}: ${String(error)}`); }
+  }
+}
+
+export const run: Run = (program, args, { cwd, timeout, signal }) => new Promise((resolveRun, reject) => {
+  const limit = timeout === undefined ? signal : AbortSignal.any([AbortSignal.timeout(timeout), signal]), group = process.platform !== "win32";
+  const stopped = () => new Error(`${program} stopped at its time limit`);
+  if (limit.aborted) { reject(stopped()); return; }
   const child = spawn(program, args, { cwd, stdio: ["ignore", "pipe", "pipe"], detached: group, windowsHide: true });
   const captured = captureCommandOutput(child.stdout, child.stderr);
-  const stop = () => { try { if (group && child.pid) process.kill(-child.pid, "SIGKILL"); else child.kill("SIGKILL"); } catch { child.kill("SIGKILL"); } };
+  const stop = () => {
+    if (group && child.pid) stopTree(child.pid); else child.kill("SIGKILL");
+    // An orphan the tree walk cannot reach may still hold the pipes, which would keep "close" from firing.
+    child.stdout.destroy(); child.stderr.destroy();
+  };
   limit.addEventListener("abort", stop, { once: true });
   child.once("error", error => { limit.removeEventListener("abort", stop); reject(error); });
   child.once("close", code => {
     limit.removeEventListener("abort", stop);
-    if (limit.aborted) reject(new Error(`${program} stopped at its time limit`)); else resolveRun({ code: code ?? 1, ...captured() });
+    if (limit.aborted) reject(stopped()); else resolveRun({ code: code ?? 1, ...captured() });
   });
 });
-const checked = async (program: string, args: string[]) => {
-  const result = await run(program, args, { timeout: 30_000 });
+const checkedWithin = (signal: AbortSignal) => async (program: string, args: string[]) => {
+  const result = await run(program, args, { timeout: 30_000, signal });
   if (result.code !== 0) throw new Error(`${program} exited ${result.code}`);
   return result.stdout;
 };
 const lastLine = (text: string) => oneLine(text.trim().split(/\r?\n/u).at(-1) ?? "");
 
-async function launcherVersion(launcher: string, build: string): Promise<void> {
-  const version = await run(launcher, ["--version"], { timeout: 60_000 });
+async function launcherVersion(launcher: string, build: string, signal: AbortSignal): Promise<void> {
+  const version = await run(launcher, ["--version"], { timeout: 60_000, signal });
   if (version.code !== 0 || version.stdout.trim() !== `cairn ${build}`) throw new Error(`Installed launcher reported "${lastLine(version.stdout)}", expected "cairn ${build}"`);
 }
 
@@ -98,36 +131,40 @@ async function installRuns(home: string): Promise<readonly ReceiptRun[]> {
   return receipt?.runs ?? [];
 }
 
-async function localHealth(state: State, home: string, uid: number): Promise<void> {
-  const build = state.machine.build, launcher = join(home, ".local/bin/cairn");
-  await launcherVersion(launcher, build);
-  const receipt = await readReceipt(receiptPath({ HOME: home }, "darwin")!);
-  const services = receipt?.entries.filter(entry => entry.kind === "launchd") ?? [];
-  if (services.length === 0) throw new Error("Install receipt lists no launchd services");
-  for (const { label } of services) {
-    const service = await run("/bin/launchctl", ["print", `gui/${uid}/${label}`], { timeout: 60_000 });
-    if (service.code !== 0 || !/^\s*state = running\s*$/mu.test(service.stdout)) throw new Error(`Service is not running: ${label}`);
-  }
-  const config = JSON.parse(await readFile(resolveConfigFilePath(process.env), "utf8")) as { sidecar?: { port?: unknown } };
-  const port = config.sidecar?.port;
-  if (typeof port !== "number") throw new Error("Installed config names no sidecar port");
+/** The sidecar reports ready a little after launchd starts it; poll its own answer until the stage's limit. */
+export async function sidecarReady(port: number, build: string, signal: AbortSignal, request: typeof fetch = fetch): Promise<void> {
   const started = Date.now();
   let last = "no answer";
-  // The sidecar reports ready a little after launchd starts it; poll its own answer rather than wait a fixed time.
-  while (Date.now() - started < 120_000) {
-    const response = await fetch(`http://127.0.0.1:${port}${SIDECAR_HEALTHZ_PATH}`, { redirect: "error", signal: AbortSignal.timeout(10_000) }).catch((error: unknown) => error as Error);
+  while (!signal.aborted) {
+    const response = await request(`http://127.0.0.1:${port}${SIDECAR_HEALTHZ_PATH}`, { redirect: "error", signal: AbortSignal.any([AbortSignal.timeout(10_000), signal]) }).catch((error: unknown) => error as Error);
     if (!(response instanceof Error)) {
       const body = await response.json().catch(() => ({})) as { ready?: unknown; build?: unknown };
       if (response.status === 200 && body.ready === true && body.build === build) return;
       last = `HTTP ${response.status}, ready ${String(body.ready)}, build ${String(body.build)}`;
     } else last = response.message;
     console.log(`Waiting for loopback health (${Math.round((Date.now() - started) / 1000)}s): ${last}`);
-    await new Promise(resolveWait => setTimeout(resolveWait, 3_000));
+    await delay(3_000, undefined, { signal }).catch(() => undefined);
   }
   throw new Error(`Loopback health did not pass: ${last}`);
 }
 
-type Context = { state: State; selected: PublishedBuild; work: string; home: string; launcher: string; signal?: AbortSignal;
+async function localHealth(state: State, home: string, uid: number, signal: AbortSignal): Promise<void> {
+  const build = state.machine.build, launcher = join(home, ".local/bin/cairn");
+  await launcherVersion(launcher, build, signal);
+  const receipt = await readReceipt(receiptPath({ HOME: home }, "darwin")!);
+  const services = receipt?.entries.filter(entry => entry.kind === "launchd") ?? [];
+  if (services.length === 0) throw new Error("Install receipt lists no launchd services");
+  for (const { label } of services) {
+    const service = await run("/bin/launchctl", ["print", `gui/${uid}/${label}`], { timeout: 60_000, signal });
+    if (service.code !== 0 || !/^\s*state = running\s*$/mu.test(service.stdout)) throw new Error(`Service is not running: ${label}`);
+  }
+  const config = JSON.parse(await readFile(resolveConfigFilePath(process.env), "utf8")) as { sidecar?: { port?: unknown } };
+  const port = config.sidecar?.port;
+  if (typeof port !== "number") throw new Error("Installed config names no sidecar port");
+  await sidecarReady(port, build, signal);
+}
+
+type Context = { state: State; selected: PublishedBuild; work: string; home: string; launcher: string; signal: AbortSignal;
   record: (stage: HostedStage, outcome: HostedOutcome, reason?: string) => Promise<void> };
 const bundle = ({ state }: Context) => { if (!state.bootstrap) throw new Error("Bootstrap bundle was not fetched"); return state.bootstrap; };
 const ran = (name: string, result: { code: number; output: string }) => {
@@ -158,34 +195,40 @@ async function productUninstall({ state, launcher, signal }: Context): Promise<v
   if (result.code !== 0 || !result.output.split(/\r?\n/u).includes("Cairn uninstall completed.")) throw new Error(`cairn uninstall did not complete (exit ${result.code}): ${lastLine(result.output)}`);
 }
 
-async function uninstallChecks({ state, home, record }: Context): Promise<void> {
+async function uninstallChecks({ state, home, record, signal }: Context): Promise<void> {
   const stateHome = process.env.XDG_STATE_HOME || join(home, ".local/state"), reasons = new Map<CheckStage, string>();
+  // Without setup there are no services or keys, so finding none would prove nothing.
+  const unset = (stage: CheckStage) => stage !== "owned-files-unchanged" && state.guiDomain !== true;
   const found = (stage: CheckStage, check: () => Promise<string[]>) => async () => {
+    if (unset(stage)) return [];
     try { const lines = await check(); reasons.set(stage, lines.join("; ")); return lines; }
     catch (error) { reasons.set(stage, `check could not run: ${error instanceof Error ? error.message : String(error)}`); throw error; }
   };
   await runUninstallChecks({
     "nothing-running": found("nothing-running", async () => {
       if (!state.runningBefore) return [];
-      return (await macRunning(home, checked)).filter(line => !state.runningBefore!.includes(line));
+      return (await macRunning(home, checkedWithin(signal))).filter(line => !state.runningBefore!.includes(line));
     }),
     "keys-removed": found("keys-removed", async () => {
       if (!state.keysBefore) return [];
-      const left = [...await existingPaths(cairnKeyPaths(stateHome, home, state.nodeId)), ...keychainLabels(await checked("/usr/bin/security", ["dump-keychain"]))];
+      const left = [...await existingPaths(cairnKeyPaths(stateHome, home, state.nodeId)), ...keychainLabels(await checkedWithin(signal)("/usr/bin/security", ["dump-keychain"]))];
       return unnamedKeys(left, state.keysBefore, state.uninstallOutput ?? "");
     }),
     "owned-files-unchanged": found("owned-files-unchanged", async () => {
       if (!state.planted) return [];
       return changedOwnedFiles(state.planted);
     }),
-  }, {}, (check, passed) => { const result = checkResult(state.unavailable?.[check], passed, reasons.get(check)); return record(check, result.outcome, result.reason); });
+  }, {}, (check, passed) => {
+    const result = unset(check) ? { outcome: "not tested" as const, reason: "setup did not run" } : checkResult(state.unavailable?.[check], passed, reasons.get(check));
+    return record(check, result.outcome, result.reason);
+  });
 }
 
 /** A check whose pre-install baseline could not be captured has nothing to compare against: it reads not tested, never passed or failed. */
 export const checkResult = (unavailable: string | undefined, passed: boolean, reason: string | undefined): { outcome: HostedOutcome; reason?: string } =>
   unavailable !== undefined ? { outcome: "not tested", reason: `baseline unavailable: ${unavailable}` } : { outcome: passed ? "passed" : "failed", ...reason ? { reason } : {} };
 
-const STAGE_BODIES: Record<DriverStage, (context: Context) => Promise<void>> = {
+export const STAGE_BODIES: Record<DriverStage, (context: Context) => Promise<void>> = {
   fetch: async context => {
     context.state.bootstrap = await fetchPublished("bootstrap", context.selected, context.work, followRedirects(fetch, context.signal));
     context.state.cli = await publishedCli(context.selected, context.work, (program, args) => run(program, args, { timeout: 120_000, signal: context.signal }), followRedirects(fetch, context.signal));
@@ -196,18 +239,19 @@ const STAGE_BODIES: Record<DriverStage, (context: Context) => Promise<void>> = {
   },
   install: async context => {
     ran("install.sh", await run("/bin/sh", ["install.sh", "--cli-only", "--ref", context.selected.build, "--downloads", context.selected.downloads], { cwd: bundle(context), signal: context.signal }));
-    await launcherVersion(context.launcher, context.selected.build);
+    await launcherVersion(context.launcher, context.selected.build, context.signal);
   },
   setup,
-  "health-local": context => localHealth(context.state, context.home, process.getuid?.() ?? -1),
+  "health-local": context => localHealth(context.state, context.home, process.getuid?.() ?? -1, context.signal),
   "product-uninstall": productUninstall,
   checks: uninstallChecks,
 };
 
-async function plant(platform: InstallPlatform, build: string, work: string, receipts: string, home: string): Promise<State> {
-  const machine = hostedMachine(process.env, platform, build);
+export async function plant(platform: InstallPlatform, build: string, receipts: string, home: string, environment = process.env,
+  signal = AbortSignal.timeout(STAGE_MINUTES.plant * 60_000)): Promise<State> {
+  const machine = hostedMachine(environment, platform, build), checked = checkedWithin(signal);
   await writeReceiptFile(receipts, "machine.json", machine);
-  if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `machine=${JSON.stringify(machine)}\n`);
+  if (environment.GITHUB_OUTPUT) await appendFile(environment.GITHUB_OUTPUT, `machine=${JSON.stringify(machine)}\n`);
   const state: State = { machine, nodeId: NODE_ID, installStarted: false, outcomes: {} };
   if (platform === "windows") return state;
   const unavailable: Partial<Record<CheckStage, string>> = {};
@@ -223,10 +267,10 @@ async function plant(platform: InstallPlatform, build: string, work: string, rec
   return state;
 }
 
-export async function runStage(platform: InstallPlatform, stage: DriverStage, context: Context, save: () => Promise<void>, bodies = STAGE_BODIES): Promise<void> {
+export async function runStage(platform: InstallPlatform, stage: DriverStage, context: Omit<Context, "signal">, save: () => Promise<void>, bodies = STAGE_BODIES): Promise<void> {
   const { state, record } = context, named: readonly HostedStage[] = stage === "checks" ? CHECK_STAGES : [stage];
   const decision = stageDecision(platform, stage, state);
-  if (!decision.run) { for (const name of named) await record(name, "not tested", decision.reason); return; }
+  if (!decision.run) { for (const name of named) await record(name, decision.failed ? "failed" : "not tested", decision.reason); return; }
   // Saved before the installer runs, so a step killed mid-install still leads to uninstall and its checks.
   if (stage === "install") { state.installStarted = true; await save(); }
   try {
@@ -239,11 +283,21 @@ export async function runStage(platform: InstallPlatform, stage: DriverStage, co
   }
 }
 
+/** Only launchctl saying the domain is missing means there is none; any other failure is the probe's own. */
+export async function probeGui(print: () => Promise<{ code: number; output: string }>): Promise<{ guiDomain?: boolean; guiError?: string }> {
+  try {
+    const printed = await print();
+    if (printed.code === 0) return { guiDomain: true };
+    if (missingLaunchdService({ exitCode: printed.code, stderr: printed.output }, true)) return { guiDomain: false };
+    return { guiError: oneLine(`launchctl print exited ${printed.code}: ${printed.output.trim()}`) };
+  } catch (error) { return { guiError: oneLine(error instanceof Error ? error.message : String(error)) }; }
+}
+
 async function main(platform: InstallPlatform, stages: string[]): Promise<void> {
   const home = homedir(), work = join(process.env.RUNNER_TEMP ?? home, "install-hosted"), receipts = join(work, "receipts"), statePath = join(work, "state.json");
   await mkdir(work, { recursive: true, mode: 0o700 });
   for (const stage of stages) {
-    if (stage === "plant") { await writeFile(statePath, JSON.stringify(await plant(platform, process.env.HOSTED_BUILD ?? "", work, receipts, home)), { mode: 0o600 }); continue; }
+    if (stage === "plant") { await writeFile(statePath, JSON.stringify(await plant(platform, process.env.HOSTED_BUILD ?? "", receipts, home)), { mode: 0o600 }); continue; }
     const state = JSON.parse(await readFile(statePath, "utf8")) as State, save = () => writeFile(statePath, JSON.stringify(state), { mode: 0o600 });
     const record = async (name: HostedStage, outcome: HostedOutcome, reason?: string) => {
       state.outcomes[name] = outcome;
@@ -252,8 +306,9 @@ async function main(platform: InstallPlatform, stages: string[]): Promise<void> 
     };
     try {
       if (stage === "gui-probe") {
-        state.guiDomain = (await run("/bin/launchctl", ["print", `gui/${process.getuid?.() ?? -1}`], { timeout: STAGE_MINUTES["gui-probe"] * 60_000 })).code === 0;
-        console.log(`gui domain: ${state.guiDomain ? "present" : "absent"}`);
+        const probe = await probeGui(() => run("/bin/launchctl", ["print", `gui/${process.getuid?.() ?? -1}`], { signal: AbortSignal.timeout(STAGE_MINUTES["gui-probe"] * 60_000) }));
+        Object.assign(state, probe);
+        console.log(`gui domain: ${probe.guiError ? `probe failed (${probe.guiError})` : probe.guiDomain ? "present" : "absent"}`);
       } else if (DRIVER_STAGES.some(name => name === stage)) {
         await runStage(platform, stage as DriverStage, { state, selected: { build: state.machine.build, downloads: RELEASE_DOWNLOADS }, work, home, launcher: join(home, ".local/bin/cairn"), record }, save);
       } else throw new Error(`Unknown stage: ${stage}`);

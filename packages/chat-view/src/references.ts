@@ -24,13 +24,13 @@ function standsAlone(text: string, start: number, end: number): boolean {
 }
 
 /** What a link stands for; kept as node data, which neither Markdown nor HTML can write, so only these rules set it. */
-export interface Reference {
-  readonly kind: "ticket";
-  readonly key: string;
-}
+export type Reference =
+  | Readonly<{ kind: "ticket"; key: string }>
+  | Readonly<{ kind: "pull-request"; repository: string; number: number }>
+  | Readonly<{ kind: "commit"; repository: string; hash: string }>;
 
 /** A rule that links each standalone match `address` can name. */
-function linkRule(pattern: RegExp, address: (match: RegExpExecArray, before: string) => string | undefined, reference?: (match: RegExpExecArray) => Reference): TextRule {
+function linkRule(pattern: RegExp, address: (match: RegExpExecArray, before: string) => string | undefined, reference: (match: RegExpExecArray) => Reference): TextRule {
   return {
     kind: "parts",
     in: "both",
@@ -43,8 +43,7 @@ function linkRule(pattern: RegExp, address: (match: RegExpExecArray, before: str
         if (!standsAlone(text, start, around.before.length + end)) continue;
         const href = address(match, text.slice(0, start));
         if (href === undefined) continue;
-        const mark = reference === undefined ? {} : { data: { reference: reference(match) } };
-        parts.push({ start: match.index, end, node: { type: "element", tagName: "a", properties: { href }, ...mark, children: [{ type: "text", value: match[0] }] } });
+        parts.push({ start: match.index, end, node: { type: "element", tagName: "a", properties: { href }, data: { reference: reference(match) }, children: [{ type: "text", value: match[0] }] } });
       }
       return parts;
     },
@@ -57,7 +56,7 @@ function pullRequests(githubRepo: string | undefined): TextRule {
     if (named !== undefined && (before.endsWith(":") || normalizeRepositoryKey(named) !== named.toLowerCase())) return undefined;
     const repository = named ?? githubRepo;
     return repository === undefined ? undefined : `${GITHUB_WEB_ORIGIN}/${repository}/pull/${String(number)}`;
-  });
+  }, ([, named, number]) => ({ kind: "pull-request", repository: named ?? githubRepo ?? "", number: Number(number) }));
 }
 
 // An unread connection could hold the same key, and a shared key has two answers: both stay plain.
@@ -75,7 +74,7 @@ function commits(githubRepo: string | undefined): TextRule {
   return linkRule(/[0-9a-f]{7,40}/gu, ([hash]) => {
     const hashLike = hash.length === 40 || (/\d/u.test(hash) && /[a-f]/u.test(hash));
     return githubRepo === undefined || !hashLike ? undefined : `${GITHUB_WEB_ORIGIN}/${githubRepo}/commit/${hash}`;
-  });
+  }, ([hash]) => ({ kind: "commit", repository: githubRepo ?? "", hash }));
 }
 
 export function referenceRules({ githubRepo, teamKeys }: ReferenceFacts): readonly TextRule[] {

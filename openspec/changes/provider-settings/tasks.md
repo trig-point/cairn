@@ -1,10 +1,16 @@
-Each unchecked build task covers one PR under about 800 hand-written lines, including focused tests. Group 8 has one rollout checklist per provider. Build PRs record their red and green proof, properties and any source growth. UI changes include an operator check on the named machine.
+Each unchecked build task covers one PR under about 800 hand-written lines, including focused tests. Build PRs record their red and green proof and any source growth. UI changes include an operator check on the named machine. A title that starts with "Later" is not scheduled; its text says what it waits for.
 
-## Rollout order
+## Order of work
 
-1. **Gemini balancer.** Land the amendment (1.2) before the remaining Gemini build. Register the balancer ID (4.6), then deliver the parser contract (4.7) and install and management (4.8). Relay and probes (4.10) follow the parser contract. Install work precedes client list management (4.15) and usage (4.11). Client list management and the key-receipt parsers (4.16) precede machine key enrollment (4.9). Keys and relay precede lane ingress (4.12). Parser support and lane ingress precede Antigravity launch (6.6), alongside the existing path-registration prerequisite (6.3.1). The agent-config base URL change (4.13) has landed. CAI-5234 (4.3) qualifies the installed route after the build and Migration M.
-2. **Gemini activation and rollback.** Before recording or advertising Gemini, require the host and every enrolled member to declare parser support for the balancer ID, route and capability data, health and key receipts. Install refuses and names lagging nodes. A flip-back to a build without these parsers removes Gemini from host and member configuration first or refuses. Until Migration M, live probes use only an isolated harness with a separate container name, throwaway volume, ephemeral loopback port and temporary state. Leave the live install, relay config and Claude and Codex containers untouched.
-3. **Owner-managed routes.** After the Gemini pilot qualifies, deliver 2.2 (CAI-4759), 3.1 (CAI-2695), 3.2 (CAI-4763), then request grants (4.1), shared forwarding (4.2) and Settings key writes (2.4). CAI-5241 (2.3) and CAI-5247 keep their existing scope outside Gemini V1. The Gemini parts of 2.4, 4.1 and 4.2 wait for the unified encrypted secrets design.
+1. **Finish the Gemini balancer:** 4.19, 4.21, 4.22.
+2. **Antigravity starts on each machine's own login:** 6.3, 6.4, 6.5. First check on a real lane what already works, then build only what is missing.
+3. **Subscription accounts in Settings:** the codex-lb reader (`provider-account-usage` 2.3 and its two prerequisites), then 7.1, 7.2, 7.4, 7.3 and 7.5.
+4. **The gateway's local ports and machine defaults:** 4.28, 4.29, 4.33.
+5. **Other OpenAI-compatible endpoints:** 9.1 and 9.2.
+
+Paid API keys for Claude and OpenAI come after 9.1, which checks whether a running balancer can hold them.
+
+**Gemini activation and rollback.** Before recording or advertising Gemini, update the host and every member. Old Cairn versions do not count. Until the operator turns Gemini on, live probes use only an isolated harness with a separate container name, throwaway volume, ephemeral loopback port and temporary state. Turning Gemini on in the live gateway is a separate operator step.
 
 ## 1. Existing evidence
 
@@ -12,7 +18,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   CAI-4206's Antigravity check recorded `agy` 1.5.15, exit 0, JSON `SUCCESS`, the expected answer and `gemini-4-neon` in the CLI log. This was a direct run with a clean home and no Google sign-in. M1 reachability receipt `ad16979f-42cf-4094-b8a4-50bdeb495b9b`.
 
-- [ ] 1.2 Specify CLIProxyAPI as the Gemini balancer (CAI-5972)
+- [x] 1.2 Specify CLIProxyAPI as the Gemini balancer (CAI-5972)
 
   Record the operator's choice, credential boundaries, parser-first rollout, rollback and installed qualification in OpenSpec.
 
@@ -20,85 +26,59 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 - [x] 2.1 Save the per-provider mode in Settings (CAI-5178, Cairn PR #2578, `d59a3dad7`)
 
-  The selector saves each mode in `provider-modes.json` beside the host install lock. Absent entries show CLI in the selector-only release. Task 3.2 reads this file for launch and 3.4 seeds the enforcement defaults.
+  The selector saves each mode in `provider-modes.json` beside the host install lock. Absent entries show CLI in the selector-only release. Task 3.2 reads this file for launch.
 
-- [ ] 2.2 Persist provider enable policy (CAI-4759)
+- [ ] 2.2 Later: persist provider enable policy (CAI-4759)
 
-  Reuse the host storage qualifier in CAI-4767 and sidecar revision checks. Store and read one enabled state per provider. Keep setup and recovery in 3.4. Policy writes authorize only policy changes. The gateway owner is the sole grant issuer.
+  Reuse the host storage qualifier in CAI-4767 and sidecar revision checks. Store and read one enabled state per provider. Waits for 2.5 and for a provider that the operator wants to switch off for the whole fleet. Policy writes authorize only policy changes. The gateway owner is the sole grant issuer.
 
   Tests: missing, malformed or wrong-deployment record, unauthorized or stale write, and a failed write preserves the previous record. A native or WSL lane on the gateway host cannot write enable policy or use a policy write as grant-issuance proof. Properties: only the requested provider and revision change on commit.
 
-- [ ] 2.3 Store provider keys under the gateway owner account (CAI-5241)
+- [ ] 2.3 Later: store provider keys under the gateway owner account (CAI-5241)
 
-  This task stays outside Gemini V1. After CAI-5247, qualify the encrypted store under the dedicated gateway owner on the gateway host. Use the owner-only host command for interim writes. Persist the binding and generation atomically. Keep the generation on delete and use the same provider lock for writes and upstream dispatch. Reuse the confirmed-write pattern from CAI-4843. Tests: stale revision, failed commit, unreadable store, restart, rotate, delete and re-add. Smoke the installed store with a disposable key. Show a real lane on the gateway host is denied access to the store and decryption credential, with a successful gateway-account read as the control. Properties: a successful change advances the durable generation and no old generation is reused.
+  Waits for 9.1's answer on paid keys. After 2.6, qualify the encrypted store under the dedicated gateway owner on the gateway host. Use the owner-only host command for interim writes. Persist the binding and generation atomically. Keep the generation on delete and use the same provider lock for writes and upstream dispatch. Reuse the confirmed-write pattern from CAI-4843. Tests: stale revision, failed commit, unreadable store, restart, rotate, delete and re-add. Smoke the installed store with a disposable key. Show a real lane on the gateway host is denied access to the store and decryption credential, with a successful gateway-account read as the control. Properties: a successful change advances the durable generation and no old generation is reused.
 
-- [ ] 2.4 Send Settings key writes to the gateway
+- [ ] 2.5 Later: qualify the folder that holds the provider policy (CAI-4767)
 
-  Gemini Settings key writes wait for the unified encrypted secrets design. For the other providers, reuse CAI-4843's write-only field and confirmed-write pattern. Encrypt the payload in the browser to the pinned gateway owner key and send it over same-origin HTTPS. Dashboard ingress checks the operator session and origin, then sends a signed, one-use authorization bound to the write over mutually authenticated TLS. The gateway owner verifies the service and authorization before accepting the write and decrypts it there. The sidecar receives safe provider status and opaque revision only. Acknowledge after commit and stream closure.
+  Starts with 2.2, when the operator wants to switch a provider off for the whole fleet. Read-only checks of the folder's storage and owner, for 2.2.
 
-  Tests: apply and read back save, replace and remove on an installed gateway. Refuse wrong origin, non-operator session, wrong service certificate or gateway key, altered or replayed authorization, stale revision and unavailable store or gateway. Resolve a lost reply by readback. Follow a canary through the path and verify that ingress receives ciphertext and the sidecar, response, browser storage and logs have no plaintext. Operator check: change a disposable key from Settings. Properties: only the gateway owner decrypts the write and a successful reply identifies a confirmed generation.
+- [ ] 2.6 Later: give jetragon a gateway owner account with a private folder (CAI-5247)
+
+  Starts when 9.1 shows that Cairn needs a key store of its own. For 2.3 only. That a lane can make itself administrator is a separate gap, in CAI-6631 (project "Security: secrets and agent access"). It comes first.
+
+- [ ] 2.7 Later: hold shared service tokens on the host and serve them to named machines or crews (CAI-5238)
+
+  The operator asked for the ticket on Dec 3, 2026, and not for the build. Starts when the operator asks for it.
 
 ## 3. Adapter and managed admission
 
-- [ ] 3.1 Move Claude and Codex CLI launches behind the adapter interface (CAI-2695, rescoped)
+- [ ] 3.1 Later: move Claude and Codex CLI launches behind the adapter interface (CAI-2695, rescoped)
 
-  Register the contract kinds and declare CLI and API in each adapter. Move the current Claude and Codex launch and route branches behind the interface first by calling the existing route and flag builders. Muse and Antigravity keep explicit unsupported entries in the new registry until their adapter tasks. Give spawned adapters only the lane's local route and placeholder where required. Keep grant issuer credentials, grant records and owner handles out of the adapter and child process.
+  Waits for 2.2. Register the contract kinds and declare CLI and API in each adapter. Move the current Claude and Codex launch and route branches behind the interface first by calling the existing route and flag builders. Muse and Antigravity keep explicit unsupported entries in the new registry until they get an adapter. Give spawned adapters only the lane's local route and placeholder where required. Keep grant issuer credentials, grant records and owner handles out of the adapter and child process.
 
   Tests: unchanged native and gateway launch and resume for Claude and Codex, registry mismatch in both directions and full kind-by-mode totality. Inspect actual native and WSL lane launches on the gateway host for inherited owner handles or grant issuer credentials and fail if any cross the boundary. Properties: independently enumerated kind and mode map matches the registry.
 
-- [ ] 3.2 Authorize one managed launch on the selected route (CAI-4763, rescoped)
+- [ ] 3.2 Later: authorize one managed launch on the selected route (CAI-4763, rescoped)
 
-  Read the mode from `provider-modes.json` beside the host install lock. In the contract and sidecar, bind selection, authorization and redemption to the exact mode, bill, credential generation, attempt, placement and member connection. Order redemption with saved policy changes. Reuse the existing placement and credential context records. Send a one-use redemption proof to the gateway owner over the authenticated service channel. Keep it out of the connector and lane.
+  Waits for 2.2 and 3.1. Read the mode from `provider-modes.json` beside the host install lock. In the contract and sidecar, bind selection, authorization and redemption to the exact mode, bill, credential generation, attempt, placement and member connection. Order redemption with saved policy changes. Reuse the existing placement and credential context records. Send a one-use redemption proof to the gateway owner over the authenticated service channel. Keep it out of the connector and lane.
 
   Tests: mode file wins over deployed config, Off before and after redemption, stale mode or bill, wrong member, disconnect, cancelled, expired or replayed attempts and a lost reply. Reject forged or replayed redemption proofs and proofs presented using lane or member credentials. Properties: only one redemption per authorization and none after its policy becomes ineligible.
 
-- [ ] 3.3 Use the same provider eligibility at managed entry points
-
-  Connect the server eligibility read and final connector redemption to the picker, Cairn CLI, agent relay, restart and resume. Reuse CAI-4369 native readings, CAI-4347 usage, and the existing placement and spawn relay. Put enabled and readiness states in Settings and Fleet Health. Scope private runs and store their safe acceptance evidence by attempt and binding. Tests: both callers select the same route, missing or changed receipt and key generation, old member refusal, acceptance versus stale or auth denial, and refresh sends no inference. Operator check: compare a qualified and unavailable target in Settings and the picker on the M1. Properties: stale evidence cannot admit another target or binding.
-
-- [ ] 3.4 Activate saved provider policy across upgrades
-
-  Use the existing host setup receipt and supervisor registration. Initialize once per deployment and recover under a verified hold. Seed CLI for Claude, Codex and Muse and API for Antigravity on new installs. Preserve explicit modes and verified incumbent routes on upgrade. Qualify or explicitly retire incumbent routes before draining legacy launch ingress. Keep incompatible managed launch services held through rollback and restart. Tests: fresh defaults, upgraded fleets, interrupted initialization and same-intent retry, lost initialized state, stale authorization after recovery, and an incompatible rollback remains held. Properties: active enforcement requires compatible services and an accounted-for incumbent set.
-
 ## 4. Inference gateway
 
-- [ ] 4.1 Require request grants for owner-managed routes
+- [ ] 4.3 Later: qualify installed Gemini for Antigravity lanes (CAI-5234)
 
-  Gemini grants wait for the unified encrypted secrets design. Reuse the local gateway listener and authenticated `@cairn/model-relay` pairing. The CAI-5247 gateway owner alone issues grants from one-use redemption proofs for the exact member connection, lane, attempt, provider and key generation. Restrict the issuer and its records at the OS boundary for native and WSL lanes on the gateway host. Keep proof in the connector and isolate the local route to the launched lane. The gateway owner enrolls and revokes each approved outside caller using a separate caller credential for mutual TLS. Require a current grant on each request and bind it to the paired stream or the enrolled caller. Return HTTP 403 `provider-route-unauthorized` for absent, invalid, expired or out-of-scope proof, including revoked caller identities. Refuse CONNECT and WebSocket upgrades on the grant route until 4.2 can enforce admission and revocation inside them.
+  Use the installed Antigravity lane from 4.12 and 6.6 through CLIProxyAPI with a machine client key and a production upstream API key. Capture the Neon main turn, the title call for `gemini-3.1-flash-lite-preview` and a successful `countTokens` request. Revoke the machine key and verify its live relay streams close and subsequent requests fail. Take the route down and require a named refusal or error with zero direct provider requests. This task also wires the saved mode in Providers into the route choice for Gemini. It owns first-prompt delivery and exact resume on the gateway route; 6.4 and 6.5 prove them on the machine's own login. Nobody needs Antigravity lanes on the gateway today; they run on each machine's own login.
 
-  Tests: smoke the installed transport with a recording upstream. Cover forged headers, member-only access without a lane grant, wrong member or provider, sibling lane, expired or ended attempt, reconnect, denied CONNECT and upgrades pending 4.2, and enrolled, unenrolled and revoked callers including live requests. On the gateway host, require refusal when real native and WSL lane processes try to issue a grant or read the grant records. Prove the issuer works with a redeemed launch. In a disposable setup, let a lane identity reach the private issuer endpoint and show that the isolation assertion goes red. Properties: a member connection alone cannot authorize any request.
-
-- [ ] 4.2 Forward admitted requests with the current gateway key
-
-  Gemini forwarding through the owner store waits for the unified encrypted secrets design. For owner-managed routes, use one forwarding path with a fixed HTTPS destination and request allowlist supplied by each adapter. Check the grant at CONNECT and terminate inner TLS at the gateway to check every tunneled request. Check the grant on WebSocket upgrade and each application message after upgrade. Match the durable key generation before every upstream dispatch and gate both directions of live traffic on current admission. Strip route proof and client auth and apply the current key only upstream. On grant revocation, expiry or generation change, stop forwarding, cancel old upstream work and close both sides of affected connections. Apply the generation change and cancel and close old streams before acknowledging a key write.
-
-  Tests: with a recording upstream, send a request through an open CONNECT tunnel and a message on an upgraded WebSocket, then revoke the grant mid-stream in each case. Repeat with a generation change. Check that both sides close, in-flight work is cancelled and nothing further is forwarded. Disable the live checks and closure in the test setup and show the mid-stream assertions go red. Also cover keep-alive and fresh attempts with recognized stale grants (`provider-key-revoked`), refusal after restart and re-add, denied destinations and redirects, `Connection: close`, and a canary absent from logs and member responses. Properties: forwarding requires a current grant and matching generation for the life of the connection.
-
-- [ ] 4.3 Qualify installed Gemini after Migration M (CAI-5234)
-
-  Use the installed Antigravity lane from 4.12 and 6.6 through CLIProxyAPI with a machine client key and a production upstream API key. Capture the Neon main turn, the title call for `gemini-3.1-flash-lite-preview` and a successful `countTokens` request. Revoke the machine key and verify its live relay streams close and subsequent requests fail. Take the route down and require a named refusal or error with zero direct provider requests. Tasks 6.4 and 6.5 cover first-prompt delivery and exact resume, including Own login.
-
-- [ ] 4.4 Qualify the Claude API adapter
-
-  Reuse the Claude gateway flag builder for `HTTPS_PROXY`. Add the fixed Anthropic origin, allowed native requests and upstream key header. Use 4.1 caller enrollment for any approved review seat or tool using this keyed API route. Review seats using existing subscription listeners stay on those routes.
-
-  Tests: prove an installed Claude API call and exact continuation with approved billing, a route outage without direct fallback, and no provider key on the member. Use the installed proxy to check a second request inside CONNECT and revoke the grant with the tunnel open. Verify an enrolled caller can use its approved API route, then revoke it and require HTTP 403 `provider-route-unauthorized` on retry with no upstream call. Properties: the adapter forwards only Claude requests on the admitted Claude route.
-
-- [ ] 4.5 Qualify the Codex API adapter
-
-  Reuse the Codex gateway flag builder. Add the fixed OpenAI origin, allowed native requests and upstream key header. Use 4.2 checks after WebSocket upgrade as well as on plain HTTP.
-
-  Tests: prove an installed Codex API call and exact continuation with approved billing, a route outage without direct fallback, and no provider key on the member. Revoke the grant during an upgraded Codex session and repeat with a key generation change. Verify closure and no further messages reach the upstream. Properties: the adapter forwards only Codex requests while the grant and key generation are current.
-
-- [ ] 4.6 Register gemini as a model-gateway balancer id with the CLIProxyAPI image pin and port (CAI-5968)
+- [x] 4.6 Register gemini as a model-gateway balancer id with the CLIProxyAPI image pin and port (CAI-5968)
 
   Defaults remain Claude and Codex.
 
-- [ ] 4.7 Add the Gemini route contract with parser-first rollout (CAI-5977)
+- [x] 4.7 Add the Gemini route contract with parser-first rollout (CAI-5977)
 
   Extend the existing managed route and capability declarations to cover Gemini. Include health and key-receipt parsing in the fleet gate. Keep the Own-login route readable and keep Gemini gateway values off the live wire until all enrolled members declare support. Cover missing, malformed and stale capability declarations and the old-parser rollback refusal.
 
-- [ ] 4.8 Install CLIProxyAPI using the existing balancer lifecycle (CAI-5973)
+- [x] 4.8 Install CLIProxyAPI using the existing balancer lifecycle (CAI-5973)
 
   Run digest-pinned v8.1.23 on the gateway machine through its configured Docker endpoint (WSL Docker on Windows). Before starting the listener, initialize a named volume with the configuration from 4.14. Keep the plaintext management secret in a separate owner-only file on the gateway. On reinstall, validate the configuration and keep existing keys. Refuse live Gemini configuration until Migration M and the fleet parser gate pass.
 
@@ -110,15 +90,15 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   Tests from the Dec 12 image probe: with an upstream key configured, keyless `GET /v1beta/models` returns HTTP 401 after the last machine key is revoked. Verify an enrolled key grants inference, a revoked key fails and a client key has no management access. Verify client key PUTs apply without restart and preserve unrelated open streams. Run live probes in an isolated harness before Migration M.
 
-- [ ] 4.10 Carry Gemini inference through the existing relay and probes (CAI-5975)
+- [x] 4.10 Carry Gemini inference through the existing relay and probes (CAI-5975)
 
   Add the Gemini inference listener, its authenticated relay path and its reachability probe. Keep the probe free of inference requests and preserve the existing Claude and Codex routes. Widen health reporting only under the parser-first rollout. Before Migration M test with a separate relay state and the isolated harness.
 
-- [ ] 4.11 Report gateway-local Gemini usage by upstream credential (CAI-5976)
+- [x] 4.11 Report gateway-local Gemini usage by upstream credential (CAI-5976)
 
   Read pinned CLIProxyAPI usage on the gateway. Replace credential-bearing response identifiers with safe labels before output or logging. Distinguish empty or unavailable data from recorded usage. Cover two machine keys sharing an upstream credential without adding per-machine usage. Run live probes in an isolated harness before Migration M.
 
-- [ ] 4.12 Admit Gemini gateway lanes through the existing managed ingress (CAI-5242)
+- [x] 4.12 Admit Gemini gateway lanes through the existing managed ingress (CAI-5242)
 
   Reuse the managed offer and member launch path. Admit a Gemini gateway selection only with a current member route, machine client key and reachable listener. Keep Own login available in CLI mode on qualified members without a Gemini gateway route. Leave provider pool keys and administration outside lane ingress. Run live probes in an isolated harness before Migration M.
 
@@ -126,17 +106,17 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   Use `GOOGLE_GEMINI_BASE_URL` when set and retain the direct URL when unset. The implementation landed in agent-config. Live routing waits for Migration M.
 
-- [ ] 4.14 Manage the CLIProxyAPI Gemini upstream pool (CAI-5978)
+- [x] 4.14 Manage the CLIProxyAPI Gemini upstream pool (CAI-5978)
 
   Use a digest-pinned helper in the verified container's network namespace. Pass the management secret and request bodies on stdin. Use ETags to guard pool writes and expose only fingerprints to operators. Give each key the explicit list of Gemini models Cairn calls. Generate first-start configuration with an unissued random client key. Disable remote management, the control panel, request logging, and quota-exceeded model switching. Enable usage statistics.
 
   Tests: cover native and WSL Docker with fakes, management refusals, malformed responses, stale ETags, secret redaction, pool operations, and the exact model list.
 
-- [ ] 4.15 Manage the CLIProxyAPI client key list (CAI-5990)
+- [x] 4.15 Manage the CLIProxyAPI client key list (CAI-5990)
 
   Share the existing management transport between the installer and gateway connector. Check the installed identity, preserve the placeholder and foreign entries, and verify writes by reading back the client list. In the isolated harness, prove that revoking one key leaves a stream authorized by another key running.
 
-- [ ] 4.16 Accept Gemini gateway key receipts before enrollment (CAI-5989)
+- [x] 4.16 Accept Gemini gateway key receipts before enrollment (CAI-5989)
 
   Read Gemini receipts, persisted revoke confirmations and cleanup observations. Require evidence for a Gemini cleanup verdict. Keep existing emitters compatible with older parsers.
 
@@ -148,7 +128,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   A refused add leaves the configuration and the running services as they were. Claude and Codex containers keep their IDs.
 
-- [ ] 4.19 Taking Gemini out of the gateway removes its container, keys and install record (CAI-6555)
+- [x] 4.19 Taking Gemini out of the gateway removes its container, keys and install record (CAI-6555)
 
   The volume goes with the container, because it holds the Google keys and the machine keys. Waits for 4.25.
 
@@ -168,13 +148,45 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   The judge leaves Gemini for the Claude and Codex subscriptions (operator decision, Dec 22, 2026). The work is in `move-pr-review-service`, tasks 10.26 to 10.31.
 
-- [ ] 4.24 agent-config: the prose checker and the auth check reach Gemini through the gateway (CAI-5269)
+- [ ] 4.24 Later, agent-config: the prose checker and the auth check reach Gemini through the gateway (CAI-5269)
 
-  The small callers alone. The Gemini seats stay out.
+  The small callers alone. The Gemini seats stay out. Waits for the operator's answer on whether the few tool keys stay on the machines.
 
-- [ ] 4.25 Revoking a machine's Gemini key works while Gemini is deselected but still running, with fewer helper containers (CAI-6596)
+- [x] 4.25 Revoking a machine's Gemini key works while Gemini is deselected but still running, with fewer helper containers (CAI-6596, cairn #296 merged, 35060e870)
 
   Lands before 4.19. A machine's Gemini key revoke confirms within its time limit.
+
+- [ ] 4.27 Later: each lane has a secret of its own for the local gateway ports (CAI-6610)
+
+  Starts when a program that is not ours runs on a fleet machine and can reach 127.0.0.1. It also closes the open tunnel of the Claude port (CAI-6609): a list of targets would break lanes.
+
+- [ ] 4.28 agent-config: a Claude started by hand reaches the gateway without holding a key (CAI-2483)
+
+  The start script puts the machine's gateway key into the proxy address. It uses the connector's local port instead. Starts after 4.22.
+
+- [ ] 4.29 Member install makes the gateway Codex's default on the machine (CAI-5461)
+
+  Starts after 4.22, which changes the same installer. Covers a Codex that Cairn did not start. Its approach gate of Dec 8, 2026 assumed a key command that CAI-5609 removed since, so it needs a new gate.
+
+- [ ] 4.30 Later: the connector retries a stream that the relay refused before any bytes went upstream (CAI-4852)
+
+  The cause of the refusals of Nov 30, 2026 is fixed (CAI-4899). Starts when they come back.
+
+- [ ] 4.31 Later: a stopped check of the relay's file rights ends every process it started (CAI-4912)
+
+  CAI-4899 limits the leftovers to two per file, and each ends within 120 seconds. Starts when they cause harm again.
+
+- [ ] 4.32 Later: the gateway no longer goes down when WSL restarts or idles (CAI-5815)
+
+  Waits for the operator's choice of machine. Windows 11 Home has no Hyper-V, so the approved design cannot be built. WSL is kept awake until then.
+
+- [ ] 4.33 OPS (no PR): Claude and Codex started by hand on the M5 and the host Mac go through jetragon's gateway (CAI-2414)
+
+  Starts after 4.28 and 4.29, which change how a Claude or Codex started by hand reaches the gateway. jetragon, member-b and the M1 are shown. Credit Genie work on the host Mac keeps its own route.
+
+- [ ] 4.34 Later: a removal says so when it reaches another Docker engine than the one that holds the gateway's objects (CAI-6633)
+
+  Starts when a gateway machine changes its Docker engine. 4.32 may be that change.
 
 ## 5. Muse lanes
 
@@ -190,13 +202,9 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   `cairn lane start --kind muse` supports unmanaged starts using native sign-in and existing pane readiness.
 
-- [ ] 5.3 Qualify managed Muse CLI mode
+- [ ] 5.5 Later: agents sign the Muse CLI in through agent-browser (CAI-4382)
 
-  Requires CAI-2684 session binding. Reuse native sign-in, session creation and input readiness. Keep `muse-unqualified` until an installed managed start, first prompt and exact native resume prove the binding and approved billing. Properties: exact continuation preserves the bound session and account.
-
-- [ ] 5.4 Qualify the Muse gateway adapter
-
-  Wait for CAI-2684 and the operator's plan sign-in or gateway-held API key decision. Use the chosen route for `/v1/responses` and the root `/muse-code/models` catalog. Qualify installed exec continuation, serve and interactive resume with explicit route configuration. Verify the chosen billing, the credential boundary and a route outage without direct fallback. Properties: exact continuation preserves the bound session and approved gateway route.
+  Needed only when a machine's Muse sign-in runs out. Muse lanes start on every machine with the CLI (CAI-5667).
 
 ## 6. Antigravity lanes
 
@@ -204,35 +212,43 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   The typed path registration shipped for launchd and systemd. Windows registration remains guarded pending 6.2.
 
-- [ ] 6.2 Qualify native Windows Antigravity path lookup (CAI-4770, Cairn PR #2602, in review)
+- [x] 6.2 Qualify native Windows Antigravity path lookup (CAI-4770, Cairn PR #2602)
 
   Use the packaged Windows Limited task and existing ownership and recovery adapters. Prove the verified path pair under the actual registration identity with harmless stand-ins. Tests: exact native lookup, stale or wrong-attempt evidence, collision, clear and owned recovery. Properties: none, native service integration.
 
 - [ ] 6.3 Register Antigravity during Windows setup (CAI-4673)
 
-  Reuse `agent-cli-lookup.ts` and the Limited-task lookup for verified Windows host and member paths. Record the chosen paths in install state. Tests: repeat apply, missing optional binary, wrong path and lookup under the actual service identities. Properties: none, Windows setup integration.
+  Starts when a Gemini lane on Windows fails because the service cannot find `agy`. The machine proofs of CAI-5720 show it; without such a failure this task is closed. Reuse `agent-cli-lookup.ts` and the Limited-task lookup for verified Windows host and member paths. Record the chosen paths in install state. Tests: repeat apply, missing optional binary, wrong path and lookup under the actual service identities. Properties: none, Windows setup integration.
 
-- [ ] 6.3.1 Register Antigravity during macOS and Linux setup (CAI-5235)
+- [x] 6.3.1 Register Antigravity during macOS and Linux setup (CAI-5235)
 
   Reuse `agent-cli-lookup.ts` and the launchd and systemd service adapters for verified host and member paths. Record the paths in install state. Tests: repeat apply, missing optional binary, wrong path and lookup under both installed service identities. Properties: none, macOS and Linux setup integration.
 
 - [ ] 6.4 Bind Antigravity start and exact resume (CAI-4676, rescoped)
 
-  Register the adapter against the existing Gemini kind and Antigravity process reports. Read `agy --version` from the registered path, bind the observed full conversation ID and canonical workspace, and use `agy --conversation <id>` to resume. Capture the actual exe build after self-update and fresh-home color, terms and trust prompts. Tests: wrong executable, missing binary, malformed or changed version, observed binding, full ID and workspace, an unrecognized model stays unknown, and an Own-login resume keeps the original member, sign-in and workspace. Properties: resume can address only the observed conversation in its bound workspace.
+  Starts after 4.21, which changes the same code. Read `agy --version` from the registered path, bind the observed full conversation ID and canonical workspace, and use `agy --conversation <id>` to resume. Capture the actual exe build after self-update and fresh-home color, terms and trust prompts. Tests: wrong executable, missing binary, malformed or changed version, observed binding, full ID and workspace, an unrecognized model stays unknown, and an Own-login resume keeps the original member, sign-in and workspace. Properties: resume can address only the observed conversation in its bound workspace.
 
-- [ ] 6.5 Admit Antigravity's managed CLI and API routes (CAI-4678, rescoped)
+- [ ] 6.5 Send an Antigravity lane's first prompt once, when it is ready (CAI-4678, rescoped)
 
-  Use profile-free placement and the existing relay's occurrence and lease checks. CLI selects the target member's qualified Own login. API reuses the launch path from 6.6 and the installed CLIProxyAPI route qualified in 4.3. Tests: both modes in a private managed run on a macOS member after Migration M, first-prompt delivery after current readiness, exact resume on the bound route and reuse of the API route on continuation. Include an Own-login conversation created before gateway activation. Properties: first prompt can be sent once to the matching ready occurrence.
+  Use profile-free placement and the existing relay's occurrence and lease checks. The lane runs on the machine's own login. Tests: first-prompt delivery after current readiness on a macOS member, no second delivery, and exact resume, including a conversation created before a gateway was configured. The same proof on the gateway route belongs to 4.3.
 
-- [ ] 6.6 Launch the Antigravity CLI through the connector (CAI-5233)
+- [x] 6.6 Launch the Antigravity CLI through the connector (CAI-5233)
 
-  Use the CAI-5242 lane ingress and CAI-5977 route contract with the existing Gemini kind and registered `agy`. Apply `GOOGLE_GEMINI_BASE_URL` and the machine client key in the child's `GEMINI_API_KEY` only for gateway start and resume. Use the Gemini CLI/API mode in Providers for new launches. Keep an Own-login conversation bound to its original member, login and workspace on resume. Prove CLI-to-connector launch against a recording gateway on a macOS member. Tests: exact kind and path, missing executable or route, no direct fallback on gateway failure, and the independent totality test for all nine models in design decision 3. That test lists the six Antigravity wire models and Cairn's three tooling models (`gemini-4-hydrogen`, `gemini-3.8-flash`, and `gemini-helium`, which the review judge and the prose checker use). Confirm quota exhaustion preserves the requested model.
+  Use the CAI-5242 lane ingress and CAI-5977 route contract with the existing Gemini kind and registered `agy`. For a gateway start and resume the child gets `GOOGLE_GEMINI_BASE_URL` and a placeholder in `GEMINI_API_KEY`; the connector's local port adds the machine's key. The saved mode in Providers does not choose the route yet: 4.3 wires it in for Gemini, and 3.2 for every provider. Keep an Own-login conversation bound to its original member, login and workspace on resume. Prove CLI-to-connector launch against a recording gateway on a macOS member. Tests: exact kind and path, missing executable or route, no direct fallback on gateway failure, and the independent totality test for all nine models in design decision 3. That test lists the six Antigravity wire models and Cairn's three tooling models (`gemini-4-hydrogen`, `gemini-3.8-flash`, and `gemini-helium`, which the review judge and the prose checker use). Confirm quota exhaustion preserves the requested model.
+
+- [ ] 6.7 Later: only Cairn restores an Antigravity pane that ran on the gateway (CAI-5996)
+
+  Starts when somebody needs Antigravity lanes on the gateway. Needed for 4.3.
+
+- [ ] 6.8 Later: such a pane resumes only through a new marked launch, after Claude and Codex (CAI-6031)
+
+  Needed for 4.3.
 
 ## 7. Balancer account management
 
 - [ ] 7.1 List the balancers' accounts in Providers (CAI-5010, rescoped)
 
-  Reuse CAI-4482's safe usage projection, the TeamClaude status read and codex-lb's account API. Show aliased accounts, plan, sign-in state and available usage on the existing Claude and Codex rows. Preserve the versioned usage read. Tests: signed out without quota, masked or email-shaped alias, unknown response and authorized host-only read. Operator check: compare account rows with both balancers on the gateway host. Properties: only safe display data crosses the gateway account read.
+  Starts after 4.22 and after the codex-lb reader in another plan (`provider-account-usage` 2.3, CAI-4532). CAI-5010 also turns that reader's answer into account readings, which is 2.4 there. Reuse CAI-4482's safe usage projection, the TeamClaude status read and codex-lb's account API. Show aliased accounts, plan, sign-in state and available usage on the existing Claude and Codex rows. Preserve the versioned usage read. Tests: signed out without quota, masked or email-shaped alias, unknown response and authorized host-only read. Operator check: compare account rows with both balancers on the gateway host. Properties: only safe display data crosses the gateway account read.
 
 - [ ] 7.2 Manage codex-lb accounts from Settings (CAI-5012, rescoped)
 
@@ -240,83 +256,119 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 - [ ] 7.3 Manage TeamClaude accounts from Settings (CAI-5014, rescoped)
 
-  Reuse the operator action path from 7.2 and the native TeamClaude admin API. Add via dashboard sign-in with agent-browser where qualified. Enable remove and re-login after the owner API can target and verify the exact account. Depends on CAI-5013 owner-side support and CAI-5015's deployed image proof. Tests: disposable add, exact-target remove and re-login, mismatched login leaves the account intact and a client key cannot manage accounts. Operator check: exercise the qualified actions on a disposable gateway. Properties: a targeted flow may change only the selected account.
+  Reuse the operator action path from 7.2 and the native TeamClaude admin API. Add via dashboard sign-in with agent-browser where qualified. Enable remove and re-login after the owner API can target and verify the exact account. TeamClaude 1.1.33 and later sign one named account in again and refuse a different one (CAI-5013), so 7.4 comes first. Tests: disposable add, exact-target remove and re-login, mismatched login leaves the account intact and a client key cannot manage accounts. Operator check: exercise the qualified actions on a disposable gateway. Properties: a targeted flow may change only the selected account.
 
-## 8. Rollout checklists
+- [ ] 7.4 Move the gateway's TeamClaude to 1.1.33 or later (CAI-5015)
 
-- [ ] 8.1 Qualify Claude on the fleet
+  Starts after 4.22. A failed upgrade puts the previous container back. The install sets the quota probe interval. Restarting the live balancer is a separate operator step.
 
-  Done when each offered machine has a current receipt for its CLI and API route with approved billing, an answer, exact resume and no API key exposure. Record unavailable modes by machine.
-  - Gateway host: check the current TeamClaude route and the local gateway API route.
-  - M1: exercise both offered modes from the enrolled macOS member.
-  - M5: exercise both offered modes from the enrolled macOS member.
-  - member-b: check both offered modes under the native Windows service.
-  - Enrolled Linux member in WSL: check its own connection and installed service.
+- [ ] 7.5 OPS (no PR): on the live gateway, the operator sees every account and signs one Claude and one Codex account in again from the web app (CAI-4482)
 
-- [ ] 8.2 Qualify Codex on the fleet
+  Closes the parent ticket of 7.1 to 7.3.
 
-  Done when each offered machine has a current receipt for its CLI and API route with approved billing, an answer, exact resume and no API key exposure. Record unavailable modes by machine.
-  - Gateway host: check the current codex-lb route and the local gateway API route.
-  - M1: exercise both offered modes from the enrolled macOS member.
-  - M5: exercise both offered modes from the enrolled macOS member.
-  - member-b: check both offered modes under the native Windows service.
-  - Enrolled Linux member in WSL: check its own connection and installed service.
+- [ ] 7.6 Later: Cairn signs a rejected TeamClaude account in again without the operator (CAI-4440)
 
-- [ ] 8.3 Qualify Muse on the fleet
+  Uses the sign-in of 7.3. The ticket still describes one TeamClaude per machine and is rewritten first.
 
-  Done when every offered mode has a managed start, first reply and exact resume from the correct account, approved billing and a current receipt. Verify the billing of the gateway route during the run. Record unsupported modes without admitting them.
-  - Gateway host: verify host-side authentication and a local lane where offered.
-  - M1: run the first remote managed CLI and API checks, including exec and serve.
-  - M5: verify start, occurrence readiness and continuation under the macOS service.
-  - member-b: qualify each offered mode under the native Windows service.
-  - Enrolled Linux member in WSL: qualify the Linux identity and route independently.
+- [ ] 7.7 Later: TeamClaude weighs each account's saved resets when it picks one (CAI-4524)
 
-- [ ] 8.4 Qualify Antigravity on the fleet
+  Part of it was merged into a patch that the live gateway does not run. Waits for CAI-5016, which decides which patched behaviours are kept.
 
-  After Migration M, use the installed qualification in 4.3. Done when every offered mode has a current receipt for its build and target with approved billing, first Neon answer and exact resume. Check the title call, `countTokens` and a route outage on the API-key pool. Record unsupported modes without admitting them.
-  - M1: run the first private managed pilot. Reuse the direct paid-key receipt as prior evidence.
-  - Gateway host: verify host-side key use and local lane behavior where offered.
-  - M5: verify the registered path, startup prompts and continuation under the macOS service.
-  - member-b: prove the native Windows Limited task and current member connection.
-  - Enrolled Linux member in WSL: prove its Linux registration and connection independently.
+- [ ] 7.8 Later: codex-lb weighs each account's reset credits when it picks one (CAI-4525)
 
-## Filing notes
+  Follows the choice made for 7.7.
 
-Reuse the existing tickets below and update their task references when filing. Keep native reporting and profile tickets in their current efforts. CAI-4402's Gemini CLI change is archived. The shipped Muse kind and session lifecycle (CAI-2673, CAI-2674), inert Gemini kind (CAI-4672) and Antigravity process reports (CAI-4675) are inputs to the build.
+- [ ] 7.9 Later: jetragon's TeamClaude and codex-lb use yo as their last account (CAI-4465)
 
-| Ticket | Disposition | Reason |
-| --- | --- | --- |
-| CAI-4620 | Retire | Kind and process reporting shipped in CAI-4672 and CAI-4675. Tasks 6.4 and 6.5 cover the remaining launch and lifecycle evidence. |
-| CAI-4611 | Keep separate | The create-agents effort captures native status-line and hook fixtures beyond the readiness evidence used for lane launch. Reuse 6.4 and 6.5 receipts. |
-| CAI-4626 | Keep separate | The native report-to-state mapper belongs to the create-agents effort and uses CAI-4611 fixtures. |
-| CAI-4658 | Keep separate | Private verification of native status-line injection and passthrough uses the qualifying route from 8.4. |
-| CAI-4659 | Keep separate | Live native report delivery and diagnostics follow CAI-4658. |
-| CAI-4673 | Reuse in 6.3 | Windows host and member setup after CAI-4770. |
-| CAI-5235 | Reuse in 6.3.1 | macOS and Linux host and member setup after CAI-4768. |
-| CAI-5247 | Prerequisite for 2.3 | Gateway owner account based on CAI-5112's service identity. |
-| CAI-5241 | Reuse in 2.3 | Gateway key store and owner-only host writes. |
-| CAI-5242 | Reuse in 4.12 | Gemini lane ingress on the qualified machine-client route. |
-| CAI-5233 | Reuse in 6.6 | Antigravity launch on the member's CLIProxyAPI route with a machine client key. |
-| CAI-5234 | Reuse in 4.3 | Installed Gemini qualification after Migration M, including the title call and countTokens. |
-| CAI-4674 | Retire | Task 6.4 reads the executable identity and version as part of lifecycle admission. |
-| CAI-4676 | Reuse in 6.4 | Expand the conversation binding to cover verified presence and exact resume in the same adapter. |
-| CAI-4677 | Retire | Task 6.4 owns exact conversation and workspace resume and verified model reporting. |
-| CAI-4678 | Reuse in 6.5 | Keep first-prompt readiness in the PR that runs the approved modes through managed placement. |
-| CAI-4768 | Done in 6.1 | Service adapters for macOS and Linux. |
-| CAI-4770 | In review in 6.2 | Native Windows Limited-task lookup in #2602. |
-| CAI-4765 | Done in 5.1 | Muse relay and profile-free placement. Managed Muse returns `muse-unqualified`. |
-| CAI-2675 | Done in 5.1.1 | Muse input readiness for the current occurrence. |
-| CAI-5177 | Done in 5.2 | Unmanaged Muse CLI start. |
-| CAI-5178 | Done in 2.1 | Provider mode Settings and host-local mode file. |
-| CAI-2684 | Prerequisite for 5.3 and 5.4 | Muse session binding for any managed route. |
-| CAI-4204 | Keep separate | Muse profile discovery and hook qualification remain under CAI-4173. |
-| CAI-4206 | Keep separate | Retarget profile discovery and hooks to `agy` and preserve its CAI-4202 blocker. |
-| CAI-4382 | Keep separate | This owns Muse assisted consent and the existing review-seat sign-in. Reuse qualified native help when available. |
-| CAI-2695 | Reuse in 3.1 | Rescope the adapter ticket to move Claude and Codex first and declare both modes for every kind. |
+  Waits for the operator's answer on whether lanes may fall back to yo, and for 9.2.
 
-Use the existing CAI-5233, CAI-5234, CAI-5235 and CAI-4770 tickets. CAI-2677 stays parked.
+- [ ] 7.10 Later: local limits for assisted sign-in repairs (CAI-4373)
 
-Reuse CAI-4759 and CAI-4763 for the policy store and redemption. Preserve CAI-4767 as the storage qualifier. CAI-4482 is the account-management parent. Rescope its read, Codex action and Claude action children (CAI-5010, CAI-5012 and CAI-5014) to tasks 7.1 through 7.3. Use CAI-5011's completed proof for codex-lb. Keep CAI-5013 as the owner-side API prerequisite, including targeted removal if the installed TeamClaude API lacks it, and CAI-5015 as the deployed image prerequisite. Keep their existing approvals and dependencies.
+  Starts when signing the machines in by hand becomes a burden. Task 3.2 of `fleet-agent-cli-sign-in`, which holds the details of 7.10 to 7.16.
+
+- [ ] 7.11 Later: a direct connection between two machines for a sign-in (CAI-4374)
+
+  Starts together with 7.10. Task 4.1 there.
+
+- [ ] 7.12 Later: native sign-in on the M1 (CAI-4376)
+
+  Task 4.3 there. Starts after 7.20.
+
+- [ ] 7.13 Later: native sign-in on member-b (CAI-4377)
+
+  Task 4.4 there. Starts after 7.20.
+
+- [ ] 7.14 Later: local sign-in grants and the operator's approval (CAI-4378)
+
+  Task 4.5 there. Starts after 7.20.
+
+- [ ] 7.15 Later: run one approved sign-in attempt (CAI-4379)
+
+  Task 5.1 there.
+
+- [ ] 7.16 Later: start an assisted sign-in from Fleet Health (CAI-4380)
+
+  Task 5.2 there.
+
+- [ ] 7.17 agent-config: a read-only Viewer for codex-lb on the gateway machine (CAI-4530)
+
+  Task 2.5 of `provider-account-usage`.
+
+- [ ] 7.18 The connector reads the codex-lb accounts as that Viewer (CAI-4532)
+
+  Task 2.3 of `provider-account-usage`. Starts after 7.17 and 7.19.
+
+- [ ] 7.19 The connector reads the Viewer's credential only from a file that its owner alone can read (CAI-4531)
+
+  Task 2.6 of `provider-account-usage`; the ticket is in the project "Security: secrets and agent access". Starts after 7.17, which fixes the format of that file.
+
+- [ ] 7.20 Later: keep the sign-in helper's rights away from lanes and review seats (CAI-4375)
+
+  Task 4.2 of `fleet-agent-cli-sign-in`; the ticket is in the same security project. Starts after 7.10 and 7.11.
+
+## 9. Other OpenAI-compatible endpoints
+
+- [ ] 9.1 SPIKE (no PR): CLIProxyAPI serves an endpoint that the operator adds (CAI-6618)
+
+  In an isolated container. It also answers where a paid Claude or OpenAI key would go. Its follow-up tickets add the Settings part.
+
+- [ ] 9.2 The program in front of yo moves from agent-config into Cairn (CAI-6617)
+
+  An optional service on the machine that has yo. agent-config drops its copy afterwards (CAI-6624).
+
+- [ ] 9.3 Later: a Codex lane can use a company endpoint through codex-lb (CAI-4155)
+
+  Waits for 9.1, which may make a second way to such an endpoint unnecessary. The operator then decides how a lane chooses it.
+
+## 10. What the later work waits for
+
+The tracker shows a task as ready once its dependencies are done, so these two rows hold back work that waits for something outside the plan.
+
+- [ ] 10.1 OPS (no PR): the operator answers the open questions about accounts, keys, yo and the gateway's machine
+
+  Asked in one message around Dec 25, 2026.
+
+- [ ] 10.2 OPS (no PR): the trigger that a later task names has happened
+
+  Stays open. When a trigger happens, that task drops this dependency.
+
+## Tasks that left the plan
+
+Their numbers are not used again.
+
+| Task | Why it left |
+| --- | --- |
+| 2.4, 4.1, 4.2, 4.4, 4.5 | Settings key writes, request grants and forwarding for paid Claude and OpenAI keys. Nobody uses such a key today, and a running balancer may hold them. 9.1 finds out and files what is needed. |
+| 4.26 | The Claude port passes on listed targets only (CAI-6609). Claude reads any website through that port, so a list breaks lanes. 4.27 covers it. |
+| 3.3, 3.4 | One eligibility check and saved policy across upgrades. They need 3.2, which is not scheduled. |
+| 5.3, 5.4 | Managed Muse. It waits for CAI-2684 in the project "Muse Code harness". One active Muse account stays a requirement in the spec. |
+| 8.1 to 8.4 | A checklist per provider. Claude, Codex, Muse and Antigravity lanes already start on the fleet's machines (CAI-5662, CAI-5667), and the paid routes that these lists would check are not scheduled. |
+
+## Related work elsewhere
+
+- Assisted sign-in on fleet machines is planned in `fleet-agent-cli-sign-in`. All its open tasks are later.
+- Native status-line and hook reports from Muse and Antigravity stay in their own efforts: CAI-4204, CAI-4206, CAI-4611, CAI-4626, CAI-4658, CAI-4659.
+- How TeamClaude picks between accounts belongs to the project "Pooled Claude account routing".
 
 ## Keel
 
@@ -327,18 +379,14 @@ Reuse CAI-4759 and CAI-4763 for the policy store and redemption. Preserve CAI-47
     { "task": "1.1", "ticket": null, "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "1.2", "ticket": "CAI-5972", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
-    { "task": "2.2", "ticket": "CAI-4759", "noPr": null, "dependsOn": ["4.3"], "complexity": "judgment", "gate": null },
-    { "task": "2.3", "ticket": "CAI-5241", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
-    { "task": "2.4", "ticket": null, "noPr": null, "dependsOn": ["2.1", "2.3", "4.2"], "complexity": "judgment", "gate": null },
+    { "task": "2.2", "ticket": "CAI-4759", "noPr": null, "dependsOn": ["2.5"], "complexity": "judgment", "gate": null },
+    { "task": "2.3", "ticket": "CAI-5241", "noPr": null, "dependsOn": ["2.6", "9.1"], "complexity": "judgment", "gate": null },
+    { "task": "2.5", "ticket": "CAI-4767", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.6", "ticket": "CAI-5247", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.7", "ticket": "CAI-5238", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-2695", "noPr": null, "dependsOn": ["2.2"], "complexity": "judgment", "gate": null },
     { "task": "3.2", "ticket": "CAI-4763", "noPr": null, "dependsOn": ["2.1", "2.2", "3.1"], "complexity": "judgment", "gate": null },
-    { "task": "3.3", "ticket": null, "noPr": null, "dependsOn": ["2.1", "3.2"], "complexity": "judgment", "gate": null },
-    { "task": "3.4", "ticket": null, "noPr": null, "dependsOn": ["3.3"], "complexity": "judgment", "gate": null },
-    { "task": "4.1", "ticket": null, "noPr": null, "dependsOn": ["3.2"], "complexity": "judgment", "gate": null },
-    { "task": "4.2", "ticket": null, "noPr": null, "dependsOn": ["2.3", "4.1"], "complexity": "judgment", "gate": null },
-    { "task": "4.3", "ticket": "CAI-5234", "noPr": null, "dependsOn": ["4.11", "4.13", "4.22", "6.6"], "complexity": "judgment", "gate": null },
-    { "task": "4.4", "ticket": null, "noPr": null, "dependsOn": ["2.4", "3.1", "4.2"], "complexity": "judgment", "gate": null },
-    { "task": "4.5", "ticket": null, "noPr": null, "dependsOn": ["2.4", "3.1", "4.2"], "complexity": "judgment", "gate": null },
+    { "task": "4.3", "ticket": "CAI-5234", "noPr": null, "dependsOn": ["4.11", "4.13", "4.22", "6.5", "6.6", "6.8"], "complexity": "judgment", "gate": null },
     { "task": "4.6", "ticket": "CAI-5968", "noPr": null, "dependsOn": ["1.2"], "complexity": "standard", "gate": null },
     { "task": "4.7", "ticket": "CAI-5977", "noPr": null, "dependsOn": ["4.6"], "complexity": "judgment", "gate": "none" },
     { "task": "4.8", "ticket": "CAI-5973", "noPr": null, "dependsOn": ["4.6", "4.14"], "complexity": "judgment", "gate": "none" },
@@ -357,27 +405,54 @@ Reuse CAI-4759 and CAI-4763 for the policy store and redemption. Preserve CAI-47
     { "task": "4.21", "ticket": "CAI-5997", "noPr": null, "dependsOn": ["4.7", "6.6"], "complexity": "judgment", "gate": "none" },
     { "task": "4.22", "ticket": "CAI-6558", "noPr": null, "dependsOn": ["4.18", "4.19", "4.20", "4.21", "4.25"], "complexity": "standard", "gate": "none" },
     { "task": "4.23", "ticket": "CAI-6553", "noPr": null, "dependsOn": ["4.17"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.24", "ticket": "CAI-5269", "noPr": null, "dependsOn": ["4.13", "4.17", "4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.24", "ticket": "CAI-5269", "noPr": null, "dependsOn": ["4.13", "4.17", "4.22", "10.1"], "complexity": "judgment", "gate": "none" },
     { "task": "4.25", "ticket": "CAI-6596", "noPr": null, "dependsOn": ["4.8", "4.9"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.27", "ticket": "CAI-6610", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.28", "ticket": "CAI-2483", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.29", "ticket": "CAI-5461", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.30", "ticket": "CAI-4852", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.31", "ticket": "CAI-4912", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.32", "ticket": "CAI-5815", "noPr": null, "dependsOn": ["10.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.33", "ticket": "CAI-2414", "noPr": "OPS", "dependsOn": ["4.28", "4.29"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.34", "ticket": "CAI-6633", "noPr": null, "dependsOn": ["10.2"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
-    { "task": "5.3", "ticket": null, "noPr": null, "dependsOn": ["3.1", "3.3", "5.2", "6.5"], "complexity": "judgment", "gate": null },
-    { "task": "5.4", "ticket": null, "noPr": null, "dependsOn": ["4.2", "5.3"], "complexity": "judgment", "gate": null },
+    { "task": "5.5", "ticket": "CAI-4382", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
     { "task": "6.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "6.2", "ticket": "CAI-4770", "noPr": null, "dependsOn": ["6.1"], "complexity": "judgment", "gate": null },
-    { "task": "6.3", "ticket": "CAI-4673", "noPr": null, "dependsOn": ["6.2"], "complexity": "judgment", "gate": null },
+    { "task": "6.3", "ticket": "CAI-4673", "noPr": null, "dependsOn": ["6.2", "10.2"], "complexity": "judgment", "gate": null },
     { "task": "6.3.1", "ticket": "CAI-5235", "noPr": null, "dependsOn": ["6.1"], "complexity": "judgment", "gate": null },
-    { "task": "6.4", "ticket": "CAI-4676", "noPr": null, "dependsOn": ["3.1", "6.6"], "complexity": "judgment", "gate": null },
-    { "task": "6.5", "ticket": "CAI-4678", "noPr": null, "dependsOn": ["3.3", "4.3", "6.4"], "complexity": "judgment", "gate": null },
+    { "task": "6.4", "ticket": "CAI-4676", "noPr": null, "dependsOn": ["4.21", "6.6"], "complexity": "judgment", "gate": null },
+    { "task": "6.5", "ticket": "CAI-4678", "noPr": null, "dependsOn": ["6.4"], "complexity": "standard", "gate": null },
     { "task": "6.6", "ticket": "CAI-5233", "noPr": null, "dependsOn": ["4.7", "4.12", "6.3.1"], "complexity": "judgment", "gate": null },
-    { "task": "7.1", "ticket": "CAI-5010", "noPr": null, "dependsOn": ["2.1", "5.2", "5.3", "6.5"], "complexity": "judgment", "gate": null },
+    { "task": "6.7", "ticket": "CAI-5996", "noPr": null, "dependsOn": ["6.6", "10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.8", "ticket": "CAI-6031", "noPr": null, "dependsOn": ["6.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.1", "ticket": "CAI-5010", "noPr": null, "dependsOn": ["2.1", "4.22", "7.18"], "complexity": "judgment", "gate": null },
     { "task": "7.2", "ticket": "CAI-5012", "noPr": null, "dependsOn": ["7.1"], "complexity": "judgment", "gate": null },
-    { "task": "7.3", "ticket": "CAI-5014", "noPr": null, "dependsOn": ["7.1", "7.2"], "complexity": "judgment", "gate": null },
-    { "task": "8.1", "ticket": null, "noPr": "OPS", "dependsOn": ["3.4", "4.4"], "complexity": "standard", "gate": null },
-    { "task": "8.2", "ticket": null, "noPr": "OPS", "dependsOn": ["3.4", "4.5"], "complexity": "standard", "gate": null },
-    { "task": "8.3", "ticket": null, "noPr": "OPS", "dependsOn": ["3.4", "5.3", "5.4"], "complexity": "judgment", "gate": null },
-    { "task": "8.4", "ticket": null, "noPr": "OPS", "dependsOn": ["3.4", "6.3", "6.5"], "complexity": "judgment", "gate": null }
+    { "task": "7.3", "ticket": "CAI-5014", "noPr": null, "dependsOn": ["7.1", "7.2", "7.4"], "complexity": "judgment", "gate": null },
+    { "task": "7.4", "ticket": "CAI-5015", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
+    { "task": "7.5", "ticket": "CAI-4482", "noPr": "OPS", "dependsOn": ["7.2", "7.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.6", "ticket": "CAI-4440", "noPr": null, "dependsOn": ["7.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.7", "ticket": "CAI-4524", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.8", "ticket": "CAI-4525", "noPr": null, "dependsOn": ["7.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.9", "ticket": "CAI-4465", "noPr": null, "dependsOn": ["9.2", "10.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.10", "ticket": "CAI-4373", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.11", "ticket": "CAI-4374", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.12", "ticket": "CAI-4376", "noPr": null, "dependsOn": ["7.20"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.13", "ticket": "CAI-4377", "noPr": null, "dependsOn": ["7.20"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.14", "ticket": "CAI-4378", "noPr": null, "dependsOn": ["7.20"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.15", "ticket": "CAI-4379", "noPr": null, "dependsOn": ["7.12", "7.13", "7.14"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.16", "ticket": "CAI-4380", "noPr": null, "dependsOn": ["7.15"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.17", "ticket": "CAI-4530", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "7.18", "ticket": "CAI-4532", "noPr": null, "dependsOn": ["7.17", "7.19"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.19", "ticket": "CAI-4531", "noPr": null, "dependsOn": ["7.17"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.20", "ticket": "CAI-4375", "noPr": null, "dependsOn": ["7.10", "7.11"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
+    { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.1", "ticket": null, "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "10.2", "ticket": null, "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

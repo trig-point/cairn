@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { claimsFromRoster, readFleet, stampCheck, ticketIndex } from "../src/tracked-work-owners.ts";
+import { claimsFromRoster, findOrchestrator, readFleet, stampCheck, ticketIndex } from "../src/tracked-work-owners.ts";
+import type { NotReportingMachine } from "@cairn/contract/tracked-work-page";
 import type { ItemEvidence } from "../src/tracked-work-state.ts";
-import { agent } from "./tracked-work-fleet-fixture.mts";
+import { agent, DEFAULT_NODE, restoredAgent } from "./tracked-work-fleet-fixture.mts";
 
 const m5: ReadonlySet<string> = new Set(["m5"]);
 const issue = (identifier: string, connectionId = "linear") => ({ issueRef: { connectionId, externalId: `${connectionId}-${identifier}` }, presence: "present", identifier });
@@ -132,4 +133,33 @@ void test("CAI-5641: a broken link above the orchestrator gives no orchestrator,
   const roster = [agent({ id: "boss", role: "orchestrator", parent: "gone" }), agent({ id: "builder", ticket: "CAI-1", parent: "boss" })];
   const claims = claimsFromRoster(roster, m5, ticketIndex([project(issue("CAI-1"))]));
   assert.deepEqual(claims.map(({ lane, orchestrator }) => [lane.agentId, orchestrator]), [["builder", null]]);
+});
+
+void test("CAI-5428: a named orchestrator is the one agent of that exact name on any machine, whatever its role, by its restored name after a restart", () => {
+  const fleet = (...roster: ReturnType<typeof agent>[]) => ({ roster, stamping: new Set([DEFAULT_NODE]), notReporting: new Map() });
+  const found = (...roster: ReturnType<typeof agent>[]) => {
+    const reading = findOrchestrator("providers-orch", fleet(...roster));
+    return reading.state === "running" ? reading.ref : reading.state;
+  };
+  const other = agent({ id: "other-orch", role: "orchestrator" });
+  assert.deepEqual(found(other, agent({ id: "providers-orch", node: "mini", role: "lane" })), { node: "mini", agentId: "providers-orch", name: "providers-orch" });
+  assert.deepEqual(found(other, restoredAgent({ id: "pane-4" }, "providers-orch")), { node: DEFAULT_NODE, agentId: "pane-4", name: "providers-orch" });
+  assert.equal(found(agent({ id: "providers-orch" }), restoredAgent({ id: "pane-4", node: "mini" }, "providers-orch")), "ambiguous");
+  assert.equal(found(other, agent({ id: "boss", label: "providers-orch" }), agent({ id: "Providers-orch" }), agent({ id: "providers-orch " })), "not-running", "a display name, another case and an outer space are other names");
+});
+
+void test("CAI-5428: a name with no match is unknown while the fleet is unread or a connected machine has no current roster, and not running once only offline machines are missing", () => {
+  const without = (...reasons: NotReportingMachine["reason"][]) =>
+    findOrchestrator("providers-orch", { roster: [agent({ id: "other" })], stamping: new Set([DEFAULT_NODE]), notReporting: new Map(reasons.map((reason) => [reason, { machine: reason, reason }])) }).state;
+  assert.equal(findOrchestrator("providers-orch", undefined).state, "unknown");
+  assert.deepEqual([without("roster-not-sent"), without("offline", "roster-stale")], ["unknown", "unknown"]);
+  assert.deepEqual([without(), without("offline", "never-connected", "connector-too-old", "host-not-set-up")], ["not-running", "not-running"]);
+});
+
+void test("CAI-5428: a lane's orchestrator that a restart left unnamed is labelled by its restored name", () => {
+  const lane = agent({ id: "builder", ticket: "CAI-1", parent: "boss" });
+  const boss = agent({ id: "boss", role: "orchestrator", label: "unnamed agent (boss)" });
+  const restored = { ...boss, message: { ...boss.message, restoredName: "providers-orch" } };
+  const [claim] = claimsFromRoster([restored, lane], new Set([DEFAULT_NODE]), ticketIndex([project(issue("CAI-1"))]));
+  assert.equal(claim?.orchestrator?.name, "providers-orch");
 });

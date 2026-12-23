@@ -41,13 +41,18 @@ export async function selectHostedBuild(requested: string | undefined, request: 
     if (reason) throw new Error(`${NO_BUILD}: build-${requested} (${reason})`);
     return { build: requested, skipped: [] };
   }
-  const releases = await read("releases?per_page=30") as ReleaseListing[], skipped: string[] = [];
-  for (const release of [...releases].sort((left, right) => right.created_at.localeCompare(left.created_at))) {
+  const releases: ReleaseListing[] = [], skipped: string[] = [];
+  for (let page = 1, last = false; !last; page++) {
+    const listed = await read(`releases?per_page=100&page=${page}`) as ReleaseListing[];
+    releases.push(...listed);
+    last = listed.length < 100;
+  }
+  for (const release of releases.sort((left, right) => right.created_at.localeCompare(left.created_at))) {
     const reason = disqualified(release) ?? await offMain(release.tag_name.slice(TAG_PREFIX.length));
     if (!reason) return { build: release.tag_name.slice(TAG_PREFIX.length), skipped };
     skipped.push(`${release.tag_name}: ${reason}`);
   }
-  throw new Error(`${NO_BUILD}: none of the newest ${releases.length} releases is a complete workflow build on main`);
+  throw new Error([`${NO_BUILD}: none of the ${releases.length} releases is a complete workflow build on main`, ...skipped.map(line => `Skipped ${line}`)].join("\n"));
 }
 
 if (isMainModule(process.argv[1], import.meta.url)) {

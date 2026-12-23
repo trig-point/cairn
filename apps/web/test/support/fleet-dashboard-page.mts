@@ -89,9 +89,9 @@ declare global {
     storyHovers?: StoryHovers;
     /** The real-size host behind tracked work, when the page was opened with `realSize`. */
     realSizeHost?: import("./tracked-work-real-size.mts").RealSizeHost;
-    /** While true, the tracked work host keeps a removal's reply until `releaseRemoval` runs. */
-    holdRemoval?: boolean;
-    releaseRemoval?: () => Promise<void>;
+    /** While true, the tracked work host keeps the reply to a removal or an orchestrator choice until `releaseReply` runs. */
+    holdReply?: boolean;
+    releaseReply?: () => Promise<void>;
   }
 }
 
@@ -107,6 +107,13 @@ export interface StoryAsks {
   readonly answered: () => number;
   /** Replaces the stored ask with the same id, for the next read of it. */
   readonly replace: (ask: OperatorAsk) => void;
+  /** Run, output and terminal frames the page sent; a test answers them with `receive`. */
+  readonly sent: Array<Record<string, unknown> & { type: string; requestId: string }>;
+  readonly receive: (frame: Record<string, unknown>) => Promise<void>;
+  /** How reads of one ask go from now on; "fail" also fails the reads held until now. */
+  readonly reads: (mode: "answer" | "hold" | "fail") => void;
+  /** Reads of one ask that were held or failed so far. */
+  readonly unanswered: () => number;
 }
 
 /** The page's definition and ticket sources, on a clock the test steps. */
@@ -324,6 +331,16 @@ export async function openDashboardPage(
       // A tracked initiative lists three projects, all at the tier it was added at.
       const tareProjects = ["tare-core", "tare-web", "tare-keel"];
       let tareTracked = false;
+      const orchestrators = new Map<string, string>();
+      const setOrchestrator = ({ requestId, itemId, name }: { requestId: string; itemId: string; name: string | null }) => {
+        if (name === null) orchestrators.delete(itemId);
+        else orchestrators.set(itemId, name);
+        return { type: "tracked-work.orchestrator.saved", requestId, itemId };
+      };
+      const withOrchestrator = (entry: TrackedWorkPage["rail"][number]) => {
+        const name = orchestrators.get(entry.itemId);
+        return name === undefined ? entry : { ...entry, orchestrator: null, namedOrchestrator: { name, state: "not-running" } };
+      };
       const registerInitiative = (requestId: string, externalId: string) => {
         if (externalId !== "a1b2c3d4e5f6") return { type: "error", requestId, code: "invalid-request", message: `unexpected initiative ${externalId}` };
         const created = !tareTracked;
@@ -346,12 +363,13 @@ export async function openDashboardPage(
           if (itemId === "tare") tareTracked = false;
           return { type: "tracked-work.removed", requestId: message.requestId, removed };
         }
+        if (message.type === "tracked-work.orchestrator.set") return setOrchestrator(message as unknown as Parameters<typeof setOrchestrator>[0]);
         const request = JSON.parse(message.request ?? "") as TrackedWorkPageRequest;
         const sample = trackedWorkSamplePage(request.project);
         const single = sample.rail.filter((entry) => tracked.has(entry.itemId));
         const grouped = tareTracked ? tareProjects.map((itemId) => ({ ...sample.rail[0]!, itemId, words: itemId, project: { name: `Tare ${itemId.slice(5)}`, url: sample.rail[0]!.project!.url.replace("tracker", itemId) }, tier: "now", initiative: { id: "tare", name: "Tare 1.0" } })) : [];
         const afterNow = single.findLastIndex((entry) => entry.tier === "now") + 1;
-        const rail = [...single.slice(0, afterNow), ...grouped, ...single.slice(afterNow)];
+        const rail = [...single.slice(0, afterNow), ...grouped, ...single.slice(afterNow)].map(withOrchestrator);
         const tooLarge = (request.project ?? rail[0]?.itemId) === "tracker";
         // Installer carries a keel, as a project with a Keel link does; Antigravity has none and its keel is not set up.
         const keel = { sections: [{ section: 1, title: "Build" }], criticalPath: ["1.1", "1.2"], tasks: [
@@ -367,7 +385,7 @@ export async function openDashboardPage(
         const message = JSON.parse(text) as { type: string; requestId: string; request?: string };
         const reply = answer(message);
         const deliver = () => harness.act(() => { bridge.receive(reply, JSON.stringify(reply)); });
-        if (message.type === "tracked-work.remove" && window.holdRemoval === true) window.releaseRemoval = deliver;
+        if ((message.type === "tracked-work.remove" || message.type === "tracked-work.orchestrator.set") && window.holdReply === true) window.releaseReply = deliver;
         else queueMicrotask(() => void deliver());
         return true;
       });
@@ -386,11 +404,19 @@ export async function openDashboardPage(
       bridge.connect("test-host", realSize === "paged");
       return bridge.reader;
     });
+    const sent: StoryAsks["sent"] = [];
+    const terminals = asks === null ? undefined : await import(`${harnessOrigin}/src/features/transport/terminals.ts`) as
+      typeof import("../../src/features/transport/terminals.ts");
+    const terminalBridge = terminals?.createTerminalTransport(text => { sent.push(JSON.parse(text) as StoryAsks["sent"][number]); return true; });
+    terminalBridge?.connect();
     const operatorAsks = asks === null ? undefined : await import(`${harnessOrigin}/src/features/transport/operator-asks.ts`).then(module => {
       let feed: StoryAskFeed = asks;
       let stored = answers ?? [];
       let details = askDetails;
       let answered = 0;
+      let reads: "answer" | "hold" | "fail" = "answer";
+      let unanswered = 0;
+      const held: string[] = [];
       const unreadAnswers = () => stored.filter(answer => answer.readAt === null).length;
       const answerResult = (operation: AskOperation): AskResult | undefined => {
         if (operation.action === "list-answers") {
@@ -404,7 +430,19 @@ export async function openDashboardPage(
         return opened === undefined ? undefined : { kind: "answer", link: null, answer: opened };
       };
       const bridge = (module as typeof import("../../src/features/transport/operator-asks.ts")).createOperatorAskTransport(payload => {
-        const { requestId, operation } = JSON.parse(payload) as OperatorAskRequestMessage;
+        const frame = JSON.parse(payload) as OperatorAskRequestMessage;
+        if (frame.type !== "operator.ask.request") {
+          sent.push(frame);
+          return true;
+        }
+        const { requestId, operation } = frame;
+        if (operation.action === "answer") sent.push(frame);
+        if (operation.action === "get" && reads !== "answer") {
+          unanswered += 1;
+          if (reads === "fail") queueMicrotask(() => void harness.act(() => { fail(requestId); }));
+          else held.push(requestId);
+          return true;
+        }
         const served = feed;
         const answerReply = answerResult(operation);
         queueMicrotask(() => {
@@ -417,9 +455,19 @@ export async function openDashboardPage(
         });
         return true;
       });
+      const fail = (requestId: string) => { bridge.receive({ type: "error", requestId, code: "internal", message: "Ask store unreadable" }); };
       bridge.connect();
       window.storyAsks = { set: (next) => { feed = next; }, disconnect: () => { bridge.disconnect(); }, answered: () => answered,
-        replace: (ask) => { details = details.map(kept => kept.id === ask.id ? ask : kept); } };
+        replace: (ask) => { details = details.map(kept => kept.id === ask.id ? ask : kept); },
+        sent, unanswered: () => unanswered,
+        reads: (mode) => {
+          reads = mode;
+          if (mode === "fail") void harness.act(() => { for (const requestId of held.splice(0)) fail(requestId); });
+        },
+        receive: (reply) => harness.act(() => {
+          const message = reply as unknown as Parameters<typeof bridge.receive>[0];
+          if (!bridge.receive(message)) terminalBridge?.receive(message);
+        }) };
       return bridge.client;
     });
     const rail = await import(`${harnessOrigin}/src/features/fleet/state/railGroupsStore.ts`) as
@@ -489,8 +537,9 @@ export async function openDashboardPage(
       return (children: ReactNode) => harness.createElement(popover.GlossaryProvider, { source: client.source },
         harness.createElement(ticketLink.TicketFactsProvider, { source: recorded }, children));
     })();
+    const terminalViews = await import(`${harnessOrigin}/src/shared/fleet/terminals.ts`) as typeof import("../../src/shared/fleet/terminals.ts");
     await harness.act(async () => {
-      const story = harness.createElement(
+      const page = harness.createElement(
         chat.ChatTranscriptProvider,
         { value: chatTransport },
         harness.createElement(RailGroupsContext.Provider, { value: railGroups }, harness.createPageStory(route, "allLive", {
@@ -505,6 +554,9 @@ export async function openDashboardPage(
           ...(keyboardTransport === undefined ? {} : { sendTransport: keyboardTransport }),
         })),
       );
+      // Outside the page story, so that a test which wraps the story in a provider of its own is not hidden by this one.
+      const story = terminalBridge === undefined ? page
+        : harness.createElement(terminalViews.TerminalProvider, { value: terminalBridge.client }, page);
       harness.createRoot(container).render(hoverProviders === undefined ? story : hoverProviders(story));
       await Promise.resolve();
     });

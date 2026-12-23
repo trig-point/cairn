@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test, { after, before } from "node:test";
-import { LINEAR_TICKET_PATH, LINEAR_WEB_ORIGIN, type LinearTicketRefusal } from "@cairn/contract";
+import {
+  GITHUB_COMMIT_PATH, GITHUB_PULL_REQUEST_PATH, GITHUB_WEB_ORIGIN, LINEAR_TICKET_PATH, LINEAR_WEB_ORIGIN,
+  type GitHubCommit, type GitHubLookupRefusal, type GitHubPullRequest, type LinearTicketRefusal,
+} from "@cairn/contract";
 import type { ReactNode } from "react";
 import { chromium, type Browser, type Page, type Route } from "playwright";
 
@@ -18,7 +21,7 @@ interface HarnessModules {
 }
 
 interface TicketHarness {
-  /** The ticket keys the page has asked for, recorded as each lookup starts. */
+  /** The ticket keys, pull requests and commits the page has asked for, recorded as each lookup starts. */
   readonly reads: string[];
   advance(milliseconds: number): Promise<void>;
   /** Renders the same message again without the agent's repository, as a new session does. */
@@ -64,10 +67,13 @@ async function mount(body: (page: Page, host: Host) => Promise<void>, text = MES
     const page = await context.newPage();
     const held: Route[] = [];
     let arrived: () => void = () => undefined;
-    await context.route(`**${LINEAR_TICKET_PATH}`, (route) => {
-      held.push(route);
-      arrived();
-    });
+    for (const path of [LINEAR_TICKET_PATH, GITHUB_PULL_REQUEST_PATH, GITHUB_COMMIT_PATH]) {
+      await context.route(`**${path}`, (route) => {
+        held.push(route);
+        arrived();
+      });
+    }
+    await context.route(`${GITHUB_WEB_ORIGIN}/**`, (route) => route.fulfill({ status: 200, contentType: "text/plain", body: "github" }));
     await context.route(`${LINEAR_WEB_ORIGIN}/**`, (route) => route.fulfill({ status: 200, contentType: "text/plain", body: "ticket" }));
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
     await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
@@ -88,7 +94,12 @@ async function mount(body: (page: Page, host: Host) => Promise<void>, text = MES
         },
       });
       const reads: string[] = [];
-      const recorded = { ...source, read: (key: string) => { reads.push(key); return source.read(key); } };
+      const recorded: typeof source = {
+        ...source,
+        read: (key) => { reads.push(key); return source.read(key); },
+        readPullRequest: (name, number) => { reads.push(`${name}#${String(number)}`); return source.readPullRequest(name, number); },
+        readCommit: (name, hash) => { reads.push(`${name}@${hash}`); return source.readCommit(name, hash); },
+      };
       const control = (name: string): HTMLButtonElement => {
         const button = document.createElement("button");
         button.dataset["testControl"] = name;
@@ -120,14 +131,14 @@ async function mount(body: (page: Page, host: Host) => Promise<void>, text = MES
         },
       };
     }, { origin: sharedWebTestServerUrl(), messageText: text, start: NOW, repository: githubRepo });
-    await page.locator("a[data-ticket-link]").first().waitFor();
+    await page.locator("a[aria-haspopup=dialog]").first().waitFor();
     await body(page, {
       async answer(reply, status = 200) {
         if (held.length === 0) {
           const ceiling = AbortSignal.timeout(WEB_TEST_HANG_CEILING_MS);
           await new Promise<void>((resolve, reject) => {
             arrived = resolve;
-            ceiling.addEventListener("abort", () => reject(new Error("no ticket lookup request reached the host")), { once: true });
+            ceiling.addEventListener("abort", () => reject(new Error("no lookup request reached the host")), { once: true });
           });
         }
         await held.shift()?.fulfill({ status, contentType: "application/json", body: JSON.stringify(reply) });
@@ -354,3 +365,299 @@ void test("on a touch screen a tap opens the compact box, sends one lookup and l
   await tab.waitForURL(ticketAddress("CAI-6476"));
   await tab.close();
 }));
+
+const GITHUB_MESSAGE = `Opened #157 with commit f373c26.\n\n[agent's own link](${GITHUB_WEB_ORIGIN}/example/repo/pull/158) is not looked up.`;
+const PULL_REQUEST_TITLE = "Show definitions only on terms, and make web addresses in code links";
+const pullRequest = (facts: Partial<GitHubPullRequest> = {}): GitHubPullRequest => ({
+  title: PULL_REQUEST_TITLE,
+  state: "open",
+  checks: { state: "running", counts: { passed: 11, failed: 0, skipped: 0, running: 1 } },
+  reviewDecision: "changes-requested",
+  ...facts,
+});
+const pullRequestReply = (facts?: Partial<GitHubPullRequest>) => ({ outcome: "read", pullRequest: pullRequest(facts), readAt: new Date(NOW - 20_000).toISOString() });
+const commitReply = (facts: Partial<GitHubCommit> = {}) => ({
+  outcome: "read",
+  commit: { firstLine: "Leave a short hash without a definition", author: "Sam Rivera", authoredAt: "2026-12-22T04:14:00Z", ...facts },
+  readAt: new Date(NOW - 20_000).toISOString(),
+});
+
+const pullRequestLink = (page: Page) => page.locator('a[data-pull-request-link="example/repo#157"]');
+const commitLink = (page: Page) => page.locator('a[data-commit-link="f373c26"]');
+const openBox = (page: Page) => page.locator("[role=dialog][data-state=open] [data-hover-box]");
+const openState = (page: Page, state: string) => page.locator(`[role=dialog][data-state=open] [data-hover-state="${state}"]`).waitFor();
+const openSize = (page: Page) => openBox(page).evaluate((element: HTMLElement) => [element.offsetWidth, element.offsetHeight]);
+
+async function rest(page: Page, target: ReturnType<typeof pullRequestLink>): Promise<void> {
+  await target.hover();
+  await advance(page, 250);
+}
+
+/** Answers the lookup and waits for text only its facts carry; an earlier answer's box already reads as fresh. */
+async function answerAndShow(page: Page, host: Host, reply: unknown, newText: string): Promise<void> {
+  await host.answer(reply);
+  await openBox(page).getByText(newText).first().waitFor();
+}
+
+async function leave(page: Page): Promise<void> {
+  await page.mouse.move(990, 690);
+  await advance(page, 150);
+  await page.locator("[role=dialog]").waitFor({ state: "detached" });
+}
+
+void test("an open pull request shows its title, state, checks and reviews in both boxes", () => mount(async (page, host) => {
+  await rest(page, pullRequestLink(page));
+  assert.deepEqual(await reads(page), ["example/repo#157"]);
+  assert.deepEqual(await openSize(page), [348, 208]);
+  await host.answer(pullRequestReply());
+  await openState(page, "fresh");
+  const detailed = await openBox(page).innerText();
+  assert.equal((await openBox(page).textContent())?.includes("example/repo#157"), true);
+  for (const expected of ["Open", "Changes requested", PULL_REQUEST_TITLE, "11 passed", "1 running", "0 failed", "20 sec ago"]) assert.ok(detailed.includes(expected), expected);
+  assert.equal(detailed.includes("skipped"), false);
+  assert.deepEqual(await openBox(page).locator("[data-check]").evaluateAll((pieces) => pieces.map((piece) => piece.getAttribute("data-check"))), [...Array<string>(11).fill("passed"), "running"]);
+  assert.deepEqual(await openSize(page), [348, 208]);
+  await leave(page);
+  await pullRequestLink(page).tap();
+  await answerAndShow(page, host, pullRequestReply({ title: `${PULL_REQUEST_TITLE}, tapped` }), ", tapped");
+  assert.equal(await openBox(page).getAttribute("data-hover-box"), "compact");
+  const compact = await openBox(page).innerText();
+  for (const expected of [PULL_REQUEST_TITLE, "Changes requested", "Open · 11 checks passed, 1 running", "Fetched 20 sec ago"]) assert.ok(compact.includes(expected), expected);
+  assert.equal(await page.locator("[data-hover-link]").textContent().then((row) => row?.includes("example/repo#157")), true);
+  assert.deepEqual(await openSize(page), [320, 142]);
+}, GITHUB_MESSAGE, "example/repo"));
+
+void test("what leads for a pull request follows its checks, then its review, and a closed or merged one leads with that", () => mount(async (page, host) => {
+  const counts = (passed: number, failed: number, running: number, skipped = 0) => ({ passed, failed, skipped, running });
+  const rows: ReadonlyArray<readonly [Partial<GitHubPullRequest>, string, string, number]> = [
+    [{ checks: { state: "failed", counts: counts(4, 2, 1) } }, "2 checks failed", "failure", 7],
+    [{ checks: { state: "failed" } }, "Checks failed", "failure", 0],
+    [{}, "Changes requested", "changes", 12],
+    [{ reviewDecision: "approved" }, "1 check running", "plain", 12],
+    [{ reviewDecision: "review-required", checks: { state: "running" } }, "Checks running", "plain", 0],
+    [{ reviewDecision: "review-required", checks: { state: "passed", counts: counts(3, 0, 0, 1) } }, "Review required", "plain", 4],
+    [{ reviewDecision: "approved", checks: { state: "passed" } }, "Approved", "plain", 0],
+    [{ reviewDecision: "none", checks: { state: "passed", counts: counts(200, 0, 0, 1) } }, "Checks passed", "plain", 60],
+    [{ reviewDecision: "none", checks: { state: "none" } }, "No checks", "plain", 0],
+    [{ reviewDecision: "none", checks: { state: "unknown" } }, "Checks not readable", "plain", 0],
+    [{ state: "merged", checks: { state: "failed", counts: counts(0, 100, 0) } }, "Merged", "plain", 60],
+    [{ state: "closed" }, "Closed", "plain", 12],
+  ];
+  for (const [facts, lead, tone, pieces] of rows) {
+    await rest(page, pullRequestLink(page));
+    await host.answer(pullRequestReply(facts));
+    const heading = openBox(page).locator("[data-hover-lead]");
+    await heading.getByText(lead, { exact: true }).waitFor();
+    assert.deepEqual([await heading.innerText(), await heading.getAttribute("data-hover-lead"), await openBox(page).locator("[data-check]").count()], [lead, tone, pieces]);
+    assert.deepEqual(await openSize(page), [348, 208], lead);
+    if (pieces === 60) assert.equal(await openBox(page).locator('[data-check="skipped"]').count(), lead === "Merged" ? 0 : 1, "a kind with any check keeps a piece");
+    await leave(page);
+  }
+}, GITHUB_MESSAGE, "example/repo"));
+
+void test("a commit shows the first line of its message, its author and date, in both boxes", () => mount(async (page, host) => {
+  await rest(page, commitLink(page));
+  assert.deepEqual(await reads(page), ["example/repo@f373c26"]);
+  await host.answer(commitReply());
+  await openState(page, "fresh");
+  const detailed = await openBox(page).innerText();
+  for (const expected of ["f373c26", "Leave a short hash without a definition", "Author", "Sam Rivera", "Dec 21, 11:14 PM ET", "20 sec ago"]) assert.ok(detailed.includes(expected), expected);
+  assert.deepEqual(await openSize(page), [348, 187]);
+  await leave(page);
+  await rest(page, commitLink(page));
+  await host.answer(commitReply({ firstLine: "", author: null }));
+  await openBox(page).getByText("No message").waitFor();
+  assert.equal((await openBox(page).innerText()).includes("Author"), false);
+  assert.deepEqual(await openSize(page), [348, 187]);
+  await leave(page);
+  await commitLink(page).tap();
+  await answerAndShow(page, host, commitReply(), "Sam Rivera");
+  const compact = await openBox(page).innerText();
+  for (const expected of ["Leave a short hash without a definition", "Sam Rivera", "Dec 21, 11:14 PM ET", "f373c26"]) assert.ok(compact.includes(expected), expected);
+  assert.deepEqual(await openSize(page), [320, 142]);
+}, GITHUB_MESSAGE, "example/repo"));
+
+void test("a refused GitHub lookup says why, and only one that leaves nothing to read drops the earlier facts", () => mount(async (page, host) => {
+  const words: ReadonlyArray<readonly [GitHubLookupRefusal, string, boolean]> = [
+    ["unavailable", "GitHub lookup is not available", false],
+    ["quota", "The GitHub limit is used up", false],
+    ["failed", "GitHub did not answer", false],
+    ["not-connected", "Cairn does not know this repository", true],
+    ["no-access", "No access to this repository", true],
+    ["not-found", "GitHub does not have this pull request", true],
+  ];
+  for (const [reason, expected] of words) {
+    await rest(page, pullRequestLink(page));
+    await host.answer({ outcome: "refused", reason });
+    await openState(page, "refused");
+    assert.equal((await openBox(page).getByRole("status").innerText()).trim(), expected);
+    await leave(page);
+  }
+  for (const [reason, , drops] of words) {
+    await rest(page, pullRequestLink(page));
+    await answerAndShow(page, host, pullRequestReply({ title: `${PULL_REQUEST_TITLE}, before ${reason}` }), `before ${reason}`);
+    await leave(page);
+    await rest(page, pullRequestLink(page));
+    await host.answer({ outcome: "refused", reason });
+    await openState(page, drops ? "refused" : "stale");
+    assert.equal((await openBox(page).innerText()).includes(PULL_REQUEST_TITLE), !drops, reason);
+    await leave(page);
+  }
+  await rest(page, commitLink(page));
+  await host.answer({ outcome: "refused", reason: "not-found" });
+  await openState(page, "refused");
+  assert.equal((await openBox(page).getByRole("status").innerText()).trim(), "GitHub does not have this commit");
+}, GITHUB_MESSAGE, "example/repo"));
+
+void test("an offline pull request or commit lookup says so and both links still open", () => mount(async (page, host) => {
+  const own = page.locator(`a[href="${GITHUB_WEB_ORIGIN}/example/repo/pull/158"]`);
+  assert.equal(await own.getAttribute("aria-haspopup"), null);
+  for (const [target, address] of [[pullRequestLink(page), "example/repo/pull/157"], [commitLink(page), "example/repo/commit/f373c26"]] as const) {
+    await rest(page, target);
+    await host.answer({}, 503);
+    await openState(page, "offline");
+    assert.equal((await openBox(page).getByRole("status").innerText()).trim(), "The lookup failed");
+    const opened = page.context().waitForEvent("page");
+    await target.click();
+    const tab = await opened;
+    await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/${address}`);
+    await tab.close();
+    await leave(page);
+  }
+}, GITHUB_MESSAGE, "example/repo"));
+
+const setZoom = (page: Page, zoom: number) => page.evaluate((value) => document.documentElement.style.setProperty("--ui-zoom", String(value)), zoom);
+
+/** The open box's lines of text that an element's edge cuts through, and clamped text given less than its lines. */
+const cutLines = (page: Page) => openBox(page).evaluate((root: HTMLElement) => {
+  const cut: string[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    for (const line of range.getClientRects()) {
+      for (let up = node.parentElement; up !== null && up !== root.parentElement; up = up.parentElement) {
+        if (getComputedStyle(up).overflow === "visible") continue;
+        const { bottom } = up.getBoundingClientRect();
+        if (line.top < bottom - 1 && line.bottom > bottom + 1.5) cut.push(`${node.textContent ?? ""} (${getComputedStyle(node.parentElement!).fontFamily}: line ${line.top}-${line.bottom}, edge ${bottom})`);
+      }
+    }
+  }
+  for (const clamp of root.querySelectorAll<HTMLElement>("[class*=line-clamp]")) {
+    const range = document.createRange();
+    range.selectNodeContents(clamp);
+    const lines = [...range.getClientRects()];
+    const shown = lines.filter((line) => line.bottom <= clamp.getBoundingClientRect().bottom + 1.5).length;
+    if (shown < Math.min(lines.length, 2)) cut.push(`${String(shown)} of ${String(lines.length)} lines: ${clamp.textContent ?? ""}`);
+  }
+  return cut;
+});
+
+const LONG_MESSAGE = "Keep every page of a long ordered list in one place, and say which page is missing when one of them cannot be read";
+
+/** A second font whose letters need more room than the usual ones: its box is one and a half times its size. */
+async function useTallFont(page: Page, width = 100): Promise<void> {
+  await page.addStyleTag({ content: `@font-face { font-family: tall; src: local("DejaVu Sans"), local("Liberation Sans"), local("Arial"); ascent-override: 115%; descent-override: 35%; size-adjust: ${String(width)}%; } :root { --font-sans: tall !important; } body { font-family: tall !important; }` });
+  assert.equal(await page.evaluate(async () => (await document.fonts.load("16px tall")).length), 1);
+}
+
+void test("a long commit message with an author shows two whole lines in both boxes, at every zoom", () => mount(async (page, host) => {
+  for (const [font, zoom] of [["usual", 1], ["usual", 1.25], ["usual", 1.5], ["tall", 1], ["tall", 1.25], ["tall", 1.5]] as const) {
+    if (font === "tall" && zoom === 1) await useTallFont(page);
+    await setZoom(page, zoom);
+    await rest(page, commitLink(page));
+    await answerAndShow(page, host, commitReply({ firstLine: `${LONG_MESSAGE} (${font} ${zoom} detailed)` }), `(${font} ${zoom} detailed)`);
+    assert.deepEqual(await cutLines(page), [], `detailed, ${font} font at ${zoom}`);
+    await leave(page);
+    await commitLink(page).tap();
+    await answerAndShow(page, host, commitReply({ firstLine: `${LONG_MESSAGE} (${font} ${zoom} compact)` }), `(${font} ${zoom} compact)`);
+    assert.deepEqual(await cutLines(page), [], `compact, ${font} font at ${zoom}`);
+    await page.mouse.click(990, 690);
+    await page.locator("[role=dialog]").waitFor({ state: "detached" });
+  }
+}, GITHUB_MESSAGE, "example/repo"));
+
+const compactDetails = (page: Page) => openBox(page).locator("[data-hover-details]").textContent();
+
+void test("the compact box gives a pull request's state, then its review, then its checks", () => mount(async (page, host) => {
+  await pullRequestLink(page).tap();
+  await host.answer(pullRequestReply({ state: "draft", checks: { state: "failed", counts: { passed: 4, failed: 2, skipped: 0, running: 0 } } }));
+  await openState(page, "fresh");
+  assert.equal(await compactDetails(page), "Draft · Changes requested · 4 passed");
+}, GITHUB_MESSAGE, "example/repo"));
+
+void test("a pull request without a review decision never says that nobody reviewed it", () => mount(async (page, host) => {
+  for (const state of ["open", "merged", "closed"] as const) {
+    await rest(page, pullRequestLink(page));
+    await answerAndShow(page, host, pullRequestReply({ title: `${state} detailed`, state, reviewDecision: "none", checks: { state: "none" } }), `${state} detailed`);
+    const detailed = await openBox(page).innerText();
+    assert.equal(detailed.includes("No review decision"), true, state);
+    assert.equal(detailed.split("No checks").length, 2, "the words stand once");
+    await leave(page);
+    await pullRequestLink(page).tap();
+    await answerAndShow(page, host, pullRequestReply({ title: `${state} compact`, state, reviewDecision: "none", checks: { state: "none" } }), `${state} compact`);
+    assert.doesNotMatch(await openBox(page).innerText(), /review/iu, state);
+    await page.mouse.click(990, 690);
+    await page.locator("[role=dialog]").waitFor({ state: "detached" });
+  }
+}, GITHUB_MESSAGE, "example/repo"));
+
+/** What is missing from the compact box's bottom row, leaves the box, or is cut there though it has to stay whole. */
+const rowFaults = (page: Page) => page.locator("[data-hover-link]").evaluate((row: HTMLElement) => {
+  const faults: string[] = [];
+  const { right: edge, bottom } = row.closest("[data-hover-box]")!.getBoundingClientRect();
+  if (row.querySelector("[data-hover-age]") === null) faults.push("the age is missing");
+  const [name, number] = row.querySelectorAll<HTMLElement>("span.underline");
+  for (const element of row.querySelectorAll<HTMLElement>("span, [data-hover-age]")) {
+    if (element.getBoundingClientRect().right > Math.min(edge, row.getBoundingClientRect().right) + 0.5) faults.push(`outside: ${element.textContent}`);
+    if (element.getBoundingClientRect().bottom > bottom + 0.5) faults.push(`below the box: ${element.textContent}`);
+    if (element !== name && element.scrollWidth > element.clientWidth) faults.push(`cut: ${element.textContent}`);
+  }
+  if (number?.textContent !== "#157") faults.push("no number");
+  if ((name?.clientWidth ?? 0) < 24) faults.push("the repository is gone");
+  return faults;
+});
+
+const LONG_REPOSITORY = "example/a-repository-with-a-very-long-name-indeed";
+
+void test("a long repository is cut before the pull request's number", () => mount(async (page, host) => {
+  const link = page.locator(`a[data-pull-request-link="${LONG_REPOSITORY}#157"]`);
+  await link.tap();
+  await host.answer(pullRequestReply());
+  await openState(page, "fresh");
+  await page.mouse.click(990, 690);
+  await page.locator("[role=dialog]").waitFor({ state: "detached" });
+  await advance(page, 59 * 60_000);
+  await link.tap();
+  await host.answer({ outcome: "refused", reason: "failed" });
+  await openState(page, "stale");
+  const parts = await page.locator("[data-hover-link]").evaluate((row: HTMLElement) => {
+    const whole = (text: string) => [...row.querySelectorAll("span")].find((span) => span.textContent === text);
+    const number = whole("#157");
+    const name = row.querySelector<HTMLElement>("span.underline") ?? undefined;
+    return number === undefined || name === undefined ? undefined : {
+      numberWhole: number.scrollWidth <= number.clientWidth && number.getBoundingClientRect().right <= row.getBoundingClientRect().right,
+      nameCut: name.scrollWidth > name.clientWidth,
+    };
+  });
+  assert.deepEqual(parts, { numberWhole: true, nameCut: true });
+  // A truncated element clips below its own edge, which is where an underline is drawn.
+  const underlineRoom = await page.locator("[data-hover-link] span.underline").evaluateAll((spans) => spans.map((span) => {
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    return span.getBoundingClientRect().bottom - range.getBoundingClientRect().bottom >= 1.5;
+  }));
+  assert.deepEqual(underlineRoom, [true, true], "the underline under both parts of the link is drawn");
+  for (const zoom of [1, 1.25, 1.5]) {
+    await setZoom(page, zoom);
+    assert.deepEqual(await rowFaults(page), [], `at ${zoom}`);
+  }
+  await page.setViewportSize({ width: 320, height: 700 });
+  for (const zoom of [1, 1.25, 1.5]) {
+    await setZoom(page, zoom);
+    assert.deepEqual(await rowFaults(page), [], `320 px wide at ${zoom}`);
+  }
+  // A font this much wider leaves the age wider than the row.
+  await useTallFont(page, 135);
+  assert.deepEqual(await rowFaults(page), [], "320 px wide, a wider font, at 1.5");
+}, GITHUB_MESSAGE, LONG_REPOSITORY));

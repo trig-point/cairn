@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
 import { randomBytes } from "node:crypto";
 import { userInfo } from "node:os";
-import { configSchema, readMachineName, readReleaseBuild, type CairnConfig } from "@cairn/contract/config";
+import { configSchema, MODEL_BALANCER_IDS, readMachineName, readReleaseBuild, type CairnConfig, type ModelBalancerId } from "@cairn/contract/config";
 import { ConfigPublicationError, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { effectiveMemberConfigText, parseEffectiveMemberConfigText, renderMemberConfig } from "./member-config-render.ts";
 import { MEMBER_INSTALL_SERVICE_PREFIX, MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS, InstallInputError, resolveMemberInstallPaths } from "@cairn/contract/install-config";
@@ -775,7 +775,7 @@ async function installMemberBalancers(context: ResolvedMemberContext, plan: Memb
     platform: context.platform,
     receipt: receiptSite(context.environment, context.platform, "model-gateway"),
     record: plan.record,
-    balancers: Object.keys(plan.config.connector!.modelGateway!).filter((kind): kind is "claude" | "codex" => kind === "claude" || kind === "codex"),
+    balancers: Object.keys(plan.config.connector!.modelGateway!).filter((kind): kind is ModelBalancerId => (MODEL_BALANCER_IDS as readonly string[]).includes(kind)),
     persist: () => writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations),
     print: context.print ?? (() => undefined),
     clock: context.clock ?? admissionClock,
