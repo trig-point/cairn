@@ -19,6 +19,7 @@ export const DEFAULT_NODE = agent({ id: "any" }).nodeId;
 /** The row a Herdr restart leaves: no name, and the one Cairn remembered. */
 export function restoredAgent(lane: Lane, restoredName: string): AttributedAgentStateMessage {
   const row = agent({ ...lane, label: `unnamed agent (${lane.id})` });
-  const { agentName: _cleared, ...message } = row.message as typeof row.message & { agentName?: string };
-  return { ...row, message: { ...message, restoredName } };
+  const message = { ...row.message, restoredName };
+  delete message.agentName;
+  return { ...row, message };
 }
