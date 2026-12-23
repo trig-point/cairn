@@ -1530,15 +1530,21 @@
       "arguments": "launch",
       "reason": "codexAppServerFromConfig: a parameter reaches CodexAppServer"
     },
+    "packages/connector/src/uplink/codex-lb-usage.ts#createCodexLbUsageReader": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createCodexLbUsageReader: a parameter reaches a PowerShell launch"
+    },
     "packages/connector/src/uplink/teamclaude-usage.ts#openTeamClaudeUsage": {
       "value": [
         ""
       ],
-      "result": [
-        "isCurrent"
-      ],
+      "result": [],
       "arguments": "launch",
-      "reason": "openTeamClaudeUsage: hands out a PowerShell value; a parameter reaches readPrivateClientKey"
+      "reason": "openTeamClaudeUsage: a parameter reaches a PowerShell launch"
     },
     "packages/connector/src/windows-gh-launcher.ts#installWindowsGitHubLauncher": {
       "value": [
@@ -3015,8 +3021,8 @@
       "reason": "codexAppServerFromConfig in createCodexAppServer"
     },
     "packages/connector/src/bin.ts": {
-      "count": 48,
-      "reason": "AgentCliPresenceProbe in buildConnector; agentSignedOut in probeAgentSignedOut; buildConnector in closeOperationStore; buildConnector in runConnector (2); canonicalPublicationReporter in buildConnector; claudeSessionStatusReaderFor in buildConnector; closeOperationStore in operationStoreClose; codexCatalogRunner in buildConnector; codexMcpRegistrationReader in corpusMcpFlags; createCodexAppServer in buildConnector; createCodexAppServer in runConnector; createCodexAppServer in startCodexThreadServer; createWindowsAgentCliResolver in providedPathCopies; createWindowsAgentCliResolver in serviceWindowsHarness; FleetConnector in buildConnector (3); FleetConnector in closeOperationStore; installGitHubLaneCommands in buildConnector; LaunchModelProbe in buildConnector; manageCodexProfile in verifySpawnProfile; nodeLockProvider in buildConnector (2); nodeLockProvider in runConnector; nodeLockProvider in startConnector; openTeamClaudeUsage in buildConnector; powershellPrivacy in buildConnector; prepareConnectorLocalListeners in runConnector; PublicationJobReader in buildConnector; readAgentSignIn in buildConnector; readAgentVersion in readServiceVersion; readAgentVersion in readVersion; readPosixProcessStartedAtMs in buildConnector; readServiceVersion in buildConnector; readWindowsProcessStartedAtMs in buildConnector; reconcileCodexHookRuntime in reconcileCodexHook; recordConnectorProcess in buildConnector; restartConnector in runCli; runConnector in runCli; runConnector in startConnector; scheduledGitFetch in runCli; securePrivateDirectory in createPrivateDirectory; serviceWindowsHarness in buildConnector; startLocalReviewHistoryListener in runConnector; stopUnsupervisedConnector in nodeLockProvider; systemCollectorDependencies in canonicalPublicationReporter; withSharedPowerShell in module scope"
+      "count": 49,
+      "reason": "AgentCliPresenceProbe in buildConnector; agentSignedOut in probeAgentSignedOut; buildConnector in closeOperationStore; buildConnector in runConnector (2); canonicalPublicationReporter in buildConnector; claudeSessionStatusReaderFor in buildConnector; closeOperationStore in operationStoreClose; codexCatalogRunner in buildConnector; codexMcpRegistrationReader in corpusMcpFlags; createCodexAppServer in buildConnector; createCodexAppServer in runConnector; createCodexAppServer in startCodexThreadServer; createCodexLbUsageReader in buildConnector; createWindowsAgentCliResolver in providedPathCopies; createWindowsAgentCliResolver in serviceWindowsHarness; FleetConnector in buildConnector (3); FleetConnector in closeOperationStore; installGitHubLaneCommands in buildConnector; LaunchModelProbe in buildConnector; manageCodexProfile in verifySpawnProfile; nodeLockProvider in buildConnector (2); nodeLockProvider in runConnector; nodeLockProvider in startConnector; openTeamClaudeUsage in buildConnector; powershellPrivacy in buildConnector; prepareConnectorLocalListeners in runConnector; PublicationJobReader in buildConnector; readAgentSignIn in buildConnector; readAgentVersion in readServiceVersion; readAgentVersion in readVersion; readPosixProcessStartedAtMs in buildConnector; readServiceVersion in buildConnector; readWindowsProcessStartedAtMs in buildConnector; reconcileCodexHookRuntime in reconcileCodexHook; recordConnectorProcess in buildConnector; restartConnector in runCli; runConnector in runCli; runConnector in startConnector; scheduledGitFetch in runCli; securePrivateDirectory in createPrivateDirectory; serviceWindowsHarness in buildConnector; startLocalReviewHistoryListener in runConnector; stopUnsupervisedConnector in nodeLockProvider; systemCollectorDependencies in canonicalPublicationReporter; withSharedPowerShell in module scope"
     },
     "packages/connector/src/claude-session-status.ts": {
       "count": 3,
@@ -3106,9 +3112,13 @@
       "count": 4,
       "reason": "CodexAppServer in codexAppServerFromConfig; createAgentCliResolver in #lookupCodex (2); runResolvedAgentCli in #spawnResolvedAppServer"
     },
+    "packages/connector/src/uplink/codex-lb-usage.ts": {
+      "count": 2,
+      "reason": "readPrivateClientKey in createCodexLbUsageReader (2)"
+    },
     "packages/connector/src/uplink/teamclaude-usage.ts": {
-      "count": 5,
-      "reason": "isCurrent in openTeamClaudeUsage; isCurrent in read; readPrivateClientKey in isCurrent; readPrivateClientKey in openTeamClaudeUsage (2)"
+      "count": 2,
+      "reason": "readPrivateClientKey in openTeamClaudeUsage (2)"
     },
     "packages/connector/src/windows-gh-launcher.ts": {
       "count": 1,

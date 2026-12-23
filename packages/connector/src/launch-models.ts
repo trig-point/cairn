@@ -99,7 +99,6 @@ export type CodexCatalogRunnerOptions = Readonly<{
   resolveCli?: (command: string) => Promise<AgentCliResolution>;
   spawnProbe?: SpawnProbe;
   stopWindowsTree?: StopWindowsTree;
-  geminiGateway?: boolean;
   signal?: AbortSignal;
   /** Set only by the presence refresh and the harness probe, which share Windows lookups with each other. */
   shareLookup?: boolean;
@@ -388,9 +387,6 @@ function nativeAgentCommandRunner(
   options: CodexCatalogRunnerOptions,
   bounds?: { sharedDeadline: true },
 ): () => Promise<BoundedRun> {
-  if (kind === "gemini" && options.geminiGateway === true) {
-    return () => Promise.resolve({ kind: "spawn-error", code: undefined, message: "Gemini gateway CLI helper unavailable" });
-  }
   const platform = options.platform ?? process.platform;
   const baseEnv = options.env ?? process.env;
   return async () => {
@@ -541,7 +537,6 @@ export class AgentCliPresenceProbe {
   }
 
   public async probe(kind: SupportedAgentKind): Promise<"present" | "missing" | undefined> {
-    if (kind === "gemini" && this.#options.geminiGateway === true) return undefined;
     if (kind !== "muse" && kind !== "gemini" && !this.#installed.includes(kind)) return "missing";
     return await this.#probe(kind, this.#options);
   }
@@ -553,7 +548,7 @@ export class AgentCliPresenceProbe {
   }
 
   public async refresh(): Promise<void> {
-    const optional = this.#options.geminiGateway === true ? ["muse"] as const : ["muse", "gemini"] as const;
+    const optional = ["muse", "gemini"] as const;
     this.#inFlight ??= Promise.all([...this.#installed, ...optional]
       .filter((kind) => this.#readings[kind] === undefined).map((kind) => this.#probe(kind, { ...this.#options, shareLookup: true })))
       .then(() => undefined).finally(() => { this.#inFlight = undefined; });

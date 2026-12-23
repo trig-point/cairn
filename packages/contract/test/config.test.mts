@@ -1279,7 +1279,7 @@ void test("yo adapter accepts either key and enforces role, relay URL and port c
   assert.equal(configSchema.safeParse(input).success, false);
 });
 
-const usageCodex = { port: 19455, viewerCredentialPath: join(tmpdir(), "viewer.json"), approvedDisplayLabels: ["Work"] };
+const usageCodex = { port: 19455, guestPasswordPath: join(tmpdir(), "guest.json") };
 
 function assertGeminiPortCollision(overrides: Partial<NonNullable<CairnConfigInput["connector"]>>, path: string[]): void {
   const input = withModelGateway(VALID_MODEL_GATEWAY);
@@ -1348,16 +1348,15 @@ void test("usage readers reject every relay client port and reuse the key only o
 void test("usage config errors name missing and malformed keys", () => {
   const input = validConfigInput();
   const raw = { ...input, sidecar: { ...input.sidecar, providerUsage: { claude: { mode: "explicit" }, codex: { mode: "other" } } },
-    connector: { ...input.connector, providerUsage: { claude: { keyPath: "relative" }, codex: { port: 0, approvedDisplayLabels: ["unsafe@label", "\u202e", "\ud800"] } } } };
+    connector: { ...input.connector, providerUsage: { claude: { keyPath: "relative" }, codex: { port: 0 } } } };
   assert.throws(() => configModule.parseExistingConfig(JSON.stringify(raw), "usage-fixture.json"), (error: unknown) => {
     assert.ok(error instanceof ConfigResolutionError);
     assert.match(error.message, /usage-fixture\.json.*missing required keys:.*; invalid keys:/u);
     assert.deepEqual(error.issues.map(({ path }) => path).sort(), ["connector.providerUsage.claude.keyPath", "connector.providerUsage.claude.port",
-      ...[0, 1, 2].map((index) => `connector.providerUsage.codex.approvedDisplayLabels.${index}`), "connector.providerUsage.codex.port",
-      "connector.providerUsage.codex.viewerCredentialPath", "sidecar.providerUsage.claude.nodeId", "sidecar.providerUsage.codex.mode"]);
+      "connector.providerUsage.codex.guestPasswordPath", "connector.providerUsage.codex.port", "sidecar.providerUsage.claude.nodeId", "sidecar.providerUsage.codex.mode"]);
     return true;
   });
-  for (const malformed of [{ port: undefined }, { approvedDisplayLabels: undefined }, { viewerCredentialPath: "relative" }]) {
+  for (const malformed of [{ port: undefined }, { guestPasswordPath: undefined }, { guestPasswordPath: "relative" }, { approvedDisplayLabels: [] }]) {
     assert.equal(configSchema.safeParse({ ...input, connector: { ...input.connector, providerUsage: { codex: { ...usageCodex, ...malformed } } } }).success, false);
   }
 });

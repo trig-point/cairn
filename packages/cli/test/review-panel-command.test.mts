@@ -11,16 +11,17 @@ import { connect, createServer, type AddressInfo } from "node:net";
 import { deflateSync } from "node:zlib";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
-import { approachVerdict, classifyCompletedReview, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
+import { approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
   refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
-import { buildPanelEnvelope, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
+import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "../src/review-panel/run-state.ts";
+import { gitIn } from "./support/backup-sandbox.mts";
 
 const posix = { skip: process.platform !== "darwin" && process.platform !== "linux" };
 const fixtureBirth = "fixture-process";
@@ -182,11 +183,92 @@ void test("approach publishes artifacts before recording success", posix, async 
   const manifest = readReviewRunManifest(runDir);
   assert.equal(manifest.kind, "ok");
   assert.equal(manifest.manifest.status, "completed");
+  assert.equal(manifest.manifest.completedReviews, 0);
   const artifact = join(runDir, "muse-wonder.md");
   const digest = createHash("sha256").update(readFileSync(artifact)).digest("hex");
   const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost(undefined, () => "replacement-owner")) };
   assert.equal(await runReviewPanelCommand(command, output, execution), 2);
   assert.equal(createHash("sha256").update(readFileSync(artifact)).digest("hex"), digest);
+});
+
+// The handoff files the credential owner publishes: the header, and a receipt that stamps it and its folder.
+function writeGatewayHeader(scratch: string, baseUrl: string): string {
+  const folder = mkdtempSync(join(scratch, "seat-"));
+  const header = join(folder, "authorization.header");
+  writeFileSync(header, "Authorization: Bearer fixture-only\n", { mode: 0o600 });
+  const file = statSync(header, { bigint: true });
+  const directory = statSync(folder, { bigint: true });
+  const issuedAt = Date.now();
+  writeFileSync(join(folder, "route.json"), JSON.stringify({ version: 1, kind: "gateway",
+    endpoint: credentialEndpoint("gateway", baseUrl).href, boot: currentCredentialBoot(), issuedAt, expiresAt: issuedAt + 60_000,
+    header: [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":"), directory: [directory.dev, directory.ino].join(":") }),
+  { mode: 0o600 });
+  return header;
+}
+
+void test("a run whose only seat ends with an unverified exit records no count", () => {
+  const stopped = { status: "harness_error", reason: "Seat exit unverified" } as const;
+  const reviewed = classifyCompletedReview("The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP", null);
+  const unknown = { counted: stopped, unverified: true };
+  assert.deepEqual([recordedReviewCount([unknown]), recordedReviewCount([unknown, { counted: reviewed, unverified: false }]),
+    recordedReviewCount([{ counted: stopped, unverified: false }])], [undefined, 1, 0]);
+});
+
+void test("a run records each seat that finished a review, also one whose result a moved checkout discarded", posix, async context => {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "checkout");
+  mkdirSync(repo);
+  const commit = () => gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "change"]);
+  gitIn(repo, ["init", "-q"]);
+  commit();
+  gitIn(repo, ["update-ref", "refs/remotes/fixture/main", "HEAD"]);
+  let moveHead = false;
+  let answer = "";
+  const server = createHttpServer((request, response) => {
+    void text(request).then(body => {
+      const { model } = JSON.parse(body) as { model: string };
+      if (moveHead) commit();
+      response.setHeader("content-type", "text/event-stream");
+      response.end([
+        { model, choices: [{ index: 0, delta: { role: "assistant", content: answer }, finish_reason: null }] },
+        { model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+        { model, choices: [], usage: { prompt_tokens: 5, completion_tokens: 3 } },
+      ].map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n");
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+  const prior = { url: process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, file: process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE };
+  context.after(() => {
+    if (prior.url === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL; else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = prior.url;
+    if (prior.file === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE; else process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = prior.file;
+  });
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = baseUrl;
+  const review = "The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP";
+  const panel = (id: string) => ["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "fixture", "--include", "qwen3.8"];
+  const approach = (id: string) => [...approachArgs(prompt, id).slice(0, -1), "qwen3.8"];
+  const rows = [
+    { id: "panel-kept", args: panel, reply: review, moved: false },
+    { id: "panel-discarded", args: panel, reply: review, moved: true },
+    { id: "approach-kept", args: approach, reply: "APPROVE", moved: false },
+  ];
+  const recorded: unknown[] = [];
+  for (const row of rows) {
+    moveHead = row.moved;
+    answer = row.reply;
+    process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = writeGatewayHeader(scratch, baseUrl);
+    const output: string[] = [];
+    await runReviewPanelCommand(row.args(row.id), line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+    const manifest = readReviewRunManifest(join(resolveReviewRunsRoot(), row.id));
+    assert.equal(manifest.kind, "ok");
+    const { seats } = JSON.parse(output[0]!) as { seats: { outcome?: { status: string }; exitCode?: number }[] };
+    recorded.push([row.id, seats[0]!.outcome?.status ?? seats[0]!.exitCode, manifest.manifest.completedReviews]);
+  }
+  assert.deepEqual(recorded, [["panel-kept", "reviewed", 1], ["panel-discarded", "config_error", 1], ["approach-kept", 0, 1]]);
 });
 
 void test("a start that admission refuses has still removed an ended panel's seat folder", async context => {
@@ -295,6 +377,21 @@ void test("counts a substantive review and excludes a verdict-only reply", () =>
   assert.equal(classifyCompletedReview("The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP", null).status, "reviewed");
 });
 
+void test("only a seat that returned a complete review with a verdict counts", () => {
+  const review = "The guard preserves the installed receipt on an invalid deployment.";
+  const outcomes = [
+    classifyCompletedReview(`${review}\nVERDICT: SHIP`, null),
+    classifyCompletedReview(`${review}\nVERDICT: HOLD`, null),
+    classifyCompletedReview(review, null),
+    classifyCompletedReview("VERDICT: SHIP", null),
+    { status: "config_error", reason: "build the committed view", usage: null },
+    { status: "no_output", reason: "Review budget expired", usage: null },
+    { status: "unavailable", reason: "CLI subscription login unavailable" },
+    { status: "harness_error", reason: "Seat could not complete" },
+  ] as const;
+  assert.equal(countCompleteReviews(outcomes.map(outcome => ({ outcome }))), 2);
+});
+
 void test("writes a complete failed census under private run and sidecar parents", posix, async (context) => {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-review-command-"));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -337,6 +434,7 @@ void test("writes a complete failed census under private run and sidecar parents
   const manifest = readReviewRunManifest(join(root, runId!));
   assert.equal(manifest.kind, "ok");
   assert.equal(manifest.manifest.status, "failed");
+  assert.equal(manifest.manifest.completedReviews, 0);
   assert.deepEqual(manifest.manifest.selectedSeatIds, envelope.selectedSeatIds);
   assert.equal(envelope.sidecarRunDir, join(sidecarRoot, runId!));
   for (const seat of envelope.seats) {

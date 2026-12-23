@@ -2365,8 +2365,10 @@ void test("corpus MCP paths named through the release link are read from the con
 
 void test("Gemini gateway refuses to construct an inherited-environment ACP client", async () => {
   const diagnostics = () => assert.fail("Gateway ACP must refuse before initializing");
-  await assert.rejects(createGeminiAcpClient("/", diagnostics, { CAIRN_AGY_PATH: "/fixture/agy" }, true),
-    { message: "Gemini gateway ACP unavailable" });
+  await assert.rejects(createGeminiAcpClient("/", diagnostics, { CAIRN_AGY_PATH: "/fixture/agy" }, {
+    accepted: true, flags: [], managedRoute: { label: "Gemini gateway", revision: "fixture" },
+    childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined),
+  }), { message: "Gemini gateway ACP unavailable" });
 });
 
 void test("Gemini ACP preserves the route change refusal before creating a child", {
@@ -2374,7 +2376,7 @@ void test("Gemini ACP preserves the route change refusal before creating a child
 }, async () => {
   const cause = "Gemini gateway route changed" as const;
   const diagnostics = () => assert.fail("Gateway ACP must refuse before initializing");
-  await assert.rejects(createGeminiAcpClient("/", diagnostics, { CAIRN_AGY_PATH: process.execPath }, true, {
+  await assert.rejects(createGeminiAcpClient("/", diagnostics, { CAIRN_AGY_PATH: process.execPath }, {
     accepted: true, flags: [], managedRoute: { label: "Gemini gateway", revision: "fixture" },
     childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(cause),
   }), { message: cause });

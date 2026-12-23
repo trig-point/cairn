@@ -26,7 +26,7 @@ For each configured provider, Cairn SHALL collect usage on the connector on the 
 
 ### Requirement: Dashboard access stays local and read-only
 
-Cairn SHALL contact only the TeamClaude status and codex-lb account reads and the read-only codex-lb Viewer login, over configured gateway-machine loopback. The connector SHALL read the Viewer credentials only from an owner-only regular file and hold any session cookie in memory. Vendor secrets, raw replies and vendor account identities SHALL stay out of plane messages, user config values, command arguments, environment variables and diagnostics.
+Cairn SHALL contact only the TeamClaude status and codex-lb account reads and the read-only codex-lb guest login, over configured gateway-machine loopback. The connector SHALL read the guest password only from an owner-only regular file and hold any session cookie in memory. Vendor secrets, raw replies and vendor account identities SHALL stay out of plane messages, user config values, command arguments, environment variables and diagnostics.
 
 #### Scenario: A usage endpoint points to a local relay client port
 
@@ -41,8 +41,8 @@ Cairn SHALL contact only the TeamClaude status and codex-lb account reads and th
 
 #### Scenario: Codex needs a dashboard session
 
-- **WHEN** the account read requires authentication and a valid private Viewer credential file is present
-- **THEN** the connector confirms an authenticated Viewer session and attaches its cookie only to the account read
+- **WHEN** the account read requires authentication and a valid private guest password file is present
+- **THEN** the connector confirms an authenticated guest session and attaches its cookie only to the account read
 - **AND** it follows no redirects and sends no request to any reset or management route
 
 #### Scenario: The credential file is missing, unsafe or replaced
@@ -64,11 +64,11 @@ A successful inventory SHALL contain one row per account. Each row SHALL carry i
 
 - **WHEN** codex-lb returns valid remaining percentages for its 300-minute and 10,080-minute windows
 - **THEN** the snapshot subtracts each from 100 and uses the corresponding reset time
-- **AND** it uses the safe dashboard display label only when approved on the gateway and omits the raw ID, alias and email fields
+- **AND** it labels the row with the account's alias only when the alias is safe to publish and omits the raw ID, email and display name fields
 
 #### Scenario: A label cannot be published safely
 
-- **WHEN** the source label is missing, matches a vendor identity, looks like an email address, or is an unapproved Codex name
+- **WHEN** the source label is missing, matches a vendor identity, looks like an email address, or is a Codex account without an alias
 - **THEN** the row uses `Label unavailable` and preserves any valid window data
 - **AND** separate accounts with the same safe label or marker keep separate rows
 

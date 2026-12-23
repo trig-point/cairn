@@ -152,7 +152,8 @@ import { PaneResizeHandler, PaneSizeReconciler, type PaneSizeReconcilerOptions }
 import { AgentForgetHandler } from "./forget/index.ts";
 import { AgentRenameHandler } from "./rename/index.ts";
 import { AgentParentHandler } from "./parent/index.ts";
-import { AgentRestartHandler, RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS, type RestartHandlerOptions } from "./restart/index.ts";
+import { AgentRestartHandler, type RestartHandlerOptions } from "./restart/index.ts";
+import { RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
 import { RemoteRestartPort } from "./restart/remote-port.ts";
 import { CorpusWriteHandler } from "./corpus-write/index.ts";
 import { CorpusReadRouter } from "./corpus-read/index.ts";
@@ -1436,7 +1437,7 @@ async function composeStartedSidecar(
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
-    geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId, fleetModelGateway.modelGatewayFor())?.gemini,
+    geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId)?.gemini,
     holdManagedRestart: (nodeId, occurrenceId) => consumer.holdManagedRestart(nodeId, occurrenceId),
     launchRecordFor: (...agent) => launchRecords.lookupDurable?.(...agent),
     ...composeRestartLaunches(reservations, launchTarget),
