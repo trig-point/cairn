@@ -142,11 +142,40 @@ void test("a Claude review route is opened only through an accepted tunnel, and 
   const unreachable = { ...connector, modelGateway: { ...connector.modelGateway, claude: { port: await freePort(), caCertPath: paths.caPath } } };
   assert.equal(await refusal({}, unreachable), "This machine's gateway listener is not reachable");
   const before = heads.length;
-  assert.deepEqual(await openReviewClaudeRoute(connector, { platform: "win32" }), { refusal: "Pool review seats are unavailable on Windows" });
   assert.deepEqual(await openReviewClaudeRoute({ paths: connector.paths }), { refusal: "This machine's config has no Claude gateway route" });
   rmSync(paths.keyPath);
   assert.deepEqual(await openReviewClaudeRoute(connector), { refusal: "The pool route is unusable: gateway-key-missing" });
   assert.equal(heads.length, before);
+});
+
+void test("on Windows a Claude review route judges the key file once, then opens only when the pool answers", async context => {
+  const paths = scratch(context);
+  const heads: string[] = [];
+  let status = "200 Connection Established";
+  const gateway = createServer(socket => socket.on("error", () => undefined).once("data", head => {
+    heads.push(head.toString("latin1"));
+    socket.write(`HTTP/1.1 ${status}\r\n\r\n`);
+  }));
+  context.after(() => gateway.close());
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  const connector = { paths: { stateRoot: join(paths.root, "state") }, modelGateway: { mode: "client" as const, relayUrl: "wss://127.0.0.1",
+    clientKeyPath: paths.keyPath, claude: { port: (gateway.address() as AddressInfo).port, caCertPath: paths.caPath } } };
+  const calls: PrivacyCalls = { files: [], directories: [] };
+  const open = (file: boolean) => openReviewClaudeRoute(connector,
+    { platform: "win32", windowsPrivacy: fakePrivacy({ file, directory: true }, calls) });
+
+  const opened = await open(true);
+  assert.ok("env" in opened, JSON.stringify(opened));
+  opened.release();
+  assert.match(heads[0]!, /Proxy-Authorization: Bearer clk-gateway-key/u);
+  assert.deepEqual(calls.files, [paths.keyPath]);
+  status = "502 Bad Gateway";
+  assert.deepEqual(await open(true), { refusal: "The gateway answered HTTP 502" });
+  const before = heads.length;
+  assert.deepEqual(await open(false), { refusal: "The pool route is unusable: gateway-key-unsafe" });
+  assert.equal(heads.length, before);
+  assert.equal(existsSync(connector.paths.stateRoot), false);
 });
 
 void test("Claude lanes use the default renderer whatever the user's settings say", posixOnly, async (context) => {

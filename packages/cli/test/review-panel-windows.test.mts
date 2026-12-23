@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import { pausedSeatIds, ReviewAdmission, reviewPanelProfile, reviewPanelRoster } from "@cairn/critic-harness";
 import { activateReviewAdmission } from "../src/review-panel/activate.ts";
 import { runCalibrationCommand } from "../src/review-panel/calibration.ts";
 import { launchSeat, panelPreparationGate, panelSeatGate, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
+import { openSeatLogins, readSeatLogin } from "../src/review-panel/seat-login.ts";
 import { roundStopReason, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 
 const windows = { skip: process.platform !== "win32" };
@@ -89,6 +91,27 @@ void test("Windows panel names missing owner handoff and the deferred gateway ro
     assert.deepEqual(result.outcome, { status: "unavailable", reason: seat.kind === "gateway"
       ? "Windows gateway review seats require PR 2" : "Seat credential handoff is unavailable" });
   }
+});
+
+void test("Windows Claude seats keep the machine's own login while the pool setting is off", windows, async context => {
+  const scratch = mkdtempSync(join(tmpdir(), "cairn-review-login-"));
+  const prior = process.env.XDG_CONFIG_HOME;
+  context.after(() => {
+    if (prior === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = prior;
+    rmSync(scratch, { recursive: true, force: true });
+  });
+  const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
+    environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+  config.connector!.modelGateway = { mode: "client", relayUrl: "wss://127.0.0.1", clientKeyPath: join(scratch, "absent-key"),
+    claude: { port: 9, caCertPath: join(scratch, "absent-ca") } };
+  process.env.XDG_CONFIG_HOME = scratch;
+  mkdirSync(join(scratch, "cairn"));
+  writeFileSync(join(scratch, "cairn", "config.json"), JSON.stringify(config));
+  const seats = [{ kind: "sonnet" }, { kind: "conventions" }];
+  const logins = openSeatLogins(readSeatLogin(seats), seats, context.signal);
+  assert.equal(logins.listens, false);
+  assert.deepEqual([await logins.for(seats[0]!), await logins.for(seats[1]!)], [{}, {}]);
+  await logins.release();
 });
 
 void test("Windows opens admission for a CLI panel and refuses approach before admission", windows, async context => {
