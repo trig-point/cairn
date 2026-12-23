@@ -11,7 +11,7 @@ import { watchSeatIdle } from "./seat-launcher.ts";
 import { within } from "./seat-repo-tools.ts";
 import { CommittedPathError, createReviewSnapshot, omittedNotice, quotedPath, ReviewContextOverflow, reviewDigest, snapshotGitEnvironment, splitReviewPatch, type PatchChunk } from "./seat-snapshot.ts";
 import { discoverSeatTools, patchReceipt, trustedSeatPath, unofferedSeatTools, verifyPatchDelivery, type PatchDelivery, type ReviewSeatTools, type SeatToolDiscovery } from "./seat-tools.ts";
-import { resolveQualifiedMuse, resolveReviewAgentCli, resolveReviewExecutable, reviewLauncherFingerprint, stageQualifiedMuse, verifyReviewLauncher } from "./review-launcher.ts";
+import { museFloorNotice, resolveQualifiedMuse, resolveReviewAgentCli, resolveReviewExecutable, reviewLauncherFingerprint, stageQualifiedMuse, verifyReviewLauncher } from "./review-launcher.ts";
 import { prepareCli, qualifyCli, qualifyCodexGateway, SeatQualificationError, SeatUnavailable, windowsReviewDirectory, type CodexGatewayRoute, type ReviewCodexStore, type ReviewPreflight } from "./seat-cli-profile.ts";
 import type { ReviewProcessRows } from "./review-admission/calibration-processes.ts";
 
@@ -154,7 +154,7 @@ export function prepareReviewLauncher(binary: Binary, command: string, scratch: 
   const check = bindReviewLauncher(command, expected);
   if (binary !== "muse") return { path: command, check };
   try {
-    const staged = stageQualifiedMuse(command, scratch);
+    const staged = stageQualifiedMuse(command, scratch, expected && expected.digest);
     return { path: staged.path, check: bindReviewLauncher(staged.path, staged) };
   } catch { throw new SeatUnavailable("Muse launcher could not be verified"); }
 }
@@ -337,7 +337,10 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
     step = "create the seat scratch directory";
     const pin = signedInReviewSeatPins[input.kind];
     const { command, path } = reviewAgent(pin, repo, paths, input.codexCommand);
-    if (!command) return result({ status: "unavailable", reason: `${pin.command} CLI is unavailable` });
+    if (!command) {
+      const notice = pin.command === "muse" ? `: ${museFloorNotice}` : "";
+      return result({ status: "unavailable", reason: `${pin.command} CLI is unavailable${notice}` });
+    }
     const { home, tempRoot } = separateSeatRoots(repo);
     const seatScratch = mkdtempSync(join(input.gateway?.roundDirectory ?? tempRoot, REVIEW_SEAT_SCRATCH_PREFIX));
     // The worker must verify both process groups before deleting the round.
