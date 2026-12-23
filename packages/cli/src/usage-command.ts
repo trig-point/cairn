@@ -7,7 +7,7 @@ import {
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
-import { loadLanePlaneEndpoint, openPlaneConnection } from "./setup-plane-client.ts";
+import { loadLanePlaneEndpoint, openPlaneConnection } from "@cairn/host-service/plane-client";
 
 export const USAGE_COMMAND_HELP = "  cairn usage [--json]";
 

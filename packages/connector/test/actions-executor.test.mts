@@ -2047,7 +2047,8 @@ async function seedClaudeIdentity(identitiesPath: string, githubRepo: string, se
   assert.equal(outcome.kind, "recorded");
 }
 
-async function provePinnedClaudeStart(context: TestContext, savedRepo?: string) {
+async function provePinnedClaudeStart(context: TestContext, savedRepo?: string,
+  launch: Readonly<{ model?: string; effort?: "high" }> = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "cairn-claude-windows-path-"));
   context.after(() => rmSync(cwd, { recursive: true, force: true }));
   const laneBin = savedRepo === undefined ? "C:\\fixture\\lane-bin\\launcher" : join(cwd, "bin", "launcher");
@@ -2102,23 +2103,29 @@ async function provePinnedClaudeStart(context: TestContext, savedRepo?: string) 
     },
   } });
   world.executor.receive(actionRequest("workspace.create", { workingDirectory: cwd, label: "lane",
-    profile: null, claudeResume: { sessionId, permissionMode: "default" },
+    profile: null, claudeResume: { sessionId, permissionMode: "default", ...launch },
   }, "create"), world.link);
   await until(() => replies(world.link).length === 1);
   assert.equal(replies(world.link)[0]?.outcome, "ok");
   world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "lane", kind: "claude",
-    args: [], workingDirectory: cwd, resumeSessionId: sessionId, agentRole: "director",
+    args: [], workingDirectory: cwd, resumeSessionId: sessionId, agentRole: "director", ...launch,
   }, "resume"), world.link);
   await until(() => replies(world.link).length === 2);
   assert.equal(replies(world.link)[1]?.outcome, "ok", diagnostics.join("\n"));
   assert.deepEqual(paths, [`${laneBin};${nativePath}`]);
   assert.deepEqual(placements, [["director", undefined]]);
-  assert.equal(Reflect.get(Object(Reflect.get(Object(replies(world.link)[1]), "result")), "repository"), savedRepo);
+  const result = Object(Reflect.get(Object(replies(world.link)[1]), "result")) as object;
+  assert.equal(Reflect.get(result, "repository"), savedRepo);
+  assert.deepEqual([Reflect.get(result, "model"), Reflect.get(result, "effort")], [launch.model, launch.effort]);
 }
 
 void test("pinned Claude resume preserves Windows PATH with the private GitHub launcher and carries the start's role", {
   timeout: CONNECTOR_TEST_HANG_CEILING_MS,
 }, context => provePinnedClaudeStart(context));
+
+void test("a pinned Claude resume replies with the model and effort it starts with", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, context => provePinnedClaudeStart(context, undefined, { model: "opus", effort: "high" }));
 
 void test("a pinned Claude resume reports its recorded repository", {
   timeout: CONNECTOR_TEST_HANG_CEILING_MS,
@@ -5126,20 +5133,35 @@ void test("terminal.run refuses a shell with no line by name and types nothing",
 });
 
 void test("terminal.run types nothing into another terminal or a shell that stays busy", async () => {
+  const budget = 2_000;
   const replaced = sendTry(new FakeDaemonClient(), { result: { type: "ok" } }, "term-b");
   const busy = new FakeDaemonClient();
   for (let index = 0; index < 500; index += 1) shellClient("sleep", 5150, busy);
-  // Idle at the wait's look and busy by the write.
+  // Idle at the wait's look, then busy from the look before the write on.
   const started = shellClient("sleep", 5150, shellClient("zsh"));
+  for (let index = 0; index < 500; index += 1) shellClient("sleep", 5150, started);
   started.enqueue("pane.get", { result: { pane: terminalPane } });
   started.enqueue("pane.send_input", { result: { type: "ok" } });
-  for (const [client, code] of [[replaced, "not-found"], [busy, "busy"], [started, "busy"]] as const) {
-    const world = actionWorld(client, { platform: "darwin", maxBudgetMilliseconds: 2_000 });
-    world.executor.receive(actionRequest("terminal.run", runPayload, code, 2_000), world.link);
+  for (const [client, code, waits] of [[replaced, "not-found", false], [busy, "busy", true], [started, "busy", true]] as const) {
+    const world = actionWorld(client, { platform: "darwin", maxBudgetMilliseconds: budget });
+    world.executor.receive(actionRequest("terminal.run", runPayload, code, budget), world.link);
     await runUntilReply(world);
     assert.deepEqual(refusalReason(world.link), { code });
     assert.equal(written(client, "pane.send_input"), 0, code);
+    // Another terminal is refused on the first step of the clock; a busy shell only when the time is nearly gone.
+    assert.ok(waits ? world.clock.nowMs > budget / 2 : world.clock.nowMs <= 50, `${code} at ${String(world.clock.nowMs)} ms`);
   }
+});
+
+void test("terminal.run waits for a shell that left the prompt before the write, and types the line once", async () => {
+  const client = shellClient("sleep", 5150, shellClient("zsh"));
+  client.enqueue("pane.send_input", { result: { type: "ok" } });
+  sendTry(client, { result: { type: "ok" } });
+  const world = actionWorld(client, { platform: "darwin" });
+  world.executor.receive(actionRequest("terminal.run", runPayload, "run"), world.link);
+  await runUntilReply(world);
+  assert.deepEqual(successfulResult(world.link), { sent: true });
+  assert.equal(written(client, "pane.send_input"), 1);
 });
 
 void test("terminal.run on Windows answers busy while the shell has a child", async () => {
@@ -5181,4 +5203,40 @@ void test("the terminalRun hello flag stands for both actions and no capability 
   const { terminals, capabilities } = actionWorld(new FakeDaemonClient()).executor.advertisedHelloActions(true);
   assert.equal(terminals.terminalRun, true);
   assert.deepEqual(capabilities.filter(name => name.startsWith("terminal.")), []);
+});
+
+void test("a pinned Codex resume with no model is left to its pin, not refused for the missing model", async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-pinned-modelless-"));
+  const store = new StartAttempts(root, NODE_ID);
+  context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  const digest = "a".repeat(64);
+  const identity = { hostId: "host", epoch: sessionId, revision: digest };
+  const unexpected = () => assert.fail("resume changed the provider pin");
+  const resumeFlags = ["--no-daemon", "resume", sessionId, "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false"];
+  const client = new FakeDaemonClient();
+  const diagnostics: string[] = [];
+  const world = actionWorld(client, { diagnostics, platform: "darwin", startAttempts: store, isAdmittedLink: () => true,
+    refreshProfileEpoch: () => Promise.resolve(true), observesProfileEpoch: () => true, codexResumeIsLegacy: () => Promise.resolve(false),
+    sessionLister: { find: () => Promise.resolve(true), list: unexpected },
+    identities: { herdrSession: "default", read: () => Promise.resolve({ kind: "ok" as const, records: [{
+      cairnAgentId: sessionId, herdrSession: "default", agentKind: "codex" as const,
+      tuple: { agent: "codex" as const, kind: "id" as const, source: "herdr:codex", value: sessionId }, codexProfileDigest: digest,
+    }] }), record: unexpected, relaunch: () => Promise.resolve({ kind: "relaunched" as const, previous: { herdrSession: "default" } }),
+    forget: unexpected, newClaudeSessionId: unexpected, openCodexThread: unexpected, openMuseSession: unexpected, archiveCodexThread: unexpected },
+    verifySpawnProfile: () => Promise.resolve({ executable: "/codex", environment: { CODEX_HOME: "/pin-a", CODEX_SQLITE_HOME: "/codex-home" }, identity, resumeFlags, probeDigest: digest,
+      processHome: "/pin-home", pinFlags: () => [], configArgs: [], verify: () => undefined, journal: unexpected }),
+  });
+  client.enqueue("workspace.create", { result: { workspace: { workspace_id: "work-a" }, root_pane: { pane_id: "pane-a", terminal_id: "term-a" } } });
+  world.executor.receive(actionRequest("workspace.create", { workingDirectory: "/work", label: "cairn-spawn test", profile: null, resumeSessionId: sessionId }, "create"), world.link);
+  await until(() => replies(world.link).length === 1);
+  const created = replies(world.link)[0];
+  assert.ok(created?.action === "workspace.create" && created.outcome === "ok" && created.result.profileReceipt, JSON.stringify(created) + diagnostics.join("\n"));
+  client.enqueue("pane.get", { result: { pane: { workspace_id: "work-a", terminal_id: "term-a" } } });
+  world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", workingDirectory: "/work", name: "lane", kind: "codex", args: [],
+    resumeSessionId: sessionId, cairnAgentId: sessionId, profileHandoff: { marker: "cairn-spawn test", receipt: created.result.profileReceipt } }, "start"), world.link);
+  await until(() => replies(world.link).length === 2);
+  // The unmarked fake launch is refused further on; the point is which check refuses it.
+  const reply = replies(world.link)[1];
+  assert.deepEqual(reply?.outcome === "refused" && reply.reason, { code: "profile-unverified" });
 });

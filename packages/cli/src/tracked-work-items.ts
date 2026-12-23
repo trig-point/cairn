@@ -7,7 +7,7 @@ import {
 import { admissionClock } from "./admission-probe.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
 import { escapeUnprintable } from "./setup/cloudflare-client.ts";
-import { loadLanePlaneEndpoint, openPlaneConnection } from "./setup-plane-client.ts";
+import { loadLanePlaneEndpoint, openPlaneConnection } from "@cairn/host-service/plane-client";
 
 export const TRACKED_WORK_ITEMS_USAGE = [
   "  cairn tracked-work list [--json]",
@@ -85,6 +85,7 @@ function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: Summar
     `${entry.itemId}  ${statusText(entry.status)}`,
     `${nameOf(entry)} (${printable(entry.tier)})`,
     `Linear: ${sourceText(summary.sources.linear)}. GitHub: ${sourceText(summary.sources.github)}.`,
+    ...(detail.noAccess ?? []).map(owner => `No access to ${printable(owner)} on GitHub`),
     `Orchestrator: ${orchestratorText(entry)}`,
     ...(detail.nextStep === null ? [] : [`Next: ${printable(detail.nextStep.identifier)}`]),
     ...(detail.members === null ? ["Members: not read yet"] : [`Members shown: ${detail.members.length}`, ...members]),
