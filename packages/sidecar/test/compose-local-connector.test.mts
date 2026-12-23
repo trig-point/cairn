@@ -2507,7 +2507,7 @@ void test("a switch to bypass for the host's own Claude agent is not refused as 
       fleet: { ...base.fleet, dispatchRosterPath: join(world.root, "roster.json") },
     }, { onDiagnostic: (message) => world.diagnostics.push(message) })));
     const connector = localActionConnector(world, join(world.root, "roster.json"), undefined, undefined, undefined,
-      async () => []);
+      () => Promise.resolve([]));
     const browser = await inPhase("openBrowser", async () => (openBrowser(composed.address.port, "host-restart-hello")));
     try {
       connector.start();

@@ -268,8 +268,8 @@ export class CompositionFeedServer {
           pane_id: request.params?.pane_id,
           shell_pid: 4242,
           foreground_process_group_id: 4242,
-          foreground_processes: [{ pid: 4242, name: shellName, argv0: shellName,
-            ...(this.harnessArgv === undefined ? {} : { argv: this.harnessArgv }) }],
+          // An unset argv drops out of the JSON reply.
+          foreground_processes: [{ pid: 4242, name: shellName, argv0: shellName, argv: this.harnessArgv }],
         },
       };
     }

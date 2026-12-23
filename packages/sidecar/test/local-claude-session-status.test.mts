@@ -89,7 +89,7 @@ void test("the sidecar's own machine stamps its Claude agents with their launch 
     stateRoot: "/no-state-root",
     nodeId: HOST_NODE_ID,
     claudeReader: { readPermissionMode: () => Promise.resolve("auto") },
-    codexServer: { call: () => Promise.reject(new Error("no Codex agent here")) } as never,
+    codexServer: undefined,
     readProcessInfo: () => Promise.resolve({
       foreground_process_group_id: PID,
       foreground_processes: [{ pid: PID, argv: ["claude", "--model", "claude-opus-4-1", "--effort", "high"] }],
@@ -97,7 +97,7 @@ void test("the sidecar's own machine stamps its Claude agents with their launch 
     onDiagnostic: () => undefined,
   });
   const source = new LocalMetadataFeedSource({
-    source: daemon, paneReaders: { ...paneReaders, stop: () => undefined }, diagnostics: () => undefined,
+    source: daemon, paneReaders, diagnostics: () => undefined,
   });
   let latest: RawAgentSnapshot | undefined;
   const unsubscribe = source.subscribe((event) => {

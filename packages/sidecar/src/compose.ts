@@ -65,7 +65,6 @@ import {
   LaneTicketReader,
   claudeSessionStatusReaderFor,
   claudeTranscriptReaderFromConfig,
-  createCodexAppServer,
   createPaneReaders,
   stampAgentReadings,
   type AgentReadings,
@@ -329,7 +328,6 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
       unsubscribe();
       this.#roster?.stop();
       this.#laneTickets?.close();
-      this.#paneReaders?.stop();
     };
   }
 
@@ -365,7 +363,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   }
 }
 
-type PaneReaders = ReturnType<typeof createPaneReaders> & Readonly<{ stop: () => void }>;
+type PaneReaders = ReturnType<typeof createPaneReaders>;
 
 // A machine with no connector section has no connector to restart an agent, so it reads neither.
 function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, diagnostics: (message: unknown) => void): PaneReaders | undefined {
@@ -373,18 +371,17 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
   if (connector === undefined) return undefined;
   const nodeId = config.daemon.nodeId;
   const onDiagnostic = (message: string, error?: unknown): void => diagnostics(error ?? message);
-  const codexServer = createCodexAppServer(connector.transcript, onDiagnostic);
-  const readers = createPaneReaders({
+  return createPaneReaders({
     transcript: connector.transcript,
     stateRoot: connector.paths.stateRoot,
     nodeId,
     claudeReader: claudeTranscriptReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
-    codexServer,
+    // A second Codex app server here would be a new PowerShell start, so Codex rows have no live mode on the host.
+    codexServer: undefined,
     readProcessInfo: async (paneId) =>
       (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
     onDiagnostic,
   });
-  return { ...readers, stop: () => codexServer.stop() };
 }
 
 function createLocalMetadataFeedSource(options: Readonly<{
