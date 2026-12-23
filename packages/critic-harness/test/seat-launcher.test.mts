@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { scoreBucket } from "@cairn/contract/review-panel";
-import { ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
@@ -3014,12 +3014,18 @@ async function linkedJudge(context: TestContext) {
   point(first);
   let script = "";
   const binaries: string[] = [];
-  const spawn = ChildProcess.prototype as unknown as { spawn(options: { args: string[] }): unknown };
-  const original = spawn.spawn;
-  context.mock.method(spawn, "spawn", function (this: unknown, options: { args: string[] }) {
-    // The permit wrapper is /bin/sh -c <script> cairn <binary> ...; only the binary is replaced.
-    if (options.args[0] === "/bin/sh" && options.args[3] === "cairn") binaries.push(...options.args.splice(4, 1, process.execPath, script));
-    return original.call(this, options);
+  // Every new child runs this initializer before its spawn call, which is where this test can swap the binary.
+  const emitters = EventEmitter as unknown as { init(this: object, options?: unknown): void };
+  const initialize = emitters.init;
+  context.mock.method(emitters, "init", function (this: { spawn?: (options: { args: string[] }) => unknown }, options?: unknown) {
+    initialize.call(this, options);
+    const original = Reflect.get(this, "spawn") as ((options: { args: string[] }) => unknown) | undefined;
+    if (typeof original !== "function") return;
+    this.spawn = launch => {
+      // The permit wrapper is /bin/sh -c <script> cairn <binary> ...; only the binary is replaced.
+      if (launch.args[0] === "/bin/sh" && launch.args[3] === "cairn") binaries.push(...launch.args.splice(4, 1, process.execPath, script));
+      return original.call(this, launch);
+    };
   });
   return {
     root, profile, registryPath, links, first, second, link, point,
