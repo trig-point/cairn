@@ -69,7 +69,8 @@ void test("cleanup requires independent store absence and live rejection for eac
     if (!outcome.confirmed) assert.match(outcome.reason!, wrongClaude && wrongCodex ? /^No gateway key observed for member/u : new RegExp(fingerprint));
   }
   const value = status();
-  for (const claude of [{ available: false, cleanup: [{ nodeId: "member", fingerprint, storeAbsent: false, liveRejected: false }] },
+  for (const claude of [{ available: false, cleanup: [{ nodeId: "member", fingerprint, reason: "unavailable" }] },
+    { ...value.result.claude, cleanup: [{ nodeId: "member", fingerprint, storeAbsent: true, reason: "probe-unknown" }] },
     { ...value.result.claude, cleanup: [{ nodeId: "member", fingerprint, storeAbsent: true, liveRejected: true, reason: "fingerprint-reappeared" }] },
     { ...value.result.claude, cleanup: [{ nodeId: "member", fingerprint: "b".repeat(64), storeAbsent: true, liveRejected: true }] },
     { ...value.result.claude, keys: [{ nodeId: "member", fingerprint, accepted: true }] },

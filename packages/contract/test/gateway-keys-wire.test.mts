@@ -101,11 +101,18 @@ void test("cleanup proof keeps explicit balancers, store absence and live reject
   const result = {
     expected: ["claude", "codex"],
     claude: { available: true, keys: [], cleanup: [{ nodeId: "departed", fingerprint: PRINT, storeAbsent: true, liveRejected: true }] },
-    codex: { available: false, failure: "container-unreachable", cleanup: [{ nodeId: "departed", fingerprint: PRINT, storeAbsent: false, liveRejected: false, reason: "unavailable" }] },
+    codex: { available: false, failure: "container-unreachable", cleanup: [{ nodeId: "departed", fingerprint: PRINT, reason: "unavailable" }] },
   };
   const proof = parseConnectorFrame(reply("gateway.keys.reconcile", result));
   assert.ok(proof.type === "connector.action.reply" && proof.outcome === "ok");
   assert.deepEqual(proof.result, result);
+});
+
+void test("a saved status that called an unread key false loads it as not checked", () => {
+  const removal = { nodeId: "departed", fingerprint: PRINT, reason: "unavailable" };
+  const saved = { version: 1, pid: 42, incarnation: "fixture", gatewayNodeId: "gateway", generation: 41, admitted: ["gateway"],
+    result: { expected: ["codex"], codex: { available: false, cleanup: [{ ...removal, storeAbsent: false, liveRejected: false }] } } };
+  assert.deepEqual(parseGatewayCleanupStatus(JSON.stringify(saved)).result.codex?.cleanup, [removal]);
 });
 
 void test("Gemini cleanup evidence survives the wire and persisted status parsers", () => {

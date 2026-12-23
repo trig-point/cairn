@@ -9,7 +9,7 @@ import {
   type JudgeOwner, judgeGrantTooLarge,
 } from "@cairn/contract/judge-history";
 import { ReviewHistoryError, type JudgeClock } from "./history-path.ts";
-import { checkJudgeOwner, judgeLeaseMilliseconds, judgeRefusal, ownerDefinition, ownerTable, ownerTableExists } from "./judge-owner.ts";
+import { accountDefinition, accountTable, accountTableExists, checkJudgeOwner, judgeLeaseMilliseconds, judgeRefusal, ownerDefinition, ownerTable, ownerTableExists } from "./judge-owner.ts";
 import { verifyJudgeSchema } from "./judge-schema.ts";
 import { queryJudgeRoutingCounts, queryJudgeRuns } from "./query-judge.ts";
 import { holdsSkipLabels } from "./query-review.ts";
@@ -54,6 +54,12 @@ function receiptFits(request: JudgeWriteRequest, receipt: Receipt): boolean {
     result: { outcome: "judge-result", result: receipt } as const };
   return encodeReviewHistoryFrame({ type: "connector.review-history.serve.reply", ...fields }) !== undefined &&
     encodeReviewHistoryFrame({ type: "connector.review-history.reply", ...fields }) !== undefined;
+}
+
+function recordAccount(database: DatabaseSync, judgeRunId: string, account: string | undefined): void {
+  if (account === undefined) return;
+  if (!accountTableExists(database)) database.exec(accountDefinition);
+  changeOneReviewRow(database.prepare(`INSERT INTO main.${accountTable} VALUES (?, ?)`), judgeRunId, account);
 }
 
 function claim(database: DatabaseSync, callerNodeId: string, request: Claim, clock: JudgeClock): JudgeWriteResult {
@@ -108,6 +114,7 @@ function claim(database: DatabaseSync, callerNodeId: string, request: Claim, clo
     ON CONFLICT(round_key) DO UPDATE SET judge_run_id = excluded.judge_run_id, caller_node_id = excluded.caller_node_id,
       claim_operation_id = excluded.claim_operation_id, boot_id = excluded.boot_id, expires_at_ms = excluded.expires_at_ms`),
   roundKey, judgeRunId, callerNodeId, operationId, clock.bootId, clock.elapsedMs + judgeLeaseMilliseconds);
+  if ("account" in details) recordAccount(database, judgeRunId, details.account);
   return receipt;
 }
 
@@ -123,6 +130,14 @@ function readSnapshot(database: DatabaseSync, roundKey: string) {
 
 export function judgeGrantMatchesRound(database: DatabaseSync, round: JudgeRecordedRound): boolean {
   return operationDigest(readSnapshot(database, round.roundKey) ?? null) === operationDigest(round);
+}
+
+/** A claim is re-read from its owner alone, which names no account, so the receipt digest leaves it out. */
+function digestedArguments(request: JudgeWriteRequest): unknown {
+  if (request.name !== "judge.claim" || !("account" in request.arguments.details)) return request.arguments;
+  const details = { ...request.arguments.details };
+  delete details.account;
+  return { ...request.arguments, details };
 }
 
 /** An untagged claim is a skip or a paid round; the run row it wrote holds the model and effort the claim carried. */
@@ -258,7 +273,7 @@ function finish(database: DatabaseSync, callerNodeId: string, request: Terminal,
 
 export function writeJudgeWithin(database: DatabaseSync, callerNodeId: string, request: JudgeWriteRequest, clock: JudgeClock): JudgeWriteResult {
   verifyJudgeSchema(database);
-  const result = recordOperationReceipt(database, { callerNodeId, operationId: request.operationId }, request.name, request.arguments,
+  const result = recordOperationReceipt(database, { callerNodeId, operationId: request.operationId }, request.name, digestedArguments(request),
     () => request.name === "judge.claim" ? claim(database, callerNodeId, request, clock) : finish(database, callerNodeId, request, clock),
     (receipt) => decodeReceipt(request, receipt));
   return "message" in result || result.ok ? result : judgeRefusal(result.code, "Operation ID is already in use");
