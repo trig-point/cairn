@@ -13,7 +13,7 @@ import {
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
-import { countCompleteReviews, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
+import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
@@ -534,6 +534,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       const startedAt = new Date().toISOString();
       const seatStart = performance.now();
       let result: PanelLaunchResult;
+      let unverified = false;
       try {
         const remaining = Math.floor(options.timeoutMs - (seatStart - started));
         result = context === null
@@ -543,11 +544,13 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
             : await launchSeat(seat, { ...context, timeoutMs: remaining, processGate, ...preparation, ...(seatTools.tools && { tools: seatTools.tools }) },
             options, routes, profile, evidenceDirectory, rules.text);
         if (result.unverifiedDrain) {
+          unverified = true;
           unverifiedDrain();
           abort.abort();
-          result = { ...result, discarded: result.discarded ?? result.outcome, outcome: { status: "harness_error", reason: "Seat exit unverified" } };
+          result = { ...result, outcome: { status: "harness_error", reason: "Seat exit unverified" } };
         }
       } catch {
+        unverified = true;
         unverifiedDrain();
         result = { timedOut: false, outcome: { status: "harness_error", reason: "Seat could not complete" } };
       } finally { seatStartedOrFailed(seat.id); }
@@ -557,13 +560,13 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       try { writeSeatSidecar(sidecarDir, outcome); }
       catch { sidecarErrors.push({ seatId: seat.id, reason: "Seat sidecar could not be written" }); }
       settled += 1;
-      return { seatResult: outcome, counted: discarded ?? outcome.outcome };
+      return { seatResult: outcome, counted: unverified ? outcome.outcome : discarded ?? outcome.outcome, unverified };
     }));
     const results = finished.map(result => {
       if (result.status === "rejected") throw result.reason;
       return result.value.seatResult;
     });
-    completedReviews = countCompleteReviews(finished.flatMap(seat => seat.status === "fulfilled" ? [{ outcome: seat.value.counted }] : []));
+    completedReviews = recordedReviewCount(finished.flatMap(seat => seat.status === "fulfilled" ? [seat.value] : []));
     await confirmPinnedCheckout(options, context, sidecarDir);
     const envelope = buildPanelEnvelope(results, {
       ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,

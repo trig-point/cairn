@@ -245,7 +245,8 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
       return answer;
     }));
     // A seat exits 0 only when its answer carries the round's verdict.
-    completedReviews = answers.filter(answer => answer?.exitCode === 0).length;
+    const answered = answers.filter(answer => answer?.exitCode === 0).length;
+    completedReviews = answered === 0 && !drained ? undefined : answered;
     const seats = prepared.entries.map(({ seat }, index) => persistSeat(publishedDir, seat, answers[index]!, options.round));
     if (gateFailed) throw new Error("Approach seat admission failed");
     admission.endBurst(runId);

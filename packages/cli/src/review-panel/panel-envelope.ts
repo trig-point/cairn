@@ -106,6 +106,12 @@ export function countCompleteReviews(results: readonly Readonly<{ outcome: SeatO
   return results.filter(({ outcome }) => reviewVerdict(outcome) !== null).length;
 }
 
+/** A recorded 0 says no seat finished a review, so it is left out when a seat's exit could not be verified. */
+export function recordedReviewCount(seats: readonly Readonly<{ counted: SeatOutcome; unverified: boolean }>[]): number | undefined {
+  const count = countCompleteReviews(seats.map(seat => ({ outcome: seat.counted })));
+  return count === 0 && seats.some(seat => seat.unverified) ? undefined : count;
+}
+
 function serializeSeatResult(result: PanelSeatResult): SeatResultPayload {
   const { seat, outcome, route } = result;
   const endpoint = route?.baseUrl === undefined ? null : URL.parse(route.baseUrl);

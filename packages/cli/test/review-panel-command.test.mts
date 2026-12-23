@@ -8,16 +8,14 @@ import test, { type TestContext } from "node:test";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { text } from "node:stream/consumers";
-import { createCredentialDirectory, writeOwnerCredential } from "../../critic-harness/src/credential-owner-files.ts";
-import { providerEndpoint } from "../../critic-harness/src/seat-transport.ts";
-import { approachVerdict, classifyCompletedReview, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
+import { approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
   refusePausedSeats, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
-import { buildPanelEnvelope, countCompleteReviews, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
+import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "../src/review-panel/run-state.ts";
 import { gitIn } from "./support/backup-sandbox.mts";
@@ -188,6 +186,29 @@ void test("approach publishes artifacts before recording success", posix, async 
   assert.equal(createHash("sha256").update(readFileSync(artifact)).digest("hex"), digest);
 });
 
+// The handoff files the credential owner publishes: the header, and a receipt that stamps it and its folder.
+function writeGatewayHeader(scratch: string, baseUrl: string): string {
+  const folder = mkdtempSync(join(scratch, "seat-"));
+  const header = join(folder, "authorization.header");
+  writeFileSync(header, "Authorization: Bearer fixture-only\n", { mode: 0o600 });
+  const file = statSync(header, { bigint: true });
+  const directory = statSync(folder, { bigint: true });
+  const issuedAt = Date.now();
+  writeFileSync(join(folder, "route.json"), JSON.stringify({ version: 1, kind: "gateway",
+    endpoint: credentialEndpoint("gateway", baseUrl).href, boot: currentCredentialBoot(), issuedAt, expiresAt: issuedAt + 60_000,
+    header: [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":"), directory: [directory.dev, directory.ino].join(":") }),
+  { mode: 0o600 });
+  return header;
+}
+
+void test("a run whose only seat ends with an unverified exit records no count", () => {
+  const stopped = { status: "harness_error", reason: "Seat exit unverified" } as const;
+  const reviewed = classifyCompletedReview("The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP", null);
+  const unknown = { counted: stopped, unverified: true };
+  assert.deepEqual([recordedReviewCount([unknown]), recordedReviewCount([unknown, { counted: reviewed, unverified: false }]),
+    recordedReviewCount([{ counted: stopped, unverified: false }])], [undefined, 1, 0]);
+});
+
 void test("a run records each seat that finished a review, also one whose result a moved checkout discarded", posix, async context => {
   const { scratch, prompt } = requestSandbox(context);
   const directory = await admissionFixture(context);
@@ -234,8 +255,7 @@ void test("a run records each seat that finished a review, also one whose result
   for (const row of rows) {
     moveHead = row.moved;
     answer = row.reply;
-    process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = writeOwnerCredential(createCredentialDirectory(scratch), "gateway",
-      providerEndpoint({ kind: "gateway", baseUrl, credentialHeaderFile: "" }), "fixture-only");
+    process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = writeGatewayHeader(scratch, baseUrl);
     const output: string[] = [];
     await runReviewPanelCommand(row.args(row.id), line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
     const manifest = readReviewRunManifest(join(resolveReviewRunsRoot(), row.id));
