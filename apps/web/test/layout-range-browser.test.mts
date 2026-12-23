@@ -96,7 +96,7 @@ void test("the shell menu omits Architecture below 640 pixels", ceiling, async (
   });
 });
 
-type NoticeState = "none" | "seen" | "failed" | "crowded";
+type NoticeState = "none" | "seen" | "failed" | "crowded" | "refused";
 interface HeaderReading { readonly boxes: string; readonly notice: string }
 
 /** The agent page alone at the inner screen's size, in a column as wide as asked, on a clock that the test steps. */
@@ -124,8 +124,9 @@ async function openAgentPage(browser: Browser, collapsed: boolean): Promise<{
       const stories = await import(`${origin}/src/features/agent/components/AgentSurface.stories.tsx`) as Record<"ChatEchoPendingSeenInPane" | "StaleDroppedFeed", { args: AgentSurfaceProps }>;
       await import(`${origin}/src/styles.css`);
       const { args } = stories.ChatEchoPendingSeenInPane;
-      const sends = nextState === "none" ? [] : [{ ...args.sends![0]!, status: nextState === "seen" ? "seen" as const : "failed" as const, ...(nextState === "seen" ? { seenAt: new Date().toISOString() } : {}) }];
-      const crowd = nextState !== "crowded" ? {} : {
+      const sends = nextState === "none" || nextState === "refused" ? [] : [{ ...args.sends![0]!, status: nextState === "seen" ? "seen" as const : "failed" as const, ...(nextState === "seen" ? { seenAt: new Date().toISOString() } : {}) }];
+      const crowd = nextState !== "crowded" && nextState !== "refused" ? {} : {
+        onSendPrompt: () => false,
         machineFeed: stories.StaleDroppedFeed.args.machineFeed,
         terminal: { ...args.terminal, notConnected: true, onRetry: () => undefined, resetReason: "overflow", scrollbackLabel: "Older lines are not loaded" },
       };
@@ -158,6 +159,13 @@ void test("a failed send stays whole among other notices, Retry too where it fit
         });
         assert.equal(cut.failed, false, `Send failed is cut, ${String(columnWidth)} px wide`);
         assert.ok(columnWidth < 500 || !cut.retry, `Retry is cut, ${String(columnWidth)} px wide`);
+        await show("refused", columnWidth);
+        const box = page.getByRole("combobox", { name: "Message to the agent" });
+        await box.fill("review the diff");
+        await box.press("Enter");
+        const refusal = page.locator("[data-agent-notices] [data-composer-status]");
+        await refusal.waitFor({ state: "attached" });
+        assert.equal(await refusal.evaluate((element) => element.scrollWidth > element.clientWidth + 1 || element.clientWidth === 0), false, `Not sent is cut, ${String(columnWidth)} px wide`);
       }
       await page.close();
     }

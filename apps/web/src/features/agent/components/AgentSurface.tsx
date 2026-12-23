@@ -888,7 +888,7 @@ function composerStatusNotice(
   if (unavailableReason !== undefined) {
     return <span className="text-step--1 text-caution" data-composer-status="" role="status" title={unavailableReason}>{unavailableReason}</span>;
   }
-  return submissionNotice === null ? null : <span className="text-step--1 text-ink-3" data-composer-status="" role="status" title={submissionNotice}>{submissionNotice}</span>;
+  return submissionNotice === null ? null : <span className="text-step--1 text-ink-3" data-composer-status="" data-outcome="" role="status" title={submissionNotice}>{submissionNotice}</span>;
 }
 
 function stopNotice(keyboardOutcome: KeyboardOutcome | null, pending: boolean): ReactNode {
