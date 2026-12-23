@@ -291,7 +291,7 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
         {detail.isError && <p role="status">{detail.error.message}</p>}
         {ask.status === "open" ? <><ReviewRoundDetails ask={ask} /><OperatorText text={ask.body} githubRepo={ask.githubRepo} /><AskCommand ask={ask} changed={changed} /></> : <AskContent ask={ask} />}
         {ask.status === "open" && ask.startup !== undefined && <Link className="underline" to="/agents/on/$nodeId/$agentId"
-          params={{ nodeId: ask.startup.nodeId, agentId: ask.startup.agentId }} search={{ occurrence: ask.startup.occurrenceId }}>Open terminal</Link>}
+          params={{ nodeId: ask.startup.nodeId, agentId: ask.startup.agentId }} search={{ occurrence: ask.startup.occurrenceId, view: "ask-terminal" }}>Open terminal</Link>}
         {ask.status === "open" && ask.startup === undefined && <>
           {changed && <Button variant="outline" onClick={() => { setReviewed(ask.updatedAt); answer.reset(); }}>Review updated ask</Button>}
           <AskReply ask={ask} prepared={ask.command && preparedAnswer(ask.command.nodeId, ask.run)} reply={reply} setReply={setReply} selectedOption={selectedOption}

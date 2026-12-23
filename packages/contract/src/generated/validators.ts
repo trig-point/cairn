@@ -619,7 +619,6 @@ export const operatorAskResultSchema = zod.object({
         "nodeId": zod.string().min(1),
         "agentId": zod.string().min(1),
         "occurrenceId": zod.string().min(1),
-        "cairnAgentId": zod.string().min(1),
       }).strip().optional(),
       "delivery": zod.enum(["sending", "delivered", "not-delivered", "unconfirmed"]).optional(),
       "deliveryPane": zod.string().min(1).optional(),

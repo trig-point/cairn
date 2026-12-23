@@ -639,7 +639,6 @@ export type OperatorAskResultMessage = {
         nodeId: string;
         agentId: string;
         occurrenceId: string;
-        cairnAgentId: string;
       } | undefined;
       delivery?: "sending" | "delivered" | "not-delivered" | "unconfirmed" | undefined;
       deliveryPane?: string | undefined;

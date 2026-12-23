@@ -3,6 +3,8 @@ import type { AgentView } from "../components/AgentViewRow.tsx";
 
 export function readAgentView(): AgentView {
   try {
+    // A start-up ask's link has to land on the terminal, and leaves the saved choice alone.
+    if (new URLSearchParams(window.location.search).get("view") === "ask-terminal") return "terminal";
     return window.localStorage.getItem(webConfig.agentViewStorageKey) === "terminal" ? "terminal" : "chat";
   } catch {
     return "chat";

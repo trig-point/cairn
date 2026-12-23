@@ -1653,7 +1653,7 @@ async function composeStartedSidecar(
     owner: currentAskOwner,
     crew: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
     directorNode: () => asks.readDirectorDesignation()?.ref.node,
-    inFleet: nodeId => nodeId === config.daemon.nodeId
+    inFleet: nodeId => !fleetStateReadable || nodeId === config.daemon.nodeId
       || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId),
     onError: error => diagnostics(error.message),
   });

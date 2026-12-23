@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readComposer } from "@cairn/connector";
 import { fleetParentRefFromWire, isSetupCheckAgentName, isStartingAgentStuck, resolveFleetParentRef, startingStuckThresholdSeconds } from "@cairn/contract";
 import type { FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
@@ -28,7 +29,7 @@ const SCREEN_WORDS: ReadonlyMap<string, string> = new Map([
 
 type State = AttributedAgentStateMessage["message"];
 
-type Row = { nodeId: string; message: State; cancel: (() => void) | undefined; due: boolean; raising: boolean; lost: boolean;
+type Row = { nodeId: string; message: State; cancel: (() => void) | undefined; due: boolean; raising: boolean;
   /** For a row that needs a matched screen: no further read. */ settled: boolean;
   failedReads: number; retry: boolean };
 type Screen = Readonly<{ kind: "known"; words: string } | { kind: "unknown" | "ready" | "unread" }>;
@@ -46,15 +47,17 @@ type Options = Readonly<{
   owner: (nodeId: string) => string | undefined;
   crew: (nodeId: string) => string | undefined;
   directorNode: () => string | undefined;
+  /** True where the fleet registry could not be read, so an unknown answer withdraws nothing. */
   inFleet: (nodeId: string) => boolean;
   timer?: FenceReadinessTimer | undefined;
   onError: (error: Error) => void;
 }>;
 
-const key = (nodeId: string, occurrenceId: string): string => `${nodeId}\0${occurrenceId}`;
+/** An agent's feed ID is its terminal's ID, so this names one terminal. */
+const key = (nodeId: string, id: string): string => `${nodeId}\0${id}`;
 
-/** A start Cairn made, setup checks aside. */
-const cairnStart = (message: State): boolean => typeof message.cairnAgentId === "string"
+/** A start Cairn made, setup checks aside. A start with no session yet has an unproven ID, never a bound one. */
+const cairnStart = (message: State): boolean => (message.cairnAgentIdStatus === "bound" || message.cairnAgentIdStatus === "unproven")
   && !isSetupCheckAgentName(message.agentName ?? message.name);
 
 /** A row the card and the rail would call stuck once it is old enough. */
@@ -67,9 +70,7 @@ const needsMatchedScreen = (message: State): boolean => message.state === "quest
 const askingAtStart = (message: State): boolean => needsMatchedScreen(message) && cairnStart(message)
   && message.inputReady !== true && message.hasWorked !== true;
 
-const launchKey = (nodeId: string, { agentId, cairnAgentId }: State): string => `${nodeId}\0${agentId}\0${cairnAgentId ?? ""}`;
-
-const ready = (message: State): boolean => message.inputReady === true
+const ready = (message: State): boolean => message.inputReady === true || message.hasWorked === true
   || (message.sessionId != null && (message.state === "running" || message.state === "waiting"));
 
 /** Only a host with a fleet uplink watches for stuck starts. */
@@ -77,18 +78,18 @@ export const startupAsksFor = (fleet: boolean, options: Options): StartupAsks | 
   fleet ? new StartupAsks(options) : undefined;
 
 /**
- * One operator ask for each agent that stays stuck while starting or at a start-up screen, and its
- * withdrawal once the agent is ready or gone. Only the 120-second clocks live here; open asks are matched by their stored row.
+ * One operator ask for each terminal whose agent stays stuck while starting or at a start-up screen. It is withdrawn
+ * once that agent is ready, a complete list no longer has it, or its machine left. Only the 120-second clocks live here.
  */
 export class StartupAsks {
   private readonly rows = new Map<string, Row>();
+  /** The open asks by terminal. Only this class changes them, so a feed message reads no store. */
+  private readonly open = new Map<string, StartupAsk>();
   private readonly timer: FenceReadinessTimer;
   private readonly subscriptions: readonly (() => void)[];
   private closed = false;
-  /** Starts seen working or waiting: a later screen of theirs is never a start-up screen. */
+  /** Occurrences seen working or waiting: a later screen of theirs is never a start-up screen. */
   private readonly worked = new Set<string>();
-  /** Asks from before a restart or a feed gap, not yet matched to a row again. */
-  private readonly unmatched: Set<string>;
 
   private readonly options: Options;
 
@@ -98,8 +99,8 @@ export class StartupAsks {
       const timer = setTimeout(callback, delay).unref();
       return () => clearTimeout(timer);
     });
-    this.endWhere(ask => !options.inFleet(ask.nodeId));
-    this.unmatched = new Set(options.asks.openStartupAsks().map(ask => ask.id));
+    for (const ask of options.asks.openStartupAsks()) this.open.set(key(ask.nodeId, ask.agentId), ask);
+    this.endWhere(nodeId => !options.inFleet(nodeId));
     this.subscriptions = [
       options.feed.onRosterComplete(nodeId => this.rosterComplete(nodeId)),
       options.feed.subscribe(message => this.received(message)),
@@ -114,62 +115,38 @@ export class StartupAsks {
   }
 
   public removeMachine(nodeId: string): void {
-    this.endWhere(ask => ask.nodeId === nodeId);
+    this.endWhere(node => node === nodeId);
   }
 
+  // A departure, a feed gap or a new dial says nothing certain about the agent: the next complete list decides.
   private received({ nodeId, message }: AgentFeedMessage): void {
-    // A feed gap says nothing about the agent, so it ends no ask.
-    if (message.type === "agent.feed.status") {
-      if (message.status !== "feed-available") this.lostSight(nodeId);
-      return;
-    }
-    if (message.type === "agent.gone") {
-      this.endWhere(ask => ask.nodeId === nodeId && ask.occurrenceId === message.occurrenceId);
-      return;
-    }
-    if (message.state === "running" || message.state === "waiting" || message.hasWorked === true) {
-      this.worked.add(launchKey(nodeId, message));
-    }
-    this.adopt(nodeId, message);
-    const { agentId, occurrenceId, cairnAgentId } = message;
-    this.endWhere(ask => ask.nodeId === nodeId && ask.agentId === agentId
-      && (ask.occurrenceId !== occurrenceId || typeof cairnAgentId === "string" && ask.cairnAgentId !== cairnAgentId));
+    if (message.type !== "agent.state") return;
+    const { agentId, occurrenceId } = message;
+    const terminal = key(nodeId, agentId);
+    if (message.state === "running" || message.state === "waiting") this.worked.add(key(nodeId, occurrenceId));
     if (ready(message)) {
-      this.endWhere(ask => ask.nodeId === nodeId && ask.occurrenceId === message.occurrenceId);
+      this.end(terminal);
       return;
     }
-    const rowKey = key(nodeId, message.occurrenceId);
-    const known = this.rows.get(rowKey);
-    if (known !== undefined) {
-      known.message = message;
-      if (known.due) void this.raise(known);
+    let row = this.rows.get(terminal);
+    if (row !== undefined && row.message.occurrenceId !== occurrenceId) {
+      this.drop(terminal);
+      row = undefined;
+    }
+    const ask = this.open.get(terminal);
+    if (ask !== undefined) {
+      if (ask.occurrenceId !== occurrenceId) this.move(ask, occurrenceId);
       return;
     }
-    if (!this.stuck(nodeId, message) || this.askFor(nodeId, message) !== undefined) return;
-    const row: Row = { nodeId, message, cancel: undefined, due: false, raising: false, lost: false, settled: false, failedReads: 0, retry: false };
-    this.rows.set(rowKey, row);
+    if (row !== undefined) {
+      row.message = message;
+      if (row.due) void this.raise(row);
+      return;
+    }
+    if (!this.stuck(nodeId, message)) return;
+    row = { nodeId, message, cancel: undefined, due: false, raising: false, settled: false, failedReads: 0, retry: false };
+    this.rows.set(terminal, row);
     this.arm(row, startingStuckThresholdSeconds * 1_000);
-  }
-
-  private lostSight(nodeId: string): void {
-    for (const ask of this.options.asks.openStartupAsks()) if (ask.nodeId === nodeId) this.unmatched.add(ask.id);
-    for (const row of this.rows.values()) if (row.nodeId === nodeId) row.lost = true;
-  }
-
-  // After a restart or a feed gap a sessionless agent has a new occurrence ID; its Cairn ID says it is the same start.
-  private adopt(nodeId: string, { agentId, occurrenceId, cairnAgentId }: State): void {
-    for (const ask of this.options.asks.openStartupAsks()) {
-      if (!this.unmatched.has(ask.id) || ask.nodeId !== nodeId || ask.agentId !== agentId || ask.cairnAgentId !== cairnAgentId) continue;
-      this.unmatched.delete(ask.id);
-      if (ask.occurrenceId !== occurrenceId) this.options.asks.moveStartupAsk(ask.id, occurrenceId);
-    }
-    for (const [rowKey, row] of this.rows) {
-      if (!row.lost || row.nodeId !== nodeId || row.message.agentId !== agentId || row.message.cairnAgentId !== cairnAgentId) continue;
-      row.lost = false;
-      this.rows.delete(rowKey);
-      row.message = { ...row.message, occurrenceId };
-      this.rows.set(key(nodeId, occurrenceId), row);
-    }
   }
 
   private arm(row: Row, delay: number): void {
@@ -178,12 +155,7 @@ export class StartupAsks {
   }
 
   private stuck(nodeId: string, message: State): boolean {
-    return slowStart(message) || askingAtStart(message) && !this.worked.has(launchKey(nodeId, message));
-  }
-
-  private askFor(nodeId: string, { agentId, occurrenceId }: State): StartupAsk | undefined {
-    return this.options.asks.openStartupAsks()
-      .find(ask => ask.nodeId === nodeId && ask.agentId === agentId && ask.occurrenceId === occurrenceId);
+    return slowStart(message) || askingAtStart(message) && !this.worked.has(key(nodeId, message.occurrenceId));
   }
 
   private listed(row: Row): boolean {
@@ -192,7 +164,7 @@ export class StartupAsks {
   }
 
   private async raise(row: Row): Promise<void> {
-    const rowKey = (): string => key(row.nodeId, row.message.occurrenceId);
+    const terminal = key(row.nodeId, row.message.agentId);
     row.due = true;
     if (row.raising) return;
     // Unlisted means the feed is down or the agent left; the next word about it decides.
@@ -201,7 +173,7 @@ export class StartupAsks {
     row.raising = true;
     const screen = await this.readStartupScreen(row);
     row.raising = false;
-    if (this.closed || this.rows.get(rowKey()) !== row || !this.listed(row) || !this.stuck(row.nodeId, row.message)) return;
+    if (this.closed || this.rows.get(terminal) !== row || !this.listed(row) || !this.stuck(row.nodeId, row.message)) return;
     const asking = needsMatchedScreen(row.message);
     if (asking && screen.kind !== "known") {
       this.leaveQuestion(row, screen.kind === "unread");
@@ -211,8 +183,7 @@ export class StartupAsks {
     const refusal = screen.kind === "ready" ? undefined : this.post(row,
       screen.kind === "known" ? screen.words : screen.kind === "unread" ? "Screen not read" : NOT_READY);
     if (refusal === undefined) {
-      row.cancel?.();
-      this.rows.delete(rowKey());
+      this.drop(terminal);
       return;
     }
     this.options.onError(new Error(`Start-up ask not posted: ${refusal}`));
@@ -238,7 +209,8 @@ export class StartupAsks {
       const words = code === undefined ? undefined : SCREEN_WORDS.get(code);
       return words === undefined ? { kind: "unknown" } : { kind: "known", words };
     } catch (error: unknown) {
-      this.options.onError(new Error("Start-up screen not read", { cause: error }));
+      const cause = error instanceof Error ? error.message : String(error);
+      this.options.onError(new Error(`Start-up screen not read on ${row.nodeId}: ${cause}`, { cause: error }));
       return { kind: "unread" };
     }
   }
@@ -250,15 +222,23 @@ export class StartupAsks {
       fleetParentRefFromWire(message.parentRef));
     const ownerNode = parent?.nodeId ?? this.options.directorNode() ?? nodeId;
     const named = `${message.agentName ?? message.name} on ${nodeId}`;
-    return this.options.asks.postStartupAsk({
+    const ask = { id: randomUUID(), nodeId, agentId: message.agentId, occurrenceId: message.occurrenceId };
+    let refusal: string | undefined;
+    try {
+      refusal = this.options.asks.postStartupAsk({
+      id: ask.id,
       machine: nodeId,
       owner: this.options.owner(ownerNode),
       crew: parent === undefined ? undefined : this.options.crew(parent.nodeId),
       title: `${named} needs you`,
       body: screen,
-      // cairnStart has already required the Cairn ID.
-      startup: { nodeId, agentId: message.agentId, occurrenceId: message.occurrenceId, cairnAgentId: message.cairnAgentId! },
-    });
+      startup: { nodeId, agentId: ask.agentId, occurrenceId: ask.occurrenceId },
+      });
+    } catch (error: unknown) {
+      return error instanceof Error ? error.message : String(error);
+    }
+    if (refusal === undefined) this.open.set(key(nodeId, ask.agentId), ask);
+    return refusal;
   }
 
   private rosterComplete(nodeId: string): void {
@@ -269,18 +249,41 @@ export class StartupAsks {
     }
     if (!this.options.feed.absenceProvenFor(nodeId)) return;
     const present = new Set(this.options.feed.getRoster({ completedOnly: true })
-      .filter(entry => entry.nodeId === nodeId).map(entry => entry.message.occurrenceId));
-    this.endWhere(ask => ask.nodeId === nodeId && !present.has(ask.occurrenceId));
+      .filter(entry => entry.nodeId === nodeId).map(entry => entry.message.agentId));
+    this.endWhere((node, agentId) => node === nodeId && !present.has(agentId));
   }
 
-  /** Drops the waiting clocks and withdraws the open asks that match. */
-  private endWhere(matches: (ask: Readonly<{ nodeId: string; agentId: string; occurrenceId: string; cairnAgentId: string }>) => boolean): void {
-    for (const [rowKey, row] of this.rows) {
-      const { agentId, occurrenceId, cairnAgentId } = row.message;
-      if (!matches({ nodeId: row.nodeId, agentId, occurrenceId, cairnAgentId: cairnAgentId! })) continue;
-      row.cancel?.();
-      this.rows.delete(rowKey);
+  private endWhere(matches: (nodeId: string, agentId: string) => boolean): void {
+    for (const [terminal, row] of this.rows) if (matches(row.nodeId, row.message.agentId)) this.drop(terminal);
+    for (const [terminal, ask] of this.open) if (matches(ask.nodeId, ask.agentId)) this.end(terminal);
+  }
+
+  private drop(terminal: string): void {
+    this.rows.get(terminal)?.cancel?.();
+    this.rows.delete(terminal);
+  }
+
+  /** Drops the terminal's clock and withdraws its ask. A store that fails keeps the ask for the next message or list. */
+  private end(terminal: string): void {
+    this.drop(terminal);
+    const ask = this.open.get(terminal);
+    if (ask !== undefined && this.stored("withdrawn", () => this.options.asks.withdrawStartupAsk(ask.id))) this.open.delete(terminal);
+  }
+
+  private move(ask: StartupAsk, occurrenceId: string): void {
+    if (this.stored("moved", () => this.options.asks.moveStartupAsk(ask.id, occurrenceId))) {
+      this.open.set(key(ask.nodeId, ask.agentId), { ...ask, occurrenceId });
     }
-    for (const ask of this.options.asks.openStartupAsks()) if (matches(ask)) this.options.asks.withdrawStartupAsk(ask.id);
+  }
+
+  private stored(change: string, write: () => void): boolean {
+    try {
+      write();
+      return true;
+    } catch (error: unknown) {
+      const cause = error instanceof Error ? error.message : String(error);
+      this.options.onError(new Error(`Start-up ask not ${change}: ${cause}`, { cause: error }));
+      return false;
+    }
   }
 }

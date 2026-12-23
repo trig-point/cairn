@@ -281,11 +281,11 @@ void test("an open hover stays through the delivery poll and sends no second loo
   }));
 
 void test("a start-up ask offers the agent's terminal in place of the reply form", () => {
-  const startup = { nodeId: "mac", agentId: "term_1", occurrenceId: "occurrence-1", cairnAgentId: "0f8b0b52-9a9e-4f0e-9d0a-0b5a4c6f7d11" };
+  const startup = { nodeId: "mac", agentId: "term_1", occurrenceId: "occurrence-1" };
   return withPage({ route: "/operator-asks/ask_HOVER", askDetails: [{ ...storedAsk, options: [], startup }] }, async (page) => {
     const link = page.getByRole("link", { name: "Open terminal" });
     await link.waitFor();
-    assert.equal(await link.getAttribute("href"), "/agents/on/mac/term_1?occurrence=occurrence-1");
+    assert.equal(await link.getAttribute("href"), "/agents/on/mac/term_1?occurrence=occurrence-1&view=ask-terminal");
     assert.equal(await page.getByRole("textbox", { name: "Reply" }).count(), 0);
   });
 });

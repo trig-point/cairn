@@ -1,5 +1,5 @@
 import { isLiveOperator } from "./access/index.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname, posix } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
@@ -33,7 +33,7 @@ const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postH
   target: targetSchema.optional(), directorDelivery: directorSchema.optional() });
 type StoredAsk = ReturnType<typeof storedAskSchema.parse>;
 export type StartupAsk = Readonly<{ id: string }> & Readonly<NonNullable<OperatorAsk["startup"]>>;
-export type StartupAskPost = Readonly<{ machine: string; owner: string | undefined; crew: string | undefined; title: string; body: string;
+export type StartupAskPost = Readonly<{ id: string; machine: string; owner: string | undefined; crew: string | undefined; title: string; body: string;
   startup: NonNullable<OperatorAsk["startup"]> }>;
 const answerSummarySchema = operatorAskResultSchema.shape.result.options[2].shape.answers.element;
 const answerSchema = operatorAskResultSchema.shape.result.options[3].shape.answer;
@@ -553,12 +553,12 @@ function readStartupAsks(db: DatabaseSync): StartupAsk[] {
     .map(row => { const ask = readAsk(row.record); return { id: ask.id, ...ask.startup! }; });
 }
 
-function insertStartupAsk(db: DatabaseSync, { machine, owner, crew, title, body, startup }: StartupAskPost): string | undefined {
+function insertStartupAsk(db: DatabaseSync, { id, machine, owner, crew, title, body, startup }: StartupAskPost): string | undefined {
   return askTransaction(db, () => {
     if (openCount(db) >= maxOpen) return "Too many open asks";
     const now = new Date().toISOString();
     const label = askSchema.shape.crew.safeParse(crew);
-    const ask = storedAskSchema.parse({ id: randomUUID(), machine, owner: owner ?? "sidecar", title, body, startup,
+    const ask = storedAskSchema.parse({ id, machine, owner: owner ?? "sidecar", title, body, startup,
       postHash: createHash("sha256").update(JSON.stringify(startup)).digest("hex"),
       crew: label.success ? label.data : "Director inbox", options: [], status: "open", createdAt: now, updatedAt: now, answer: null });
     saveAsk(db, ask, undefined, undefined);

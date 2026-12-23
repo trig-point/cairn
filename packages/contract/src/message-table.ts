@@ -1299,7 +1299,6 @@ export const wireMessageTable = {
             /** An agent stuck while starting; the sidecar owns the ask and the operator answers in the terminal. */
             startup: { kind: "object", optional: true, fields: {
               nodeId: nonEmptyStringField, agentId: nonEmptyStringField, occurrenceId: nonEmptyStringField,
-              cairnAgentId: nonEmptyStringField,
             } },
             ...askDeliveryFields,
             directorDelivery: { kind: "object", optional: true, fields: {
