@@ -92,7 +92,7 @@ export class LinearWebhookRegistry {
     finally { this.#creating = undefined; }
   }
 
-  /** True only when `send` gets a 401 for a one-time value that this process's own route saw and answered with 401. */
+  /** True only when `send` gets a 401 for a one-time value that this process's own route answered with 401. */
   async reached(send: (nonce: string) => Promise<number>): Promise<boolean> {
     const probe = { nonce: randomUUID(), seen: false };
     this.#probe = probe;

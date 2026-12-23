@@ -95,7 +95,7 @@ async function confirmOrganization({ transport, key, signal, workspace, confirme
   return inConfig(organizationId) ? { code: 409, error: "This webhook is set in the host config" } : organizationId;
 }
 
-/** Why the address may not be given to Linear: this process did not answer there, or Linear has a webhook there that Cairn never recorded. */
+/** Why the address cannot be given to Linear: this process did not answer there, or Linear has a webhook there that Cairn never recorded. */
 async function checkAddress({ registry, transport, key, signal, address }: Setup, recorded: readonly string[]): Promise<Refusal | undefined> {
   const reached = await registry.reached(async (nonce) => {
     const reply = await transport.fetch(address, { method: "POST", headers: { [WEBHOOK_PROBE_HEADER]: nonce }, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) });

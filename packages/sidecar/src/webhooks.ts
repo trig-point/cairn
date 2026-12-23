@@ -62,7 +62,7 @@ export async function webhookGate(config: CairnConfig, inspect = inspectNativeFi
 
 /**
  * Opens the store and the listener, with one route per configured sender, only after the gate says on. Settings reads
- * the port and the `linear` block too, before it creates a webhook. A failure at any step is reported once and leaves webhooks off.
+ * the port and the `linear` block too, before creating a webhook. A failure at any step is reported once and leaves webhooks off.
  */
 export function startWebhooks(options: Readonly<{
   config: CairnConfig;

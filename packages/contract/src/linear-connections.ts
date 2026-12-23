@@ -39,7 +39,7 @@ export const linearConnectionRowSchema = z.object({
   workspace: linearWorkspaceSchema.nullable(),
   source: z.enum(["settings", "config"]),
   checkedAt: z.string().datetime().nullable(),
-  /** Null where Cairn sets up no webhook for this row: a host without webhook settings, or a row the host config overrides. */
+  /** Null when Cairn does not set up a webhook for this row: a host without webhook settings, or a row the host config overrides. */
   webhook: linearWebhookStateSchema.nullable(),
 }).strict();
 export type LinearConnectionRow = z.infer<typeof linearConnectionRowSchema>;

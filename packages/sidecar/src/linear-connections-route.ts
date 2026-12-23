@@ -35,13 +35,13 @@ export type LinearConnectionsControl = Readonly<{
   change(prior: LinearVaultRows, next: LinearVaultRows, write: () => Promise<void>): Promise<void>;
 }>;
 
-/** The only response path for this route: a body that carries any key or webhook secret in hand, raw, base64 or URL-encoded, leaves as an empty 500. */
+/** The only response path for this route: a body containing any held key or webhook secret, raw, base64 or URL-encoded, leaves as an empty 500. */
 function reply(response: ServerResponse, code: number, body: Body, keys: readonly string[]): void {
   const forms = keys.filter(isLinearKey).flatMap((key) => [key, Buffer.from(key).toString("base64"), encodeURIComponent(key)]);
   replySettings(response, code, body, (serialized) => forms.some((form) => serialized.includes(form)));
 }
 
-/** Whether the host config names this Settings row's connection or workspace, and so is used instead of it. */
+/** Whether the host config names this Settings row's connection or workspace and overrides it. */
 const overridden = (configured: Configured, row: LinearVaultRows[number]) =>
   Object.hasOwn(configured, row.name) || Object.values(configured).some((connection) => connection.workspace === row.workspace);
 
@@ -168,7 +168,7 @@ export class LinearConnectionRoutes {
     answer(200, { ...listing(configured, next, true, control.webhooks), ...(deleted ? {} : { notice: "Webhook not deleted in Linear" as const }) });
   }
 
-  /** Deletes the webhook of a connection that is gone from `next` or changed organization there. False when Linear may still have it. */
+  /** Deletes the webhook of a connection removed from `next` or moved to another organization. False when Linear may still have it. */
   async #retireWebhook(outgoing: LinearVaultRows[number] | undefined, next: LinearVaultRows): Promise<boolean> {
     const { configured, webhooks } = this.#control!;
     // A row the host config overrides owns no webhook: the config's own connection keeps it.
