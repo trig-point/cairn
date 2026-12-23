@@ -409,7 +409,8 @@ export class GitHubMergeReader {
     const share = window.limit * this.#caps.pointsSharePercent / 100;
     const recent = this.#recent(owner);
     const cost = this.#estimate(owner);
-    if (recent.reduce((total, spend) => total + spend.points, cost) > share) return "points-budget";
+    // Every other read leaves the lookups' part free, spent or not.
+    if (held !== "lookup" && recent.reduce((total, spend) => total + (spend.share === "lookup" ? 0 : spend.points), cost) > share * (1 - LOOKUP_POINTS_SHARE)) return "points-budget";
     return held !== undefined && recent.reduce((total, spend) => total + (spend.share === held ? spend.points : 0), cost) > share * SUB_SHARES[held] ? "points-budget" : null;
   }
 

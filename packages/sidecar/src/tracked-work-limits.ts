@@ -8,7 +8,7 @@ export const PR_STATUS_MAX_FAILURES = 4;
 export const STATUS_POINTS_SHARE = 0.2;
 /** Repository map reads' share. */
 export const MAP_POINTS_SHARE = 0.2;
-/** The operator's single lookups. With this, the status and the map share spent, merge and keel reads still have the other 50 percent. */
+/** The operator's single lookups; no other read may use this part. With the status and the map share spent too, merge and keel reads still have 50 percent. */
 export const LOOKUP_POINTS_SHARE = 0.1;
 
 export function dueOnTick(tickAt: number, lastTickAt: number | undefined, interval: number): boolean {
