@@ -7,7 +7,7 @@ export interface HoverKind {
   readonly slug: string;
   readonly noun: string;
   readonly Icon: LucideIcon;
-  /** The detailed box's height, fixed so it does not move when the facts arrive. */
+  /** The detailed box's least height, so the facts arriving do not move it. */
   readonly detailedHeight: string;
 }
 
@@ -117,9 +117,11 @@ export function CompactHoverBox({ kind, reference, view, href }: HoverBoxProps &
       <div className="flex flex-auto flex-col px-3 pt-2.5">
         <CompactBody view={view} />
       </div>
-      <a className="mx-3 flex h-[44px] shrink-0 items-center gap-1.5 border-t border-border whitespace-nowrap text-ink-2 no-underline" data-hover-link href={href} rel="noopener noreferrer" target="_blank">
+      <a className="mx-3 flex min-h-[44px] shrink-0 flex-wrap content-center items-center gap-x-1.5 border-t border-border whitespace-nowrap text-ink-2 no-underline" data-hover-link href={href} rel="noopener noreferrer" target="_blank">
         <kind.Icon aria-hidden="true" className={SMALL_ICON} />
-        <ReferenceText className="py-0.5 underline underline-offset-2" reference={reference} tail="-ml-1.5" />
+        <span className="flex min-w-0 flex-1 basis-[11ch] items-center gap-1.5">
+          <ReferenceText className="py-0.5 underline underline-offset-2" reference={reference} tail="-ml-1.5" />
+        </span>
         {view.state === "fresh" ? <span className="ml-auto shrink-0 pl-2 tabular-nums" data-hover-age>Fetched {view.facts.age} ago</span> : null}
         {view.state === "stale" ? (
           <span className="ml-auto flex shrink-0 items-center gap-1 pl-2 font-semibold tabular-nums text-caution" data-hover-age>
