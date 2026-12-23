@@ -1,1 +1,1 @@
-export { AgentChat, ChatPanel, ChatUnavailable } from "./ChatView.tsx";
+export { AgentChat, ChatPanel, ChatUnavailable } from "./AgentChat.tsx";

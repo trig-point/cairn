@@ -44,6 +44,7 @@ import {
 import { codexPasteMarker, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
 import { readComposer } from "@cairn/connector";
+import { claudeFooterIndex } from "../claude-footer.ts";
 import { PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
 import {
   LeaseRegistry,
@@ -547,11 +548,12 @@ function submittedTranscript(paneText: string): string | undefined {
   const footer = lines.at(-1)?.trim() ?? "";
   const bareRule = (line: string): boolean => /^─{10,}\s*$/u.test(line);
   const upperRule = (line: string): boolean => /^─{10,}(?: [■-◿] (?:low|medium|high|xhigh|max) · \/effort ─+)?\s*$/u.test(line);
-  if (/^(?:⏵⏵ (?:bypass permissions|accept edits|auto mode)|⏸ (?:plan mode|manual mode)) on(?: \(shift\+tab to cycle\))?(?: · .*)?$/u.test(footer)) {
+  const claudeFooter = claudeFooterIndex(lines);
+  if (claudeFooter >= 0) {
     const lower = lines.findLastIndex(bareRule);
     const upper = lines.slice(0, Math.max(0, lower)).findLastIndex(upperRule);
     const content = lines.slice(upper + 1, lower);
-    const status = lines.slice(lower + 1, -1);
+    const status = lines.slice(lower + 1, claudeFooter);
     if (upper < 0 || lower < 0 || lines[upper]?.trim().length !== lines[lower]?.trim().length
       || status.length > 3 || status.some(line => bareRule(line) || /^\s*[›❯>]/u.test(line))
       || !/^❯(?:\s|$)/u.test(content[0] ?? "")

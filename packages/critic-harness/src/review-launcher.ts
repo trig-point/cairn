@@ -14,14 +14,15 @@ const museVersionShape = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u;
 
 // Muse updates itself and deletes older builds, so the build in use is read from the file its own wrapper reads.
 export function resolveQualifiedMuse(repo: string, directories: string[], excluded: readonly string[] = []): string | undefined {
-  const wrapper = resolveReviewExecutable(repo, directories, "muse", undefined, excluded);
+  const windows = process.platform === "win32";
+  const wrapper = resolveReviewExecutable(repo, directories, windows ? "muse.cmd" : "muse", undefined, excluded);
   if (wrapper === undefined) return undefined;
   try {
     const { body, size } = readRegularFile(join(dirname(wrapper), ".muse-version"), museVersionFileCap);
     if (size > museVersionFileCap || Buffer.byteLength(body) !== size) return undefined;
     const version = body.replace(/\r?\n$/u, "");
     if (!museVersionShape.test(version) || !cliVersionAtLeast(version, museReviewFloor)) return undefined;
-    const name = `muse-bin-${version}`;
+    const name = `muse-bin-${version}${windows ? ".exe" : ""}`;
     const binary = resolveReviewExecutable(repo, [dirname(wrapper)], name, undefined, excluded);
     return binary === join(dirname(wrapper), name) ? binary : undefined;
   } catch { return undefined; }

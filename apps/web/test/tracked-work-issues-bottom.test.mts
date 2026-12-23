@@ -58,7 +58,7 @@ void test("CAI-5413: blockers list the project asks and an unread outside blocke
   const worst = text(sections.BlockedBy, { detail: selected(webV1WorstCasePage) });
   assert.match(worst, /Approve round 4 for cairn #1907\? CAI-2029 · lane-b · Dec 5, 5:40 PM ET/u);
   assert.match(worst, /Which machine hosts the gateway for the replica run\?/u);
-  assert.match(worst, /81 tasks waiting on prerequisites/u);
+  assert.match(worst, / 81 tasks waiting 9\.2 /u);
   const small = text(sections.BlockedBy, { detail: selected(trackedWorkSamplePage("tracker")) });
   assert.match(small, /Approve the rail layout\? CAI-5411 · build-cai-5411 · Dec 6, 9:00 AM ET/u);
   assert.match(small, /CAI-5411 · build-cai-5411 waits for CAI-5126 Other project/u);
@@ -76,6 +76,19 @@ void test("CAI-5554: Blocked tickets lists every open ticket with an open blocke
 
 void test("CAI-5413: a waiting task lists only its unfinished prerequisites", () => {
   assert.match(text(sections.BlockedBy, { detail: selected(webV1WorstCasePage) }), / 15\.10 live acceptance of every 15\.x task .*? waits for 15\.9 /u);
+});
+
+void test("CAI-6069: a waiting row shows its open prerequisites, its event, both, or no tail when neither is known", () => {
+  const worst = selected(webV1WorstCasePage);
+  const [base] = worst.keel?.tasks ?? [];
+  assert.ok(base && worst.keel);
+  const row = (task: string, state: typeof base.state, dependsOn: string[], waitsFor?: string) => ({ ...base, task, title: `Title ${task}`, state, dependsOn, waitsFor });
+  const tasks = [row("1.1", "done", []), row("1.2", "ready", []), row("1.3", "waiting", ["1.1", "1.2"]), row("1.4", "waiting", ["1.1"], "three green nights"), row("1.5", "waiting", ["1.2"], "a vendor reply"), row("1.6", "waiting", ["1.1"])];
+  const detail = { ...worst, keel: { ...worst.keel, tasks } };
+  assert.match(text(sections.BlockedBy, { detail }), / 4 tasks waiting 1\.3 Title 1\.3 waits for 1\.2 1\.4 Title 1\.4 Waits for: three green nights 1\.5 Title 1\.5 waits for 1\.2 Waits for: a vendor reply 1\.6 Title 1\.6 $/u);
+  assert.match(text(sections.OtherOpenIssues, { detail }), / 1\.4 Title 1\.4 No lane Waits for: three green nights /u);
+  const one = { ...detail, keel: { ...detail.keel, tasks: tasks.slice(0, 3) } };
+  assert.match(text(sections.BlockedBy, { detail: one }), / 1 task waiting 1\.3 /u);
 });
 
 void test("CAI-5413: an ask opens through the app's ask link, not a page load", () => {

@@ -1,9 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { requestRepositoryList, requestRepositoryMap, saveRepositoryLayout, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
-/** How long after a reply that says the host is still reading before the page asks again. */
+/** How often the page asks again: for a map while the host still reads it, and for the list while something in it is under way. */
 export const REFRESH_RECHECK_MS = 5_000;
 
 /** How long Cairn's map, which ships with the page, waits for the host before it is drawn without it. */
@@ -40,23 +40,19 @@ export function useRepositoryList({ enabled, accessToken }: HostAccess) {
   return { ...query, data: query.data?.repositories, refreshing: query.data?.refreshing === true };
 }
 
-/** Asks once more, after a delay or on window focus, when a reply said the host was still reading. */
-export function useRecheckOnce(refreshing: boolean, refetch: () => unknown) {
-  const rechecked = useRef(false);
+/** Asks at an interval and on window focus while something in the list is under way. Pauses while the page is hidden. */
+export function useRecheck(underWay: boolean, refetch: (options: { cancelRefetch: boolean }) => unknown) {
   useEffect(() => {
-    if (!refreshing || rechecked.current) return undefined;
-    const recheck = () => {
-      if (rechecked.current) return;
-      rechecked.current = true;
-      void refetch();
-    };
-    const timer = window.setTimeout(recheck, REFRESH_RECHECK_MS);
+    if (!underWay) return undefined;
+    // Wait for a slow reply: cancelling it at each repeat could mean that none ever arrives.
+    const recheck = () => { if (!document.hidden) void refetch({ cancelRefetch: false }); };
+    const timer = window.setInterval(recheck, REFRESH_RECHECK_MS);
     window.addEventListener("focus", recheck);
     return () => {
-      window.clearTimeout(timer);
+      window.clearInterval(timer);
       window.removeEventListener("focus", recheck);
     };
-  }, [refreshing, refetch]);
+  }, [underWay, refetch]);
 }
 
 /** What the host says about a name its list does not hold. Only its 404 says that the name is unknown. */

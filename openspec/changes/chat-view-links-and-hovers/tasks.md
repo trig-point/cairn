@@ -91,7 +91,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Only in Chat View, not on asks and answers. Tests: the command arrives whole and unsent changes nothing; the button is absent elsewhere.
 - [ ] 5.8 Run a code block's command on a named fleet machine after the operator confirms it (CAI-6017)
   Needs an approach review and more than one pull request.
-- [ ] 5.9 Show tool calls and step results of an agy lane (CAI-5687)
+- [x] 5.9 Show tool calls and step results of an agy lane (CAI-5687) (merged: #368)
   Tests: a recorded transcript gives the same kinds of rows as a Claude lane.
 - [ ] 5.10 Keep an image that was sent with a prompt viewable in the chat (CAI-3253)
   The files are deleted after a day today, so storage is part of it. Needs an approach review.

@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { MAX_TRACKED_WORK_REPLY_BYTES, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type ServerMessage } from "@cairn/contract";
 import { decodeTrackedWorkPage, decodeTrackedWorkSlice, decodeTrackedWorkSummary } from "@cairn/contract/tracked-work-page";
-import { loadLanePlaneEndpoint, openPlaneConnection, type PlaneConnection } from "../src/setup-plane-client.ts";
+import { loadLanePlaneEndpoint, openPlaneConnection, type PlaneConnection } from "@cairn/host-service/plane-client";
 
 const SMOKE_DEADLINE_MS = 120_000;
 const BURST_BATCH = 20;
