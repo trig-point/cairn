@@ -12,8 +12,7 @@ import type { LinearWebhookRegistry } from "./linear-webhook-registry.ts";
 import { retireLinearWebhook, setUpLinearWebhook, type Refusal } from "./linear-webhook-setup.ts";
 import { LINEAR_WEBHOOK_PATH } from "./linear-webhook.ts";
 import { replySettings, serveSettingsRoute, type SettingsChangeContext } from "./settings-http.ts";
-import { LinearDriver, type Transport } from "./tracked-work-linear.ts";
-import { keyFileSource } from "./tracked-work-linear-connections.ts";
+import { LinearDriver, type LinearKeySource, type Transport } from "./tracked-work-linear.ts";
 import type { LinearQuota } from "./tracked-work-linear-quota.ts";
 type Body = LinearConnectionsResponse | Readonly<{ error: string }>;
 type Configured = LinearConnectionsControl["configured"];
@@ -22,6 +21,8 @@ type Webhooks = LinearWebhookRegistry | undefined;
 /** What Settings uses to change Linear connections. Each change runs alone, under the route's save flag and the vault's write lock. */
 export type LinearConnectionsControl = Readonly<{
   configured: NonNullable<CairnConfig["sidecar"]["linear"]>["connections"];
+  /** Reads a config connection's key from its file. */
+  configKey(tokenPath: string): ReturnType<LinearKeySource>;
   /** The workspaces in the confirmed project URLs of items stored under this connection name. */
   storedWorkspaces(name: string): ReadonlySet<string>;
   /** True until the Settings vault has been read; changes are refused until then. */
@@ -182,7 +183,7 @@ export class LinearConnectionRoutes {
 
   /** Checks everything the host can answer itself, then sets the webhook up. Adds each secret it reads or makes to `held`. */
   async #setUpWebhook(name: string, rows: LinearVaultRows, held: string[], live: () => boolean, signal: AbortSignal): Promise<Refusal | Pick<LinearConnectionsResponse, "notice">> {
-    const { configured, webhooks } = this.#control!;
+    const { configured, webhooks, configKey } = this.#control!;
     const inConfig = Object.hasOwn(configured, name) ? configured[name] : undefined;
     const row = rows.find((candidate) => candidate.name === name);
     if (inConfig === undefined && row === undefined) return { code: 409, error: "Reload Linear connections" };
@@ -195,7 +196,7 @@ export class LinearConnectionRoutes {
     const address = `https://${hostname}${LINEAR_WEBHOOK_PATH}`;
     if (!hostname.includes(".") || !URL.canParse(address) || new URL(address).hostname !== hostname) return { code: 409, error: "Set tunnel.webhookHostname first" };
     if (webhooks.blocked !== undefined) return { code: 503, error: webhooks.blocked };
-    const reading = inConfig === undefined ? { kind: "key" as const, key: row!.key } : await keyFileSource(inConfig.tokenPath)();
+    const reading = inConfig === undefined ? { kind: "key" as const, key: row!.key } : await configKey(inConfig.tokenPath);
     if (reading.kind !== "key") return { code: 503, error: "Linear key file unreadable" };
     held.push(reading.key);
     // The block counts even when its secret file did not load, or its organization is not valid.

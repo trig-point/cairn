@@ -252,7 +252,7 @@ type HostOptions = Readonly<{
 }>;
 
 const HOSTNAME = "Webhooks.example.test";
-const ADDRESS = "https://webhooks.example.test/linear";
+const ADDRESS = `https://${HOSTNAME.toLowerCase()}/linear`;
 const SECRET = "5e".repeat(32);
 const OLD_HOOK = "3f0d5c0e-7a51-4c0c-9c35-0f3a7f1c2d4e";
 const connectionRow = { name: "work", workspace: "cairn", organizationId: ORGANIZATION, key: KEY, generation: ORGANIZATION, checkedAt: "2026-12-23T12:00:00.000Z" };
