@@ -12,7 +12,7 @@ export { createToolRuntime } from "./core/tool-runtime.ts";
 export type { CriticToolAdapters, CriticToolRuntime } from "./core/tool-runtime.ts";
 export type { ToolSchema } from "./core/tool-schema.ts";
 export { servedModelIdentity } from "./core/usage.ts";
-export { launchReviewSeat } from "./seat-launcher.ts";
+export { isSeatProviderError, launchReviewSeat } from "./seat-launcher.ts";
 export type { ReviewSeatLaunch, ReviewSeatResult } from "./seat-launcher.ts";
 export { readGatewayModels, SeatRouteUnavailable, windowsGatewayReason, type SeatProviderRoute } from "./seat-transport.ts";
 export { readFleetCredential } from "./fleet-credential-source.ts";

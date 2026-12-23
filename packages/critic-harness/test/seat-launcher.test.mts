@@ -2119,6 +2119,7 @@ void test("launches a pinned seat and isolates credential and route failures", {
       [400, { error: "request-refused" }, "config_error", ": request-refused"],
       [503, { error: "yo-login-required", operatorAlert: { sent: false, reason: "fixture" } }, "unavailable", ": yo-login-required"],
       [504, { error: { code: "yo-timeout" } }, "unavailable", ": yo-timeout"],
+      [401, { error: "unauthorized" }, "unavailable", ": unauthorized"],
       [400, { error: "fixture-only" }, "config_error", ""],
       [400, { error: { code: "request-refused " } }, "config_error", ""],
     ] as const) {

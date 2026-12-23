@@ -8,7 +8,7 @@ import type { CriticProviderUrls } from "./core/provider-route.ts";
 import type { TerminalResult } from "./core/terminal.ts";
 import { servedModelIdentity, type UsageRecord } from "./core/usage.ts";
 import { reviewPreparation, type SeatProcessGate } from "./seat-cli-process.ts";
-import { gatewayRefusalCodes, openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRouteUnavailable, windowsCurlDirectory, windowsGatewayReason,
+import { gatewayRefusalCodes, openSeatTransport, providerEndpoint, SeatGatewayRejected, SeatListenerUnconfirmed, SeatRouteUnavailable, windowsCurlDirectory, windowsGatewayReason,
   type CredentialProviderRoute, type SeatProviderRoute } from "./seat-transport.ts";
 import { resolveWindowsReviewGit } from "./review-launcher.ts";
 import { discoverSeatTools, externalToolPath, seatToolDependencies, type ReviewSeatTools, type UnavailableSeatTool } from "./seat-tools.ts";
@@ -171,6 +171,16 @@ function artifacts(exitCode: number | null, usage: UsageRecord | null): SeatArti
   return { exitCode, usage, providerFinishReason: usage?.providerFinishReason ?? null };
 }
 
+const routeUnavailableReason = "Seat route unavailable";
+const providerErrorReason = "Seat provider returned an error";
+const gatewayAnswered = "Gateway answered HTTP ";
+
+/** Whether a seat ended on a provider or gateway error; a rejected request (config_error) is not one. */
+export function isSeatProviderError(status: string, reason: string): boolean {
+  return reason === routeUnavailableReason || reason === providerErrorReason ||
+    (status === "unavailable" && reason.startsWith(gatewayAnswered));
+}
+
 function mapResult(input: ReviewSeatLaunch, result: TerminalResult, usage: UsageRecord | null): ReviewSeatResult {
   const captured = artifacts(result.exitCode, usage);
   const observedModel = servedModelIdentity(usage?.servedModel);
@@ -181,7 +191,7 @@ function mapResult(input: ReviewSeatLaunch, result: TerminalResult, usage: Usage
   switch (result.kind) {
     case "complete": return { ...captured, status: "reviewed", review: result.message.trim() };
     case "unavailable": return { ...captured, status: "unavailable", reason };
-    case "provider-failure": return { ...captured, status: "unavailable", reason: "Seat route unavailable" };
+    case "provider-failure": return { ...captured, status: "unavailable", reason: routeUnavailableReason };
     case "diff-failure":
     case "config-error":
     case "model-mismatch":
@@ -191,7 +201,7 @@ function mapResult(input: ReviewSeatLaunch, result: TerminalResult, usage: Usage
     case "no-progress": return { ...captured, status: "no_output", reason };
     case "truncated": return { ...captured, status: "truncated", reason };
     case "eval-void": return { ...captured, status: "eval_void", reason };
-    case "api-error": return { ...captured, status: "harness_error", reason: "Seat provider returned an error" };
+    case "api-error": return { ...captured, status: "harness_error", reason: providerErrorReason };
   }
 }
 
@@ -215,15 +225,18 @@ async function reportingRouteRefusal(
 ): Promise<ReviewSeatResult> {
   let listener: string | undefined;
   let gateway: string | undefined;
+  const answered = (status: number, code: string | undefined) =>
+    `${gatewayAnswered}${status} for model ${gatewayModel}${code === undefined ? "" : `: ${code}`}`;
   const result = await review(async (url, init) => {
     gateway = undefined;
     const response = await fetchProvider(url, init).catch((error: unknown) => {
       if (error instanceof SeatListenerUnconfirmed) listener = error.message;
+      if (error instanceof SeatGatewayRejected) gateway = answered(error.status, error.code);
       throw error;
     });
     if (gatewayModel !== undefined && !response.ok) {
       const body = await response.clone().text();
-      gateway = `Gateway answered HTTP ${response.status} for model ${gatewayModel}${gatewayRefusalCodes.has(body) ? `: ${body}` : ""}`;
+      gateway = answered(response.status, gatewayRefusalCodes.has(body) ? body : undefined);
     }
     return response;
   });

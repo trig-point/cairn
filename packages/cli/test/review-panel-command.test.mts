@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -760,7 +760,9 @@ function emptyRepository(root: string) {
   writeFileSync(join(git, "config"), "[core]\n\trepositoryformatversion = 0\n\tbare = false\n");
 }
 
-async function gatewayRound(context: TestContext, listing: { status: number; body: unknown }) {
+type Listing = { status: number; body: unknown; held?: (response: ServerResponse, sidecars: string) => void };
+
+async function gatewayRound(context: TestContext, listing: Listing, include = "qwen3.8,glm-5.3") {
   const { scratch, prompt } = requestSandbox(context);
   const repo = join(scratch, "repo");
   mkdirSync(repo);
@@ -769,9 +771,13 @@ async function gatewayRound(context: TestContext, listing: { status: number; bod
   const server = createServer((request, response) => {
     void text(request).then(body => {
       const models = request.url === "/v1/models";
-      requests.push(models ? "list" : (JSON.parse(body) as { model: string }).model);
+      const listed = request.method === "GET" && /^Bearer \S/u.test(request.headers.authorization ?? "");
+      requests.push(models ? listed ? "list" : "bad list request" : (JSON.parse(body) as { model: string }).model);
       response.writeHead(models ? listing.status : 400, { "content-type": "application/json" });
-      response.end(JSON.stringify(models ? listing.body : { error: "request-refused" }));
+      const answer = () => response.end(JSON.stringify(models ? listing.body : { error: "request-refused" }));
+      if (!models || !listing.held) return void answer();
+      response.once("release", answer);
+      listing.held(response, join(scratch, "sidecars", "gateway-round"));
     });
   }).listen(0, "127.0.0.1");
   context.after(() => server.close());
@@ -792,7 +798,8 @@ async function gatewayRound(context: TestContext, listing: { status: number; bod
   context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
   const output: string[] = [];
   await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", "gateway-round", "--repo", repo, "--base-remote", "fixture",
-    "--include", "qwen3.8,glm-5.3"], line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+    "--include", include,
+    "--sidecar-dir", join(scratch, "sidecars")], line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
   assert.equal(output.length, 1, stderr.join(""));
   const envelope = JSON.parse(output[0]!) as PanelEnvelope;
   const seats = new Map(envelope.seats.map(seat => [seat.id, [seat.outcome.status, "reason" in seat.outcome ? seat.outcome.reason : ""]]));
@@ -802,10 +809,11 @@ async function gatewayRound(context: TestContext, listing: { status: number; bod
 const refused = (model: string) => ["config_error", `Gateway answered HTTP 400 for model ${model}: request-refused`];
 
 void test("a gateway seat whose model is not on the list is named and makes no call", posix, async context => {
-  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: "glm-5.3", object: "model" }] } });
-  assert.deepEqual(round.seats.get("qwen3.8-gw"), ["unavailable", "Gateway model list has no model qwen3.8-2.4t-a95b"]);
-  assert.deepEqual(round.seats.get("glm-gw"), refused("glm-5.3"));
-  assert.deepEqual(round.requests, ["list", "glm-5.3"]);
+  const data = ["glm-5.3", "ember-1", "qwen3.8-2.4t-a95b"].map(id => ({ id, object: "model" }));
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data } }, "qwen3.8,kimi-k3.1-pro");
+  assert.deepEqual(round.seats.get("kimi-k3.1-pro-gw"), ["unavailable", "Gateway model list has no model kimi-k3.1-pro"]);
+  assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
+  assert.deepEqual(round.requests, ["list", "qwen3.8-2.4t-a95b"]);
 });
 
 async function assertSeatsStart(context: TestContext, listing: { status: number; body: unknown }) {
@@ -822,4 +830,25 @@ void test("a refused model list lets the gateway seats start", posix, async cont
 
 void test("an unparsable model list lets the gateway seats start", posix, async context => {
   await assertSeatsStart(context, { status: 200, body: { object: "list", data: [{}] } });
+});
+
+void test("an empty model list lets the gateway seats start", posix, async context => {
+  await assertSeatsStart(context, { status: 200, body: { object: "list", data: [] } });
+});
+
+void test("a seat outside the gateway starts while the model list is unanswered", posix, async context => {
+  let startedWhileHeld = false;
+  await gatewayRound(context, { status: 200, body: { object: "list", data: [] }, held(response, sidecars) {
+    const seat = join(sidecars, "gemini-4-neon.json");
+    const release = () => {
+      if (!existsSync(seat)) return;
+      watcher.close();
+      startedWhileHeld = !response.destroyed;
+      response.emit("release");
+    };
+    const watcher = watch(sidecars, release);
+    context.after(() => watcher.close());
+    release();
+  } }, "qwen3.8,gemini-4-neon");
+  assert.equal(startedWhileHeld, true);
 });

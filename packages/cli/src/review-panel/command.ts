@@ -513,8 +513,9 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const billed = await billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null);
     const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
-    const gatewayModels = context && !windows && options.seats.some(seat => seat.kind === "gateway")
-      ? await listedGatewayModels(routes.gateway, signal, preparationGate, unverifiedDrain) : undefined;
+    // Only gateway seats await the list, so a slow gateway delays no other seat.
+    const listing = context && !windows && options.seats.some(seat => seat.kind === "gateway")
+      ? listedGatewayModels(routes.gateway, signal, preparationGate, unverifiedDrain) : undefined;
     progress();
     const pending = new Set(options.seats.map(seat => seat.id));
     const seatStartedOrFailed = (id: string) => {
@@ -532,12 +533,13 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       const seatStart = performance.now();
       let result: PanelLaunchResult;
       try {
-        const remaining = Math.floor(options.timeoutMs - (seatStart - started));
+        const gatewayModels = seat.kind === "gateway" ? await listing : undefined;
+        const remaining = Math.floor(options.timeoutMs - (performance.now() - started));
         result = context === null
           ? { timedOut: false, outcome: { status: "config_error", reason: "Review checkout or base could not be verified", usage: null } }
           : remaining < 1
             ? { timedOut: true, outcome: { status: "no_output", reason: "Review budget expired", usage: null } }
-          : seat.kind === "gateway" && gatewayModels && !gatewayModels.has(seat.model)
+          : gatewayModels && !gatewayModels.has(seat.model)
             ? { timedOut: false, outcome: { status: "unavailable", reason: `Gateway model list has no model ${seat.model}` } }
             : await launchSeat(seat, { ...context, timeoutMs: remaining, processGate, ...preparation, ...(seatTools.tools && { tools: seatTools.tools }) },
             options, routes, profile, evidenceDirectory, rules.text);
