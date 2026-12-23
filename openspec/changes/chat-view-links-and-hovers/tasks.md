@@ -83,15 +83,16 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   No change was needed: Claude Code 2.1.357 records the command with the tag that the chat hides.
   Tests: the record gives no message; a message that only mentions the command stays.
 - [ ] 5.4 Show who started a lane as the sender of its brief (CAI-5979)
+  Waits for CAI-6719 (task 6.34 of the tracked-work-items change), which gives the caller's own pane or refuses.
   Tests: the brief shows the starting orchestrator; an unproven sender stays "Unverified".
 - [x] 5.5 Draw block characters in code without gaps (CAI-3497) (merged: #344)
   A QR code in a code block cannot be scanned today. Tests: rows of half blocks touch each other in a browser; ordinary code keeps its line height.
 - [x] 5.6 Cut the chat footer's status details to one short clause (CAI-2504)
   After the footer has moved into the package. Tests: each status in its short form.
 - [ ] 5.7 Send a code block's command to the pane's terminal with a button (CAI-6016)
-  Only in Chat View, not on asks and answers. Tests: the command arrives whole and unsent changes nothing; the button is absent elsewhere.
+  Not now: an agent can post its command as an ask, and the operator runs it there with one click. Start it when the operator asks for it or still copies commands from the chat. The approach review's requirements are on the ticket.
 - [ ] 5.8 Run a code block's command on a named fleet machine after the operator confirms it (CAI-6017)
-  Needs an approach review and more than one pull request.
+  Not now: an ask with a command covers most of it. Still open: output going back to the agent with one click, and the button in the chat itself. Start it when the operator misses one of them.
 - [x] 5.9 Show tool calls and step results of an agy lane (CAI-5687) (merged: #368)
   Tests: a recorded transcript gives the same kinds of rows as a Claude lane.
 - [ ] 5.10 Keep an image that was sent with a prompt viewable in the chat (CAI-3253)
@@ -104,6 +105,8 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Its box closes then, and the focus drops to the top of the page. Start it with the next change to the link or its box. Tests: the focus is on the name after its address changed.
 - [ ] 5.14 Let the reader go on when an older page holds only hidden tool calls (CAI-6722)
   The log stays at the top then, so nothing asks for the next page. Start it when the operator meets it, or a check on a long chat shows it. Tests: a second request at the top loads the next page.
+- [ ] 5.15 Send no message while the agent's own input holds a half-typed line (CAI-6724)
+  Both go out as one message today, and the chat says "Sent". Start it when that happens to the operator. Tests: the message is refused by name and the line stays; an empty input sends as today.
 
 ## Keel
 
@@ -137,14 +140,15 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.4", "ticket": "CAI-5979", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.5", "ticket": "CAI-3497", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.6", "ticket": "CAI-2504", "noPr": null, "dependsOn": ["2.3"], "complexity": "standard", "gate": "none" },
-    { "task": "5.7", "ticket": "CAI-6016", "noPr": null, "dependsOn": ["2.3"], "complexity": "standard", "gate": "none" },
+    { "task": "5.7", "ticket": "CAI-6016", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
     { "task": "5.8", "ticket": "CAI-6017", "noPr": null, "dependsOn": ["5.7"], "complexity": "judgment", "gate": "none" },
     { "task": "5.9", "ticket": "CAI-5687", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.10", "ticket": "CAI-3253", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.10", "ticket": "CAI-3253", "noPr": null, "dependsOn": ["5.2"], "complexity": "judgment", "gate": "none" },
     { "task": "5.11", "ticket": "CAI-3443", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.12", "ticket": "CAI-2444", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.13", "ticket": "CAI-6674", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
-    { "task": "5.14", "ticket": "CAI-6722", "noPr": null, "dependsOn": ["5.2"], "complexity": "standard", "gate": "none" }
+    { "task": "5.14", "ticket": "CAI-6722", "noPr": null, "dependsOn": ["5.2"], "complexity": "standard", "gate": "none" },
+    { "task": "5.15", "ticket": "CAI-6724", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
