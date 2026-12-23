@@ -328,7 +328,7 @@ void test("setup install runs the host install again and fails while gemini is m
     platform: host.context.platform, repositoryRoot: host.context.repositoryRoot, isTTY: true, print: (line) => { lines.push(line); },
     prompt: (question) => Promise.resolve(Object.entries(replies).find(([start]) => question.startsWith(start))?.[1] ?? ""),
     partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,
-      check: (step) => realHostCheck(host, step.answers as ReturnType<typeof setupAnswers>),
+      check: (step) => realHostCheck(host, step.answers),
       action: async (step) => { runs += 1; await runInstall(setupHostRequest(step.answers, undefined), onHostGateway(host)); } } }] });
   assert.equal(runs, 1, lines.join("\n"));
   assert.doesNotMatch(lines.join("\n"), /--overwrite/u);
