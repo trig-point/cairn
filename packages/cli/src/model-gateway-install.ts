@@ -13,6 +13,7 @@ import { CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, CODEX_LB_OAUTH_HOST_PORT, TE
 import type { InstallRecord } from "./install-shared-types.ts";
 import { IMAGE_ID, type ReceiptItem } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
+import { memberGatewayRerunCommand } from "./install-command.ts";
 import { CAIRN_CREATED_LABEL, CODEX_SIGN_IN_OWED, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { readCodexAccountPresence, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
@@ -1290,7 +1291,6 @@ type GatewayInspectionInputs = {
   adapter: ModelGatewayDockerAdapter; codexGatewayImage: string | undefined; stateDirectory: string; record: InstallRecord;
   balancer: ModelBalancerId; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride;
   dashboardSessionTransport?: DashboardSessionTransport;
-  print?: (line: string) => void;
 };
 
 export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): Promise<import("./setup-types.ts").SetupCheck> {
@@ -1334,8 +1334,10 @@ async function inspectGeminiPool(inputs: GatewayInspectionInputs, adapter: Model
     return { state: "done-and-ours" };
   } catch (error) {
     inputs.signal.throwIfAborted();
-    inputs.print?.(cliproxyDiagnostic(error, "CLIProxyAPI did not answer."));
-    return { state: "absent" };
+    // Not "absent": setup answers that with an install or a sign-in, which also works on the kinds that are fine.
+    const member = inputs.record.member;
+    const command = loginRetryCommand({ record: inputs.record, rerunCommand: member === undefined ? "" : memberGatewayRerunCommand(member.nodeId) });
+    return { state: "unknown", reason: `${cliproxyDiagnostic(error, "CLIProxyAPI did not answer.")} Check with: ${command}` };
   }
 }
 

@@ -39,8 +39,7 @@ export function setupGatewayTools(context: SetupDockerContext, signal: AbortSign
 export type SetupRuntimeChoice<Runtime> = Readonly<{ runtime: (context: SetupContext<SetupAnswers>) => Runtime; docker?: undefined }>
   | Readonly<{ docker: ModelGatewayDockerAdapter; runtime?: undefined }>;
 
-export async function checkSetupGateway(context: SetupDockerContext, request: HostInstallRequest, signal: AbortSignal,
-  print?: (line: string) => void): Promise<SetupCheck> {
+export async function checkSetupGateway(context: SetupDockerContext, request: HostInstallRequest, signal: AbortSignal): Promise<SetupCheck> {
   try {
     signal.throwIfAborted();
     const paths = resolveHostInstallPaths(context.environment, request.nodeId);
@@ -55,7 +54,7 @@ export async function checkSetupGateway(context: SetupDockerContext, request: Ho
     const codexGatewayImage = configuredCodexGatewayImage(context.environment);
     if (nodeId === request.nodeId) return await checkLocalSetupGateway({ selection, record: record.modelGateway,
       installedHost: { state: "done-and-ours" }, signal,
-      inspect: (_gateway, balancer) => inspectGatewayBalancer({ ...setupGatewayTools(context, signal), codexGatewayImage, stateDirectory: paths.cairnState, record, balancer, signal, ...(print === undefined ? {} : { print }) }),
+      inspect: (_gateway, balancer) => inspectGatewayBalancer({ ...setupGatewayTools(context, signal), codexGatewayImage, stateDirectory: paths.cairnState, record, balancer, signal }),
     });
     const text = await readProtectedText(paths.configPath, { platform: context.platform });
     if (text === undefined) return { state: "unknown", reason: "Cannot read the host configuration." };
