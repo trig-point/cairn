@@ -1017,11 +1017,11 @@ async function probeFolderRecords(environment: ConfigEnvironment, platform: Node
 }
 void test("CAI-6740 a member install makes the setup check folder and records it once", async () => sandbox(async (fixture) => {
   const { environment, platform } = fixture.context;
-  for (const run of [1, 2]) {
-    fixture.control.admission = { kind: "admitted", nodeId: memberRequest.nodeId! };
+  for (const [admitted, status] of [[false, "refused"], [true, "written"]] as const) {
+    if (admitted) fixture.control.admission = { kind: "admitted", nodeId: memberRequest.nodeId! };
     const outcome = await runInstall(memberRequest, fixture.context);
-    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
-    assert.ok((await stat(join(environment.HOME!, ".cairn", "setup-check"))).isDirectory(), String(run));
+    assert.equal(outcome.status, status, outcome.status === "refused" ? outcome.reason : "");
+    assert.ok((await stat(join(environment.HOME!, ".cairn", "setup-check"))).isDirectory(), status);
     assert.deepEqual(fixture.warnings.filter(line => line.startsWith("Setup check")), []);
     assert.deepEqual(await probeFolderRecords(environment, platform), ["created"]);
   }

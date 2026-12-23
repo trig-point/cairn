@@ -78,7 +78,8 @@ async function runInstallOperation(parsed: ParsedInstallRequest, context: Instal
   const records = narrowedFoldersRecords(context.environment);
   const before = await recordNames(records);
   const finish = async (outcome: InstallOutcome, lock: RunLock) => {
-    if (outcome.status === "written") await ensureSetupProbeDirectory(gateway.context, gateway.context.warn ?? gateway.context.print ?? (() => {}));
+    // A new member ends "not admitted", and the host admits it with no second install here, so a member gets the folder either way.
+    if (outcome.status === "written" || gateway.request.role === "member") await ensureSetupProbeDirectory(gateway.context, gateway.context.warn ?? gateway.context.print ?? (() => {}));
     return registerInstalledCorpus(gateway.request, gateway.context, outcome, lock);
   };
   const outcome = gateway.request.role === "host" ? await runHostInstall(gateway.request, gateway.context, stage === "configuration" ? "configuration" : "services", finish)
