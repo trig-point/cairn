@@ -323,7 +323,7 @@ void test("a failed repoint names each agent, call, exit code and error without 
   const old = { command: NEW_POSIX.nodePath, args: ["/old/release/packages/mcp/dist/server.mjs"] };
   const earlier = "It still names the earlier release. Expected release /new/release, found /old/release.";
   for (const [fail, expected] of [
-    [() => response("", 2, "cannot write synthetic-env-value TOKEN=abc\nsecond line"), `codex MCP remove failed (exit 2): cannot write [redacted] TOKEN=[redacted]\n${earlier}`],
+    [() => response("", 2, "WARNING: proceeding without PATH aliases\ncannot write synthetic-env-value TOKEN=abc\nsecond line"), `codex MCP remove failed (exit 2): cannot write [redacted] TOKEN=[redacted]\n${earlier}`],
     [() => { throw new Error("Service PATH did not contain codex"); }, `codex MCP remove failed: Service PATH did not contain codex\n${earlier}`],
     [() => { throw new Error("Tool command timed out"); }, `codex MCP remove failed: Tool command timed out\n${earlier}`],
     [() => response(""), "codex MCP read-back does not match. Expected release /new/release, found /old/release. It still names the earlier release."],
@@ -334,7 +334,7 @@ void test("a failed repoint names each agent, call, exit code and error without 
     const scoped = { ...selected, environment: { ...selected.environment, EXAMPLE_TOKEN: "synthetic-env-value" } };
     // Claude reads the same saved entry and its remove fails first, so Codex must still be tried.
     const failing: typeof run = (called, agent, args, cancel) => agent === "claude" ? Promise.resolve(response("", 1, "claude broke"))
-      : args[1] === "list" ? run!(called, agent, args, cancel) : Promise.resolve().then(fail);
+      : args[1] === "list" ? run(called, agent, args, cancel) : Promise.resolve().then(fail);
     await assert.rejects(repointStaleMcpRegistrations(scoped, signal, failing), (error: Error & { agents?: readonly string[] }) => {
       assert.deepEqual(error.agents, ["claude", "codex"]);
       assert.equal(error.message, `claude MCP remove failed (exit 1): claude broke\n${earlier}\n${expected}`);
@@ -344,7 +344,35 @@ void test("a failed repoint names each agent, call, exit code and error without 
   const { sample, selected, environment, state } = await registrationFixture("linux", "codex", NEW_POSIX);
   context.after(sample.cleanup);
   state.registered = { ...old, env: environment };
+  // Without a Claude entry the first call is Codex's first read, so a swallowed cancel would show here.
+  await rm(join(sample.home, ".claude.json"));
   await assert.rejects(repointStaleMcpRegistrations(selected, signal, () => Promise.reject(new SetupCancelled())), SetupCancelled);
+});
+
+void test("a registration that cannot be read is named without failing, and a failed cairn mcp install shows its error", options, async context => {
+  const old = { command: NEW_POSIX.nodePath, args: ["/old/release/packages/mcp/dist/server.mjs"] };
+  for (const [unreadable, repointed, line] of [
+    [1, [], "codex MCP registration skipped, it could not be read: codex MCP read-back failed (exit 1): no config"],
+    [3, ["codex"], "codex MCP registered, but could not be read back: codex MCP read-back failed (exit 1): no config"],
+  ] as const) {
+    const { sample, selected, environment, state, run } = await registrationFixture("linux", "codex", NEW_POSIX);
+    context.after(sample.cleanup);
+    state.registered = { ...old, env: environment };
+    let reads = 0;
+    const printed: string[] = [];
+    const failing: typeof run = (called, agent, args, cancel) => agent === "codex" && args[1] === "list" && ++reads === unreadable
+      ? Promise.resolve(response("", 1, "no config")) : agent === "claude" ? Promise.resolve(response("")) : run(called, agent, args, cancel);
+    await rm(join(sample.home, ".claude.json"));
+    assert.deepEqual(await repointStaleMcpRegistrations(selected, signal, failing, text => { printed.push(text); }), repointed);
+    assert.deepEqual(printed, [line]);
+  }
+  const { sample, selected } = await registrationFixture("darwin", "claude", NEW_POSIX);
+  context.after(sample.cleanup);
+  await writeFile(sample.paths.configPath, JSON.stringify(sample.raw));
+  const stderr = "cairn: Acquiring MCP install lock\ncairn: Acquiring MCP install lock: done\nRegistration could not be saved\n";
+  const steps = setupMcpSteps(() => Promise.resolve(response("", 1, stderr)));
+  const outcome = await runSetupSteps([steps[0]!], selected, { print: () => undefined });
+  assert.equal(outcome.reason, "claude MCP cairn mcp install failed (exit 1): Registration could not be saved");
 });
 
 /** A registration fixture whose Cairn config sits at the default `HOME/.config`, scoped to `configured`, holding `registeredEnv` with spellings expanded. */

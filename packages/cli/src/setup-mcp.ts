@@ -39,21 +39,21 @@ async function execute(context: McpContext, agent: Agent | "cairn", args: readon
     (program, argv, environment) => captureLoggedToolProcess(tool, program, argv, environment));
 }
 
-/** The first line worth showing from a CLI's error, which can echo arguments and environment values. */
-function safeLine(text: string, environment: McpContext["environment"]): string {
+/** The line that states a CLI's error, which can echo arguments and environment values. `cairn` writes it after its progress lines. */
+function safeLine(text: string, environment: McpContext["environment"], last = false): string {
   let safe = text;
   const values = Object.values(environment).filter((value): value is string => value !== undefined && value.length >= 6);
   for (const value of values.sort((left, right) => right.length - left.length)) {
     safe = safe.replaceAll(value, "[redacted]").replaceAll(JSON.stringify(value).slice(1, -1), "[redacted]");
   }
-  const line = redactCommandText(safe).replace(/\b([A-Z][A-Z0-9_]+)=\S+/gu, "$1=[redacted]").split(/\r?\n/u)
-    .map(line => line.trim()).find(line => line !== "" && !/^(?:at |\(node:\d+\)|\(Use `node)/u.test(line));
-  return line?.slice(0, 200) ?? "no error text";
+  const lines = redactCommandText(safe).replace(/\b([A-Z][A-Z0-9_]+)=\S+/gu, "$1=[redacted]").split(/\r?\n/u)
+    .map(line => line.trim()).filter(line => line !== "" && !/^(?:at |WARNING:|\(node:\d+\)|\(Use `node)/u.test(line));
+  return (last ? lines.at(-1) : lines[0])?.slice(0, 200) ?? "no error text";
 }
 /** Runs one agent CLI call and names the agent, the call, its exit code and its error when it fails. */
 async function call(run: Execute, context: McpContext, agent: Agent, step: "remove" | "add" | "read-back", args: readonly string[], signal: AbortSignal): Promise<ToolProcessResult> {
   const viaCairn = args[1] === "install";
-  const name = `${agent} MCP ${step}${viaCairn ? " (cairn mcp install)" : ""}`;
+  const name = `${agent} MCP ${viaCairn ? "cairn mcp install" : step}`;
   let result: ToolProcessResult;
   try { result = await run(context, viaCairn ? "cairn" : agent, args, signal); }
   catch (error) {
@@ -63,7 +63,7 @@ async function call(run: Execute, context: McpContext, agent: Agent, step: "remo
   }
   const incomplete = step === "read-back" && (result.outputIncomplete === true || result.outputLimitExceeded === true);
   if (result.exitCode === 0 && !incomplete) return result;
-  throw new SetupStepFailed(`${name} failed (exit ${result.exitCode}): ${safeLine(result.stderr.trim() || result.stdout, context.environment)}`);
+  throw new SetupStepFailed(`${name} failed (exit ${result.exitCode}): ${safeLine(result.stderr.trim() || result.stdout, context.environment, viaCairn)}`);
 }
 /** The release folder of a registration that launches Cairn's bundle; other paths are not printed. */
 function releaseOf(args: unknown, paths: PathRules): string | undefined {
@@ -208,7 +208,7 @@ async function write(run: Execute, context: McpContext, agent: Agent, add: strin
 function readBackFailure(agent: Agent, left: Reading): string | undefined {
   if (left.check.state === "done-and-ours") return undefined;
   if ("reason" in left.check) return left.check.reason;
-  return left.stale === true ? `${agent} MCP read-back does not match. ${left.releases ?? ""} It still names the earlier release.`
+  return left.stale === true ? [`${agent} MCP read-back does not match.`, left.releases, "It still names the earlier release."].filter(Boolean).join(" ")
     : `${agent} MCP read-back found no registration.`;
 }
 
@@ -263,7 +263,8 @@ function registrations(run: Execute, keepSpelling = false) {
         const ours = stale(value, expected, context) || (agent === "claude" && await earlierMux(value, expected, context));
         const paths = context.platform === "win32" ? win32 : posix;
         const [wanted, found] = [releaseOf(expected.args, paths), releaseOf(record(value).args, paths)];
-        const releases = wanted === undefined || found === undefined || wanted === found ? undefined : `Expected release ${wanted}, found ${found}.`;
+        const release = wanted === undefined || found === undefined || wanted === found ? undefined : `Expected release ${wanted}, found ${found}.`;
+        const releases = release ?? (ours && record(value).command !== expected.command ? "The Node path differs." : undefined);
         const differs = releases === undefined ? conflict : { ...conflict, reason: `${agent} MCP ${NAME} differs. ${releases}` };
         return ours ? { check: { state: "absent" }, stale: true, ...(releases === undefined ? {} : { releases }) } : { check: differs };
       }
@@ -284,7 +285,10 @@ function registrations(run: Execute, keepSpelling = false) {
         if (found.length !== 1) return { check: conflict };
         const item = record(found[0]);
         return item.enabled === true ? await matching(context, item.transport, await desired(context, agent, keepSpelling)) : { check: conflict };
-      } catch (error) { return { check: { state: "unknown", reason: publicSetupFailureReason(error, unknown.reason) } }; }
+      } catch (error) {
+        if (error instanceof SetupCancelled || signal.aborted) throw error;
+        return { check: { state: "unknown", reason: publicSetupFailureReason(error, unknown.reason) } };
+      }
     };
     const apply = async (context: McpContext, signal: AbortSignal): Promise<void> => {
       const before = await inspect(context, signal);
@@ -307,22 +311,30 @@ function registrations(run: Execute, keepSpelling = false) {
 
 export function setupMcpSteps(run: Execute = execute, progress = bindInstallProgress()): SetupStep<SetupAnswers>[] { return mcpSteps(run, progress); }
 /** Repoints each agent's user registration that names an earlier release, so an upgrade does not leave the old bundle registered (CAI-3743). Returns the agents repointed. */
-export async function repointStaleMcpRegistrations(context: McpContext, signal: AbortSignal, run: Execute = execute): Promise<Agent[]> {
+export async function repointStaleMcpRegistrations(context: McpContext, signal: AbortSignal, run: Execute = execute,
+  print: (line: string) => void = line => { process.stderr.write(`${line}\n`); }): Promise<Agent[]> {
   const repointed: Agent[] = [];
   // On a macOS host `cairn mcp install` owns Claude's registration, and install already refreshes it.
   const claudeViaMux = await viaMux(context, "claude");
-  // Install runs this in its own process, so the receipt run its records open must also end here (CAI-3781).
-  // The Windows deploy runner passes an explicit default to this release and to the older one it rolls back to, which compares env exactly.
   const failed: Agent[] = [];
   const reasons: string[] = [];
+  // Install runs this in its own process, so the receipt run its records open must also end here (CAI-3781).
+  // The Windows deploy runner passes an explicit default to this release and to the older one it rolls back to, which compares env exactly.
   for (const { agent, inspect, apply } of registrations(run, context.platform === "win32")) {
     if (agent === "claude" && claudeViaMux) continue;
     // One agent's failure must not leave the other on the earlier release.
     try {
-      if ((await inspect(context, signal)).stale !== true) continue;
+      const before = await inspect(context, signal);
+      if (before.check.state === "unknown") print(`${agent} MCP registration skipped, it could not be read: ${before.check.reason}`);
+      if (before.stale !== true) continue;
       await apply(context, signal);
-      const failure = readBackFailure(agent, await inspect(context, signal));
-      if (failure !== undefined) throw new SetupStepFailed(failure);
+      const after = await inspect(context, signal);
+      // The write worked, so a registration that cannot be read back is reported without failing the install.
+      if (after.check.state === "unknown") print(`${agent} MCP registered, but could not be read back: ${after.check.reason}`);
+      else {
+        const failure = readBackFailure(agent, after);
+        if (failure !== undefined) throw new SetupStepFailed(failure);
+      }
       repointed.push(agent);
     } catch (error) {
       if (error instanceof SetupCancelled || signal.aborted) throw error;

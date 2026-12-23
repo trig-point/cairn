@@ -146,6 +146,6 @@ async function registerInstalledCorpus(request: InstallRequest, context: Install
   }));
   const exit = await run(["install", ...(request.claudeExecutable === undefined ? [] : ["--claude-executable", request.claudeExecutable])]);
   if (exit === 0) return outcome;
-  context.warn?.(`claude MCP add (cairn mcp install) failed (exit ${exit}).`);
+  context.warn?.(`claude MCP cairn mcp install failed (exit ${exit}).`);
   return { ...outcome, claudeRegistrationFailed: true, failedAgents: [...new Set(["claude" as const, ...outcome.failedAgents ?? []])] };
 }
