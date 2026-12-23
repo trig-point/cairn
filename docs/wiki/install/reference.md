@@ -397,11 +397,9 @@ There is no local telemetry spool.
 
 Downgrade the members before the host. A newer connector may not connect to an older host.
 
-On a member, run the older release's installer. It moves back the services, the `cairn` command, and the registrations of the agents in your saved answers.
+On a member, run the installer and name the older release. It moves back the services, the `cairn` command, and the registrations of the agents in your saved answers.
 
-1. Find the older release's SHA. Each release on the machine is a `cairn-<SHA>` folder in `.local/share/cairn/tools/releases` under your home folder on macOS, or `%LOCALAPPDATA%\Cairn\tools\releases` on Windows. Run `cairn --version`:
-   - If the last update finished, it shows the release you are leaving. Take the newest of the other folders.
-   - If the last update stopped partway, it still shows the older release. Take that SHA.
+1. Find the older release's SHA. Each installed release is a `cairn-<SHA>` folder in `.local/share/cairn/tools/releases` under your home folder on macOS, or `%LOCALAPPDATA%\Cairn\tools\releases` on Windows. Sort them by date: the newest is the release you are leaving, and the one before it is the older release.
 2. From your installer bundle folder, run one of these. Any newer bundle works, with no download while the older release's folder is on the machine. If you have no bundle, get one from the [downloads page](#bootstrap-downloads).
 
    macOS:
@@ -416,9 +414,9 @@ On a member, run the older release's installer. It moves back the services, the 
    powershell -ExecutionPolicy Bypass -File .\install.ps1 --downloads (Get-Content scripts\bootstrap-downloads-url.txt) --ref <SHA>
    ```
 
-3. Confirm your saved answers. If it stops because herdr would restart, which ends its panes, rerun with `--restart-herdr` once your agents can stop.
-4. If it stops with `Cannot validate installed config.`, copy the backup the update saved over `config.json`, then rerun. It is the newest `config.json.<UTC time>.<id>.member-backup` in the same folder.
-5. Open a new terminal and run `cairn --version`. It shows the older release's SHA. If it still shows the newer one, setup did not finish.
+3. Confirm your saved answers. If it stops because herdr would restart, which ends its panes, run the same command again with `--restart-herdr` added, once your agents can stop.
+4. If it stops with `Cannot validate installed config.`, copy the backup from before the update over `config.json`, then run the same command again. Both are in `.config/cairn` under your home folder. The backup is named `config.json.<UTC time>.<id>.member-backup`. If the update saved several, take its earliest.
+5. The installer ends with `Setup complete.` In a new terminal, `cairn --version` then shows the older release's SHA.
 
 Config backups hold the same secrets as the config. Uninstall removes them.
 
