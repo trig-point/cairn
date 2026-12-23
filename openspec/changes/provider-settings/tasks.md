@@ -2,7 +2,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 ## Order of work
 
-1. **Finish the Gemini balancer:** 4.38, 4.39 and 4.40, before Gemini is turned on in the live gateway. Then 4.41.
+1. **Finish the Gemini balancer:** 4.39, before Gemini is turned on in the live gateway. Then 4.43.
 2. **Antigravity starts on each machine's own login:** 6.3. The rest was already delivered.
 3. **Subscription accounts in Settings:** 7.2, 7.24, 7.4, 7.3 and 7.5. 7.25 fits in anywhere.
 4. **The gateway's local ports and machine defaults:** 4.28, 4.29, 4.33.
@@ -200,7 +200,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Starts after 4.22, which left it without a reader. Takes out the record and the members' Gemini gateway declaration from 4.7.
 
-- [ ] 4.38 The gateway accepts a codex-lb image that its owner named, so keys can be given and deleted there (CAI-6726)
+- [x] 4.38 The gateway accepts a codex-lb image that its owner named, so keys can be given and deleted there (CAI-6726, cairn #462 merged, f6ea6871e)
 
   The live codex-lb runs an image built by hand, so the key admin answers `gateway-container-mismatch`. A removed machine kept its Codex key. Adds the setting `connector.codexGatewayImage`, one image rule and the key admin. The approach gate of Dec 23 moved the installer to 4.39.
 
@@ -208,17 +208,21 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Starts after 4.36 and 4.38, and comes before Gemini is turned on in the live gateway. The installer uses the image rule of 4.38 and touches no balancer that already runs.
 
-- [ ] 4.40 OPS (no PR): the live TeamClaude runs as its own user again, not as root (CAI-6729)
+- [x] 4.40 OPS (no PR): the live TeamClaude runs as its own user again, not as root (CAI-6729); done on Dec 23
 
   Its config file belongs to root, so Cairn cannot read or delete Claude keys there. It restarts the live balancer, so the operator says yes first. Comes before Gemini is turned on, because the installer reads the same file.
 
-- [ ] 4.41 A person and the director see when the gateway cannot manage its keys (CAI-6730)
+- [x] 4.41 A person and the director see when the gateway cannot manage its keys (CAI-6730, cairn #466 merged, 4443eb285)
 
   The state was written once a minute for six days, and nothing showed it. One line per failing balancer on the gateway machine's page, and the same state in a tool.
 
 - [ ] 4.42 Later: setup does not count a gateway container that Docker is still removing as installed (CAI-6731)
 
   Starts when a setup reports a gateway kind that is not there afterwards. Found in the review of 4.36.
+
+- [ ] 4.43 OPS (no PR): the gateway machine's config names the codex-lb image that runs there, so Cairn deletes a removed machine's old key (CAI-6742)
+
+  Uses the 4.38 setting. First, a run on a disposable codex-lb shows that Cairn deletes only the removed machine's key. Then the operator says yes, because this lets Cairn change keys on the live gateway, and the machine runs a build with the setting. Rollback: remove the line.
 
 ## 5. Muse lanes
 
@@ -475,6 +479,7 @@ Their numbers are not used again.
     { "task": "4.40", "ticket": "CAI-6729", "noPr": "OPS", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "4.41", "ticket": "CAI-6730", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "4.42", "ticket": "CAI-6731", "noPr": null, "dependsOn": ["10.2"], "complexity": "standard", "gate": "none" },
+    { "task": "4.43", "ticket": "CAI-6742", "noPr": "OPS", "dependsOn": ["4.38", "10.1"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
