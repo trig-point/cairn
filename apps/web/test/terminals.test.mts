@@ -12,6 +12,7 @@ import type { TerminalFormProps } from "../src/features/spawn/components/Termina
 import type { FleetSnapshot, MachineFeed } from "../src/shared/fleet/model.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
+import { LAYOUT_VIEWPORTS } from "./support/layout-viewports.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 let formModule!: { TerminalForm: ComponentType<TerminalFormProps> };
@@ -905,13 +906,14 @@ void test("a touch screen wider than a phone fits above the keyboard, and fills 
     Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => 200 });
     window.visualViewport?.dispatchEvent(new Event("resize"));
   });
-  await page.waitForFunction(() => document.querySelector('[aria-label="Terminal"]')?.getBoundingClientRect().height === 200);
+  // The page ends at the keyboard's edge and keeps the header above it in sight.
+  await page.waitForFunction(() => document.querySelector('[aria-label="Terminal"]')?.getBoundingClientRect().bottom === 200);
   // A browser zoom leaves a fraction of a pixel between the two heights, which is no keyboard.
   await page.evaluate(() => {
     Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => window.innerHeight - 0.6 });
     window.visualViewport?.dispatchEvent(new Event("resize"));
   });
-  await page.waitForFunction(() => document.querySelector<HTMLElement>('[aria-label="Terminal"]')?.style.position === "");
+  await page.waitForFunction(() => document.querySelector<HTMLElement>('[aria-label="Terminal"]')?.style.height === "");
   await page.evaluate(() => {
     Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => window.innerHeight });
     window.visualViewport?.dispatchEvent(new Event("resize"));
@@ -934,6 +936,60 @@ void test("a touch screen has the key row, and the page fits above the on-screen
   });
   await page.waitForFunction(() => document.querySelector('[aria-label="Terminal"]')?.getBoundingClientRect().height === 400);
   await page.close();
+});
+
+void test("the key bar stays above an open keyboard, on both pages and both Fold screens", async () => {
+  const screens = LAYOUT_VIEWPORTS.filter((screen) => screen.name === "phone-412x915" || screen.name === "inner-portrait-984x1092");
+  assert.equal(screens.length, 2);
+  const lines = `${Array.from({ length: 23 }, (_, row) => `row ${String(row)}`).join("\r\n")}\r\nlast-line`;
+  for (const { width, height } of screens) {
+    for (const path of ["/terminals/one", "/agents/session-invoice-retry"]) {
+      const page = await mountTerminalPage(undefined, { path, touch: true, viewport: { width, height } });
+      if (path === "/terminals/one") await page.evaluate((row) => window.terminalPage.list(row), ROW);
+      else await page.getByRole("tab", { name: "Terminal" }).click();
+      const attach = await nthSent(page, "pane.attach", 1);
+      const { type, requestId, ...target } = attach;
+      await emit(page, { type: "pane.attached", requestId, ...target, sequence: 1 });
+      await emit(page, { type: "pane.snapshot", requestId, ...target, epoch: 1, sequence: 1, truncated: false, full: true,
+        epochReason: "resubscribe", geometry: { width: 40, height: 24 }, data: Buffer.from(lines).toString("base64") });
+      await page.getByText("last-line").first().waitFor();
+      await page.locator(".xterm-helper-textarea").focus();
+      for (const windowShrinks of [false, true]) {
+        const visible = height - 420;
+        const resizes = (await sentOf(page, "pane.resize")).length;
+        const returns = () => page.evaluate(() => window.terminalPage.sent.filter((message) => Object.values(message).includes("\r")).length);
+        const sentReturns = await returns();
+        const shrink = async (to: number) => {
+          if (windowShrinks) await page.setViewportSize({ width, height: to });
+          else await page.evaluate((shown) => {
+            Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => shown });
+            window.visualViewport?.dispatchEvent(new Event("resize"));
+          }, to);
+        };
+        const barBottom = (at: number) => page.waitForFunction((edge) => Math.abs(
+          (document.querySelector("[data-terminal-key-row]")?.getBoundingClientRect().bottom ?? 0) - edge) <= 1, at);
+        await shrink(visible);
+        await barBottom(visible);
+        await page.waitForFunction(() => {
+          const bar = document.querySelector("[data-terminal-key-row]")?.getBoundingClientRect();
+          const line = [...document.querySelectorAll(".xterm-rows > div")].findLast((row) => row.textContent?.includes("last-line"))
+            ?.getBoundingClientRect();
+          return bar !== undefined && line !== undefined && line.bottom <= bar.top + 1 && line.top >= 0;
+        });
+        const enter = page.locator('[data-terminal-key="enter"]');
+        const box = await enter.boundingBox();
+        assert.ok(box !== null && box.x >= 0 && box.x + box.width <= width && box.y + box.height <= visible + 1);
+        await enter.tap();
+        await page.waitForFunction((count) => window.terminalPage.sent
+          .filter((message) => Object.values(message).includes("\r")).length === count, sentReturns + 1);
+        assert.equal(await page.locator(".xterm-helper-textarea").evaluate((field) => field === document.activeElement), true);
+        assert.equal((await sentOf(page, "pane.resize")).length, resizes, `${path} ${String(width)}`);
+        await shrink(height);
+        await barBottom(height);
+      }
+      await page.close();
+    }
+  }
 });
 
 void test("the kill dialog names no terminal for an agent without a pane, while another terminal is still opening", async () => {

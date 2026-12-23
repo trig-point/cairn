@@ -342,7 +342,7 @@ function keyRowPlacement(
   if (!apart) {
     return { inPane: keyRow, separate: null };
   }
-  return { inPane: undefined, separate: keyRow === undefined ? null : <TerminalKeyRow {...keyRow} scrolls /> };
+  return { inPane: undefined, separate: keyRow === undefined ? null : <TerminalKeyRow {...keyRow} /> };
 }
 
 /**

@@ -1,4 +1,6 @@
 import { AgentActionConfirmation } from "../../../shared/components/AgentActionConfirmation.tsx";
+import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
+import { usePaneHeightHold } from "../../../shared/usePaneHeightHold.ts";
 import {
   useEffect,
   useId,
@@ -10,6 +12,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   type SetStateAction,
 } from "react";
 import { createPortal } from "react-dom";
@@ -83,7 +86,6 @@ import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
-import { usePaneHeightHold } from "./usePaneHeightHold.ts";
 import "./AgentSurface.css";
 import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";
 import type { KeyboardStateStore } from "../../keyboard/index.ts";
@@ -695,7 +697,11 @@ function TerminalFrame({
   notices,
   viewState,
   phone,
+  regionRef,
+  paneBoxRef,
 }: Pick<TerminalFrameProps, "paneContent" | "chat"> & {
+  regionRef: RefObject<HTMLDivElement | null>;
+  paneBoxRef: RefObject<HTMLDivElement | null>;
   notices: ReactNode;
   viewState: AgentViewState;
   phone: boolean;
@@ -708,6 +714,8 @@ function TerminalFrame({
         chat={chat}
         chatShown={chat !== null && view === "chat"}
         phone={phone}
+        regionRef={regionRef}
+        paneBoxRef={paneBoxRef}
         paneContent={paneContent}
         showTerminal={() => setView("terminal")}
         showToolCalls={() => setToolCalls(true)}
@@ -723,6 +731,8 @@ function PaneWithChat({
   chat,
   chatShown,
   phone,
+  regionRef,
+  paneBoxRef,
   paneContent,
   showTerminal,
   showToolCalls,
@@ -731,20 +741,22 @@ function PaneWithChat({
 }: {
   chat: TerminalChat | null;
   chatShown: boolean;
-  /** The phone keeps the terminal's size while a soft keyboard is open, scrolling it within the region. */
   phone: boolean;
+  regionRef: RefObject<HTMLDivElement | null>;
+  paneBoxRef: RefObject<HTMLDivElement | null>;
   paneContent: ReactNode;
   showTerminal: () => void;
   showToolCalls: () => void;
   switcherId: string;
   toolCalls: boolean;
 }): React.JSX.Element {
-  const regionRef = useRef<HTMLDivElement>(null);
-  const paneBoxRef = useRef<HTMLDivElement>(null);
-  usePaneHeightHold(regionRef, paneBoxRef, phone, chatShown);
-  const terminalViewClass = phone
-    ? "h-full min-h-0 overflow-y-auto overscroll-contain"
-    : "h-full min-h-0 overflow-hidden border border-border-strong";
+  // A touch screen keeps the terminal's size under a keyboard at any width, so it needs a box to hold.
+  const holdsBox = useCoarsePointer() || phone;
+  const terminalViewClass = [
+    "h-full min-h-0",
+    holdsBox ? "overflow-y-auto overscroll-contain" : "overflow-hidden",
+    phone ? "" : "border border-border-strong",
+  ].join(" ").trim();
   return (
     <>
       <div className="relative row-start-2 min-h-0" data-terminal-region="" ref={regionRef}>
@@ -758,7 +770,7 @@ function PaneWithChat({
           role={chat === null ? undefined : "tabpanel"}
         >
           {/* One wrapper in every range, so crossing 640 px keeps the terminal mounted. */}
-          <div className={phone ? "h-full" : "contents"} data-terminal-pane-box={phone ? "" : undefined} ref={paneBoxRef}>
+          <div className={holdsBox ? "h-full" : "contents"} data-terminal-pane-box={holdsBox ? "" : undefined} ref={paneBoxRef}>
             {paneContent}
           </div>
         </div>
@@ -1285,6 +1297,11 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const range = useLayoutRange();
   const phone = range === "phone";
   const viewState = useAgentViewState(terminal.chat);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const regionRef = useRef<HTMLDivElement>(null);
+  const paneBoxRef = useRef<HTMLDivElement>(null);
+  const chatShown = (terminal.chat ?? null) !== null && viewState.view === "chat";
+  const pageStyle = usePaneHeightHold(regionRef, paneBoxRef, chatShown, pageRef);
   const composerDraft = useComposerDraft(agent);
   const killState: KillState = props.killState ?? "idle";
   const effectiveFeedState = agent.feed;
@@ -1341,6 +1358,8 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       )}
       phone={phone}
       viewState={viewState}
+      regionRef={regionRef}
+      paneBoxRef={paneBoxRef}
     />
   );
   const promptInput = showPrompt ? (
@@ -1403,7 +1422,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   // the terminal nor the composer. On the phone the wrappers are display:contents and each slot
   // takes its own grid row.
   return (
-    <div className={classes.outer} data-agent-surface-layout={phone ? "phone" : "wide"} data-agent-surface-compact={range !== "desktop"}>
+    <div className={classes.outer} ref={pageRef} style={pageStyle} data-agent-surface-layout={phone ? "phone" : "wide"} data-agent-surface-compact={range !== "desktop"}>
       <div className={classes.grid}>
         <div className={classes.head}>
           <SurfaceHeadSlots
@@ -1441,7 +1460,9 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
             <div className={classes.composerSlot}>{promptInput}</div>
           </div>
         </div>
-        {phone ? <div className="row-start-7">{viewState.view === "terminal" ? terminal.keyRow : null}</div> : null}
+        {viewState.view === "terminal" && terminal.keyRow !== null && terminal.keyRow !== undefined
+          ? <div className={phone ? "sticky bottom-0 z-30 row-start-7" : "row-start-3"}>{terminal.keyRow}</div>
+          : null}
       </div>
     </div>
   );
@@ -1461,7 +1482,7 @@ interface SurfaceClasses {
 }
 
 const WIDE_SURFACE_CLASSES: SurfaceClasses = {
-  outer: "h-full min-h-0 overflow-hidden bg-bg px-6 pt-4 pb-6 text-ink",
+  outer: "h-full min-h-0 overflow-hidden bg-bg px-6 pt-4 pb-6 text-ink has-[[data-terminal-key-row]]:pb-0",
   grid: "grid h-full min-h-0 w-full grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-4 in-data-[agent-surface-compact=true]:gap-1",
   head: "grid grid-cols-[minmax(0,1fr)] gap-4",
   topBar: "",

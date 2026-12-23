@@ -896,7 +896,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
     onSendKeys: handleSendKeys,
     ...(leaseState === undefined ? {} : { leaseState }),
     harness: agent?.harness,
-    keyRowApart: phoneRange,
+    keyRowApart: true,
     noticesApart: true,
   });
 
@@ -1083,7 +1083,7 @@ export function AgentPage(): React.JSX.Element {
     onPaste: handlePaste,
     ...(paneLeaseState === undefined ? {} : { leaseState: paneLeaseState }),
     harness: paneAgent?.harness,
-    keyRowApart: phoneRange,
+    keyRowApart: true,
     noticesApart: true,
   });
   const sendRecordAgent = actionRow(fleetQuery.data, actionSelection);

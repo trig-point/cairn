@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 
-import { beginLayoutMove } from "../../../shared/layoutSettling.ts";
+import { beginLayoutMove } from "./layoutSettling.ts";
 
 /**
  * A window this much shorter than the tallest it has been at the same width reads as a soft
@@ -37,18 +37,41 @@ function visibleHeight(): number {
     : Math.min(window.innerHeight, viewport.height * viewport.scale);
 }
 
+/** Where the line in use ends inside the pane: the cursor's or the last written one, whichever is lower. */
+function lineInUseBottom(pane: HTMLElement): number {
+  const rows = [...pane.querySelectorAll(".xterm-rows > div")];
+  const written = rows.findLast((row) => (row.textContent ?? "").trim() !== "");
+  const marks = [written, pane.querySelector(".xterm-helper-textarea")]
+    .flatMap((mark) => mark === null || mark === undefined ? [] : [mark.getBoundingClientRect().bottom]);
+  const box = pane.getBoundingClientRect();
+  return marks.length === 0 ? box.height : Math.max(...marks) - box.top;
+}
+
+/**
+ * The height that ends `page` at the keyboard's edge, where the window itself did not shrink. Only
+ * its height is set, so whatever stands beside and above the page stays in sight.
+ */
+function heightAboveKeyboard(page: HTMLElement | null): number | undefined {
+  const viewport = window.visualViewport;
+  if (page === null || viewport === null || viewport === undefined || window.innerHeight - visibleHeight() < 1) {
+    return undefined;
+  }
+  return viewport.offsetTop + viewport.height - page.getBoundingClientRect().top;
+}
+
 /**
  * On a touch screen, holds the page's layout while the soft keyboard is open, so the terminal
- * sends no resize until it closes, in every width range. Where `enabled` (the phone), also gives
- * the pane box the region's height in pixels and keeps it while the keyboard is open or
- * `holdWhile` is true, so the terminal scrolls within the region instead of refitting.
+ * sends no resize until it closes. The pane box keeps the region's height in pixels while the
+ * keyboard is open or `holdWhile` is true, and scrolls to keep the line in use in sight.
+ * Returns the style that ends the page above a keyboard that left the window's height alone.
  */
 export function usePaneHeightHold(
   regionRef: RefObject<HTMLElement | null>,
   paneRef: RefObject<HTMLElement | null>,
-  enabled: boolean,
   holdWhile: boolean,
-): void {
+  pageRef: RefObject<HTMLElement | null>,
+): CSSProperties | undefined {
+  const [pageHeight, setPageHeight] = useState<number | undefined>(undefined);
   const baselineRef = useRef<WindowBaseline | null>(null);
   // Kept across effect runs, so toggling chat with the keyboard open never ends the hold briefly.
   const endKeyboardHoldRef = useRef<(() => void) | null>(null);
@@ -58,8 +81,23 @@ export function usePaneHeightHold(
     if (region === null || pane === null || typeof window.matchMedia !== "function") {
       return undefined;
     }
-    baselineRef.current ??= { width: window.innerWidth, height: visibleHeight() };
+    // The window's own height, so a page that opens under a keyboard that left it alone still reads it.
+    baselineRef.current ??= { width: window.innerWidth, height: window.innerHeight };
     const baseline = baselineRef.current;
+    let shownLine: number | undefined;
+    const showLineInUse = (): void => {
+      const scroller = pane.parentElement;
+      if (scroller === null || region.getAttribute("data-soft-keyboard") !== "open") {
+        return;
+      }
+      const bottom = lineInUseBottom(pane);
+      const top = Math.max(0, bottom - scroller.clientHeight);
+      // Only a move of the line or the room scrolls, so a reader's own scroll is left alone.
+      if (top !== shownLine) {
+        shownLine = top;
+        scroller.scrollTop = top;
+      }
+    };
     const update = (): void => {
       const measuredOpen = softKeyboardOpen(baseline, window.innerWidth, visibleHeight());
       const coarse = window.matchMedia(COARSE_POINTER_QUERY).matches;
@@ -69,18 +107,15 @@ export function usePaneHeightHold(
       } else {
         endKeyboardHoldRef.current?.();
         endKeyboardHoldRef.current = null;
+        shownLine = undefined;
       }
+      setPageHeight(keyboardOpen ? heightAboveKeyboard(pageRef.current) : undefined);
       if (!coarse) {
         region.removeAttribute("data-soft-keyboard");
         pane.style.removeProperty("height");
         return;
       }
-      const keyboardOpened = keyboardOpen && region.getAttribute("data-soft-keyboard") !== "open";
       region.setAttribute("data-soft-keyboard", keyboardOpen ? "open" : "closed");
-      if (!enabled) {
-        pane.style.removeProperty("height");
-        return;
-      }
       if (!keyboardOpen && !holdWhile) {
         pane.style.height = `${String(region.clientHeight)}px`;
         return;
@@ -88,23 +123,25 @@ export function usePaneHeightHold(
       if (pane.style.height === "") {
         pane.style.height = `${String(pane.getBoundingClientRect().height)}px`;
       }
-      // The newest lines sit at the pane's foot, so they stay above the keyboard.
-      const scroller = pane.parentElement;
-      if (keyboardOpened && scroller !== null) {
-        scroller.scrollTop = scroller.scrollHeight;
-      }
+      showLineInUse();
     };
     update();
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
     observer?.observe(region);
+    // Output moves the cursor while the keyboard stays open.
+    const output = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(showLineInUse);
+    output?.observe(pane, { subtree: true, childList: true, attributes: true, attributeFilter: ["style"] });
     window.addEventListener("resize", update);
     window.visualViewport?.addEventListener("resize", update);
+    window.visualViewport?.addEventListener("scroll", update);
     return () => {
       observer?.disconnect();
+      output?.disconnect();
       window.removeEventListener("resize", update);
       window.visualViewport?.removeEventListener("resize", update);
+      window.visualViewport?.removeEventListener("scroll", update);
     };
-  }, [enabled, holdWhile, paneRef, regionRef]);
+  }, [holdWhile, pageRef, paneRef, regionRef]);
 
   useLayoutEffect(() => {
     const region = regionRef.current;
@@ -113,10 +150,12 @@ export function usePaneHeightHold(
       region?.removeAttribute("data-soft-keyboard");
       pane?.style.removeProperty("height");
     };
-  }, [enabled, paneRef, regionRef]);
+  }, [paneRef, regionRef]);
 
   useLayoutEffect(() => () => {
     endKeyboardHoldRef.current?.();
     endKeyboardHoldRef.current = null;
   }, []);
+
+  return pageHeight === undefined ? undefined : { height: pageHeight };
 }
