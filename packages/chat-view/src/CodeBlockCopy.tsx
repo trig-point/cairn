@@ -2,10 +2,17 @@ import { Check, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ExtraProps } from "react-markdown";
 
+import { holdsBlockDrawing } from "./blockDrawing.ts";
 import { codeBlockCopyText } from "./codeBlockCopyText.ts";
 
 type PreProps = React.JSX.IntrinsicElements["pre"] & ExtraProps;
 type CopyState = "idle" | "copied" | "failed";
+type BlockNode = NonNullable<ExtraProps["node"]>["children"][number];
+
+function nodeText(node: BlockNode): string {
+  if (node.type === "text") return node.value;
+  return node.type === "element" ? node.children.map(nodeText).join("") : "";
+}
 
 const COPIED_SHOWN_MS = 1500;
 
@@ -25,6 +32,9 @@ export function CodeBlockWithCopy(props: PreProps): React.JSX.Element {
     return () => window.clearTimeout(reset);
   }, [copyState]);
 
+  // The pre's own font size sets the smallest row, so it shrinks to the code's along with the line height.
+  const drawing = holdsBlockDrawing(props.node?.children.map(nodeText).join("") ?? "");
+
   async function copy(): Promise<void> {
     try {
       await navigator.clipboard.writeText(codeBlockCopyText(pre.current?.textContent ?? ""));
@@ -36,7 +46,7 @@ export function CodeBlockWithCopy(props: PreProps): React.JSX.Element {
 
   return (
     <div className="my-2 flex max-w-full border border-border bg-bg-sunk" data-chat-code-block>
-      <pre ref={pre} {...attributes} />
+      <pre ref={pre} {...attributes} className={drawing ? "text-step--1 leading-none" : undefined} />
       <div className="flex shrink-0 items-start gap-1 p-1">
         <span className={copyState === "failed" ? "py-0.5 text-step--1 text-needs-human" : "sr-only"} role="status">
           {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : ""}
