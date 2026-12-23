@@ -196,16 +196,39 @@ async function recordInstallSlot(directory: string, date: string, io: Watcher, c
 type Tick = { slot: Slot; build: string; io: Watcher; clock: () => number; publication: number; dispatch: number; run: number; start: number; result: number;
   save: () => Promise<void>; finish: (outcome: Final) => Promise<Slot>; intent: string; history: SlotHistory };
 
-async function newestPublished({ io, start, publication }: Tick, newest: string): Promise<{ build?: string; unread: boolean }> {
-  const listed = await outside(() => io.earlier(newest, start));
-  if (listed.kind !== "found") return { unread: true };
-  let unread = false;
-  for (const build of listed.value) {
-    const state = await outside(() => io.published(build, publication));
-    if (state.kind === "unknown") unread = true;
-    else if (state.kind === "found" && state.value === true) return { build, unread };
+type Publication = "built" | "pending" | "absent" | "unread";
+
+async function publication(io: Watcher, build: string, deadline: number): Promise<Publication> {
+  const state = await outside(async () => {
+    const value = await io.published(build, deadline);
+    return value === false ? confirmedAbsent : value;
+  });
+  if (state.kind !== "found") return state.kind === "absent" ? "absent" : "unread";
+  return state.value === true ? "built" : "pending";
+}
+
+type Choice = { build?: string; newestWithoutBuild: boolean; unread: boolean };
+
+/**
+ * Main's newest published build, newest first. Before the deadline a commit that may still have one, pending or
+ * unread, is never passed over: undefined asks again on the next tick.
+ */
+async function choosePublished({ io, start, publication: deadline }: Tick, newest: string, due: boolean): Promise<Choice | undefined> {
+  const builds = [newest];
+  const choice: Choice = { newestWithoutBuild: false, unread: false };
+  for (const [index, build] of builds.entries()) {
+    const state = await publication(io, build, deadline);
+    if (state === "built") return { ...choice, build };
+    if (state !== "absent" && !due) return undefined;
+    choice.unread ||= state === "unread";
+    if (index > 0) continue;
+    choice.newestWithoutBuild = state !== "unread";
+    const listed = await outside(() => io.earlier(newest, start));
+    if (listed.kind === "found") builds.push(...listed.value);
+    else if (!due) return undefined;
+    else choice.unread = true;
   }
-  return { unread };
+  return choice;
 }
 
 async function followSlot(tick: Tick): Promise<Slot> {
@@ -214,18 +237,13 @@ async function followSlot(tick: Tick): Promise<Slot> {
   if (!slot.published) {
     io.step?.("Check build publication");
     const due = clock() >= publication;
-    const published = await outside(async () => {
-      const value = await io.published(build, publication);
-      return value === false ? confirmedAbsent : value;
-    });
-    if (published.kind !== "found" || published.value !== true) {
-      // A publisher still at work, or an unreadable one, keeps the newest commit until the deadline.
-      if (!due && published.kind !== "absent") return slot;
-      const older = await newestPublished(tick, build);
-      if (!older.build) return due
-        ? finish(final({ outcome: "not tested" }, published.kind === "unknown" || older.unread ? "EVIDENCE_UNAVAILABLE" : "BUILD_UNPUBLISHED")) : slot;
-      slot.newestWithoutBuild = build;
-      slot.build = build = older.build;
+    const choice = await choosePublished(tick, build, due);
+    if (!choice) return slot;
+    if (!choice.build) return due
+      ? finish(final({ outcome: "not tested" }, choice.unread ? "EVIDENCE_UNAVAILABLE" : "BUILD_UNPUBLISHED")) : slot;
+    if (choice.build !== build) {
+      if (choice.newestWithoutBuild) slot.newestWithoutBuild = build;
+      slot.build = build = choice.build;
     }
     slot.published = true;
     await save();

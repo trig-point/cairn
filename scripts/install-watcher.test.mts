@@ -280,3 +280,39 @@ void test("a build counts as published only when its files are served and its pu
     .map(([missing, state]) => buildPublication(missing!, state as Parameters<typeof buildPublication>[1])),
   [true, "pending", "pending", "pending", false, false]);
 });
+
+const stated = (states: Record<string, boolean | "pending" | "unread">) => (commit: string) => {
+  const state = states[commit] ?? false;
+  return state === "unread" ? unavailable() : Promise.resolve(state);
+};
+
+void test("an older commit that is unread or still building is waited for until the deadline", async () => {
+  for (const first of ["unread", "pending"] as const) await slot(async tick => {
+    const io = peer({ earlier: () => Promise.resolve(older), published: stated({ [older[0]!]: first, [older[1]!]: true }) });
+    const waiting = await tick("07:29", io);
+    assert.deepEqual([waiting?.build, waiting?.published], [build, false], first);
+    const taken = await tick("07:30", io);
+    assert.deepEqual([taken?.build, taken?.published, taken?.newestWithoutBuild], [older[1], true, build], first);
+  });
+});
+
+void test("an unread newest commit gives way at the deadline without being called unbuilt", () => slot(async (tick, path) => {
+  const messages: string[] = [];
+  const io = peer({ earlier: () => Promise.resolve(older), published: stated({ [build]: "unread", [older[0]!]: true }),
+    dispatch: () => Promise.resolve(403), sendAlert: payload => { messages.push(payload.message); return Promise.resolve(true); } });
+  await tick("07:00", io);
+  await tick("07:30", io);
+  await tick("07:45", io);
+  assert.deepEqual(messages, Array(2).fill("Missing before the run (dispatch refused)"));
+  assert.doesNotMatch(await readFile(path, "utf8"), /newestWithoutBuild/u);
+}));
+
+void test("nothing published beside an unread commit or listing is unavailable evidence", async () => {
+  for (const [name, io] of [
+    ["older commit", { earlier: () => Promise.resolve(older), published: stated({ [older[0]!]: "unread" }) }],
+    ["listing", { earlier: unavailable, published: stated({}) }],
+  ] as const) await slot(async tick => {
+    assert.deepEqual((await tick("07:00", peer(io)))?.results, {}, name);
+    assert.equal((await tick("07:30", peer(io)))?.results.macos?.cause, "EVIDENCE_UNAVAILABLE", name);
+  });
+});
