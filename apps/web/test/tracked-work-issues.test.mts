@@ -335,7 +335,7 @@ void test("CAI-6188: a ticket in the URL opens from the summary or through the C
     // CAI-1001 is in the first slice, which fails once, so the list that loads after the refresh holds it.
     const failing = await openDashboardPage(browser, wide, { realSize: "paged", route: "/tracked-work?project=web-v1&ticket=CAI-1001", prepare: async (context) => { await context.addInitScript(failFirstSlice); } });
     await failing.locator(".tw-more").filter({ hasText: "Retry" }).waitFor();
-    await failing.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+    await failing.evaluate(() => window.dispatchEvent(new Event("online")));
     await failing.locator(".tw-more").filter({ hasText: /^More$/u }).waitFor();
     assert.equal(await failing.getByRole("dialog").count(), 0, "a failed slice ends the lookup");
     await ticketDropped(failing);
