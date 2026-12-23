@@ -58,14 +58,14 @@ function ReferenceText({ reference, className, tail }: { reference: string; clas
 export function DetailedHoverBox({ kind, reference, view }: HoverBoxProps): React.JSX.Element {
   const facts = "facts" in view ? view.facts : undefined;
   return (
-    <article className={`flex w-[min(348px,calc(100vw-16px))] flex-col rounded-[var(--radius)] border border-border bg-surface text-left text-ink shadow-md ${kind.detailedHeight}`} data-hover-box="detailed" data-hover-state={view.state}>
+    <article className={`flex w-[min(348px,calc(100vw-16px))] flex-col leading-[normal] rounded-[var(--radius)] border border-border bg-surface text-left text-ink shadow-md ${kind.detailedHeight}`} data-hover-box="detailed" data-hover-state={view.state}>
       <div className="flex min-h-10 items-center gap-2 border-b border-border px-3.5">
         <kind.Icon aria-hidden="true" className="size-[15px] shrink-0 text-ink-2" />
         <ReferenceText className="font-mono text-step--1" reference={reference} tail="-ml-2" />
         {facts?.badge === undefined ? null : <span className="ml-auto shrink-0 rounded-[var(--radius)] border border-border px-1.5 py-px text-step--1 font-medium text-ink-2">{facts.badge}</span>}
       </div>
       {facts === undefined ? (
-        <div className="flex min-h-0 flex-1 flex-col gap-1.5 px-3.5 py-3" role="status">
+        <div className="flex flex-auto flex-col gap-1.5 px-3.5 py-3" role="status">
           <p className="m-0 flex items-center gap-2 text-step-1 font-medium">
             {view.state === "offline" ? <TriangleAlert aria-hidden="true" className="size-4 shrink-0 text-caution" /> : <Info aria-hidden="true" className="size-4 shrink-0 text-ink-2" />}
             {"notice" in view ? view.notice : null}
@@ -74,7 +74,7 @@ export function DetailedHoverBox({ kind, reference, view }: HoverBoxProps): Reac
         </div>
       ) : (
         <>
-          <div className={`flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden px-3.5 py-3 ${view.state === "stale" ? "text-ink-2" : ""}`}>
+          <div className={`flex flex-auto flex-col gap-1.5 px-3.5 py-3 ${view.state === "stale" ? "text-ink-2" : ""}`}>
             {facts.detailed}
           </div>
           <div className={`flex min-h-[31px] items-center gap-1.5 rounded-b-[var(--radius)] border-t border-border px-3.5 text-step--1 ${view.state === "stale" ? "bg-caution/5 font-semibold text-caution" : "bg-bg-sunk/40 text-ink-2"}`} data-hover-age>
@@ -101,7 +101,7 @@ function CompactBody({ view }: { view: HoverView }): React.JSX.Element {
   }
   if ("notice" in view) {
     return (
-      <span className="flex items-center gap-1.5 text-step-0 font-semibold leading-[calc(18px*var(--ui-zoom,1))]" role="status">
+      <span className="flex items-center gap-1.5 text-step-0 font-semibold" role="status">
         {view.state === "offline" ? <CircleAlert aria-hidden="true" className={`${ICON} text-caution`} /> : <Info aria-hidden="true" className={`${ICON} text-ink-2`} />}
         {view.notice}
       </span>
@@ -113,8 +113,8 @@ function CompactBody({ view }: { view: HoverView }): React.JSX.Element {
 /** The box a tap opens; its bottom row is the link itself. */
 export function CompactHoverBox({ kind, reference, view, href }: HoverBoxProps & { href: string }): React.JSX.Element {
   return (
-    <div className="flex h-[max(142px,calc(142px*var(--ui-zoom,1)))] w-[min(320px,calc(100vw-16px))] flex-col rounded-[1px] border border-border bg-surface text-left text-step--1 leading-4 text-ink shadow-md" data-hover-box="compact" data-hover-state={view.state}>
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-3 pt-2.5">
+    <div className="flex min-h-[max(142px,calc(142px*var(--ui-zoom,1)))] w-[min(320px,calc(100vw-16px))] flex-col rounded-[1px] border border-border bg-surface text-left text-step--1 leading-[normal] text-ink shadow-md" data-hover-box="compact" data-hover-state={view.state}>
+      <div className="flex flex-auto flex-col px-3 pt-2.5">
         <CompactBody view={view} />
       </div>
       <a className="mx-3 flex h-[44px] shrink-0 items-center gap-1.5 border-t border-border whitespace-nowrap text-ink-2 no-underline" data-hover-link href={href} rel="noopener noreferrer" target="_blank">

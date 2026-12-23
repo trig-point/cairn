@@ -536,9 +536,7 @@ const cutLines = (page: Page) => openBox(page).evaluate((root: HTMLElement) => {
       for (let up = node.parentElement; up !== null && up !== root.parentElement; up = up.parentElement) {
         if (getComputedStyle(up).overflow === "visible") continue;
         const { bottom } = up.getBoundingClientRect();
-        // A font's box can be taller than its line, so a wholly hidden line's box may reach above the edge.
-        const lineTop = (line.top + line.bottom - parseFloat(getComputedStyle(node.parentElement ?? up).lineHeight)) / 2;
-        if (lineTop < bottom - 1 && line.bottom > bottom + 1.5) cut.push(node.textContent ?? "");
+        if (line.top < bottom - 1 && line.bottom > bottom + 1.5) cut.push(`${node.textContent ?? ""} (${getComputedStyle(node.parentElement!).fontFamily}: line ${line.top}-${line.bottom}, edge ${bottom})`);
       }
     }
   }
@@ -551,18 +549,25 @@ const cutLines = (page: Page) => openBox(page).evaluate((root: HTMLElement) => {
 
 const LONG_MESSAGE = "Keep every page of a long ordered list in one place, and say which page is missing when one of them cannot be read";
 
+/** A second font whose letters need more room than the usual ones: its box is one and a half times its size. */
+async function useTallFont(page: Page): Promise<void> {
+  await page.addStyleTag({ content: '@font-face { font-family: tall; src: local("DejaVu Sans"), local("Liberation Sans"), local("Arial"); ascent-override: 115%; descent-override: 35%; } :root { --font-sans: tall !important; } body { font-family: tall !important; }' });
+  assert.equal(await page.evaluate(async () => (await document.fonts.load("16px tall")).length), 1);
+}
+
 void test("a long commit message with an author shows two whole lines in both boxes, at every zoom", () => mount(async (page, host) => {
-  for (const zoom of [1, 1.25, 1.5]) {
+  for (const [font, zoom] of [["usual", 1], ["usual", 1.25], ["usual", 1.5], ["tall", 1], ["tall", 1.25], ["tall", 1.5]] as const) {
+    if (font === "tall" && zoom === 1) await useTallFont(page);
     await setZoom(page, zoom);
     await rest(page, commitLink(page));
     await host.answer(commitReply({ firstLine: LONG_MESSAGE }));
     await openState(page, "fresh");
-    assert.deepEqual(await cutLines(page), [], `detailed at ${zoom}`);
+    assert.deepEqual(await cutLines(page), [], `detailed, ${font} font at ${zoom}`);
     await leave(page);
     await commitLink(page).tap();
     await host.answer(commitReply({ firstLine: LONG_MESSAGE }));
     await openState(page, "fresh");
-    assert.deepEqual(await cutLines(page), [], `compact at ${zoom}`);
+    assert.deepEqual(await cutLines(page), [], `compact, ${font} font at ${zoom}`);
     await page.mouse.click(990, 690);
     await page.locator("[role=dialog]").waitFor({ state: "detached" });
   }

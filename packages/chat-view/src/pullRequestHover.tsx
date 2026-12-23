@@ -6,7 +6,7 @@ import type { HoverContent, HoverKind } from "./HoverBox.tsx";
 import type { HoverSubject } from "./hoverSubject.ts";
 import type { TicketFactsSource } from "./ticketFactsSource.ts";
 
-const PULL_REQUEST: HoverKind = { slug: "pull-request", noun: "Pull request", Icon: GitPullRequest, detailedHeight: "h-[max(208px,calc(208px*var(--ui-zoom,1)))]" };
+const PULL_REQUEST: HoverKind = { slug: "pull-request", noun: "Pull request", Icon: GitPullRequest, detailedHeight: "min-h-[max(208px,calc(208px*var(--ui-zoom,1)))]" };
 
 const STATES: Readonly<Record<GitHubPullRequest["state"], string>> = { open: "Open", draft: "Draft", closed: "Closed", merged: "Merged" };
 const REVIEWS: Readonly<Record<GitHubPullRequest["reviewDecision"], string>> = {
@@ -110,19 +110,19 @@ export function pullRequestContent(pullRequest: GitHubPullRequest): HoverContent
     badge: STATES[pullRequest.state],
     detailed: (
       <>
-        <p className={`m-0 flex items-center gap-1.5 text-step-2 font-semibold leading-tight ${lead.tone === undefined ? "" : "text-needs-human"}`} data-hover-lead={lead.tone ?? "plain"}>
+        <p className={`m-0 flex items-center gap-1.5 text-step-2 font-semibold ${lead.tone === undefined ? "" : "text-needs-human"}`} data-hover-lead={lead.tone ?? "plain"}>
           {lead.tone === undefined ? null : <LeadIcon aria-hidden="true" className="size-[19px] shrink-0" />}
           <span className="min-w-0 truncate">{lead.text}</span>
         </p>
-        <p className={`m-0 shrink-0 text-step-1 leading-[1.33] ${review === undefined ? "line-clamp-2" : "line-clamp-1"}`}>{pullRequest.title}</p>
+        <p className={`m-0 shrink-0 text-step-1 ${review === undefined ? "line-clamp-2" : "line-clamp-1"}`}>{pullRequest.title}</p>
         {review === undefined ? null : <p className="m-0 text-step--1 text-ink-2">{review}</p>}
         <Checks checks={pullRequest.checks} led={lead.about === "checks"} />
       </>
     ),
     compact: (
       <>
-        <span className="line-clamp-2 text-step-0 leading-[calc(18px*var(--ui-zoom,1))]">{pullRequest.title}</span>
-        <span className={`mt-1.5 flex items-center gap-1.5 text-step-0 font-semibold leading-[calc(18px*var(--ui-zoom,1))] ${lead.tone === "failure" ? "text-needs-human" : lead.tone === "changes" ? "text-caution" : ""}`} data-hover-lead={lead.tone ?? "plain"}>
+        <span className="line-clamp-2 text-step-0">{pullRequest.title}</span>
+        <span className={`mt-1.5 flex items-center gap-1.5 text-step-0 font-semibold ${lead.tone === "failure" ? "text-needs-human" : lead.tone === "changes" ? "text-caution" : ""}`} data-hover-lead={lead.tone ?? "plain"}>
           <LeadIcon aria-hidden="true" className="size-[14px] shrink-0" />
           <span className="min-w-0 truncate">{lead.text}</span>
         </span>

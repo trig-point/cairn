@@ -6,7 +6,7 @@ import type { HoverContent, HoverKind } from "./HoverBox.tsx";
 import type { HoverSubject } from "./hoverSubject.ts";
 import type { TicketFactsSource } from "./ticketFactsSource.ts";
 
-const COMMIT: HoverKind = { slug: "commit", noun: "Commit", Icon: GitCommitHorizontal, detailedHeight: "h-[max(187px,calc(187px*var(--ui-zoom,1)))]" };
+const COMMIT: HoverKind = { slug: "commit", noun: "Commit", Icon: GitCommitHorizontal, detailedHeight: "min-h-[max(187px,calc(187px*var(--ui-zoom,1)))]" };
 
 export function commitContent({ firstLine, author, authoredAt }: GitHubCommit, formatTime: (timestamp: string) => string): HoverContent {
   const message = firstLine === "" ? "No message" : firstLine;
@@ -15,7 +15,7 @@ export function commitContent({ firstLine, author, authoredAt }: GitHubCommit, f
   return {
     detailed: (
       <>
-        <p className="m-0 line-clamp-2 shrink-0 text-step-1 font-semibold leading-[1.33]">{message}</p>
+        <p className="m-0 line-clamp-2 shrink-0 text-step-1 font-semibold">{message}</p>
         <dl className="m-0 mt-auto grid grid-cols-[max-content_1fr] gap-x-3.5 gap-y-[3px] text-step--1">
           {rows.map(([label, value]) => (
             <div className="contents" key={label}>
@@ -28,9 +28,9 @@ export function commitContent({ firstLine, author, authoredAt }: GitHubCommit, f
     ),
     compact: (
       <>
-        <span className="line-clamp-2 text-step-0 font-semibold leading-[calc(18px*var(--ui-zoom,1))]">{message}</span>
+        <span className="line-clamp-2 text-step-0 font-semibold">{message}</span>
         {author === null ? null : (
-          <span className="mt-1.5 flex items-center gap-1.5 text-step-0 leading-[calc(18px*var(--ui-zoom,1))]">
+          <span className="mt-1.5 flex items-center gap-1.5 text-step-0">
             <User aria-hidden="true" className="size-[14px] shrink-0" />
             <span className="min-w-0 truncate">{author}</span>
           </span>

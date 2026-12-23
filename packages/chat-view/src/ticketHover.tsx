@@ -6,7 +6,7 @@ import { ageText } from "./ageText.ts";
 import type { HoverSubject } from "./hoverSubject.ts";
 import type { TicketFactsSource } from "./ticketFactsSource.ts";
 
-const TICKET: HoverKind = { slug: "ticket", noun: "Ticket", Icon: Ticket, detailedHeight: "h-[max(204px,calc(204px*var(--ui-zoom,1)))]" };
+const TICKET: HoverKind = { slug: "ticket", noun: "Ticket", Icon: Ticket, detailedHeight: "min-h-[max(204px,calc(204px*var(--ui-zoom,1)))]" };
 
 const REFUSALS: Readonly<Record<LinearTicketRefusal, string>> = {
   unavailable: "Ticket lookup is not available",
@@ -28,7 +28,7 @@ export function ticketContent(ticket: LinearTicket, now: number): HoverContent {
     badge: ticket.status.name,
     detailed: (
       <>
-        <p className="m-0 line-clamp-3 text-step-1 font-semibold leading-[1.33]">{ticket.title}</p>
+        <p className="m-0 line-clamp-3 text-step-1 font-semibold">{ticket.title}</p>
         <dl className="m-0 mt-auto grid grid-cols-[max-content_1fr] gap-x-3.5 gap-y-[3px] text-step--1">
           {rows.map(([label, value]) => (
             <div className="contents" key={label}>
@@ -41,8 +41,8 @@ export function ticketContent(ticket: LinearTicket, now: number): HoverContent {
     ),
     compact: (
       <>
-        <span className="line-clamp-2 text-step-0 leading-[calc(18px*var(--ui-zoom,1))]">{ticket.title}</span>
-        <span className="mt-1.5 flex items-center gap-1.5 text-step-0 font-semibold leading-[calc(18px*var(--ui-zoom,1))]">
+        <span className="line-clamp-2 text-step-0">{ticket.title}</span>
+        <span className="mt-1.5 flex items-center gap-1.5 text-step-0 font-semibold">
           <CircleDot aria-hidden="true" className="size-[14px] shrink-0" />
           <span className="min-w-0 truncate">{ticket.status.name}</span>
         </span>
