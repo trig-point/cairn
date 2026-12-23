@@ -168,7 +168,7 @@ Tasks 2.1, 2.3, 2.4, 2.6, 2.9, 2.13, 2.15, 2.16 and 2.17 are done, and 2.8 is ca
 - [x] 2.1 CAI-5718 A Codex lane started on the M5 takes its brief instead of stopping on hooks review
   - Cell: M5 codex. Needs the member upgrade that 1.1's deploy carries (CAI-5654's fix reaching the M5). Closes as a duplicate if the cause is CAI-5195, 4.7 or 4.8.
 - [ ] 2.2 CAI-5720 cairn lane start --kind gemini starts a lane on M5, M1, WSL and member-b (depends on: 1.1, 1.9, 12.1)
-  - The start check has no role for a Gemini lane, so an agent's start is refused until 12.1 lands. Then one start with a ticket and one without, on the M1 and on member-b, close this.
+  - The start check has no role for a Gemini lane, so a start by an agent is refused until 12.1 lands. Then one start with a ticket and one without, on the M1 and on member-b, close this.
   - Cells: all four gemini cells. A member upgrade plus an agy check per machine; the upgrade target ships with 1.1's deploy.
 - [x] 2.3 CAI-5658 A lane on a Windows machine with no repository can still use the user's gh login
   - Done (cairn #2755 merged).
