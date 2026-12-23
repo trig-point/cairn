@@ -54,7 +54,6 @@ import { checkWindowsHerdrPrincipal, checkWindowsInstallerToken } from "./window
 import type { InstallContext, InstallOutcome } from "./install-types.ts";
 import type { CheckedHostInstall, HerdrResumeIssue } from "./install-shared-types.ts";
 import { checkAddedGatewayResources } from "./host-gateway-add-check.ts";
-import { recordInstalledGatewayKinds } from "./host-install-answers.ts";
 import { chooseGatewayKinds } from "./gateway-kind-selection.ts";
 import { recordAntigravityRegistration } from "./install-antigravity.ts";
 import { NO_AGENT_CLI, recordInstalledAgentKinds } from "./installed-agent-commands.ts";
@@ -225,7 +224,6 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
         () => refreshWindowsHostLauncher(context.environment, context.repositoryRoot));
       await recordLauncherPin(context, { path: paths.recordPath, install: attempt.install });
     }
-    if (stage === "services" && outcome.status === "written") await recordInstalledGatewayKinds(context, paths.configPath, request.nodeId);
     return withHerdrResume(stage === "services" && finish ? await finish(outcome, lock.lock) : outcome, attempt.resumeIssues);
   } catch (error) {
     if (error instanceof MemberHandoffPending || error instanceof MemberHerdrConfigRecoveryError) {

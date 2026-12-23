@@ -44,8 +44,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/fleet-model-gateway.test.mts": {
-    "count": 12,
-    "reason": "the saved-answers cases read and write setup answers through the real Windows file rights"
+    "count": 27,
+    "reason": "the setup cases run the setup command, which checks the real Windows file rights of its lock and saved answers"
   },
   "packages/cli/test/host-admission-completion.test.mts": {
     "count": 48,
