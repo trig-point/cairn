@@ -801,24 +801,7 @@ async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: Model
   }
 }
 
-/** A sign-in on an earlier pin that fails or is cancelled leaves the server running, as it found it. */
 async function provisionTeamClaude(inputs: ModelGatewayResourceInputs, preflight: ModelGatewayInstallPreflight): Promise<string | undefined> {
-  const server = preflight.existingContainers.get(preflight.plan.teamClaude.name);
-  const restore = server?.exists === true && (server.running || server.restarting)
-    && earlierGatewayPinLine("claude", preflight.plan.teamClaude.image) !== undefined ? server.id : undefined;
-  let finished = false;
-  try {
-    const problem = await signInAndServeTeamClaude(inputs, preflight);
-    finished = problem === undefined;
-    return problem;
-  } finally {
-    if (!finished && restore !== undefined && await runDiscardingOutput(inputs.adapter, ["container", "start", restore]) !== undefined) {
-      inputs.print(`Docker could not start container ${preflight.plan.teamClaude.name}.`);
-    }
-  }
-}
-
-async function signInAndServeTeamClaude(inputs: ModelGatewayResourceInputs, preflight: ModelGatewayInstallPreflight): Promise<string | undefined> {
   const { plan, existingContainers } = preflight;
   const server = existingContainers.get(plan.teamClaude.name);
   const addCompany = await confirmCompanySetup(inputs);
@@ -842,7 +825,8 @@ async function signInAndServeTeamClaude(inputs: ModelGatewayResourceInputs, pref
     if (typeof inspectedAccountState === "object") return inspectedAccountState.reason;
     accountState = inspectedAccountState;
   }
-  const loginProblem = await configureTeamClaudeAccounts(inputs, plan, server, loginContainer.id, accountState, addCompany);
+  const loginProblem = await restartingOnFailure(inputs, plan, server,
+    () => configureTeamClaudeAccounts(inputs, plan, server, loginContainer.id, accountState, addCompany));
   if (loginProblem !== undefined) return loginProblem;
   // The server reads the interval when it starts, so this comes before it is created.
   if (!server?.exists) await enableTeamClaudeQuotaProbe(inputs, loginContainer.id);
@@ -858,6 +842,23 @@ async function signInAndServeTeamClaude(inputs: ModelGatewayResourceInputs, pref
   if (helperProblem !== undefined) return helperProblem;
 
   return undefined;
+}
+
+/** A sign-in on an earlier pin that fails or is cancelled leaves the server running, as it found it. */
+async function restartingOnFailure(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, server: ExistingContainer | undefined,
+  signIn: () => Promise<string | undefined>): Promise<string | undefined> {
+  const restore = server?.exists === true && (server.running || server.restarting)
+    && earlierGatewayPinLine("claude", plan.teamClaude.image) !== undefined ? server.id : undefined;
+  let finished = false;
+  try {
+    const problem = await signIn();
+    finished = problem === undefined;
+    return problem;
+  } finally {
+    if (!finished && restore !== undefined && await runDiscardingOutput(inputs.adapter, ["container", "start", restore]) !== undefined) {
+      inputs.print(`Docker could not start container ${plan.teamClaude.name}.`);
+    }
+  }
 }
 
 async function enableTeamClaudeQuotaProbe(inputs: ModelGatewayResourceInputs, loginContainerId: string): Promise<void> {
@@ -886,11 +887,7 @@ function confirmCompanySetup(inputs: ModelGatewayResourceInputs): Promise<boolea
 
 async function configureTeamClaudeAccounts(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, server: ExistingContainer | undefined,
   loginId: string, accountState: "configured" | "missing", addCompany: boolean): Promise<string | undefined> {
-  // The stop comes next, so an earlier pin's account is read again: with one there by now, the server keeps running.
-  if (!inputs.everyKind && server?.exists && accountState === "missing" && earlierGatewayPinLine("claude", plan.teamClaude.image) !== undefined) {
-    const live = server.running && !server.restarting;
-    if (!await claudeSignInMissing(inputs, live ? server.id : loginId, live)) return undefined;
-  }
+  if (accountState === "missing" && await earlierPinAccountAppeared(inputs, plan, server, loginId)) return undefined;
   const signInPersonal = accountState === "missing"
     && (!addCompany || await confirmLogin("Also sign in to Claude? [Y/n] ", inputs.loginPrompt, inputs.signal));
   if (signInPersonal) {
@@ -910,6 +907,14 @@ async function configureTeamClaudeAccounts(inputs: ModelGatewayResourceInputs, p
     () => inspectTeamClaudeAccountState(inputs.adapter, loginId, inputs.clock));
   return saved === "configured" ? undefined
     : companyAccountRetry(inputs, saved === "missing" ? "No TeamClaude account was saved." : saved.reason);
+}
+
+/** The stop comes next, so an earlier pin's account is read again: with one there by now, the server keeps running. */
+async function earlierPinAccountAppeared(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, server: ExistingContainer | undefined,
+  loginId: string): Promise<boolean> {
+  if (inputs.everyKind || !server?.exists || earlierGatewayPinLine("claude", plan.teamClaude.image) === undefined) return false;
+  const live = server.running && !server.restarting;
+  return !await claudeSignInMissing(inputs, live ? server.id : loginId, live);
 }
 
 function companyAccountRetry(inputs: ModelGatewayResourceInputs, problem: string): string {
@@ -1373,15 +1378,20 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
     const compared = await compareContainer({ ...inputs, adapter }, container, observed.settings,
       { created, inactiveOwned: created && (!observed.running || observed.settings.restarting) });
     if ("reason" in compared) return unavailable;
-    // No install changes the restart policy of an earlier pin, so there it does not stop the account check.
-    const legacyRestartKept = compared.onlyLegacyRestart && earlierGatewayPinLine(inputs.balancer, container.image) !== undefined;
-    if (compared.onlyLegacyRestart && !legacyRestartKept) return { state: "absent" };
-    if (!legacyRestartKept && compared.differences.length > 0) return { state: "conflicting", reason: "Gateway container settings differ." };
+    const settings = settingsStop(compared, inputs.balancer, container.image);
+    if (settings !== undefined) return settings;
     if (!observed.running || observed.settings.restarting || inputs.record.modelGateway?.unfinished?.includes(inputs.balancer)) return { state: "absent" };
     if (inputs.balancer === "gemini") return await inspectGeminiPool(inputs, adapter, container.name);
     return await inspectGatewayAccounts(inputs, adapter, plan, observed.settings.id);
   } catch { inputs.signal.throwIfAborted(); return unavailable; }
   finally { inputs.signal.throwIfAborted(); }
+}
+
+/** No install changes the restart policy of an earlier pin, so there it does not stop the account check. */
+function settingsStop(compared: Readonly<{ differences: readonly string[]; onlyLegacyRestart: boolean }>, balancer: ModelBalancerId,
+  image: string): import("./setup-types.ts").SetupCheck | undefined {
+  if (compared.onlyLegacyRestart) return earlierGatewayPinLine(balancer, image) === undefined ? { state: "absent" } : undefined;
+  return compared.differences.length > 0 ? { state: "conflicting", reason: "Gateway container settings differ." } : undefined;
 }
 
 // Setup has no Gemini sign-in step, so an answering management API is enough, even with no keys.
@@ -1671,8 +1681,7 @@ async function volumeLabelState(adapter: ModelGatewayDockerAdapter, name: string
 async function ensureGatewayContainer(inputs: ModelGatewayResourceInputs, container: ContainerPlan, existing: ExistingContainer | undefined,
   publicCaPath: string, endLine: () => void): Promise<EnsuredContainer | Readonly<{ reason: string }>> {
   if (existing === undefined) return { reason: `Docker state for ${container.name} could not be verified.` };
-  // An upgrade never changes the settings of a container on an earlier pin; a sign-in only starts it.
-  const keepSettings = !inputs.everyKind && existing.exists && earlierGatewayPinLine(BALANCER_OF[container.kind], container.image) !== undefined;
+  const keepSettings = keepsSettings(inputs, container, existing);
   const creation = await createOrStartContainer(inputs, container, existing, keepSettings);
   if ("reason" in creation) return creation;
   if (existing.exists && inputs.receipt !== undefined) {
@@ -1690,18 +1699,30 @@ async function ensureGatewayContainer(inputs: ModelGatewayResourceInputs, contai
   }
   const problem = await startCliproxy(inputs, container.name, creation);
   if (problem !== undefined) return { reason: problem };
-  const verified = await inspectContainerById(inputs.adapter, container, creation.id);
-  if ("reason" in verified) return verified;
-  if (!verified.exists) return { reason: `Docker container ${container.name} is missing after install.` };
-  const compared = await compareContainer(inputs, container, verified.settings, { created: creation.created });
-  if ("reason" in compared) return compared;
-  if (compared.differences.length > 0 && !(keepSettings && compared.onlyLegacyRestart)) return { reason: `Docker container ${container.name} differs after install: ${compared.differences.join("; ")}.` };
-  if (!verified.running) return { reason: `Docker container ${container.name} is not running.` };
+  const installed = await installedProblem(inputs, container, creation, keepSettings);
+  if (installed !== undefined) return { reason: installed };
   if (creation.restartPolicyChanged) {
     endLine();
     inputs.print(`${container.name} restart policy changed from unless-stopped to always.`);
   }
   return creation;
+}
+
+async function installedProblem(inputs: ModelGatewayResourceInputs, container: ContainerPlan, { id, created }: EnsuredContainer,
+  keepSettings: boolean): Promise<string | undefined> {
+  const verified = await inspectContainerById(inputs.adapter, container, id);
+  if ("reason" in verified) return verified.reason;
+  if (!verified.exists) return `Docker container ${container.name} is missing after install.`;
+  const compared = await compareContainer(inputs, container, verified.settings, { created });
+  if ("reason" in compared) return compared.reason;
+  const differences = keepSettings && compared.onlyLegacyRestart ? [] : compared.differences;
+  if (differences.length > 0) return `Docker container ${container.name} differs after install: ${differences.join("; ")}.`;
+  return verified.running ? undefined : `Docker container ${container.name} is not running.`;
+}
+
+/** An upgrade never changes the settings of a container on an earlier pin; a sign-in only starts it. */
+function keepsSettings({ everyKind }: Pick<ModelGatewayResourceInputs, "everyKind">, container: ContainerPlan, existing: ExistingContainer): boolean {
+  return !everyKind && existing.exists && earlierGatewayPinLine(BALANCER_OF[container.kind], container.image) !== undefined;
 }
 
 async function startCliproxy(inputs: ModelGatewayResourceInputs, name: string, { id, needsStart }: EnsuredContainer): Promise<string | undefined> {
