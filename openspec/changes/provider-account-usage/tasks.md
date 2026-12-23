@@ -22,6 +22,7 @@ Estimates include hand-written tests. Each checkbox maps to one implementation P
 - [ ] 2.6 The connector reads the Viewer credential only from a file that its owner alone can read (CAI-4531)
   Comes before 2.3.
 - [ ] 2.4 Publish normalized codex-lb account readings
+  Built with `provider-settings` 7.1 (CAI-5010), so it has no ticket of its own.
   Build on the Viewer transport, publisher and shared schemas. Verify the duration and percent conversions, approved labels and refusal of unapproved labels even when Viewer hid the upstream ID, distinct duplicate-label rows, weekly-only and idle accounts, absent quota measurement time, malformed values and empty lists. Compare sanitized values and labels with the real dashboard. Properties: normalized valid used and remaining percentages sum to 100. Estimate: 220 to 340 lines.
 
 ## 3. Serve the plane snapshot

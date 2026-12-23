@@ -4,7 +4,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 1. **Finish the Gemini balancer:** 4.19, 4.21, 4.22.
 2. **Antigravity starts on each machine's own login:** 6.3, 6.4, 6.5. First check on a real lane what already works, then build only what is missing.
-3. **Subscription accounts in Settings:** the codex-lb reader (`provider-account-usage` 2.3, its two prerequisites, and 2.4), then 7.1, 7.2, 7.4, 7.3 and 7.5.
+3. **Subscription accounts in Settings:** the codex-lb reader (`provider-account-usage` 2.3 and its two prerequisites), then 7.1, 7.2, 7.4, 7.3 and 7.5.
 4. **The gateway's local ports and machine defaults:** 4.26, 4.28, 4.29, 4.33.
 5. **Other OpenAI-compatible endpoints:** 9.1 and 9.2.
 
@@ -68,7 +68,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 4.3 Later: qualify installed Gemini for Antigravity lanes (CAI-5234)
 
-  Use the installed Antigravity lane from 4.12 and 6.6 through CLIProxyAPI with a machine client key and a production upstream API key. Capture the Neon main turn, the title call for `gemini-3.1-flash-lite-preview` and a successful `countTokens` request. Revoke the machine key and verify its live relay streams close and subsequent requests fail. Take the route down and require a named refusal or error with zero direct provider requests. This task also owns first-prompt delivery and exact resume on the gateway route; 6.4 and 6.5 prove them on the machine's own login. Nobody needs Antigravity lanes on the gateway today; they run on each machine's own login.
+  Use the installed Antigravity lane from 4.12 and 6.6 through CLIProxyAPI with a machine client key and a production upstream API key. Capture the Neon main turn, the title call for `gemini-3.1-flash-lite-preview` and a successful `countTokens` request. Revoke the machine key and verify its live relay streams close and subsequent requests fail. Take the route down and require a named refusal or error with zero direct provider requests. This task also wires the saved mode in Providers into the route choice for Gemini. It owns first-prompt delivery and exact resume on the gateway route; 6.4 and 6.5 prove them on the machine's own login. Nobody needs Antigravity lanes on the gateway today; they run on each machine's own login.
 
 - [x] 4.6 Register gemini as a model-gateway balancer id with the CLIProxyAPI image pin and port (CAI-5968)
 
@@ -238,7 +238,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [x] 6.6 Launch the Antigravity CLI through the connector (CAI-5233)
 
-  Use the CAI-5242 lane ingress and CAI-5977 route contract with the existing Gemini kind and registered `agy`. For a gateway start and resume the child gets `GOOGLE_GEMINI_BASE_URL` and a placeholder in `GEMINI_API_KEY`; the connector's local port adds the machine's key. The saved mode in Providers does not choose the route yet (4.21, 4.3). Keep an Own-login conversation bound to its original member, login and workspace on resume. Prove CLI-to-connector launch against a recording gateway on a macOS member. Tests: exact kind and path, missing executable or route, no direct fallback on gateway failure, and the independent totality test for all nine models in design decision 3. That test lists the six Antigravity wire models and Cairn's three tooling models (`gemini-4-hydrogen`, `gemini-3.8-flash`, and `gemini-helium`, which the review judge and the prose checker use). Confirm quota exhaustion preserves the requested model.
+  Use the CAI-5242 lane ingress and CAI-5977 route contract with the existing Gemini kind and registered `agy`. For a gateway start and resume the child gets `GOOGLE_GEMINI_BASE_URL` and a placeholder in `GEMINI_API_KEY`; the connector's local port adds the machine's key. The saved mode in Providers does not choose the route yet: 4.3 wires it in for Gemini, and 3.2 for every provider. Keep an Own-login conversation bound to its original member, login and workspace on resume. Prove CLI-to-connector launch against a recording gateway on a macOS member. Tests: exact kind and path, missing executable or route, no direct fallback on gateway failure, and the independent totality test for all nine models in design decision 3. That test lists the six Antigravity wire models and Cairn's three tooling models (`gemini-4-hydrogen`, `gemini-3.8-flash`, and `gemini-helium`, which the review judge and the prose checker use). Confirm quota exhaustion preserves the requested model.
 
 - [ ] 6.7 Later: only Cairn restores an Antigravity pane that ran on the gateway (CAI-5996)
 
@@ -252,7 +252,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 7.1 List the balancers' accounts in Providers (CAI-5010, rescoped)
 
-  Starts after 4.22 and after the codex-lb reader in another plan (`provider-account-usage` 2.3, CAI-4532). Reuse CAI-4482's safe usage projection, the TeamClaude status read and codex-lb's account API. Show aliased accounts, plan, sign-in state and available usage on the existing Claude and Codex rows. Preserve the versioned usage read. Tests: signed out without quota, masked or email-shaped alias, unknown response and authorized host-only read. Operator check: compare account rows with both balancers on the gateway host. Properties: only safe display data crosses the gateway account read.
+  Starts after 4.22 and after the codex-lb reader in another plan (`provider-account-usage` 2.3, CAI-4532). CAI-5010 also turns that reader's answer into account readings, which is 2.4 there. Reuse CAI-4482's safe usage projection, the TeamClaude status read and codex-lb's account API. Show aliased accounts, plan, sign-in state and available usage on the existing Claude and Codex rows. Preserve the versioned usage read. Tests: signed out without quota, masked or email-shaped alias, unknown response and authorized host-only read. Operator check: compare account rows with both balancers on the gateway host. Properties: only safe display data crosses the gateway account read.
 
 - [ ] 7.2 Manage codex-lb accounts from Settings (CAI-5012, rescoped)
 
@@ -264,7 +264,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 7.4 Move the gateway's TeamClaude to 1.1.33 or later (CAI-5015)
 
-  A failed upgrade puts the previous container back. The install sets the quota probe interval. Restarting the live balancer is a separate operator step.
+  Starts after 4.22. A failed upgrade puts the previous container back. The install sets the quota probe interval. Restarting the live balancer is a separate operator step.
 
 - [ ] 7.5 OPS (no PR): on the live gateway, the operator sees every account and signs one Claude and one Codex account in again from the web app (CAI-4482)
 
@@ -333,7 +333,7 @@ Their numbers are not used again.
     { "task": "2.7", "ticket": "CAI-5238", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-2695", "noPr": null, "dependsOn": ["2.2"], "complexity": "judgment", "gate": null },
     { "task": "3.2", "ticket": "CAI-4763", "noPr": null, "dependsOn": ["2.1", "2.2", "3.1"], "complexity": "judgment", "gate": null },
-    { "task": "4.3", "ticket": "CAI-5234", "noPr": null, "dependsOn": ["4.11", "4.13", "4.22", "6.6", "6.8"], "complexity": "judgment", "gate": null },
+    { "task": "4.3", "ticket": "CAI-5234", "noPr": null, "dependsOn": ["4.11", "4.13", "4.22", "6.5", "6.6", "6.8"], "complexity": "judgment", "gate": null },
     { "task": "4.6", "ticket": "CAI-5968", "noPr": null, "dependsOn": ["1.2"], "complexity": "standard", "gate": null },
     { "task": "4.7", "ticket": "CAI-5977", "noPr": null, "dependsOn": ["4.6"], "complexity": "judgment", "gate": "none" },
     { "task": "4.8", "ticket": "CAI-5973", "noPr": null, "dependsOn": ["4.6", "4.14"], "complexity": "judgment", "gate": "none" },

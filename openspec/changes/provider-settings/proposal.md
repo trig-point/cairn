@@ -11,7 +11,7 @@ This is the full design. "Not scheduled" below names the parts that nobody build
 - Add a Providers section with one enabled state and a CLI or API choice per provider. Launch reads modes from `provider-modes.json` beside the host install lock. New installs default Claude, Codex and Muse to CLI and Antigravity to API.
 - Use one agent adapter interface for all four kinds. Move the existing Claude and Codex CLI routes behind it and deliver Antigravity before managed Muse. The Muse gateway authentication decision remains open.
 - For keyed routes other than Gemini, the gateway owner accepts encrypted key writes from Settings and authorizes each request for its lane or enrolled caller. Key replacement or removal closes connections using the previous generation.
-- Add CLIProxyAPI v8.1.23 as the third balancer for Gemini and Antigravity CLI (`agy`), following codex-lb's install pattern. It authenticates members with machine keys and keeps its production pool of upstream Gemini API keys in its own named Docker volume. Live deployment waits for Migration M and fleet-wide parser capability.
+- Add CLIProxyAPI v8.1.23 as the third balancer for Gemini and Antigravity CLI (`agy`), following codex-lb's install pattern. It authenticates members with machine keys and keeps its production pool of upstream Gemini API keys in its own named Docker volume. Turning it on in the live gateway is a separate operator step.
 - Once the Gemini balancer is finished, use the Claude and Codex rows to list, add, remove and re-login accounts in TeamClaude and codex-lb. The balancers own their accounts. Muse keeps one active account. Gemini pool keys are managed through CLIProxyAPI's gateway-local management API.
 
 ## Capabilities
@@ -31,7 +31,7 @@ The sidecar and connector use the same route, billing and launch checks. The CAI
 
 ## Not scheduled
 
-Paid API keys for Claude and OpenAI through a key store, request grants and a forwarder of Cairn's own (design decisions 1 and 3) are not scheduled. Nobody uses such a key today. Spike CAI-6618 checks whether a running balancer can hold them. Its answer decides whether those requirements stay in this change. Fleet-wide provider policy, managed Muse and Antigravity lanes on the gateway wait as well. `tasks.md` says for what.
+Paid API keys for Claude and OpenAI through a key store, request grants and a forwarder of Cairn's own (design decisions 1 and 3) are not scheduled. Nobody uses such a key today. Spike CAI-6618 checks whether a running balancer can hold them. Its answer decides whether those requirements stay in this change. Fleet-wide provider policy, the shared adapter interface and launch authorization (tasks 3.1 and 3.2), managed Muse, and Antigravity lanes on the gateway wait as well. `tasks.md` says for what.
 
 ## Out of scope
 
