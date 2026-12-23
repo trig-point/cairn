@@ -6,7 +6,7 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 - [ ] 1.2 CAI-5153: the operator's join approval carries the node's role and crew, and admission commits them with the credential. Parked by the operator on Dec 11; starts again when an agent does something as a director or orchestrator that it should not have been able to do
 - [x] 1.3 CAI-5155: the plane saves every launch it dispatches, and a director or orchestrator node holds at most one launch at a time
 - [x] 1.3a CAI-6319: the plane reconciles launches against registry changes and checks pane occupancy before release
-- [ ] 1.3b CAI-6333: the stuck-starts panel shows the release reply and keeps the row while the launch slot is still held
+- [x] 1.3b CAI-6333: the stuck-starts panel shows the release reply and keeps the row while the launch slot is still held
 - [ ] 1.3c CAI-6346: a remote resume's Cairn agent ID is settled before the plane saves its launch. Parked with 1.2, same trigger, because only a machine with a director or orchestrator role holds a launch slot
 - [ ] 1.4 CAI-5156: only the plane's restart, resume and move paths declare a launch's successor, through a saved transfer that recovers after a crash. Parked by the operator on Dec 11; starts again when an agent does something as a director or orchestrator that it should not have been able to do
 - [ ] 1.5 CAI-4948 (container, no PR): registry rows carry a node role and crew fixed at admission, and launches are persisted. Parked with 1.2 and 1.4, same trigger
@@ -55,7 +55,7 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 ## 7. Director dispatch
 
 - [x] 7.1 CAI-6169: agent-config director dispatch starts a new orchestrator top-level with no parent, and lane-start.mts accepts a no-parent orchestrator start
-- [ ] 7.2 CAI-5912: moving a lane, starting one without a named parent, and the Fleet groups read the director's stored role instead of guessing it from the name
+- [x] 7.2 CAI-5912: moving a lane, starting one without a named parent, and the Fleet groups read the director's stored role instead of guessing it from the name
 
 ## Keel
 
