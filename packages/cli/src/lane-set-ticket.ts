@@ -24,6 +24,10 @@ function parseRequest(args: readonly string[]): LaneRequest & Readonly<{ ticket:
 }
 
 export async function runLaneSetTicketCommand(args: readonly string[], runtime: LaneCommandRuntime): Promise<number> {
+  if (args.length === 1 && args[0] === "--help") {
+    runtime.print(LANE_SET_TICKET_USAGE);
+    return LANE_EXIT.done;
+  }
   let request;
   try { request = parseRequest(args); }
   catch (error) {
