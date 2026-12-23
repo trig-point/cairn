@@ -904,6 +904,12 @@ void test("a touch screen wider than a phone fits above the keyboard, and fills 
     window.visualViewport?.dispatchEvent(new Event("resize"));
   });
   await page.waitForFunction(() => document.querySelector('[aria-label="Terminal"]')?.getBoundingClientRect().height === 200);
+  // A browser zoom leaves a fraction of a pixel between the two heights, which is no keyboard.
+  await page.evaluate(() => {
+    Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => window.innerHeight - 0.6 });
+    window.visualViewport?.dispatchEvent(new Event("resize"));
+  });
+  await page.waitForFunction(() => document.querySelector<HTMLElement>('[aria-label="Terminal"]')?.style.position === "");
   await page.evaluate(() => {
     Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => window.innerHeight });
     window.visualViewport?.dispatchEvent(new Event("resize"));

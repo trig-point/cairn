@@ -23,6 +23,8 @@ import { Shell } from "../layout/Shell.tsx";
 import { agentNavigator, fleetShellChrome } from "./AgentPage.tsx";
 
 const SIGN_IN_AGAIN = "Sign in again";
+// A browser zoom leaves less than a pixel between the two heights; a keyboard takes far more.
+const KEYBOARD_MIN_COVER_PX = 2;
 
 function machineBlocker(feed: MachineFeed | undefined, machine: string): string | undefined {
   if (feed?.unavailable === "version-mismatch") {
@@ -118,7 +120,7 @@ function useVisibleArea(): CSSProperties | undefined {
     const viewport = window.visualViewport;
     if (viewport === null) return undefined;
     const update = (): void => {
-      const covered = viewport.scale === 1 && viewport.height < window.innerHeight;
+      const covered = viewport.scale === 1 && window.innerHeight - viewport.height >= KEYBOARD_MIN_COVER_PX;
       setArea(covered ? { top: viewport.offsetTop, height: viewport.height } : undefined);
     };
     update();
