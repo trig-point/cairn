@@ -1,14 +1,20 @@
 import { open } from "node:fs/promises";
+import type { IncomingHttpHeaders } from "node:http";
 import { webhookSettingsSchema, type CairnConfig } from "@cairn/contract/config";
 import { hostListenerPorts } from "@cairn/contract/install-config";
 import { inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity } from "@cairn/host-service";
-import { LINEAR_WEBHOOK_SENDER, linearWebhookRoute, type TrackedProject, type WebhookSigner } from "./linear-webhook.ts";
+import { LINEAR_WEBHOOK_PATH, linearWebhookRoute, type TrackedProject, type WebhookSigner } from "./linear-webhook.ts";
 import { startWebhookListener } from "./webhook-listener.ts";
 import { WebhookStore } from "./webhook-store.ts";
 
 type LinearSettings = NonNullable<ReturnType<typeof webhookSettingsSchema.parse>["linear"]>;
 /** The webhooks Settings stores, on a platform with a vault. `loading` until the vault and its connections are read. */
-type StoredWebhooks = Readonly<{ signers: () => readonly WebhookSigner[]; loading: () => boolean }>;
+type StoredWebhooks = Readonly<{
+  signers: () => readonly WebhookSigner[];
+  loading: () => boolean;
+  /** Sees every reply of the Linear route, so a check of the public address can tell this listener from another server. */
+  observe: (headers: IncomingHttpHeaders, status: number) => void;
+}>;
 /**
  * Off with no reason means nothing is configured, so there is nothing to report. On with no secret, the listener serves
  * the stored webhooks only, and `dropped` says what was wrong with the `linear` block, if there was one.
@@ -55,8 +61,8 @@ export async function webhookGate(config: CairnConfig, inspect = inspectNativeFi
 }
 
 /**
- * Opens the store and the listener, with one route per configured sender, only after the gate says on. Nothing else in
- * the sidecar reads the webhook settings. A failure at any step is reported once and leaves webhooks off.
+ * Opens the store and the listener, with one route per configured sender, only after the gate says on. Settings reads
+ * the port and the `linear` block too, before it creates a webhook. A failure at any step is reported once and leaves webhooks off.
  */
 export function startWebhooks(options: Readonly<{
   config: CairnConfig;
@@ -83,9 +89,14 @@ export function startWebhooks(options: Readonly<{
     const { stored } = options;
     const store = WebhookStore.open(`${options.statePath}.webhooks`);
     try {
-      const routes = new Map([[`/${LINEAR_WEBHOOK_SENDER}`, linearWebhookRoute({ store, tracked: options.tracked,
+      const linearRoute = linearWebhookRoute({ store, tracked: options.tracked,
         signers: () => stored === undefined ? configured : [...configured, ...stored.signers()], ...(stored === undefined ? {} : { loading: stored.loading }),
-        ...(options.connected === undefined ? {} : { connected: options.connected }), onAccepted: () => { if (!stopped) options.onPending?.(store); } })]]);
+        ...(options.connected === undefined ? {} : { connected: options.connected }), onAccepted: () => { if (!stopped) options.onPending?.(store); } });
+      const routes = new Map([[LINEAR_WEBHOOK_PATH, (...delivery: Parameters<typeof linearRoute>) => {
+        const reply = linearRoute(...delivery);
+        stored?.observe(delivery[0], reply.status);
+        return reply;
+      }]]);
       const listener = await startWebhookListener({ port: gate.port, routes, log: options.diagnostics });
       options.onPending?.(store);
       return { store, listener };

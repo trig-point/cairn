@@ -1259,6 +1259,7 @@ export async function startTrackedWork(options: Readonly<{
   webhooks?.load();
   const linear: LinearConnectionsControl = {
     configured: connections,
+    webhooks,
     storedWorkspaces: (name) => new Set((open ? store?.listItems() ?? [] : []).filter((item) => item.projectRef.connectionId === name).flatMap((item) => {
       const project = store!.readObservation(item.projectRef, { role: "project" });
       const url = "confirmed" in project && project.confirmed?.outcome === "read" ? project.confirmed.snapshot.url : "";
@@ -1293,7 +1294,7 @@ export async function startTrackedWork(options: Readonly<{
     },
   };
   // Until the vault answers, a Settings name is not known yet: the listener binds and its deliveries get 503.
-  const stopWebhooks = startWebhooks({ ...options, stored: webhooks === undefined ? undefined : { signers: () => webhooks.signers(), loading: () => webhooks.loading || !settled }, onPending: (signals) => refresher?.readSignals(signals), connected: (name) => Object.hasOwn(connections, name) || (settled ? snapshot.policies.has(name) : undefined), tracked: () => (open && store !== undefined ? store.listItems().map((item) => {
+  const stopWebhooks = startWebhooks({ ...options, stored: webhooks === undefined ? undefined : { signers: () => webhooks.signers(), loading: () => webhooks.loading || !settled, observe: (headers, status) => webhooks.observe(headers, status) }, onPending: (signals) => refresher?.readSignals(signals), connected: (name) => Object.hasOwn(connections, name) || (settled ? snapshot.policies.has(name) : undefined), tracked: () => (open && store !== undefined ? store.listItems().map((item) => {
     const observation = store.readObservation(item.projectRef, { role: "membership" });
     return { item, members: "confirmed" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot.members : [] };
   }) : undefined) });

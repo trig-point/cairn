@@ -2,9 +2,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, type FormEvent } from "react";
 import {
   LINEAR_CONNECTION_NAME_MAX, LINEAR_CONNECTIONS_PATH, LINEAR_KEY_MAX, LINEAR_WORKSPACE_MAX, linearConnectionsResponseSchema,
-  type LinearConnectionChange, type LinearConnectionRow, type LinearConnectionsResponse,
+  type LinearConnectionChange, type LinearConnectionRow, type LinearConnectionsResponse, type LinearWebhookState,
 } from "@cairn/contract";
 import { formatEastern } from "../../../shared/easternTime.ts";
+import { Button } from "../../../shared/ui/button.tsx";
 import {
   ChangeNotice, CredentialSection, EditorButtons, HttpsOnlySection, inputClass, RowActions, throwKnownRefusal, useCredentialChanges,
 } from "../github-access/credentialSection.tsx";
@@ -23,10 +24,18 @@ const settingsErrors = new Set([
   "Linear workspace already connected", "Linear connection limit reached", "A connection name cannot contain a key",
   "This name tracks projects in another workspace", "Linear refused this key", "This key is for another Linear workspace",
   "Linear did not confirm this key", "Enter a Linear connection name, workspace and key",
+  "Set sidecar.webhooks.port first", "Set tunnel.webhookHostname first", "Linear webhooks are still loading", "Linear webhook credential store unreadable",
+  "Linear webhook credential store unavailable", "Linear webhook Keychain store unavailable", "Linear key file unreadable", "Linear request limit reached",
+  "Linear did not answer", "Use a Linear admin's key", "This webhook is set in the host config", "Webhook address is not reachable",
+  "Linear did not delete the old webhook", "Linear webhook limit reached", "Linear webhook save unconfirmed", "Linear did not confirm the webhook", "Linear did not create the webhook",
 ]);
 const namesUnsetWorkspace = (error: string) => error.startsWith("Set sidecar.linear.connections.") && error.endsWith(".workspace first");
-/** The fixed refusals, plus the route's one refusal that names a config connection with no workspace. */
-const shownErrors = { has: (error: string) => settingsErrors.has(error) || namesUnsetWorkspace(error) };
+const namesOtherWebhook = (error: string) => /^Linear already has webhook [0-9a-f-]{36} at this address$/u.test(error);
+/** The fixed refusals, plus the two that name a config connection with no workspace or another webhook. */
+const shownErrors = { has: (error: string) => settingsErrors.has(error) || namesUnsetWorkspace(error) || namesOtherWebhook(error) };
+const webhookText: Readonly<Record<LinearWebhookState, string>> = {
+  none: "Linear updates not set up", on: "Linear updates on", paused: "Linear updates paused", unknown: "Linear updates not confirmed",
+};
 
 /** A config row is never checked by Settings, so it reads as connected; a Settings row carries the time Linear confirmed its key. */
 function connectionState(row: LinearConnectionRow): string {
@@ -73,20 +82,23 @@ function LinearAccessEditor({ accessToken }: { readonly accessToken?: string | u
     setNotice(undefined);
   }, [access.isError, setEditor, setRemoving, setNotice]);
 
-  function save(change: LinearConnectionChange, onFailure?: (error: unknown) => void): Promise<void> {
-    return saveChange(change.operation === "remove", async () => {
+  async function save(change: LinearConnectionChange, onFailure?: (error: unknown) => void): Promise<void> {
+    let outcome: LinearConnectionsResponse["notice"];
+    await saveChange(change.operation === "remove", async () => {
       try {
         const saved = await readConnections(await fetch(LINEAR_CONNECTIONS_PATH, {
           method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(change), cache: "no-store", mode: "same-origin", redirect: "error",
         }));
         // The kept team list may name a workspace that just changed.
         void queryClient.resetQueries({ queryKey: linearAccessKeys.teamKeys() });
+        outcome = saved.notice;
         return saved;
       } catch (error) {
         onFailure?.(error);
         throw error;
       }
     });
+    if (outcome !== undefined) setNotice(outcome);
   }
 
   function submit(event: FormEvent<HTMLFormElement>): void {
@@ -124,7 +136,11 @@ function LinearAccessEditor({ accessToken }: { readonly accessToken?: string | u
               <p className="m-0 break-words font-medium">{row.name}</p>
               <p className="m-0 text-step--1 text-ink-2">{row.workspace ?? "Workspace not set"}</p>
               <p className="m-0 text-step--1 text-ink-2">{connectionState(row)}</p>
+              {row.webhook === null ? null : <p className="m-0 text-step--1 text-ink-2">{webhookText[row.webhook]}</p>}
               {row.source === "config" ? <p className="m-0 text-step--1 text-ink-2">Set in host config</p> : null}
+              {writable && (row.webhook === "none" || row.webhook === "unknown") ? (
+                <Button type="button" variant="outline" className="mt-2" disabled={locked} aria-label={`Set up Linear updates for ${row.name}`} onClick={() => { void save({ operation: "webhook", name: row.name }); }}>Set up</Button>
+              ) : null}
             </div>
             {row.source === "config" || !writable ? null : (
               <RowActions

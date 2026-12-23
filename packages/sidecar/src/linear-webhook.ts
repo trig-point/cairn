@@ -7,7 +7,8 @@ import type { AcceptResult, ProjectHint, WebhookStore } from "./webhook-store.ts
 
 type Fields = Record<string, unknown>;
 /** Names this sender in the route table's path and in its stored receipts. */
-export const LINEAR_WEBHOOK_SENDER = "linear";
+const LINEAR_WEBHOOK_SENDER = "linear";
+export const LINEAR_WEBHOOK_PATH = `/${LINEAR_WEBHOOK_SENDER}`;
 type Members = SourceSnapshot<"membership">["members"];
 /** A tracked item with the members of its newest confirmed membership read. */
 export type TrackedProject = Readonly<{ item: TrackedItem; members: Members }>;

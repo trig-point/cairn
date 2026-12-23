@@ -4,15 +4,20 @@ import {
   isLinearKey, LINEAR_CONNECTIONS_PATH, LINEAR_VAULT_MAX_ROWS, linearConnectionChangeSchema, linearVaultRowsSchema,
   type LinearConnectionChange, type LinearConnectionsResponse, type LinearVaultRows,
 } from "@cairn/contract";
-import type { CairnConfig } from "@cairn/contract/config";
+import { webhookSettingsSchema, type CairnConfig } from "@cairn/contract/config";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
+import type { LinearWebhookRegistry } from "./linear-webhook-registry.ts";
+import { retireLinearWebhook, setUpLinearWebhook, type Refusal } from "./linear-webhook-setup.ts";
+import { LINEAR_WEBHOOK_PATH } from "./linear-webhook.ts";
 import { replySettings, serveSettingsRoute, type SettingsChangeContext } from "./settings-http.ts";
 import { LinearDriver, type Transport } from "./tracked-work-linear.ts";
+import { keyFileSource } from "./tracked-work-linear-connections.ts";
 import type { LinearQuota } from "./tracked-work-linear-quota.ts";
 type Body = LinearConnectionsResponse | Readonly<{ error: string }>;
 type Configured = LinearConnectionsControl["configured"];
+type Webhooks = LinearWebhookRegistry | undefined;
 
 /** What Settings uses to change Linear connections. Each change runs alone, under the route's save flag and the vault's write lock. */
 export type LinearConnectionsControl = Readonly<{
@@ -21,6 +26,8 @@ export type LinearConnectionsControl = Readonly<{
   storedWorkspaces(name: string): ReadonlySet<string>;
   /** True until the Settings vault has been read; changes are refused until then. */
   loading(): boolean;
+  /** The stored webhooks; undefined on a host with no vault or no webhook settings. */
+  webhooks: LinearWebhookRegistry | undefined;
   /**
    * Moves the reads from `prior` to `next` around `write`. A removed connection stops and its reads end before the
    * write; a failed write restores `prior`. Once the write commits, the rest runs regardless of what the client does.
@@ -28,24 +35,31 @@ export type LinearConnectionsControl = Readonly<{
   change(prior: LinearVaultRows, next: LinearVaultRows, write: () => Promise<void>): Promise<void>;
 }>;
 
-/** The only response path for this route: a body that carries any key in hand, raw, base64 or URL-encoded, leaves as an empty 500. */
+/** The only response path for this route: a body that carries any key or webhook secret in hand, raw, base64 or URL-encoded, leaves as an empty 500. */
 function reply(response: ServerResponse, code: number, body: Body, keys: readonly string[]): void {
   const forms = keys.filter(isLinearKey).flatMap((key) => [key, Buffer.from(key).toString("base64"), encodeURIComponent(key)]);
   replySettings(response, code, body, (serialized) => forms.some((form) => serialized.includes(form)));
 }
 
-function listing(configured: Configured, rows: LinearVaultRows, writable: boolean): LinearConnectionsResponse {
+/** Whether the host config names this Settings row's connection or workspace, and so is used instead of it. */
+const overridden = (configured: Configured, row: LinearVaultRows[number]) =>
+  Object.hasOwn(configured, row.name) || Object.values(configured).some((connection) => connection.workspace === row.workspace);
+
+const secretsOf = (webhooks: Webhooks) => webhooks?.signers().map(({ secret }) => secret) ?? [];
+
+function listing(configured: Configured, rows: LinearVaultRows, writable: boolean, webhooks: Webhooks): LinearConnectionsResponse {
+  const webhook = (name: string) => webhooks?.state(name) ?? null;
   return {
     writable,
     rows: [
-      ...Object.entries(configured).map(([name, { workspace }]) => ({ name, workspace: workspace ?? null, source: "config" as const, checkedAt: null })),
-      ...rows.map(({ name, workspace, checkedAt }) => ({ name, workspace, source: "settings" as const, checkedAt })),
+      ...Object.entries(configured).map(([name, { workspace }]) => ({ name, workspace: workspace ?? null, source: "config" as const, checkedAt: null, webhook: webhook(name) })),
+      ...rows.map((row) => ({ name: row.name, workspace: row.workspace, source: "settings" as const, checkedAt: row.checkedAt, webhook: overridden(configured, row) ? null : webhook(row.name) })),
     ],
   };
 }
 
 /** Why an add or a key replacement cannot go ahead before Linear is asked, or undefined when it can. */
-function refusal(change: LinearConnectionChange, configured: Configured, rows: LinearVaultRows): Readonly<{ code: number; error: string }> | undefined {
+function refusal(change: Exclude<LinearConnectionChange, { operation: "webhook" }>, configured: Configured, rows: LinearVaultRows): Refusal | undefined {
   const stored = rows.find((row) => row.name === change.name);
   const inConfig = Object.hasOwn(configured, change.name);
   if (change.operation !== "add") {
@@ -61,7 +75,7 @@ function refusal(change: LinearConnectionChange, configured: Configured, rows: L
   return rows.length >= LINEAR_VAULT_MAX_ROWS ? { code: 409, error: "Linear connection limit reached" } : undefined;
 }
 
-/** `/settings/linear-connections`: lists config and Settings connections, and adds, replaces and removes Settings connections. */
+/** `/settings/linear-connections`: lists config and Settings connections, adds, replaces and removes Settings connections, and sets up a connection's webhook. */
 export class LinearConnectionRoutes {
   readonly #state = { saving: false };
   readonly #config: CairnConfig["sidecar"];
@@ -69,13 +83,20 @@ export class LinearConnectionRoutes {
   readonly #control: LinearConnectionsControl | undefined;
   readonly #transport: Transport;
   readonly #now: () => Date;
+  readonly #webhookHostname: string | undefined;
+  readonly #diagnostics: (message: unknown) => void;
 
-  constructor(options: Readonly<{ config: CairnConfig["sidecar"]; vault: CredentialVault | undefined; control: LinearConnectionsControl | undefined; quota: LinearQuota; fetchRequest?: typeof fetch; now?: () => Date }>) {
+  constructor(options: Readonly<{
+    config: CairnConfig["sidecar"]; vault: CredentialVault | undefined; control: LinearConnectionsControl | undefined; quota: LinearQuota;
+    webhookHostname: string | undefined; diagnostics: (message: unknown) => void; fetchRequest?: typeof fetch; now?: () => Date;
+  }>) {
     this.#config = options.config;
     this.#vault = options.control === undefined ? undefined : options.vault;
     this.#control = options.control;
     this.#transport = { fetch: options.fetchRequest ?? fetch, quota: options.quota };
     this.#now = options.now ?? (() => new Date());
+    this.#webhookHostname = options.webhookHostname?.toLowerCase();
+    this.#diagnostics = options.diagnostics;
   }
 
   handleHttp(request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined): boolean {
@@ -91,7 +112,8 @@ export class LinearConnectionRoutes {
         const rows = await this.#readRows();
         if (!live()) return reply(answer, 403, { error: "Operator sign-in required" }, []);
         if ("failure" in rows) return reply(answer, 503, { error: rows.failure }, []);
-        reply(answer, 200, listing(this.#configured(), rows, this.#vault !== undefined), rows.map((row) => row.key));
+        const webhooks = this.#control?.webhooks;
+        reply(answer, 200, listing(this.#configured(), rows, this.#vault !== undefined, webhooks), [...rows.map((row) => row.key), ...secretsOf(webhooks)]);
       },
       change: (change, context) => this.#change(change, context),
     });
@@ -118,8 +140,13 @@ export class LinearConnectionRoutes {
     const rows = await this.#readRows();
     if (!live()) return refused();
     if ("failure" in rows) return reply(response, 503, { error: rows.failure }, submitted);
-    const keys = [...submitted, ...rows.map((row) => row.key)];
+    const keys = [...submitted, ...rows.map((row) => row.key), ...secretsOf(control.webhooks)];
     const answer = (code: number, body: Body) => reply(response, code, body, keys);
+    if (change.operation === "webhook") {
+      const outcome = await this.#setUpWebhook(change.name, rows, keys, live, signal);
+      if (!live()) return reply(response, 403, { error: "Operator sign-in required" }, keys);
+      return "error" in outcome ? answer(outcome.code, { error: outcome.error }) : answer(200, { ...listing(control.configured, rows, true, control.webhooks), ...outcome });
+    }
     if (change.operation !== "remove" && keys.some((key) => isLinearKey(key) && change.name.includes(key))) return answer(400, { error: "A connection name cannot contain a key" });
     const configured = control.configured;
     const blocked = refusal(change, configured, rows)
@@ -127,37 +154,72 @@ export class LinearConnectionRoutes {
         ? { code: 409, error: "This name tracks projects in another workspace" } : undefined);
     if (blocked !== undefined) return answer(blocked.code, { error: blocked.error });
     const next = rows.filter((row) => row.name !== change.name);
+    const outgoing = rows.find((row) => row.name === change.name);
+    // The config's own connection keeps its webhook when a Settings row of the same name goes.
+    let retiring = outgoing === undefined || overridden(configured, outgoing) ? undefined : control.webhooks?.signers().find((signer) => signer.connectionId === change.name);
     if (change.operation !== "remove") {
       // A replacement keeps the stored workspace: a connection never moves to another one.
-      const workspace = change.operation === "add" ? change.workspace : rows.find((row) => row.name === change.name)!.workspace;
+      const workspace = change.operation === "add" ? change.workspace : outgoing!.workspace;
       const verified = await this.#verify(change, workspace, signal);
       if (!live()) return refused();
       if ("error" in verified) return answer(verified.code, { error: verified.error });
       next.push(verified);
+      if (verified.organizationId === retiring?.organizationId) retiring = undefined;
     }
     next.sort((first, second) => first.name.localeCompare(second.name));
-    const failed = await this.#commit(rows, next, live, signal);
+    let deleted = true;
+    const failed = await this.#commit(rows, next, live, signal, async () => {
+      if (retiring === undefined) return;
+      deleted = await retireLinearWebhook(control.webhooks!, this.#transport, outgoing!.key, retiring);
+      if (!deleted) this.#diagnostics(`Linear webhook ${retiring.webhookId} was not deleted in Linear.`);
+    });
     if (failed !== undefined) return answer(failed.code, { error: failed.error });
-    answer(200, listing(configured, next, true));
+    answer(200, { ...listing(configured, next, true, control.webhooks), ...(deleted ? {} : { notice: "Webhook not deleted in Linear" as const }) });
+  }
+
+  /** Checks everything the host can answer itself, then sets the webhook up. Adds each secret it reads or makes to `held`. */
+  async #setUpWebhook(name: string, rows: LinearVaultRows, held: string[], live: () => boolean, signal: AbortSignal): Promise<Refusal | Pick<LinearConnectionsResponse, "notice">> {
+    const { configured, webhooks } = this.#control!;
+    const inConfig = Object.hasOwn(configured, name) ? configured[name] : undefined;
+    const row = rows.find((candidate) => candidate.name === name);
+    if (inConfig === undefined && row === undefined) return { code: 409, error: "Reload Linear connections" };
+    if (inConfig === undefined && overridden(configured, row!)) return { code: 409, error: "This connection is set in the host config" };
+    const workspace = inConfig === undefined ? row!.workspace : inConfig.workspace;
+    if (workspace === undefined) return { code: 409, error: `Set sidecar.linear.connections.${name}.workspace first` };
+    const settings = this.#config.webhooks as Readonly<{ port?: unknown; linear?: Readonly<{ connectionId?: unknown; organizationId?: unknown }> | null }> | undefined;
+    if (webhooks === undefined || !webhookSettingsSchema.shape.port.safeParse(settings?.port).success) return { code: 409, error: "Set sidecar.webhooks.port first" };
+    const hostname = this.#webhookHostname ?? "";
+    const address = `https://${hostname}${LINEAR_WEBHOOK_PATH}`;
+    if (!hostname.includes(".") || !URL.canParse(address) || new URL(address).hostname !== hostname) return { code: 409, error: "Set tunnel.webhookHostname first" };
+    if (webhooks.blocked !== undefined) return { code: 503, error: webhooks.blocked };
+    const reading = inConfig === undefined ? { kind: "key" as const, key: row!.key } : await keyFileSource(inConfig.tokenPath)();
+    if (reading.kind !== "key") return { code: 503, error: "Linear key file unreadable" };
+    held.push(reading.key);
+    // The block counts even when its secret file did not load, or its organization is not valid.
+    const block = settings?.linear;
+    return setUpLinearWebhook({ registry: webhooks, transport: this.#transport, key: reading.key, workspace, confirmed: inConfig === undefined ? row!.organizationId : undefined, address, live, signal, now: this.#now,
+      inConfig: (organizationId) => block != null && (block.connectionId === name || String(block.organizationId).toLowerCase() === organizationId),
+      onSecret: (secret) => { held.push(secret); } });
   }
 
   /** The row to store once Linear confirms the key for this workspace, or why it is refused. */
-  async #verify(change: Extract<LinearConnectionChange, { key: string }>, workspace: string, signal: AbortSignal): Promise<LinearVaultRows[number] | Readonly<{ code: number; error: string }>> {
+  async #verify(change: Extract<LinearConnectionChange, { key: string }>, workspace: string, signal: AbortSignal): Promise<LinearVaultRows[number] | Refusal> {
     const check = await LinearDriver.checkKey(this.#transport, change.key, signal);
     if (check.kind !== "confirmed") return check.kind === "denied" ? { code: 422, error: "Linear refused this key" } : { code: 502, error: "Linear did not confirm this key" };
     if (check.urlKey !== workspace) return { code: 422, error: "This key is for another Linear workspace" };
     return { name: change.name, workspace, organizationId: check.organizationId, key: change.key, generation: randomUUID(), checkedAt: this.#now().toISOString() };
   }
 
-  /** Writes `next` through the runtime's change; returns why it failed if the sign-in lapsed or the vault refused or could not confirm the write. */
-  async #commit(rows: LinearVaultRows, next: LinearVaultRows, live: () => boolean, signal: AbortSignal): Promise<Readonly<{ code: number; error: string }> | undefined> {
+  /** Writes `next` through the runtime's change, then runs `afterWrite` before the reads move on; returns why it failed if the sign-in lapsed or the vault refused or could not confirm the write. */
+  async #commit(rows: LinearVaultRows, next: LinearVaultRows, live: () => boolean, signal: AbortSignal, afterWrite: () => Promise<void>): Promise<Refusal | undefined> {
     let operatorLeft = false;
     try {
-      await this.#control!.change(rows, next, () => {
+      await this.#control!.change(rows, next, async () => {
         signal.throwIfAborted();
         operatorLeft = !live();
         if (operatorLeft) throw new Error("Operator sign-in required");
-        return this.#vault!.write(JSON.stringify(next));
+        await this.#vault!.write(JSON.stringify(next));
+        await afterWrite();
       });
     } catch (error) {
       if (operatorLeft) return { code: 403, error: "Operator sign-in required" };
