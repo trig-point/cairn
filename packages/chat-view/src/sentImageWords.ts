@@ -3,7 +3,7 @@ import { ATTACHMENT_LINE_PREFIX } from "@cairn/contract";
 const LEADING_TOKEN = /^\[Image #\d+\] ?/u;
 
 /**
- * Takes the words an agent records for its images out of the text, for each image's own box. Lines are read
+ * Strips the words an agent records for its images out of the text, for each image's own box. Lines are read
  * from the end and "[Image #N]" from the start, never more than there are images, so a merged turn's earlier
  * text and the operator's own words stay.
  */

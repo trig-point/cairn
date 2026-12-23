@@ -42,13 +42,13 @@ interface GlossaryHarness {
 
 interface ChatProps {
   readonly active: boolean;
-  /** Another pane is another agent, which the page mounts afresh. */
+  /** Each pane is a separate agent, mounted fresh. */
   readonly paneId: string;
   readonly sessionId: string;
   readonly toolCalls: boolean;
 }
 
-/** The operator's prompts with images, by message number, in place of that message. */
+/** Prompts with images, keyed by the number of the message they replace. */
 type SentImagePrompts = Readonly<Record<number, { readonly text: string; readonly images: readonly SentImage[] }>>;
 
 interface ChatHarness {
@@ -1188,11 +1188,12 @@ void test("the text under a sent image stays in place while its picture loads", 
 void test("a picture opens full size and its address is released only when its agent leaves the page", () => withSentImages({
   399: { text: "Look.", images: [sentImage("one")] },
 }, async (page, { request }) => {
-  await (await request()).fulfill({ body: PNG });
+  await (await request()).fulfill({ body: await page.screenshot() });
   await picture(page, "one").focus();
   await page.keyboard.press("Enter");
   const full = page.getByRole("dialog", { name: "Sent image" }).getByRole("img");
   await full.waitFor();
+  assert.ok(await full.evaluate((image: HTMLImageElement) => image.width) > 600, "an image as wide as the page fills most of it");
   assert.deepEqual(await liveUrls(page), [await full.getAttribute("src")], "the dialog shows the bytes already loaded");
   await page.keyboard.press("Escape");
   await full.waitFor({ state: "detached" });

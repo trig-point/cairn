@@ -15,16 +15,16 @@ export type SentImageAnswer =
   | Readonly<{ outcome: "unavailable" }>
   | Readonly<{ outcome: "offline"; cause: unknown }>;
 
-/** The page's way to one image the operator sent. A read never rejects. */
+/** Fetches one image the operator sent. A read never rejects. */
 export interface SentImageSource {
   readonly clock: GlossaryClock;
   readonly read: (imageId: string, signal: AbortSignal) => Promise<SentImageAnswer>;
 }
 
-/** The app's dialog around the small picture, which opens the full size. */
+/** The app's dialog, opened from the thumbnail, that shows the full-size image. */
 export type SentImageViewer = ComponentType<Readonly<{ url: string; label: string; children: ReactElement }>>;
 
-/** Loads the box's image once the box is on the screen; the returned function ends that, also mid-read. */
+/** Loads the box's image when it enters the screen; the returned function cancels that, even mid-read. */
 type Watch = (box: Element, imageId: string, onAnswer: (answer: SentImageAnswer) => void) => () => void;
 
 /** Reads the images of the boxes on the screen, one at a time and from the top down. */
@@ -91,7 +91,7 @@ function createSentImageQueue(currentSource: () => SentImageSource): Watch {
 
 const SentImagesContext = createContext<Readonly<{ watch: Watch; Viewer: SentImageViewer }> | null>(null);
 
-/** Hands the chat its way to load sent images and to show one full size; without it a message shows only its text. */
+/** Gives the chat image loading and full-size viewing; without it, messages show only text. */
 export function SentImagesProvider({ source, viewer: Viewer, children }: {
   source: SentImageSource;
   viewer: SentImageViewer;
