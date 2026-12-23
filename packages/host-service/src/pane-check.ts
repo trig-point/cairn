@@ -59,15 +59,17 @@ async function posixParent(pid: number, signal: AbortSignal): Promise<number> {
   return Number(parent);
 }
 
+async function readWindowsParents(): Promise<Parents> {
+  // Standalone, so that no PowerShell helper stays for as long as the server runs.
+  const outcome = await runScript(undefined, "read-parents", PARENTS_SCRIPT, undefined, [], undefined, true);
+  if ("failure" in outcome) throw new Error(outcome.failure.message);
+  return windowsParents(outcome.answer.rows as readonly WindowsProcess[], process.pid);
+}
+
 async function readParents(signal: AbortSignal): Promise<Parents> {
   const pids = new Set([process.pid]);
   try {
-    if (process.platform === "win32") {
-      // Standalone, so that no PowerShell helper stays for as long as the server runs.
-      const outcome = await withWindowsScriptSignal(signal, () => runScript(undefined, "read-parents", PARENTS_SCRIPT, undefined, [], undefined, true));
-      if ("failure" in outcome) return { pids, cut: new Error(outcome.failure.message) };
-      return windowsParents(outcome.answer.rows as readonly WindowsProcess[], process.pid);
-    }
+    if (process.platform === "win32") return await withWindowsScriptSignal(signal, readWindowsParents);
     for (let pid = process.ppid; pid > 1; pid = await posixParent(pid, signal)) pids.add(pid);
     return { pids };
   } catch (cut) { return { pids, cut }; }
