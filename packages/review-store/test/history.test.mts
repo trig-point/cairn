@@ -377,7 +377,7 @@ void test("keeps a single transaction across table reads and closes abandoned it
 
 void test("a locked history answers busy to a query and to an open", (context) => {
   const { history, writer, open } = fixture(context);
-  const exec = DatabaseSync.prototype.exec;
+  const exec = Reflect.get(DatabaseSync.prototype, "exec") as (this: DatabaseSync, sql: string) => void;
   // The opener's timeout is fixed, so shorten it once the connection exists.
   context.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
     exec.call(this, sql);
