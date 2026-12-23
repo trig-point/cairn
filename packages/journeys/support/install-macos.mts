@@ -462,12 +462,13 @@ export async function recordInstallStages(
   if (!failure && !setupFinished) throw new Error("Fresh setup completion receipt is missing");
 }
 
-/** A log that cannot be read leaves the error as it was. */
-export async function attachBootstrapFailure(error: unknown, exit: number, path: string, tokenFile: string): Promise<void> {
+/** Always records the exit code; the error keeps its class and message. */
+export async function attachBootstrapFailure(error: unknown, exit: number, path: string, tokenFile: string, scriptFile: string): Promise<void> {
+  const bootstrap: BootstrapFailure = { exit };
   try {
-    const bootstrap: BootstrapFailure = { exit, log: await readFile(path, "utf8"), secrets: [(await readFile(tokenFile, "utf8")).trim()] };
-    Object.assign(error as object, { bootstrap });
+    bootstrap.read = { log: await readFile(path, "utf8"), secrets: [(await readFile(tokenFile, "utf8")).trim()], script: await readFile(scriptFile, "utf8") };
   } catch { console.error("Install error line unavailable"); }
+  Object.assign(error as object, { bootstrap });
 }
 
 async function install(state: State, record?: ReturnType<typeof macStageReceipts>): Promise<void> {
@@ -491,7 +492,7 @@ async function install(state: State, record?: ReturnType<typeof macStageReceipts
     if (!confirmedInstallCommit(output, sha)) throw new Error("The installer did not confirm the nightly commit");
   } catch (error) {
     failure = { error };
-    if (record && exit && log !== undefined) await attachBootstrapFailure(error, exit, log, state.inputs.cloudflareTokenFile!);
+    if (record && exit && log !== undefined) await attachBootstrapFailure(error, exit, log, state.inputs.cloudflareTokenFile!, join(bundle, "install.sh"));
   }
   const receiptFailures = record ? await collectFailures([() => recordInstallStages(record, before, state.bootstrapLog, sha, failure)]) : [];
   if (failure) {
@@ -962,7 +963,7 @@ if (isEntry(import.meta.url, "install-macos")) {
     console.error(message); process.exitCode = message === LEFTOVER_UNRESOLVED ? LEFTOVER_UNRESOLVED_EXIT : 1;
     if (process.env.GITHUB_STEP_SUMMARY) {
       const line = receiptStage && ["install", "health"].includes(process.argv[2]!)
-        ? installErrorSummary(process.argv[2]!, error, token ? [token] : [], process.env.GITHUB_RUN_ATTEMPT ?? "1") : "";
+        ? installErrorSummary(process.argv[2]!, error, token ? [token] : [], { log: EVIDENCE.setupLog, attempt: process.env.GITHUB_RUN_ATTEMPT ?? "1" }) : "";
       await appendFile(process.env.GITHUB_STEP_SUMMARY, `${message}\n${line}`);
     }
   }
