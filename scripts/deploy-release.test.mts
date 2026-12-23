@@ -131,6 +131,56 @@ void test("an existing release is reused only after GitHub confirms its tag is L
   assert.equal(publishDeployRelease(target, rollback, command), tag);
 });
 
+const buildRelease = { tag_name: "build-" + previous, target_commitish: previous, draft: false, prerelease: true, body: "" };
+
+void test("the first deploy release publishes with a note that there is nothing to compare with", () => {
+  const releases = [buildRelease];
+  const command = (args: string[], input?: string): string => {
+    const endpoint = args.at(-1)!;
+    if (endpoint.endsWith("releases?per_page=100")) return JSON.stringify([releases]);
+    if (endpoint.includes("/git/matching-refs/tags/v0.1.")) return "[[]]";
+    if (endpoint.endsWith("/git/refs")) return "";
+    if (args[0] === "release" && args[1] === "create") {
+      releases.push({ tag_name: args[2]!, target_commitish: target, draft: false, prerelease: false, body: input! });
+      return "";
+    }
+    if (endpoint.endsWith("/commits/v0.1.0")) return target;
+    if (endpoint.endsWith("/releases/latest")) return "v0.1.0";
+    assert.fail(JSON.stringify(args));
+  };
+  assert.equal(publishDeployRelease(target, rollback, command), "v0.1.0");
+  const body = releases.at(-1)!.body;
+  assert.match(body, /nothing to compare with/u);
+  assert.doesNotMatch(body, /compare\//u);
+  assert.ok(body.includes(target) && body.includes(rollback));
+  assert.throws(() => publishDeployRelease(target, rollback, () => { throw new Error("HTTP 502"); }), /HTTP 502/u);
+});
+
+void test("an earlier deploy release is the compare baseline and a Build pre-release is not", () => {
+  const releases = [buildRelease, { tag_name: "v0.1.0", target_commitish: previous, draft: false, prerelease: false, body: "" }];
+  const command = (args: string[], input?: string): string => {
+    const endpoint = args.at(-1)!;
+    if (endpoint.endsWith("releases?per_page=100")) return JSON.stringify([releases]);
+    if (endpoint.endsWith("/commits/v0.1.0")) return previous;
+    if (endpoint.endsWith("/compare/" + previous + "..." + target)) return "ahead";
+    if (endpoint.includes("/git/matching-refs/tags/v0.1.")) return "[[]]";
+    if (endpoint.endsWith("/releases/generate-notes")) {
+      assert.ok(args.includes("previous_tag_name=v0.1.0"));
+      return "Notes";
+    }
+    if (endpoint.endsWith("/git/refs")) return "";
+    if (args[0] === "release" && args[1] === "create") {
+      releases.push({ tag_name: args[2]!, target_commitish: target, draft: false, prerelease: false, body: input! });
+      return "";
+    }
+    if (endpoint.endsWith("/commits/v0.1.1")) return target;
+    if (endpoint.endsWith("/releases/latest")) return "v0.1.1";
+    assert.fail(JSON.stringify(args));
+  };
+  assert.equal(publishDeployRelease(target, rollback, command), "v0.1.1");
+  assert.match(releases.at(-1)!.body, /compare\/v0\.1\.0\.\.\.v0\.1\.1/u);
+});
+
 void test("Pages dispatch requests and requires the exact workflow run ID", () => {
   const tag = "v0.24.1";
   const reply = (output: string) => (args: string[], input?: string): string => {
