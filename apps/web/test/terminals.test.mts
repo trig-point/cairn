@@ -377,6 +377,7 @@ type TerminalRows = TerminalListMessage["terminals"];
 type Wire = Readonly<{ type: string; requestId: string; [field: string]: unknown }>;
 declare global {
   interface Window {
+    terminalAskedRows?: number;
     terminalPage: Readonly<{
       sent: Wire[];
       closed: () => number;
@@ -968,6 +969,35 @@ const keyBarReading = (page: Page) => page.evaluate(() => {
   };
 });
 
+/** Answers each attach and size as the host does, whenever the page sends one, with `text` on the screen. */
+const hostAnswering = (page: Page, text: string) => page.evaluate((data) => {
+  const { sent, emit } = window.terminalPage;
+  const record = sent.push.bind(sent);
+  let geometry = { width: 40, height: 24 };
+  let epoch = 0;
+  let sequence = 0;
+  sent.push = (...messages) => {
+    for (const message of messages) {
+      const { type, requestId } = message;
+      const answer = { requestId, operatorTerminalId: "one" };
+      if (type === "pane.attach") queueMicrotask(() => {
+        epoch += 1;
+        sequence = 1;
+        emit({ ...answer, type: "pane.attached", sequence });
+        emit({ ...answer, type: "pane.snapshot", epoch, sequence, truncated: false, full: true, epochReason: "resubscribe", geometry, data });
+      });
+      if (type === "pane.resize") queueMicrotask(() => {
+        geometry = message.geometry as typeof geometry;
+        window.terminalAskedRows = geometry.height;
+        emit({ ...answer, type: "pane.resized", outcome: "applied", geometry });
+        sequence += 1;
+        emit({ type: "pane.output", operatorTerminalId: "one", epoch, sequence, full: true, epochReason: "resize", geometry, data });
+      });
+    }
+    return record(...messages);
+  };
+}, Buffer.from(text).toString("base64"));
+
 /** Opens the keyboard over one page both ways, taps Enter under it, and closes it again. */
 async function assertKeyBarAboveKeyboard(path: string, screenName: string, covered = 420): Promise<void> {
   const screen = LAYOUT_VIEWPORTS.find((candidate) => candidate.name === screenName);
@@ -982,8 +1012,11 @@ async function assertKeyBarAboveKeyboard(path: string, screenName: string, cover
       epochReason: "resubscribe", geometry, data: Buffer.from(KEY_BAR_LINES).toString("base64") });
     await page.getByText("last-line").first().waitFor();
   } else {
+    await hostAnswering(page, KEY_BAR_LINES);
     await page.evaluate((row) => window.terminalPage.list(row), ROW);
-    await answerAttach(page, 1, KEY_BAR_LINES, 40, 24);
+    // The page takes its own size, maybe twice, and each can attach again; a key is taken once that is over.
+    await page.waitForFunction(() => window.terminalAskedRows === document.querySelectorAll(".xterm-rows > div").length
+      && document.querySelector('[data-terminal-state="attached"]') !== null);
   }
   await page.locator(".xterm-helper-textarea").focus();
   // An agent takes no blank paste; the first return below would be counted after it.

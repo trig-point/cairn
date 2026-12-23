@@ -91,7 +91,7 @@ void test("CLIProxyAPI management uses the verified namespace on native Docker a
     const logging = args.indexOf("--log-driver");
     assert.ok(logging > 0);
     assert.equal(args[logging + 1], "none");
-    assert.ok(args.includes("curlimages/curl@sha256:1501f7cbeae5e1669b57df757eae2ffa1530e143d957c46e2a60e37da93c7bf7"));
+    assert.ok(args.includes("curlimages/curl@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40"));
     assert.deepEqual(args.slice(-2), ["--config", "-"]);
     assert.equal(args.includes("--publish") || args.includes("--env"), false);
     assert.equal(inspections[0]?.at(-1), "eceasy/cli-proxy-api@sha256:e62a131cd2921c90d8fee43d75a7100ae3256446fe1ab38b54e0591159fe0cff");
