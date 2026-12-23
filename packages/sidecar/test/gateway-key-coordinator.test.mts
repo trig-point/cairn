@@ -180,8 +180,8 @@ const listing = (codex: GatewayBalancerListing = EMPTY): GatewayKeysReconcileAct
   ({ expected: LEGACY, claude: EMPTY, codex });
 const failed = (balancer: ModelBalancerId, reason: string, removedNodeIds: string[] = [], withoutKeyNodeIds: string[] = []) =>
   ({ nodeId: "gateway", balancer, reason, removedNodeIds, withoutKeyNodeIds });
-const removal = (nodeId: string, reason: "probe-unknown" | "raw-key-unavailable" | "unavailable", storeAbsent = true) =>
-  ({ nodeId, fingerprint: fingerprintOf(OLD), storeAbsent, liveRejected: false, reason });
+const removal = (nodeId: string, reason: "probe-unknown" | "raw-key-unavailable" | "unavailable") =>
+  ({ nodeId, fingerprint: fingerprintOf(OLD), ...(reason === "unavailable" ? {} : { storeAbsent: true }), reason });
 const listedKey = (nodeId: string) => ({ nodeId, fingerprint: fingerprintOf(OLD), accepted: true });
 const noKey = LEGACY.map((balancer) => failed(balancer, "key-not-given", [], ["alpha"]));
 
@@ -227,7 +227,7 @@ const rows: readonly Readonly<{ name: string; balancers?: readonly ModelBalancer
   { name: "a removed machine's key, still named when the balancer stops listing", steps: [
     lists(listing({ available: true, keys: [listedKey("beta")] })), waits,
     // An unreadable balancer reports every machine ever removed, so those names prove nothing.
-    lists(listing({ available: false, failure: "store-unreadable", cleanup: [removal("gamma", "unavailable", false)] }))],
+    lists(listing({ available: false, failure: "store-unreadable", cleanup: [removal("gamma", "unavailable")] }))],
     shows: [failed("codex", "store-unreadable", ["beta"])] },
   { name: "a refusal from the gateway machine", balancers: LEGACY, steps: [
     ({ fleet }) => { fleet.listFailure = { kind: "failed", reason: "gateway-key-unwritable", refused: true }; }, waits, waits],

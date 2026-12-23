@@ -85,6 +85,7 @@ import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { pinDirectory } from "./pinned-workspace.mts";
 import { calibrationFixture, calibrationHarness } from "./support/lane-calibration.mts";
 import { CODEX_EMPTY_PROMPT_SCREEN } from "./feed-question-harness.mts";
+import { SteppedClock } from "./spawn-stages-harness.mts";
 import { useTemporaryStateHome } from "./private-file-fixtures.mts";
 
 beforeEach(context => useTemporaryStateHome(context));
@@ -1801,7 +1802,11 @@ void test("the composed sidecar stores the effort a resume took from its saved r
   await assertRelayedParent("direct", "low");
 });
 
-async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged", savedEffort?: "low"): Promise<void> {
+void test("the ask for a relayed start stopped at folder trust says its brief was not delivered", async () => {
+  await assertRelayedParent("untrusted");
+});
+
+async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged" | "untrusted", savedEffort?: "low"): Promise<void> {
   await withLocalWorld(async world => {
     const sessionId = "09f906d2-be78-4689-949a-7f737e528dc2";
     const keptId = "f73956b8-0748-46e7-b55e-f34d8a0531fd";
@@ -1811,7 +1816,8 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
     const sourceSecret = "relay-source-test-secret";
     const leaderNode = mode === "remote" ? REMOTE_NODE_ID : LOCAL_NODE_ID;
     let savedLaunch: unknown;
-    const selectedName = mode === "remote" || mode === "unmanaged" ? "parent-lane" : parentName;
+    const selectedName = mode === "remote" || mode === "unmanaged" || mode === "untrusted" ? "parent-lane" : parentName;
+    const clock = mode === "untrusted" ? new SteppedClock() : undefined;
     const tuple = { source: "herdr:codex", agent: "codex", kind: "id", value: sessionId } as const;
     const rosterPath = join(world.root, "dispatch-roster.json");
     const identityPath = resolveAgentIdentitiesPath(rosterPath);
@@ -1839,9 +1845,10 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
           ...(selectedName === parentName ? [] : [{ ...leader, terminal_id: "selected-terminal", name: selectedName,
             pane_id: "selected-pane", role: "lane", agent_session: { ...tuple, value: "named-lane-session" } }]),
         ],
-        paneText: CODEX_EMPTY_PROMPT_SCREEN,
+        paneText: mode === "untrusted" ? "Do you trust this folder?" : CODEX_EMPTY_PROMPT_SCREEN,
         startWorkingOnPrompt: true,
-        startAgent: agent => ({ ...agent, agent_session: tuple, agent_status: "idle", interactive_ready: true }),
+        startAgent: agent => ({ ...agent, agent_session: tuple, agent_status: "idle", interactive_ready: true,
+          ...(mode === "untrusted" ? { agent: "claude", agent_session: null, agent_status: "blocked", interactive_ready: false } : {}) }),
       });
       register(() => daemon.close());
       await daemon.ready();
@@ -1850,7 +1857,8 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
       const sidecar = await composeSidecar(world, { ...base, fleet: { ...base.fleet, dispatchRosterPath: rosterPath },
         daemon: { ...base.daemon, session: "compose" }, paths: { ...base.paths, spawnRoot: world.root },
         sidecar: { ...base.sidecar, fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 4 } } },
-      }, { laneLoadAllowsStart: () => true, onDiagnostic: message => world.diagnostics.push(message) });
+      }, { laneLoadAllowsStart: () => true, onDiagnostic: message => world.diagnostics.push(message),
+        ...(clock === undefined ? {} : { fenceReadinessTimer: clock.timer }) });
       register(() => sidecar.close());
       const agentIdentities = createAgentIdentities({ path: identityPath, herdrSession: "compose",
         startCodexThreadServer: () => assert.fail("Resume uses the existing thread"),
@@ -1884,6 +1892,20 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
           message.type === "agent.state" && (message.agentName ?? message.name) === name)), "relay parent and leader");
         const launch = { relay: 1, name: "relay-proof-lane", kind: "codex", workingDirectory: ".", keepOpen: false, parentName: selectedName,
           firstPrompt: "Relay proof brief", resumeSessionId: sessionId, model: "gpt-resumed" } as const;
+        if (clock !== undefined) {
+          const { resumeSessionId, model, ...fresh } = launch;
+          void resumeSessionId; void model;
+          assert.partialDeepStrictEqual(await send({ ...fresh, kind: "claude", nodeId: LOCAL_NODE_ID }), { outcome: "started-not-delivered" });
+          const asks = new DatabaseSync(`${world.statePath}.operator-asks`, { readOnly: true });
+          try {
+            const bodies = () => asks.prepare("SELECT json_extract(record, '$.body') AS body FROM asks WHERE position < 0").all().map(row => row.body);
+            clock.advance(90_000);
+            clock.advance(30_000);
+            await waitForCondition(() => bodies().length > 0, "the start-up ask");
+            assert.deepEqual(bodies(), ["Asking to trust its folder. Brief not delivered"]);
+          } finally { asks.close(); }
+          return;
+        }
         if (mode === "unmanaged") {
           assert.partialDeepStrictEqual(await send({ ...launch, nodeId: LOCAL_NODE_ID }), { outcome: "started" });
         } else {

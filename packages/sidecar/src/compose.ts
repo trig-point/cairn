@@ -1488,6 +1488,7 @@ async function composeStartedSidecar(
     canarySpawnRoot: config.connector?.paths.spawnRoot,
     readSpawnProfile,
     observer: composedInputObserver({ config, daemonClient, uplink, machineAuthority }),
+    onBriefLost: (nodeId, occurrenceId, brief) => startupAsks.current?.briefLost(nodeId, occurrenceId, brief),
   });
   uplink?.useSpawnRelay(spawnRelay);
   const onboardingStarts = composeOnboardingStarts(repositoryMaps, reservations, uplink, { relay: spawnRelay, hostNodeId, diagnostics, roster: () => consumer.getRoster() });
@@ -1647,7 +1648,7 @@ async function composeStartedSidecar(
   });
   readDesignatedDirector = () => asks.readDirectorDesignation();
   startupAsks.current = startupAsksFor(configuredUplink !== undefined, {
-    feed: consumer, asks, timer: options.fenceReadinessTimer,
+    feed: consumer, asks, reports: reportPrompts, timer: options.fenceReadinessTimer,
     readScreen: (nodeId, paneId, lines) => answerPort.readPane(nodeId, paneId, lines),
     owner: currentAskOwner,
     crew: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
@@ -1823,7 +1824,7 @@ async function composeStartedSidecar(
     sidecar = await startSidecar(config.sidecar, {
       ...(agentProfile === undefined ? {} : { agentProfile }),
       githubAccess,
-      linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota }),
+      linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,
       providerSettingsPaths: options.providerSettingsPaths,
       railGroupsHosted: configuredUplink !== undefined,

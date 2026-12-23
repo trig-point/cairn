@@ -13,7 +13,7 @@ import type { RawAgentSnapshot } from "../src/feed/types.ts";
 import { operatorAskDisposition } from "../src/operator-asks.ts";
 import { StartupAsks } from "../src/router/startup-asks.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
-import { agentList, CLAUDE_APPROVAL_SCREEN, paneClosed, rawAgent, RecordingQuestionObserver, ScriptedFeedSource, ScriptedPaneReader } from "./feed-question-harness.mts";
+import { agentList, CLAUDE_APPROVAL_SCREEN, CLAUDE_EMPTY_PROMPT_SCREEN, CODEX_EMPTY_PROMPT_SCREEN, paneClosed, rawAgent, RecordingQuestionObserver, ScriptedFeedSource, ScriptedPaneReader } from "./feed-question-harness.mts";
 import { SteppedClock } from "./spawn-stages-harness.mts";
 
 const orchestrator = rawAgent("orch", { role: "orchestrator" });
@@ -51,26 +51,30 @@ async function world(context: TestContext, { screen = TRUST_SCREEN, feedScreen =
     lanes.open(1);
     parents.open(1);
     parents.emit(agentList([orchestrator]));
-    return { lanes, parents, feed };
+    return { lanes, parents, feed, reader };
   }
-  let { lanes, parents, feed } = connect();
+  let { lanes, parents, feed, reader } = connect();
+  const notices: [string, string][] = [];
   const clock = new SteppedClock();
   const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true);
   const errors: string[] = [];
   /** Calls that fail until taken out again; `failing` fails a call once. */
   const down = new Set<Failure>();
   const fails = (call: Failure): void => { if (failing.delete(call) || down.has(call)) throw new Error("disk full"); };
+  const writes: string[] = [];
   const store = { ...asks,
+    rewordStartupAsk: (id: string, body: string) => { writes.push("reword"); asks.rewordStartupAsk(id, body); },
     openStartupAsks: () => { fails("load"); return asks.openStartupAsks(); },
-    postStartupAsk: (post: Parameters<typeof asks.postStartupAsk>[0]) => { fails("post"); return asks.postStartupAsk(post); },
-    withdrawStartupAsk: (id: string) => { fails("withdraw"); asks.withdrawStartupAsk(id); },
-    moveStartupAsk: (id: string, occurrenceId: string) => { fails("move"); asks.moveStartupAsk(id, occurrenceId); },
+    postStartupAsk: (post: Parameters<typeof asks.postStartupAsk>[0]) => { writes.push("post"); fails("post"); return asks.postStartupAsk(post); },
+    withdrawStartupAsk: (id: string) => { writes.push("withdraw"); fails("withdraw"); asks.withdrawStartupAsk(id); },
+    moveStartupAsk: (id: string, occurrenceId: string) => { writes.push("move"); fails("move"); asks.moveStartupAsk(id, occurrenceId); },
   };
   let reads = 0;
   const departed = new Set<string>();
-  let shown = screen;
+  let shown: string | Error | Promise<string> = screen;
   const start = (): StartupAsks => new StartupAsks({
-    feed, asks: store, timer: clock.timer, onError: error => errors.push(error.message),
+    feed, asks: store, timer: clock.timer,
+    reports: { submitNotice: (target, text) => { notices.push([target.sessionId, text]); } }, onError: error => errors.push(error.message),
     readScreen: () => { reads += 1; return shown instanceof Error ? Promise.reject(shown) : Promise.resolve(shown); },
     owner: nodeId => `owner-${nodeId}`, crew: () => "build", directorNode: () => { fails("director"); return undefined; }, inFleet: nodeId => !departed.has(nodeId),
   });
@@ -89,17 +93,31 @@ async function world(context: TestContext, { screen = TRUST_SCREEN, feedScreen =
   };
   return {
     state: () => feed.getRoster().find(entry => entry.nodeId === "lanes")?.message.state,
-    directory, down, lanes: () => lanes, clock, asks, errors, request, detail, reads: () => reads,
-    show: (next: string | Error) => { shown = next; },
+    directory, down, writes, notices,
+    briefLost: (brief: "started-not-delivered" | "delivery-unconfirmed" | undefined) => watcher.briefLost("lanes", feed.getRoster()
+      .find(entry => entry.nodeId === "lanes")!.message.occurrenceId, brief), lanes: () => lanes, clock, asks, errors, request, detail, reads: () => reads,
+    show: (next: string | Error | Promise<string>) => { shown = next; },
     list: (agent: RawAgentSnapshot | undefined, started = true) =>
       lanes.emit(agent === undefined ? agentList([]) : stamped(agent, started)),
     occurrence: () => feed.getRoster().find(entry => entry.nodeId === "lanes")?.message.occurrenceId,
     /** What a connector that dials again does to every row with no session. */
     dial: () => feed.evictSessionlessRecords("lanes"),
-    restartSidecar: () => { watcher.close(); feed.close(); ({ lanes, parents, feed } = connect()); watcher = start(); },
+    /** The relay reads the raw record, which exists before the feed publishes a row for it. */
+    lostUnpublished: (list: () => void) => {
+      let id: string | undefined;
+      const stop = feed.observeRawRecords("lanes", ({ occurrenceId }) => { id = occurrenceId; });
+      list();
+      stop();
+      watcher.briefLost("lanes", id!, "started-not-delivered");
+    },
+    /** What the feed's own pane read finds, which words the row's state. */
+    feedShows: (next: string) => { reader.screens.set("pane-lane", next); },
+    /** The parent's machine dials again and has not listed yet, so the parent cannot be judged. */
+    hideParent: () => { parents.close("feed lost"); parents.open(2); },
+    restartSidecar: () => { watcher.close(); feed.close(); ({ lanes, parents, feed, reader } = connect()); watcher = start(); },
     removeMachine: (nodeId: string) => { departed.add(nodeId); watcher.removeMachine(nodeId); },
     /** A complete list from the other machine. */
-    listParent: () => parents.emit(agentList([orchestrator])),
+    listParent: (agents: readonly RawAgentSnapshot[] = [orchestrator]) => parents.emit(agentList(agents)),
     /** Runs the clock, then lets the screen read settle. */
     async pass(milliseconds: number) {
       clock.advance(milliseconds);
@@ -248,7 +266,7 @@ void test("an empty prompt on the screen raises no ask, even below a start-up sc
   const live = await world(context, { screen: `${TRUST_SCREEN}\n\n${rule}\n❯\u00a0\n${rule}\n` });
   live.list(stuck());
   await live.pass(600_000);
-  assert.equal(live.reads(), 1);
+  assert.equal(live.reads(), 2);
   assert.equal(live.open().length, 0);
 });
 
@@ -426,7 +444,8 @@ void test("a failed screen read is logged with its machine and cause", async con
   const live = await world(context, { screen: new Error("pane-read-unavailable") });
   live.list(stuck());
   await live.pass(120_000);
-  assert.deepEqual(live.errors, ["Start-up screen not read on lanes: pane-read-unavailable"]);
+  // The early read and the read at the ask's time.
+  assert.deepEqual(live.errors, Array(2).fill("Start-up screen not read on lanes: pane-read-unavailable"));
 });
 
 void test("no client can answer, change, withdraw or take over a start-up ask", async context => {
@@ -457,4 +476,398 @@ void test("no client can answer, change, withdraw or take over a start-up ask", 
   assert.equal(read.type, "operator.ask.result");
   assert.equal(storedOwner(), owner);
   assert.equal((await live.detail(id)).status, "open");
+});
+
+void test("a withdrawal that failed is made at the next list, though the agent asks a question by then", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  live.down.add("withdraw");
+  live.list(rawAgent("lane"));
+  live.down.clear();
+  live.list(asking());
+  await live.pass(0);
+  assert.equal(live.state(), "question");
+  assert.equal(live.open().length, 0);
+});
+
+void test("an absence proven while the asks cannot be read is remembered after its machine goes offline", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  live.down.add("load");
+  live.restartSidecar();
+  live.list(undefined);
+  live.lanes().close("feed lost");
+  live.down.clear();
+  live.listParent();
+  assert.equal(live.open().length, 0);
+});
+
+void test("a new stuck start after an end proven while unread withdraws the old ask and runs a new clock", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  const first = live.open()[0]!.id;
+  live.down.add("load");
+  live.restartSidecar();
+  live.list(undefined);
+  live.list(stuck());
+  live.down.clear();
+  live.listParent();
+  assert.equal(live.open().length, 0);
+  await live.pass(120_000);
+  assert.equal(live.open().length, 1);
+  assert.notEqual(live.open()[0]!.id, first);
+});
+
+void test("a list in which nothing changed writes nothing", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  live.list(stuck());
+  live.list(stuck());
+  live.listParent();
+  assert.deepEqual(live.writes, ["post"]);
+});
+
+void test("the ask says what the relay proved about the brief, told before or after the ask", async context => {
+  for (const [name, brief, early, body] of [
+    ["not delivered, before", "started-not-delivered", true, "Asking to trust its folder. Brief not delivered"],
+    ["not delivered, after", "started-not-delivered", false, "Asking to trust its folder. Brief not delivered"],
+    ["lost receipt, after", "delivery-unconfirmed", false, "Asking to trust its folder. Brief delivery unconfirmed"],
+    ["unknown", undefined, false, "Asking to trust its folder"],
+  ] as const) {
+    const live = await world(context);
+    live.list(stuck());
+    if (early) live.briefLost(brief);
+    await live.pass(120_000);
+    if (!early && brief !== undefined) live.briefLost(brief);
+    assert.equal((await live.detail(live.open()[0]!.id)).body, body, name);
+    live.list(stuck());
+    live.list(stuck());
+    assert.deepEqual(live.writes, early || brief === undefined ? ["post"] : ["post", "reword"], name);
+  }
+});
+
+void test("a brief proven undelivered to a ready agent is one notice to its parent, also after a retried withdrawal", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  live.briefLost("started-not-delivered");
+  await live.pass(120_000);
+  live.down.add("withdraw");
+  answer(live);
+  live.down.clear();
+  live.listParent();
+  answer(live);
+  await live.pass(0);
+  assert.equal(live.open().length, 0);
+  assert.deepEqual(live.notices, [[orchestrator.agent_session!.value, "Automated notice: lane agent-lane on lanes is ready and still needs its brief."]]);
+});
+
+void test("no notice for an agent that already works, or for a brief not proven undelivered", async context => {
+  for (const [name, brief, status] of [["works", "started-not-delivered", "working"], ["unconfirmed", "delivery-unconfirmed", "idle"],
+    ["unknown", undefined, "idle"]] as const) {
+    const live = await world(context);
+    live.list(stuck());
+    if (brief !== undefined) live.briefLost(brief);
+    await live.pass(120_000);
+    live.show(CLAUDE_EMPTY_PROMPT_SCREEN);
+    live.list(status === "working" ? rawAgent("lane", { role: "lane", parent_node: "parent", parent_name: "agent-orch" })
+      : stuck({ agent_status: status, interactive_ready: true }));
+    await live.pass(0);
+    assert.equal(live.open().length, 0, name);
+    assert.deepEqual(live.notices, [], name);
+  }
+});
+
+void test("a screen that still writes letters delays the ask once, to 5 minutes", async context => {
+  const live = await world(context, { screen: "Downloading the model" });
+  live.list(stuck());
+  await live.pass(90_000);
+  live.show("Unpacking the model");
+  await live.pass(30_000);
+  assert.equal(live.open().length, 0);
+  live.show("Installing the model");
+  await live.pass(179_999);
+  assert.equal(live.open().length, 0);
+  await live.pass(1);
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Not ready after 5 minutes");
+});
+
+void test("a spinner, a clock, a known screen or a failed early read does not delay the ask", async context => {
+  for (const [name, early, late, body] of [
+    ["a spinner and a clock", "\u280b Loading 12:01 40%", "\u2819 Loading 12:31 90%", "Not ready after 2 minutes"],
+    ["a known screen", "Downloading", TRUST_SCREEN, "Asking to trust its folder"],
+    ["a failed early read", new Error("pane-read-unavailable"), "Downloading", "Not ready after 2 minutes"],
+    ["the same letters in another colour", "\u001b[31mDownloading\u001b[0m", "\u001b[1;32mDownloading", "Not ready after 2 minutes"],
+  ] as const) {
+    const live = await world(context, { screen: early });
+    live.list(stuck());
+    await live.pass(90_000);
+    live.show(late);
+    await live.pass(30_000);
+    assert.equal((await live.detail(live.open()[0]!.id)).body, body, name);
+  }
+});
+
+const answered = stuck({ agent_status: "idle", interactive_ready: true });
+const NOTICE = [orchestrator.agent_session!.value, "Automated notice: lane agent-lane on lanes is ready and still needs its brief."];
+const session = (value: string) => ({ ...rawAgent("lane").agent_session!, value });
+/** The person answered the prompt: the screen is clear and the row reads ready. */
+function answer(live: Awaited<ReturnType<typeof world>>): void {
+  live.show(CLAUDE_EMPTY_PROMPT_SCREEN);
+  live.list(answered);
+}
+
+void test("a brief lost on a prompt answered before any ask is one notice, whichever is reported first", async context => {
+  for (const [name, early] of [["report, then ready", true], ["ready, then report", false]] as const) {
+    const live = await world(context);
+    live.list(stuck());
+    if (early) live.briefLost("started-not-delivered");
+    await live.pass(60_000);
+    answer(live);
+    if (!early) live.briefLost("started-not-delivered");
+    answer(live);
+    live.listParent();
+    await live.pass(600_000);
+    assert.equal(live.open().length, 0, name);
+    assert.deepEqual(live.notices, [NOTICE], name);
+  }
+});
+
+void test("a second start in the same terminal gets no words and no notice from the first", async context => {
+  const live = await world(context);
+  live.list(asking());
+  await live.pass(0);
+  live.briefLost("started-not-delivered");
+  await live.pass(120_000);
+  const id = live.open()[0]!.id;
+  assert.equal((await live.detail(id)).body, "Asking to trust its folder. Brief not delivered");
+  live.list(asking({ agent_session: session("session-second") }));
+  await live.pass(0);
+  assert.equal((await live.detail(id)).body, "Asking to trust its folder");
+  answer(live);
+  await live.pass(0);
+  assert.deepEqual(live.notices, []);
+});
+
+void test("the same start after a feed reconnect keeps its words and its notice", async context => {
+  // Accepted: a same-named start with no session, begun during a feed gap, would inherit them too.
+  const live = await world(context);
+  live.list(stuck());
+  live.briefLost("started-not-delivered");
+  live.dial();
+  live.list(stuck());
+  await live.pass(120_000);
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking to trust its folder. Brief not delivered");
+  answer(live);
+  await live.pass(0);
+  assert.deepEqual(live.notices, [NOTICE]);
+});
+
+void test("a start the relay reports as delivered replaces what was kept for its terminal", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  live.briefLost("started-not-delivered");
+  live.dial();
+  live.list(stuck());
+  live.briefLost(undefined);
+  await live.pass(120_000);
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking to trust its folder");
+  answer(live);
+  await live.pass(0);
+  assert.deepEqual(live.notices, []);
+});
+
+void test("a parent that cannot be judged yet gets the notice once, from the list that finds it", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  live.briefLost("started-not-delivered");
+  live.hideParent();
+  answer(live);
+  await live.pass(0);
+  assert.deepEqual(live.notices, []);
+  live.listParent();
+  live.listParent();
+  await live.pass(0);
+  assert.deepEqual(live.notices, [NOTICE]);
+});
+
+void test("a parent away for its restart gets the notice once, in its new session", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  live.briefLost("started-not-delivered");
+  live.listParent([]);
+  answer(live);
+  await live.pass(0);
+  assert.deepEqual(live.notices, []);
+  const restarted = rawAgent("orch", { role: "orchestrator", agent_session: session("session-restarted") });
+  live.listParent([restarted]);
+  await live.pass(0);
+  live.listParent([restarted]);
+  await live.pass(0);
+  assert.deepEqual(live.notices, [["session-restarted", NOTICE[1]]]);
+});
+
+void test("a lane that never had a parent gets no notice", async context => {
+  const live = await world(context);
+  const orphan = { parent_node: undefined, parent_name: undefined };
+  live.list(stuck(orphan));
+  live.briefLost("started-not-delivered");
+  live.show(CLAUDE_EMPTY_PROMPT_SCREEN);
+  for (const list of [1, 2, 3]) {
+    live.list({ ...answered, ...orphan });
+    live.listParent();
+    await live.pass(30_000);
+    assert.deepEqual(live.notices, [], `list ${list}`);
+  }
+});
+
+void test("a lane first seen ready because Herdr calls it done gets no notice", async context => {
+  const live = await world(context, { feedScreen: CLAUDE_EMPTY_PROMPT_SCREEN });
+  live.list(stuck());
+  live.briefLost("started-not-delivered");
+  live.show(CLAUDE_EMPTY_PROMPT_SCREEN);
+  live.list(stuck({ agent_status: "done", agent_session: session("session-first") }));
+  await live.pass(0);
+  assert.equal(live.state(), "waiting");
+  live.listParent();
+  await live.pass(0);
+  assert.deepEqual(live.notices, []);
+});
+
+void test("of two stored asks for one terminal, the newer is kept", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  const older = live.open()[0]!;
+  const newer = "1b7c9d10-2222-4333-8444-555566667777";
+  live.asks.postStartupAsk({ id: newer, machine: "lanes", owner: "owner", crew: "build", title: "agent-lane on lanes needs you",
+    body: "Screen not read", startup: { nodeId: older.nodeId, agentId: older.agentId, occurrenceId: older.occurrenceId } });
+  live.restartSidecar();
+  assert.deepEqual(live.open().map(ask => ask.id), [newer]);
+});
+
+void test("an outage of the store at 2 minutes does not push a moving screen past 5 minutes", async context => {
+  const live = await world(context, { screen: "Downloading the model" });
+  live.down.add("load");
+  live.restartSidecar();
+  live.list(stuck());
+  await live.pass(90_000);
+  live.show("Unpacking the model");
+  await live.pass(30_000);
+  live.down.clear();
+  live.listParent();
+  await live.pass(30_000);
+  assert.equal(live.open().length, 0);
+  await live.pass(149_999);
+  assert.equal(live.open().length, 0);
+  await live.pass(1);
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Not ready after 5 minutes");
+});
+
+void test("a report that arrives before the feed publishes its start is kept for it", async context => {
+  const live = await world(context);
+  live.lostUnpublished(() => live.list(asking({ agent_status: "unknown" })));
+  assert.equal(live.state(), undefined);
+  live.list(asking());
+  await live.pass(0);
+  await live.pass(120_000);
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking to trust its folder. Brief not delivered");
+});
+
+void test("a gate on the screen of a ready row holds the notice until it is answered", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  live.briefLost("started-not-delivered");
+  live.list(answered);
+  await live.pass(0);
+  assert.deepEqual(live.notices, []);
+  await live.pass(30_000);
+  answer(live);
+  await live.pass(0);
+  assert.deepEqual(live.notices, [NOTICE]);
+});
+
+void test("a lane that closed while its parent could not be judged gives no notice", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  live.briefLost("started-not-delivered");
+  live.hideParent();
+  answer(live);
+  await live.pass(0);
+  live.lanes().emit(paneClosed("pane-lane"));
+  live.listParent();
+  await live.pass(0);
+  assert.deepEqual(live.notices, []);
+});
+
+void test("a session that appears during a feed gap keeps the words and the notice", async context => {
+  const live = await world(context, { feedScreen: TRUST_SCREEN });
+  const gap = (): void => { live.lanes().close("feed lost"); live.lanes().open(2); };
+  live.list(stuck());
+  live.briefLost("started-not-delivered");
+  gap();
+  live.list(asking());
+  await live.pass(0);
+  await live.pass(120_000);
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking to trust its folder. Brief not delivered");
+  gap();
+  live.show(CLAUDE_EMPTY_PROMPT_SCREEN);
+  live.feedShows(CLAUDE_EMPTY_PROMPT_SCREEN);
+  live.list(asking({ agent_status: "idle", interactive_ready: true }));
+  await live.pass(0);
+  // The row reads ready once the feed's read is back, and the next list sends.
+  live.listParent();
+  await live.pass(0);
+  assert.deepEqual(live.notices, [NOTICE]);
+});
+
+void test("a lane that starts to work while its screen is read gets no notice", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  live.briefLost("started-not-delivered");
+  const screen = Promise.withResolvers<string>();
+  live.show(screen.promise);
+  live.list(answered);
+  live.list(rawAgent("lane", { agent_status: "working", role: "lane", parent_node: "parent", parent_name: "agent-orch" }));
+  screen.resolve(CLAUDE_EMPTY_PROMPT_SCREEN);
+  await live.pass(0);
+  assert.deepEqual(live.notices, []);
+});
+
+void test("a screen is read only for an owed notice, and at most once in 30 seconds", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  live.list(answered);
+  live.listParent();
+  await live.pass(0);
+  assert.equal(live.reads(), 0);
+  live.briefLost("started-not-delivered");
+  for (let list = 0; list < 3; list += 1) {
+    live.list(answered);
+    await live.pass(0);
+  }
+  await live.pass(29_999);
+  live.listParent();
+  await live.pass(0);
+  assert.equal(live.reads(), 1);
+  await live.pass(1);
+  live.listParent();
+  await live.pass(0);
+  assert.equal(live.reads(), 2);
+});
+
+void test("a Codex lane the feed saw at its prompt is announced without a screen read", async context => {
+  const live = await world(context, { feedScreen: CODEX_EMPTY_PROMPT_SCREEN });
+  const codex = stuck({ agent: "codex", agent_status: "idle", interactive_ready: true });
+  live.list(stuck({ agent: "codex" }));
+  live.briefLost("started-not-delivered");
+  live.list(codex);
+  await live.pass(0);
+  live.list(codex);
+  await live.pass(0);
+  assert.equal(live.reads(), 0);
+  assert.deepEqual(live.notices, [NOTICE]);
 });
