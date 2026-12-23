@@ -2027,7 +2027,7 @@ export class FleetConnector {
   }
 
   private ticketHello(): Readonly<{ agentTicketSet?: true }> {
-    return this.actionExecutor === undefined || this.laneIdentity() === undefined ? {} : { agentTicketSet: true };
+    return this.options.daemonClient === undefined || this.laneIdentity() === undefined ? {} : { agentTicketSet: true };
   }
 
   private async assignParent(event: Extract<RawFeedEvent, { event: "agent.list" }>, terminalId: string, parent: AgentParentLink | null, check: (committing?: boolean) => Promise<void>): Promise<void> {
