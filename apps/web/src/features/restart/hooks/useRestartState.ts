@@ -1,4 +1,5 @@
 import type { AgentPermissionMode, SupportedAgentKind } from "@cairn/contract";
+import { RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
 import {
   createContext,
   createElement,
@@ -121,8 +122,9 @@ function RestartLeaseDriver({ value }: Readonly<{ value: RestartTransportContext
 }
 
 function RestartLeaseKeepalive({ lease }: Readonly<{ lease: LeaseKey }>): null {
-  // A permission switch can outlive its screen while the agent wraps up.
-  useLeaseKeepalive(lease, true);
+  // A permission switch can outlive its screen while the agent wraps up and stops; after that the
+  // lease is not needed, so an answer that never comes cannot hold the agent for good.
+  useLeaseKeepalive(lease, true, RESTART_WRAP_UP_WAIT_MS + RESTART_STOP_WAIT_MS);
   return null;
 }
 

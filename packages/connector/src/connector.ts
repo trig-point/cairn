@@ -367,6 +367,7 @@ export type FleetConnectorOptions = Readonly<{
   reviewCapacity?: ReviewCapacityPublisher | undefined;
   providerUsage?: ProviderUsageOptions;
   launchRoute?: ActionExecutorOptions["launchRoute"];
+  ownSignIn?: ActionExecutorOptions["ownSignIn"];
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
   gatewayKeys?: GatewayKeyActions;
@@ -493,11 +494,12 @@ function transcriptOptions(
 function launchOptions(
   options: FleetConnectorOptions,
 ): Pick<ActionExecutorOptions,
-  "corpusMcpFlags" | "launchRoute" | "verifySpawnProfile" | "codexResumeIsLegacy" | "workspaceEnvironment" | "claudeResume"
+  "corpusMcpFlags" | "launchRoute" | "ownSignIn" | "verifySpawnProfile" | "codexResumeIsLegacy" | "workspaceEnvironment" | "claudeResume"
 > {
   return {
     ...(options.corpusMcpFlags === undefined ? {} : { corpusMcpFlags: options.corpusMcpFlags }),
     ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
+    ...(options.ownSignIn === undefined ? {} : { ownSignIn: options.ownSignIn }),
     ...(options.workspaceEnvironment === undefined ? {} : { workspaceEnvironment: options.workspaceEnvironment }),
     ...(options.verifySpawnProfile === undefined ? {} : { verifySpawnProfile: options.verifySpawnProfile }),
     ...(options.claudeResume === undefined ? {} : { claudeResume: options.claudeResume }),

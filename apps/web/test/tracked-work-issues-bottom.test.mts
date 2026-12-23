@@ -13,16 +13,17 @@ let sections!: Record<"OtherOpenIssues" | "CompletedIssues" | "BlockedBy" | "Pul
 let links!: { AskLink: unknown };
 let mergeWords!: Readonly<Record<string, string>>;
 let stageWords!: Readonly<Record<string, string>>;
+let hasOtherOpen!: (detail: ProjectDetail) => boolean;
 let outsideKeel!: (detail: ProjectDetail) => { openUnassigned: readonly { identifier: string }[] };
 
 before(async function loadSections() {
-  let model: { MERGE_WORDS: typeof mergeWords; STAGE_WORDS: typeof stageWords; outsideKeel: typeof outsideKeel };
+  let model: { MERGE_WORDS: typeof mergeWords; STAGE_WORDS: typeof stageWords; outsideKeel: typeof outsideKeel; hasOtherOpen: typeof hasOtherOpen };
   [sections, links, model] = await loadWebSsrModules([
     "/src/features/tracked-work/IssuesBottom.tsx", "/src/features/tracked-work/issues/links.tsx", "/src/features/tracked-work/issuesBottomModel.ts",
   ]) as [typeof sections, typeof links, typeof model];
   mergeWords = model.MERGE_WORDS;
   stageWords = model.STAGE_WORDS;
-  outsideKeel = model.outsideKeel;
+  ({ outsideKeel, hasOtherOpen } = model);
 }, { timeout: WEB_TEST_HANG_CEILING_MS });
 
 function selected(page: TrackedWorkPage): ProjectDetail {
@@ -188,4 +189,31 @@ void test("CAI-5714: an asked Todo ticket or keel task reads Needs you with its 
 
 void test("CAI-5716: the stage words table holds exactly the five stages a finished ticket can have, each in its plain words", () => {
   assert.deepEqual(stageWords, { "completed-not-merged": "Completed, not merged", merged: "Merged", "done-without-pr": "Done without a PR", pending: "Coming soon", unknown: "Unknown" });
+});
+
+void test("CAI-6188: a task whose ticket is outside the project shows its key, owner and state, one in flight counts as open with no lane text, and one without the field reads as before", () => {
+  const worst = selected(webV1WorstCasePage);
+  const base = worst.keel!.tasks[0]!;
+  const tracked = { where: "tracked", identifier: "ACME-7", itemId: "billing", projectName: "Billing", category: "started", workflowStateName: "In Review", url: worst.members![0]!.url } as const;
+  const task = (number: string, state: typeof base.state, ticket?: typeof base.ticket) => ({ ...base, task: number, title: `Title ${number}`, state, dependsOn: [], ticket });
+  const only = (...tasks: (typeof base)[]): ProjectDetail => ({ ...worst, members: [], taskMapping: [], assignments: [], keel: { ...worst.keel!, tasks } });
+  const label = `${worst.keel!.sections.find(({ section }) => section === base.section)!.section}\\. .*? 1`;
+  const inFlight = only(task("1.1", "in-flight", tracked), task("1.2", "in-flight"));
+  assert.match(text(sections.OtherOpenIssues, { detail: inFlight }), new RegExp(`^ Other open issues 1 1 in flight · 0 ready · 0 waiting In flight 1 ${label} 1\\.1 Title 1\\.1 ACME-7 Billing In Review Linear Ready 0 Waiting 0 $`, "u"));
+  assert.deepEqual([hasOtherOpen(inFlight), hasOtherOpen(only(task("1.2", "in-flight")))], [true, false]);
+  const ready = text(sections.OtherOpenIssues, { detail: only(task("1.1", "ready", { ...tracked, projectName: null }), task("1.2", "ready", { where: "external", identifier: "EXT-3" }), task("1.3", "ready")) });
+  assert.match(ready, / 1\.1 Title 1\.1 ACME-7 Other project In Review Linear 1\.2 Title 1\.2 EXT-3 External No lane 1\.3 Title 1\.3 No lane Waiting 0 $/u);
+  const canceled = { ...tracked, category: "canceled", workflowStateName: "Canceled" } as const;
+  assert.match(text(sections.CompletedIssues, { detail: only(task("1.1", "done", canceled)) }), / 1\.1 Title 1\.1 ACME-7 Billing Canceled Linear $/u);
+  assert.match(text(sections.BlockedBy, { detail: only(task("1.1", "waiting", tracked)) }), / 1\.1 Title 1\.1 ACME-7 Billing In Review Linear /u);
+});
+
+void test("CAI-6174: a task with no ticket reads No ticket in every Issues list, done ones too, and a task whose ticket is not read does not", () => {
+  const worst = selected(webV1WorstCasePage);
+  const base = worst.keel!.tasks[0]!;
+  const task = (number: string, state: typeof base.state, ticket?: null) => ({ ...base, task: number, title: `Title ${number}`, state, dependsOn: [], ticket });
+  const only = (...tasks: (typeof base)[]): ProjectDetail => ({ ...worst, members: [], taskMapping: [], assignments: [], keel: { ...worst.keel!, tasks } });
+  assert.match(text(sections.OtherOpenIssues, { detail: only(task("1.1", "ready", null), task("1.2", "ready")) }), / 1\.1 Title 1\.1 No ticket No lane 1\.2 Title 1\.2 No lane /u);
+  assert.match(text(sections.CompletedIssues, { detail: only(task("1.1", "done", null), task("1.2", "done")) }), / 1\.1 Title 1\.1 No ticket 1\.2 Title 1\.2 $/u);
+  assert.match(text(sections.BlockedBy, { detail: only(task("1.1", "waiting", null), task("1.2", "waiting")) }), / 1\.1 Title 1\.1 No ticket 1\.2 Title 1\.2 $/u);
 });

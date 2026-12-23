@@ -68,7 +68,8 @@ void test("unchanged agy unavailability emits one diagnostic across refreshes", 
   const timer = new ManualTimer();
   const diagnostics: string[] = [];
   const probe = new LaunchModelProbe({
-    agy: { geminiGateway: true },
+    // Test contract corrected because: a Gemini gateway no longer switches the local agy helper off.
+    agy: { run: () => Promise.resolve({ kind: "spawn-error", code: undefined, message: "agy unavailable" }) },
     agyRefreshTimer: timer,
     runCodex: () => Promise.resolve({ kind: "output", stdout: capturedCatalog("windows") }),
     onDiagnostic: (message) => diagnostics.push(message),
@@ -196,22 +197,6 @@ void test("agy catalog refresh publishes valid model IDs and clears them on unre
   }
   probe.stop();
   assert.deepEqual(calls.slice(0, results.length), results.map(() => [executable, ["models"], false]));
-});
-
-void test("the Gemini gateway skips the local agy catalog with a diagnostic", async () => {
-  const diagnostics: string[] = [];
-  const probe = new LaunchModelProbe({
-    runCodex: () => Promise.resolve({ kind: "missing", reason: "test" }),
-    agy: {
-      geminiGateway: true,
-      run: () => Promise.reject(new Error("gateway mode must skip the local catalog")),
-    },
-    onDiagnostic: (message) => diagnostics.push(message),
-  });
-  await probe.refresh();
-  assert.equal(probe.reading().gemini, undefined);
-  probe.stop();
-  assert.ok(diagnostics.some((message) => message.includes("agy models") && message.includes("Gemini gateway")));
 });
 
 void test("each refresh replaces the codex list with the catalog codex printed last", async () => {
@@ -466,27 +451,3 @@ void test("connector probes run Codex from the login shell PATH", { skip: proces
   }
 });
 
-void test("Gemini gateway CLI helpers refuse before spawning with the connector environment", async () => {
-  let calls = 0;
-  const run = () => {
-    calls++;
-    return Promise.resolve({ kind: "exited", code: 0, stdout: "agy 1.5.29" } as const);
-  };
-  assert.equal((await readAgentVersion("gemini", { geminiGateway: true, run })).status, "unknown");
-  assert.equal(calls, 0);
-  assert.equal((await readAgentVersion("gemini", { run, platform: "linux" })).status, "read");
-  assert.equal(calls, 1);
-});
-
-void test("Gemini gateway presence refresh leaves agy unreported without diagnostics", async () => {
-  const diagnostics: string[] = [];
-  const probe = new AgentCliPresenceProbe({ geminiGateway: true, platform: "linux", resolveCli: fixtureAgentResolution,
-    run: command => Promise.resolve({ kind: "exited", code: 0, stdout: `${command} 1.2.3` }),
-    onDiagnostic: message => diagnostics.push(message) });
-  probe.current();
-  await probe.refresh();
-  assert.deepEqual(probe.current(), { claude: "present", codex: "present", muse: "present" });
-  await probe.refresh();
-  assert.equal(await probe.probe("gemini"), undefined);
-  assert.deepEqual(diagnostics, []);
-});

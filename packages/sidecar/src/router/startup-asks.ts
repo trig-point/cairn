@@ -1,4 +1,5 @@
-import { fleetParentRefFromWire, isStartingAgentStuck, resolveFleetParentRef, startingStuckThresholdSeconds } from "@cairn/contract";
+import { readComposer } from "@cairn/connector";
+import { fleetParentRefFromWire, isSetupCheckAgentName, isStartingAgentStuck, resolveFleetParentRef, startingStuckThresholdSeconds } from "@cairn/contract";
 import type { FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import type { FeedConsumer } from "../feed/consumer.ts";
 import type { AgentFeedMessage, AttributedAgentStateMessage } from "../feed/types.ts";
@@ -8,18 +9,20 @@ import { startupClassifiers } from "../spawn-relay.ts";
 const RETRY_MS = 30_000;
 const SCREEN_LINES = 80;
 
+const NOT_READY = "Not ready after 2 minutes";
+
 // The ask names the screen and never quotes it: a screen can hold a key.
 const SCREEN_WORDS: Readonly<Record<string, string>> = {
-  "hooks-review": "waiting on changed hooks",
-  "custom-api-key": "asking about an API key",
-  "folder-trust": "asking to trust its folder",
-  "agent-command-not-found": "not running: its command was not found",
-  "codex-sign-in": "asking you to sign in",
-  "claude-theme-selection": "asking for a theme",
-  "claude-login": "asking you to sign in",
-  "claude-onboarding": "on its first-run screen",
-  "claude-welcome": "on its welcome screen",
-  "shell-prompt": "at a shell prompt, so the agent is not running",
+  "hooks-review": "Hooks need review",
+  "custom-api-key": "Asking about an API key",
+  "folder-trust": "Asking to trust its folder",
+  "agent-command-not-found": "Agent command not found",
+  "codex-sign-in": "Asking to sign in",
+  "claude-theme-selection": "Asking for a theme",
+  "claude-login": "Asking to sign in",
+  "claude-onboarding": "On its first-run screen",
+  "claude-welcome": "On its welcome screen",
+  "shell-prompt": "At a shell prompt",
 };
 
 type State = AttributedAgentStateMessage["message"];
@@ -45,8 +48,9 @@ type Options = Readonly<{
 
 const key = (nodeId: string, occurrenceId: string): string => `${nodeId}\0${occurrenceId}`;
 
-/** A start Cairn made whose row the card and the rail would call stuck once it is old enough. */
+/** A start Cairn made, setup checks aside, whose row the card would call stuck once it is old enough. */
 const slowStart = (message: State): boolean => message.state === "starting" && typeof message.cairnAgentId === "string"
+  && !isSetupCheckAgentName(message.agentName ?? message.name)
   && isStartingAgentStuck({ liveness: "starting", inputReady: message.inputReady, hasWorked: message.hasWorked,
     startingSeconds: startingStuckThresholdSeconds });
 
@@ -105,7 +109,7 @@ export class StartupAsks {
       if (known.due) void this.raise(rowKey, known);
       return;
     }
-    if (!slowStart(message) || this.askFor(nodeId, message.occurrenceId) !== undefined) return;
+    if (!slowStart(message) || this.askFor(nodeId, message) !== undefined) return;
     const row: Row = { nodeId, message, cancel: undefined, due: false, raising: false };
     this.rows.set(rowKey, row);
     this.arm(rowKey, row, startingStuckThresholdSeconds * 1_000);
@@ -116,8 +120,9 @@ export class StartupAsks {
     row.cancel = this.timer(() => { void this.raise(rowKey, row); }, delay);
   }
 
-  private askFor(nodeId: string, occurrenceId: string): StartupAsk | undefined {
-    return this.options.asks.openStartupAsks().find(ask => ask.nodeId === nodeId && ask.occurrenceId === occurrenceId);
+  private askFor(nodeId: string, { agentId, occurrenceId }: State): StartupAsk | undefined {
+    return this.options.asks.openStartupAsks()
+      .find(ask => ask.nodeId === nodeId && ask.agentId === agentId && ask.occurrenceId === occurrenceId);
   }
 
   private listed(row: Row): boolean {
@@ -134,7 +139,8 @@ export class StartupAsks {
     const screen = await this.screenWords(row);
     row.raising = false;
     if (this.closed || this.rows.get(rowKey) !== row || !this.listed(row) || !slowStart(row.message)) return;
-    const refusal = this.post(row, screen);
+    // At an empty prompt the agent is ready, whatever older words are above it. Its next state starts a new clock.
+    const refusal = screen === undefined ? undefined : this.post(row, screen);
     if (refusal === undefined) {
       row.cancel?.();
       this.rows.delete(rowKey);
@@ -144,14 +150,15 @@ export class StartupAsks {
     this.arm(rowKey, row, RETRY_MS);
   }
 
-  private async screenWords(row: Row): Promise<string> {
+  private async screenWords(row: Row): Promise<string | undefined> {
     try {
       const text = await this.options.readScreen(row.nodeId, row.message.paneId, SCREEN_LINES);
+      if (readComposer(text) === "ready") return undefined;
       const code = startupClassifiers.find(classifier => classifier.matches(text))?.code;
-      return (code === undefined ? undefined : SCREEN_WORDS[code]) ?? "not ready after 2 minutes";
+      return (code === undefined ? undefined : SCREEN_WORDS[code]) ?? NOT_READY;
     } catch (error: unknown) {
       this.options.onError(new Error("Start-up screen not read", { cause: error }));
-      return "not ready after 2 minutes, and its screen could not be read";
+      return "Screen not read";
     }
   }
 
@@ -167,7 +174,7 @@ export class StartupAsks {
       owner: this.options.owner(ownerNode),
       crew: parent === undefined ? undefined : this.options.crew(parent.nodeId),
       title: `${named} needs you`,
-      body: `${named} is ${screen}. Answer it in its terminal.`,
+      body: screen,
       startup: { nodeId, agentId: message.agentId, occurrenceId: message.occurrenceId },
     });
   }

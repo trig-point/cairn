@@ -86,7 +86,7 @@ export async function finishCleanup(steps: readonly (() => Promise<unknown>)[], 
 export function allowedEnvironment(home: string, namespace: string, configHome: string, root?: string): Record<string, string> {
   return { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: configHome, XDG_STATE_HOME: join(home, ".local/state"),
     XDG_DATA_HOME: join(home, ".local/share"), XDG_CACHE_HOME: join(home, ".cache"), PATH: "/usr/bin:/bin",
-    TMPDIR: namespace, TMP: namespace, TEMP: namespace, LANG: "C", LC_ALL: "C", __CF_USER_TEXT_ENCODING: `${process.getuid!()}:0:0`,
+    HERDR_PANE_ID: "${HERDR_PANE_ID:-}", TMPDIR: namespace, TMP: namespace, TEMP: namespace, LANG: "C", LC_ALL: "C", __CF_USER_TEXT_ENCODING: `${process.getuid!()}:0:0`,
     ...(root === undefined ? {} : { AIDB_ROOT: root }), AIDB_CORPUS_CONFIG: join(home, ".config/aidb-corpus/config.json"),
     CAIRN_DB_PATH: join(home, ".local/state/cairn/corpus.db"),
     CAIRN_VEC_DB: join(home, ".cache/cairn/aidb-vec.db"), CAIRN_FASTEMBED_CACHE: join(home, ".cache/cairn/fastembed"),

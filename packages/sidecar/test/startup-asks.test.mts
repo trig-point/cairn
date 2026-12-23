@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -20,6 +20,7 @@ const stuck = (overrides: Partial<RawAgentSnapshot> = {}): RawAgentSnapshot => r
   cairn_agent_id: "0f8b0b52-9a9e-4f0e-9d0a-0b5a4c6f7d11", ...overrides,
 });
 const SECRET = "sk-test-not-a-real-key";
+const OPERATOR = { operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Number.MAX_SAFE_INTEGER } };
 const TRUST_SCREEN = `${SECRET}\nDo you trust this folder?`;
 
 async function world(context: TestContext, { screen = TRUST_SCREEN as string | Error } = {}) {
@@ -48,12 +49,12 @@ async function world(context: TestContext, { screen = TRUST_SCREEN as string | E
     return parseServerMessage(JSON.parse(JSON.stringify(sent[0])));
   }
   const detail = async (id: string) => {
-    const reply = await request({ action: "get", id }, { operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Number.MAX_SAFE_INTEGER } });
+    const reply = await request({ action: "get", id }, OPERATOR);
     assert.ok(reply.type === "operator.ask.result" && reply.result.kind === "detail", JSON.stringify(reply));
     return reply.result.ask;
   };
   return {
-    lanes, feed, clock, asks, errors, request, detail, reads: () => reads,
+    directory, lanes, feed, clock, asks, errors, request, detail, reads: () => reads,
     list: (agent: RawAgentSnapshot | undefined) => lanes.emit(agentList(agent === undefined ? [] : [agent])),
     restartSidecar: () => { watcher.close(); watcher = start(); },
     removeMachine: (nodeId: string) => watcher.removeMachine(nodeId),
@@ -78,7 +79,7 @@ void test("an agent still stuck after 120 seconds raises one ask that names the 
   assert.equal(others.length, 0);
   const shown = await live.detail(ask!.id);
   assert.equal(shown.title, "agent-lane on lanes needs you");
-  assert.equal(shown.body, "agent-lane on lanes is asking to trust its folder. Answer it in its terminal.");
+  assert.equal(shown.body, "Asking to trust its folder");
   assert.equal(shown.machine, "lanes");
   assert.equal(shown.crew, "build");
   assert.equal(shown.startup?.agentId, "terminal-lane");
@@ -90,9 +91,10 @@ void test("an agent that is ready in time, or that Cairn did not start, raises n
     ["a session", rawAgent("lane", { cairn_agent_id: "0f8b0b52-9a9e-4f0e-9d0a-0b5a4c6f7d11", agent_status: "idle" })],
     ["ready without a session", stuck({ agent_status: "idle", interactive_ready: true })],
     ["no Cairn agent ID", stuck({ cairn_agent_id: undefined })],
+    ["a setup check", stuck({ name: `setup-check-${"0".repeat(20)}` })],
   ] as const) {
     const live = await world(context);
-    live.list(stuck({ cairn_agent_id: agent.cairn_agent_id }));
+    live.list(stuck({ name: agent.name, cairn_agent_id: agent.cairn_agent_id }));
     live.list(agent);
     await live.pass(600_000);
     assert.equal(live.open().length, 0, name);
@@ -101,14 +103,37 @@ void test("an agent that is ready in time, or that Cairn did not start, raises n
 
 void test("the ask words a shell prompt, an unknown screen and a failed read", async context => {
   for (const [screen, words] of [
-    ["mike@host:~$ ", "at a shell prompt, so the agent is not running"],
-    ["Something new", "not ready after 2 minutes"],
-    [new Error("pane-read-unavailable"), "not ready after 2 minutes, and its screen could not be read"],
+    ["mike@host:~$ ", "At a shell prompt"],
+    ["zsh: command not found: claude", "Agent command not found"],
+    ["Something new", "Not ready after 2 minutes"],
+    [new Error("pane-read-unavailable"), "Screen not read"],
   ] as const) {
     const live = await world(context, { screen });
     live.list(stuck());
     await live.pass(120_000);
-    assert.equal((await live.detail(live.open()[0]!.id)).body, `agent-lane on lanes is ${words}. Answer it in its terminal.`);
+    assert.equal((await live.detail(live.open()[0]!.id)).body, words);
+  }
+});
+
+void test("an empty prompt on the screen raises no ask, even below a start-up screen's words", async context => {
+  const rule = "─".repeat(40);
+  const live = await world(context, { screen: `${TRUST_SCREEN}\n\n${rule}\n❯\u00a0\n${rule}\n` });
+  live.list(stuck());
+  await live.pass(600_000);
+  assert.equal(live.reads(), 1);
+  assert.equal(live.open().length, 0);
+});
+
+void test("no screen text reaches a stored file, a sent message or an error", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  const sent = [await live.request({ action: "list", offset: 0 }, OPERATOR), await live.detail(live.open()[0]!.id), live.errors];
+  assert.ok(!JSON.stringify(sent).includes(SECRET));
+  const files = await readdir(live.directory, { recursive: true, withFileTypes: true });
+  assert.ok(files.length > 0);
+  for (const file of files.filter(entry => entry.isFile())) {
+    assert.ok(!(await readFile(join(file.parentPath, file.name))).includes(SECRET), file.name);
   }
 });
 
@@ -153,11 +178,10 @@ void test("no client can answer, change, withdraw or take over a start-up ask", 
   await live.pass(120_000);
   const id = live.open()[0]!.id;
   const { updatedAt } = await live.detail(id);
-  const operator = { operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Number.MAX_SAFE_INTEGER } };
   const lane = { laneNodeId: "lanes", laneAskOwner: "another", revoked: { aborted: false }, laneCredentialCurrent: () => true };
   for (const [operation, caller] of [
-    [{ action: "answer", id, answer: "yes", updatedAt }, operator],
-    [{ action: "retry", id }, operator],
+    [{ action: "answer", id, answer: "yes", updatedAt }, OPERATOR],
+    [{ action: "retry", id }, OPERATOR],
     [{ action: "update", id, body: "changed" }, lane],
     [{ action: "withdraw", id }, lane],
   ] as const) {

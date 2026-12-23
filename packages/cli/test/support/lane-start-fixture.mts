@@ -73,6 +73,7 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
     reply: { ...facts, outcome: "started" } as SpawnRelayReply,
     onRelay: (): void => { clock.step(2_100); assert.match(progress.join(""), /starting lane \(2s\)/u); },
     fenceSettled: false,
+    resumeNotice: undefined as "launch-settings-unavailable" | undefined,
     onFenceRead: (): void => undefined,
     refuseFeed: false,
     unauthorized: false,
@@ -96,7 +97,7 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
       startOnlyReady: () => hooks.canarySupported ? "ready" : "start-only-unsupported",
       resumeInPane: target => {
         resumes.push(target);
-        return Promise.resolve();
+        return Promise.resolve(hooks.resumeNotice);
       },
       resumeReady: () => { hooks.onFenceRead(); return hooks.fenceSettled; },
     });
@@ -277,7 +278,7 @@ export async function assertRecordedGrouping(fixture: LaneStartFixture, mode: Re
     if (mode === "assigned-elsewhere" || mode === "child-flag-legacy" || readFailure !== undefined) {
       assert.equal(result.exit, 1, result.stdout);
       if (readFailure !== undefined) assert.ok(result.stderr.includes(`cairn: grouping reread failed: ${readFailure}`), result.stderr);
-      assert.match(result.stderr, /grouping unconfirmed; do not retry/u);
+      assert.match(result.stderr, /grouping unconfirmed[\s\S]*cairn: do not retry/u);
     } else if (grouped) {
       assert.equal(result.exit, 0, result.stderr);
       assert.doesNotMatch(result.stderr, /grouping reread failed/u);

@@ -129,6 +129,12 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.deepEqual(resumes.at(-1), { type: "session.resume", kind: "codex", name: "worker", cwd: root,
         paneId: "w1:p1", terminalId: "terminal", sessionId: resumeSessionId });
     });
+    await context.test("a resume with no recorded settings says so", async () => {
+      hooks.resumeNotice = "launch-settings-unavailable";
+      const result = await callCli(["resume", "worker", "--kind", "codex", "--pane", "w1:p1", "--terminal", "terminal", "--cwd", root, "--session", resumeSessionId], []);
+      hooks.resumeNotice = undefined;
+      assert.deepEqual([result.exit, result.stdout.trim().split("\n")], [0, ["Session resumed.", "No mode, model or effort was recorded for it."]], result.stderr);
+    });
     const usualReply = hooks.reply;
     hooks.reply = { ...facts, outcome: "started", model: "gpt-saved", effort: UNRECORDED_LAUNCH_VALUE };
     assert.equal(await runLaneStartCommand([...args, "--parent", "crew-orch", "--bypass"], options), 0);
@@ -137,8 +143,23 @@ void test("the command dispatches one authenticated request and reports confirme
       firstPrompt: brief, parentName: "crew-orch", ...pins, permissionMode: "bypass", keepOpen: false });
     await context.test("confirmed start names its explicit parent", () => { assert.deepEqual(output, ["started worker on member in w1:p1 under crew-orch", "Cairn agent ID cairn-agent", "workspace trust: unreported", "model gpt-saved, effort machine default", "brief submitted"]); });
     assert.deepEqual([warnings, clock.pendingTimers()], [[], 0]);
-    assert.equal(await runLaneStartCommand(args, options), 0);
-    assert.equal(output.at(-1), "No parent orchestrator");
+    await context.test("a parent link that was not stored prints the not-grouped line with the reason and exits 1", async () => {
+      const groupedReply = hooks.reply;
+      output.length = 0;
+      hooks.reply = { ...facts, outcome: "started", groupingStatus: "ungrouped", groupingReason: "roster write failed" };
+      assert.equal(await runLaneStartCommand([...args, "--parent", "crew-orch"], options), 1);
+      assert.deepEqual([output[0], warnings], ["started, not grouped: worker on member in w1:p1", ["cairn: roster write failed", "cairn: do not retry"]]);
+      hooks.reply = groupedReply;
+      output.length = warnings.length = 0;
+      requests.pop();
+    });
+    await context.test("a start with no parent whose roster write failed prints as standalone and exits 0", async () => {
+      const groupedReply = hooks.reply;
+      hooks.reply = { ...facts, outcome: "started", groupingStatus: "ungrouped", groupingReason: "roster write failed" };
+      assert.equal(await runLaneStartCommand(args, options), 0);
+      assert.deepEqual([output[0], output.at(-1), warnings], ["started worker on member in w1:p1 standalone", "No parent orchestrator", []]);
+      hooks.reply = groupedReply;
+    });
     for (const [unconfirmed, brief] of [[{ outcome: "started-not-delivered", reasonCode: "claude-theme-selection" }, "brief not delivered"],
       [{ outcome: "started-not-delivered", reasonCode: "shell-prompt" }, "brief not delivered"], [{ outcome: "delivery-unconfirmed" }, "brief delivery unconfirmed"],
       [{ outcome: "delivery-unconfirmed", reasonCode: "brief-in-composer" }, "brief typed, not submitted in pane w1:p1"],
@@ -150,14 +171,14 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.equal(await runLaneStartCommand(args, options), 1);
       await context.test(`${outcome} ${reasonCode ?? "without a reason"} marks standalone start and its brief`, () => { assert.equal(output[0], `started worker on member in w1:p1 standalone; ${brief}`); });
       assert.equal(output.includes("brief submitted"), false);
-      assert.deepEqual(warnings, [...(reasonCode === "claude-theme-selection" ? [`${reasonCode}: answer it in pane w1:p1, then send the brief with this final line:`, "DONE report parent unverified"] : []), `cairn: ${outcome}${reasonCode === undefined ? "" : `: ${reasonCode}`}; do not retry`]);
+      assert.deepEqual(warnings, [...(reasonCode === "claude-theme-selection" ? [`${reasonCode}: answer it in pane w1:p1, then send the brief with this final line:`, "DONE report parent unverified"] : []), `cairn: ${outcome}${reasonCode === undefined ? "" : `: ${reasonCode}`}`, "cairn: do not retry"]);
     }
     for (const facts of [{}, { nodeId: "member" }, { nodeId: "member", paneId: "w1:p2", code: "spawn-failed", message: "The shell on member took too long to start." }]) {
       hooks.reply = { relay: 1, outcome: "delivery-unconfirmed", ...facts };
       output.length = 0;
       assert.equal(await runLaneStartCommand(args, options), 1);
     }
-    assert.deepEqual([...output, ...warnings.slice(-2)], ["agent may be starting on member in w1:p2", "cairn: spawn-failed: The shell on member took too long to start.", "cairn: delivery-unconfirmed; do not retry"]);
+    assert.deepEqual([...output, ...warnings.slice(-3)], ["agent may be starting on member in w1:p2", "cairn: spawn-failed: The shell on member took too long to start.", "cairn: delivery-unconfirmed", "cairn: do not retry"]);
     hooks.reply = { relay: 1, outcome: "refused", code: "unknown-machine", message: "Machine missing" };
     assert.equal(await runLaneStartCommand(args, options), 1);
     assert.equal(warnings.at(-1), "cairn: unknown-machine: Machine missing");
@@ -213,7 +234,7 @@ void test("the command dispatches one authenticated request and reports confirme
         [true, refusal, refusal, 3, 1, fenceLine],
         [false, refusal, refusal, 1, 1, fenceLine],
         ...process.platform === "win32" ? [] : [[true, refusal, "unreachable", 1, 1, /^cairn: spawn-relay-unavailable/u] as const],
-        [true, kept, refusal, 1, 1, /^cairn: delivery-unconfirmed; do not retry$/u],
+        [true, kept, refusal, 1, 1, /^cairn: delivery-unconfirmed\ncairn: do not retry$/u],
       ] as const) {
         const before = requests.length;
         output.length = warnings.length = 0;
@@ -301,6 +322,28 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.deepEqual(requests.at(-1), { relay: 1, nodeId: facts.nodeId, name: longName, kind: "codex",
         workingDirectory: "C:\\work", firstPrompt: brief, parentName: parent.name, ...pins, ticket: "WAR-205", keepOpen: false });
       plane.handshakeHeaders.length = 0;
+    });
+    await context.test("a start that may have left a lane running ends with one do-not-retry line, and a refused one with none", async () => {
+      const ticketed = managed.slice(1);
+      const named = ["--parent", parent.name];
+      const lost = { groupingStatus: "ungrouped", groupingReason: "roster write failed" } as const;
+      const advised: unknown[] = [];
+      environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\n";
+      for (const [row, flags, reply] of [
+        ["not grouped", named, { ...facts, outcome: "started", ...lost }],
+        ["not grouped, brief not delivered", named, { ...facts, outcome: "started-not-delivered", ...lost }],
+        ["not grouped, brief unconfirmed", named, { ...facts, outcome: "delivery-unconfirmed", ...lost }],
+        ["ticketed, grouping and brief unconfirmed", ticketed, { ...facts, outcome: "delivery-unconfirmed" }],
+        ["refused", named, { relay: 1, outcome: "refused", code: "unknown-machine", message: "Machine missing" }],
+      ] as const) {
+        hooks.onRelay = () => { hooks.reply = reply; if (flags === ticketed) plane.closePeers(); };
+        const { exit, stderr } = await callCli([...flags]);
+        const lines = stderr.trim().split("\n");
+        advised.push([row, exit, lines.filter(line => /retry/iu.test(line)).length, lines.at(-1) === "cairn: do not retry"]);
+      }
+      hooks.onRelay = () => undefined;
+      assert.deepEqual(advised, [["not grouped", 1, 1, true], ["not grouped, brief not delivered", 1, 1, true],
+        ["not grouped, brief unconfirmed", 1, 1, true], ["ticketed, grouping and brief unconfirmed", 1, 1, true], ["refused", 1, 0, false]]);
     });
     const relayedCount = requests.length;
     for (const contents of ["", "  ", "x".repeat(64 * 1024)]) {

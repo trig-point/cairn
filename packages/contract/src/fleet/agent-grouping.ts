@@ -249,6 +249,10 @@ export function isRunningWithoutSession(row: Pick<LivenessReading<string>, "live
 
 export const startingStuckThresholdSeconds = 120;
 
+/** `cairn setup check` names its agent this way, and watches it itself. */
+export const setupCheckAgentNamePrefix = "setup-check-";
+export const isSetupCheckAgentName = (name: string): boolean => name.startsWith(setupCheckAgentNamePrefix) && /^[0-9a-f]{20}$/u.test(name.slice(setupCheckAgentNamePrefix.length));
+
 /**
  * A ready agent with no session is at its prompt, not stuck: Codex reports its session only on
  * the first turn, so an unprompted Codex launch stays sessionless indefinitely (CAI-1947).

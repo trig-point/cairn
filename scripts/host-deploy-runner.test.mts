@@ -780,6 +780,18 @@ void test("agents must be allowed by name, pane and session, and idle or done", 
   assert.deepEqual(agentProblems(allow, [{ name: "darkroom", pane: "w01:p1", sessionId: "s-1", status: "idle", terminalId: undefined }]), []);
   assert.equal(agentProblems(allow, [{ name: "darkroom", pane: "w01:p1", sessionId: "s-2", status: "idle", terminalId: undefined }]).length, 1);
   assert.equal(agentProblems(allow, [{ name: "darkroom", pane: "w01:p1", sessionId: "s-1", status: "working", terminalId: undefined }]).length, 1);
+  const unnamed = { name: null, pane: "w01:p1", sessionId: "s-1", status: "idle", terminalId: undefined };
+  const byPane = parseGo(encode({ ...goFields(), allow: [{ name: null, pane: "w01:p1", session_id: "s-1" }] }), issued).allow;
+  assert.deepEqual(agentProblems(byPane, [unnamed]), []);
+  for (const agent of [{ ...unnamed, pane: "w01:p2" }, { ...unnamed, sessionId: "s-2" }, { ...unnamed, sessionId: undefined }]) {
+    assert.deepEqual(agentProblems(byPane, [agent]), [`agent unnamed on ${agent.pane} is not allowed`]);
+  }
+  assert.deepEqual(agentProblems(allow, [unnamed]), ["agent unnamed on w01:p1 is not allowed"], "a named entry does not admit an unnamed pane");
+  assert.deepEqual(agentProblems(byPane, [{ ...unnamed, name: "darkroom" }]), ["agent darkroom on w01:p1 is not allowed"], "a null name is not a wildcard");
+  assert.deepEqual(agentProblems(byPane, [{ ...unnamed, status: "working" }]), ["agent unnamed on w01:p1 is working"]);
+  for (const entry of [{ pane: "w01:p1", session_id: "s-1" }, { name: "", pane: "w01:p1", session_id: "s-1" }]) {
+    assert.throws(() => parseGo(encode({ ...goFields(), allow: [entry] }), issued), Refused);
+  }
 });
 
 void test("Cairn's Herdr and socket come from the direct launcher", () => {
@@ -954,6 +966,24 @@ void test("resume readback retries missing sessions and rejects stale terminals 
     steps.rollBack = () => assert.fail("resume readback called rollback");
     assert.equal(await runGo(paths, steps), retries ? 0 : 5, name);
     assert.equal(polls, retries ? 2 : 6, name);
+  }
+});
+
+void test("an unnamed agent resumes by pane and session, and a lost one reads unnamed", async (context) => {
+  for (const lost of [false, true]) {
+    const go = trackGo("herdr");
+    const { paths, steps, releaseDir } = harness(context, { ...go, allow: [{ ...go.allow[0]!, name: null }] });
+    const fake = fakeIo();
+    wire(steps, releaseDir, fake.io);
+    const preflight = steps.preflight;
+    steps.preflight = async (run) => ({ ...await preflight(run), readHerdr: () => {
+      const restarted = fake.events.includes("install --role");
+      const snapshot = resumeSnapshot(restarted);
+      return Promise.resolve({ ...snapshot, agents: lost && restarted ? [] : snapshot.agents.map((agent) => ({ ...agent, name: null })) });
+    } });
+    assert.equal(await runGo(paths, steps), lost ? 5 : 0);
+    assert.deepEqual((receiptOf(paths) as Receipt & { herdrResumeProblems?: string[] }).herdrResumeProblems,
+      lost ? ["Resume unconfirmed for unnamed on w01:p1"] : []);
   }
 });
 
@@ -1475,7 +1505,7 @@ void test("a refused target is kept when a process still names it or the process
 void test("install exits 3 and 4 wrote the host, so the run rolls back with the exit's meaning and the target starts nothing", async (context) => {
   const cases: [number, string][] = [
     [3, "install exited 3 (installed, but notifications are unconfirmed)"],
-    [4, "install exited 4 (installed, but Claude registration failed)"],
+    [4, "install exited 4 (installed, but corpus registration failed)"],
   ];
   for (const [code, reason] of cases) {
     const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
@@ -1508,12 +1538,13 @@ void test("a target whose installer does not take --restart-herdr refuses before
   assert.match(usage, /" {2}cairn install --role host .*\[--restart-herdr\]",/u, "the current CLI's --help names the flag");
 });
 
-void test("agent rows are validated: a name and pane id each, no repeated pane, and an empty list is a reading", () => {
+void test("agent rows are validated: a pane id each and no repeated pane, a name is optional, and an empty list is a reading", () => {
   const listing = (agents: unknown) => JSON.stringify({ result: { agents } });
   assert.deepEqual(parseAgents(listing([])), []);
   assert.deepEqual(parseAgents(listing([{ name: "a", pane_id: "p1", agent_status: "idle", terminal_id: "t1", agent_session: null }])),
     [{ name: "a", pane: "p1", status: "idle", sessionId: undefined, terminalId: "t1" }]);
-  for (const [name, output] of [["no name", listing([{ pane_id: "p1" }])], ["a numeric pane", listing([{ name: "a", pane_id: 1 }])], ["a null row", listing([null])],
+  assert.deepEqual(parseAgents(listing([{ pane_id: "p1" }, { name: null, pane_id: "p2" }])).map((agent) => [agent.name, agent.pane]), [[null, "p1"], [null, "p2"]]);
+  for (const [name, output] of [["no pane id", listing([{ name: "a" }])], ["a numeric name", listing([{ name: 1, pane_id: "p1" }])], ["a numeric pane", listing([{ name: "a", pane_id: 1 }])], ["a null row", listing([null])],
     ["a repeated pane", listing([{ name: "a", pane_id: "p1" }, { name: "b", pane_id: "p1" }])], ["not JSON", "herdr: no server"], ["null", "null"], ["no agents", listing(undefined)]]) {
     assert.throws(() => parseAgents(output!), Refused, name);
   }
@@ -1526,6 +1557,12 @@ void test("Herdr drift fails on a changed process or a lost pane and records sta
     { name: "darkroom-2", pane: "w01:p1", sessionId: "s-2", status: "done", terminalId: "t-1" }, { name: "ledger", pane: "w01:p2", sessionId: undefined, status: "idle", terminalId: undefined },
     { name: "scout", pane: "w02:p1", sessionId: undefined, status: "working", terminalId: undefined }] }), {
     failures: [], changes: ["pane w01:p1 status working -> done", "pane w01:p1 name darkroom -> darkroom-2", "pane w01:p1 session s-1 -> s-2", "new pane w02:p1 (scout)"],
+  });
+  const unnamed = { ...before, agents: before.agents.map((agent) => ({ ...agent, name: null })) };
+  assert.deepEqual(herdrDrift(before, unnamed), { failures: [], changes: ["pane w01:p1 name darkroom -> unnamed", "pane w01:p2 name ledger -> unnamed"] });
+  assert.deepEqual(herdrDrift(unnamed, unnamed), { failures: [], changes: [] });
+  assert.deepEqual(herdrDrift(unnamed, { ...unnamed, agents: [{ ...unnamed.agents[0]!, status: "done" }, { ...unnamed.agents[1]!, pane: "w02:p1" }] }), {
+    failures: ["pane w01:p2 (unnamed) is gone after the switch"], changes: ["pane w01:p1 status working -> done", "new pane w02:p1 (unnamed)"],
   });
   assert.deepEqual(herdrDrift(before, { ...before, pid: 5678 }).failures, ["Herdr PID changed 1234 -> 5678"]);
   assert.deepEqual(herdrDrift(before, { ...before, createdAt: "later" }).failures, ["Herdr CreationDate changed 2026-12-12T09:00:00.0000000Z -> later"]);

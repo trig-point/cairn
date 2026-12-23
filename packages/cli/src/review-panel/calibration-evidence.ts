@@ -1,4 +1,4 @@
-import type { CalibrationLaunch } from "@cairn/critic-harness";
+import { isSeatProviderError, type CalibrationLaunch } from "@cairn/critic-harness";
 import type { loadCalibrationPlan } from "./calibration-plan.ts";
 import type { PanelEnvelope } from "./panel-envelope.ts";
 
@@ -16,7 +16,7 @@ function seatReadings(panels: readonly PanelResult[], roster: readonly Seat[], s
     const overSolo = solo !== undefined && durationMs !== null && durationMs > solo[seat.id]!;
     return { ...seat, run, status, durationMs, reason, timedOut: reading?.timedOut ?? null,
       broken: !validReview || reading?.timedOut !== false || overSolo,
-      providerError: seat.route !== "host" && (reason === "Seat route unavailable" || reason === "Seat provider returned an error"),
+      providerError: seat.route !== "host" && isSeatProviderError(status, reason ?? ""),
       codexLoadBalancerError: seat.id.startsWith("codex-") && /codex[- ]lb|load balancer/iu.test(reason ?? "") };
   }));
 }

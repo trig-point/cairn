@@ -1,4 +1,5 @@
 import { livePermissionLabel } from "../../../shared/fleet/permissionMode.ts";
+import { waitingOnRun } from "@cairn/contract";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -118,7 +119,7 @@ function renderStuckSentence(row: AgentRow | null): React.JSX.Element | null {
   }
   return (
     <span className="fleet-rail__stuck-copy">
-      {stuckStartingText(row)}
+      {stuckStartingText}
     </span>
   );
 }
@@ -181,7 +182,7 @@ function renderStatus(row: AgentRow, context: RailRenderContext, lanes: readonly
     return <span className="fleet-rail__row-status" />;
   }
   const status = statusWord(row);
-  const run = lanesStatus === null && status.word === "idle" ? row.activeRun : undefined;
+  const run = waitingOnRun(lanesStatus === null && status.word === "idle", row.activeRun);
   if (run !== undefined) {
     const text = run.elapsedSeconds === null ? run.label : `${run.label}, ${formatQuietAge(run.elapsedSeconds)}`;
     return (

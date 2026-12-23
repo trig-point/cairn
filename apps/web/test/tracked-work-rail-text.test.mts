@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { LINEAR_WEB_ORIGIN } from "@cairn/contract";
+import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
 
 import { failedReadText, noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT } from "../src/features/tracked-work/railText.ts";
+import type { ProjectRail as ProjectRailComponent } from "../src/features/tracked-work/ProjectRail.tsx";
+import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 void test("CAI-5415: every read and note code has its own line, written out", () => {
   const issue = { connectionId: "linear", externalId: "issue-uuid-1" };
@@ -45,4 +51,22 @@ void test("CAI-5428: the rail shows a stored name with its state or machine, and
 void test("CAI-5428: the page's orchestrator state and save tables hold exactly these words", () => {
   assert.deepEqual(ORCHESTRATOR_STATE_TEXT, { ambiguous: "More than one running", unknown: "Status unknown", "not-running": "Not running" });
   assert.deepEqual(SAVE_TEXT, { refused: "Could not save", unknown: "Not known if saved" });
+});
+
+void test("CAI-5523: a rail entry names its Linear workspace only while the rail holds two", async () => {
+  const [{ ProjectRail }] = await loadWebSsrModules(["/src/features/tracked-work/ProjectRail.tsx"]) as [{ ProjectRail: typeof ProjectRailComponent }];
+  const page = trackedWorkSamplePage();
+  const sample = page.rail[0] ?? assert.fail("the sample has a rail");
+  const entry = (itemId: string, workspace: string | null) => ({
+    ...sample, itemId,
+    project: workspace === null ? null : { name: itemId, url: `${LINEAR_WEB_ORIGIN}/${workspace}/project/${itemId}-0123456789ab` },
+  });
+  const labels = (...rail: ReturnType<typeof entry>[]) => {
+    const markup = renderToStaticMarkup(createElement(ProjectRail, { page: { ...page, rail }, selectedId: null, onSelect: () => {} }));
+    return [...markup.matchAll(/<button[^>]*data-project="([^"]*)"[^>]*>(.*?)<\/button>/gu)]
+      .map(([, itemId, body]) => [itemId, /title="([^"]*)">\1</u.exec(body ?? "")?.[1] ?? null]);
+  };
+  assert.deepEqual(labels(entry("alpha", "acme"), entry("beta", "globex"), entry("gamma", null)), [["alpha", "acme"], ["beta", "globex"], ["gamma", null]]);
+  assert.deepEqual(labels(entry("alpha", "acme"), entry("beta", "acme")), [["alpha", null], ["beta", null]]);
+  assert.deepEqual(labels(entry("alpha", "acme"), entry("gamma", null)), [["alpha", null], ["gamma", null]]);
 });

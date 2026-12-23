@@ -465,14 +465,14 @@ void test("Access prompt takeover depends on the current holder and browser resu
     releases?: boolean;
   }> = [
     { name: "browser", holder: browserView, epoch: 2, releases: true },
-    { name: "lane sender", holder: browserView, sender: lane, refusal: "Ask the operator to release their browser lease" },
+    { name: "lane sender", holder: browserView, sender: lane, refusal: "Open or restarting in Cairn Web. Retry a minute after that ends." },
     { name: "lane", holder: lane, refusal: "Session held by a lane on lane-node" },
     { name: "other automation", holder: service, refusal: "Session held by a service connection" },
     { name: "non-browser", holder: {}, refusal: "Session held by another connection" },
     { name: "automation with browser header", holder: { ...service, browserSocket: true }, refusal: "Session held by a service connection" },
-    { name: "browser with automation sibling", holder: browserView, sibling: service, refusal: "Ask the operator to release their browser lease" },
-    { name: "browser with setup sibling", holder: browserView, sibling: { setupHostCurrent: () => true }, refusal: "Ask the operator to release their browser lease" },
-    { name: "browser with lane sibling", holder: browserView, sibling: lane, refusal: "Ask the operator to release their browser lease" },
+    { name: "browser with automation sibling", holder: browserView, sibling: service, refusal: "Open or restarting in Cairn Web. Retry a minute after that ends." },
+    { name: "browser with setup sibling", holder: browserView, sibling: { setupHostCurrent: () => true }, refusal: "Open or restarting in Cairn Web. Retry a minute after that ends." },
+    { name: "browser with lane sibling", holder: browserView, sibling: lane, refusal: "Open or restarting in Cairn Web. Retry a minute after that ends." },
     { name: "resume window open", holder: browserView, resume: "open", epoch: 2, releases: true },
     { name: "non-browser closed last", holder: {}, resume: "non-browser-last", refusal: "Session held by another connection" },
     { name: "resume window expired", holder: browserView, resume: "expired", epoch: 2 },
@@ -610,7 +610,7 @@ void test("Access keys, kill and answers and lane keys still refuse a browser-he
   await fixture.answer(service, { type: "agent.question.answer", requestId: "answer", ...LEASE_KEY,
     epoch: 1, takeover: true, agentId: "terminal-a", questionId: "question", answer: "yes" });
   for (const requestId of ["service-keys", "lane-keys", "kill", "answer"]) {
-    expectRefusal(replies, requestId, "Ask the operator to release their browser lease");
+    expectRefusal(replies, requestId, "Open or restarting in Cairn Web. Retry a minute after that ends.");
   }
   assert.deepEqual(fixture.holder(), ["browser", 1]);
   assert.deepEqual(fixture.port.writes, []);

@@ -50,3 +50,21 @@ void test('failed PR reports its step and later PRs still run', async () => {
   await assert.rejects(runSweep({since: '2026-10-01', repos: ['owner/repo'], operator, dryRun: true}, source, {prior: async () => new Set(), record: async () => ({status: 'recorded'})}), /owner\/repo#1.*detail/);
   assert.deepEqual(visited, [1, 2]);
 });
+
+void test('the oldest merge is read first and a refused read is not repeated by detail', async () => {
+  const batches: number[][] = [];
+  const source = {inventory: async () => [{repo: 'owner/repo', number: 2, mergedAt: '2026-10-12T12:00:00Z'}, {repo: 'owner/repo', number: 1, mergedAt: '2026-10-11T12:00:00Z'}],
+    batch: async (entries: {number: number}[]) => { batches.push(entries.map(entry => entry.number)); return [new Error('refused'), pr]; },
+    detail: async (): Promise<PullRequestEvidence> => assert.fail('detail was called'), comparison: async () => ({files: []})};
+  await assert.rejects(runSweep({since: '2026-10-01', repos: ['owner/repo'], operator, dryRun: true}, source, {prior: async () => new Set(), record: async () => ({status: 'recorded'})}), /^Error: owner\/repo#1 detail: Error: refused$/);
+  assert.deepEqual(batches, [[1, 2]]);
+});
+void test('a stopped run reads no further and counts what it did not reach for each repo', async () => {
+  const read: number[] = [];
+  const events: unknown[] = [];
+  const source = {inventory: async (repo: string) => Array.from({length: repo === 'owner/repo' ? 12 : 1}, (_value, index) => ({repo, number: index + 1, mergedAt: `2026-10-${repo === 'owner/repo' ? 11 : 12}T12:00:00Z`})),
+    detail: async (entry: {number: number}) => { read.push(entry.number); if (entry.number === 2) throw new Error('STOP: GitHub remaining 2000'); return pr; }, comparison: async () => ({files: []})};
+  await assert.rejects(runSweep({since: '2026-10-01', repos: ['owner/repo', 'owner/second'], operator, dryRun: true}, source, {prior: async () => new Set(), record: async () => ({status: 'recorded'})}, event => { events.push(event); }), /^Error: Error: STOP: GitHub remaining 2000; pull requests not reached/);
+  assert.deepEqual(read, [1, 2]);
+  assert.deepEqual(events.at(-1), {event: 'unreached', prs: {'owner/repo': 11, 'owner/second': 1}});
+});

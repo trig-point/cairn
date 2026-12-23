@@ -304,7 +304,7 @@ void test("the host deploy runner names what install's exits 3 and 4 mean", asyn
   const cases: [string, Parameters<typeof installCommandResult>[0], RegExp][] = [
     ["notifications unconfirmed", { ...written, ...retry }, /notifications are unconfirmed/iu],
     ["Claude registration failed with a retry record", { ...written, ...retry, claudeRegistrationFailed: true }, /notifications are unconfirmed/iu],
-    ["Claude registration failed", { ...written, claudeRegistrationFailed: true }, /Claude registration failed/iu],
+    ["corpus registration failed", { ...written, claudeRegistrationFailed: true }, /corpus registration failed/iu],
   ];
   for (const [name, outcome, meaning] of cases) {
     const result = installCommandResult(outcome);
@@ -326,6 +326,7 @@ void test("install exits 5 with one coded line per unconfirmed or defaulted Herd
   assert.deepEqual(result.stderr.trimEnd().split("\n"), [
     "herdr-resume-unconfirmed (w1:p1): worker-one: Restored shell unconfirmed",
     "herdr-resume-defaulted (w1:p2): worker-two: launch-settings-unavailable",
+    "1 agent needs a manual resume.",
   ]);
   assert.equal(installCommandResult(written).exitCode, 0);
 });

@@ -296,7 +296,8 @@ mistake in the command. Exit 3 prints `Plane applied and ready. Notifications un
 a `Retry record:` path. The fleet is up but the notification service didn't confirm, so rerun the
 install to try again.
 
-Exit 4 means the config was written but Claude corpus registration failed. If notifications are
+Exit 4 means the config was written but a corpus registration failed, and the line names Claude,
+Codex or both. If notifications are
 also unconfirmed, it keeps exit 3 and the retry record.
 
 The installer can't create the tunnel, the DNS records or the Access application for you. Those
@@ -430,6 +431,12 @@ no project IDs; the next poll of each project fills them again.
 A release that stores the orchestrator you name for a tracked project moves the store to version 7. An older release
 refuses a version 7 store, so tracked work reads stay off until you restore the backup above. A restored store has
 no named orchestrators; name them again.
+
+A release that records who added a tracked project and who set its orchestrator moves the store to version 8. An older
+release refuses a version 8 store, so tracked work reads stay off until you restore the backup above. Take that backup
+before upgrading. The restore also reverts the operator asks (and the rulings, if the backup has them) to the
+backup, so anything added since is gone. Run `cairn tracked-work restore <that folder> --if-unchanged` to
+refuse the restore when the asks, the rulings or your tracked projects changed after the backup.
 
 ## Uninstall details
 

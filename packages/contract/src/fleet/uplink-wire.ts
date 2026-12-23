@@ -440,6 +440,7 @@ export const UPLINK_REFUSAL_CODES = [
   "claude-signed-out",
   "codex-signed-out",
   "muse-signed-out",
+  "gemini-signed-out",
   // A Claude start in the home folder, whose trust Claude Code never saves, refused before Claude launches.
   "claude-home-folder",
   // A Codex start whose pane runs a different Codex than the release requires, refused before the launch write.
@@ -526,6 +527,9 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "Model gateway unreachable.",
   "Gateway route missing.",
   "Gateway route does not match fleet mode.",
+  "Conversation runs on the gateway.",
+  "Gateway conversation was not recorded.",
+  "Conversation records cannot be read.",
   ...Object.values(EXPECTED_REPOSITORY_REFUSALS),
 ] as const);
 
@@ -1120,6 +1124,8 @@ type PaneProcessesActionPayload = Readonly<{
   agentKind: ProcessCaptureAgentKind;
   /** The capture is unobserved rather than cut short when the pane's tree is larger than this. */
   maxProcesses: number;
+  /** Set only by a permission switch, which asks which login began this Antigravity conversation. */
+  conversationId?: string;
 }>;
 
 type ProcessStatusActionPayload = Readonly<{
@@ -1466,6 +1472,9 @@ export const CAPTURE_UNOBSERVED_REASONS = [
 
 type CaptureUnobservedReason = (typeof CAPTURE_UNOBSERVED_REASONS)[number];
 
+const GEMINI_CONVERSATION_ROUTES = ["gateway", "own-login", "unreadable"] as const;
+export type GeminiConversationRoute = (typeof GEMINI_CONVERSATION_ROUTES)[number];
+
 export type PaneProcessesActionResult =
   | Readonly<{
       status: "observed";
@@ -1473,6 +1482,7 @@ export type PaneProcessesActionResult =
       shellPid: number;
       agent: CapturedAgent;
       processes: readonly CapturedPaneProcess[];
+      geminiConversation?: GeminiConversationRoute;
     }>
   | Readonly<{
       status: "unobserved";
@@ -3046,6 +3056,7 @@ function parsePaneProcessesPayload(value: unknown): PaneProcessesActionPayload {
     paneId: requiredString(payload, "paneId"),
     agentKind: oneOf(payload, "agentKind", PROCESS_CAPTURE_AGENT_KINDS, context),
     maxProcesses: requiredPositiveIntegerAtMost(payload, "maxProcesses", MAX_PROCESS_OBSERVATION_PIDS, context),
+    ...(payload.conversationId === undefined ? {} : { conversationId: requiredString(payload, "conversationId") }),
   };
 }
 
@@ -3142,7 +3153,9 @@ function parsePaneProcessesResult(value: unknown): PaneProcessesActionResult {
   if (!processes.some((member) => member.pid === shellPid)) {
     throw new UplinkWireError(`${context} processes must include the shell`);
   }
-  return { status, sampledAt, shellPid, agent: parseCapturedAgent(result.agent), processes };
+  const conversation = result.geminiConversation === undefined ? {}
+    : { geminiConversation: oneOf(result, "geminiConversation", GEMINI_CONVERSATION_ROUTES, context) };
+  return { status, sampledAt, shellPid, agent: parseCapturedAgent(result.agent), processes, ...conversation };
 }
 
 function parseReReadRow(value: unknown): ReReadProcessRow {

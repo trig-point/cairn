@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
@@ -10,6 +10,7 @@ import { BACKUP_TEST_HANG_CEILING_MILLISECONDS as ceiling } from "./support/back
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import type { SetupContext } from "../src/setup-runner.ts";
 import { runSetupSteps } from "../src/setup-runner.ts";
+import { SetupCancelled } from "../src/setup-types.ts";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 const mux = await import("../src/mcp-mux-runtime.ts");
 mock.module("../src/mcp-mux-runtime.ts", { namedExports: { ...mux,
@@ -314,8 +315,64 @@ void test("a repoint whose add fails after the remove stops setup with the comma
     assert.equal(state.registered, undefined);
     assert.equal(outcome.exitCode, 1);
     assert.equal(outcome.stepId, `setup-mcp-${agent}`);
-    assert.equal(outcome.reason, `${agent} MCP cairn-corpus was removed and not added back. Run: ${restore.replace("<config>", environment.XDG_CONFIG_HOME ?? "")}`);
+    assert.equal(outcome.reason, `${agent} MCP add failed (exit 1): write failed\n${agent} MCP cairn-corpus was removed and not added back. Run: ${restore.replace("<config>", environment.XDG_CONFIG_HOME ?? "")}`);
   }
+});
+
+void test("a failed repoint names each agent, call, exit code and error without printing an environment value", options, async context => {
+  const old = { command: NEW_POSIX.nodePath, args: ["/old/release/packages/mcp/dist/server.mjs"] };
+  const earlier = "It still names the earlier release. Expected release /new/release, found /old/release.";
+  for (const [fail, expected] of [
+    [() => response("", 2, "WARNING: proceeding without PATH aliases\ncannot write synthetic-env-value TOKEN=abc\nsecond line"), `codex MCP remove failed (exit 2): cannot write [redacted] TOKEN=[redacted]\n${earlier}`],
+    [() => { throw new Error("Service PATH did not contain codex"); }, `codex MCP remove failed: Service PATH did not contain codex\n${earlier}`],
+    [() => { throw new Error("Tool command timed out"); }, `codex MCP remove failed: Tool command timed out\n${earlier}`],
+    [() => response(""), "codex MCP read-back does not match. Expected release /new/release, found /old/release. It still names the earlier release."],
+  ] as const) {
+    const { sample, selected, environment, state, run } = await registrationFixture("linux", "codex", NEW_POSIX);
+    context.after(sample.cleanup);
+    state.registered = { ...old, env: environment };
+    const scoped = { ...selected, environment: { ...selected.environment, EXAMPLE_TOKEN: "synthetic-env-value" } };
+    // Claude reads the same saved entry and its remove fails first, so Codex must still be tried.
+    const failing: typeof run = (called, agent, args, cancel) => agent === "claude" ? Promise.resolve(response("", 1, "claude broke"))
+      : args[1] === "list" ? run(called, agent, args, cancel) : Promise.resolve().then(fail);
+    await assert.rejects(repointStaleMcpRegistrations(scoped, signal, failing), (error: Error & { agents?: readonly string[] }) => {
+      assert.deepEqual(error.agents, ["claude", "codex"]);
+      assert.equal(error.message, `claude MCP remove failed (exit 1): claude broke\n${earlier}\n${expected}`);
+      return true;
+    });
+  }
+  const { sample, selected, environment, state } = await registrationFixture("linux", "codex", NEW_POSIX);
+  context.after(sample.cleanup);
+  state.registered = { ...old, env: environment };
+  // Without a Claude entry the first call is Codex's first read, so a swallowed cancel would show here.
+  await rm(join(sample.home, ".claude.json"));
+  await assert.rejects(repointStaleMcpRegistrations(selected, signal, () => Promise.reject(new SetupCancelled())), SetupCancelled);
+});
+
+void test("a registration that cannot be read is named without failing, and a failed cairn mcp install shows its error", options, async context => {
+  const old = { command: NEW_POSIX.nodePath, args: ["/old/release/packages/mcp/dist/server.mjs"] };
+  for (const [unreadable, repointed, line] of [
+    [1, [], "codex MCP registration skipped, it could not be read: codex MCP read-back failed (exit 1): no config"],
+    [3, ["codex"], "codex MCP registered, but could not be read back: codex MCP read-back failed (exit 1): no config"],
+  ] as const) {
+    const { sample, selected, environment, state, run } = await registrationFixture("linux", "codex", NEW_POSIX);
+    context.after(sample.cleanup);
+    state.registered = { ...old, env: environment };
+    let reads = 0;
+    const printed: string[] = [];
+    const failing: typeof run = (called, agent, args, cancel) => agent === "codex" && args[1] === "list" && ++reads === unreadable
+      ? Promise.resolve(response("", 1, "no config")) : agent === "claude" ? Promise.resolve(response("")) : run(called, agent, args, cancel);
+    await rm(join(sample.home, ".claude.json"));
+    assert.deepEqual(await repointStaleMcpRegistrations(selected, signal, failing, text => { printed.push(text); }), repointed);
+    assert.deepEqual(printed, [line]);
+  }
+  const { sample, selected } = await registrationFixture("darwin", "claude", NEW_POSIX);
+  context.after(sample.cleanup);
+  await writeFile(sample.paths.configPath, JSON.stringify(sample.raw));
+  const stderr = "cairn: Acquiring MCP install lock\ncairn: Acquiring MCP install lock: done\nRegistration could not be saved\n";
+  const steps = setupMcpSteps(() => Promise.resolve(response("", 1, stderr)));
+  const outcome = await runSetupSteps([steps[0]!], selected, { print: () => undefined });
+  assert.equal(outcome.reason, "claude MCP cairn mcp install failed (exit 1): Registration could not be saved");
 });
 
 /** A registration fixture whose Cairn config sits at the default `HOME/.config`, scoped to `configured`, holding `registeredEnv` with spellings expanded. */
@@ -355,12 +412,40 @@ void test("setup writes no default XDG_CONFIG_HOME, a Windows install repoint ke
     context.after(sample.cleanup);
     const label = JSON.stringify({ platform, agent, configured, registeredEnv, serverPath, via });
     if (via === "setup") assert.equal((await runSetupSteps([step], scoped, { print: () => undefined })).exitCode, written === "conflict" ? 1 : 0, label);
-    // The fake CLI also mirrors every registration into `.claude.json`, so only this agent's result is asserted.
-    else assert.deepEqual((await repointStaleMcpRegistrations(scoped, signal, run)).filter(name => name === agent), written === "conflict" ? [] : [agent], label);
+    // The fake CLI mirrors every registration into `.claude.json`, so it goes to leave Claude with no entry to repoint.
+    else {
+      await rm(join(sample.home, ".claude.json"));
+      assert.deepEqual(await repointStaleMcpRegistrations(scoped, signal, run), written === "conflict" ? [] : [agent], label);
+    }
     const rewritten = written === "omitted" || written === "default";
     assert.deepEqual(state.registered, rewritten ? { command: host.nodePath, args: [host.serverPath], env: written === "default" ? scopeEnv : {} } : registered, label);
     assert.equal((await step.check(scoped, signal)).state, written === "conflict" ? "conflicting" : "done-and-ours", label);
     // A release before CAI-6057 compares env exactly, so only a write that keeps the scope's spelling can be repointed by its rollback.
     if (platform === "win32" && rewritten) assert.equal(cairnShaped(state.registered, scopeEnv, win32), via === "repoint", label);
   }
+});
+
+void test("a macOS host brings an mcp-mux registration that an earlier Cairn recorded up to date", options, async context => {
+  const sample = await fixture();
+  context.after(sample.cleanup);
+  const selected = { ...sample.context, answers: { ...sample.context.answers, agents: ["claude" as const] } };
+  const current = await readClaudeCorpusDefinition({ ...selected, architecture: "arm64" });
+  const earlier = { ...current.registration, args: current.registration.args.filter(word => !word.startsWith("HERDR_PANE_ID=")) };
+  const { HERDR_PANE_ID, ...environment } = current.environment;
+  assert.ok(HERDR_PANE_ID);
+  const digest = createHash("sha256").update(JSON.stringify({ registration: earlier, environment })).digest("hex");
+  await mkdir(sample.paths.cairnState, { recursive: true });
+  await saveRegistrationRecord(join(sample.paths.cairnState, "mcp-registration.json"), { version: 1, owned: { ...current, registration: earlier, environment, launchDigest: digest,
+    prefix: current.prefix.filter(word => !word.startsWith("HERDR_PANE_ID=")), claudeTarget: claudeTarget(selected.environment) } });
+  const save = (registration: object) => writeFile(join(sample.home, ".claude.json"), JSON.stringify({ mcpServers: { "cairn-corpus": registration } }));
+  await save(earlier);
+  let writes = 0;
+  const steps = setupMcpSteps(async (_context, agent, args) => {
+    assert.deepEqual([agent, ...args], ["cairn", "mcp", "install"]);
+    writes++;
+    await save(current.registration);
+    return response("");
+  });
+  for (let attempt = 0; attempt < 2; attempt++) assert.equal((await runSetupSteps(steps, selected, { print: () => undefined })).exitCode, 0);
+  assert.equal(writes, 1);
 });

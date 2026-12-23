@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import { DEFAULT_NEGLECT_DAYS } from "@cairn/contract/config-values";
 import { planKeelTasks, splitWaves } from "@cairn/contract/keel";
-import { CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, scopeKey, type DerivePolicy, type DerivedResult, type EvidenceRole, type ExternalRef, type KeelNote, type KeelSource, type Observation, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
+import { CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, scopeKey, type DerivePolicy, type DerivedResult, type EvidenceRole, type ExternalRef, type KeelNote, type KeelSource, type Observation, type StoredSnapshot, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
   deriveSourceStatuses,
   failedSourceReads,
@@ -24,6 +24,7 @@ import {
   type TrackedWorkSlice,
   type TrackedWorkSliceRequest,
   type TrackedWorkSummary,
+  type PageActor,
   type PageClassChanges,
 } from "@cairn/contract/tracked-work-page";
 import { findOrchestrator, type FleetReading } from "./tracked-work-owners.ts";
@@ -478,12 +479,16 @@ function indexRows<Role extends EvidenceRole>(subjects: readonly Readonly<{ subj
   return index;
 }
 
+const pageActor = (actor: TrackedActor): PageActor => (actor.kind === "director" ? { kind: actor.kind, name: actor.name } : actor);
+
 /** The detail fields every reply shares; members, PRs and notes differ by reply. */
 function sharedDetail(selected: Selected) {
   const { item, derived } = selected;
   const next = derived.attention.work?.nextStep ?? null;
   return {
     itemId: item.itemId,
+    ...(item.addedBy === undefined ? {} : { addedBy: pageActor(item.addedBy) }),
+    ...(item.orchestratorSetBy === undefined ? {} : { orchestratorSetBy: pageActor(item.orchestratorSetBy) }),
     assignments: derived.attention.assignments.map(({ issueRef, claim }): ProjectDetail["assignments"][number] =>
       ({ issueRef, task: null, lane: claim.lane, ...(claim.orchestrator === null ? {} : { orchestrator: claim.orchestrator }), rowState: claim.rowState, since: null })),
     nextStep: next === null ? null : { issueRef: next.issueRef, identifier: next.identifier },

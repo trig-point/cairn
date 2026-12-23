@@ -57,3 +57,13 @@ void test("the watcher alert reports how the night's run ended and exits red aft
     assert.equal(await silence.silenceExitCode(check), exitCode, name);
   }
 });
+
+void test("a given date replaces the night the watcher alert reads from the clock", async () => {
+  const sent: string[] = [];
+  const check = (date: string) => silence.checkWatcherSilence(() => Promise.resolve(listing()), alert => { sent.push(alert.message); return Promise.resolve(true); },
+    () => Date.parse("2026-11-27T11:00:00Z"), date);
+  await check("2026-11-20");
+  await check("");
+  await assert.rejects(check("yesterday"), /INSTALL_WATCH_SILENCE_DATE_INVALID/u);
+  assert.deepEqual(sent, ["No Install run for 2026-11-20", "No Install run for 2026-11-27"]);
+});

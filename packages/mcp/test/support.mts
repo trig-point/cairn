@@ -6,7 +6,7 @@ import {join} from "node:path";
 
 import {resolveCorpusRelaySocketPath} from "@cairn/contract/config";
 import type {CorpusRelayLocalReply, CorpusRelayLocalRequest} from "@cairn/contract/fleet";
-import {PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL} from "@cairn/contract/protocol";
+import {PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL} from "@cairn/contract/protocol";
 import {type WebSocket, WebSocketServer} from "ws";
 
 export const LOOPBACK_HOST = ["127", "0", "0", "1"].join(".");
@@ -182,6 +182,9 @@ export async function fakeSidecar(
 				const acknowledgement = options.helloAnswer ?? {
 					type: "hello.ack",
 					protocolVersion: PROTOCOL_VERSION_MAX,
+					protocolVersions: {min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX},
+					capabilities: [],
+					ownerId: "fake-owner",
 				};
 				socket.send(JSON.stringify({...acknowledgement, requestId: frame.requestId}));
 				return;

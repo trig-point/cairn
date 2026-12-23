@@ -1,20 +1,27 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
+import { EventEmitter, once } from "node:events";
+import { createServer as createHttpServer, type ServerResponse } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { text } from "node:stream/consumers";
+import { connect, createServer, type AddressInfo } from "node:net";
+import { deflateSync } from "node:zlib";
+import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
-import { approachVerdict, classifyCompletedReview, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
-  refusePausedSeats, reviewSeatScratchRoot, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
+import { approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
+  refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
-import { buildPanelEnvelope, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
+import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "../src/review-panel/run-state.ts";
+import { gitIn } from "./support/backup-sandbox.mts";
 
 const posix = { skip: process.platform !== "darwin" && process.platform !== "linux" };
 const fixtureBirth = "fixture-process";
@@ -55,13 +62,15 @@ function approvalFixture(
 
 function requestSandbox(context: TestContext) {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-request-")));
-  const prior = { state: process.env.XDG_STATE_HOME, billing: process.env.CRITIC_BILLING, path: process.env.PATH };
+  const prior = { state: process.env.XDG_STATE_HOME, billing: process.env.CRITIC_BILLING, path: process.env.PATH, config: process.env.XDG_CONFIG_HOME };
   process.env.XDG_STATE_HOME = scratch;
+  process.env.XDG_CONFIG_HOME = scratch;
   process.env.PATH = [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
   delete process.env.CRITIC_BILLING;
   context.after(() => {
     if (prior.state === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = prior.state;
     if (prior.billing !== undefined) process.env.CRITIC_BILLING = prior.billing;
+    if (prior.config === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = prior.config;
     if (prior.path === undefined) delete process.env.PATH; else process.env.PATH = prior.path;
     rmSync(scratch, { recursive: true, force: true });
   });
@@ -174,11 +183,93 @@ void test("approach publishes artifacts before recording success", posix, async 
   const manifest = readReviewRunManifest(runDir);
   assert.equal(manifest.kind, "ok");
   assert.equal(manifest.manifest.status, "completed");
+  assert.equal(manifest.manifest.completedReviews, 0);
   const artifact = join(runDir, "muse-wonder.md");
   const digest = createHash("sha256").update(readFileSync(artifact)).digest("hex");
   const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost(undefined, () => "replacement-owner")) };
   assert.equal(await runReviewPanelCommand(command, output, execution), 2);
   assert.equal(createHash("sha256").update(readFileSync(artifact)).digest("hex"), digest);
+});
+
+// The handoff files the credential owner publishes: the header, and a receipt that stamps it and its folder.
+function writeGatewayHeader(scratch: string, baseUrl: string): string {
+  const folder = mkdtempSync(join(scratch, "seat-"));
+  const header = join(folder, "authorization.header");
+  writeFileSync(header, "Authorization: Bearer fixture-only\n", { mode: 0o600 });
+  const file = statSync(header, { bigint: true });
+  const directory = statSync(folder, { bigint: true });
+  const issuedAt = Date.now();
+  writeFileSync(join(folder, "route.json"), JSON.stringify({ version: 1, kind: "gateway",
+    endpoint: credentialEndpoint("gateway", baseUrl).href, boot: currentCredentialBoot(), issuedAt, expiresAt: issuedAt + 60_000,
+    header: [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":"), directory: [directory.dev, directory.ino].join(":") }),
+  { mode: 0o600 });
+  return header;
+}
+
+void test("a run whose only seat ends with an unverified exit records no count", () => {
+  const stopped = { status: "harness_error", reason: "Seat exit unverified" } as const;
+  const reviewed = classifyCompletedReview("The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP", null);
+  const unknown = { counted: stopped, unverified: true };
+  assert.deepEqual([recordedReviewCount([unknown]), recordedReviewCount([unknown, { counted: reviewed, unverified: false }]),
+    recordedReviewCount([{ counted: stopped, unverified: false }])], [undefined, 1, 0]);
+});
+
+void test("a run records each seat that finished a review, also one whose result a moved checkout discarded", posix, async context => {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "checkout");
+  mkdirSync(repo);
+  const commit = () => gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "change"]);
+  gitIn(repo, ["init", "-q"]);
+  commit();
+  gitIn(repo, ["update-ref", "refs/remotes/fixture/main", "HEAD"]);
+  let moveHead = false;
+  let answer = "";
+  const server = createHttpServer((request, response) => {
+    if (request.method === "GET") return void response.writeHead(404).end();
+    void text(request).then(body => {
+      const { model } = JSON.parse(body) as { model: string };
+      if (moveHead) commit();
+      response.setHeader("content-type", "text/event-stream");
+      response.end([
+        { model, choices: [{ index: 0, delta: { role: "assistant", content: answer }, finish_reason: null }] },
+        { model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+        { model, choices: [], usage: { prompt_tokens: 5, completion_tokens: 3 } },
+      ].map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n");
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+  const prior = { url: process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, file: process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE };
+  context.after(() => {
+    if (prior.url === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL; else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = prior.url;
+    if (prior.file === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE; else process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = prior.file;
+  });
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = baseUrl;
+  const review = "The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP";
+  const panel = (id: string) => ["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "fixture", "--include", "qwen3.8"];
+  const approach = (id: string) => [...approachArgs(prompt, id).slice(0, -1), "qwen3.8"];
+  const rows = [
+    { id: "panel-kept", args: panel, reply: review, moved: false },
+    { id: "panel-discarded", args: panel, reply: review, moved: true },
+    { id: "approach-kept", args: approach, reply: "APPROVE", moved: false },
+  ];
+  const recorded: unknown[] = [];
+  for (const row of rows) {
+    moveHead = row.moved;
+    answer = row.reply;
+    process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = writeGatewayHeader(scratch, baseUrl);
+    const output: string[] = [];
+    await runReviewPanelCommand(row.args(row.id), line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+    const manifest = readReviewRunManifest(join(resolveReviewRunsRoot(), row.id));
+    assert.equal(manifest.kind, "ok");
+    const { seats } = JSON.parse(output[0]!) as { seats: { outcome?: { status: string }; exitCode?: number }[] };
+    recorded.push([row.id, seats[0]!.outcome?.status ?? seats[0]!.exitCode, manifest.manifest.completedReviews]);
+  }
+  assert.deepEqual(recorded, [["panel-kept", "reviewed", 1], ["panel-discarded", "config_error", 1], ["approach-kept", 0, 1]]);
 });
 
 void test("a start that admission refuses has still removed an ended panel's seat folder", async context => {
@@ -287,6 +378,21 @@ void test("counts a substantive review and excludes a verdict-only reply", () =>
   assert.equal(classifyCompletedReview("The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP", null).status, "reviewed");
 });
 
+void test("only a seat that returned a complete review with a verdict counts", () => {
+  const review = "The guard preserves the installed receipt on an invalid deployment.";
+  const outcomes = [
+    classifyCompletedReview(`${review}\nVERDICT: SHIP`, null),
+    classifyCompletedReview(`${review}\nVERDICT: HOLD`, null),
+    classifyCompletedReview(review, null),
+    classifyCompletedReview("VERDICT: SHIP", null),
+    { status: "config_error", reason: "build the committed view", usage: null },
+    { status: "no_output", reason: "Review budget expired", usage: null },
+    { status: "unavailable", reason: "CLI subscription login unavailable" },
+    { status: "harness_error", reason: "Seat could not complete" },
+  ] as const;
+  assert.equal(countCompleteReviews(outcomes.map(outcome => ({ outcome }))), 2);
+});
+
 void test("writes a complete failed census under private run and sidecar parents", posix, async (context) => {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-review-command-"));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -329,6 +435,7 @@ void test("writes a complete failed census under private run and sidecar parents
   const manifest = readReviewRunManifest(join(root, runId!));
   assert.equal(manifest.kind, "ok");
   assert.equal(manifest.manifest.status, "failed");
+  assert.equal(manifest.manifest.completedReviews, 0);
   assert.deepEqual(manifest.manifest.selectedSeatIds, envelope.selectedSeatIds);
   assert.equal(envelope.sidecarRunDir, join(sidecarRoot, runId!));
   for (const seat of envelope.seats) {
@@ -550,6 +657,240 @@ void test("keeps preparation and calibration spacing out of regular admission", 
   assert.equal(reader.prepare("SELECT stamp FROM steps WHERE id=?").get(step)?.stamp, now);
 });
 
+function emptyCommitCheckout(repo: string): void {
+  const store = (type: string, content: string) => {
+    const data = Buffer.from(`${type} ${Buffer.byteLength(content)}\0${content}`);
+    const name = createHash("sha1").update(data).digest("hex");
+    mkdirSync(join(repo, ".git", "objects", name.slice(0, 2)), { recursive: true });
+    writeFileSync(join(repo, ".git", "objects", name.slice(0, 2), name.slice(2)), deflateSync(data));
+    return name;
+  };
+  const tree = store("tree", "");
+  const head = store("commit", `tree ${tree}\nauthor Seat <seat@example.invalid> 1 +0000\ncommitter Seat <seat@example.invalid> 1 +0000\n\nfixture\n`);
+  mkdirSync(join(repo, ".git", "refs", "remotes", "fixture"), { recursive: true });
+  writeFileSync(join(repo, ".git", "HEAD"), `${head}\n`);
+  writeFileSync(join(repo, ".git", "refs", "remotes", "fixture", "main"), `${head}\n`);
+}
+
+// Joined so the config guard does not read a fixture tunnel target as a configured host.
+const modelHost = ["anthropic", "com"].join(".");
+
+// Answers auth status only after a request through its proxy, which a check that blocks the event loop cannot get.
+const poolClaude = `#!/usr/bin/env node
+const fs = require("node:fs");
+const options = process.argv.slice(2);
+const proxy = process.env.HTTPS_PROXY;
+const emit = value => console.log(JSON.stringify(value));
+const tunnel = (name, next) => {
+  const head = ["CONNECT", [name, 443].join(":"), "HTTP/1.1"].join(" ") + "\\r\\n\\r\\n";
+  const socket = require("node:net").connect(Number(new URL(proxy).port), "127.0.0.1",
+    () => socket.write(head));
+  socket.once("data", () => next(socket));
+};
+if (options[0] === "--version") console.log("2.1.333 (Claude Code)");
+else if (options[0] === "auth") {
+  if (proxy) fs.writeFileSync(__dirname + "/port", new URL(proxy).port);
+  const report = () => emit({ loggedIn: !fs.existsSync(__dirname + "/signed-out"),
+    authMethod: proxy ? "oauth_token" : ["claude", "ai"].join("."), apiProvider: "firstParty" });
+  if (proxy) tunnel("auth.${modelHost}", socket => { socket.destroy(); report(); });
+  else report();
+} else {
+  fs.appendFileSync(__dirname + "/launches", JSON.stringify({ options, env: process.env }) + "\\n");
+  process.stdin.resume().on("end", () => {
+    const finish = () => {
+      emit({ type: "system", subtype: "init", tools: options[options.indexOf("--allowedTools") + 1].split(","),
+        mcp_servers: [{ name: "committed_view", status: "connected" }], plugins: [], skills: [] });
+      emit({ type: "result", is_error: false, result: "No findings. The supplied commit evidence holds an empty tree, so there is no changed line to cite and nothing that could regress at run time.",
+        modelUsage: { "claude-sonnet-5-6": { inputTokens: 1, outputTokens: 1 } } });
+    };
+    if (proxy && fs.existsSync(__dirname + "/hang")) tunnel("review.${modelHost}", () => {});
+    else finish();
+  });
+}
+`;
+
+// Tells the gateway fixture that it started, and in one round first needs the event loop that serves the pool listener.
+const panelCodex = `#!/usr/bin/env node
+const fs = require("node:fs");
+const net = require("node:net");
+const options = process.argv.slice(2);
+const read = name => fs.readFileSync(__dirname + "/" + name, "utf8");
+const loggedIn = () => console.log("Logged in using ChatGPT");
+if (options[0] === "--version") console.log("codex-cli 999.0.0");
+else if (options.includes("debug")) console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+else if (options.includes("login")) {
+  if (!fs.existsSync(__dirname + "/needs-listener")) loggedIn();
+  else {
+    const tunnel = () => {
+      watcher?.close();
+      const socket = net.connect(Number(read("port")), "127.0.0.1", () => socket.write(["CONNECT", "codex.invalid:1", "HTTP/1.1"].join(" ") + "\\r\\n\\r\\n"));
+      socket.once("data", () => { socket.destroy(); loggedIn(); });
+    };
+    let watcher;
+    if (fs.existsSync(__dirname + "/port")) tunnel();
+    else watcher = fs.watch(__dirname, () => { if (fs.existsSync(__dirname + "/port") && read("port")) tunnel(); });
+  }
+} else {
+  fs.appendFileSync(__dirname + "/codex-reviews", "started\\n");
+  const socket = net.connect(Number(read("gateway-port")), "127.0.0.1", () => socket.write("CODEX\\r\\n\\r\\n"));
+  socket.once("data", () => process.exit(1));
+}
+`;
+
+void test("Claude seats take the login the config picks, and the pool listener closes however the round ends", posix, async context => {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "repo");
+  const bin = join(scratch, "bin");
+  emptyCommitCheckout(repo);
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), poolClaude, { mode: 0o700 });
+  writeFileSync(join(bin, "codex"), panelCodex, { mode: 0o700 });
+  const realGit = (process.env.PATH ?? "").split(delimiter).map(directory => join(directory, "git")).find(path => existsSync(path) && path !== join(bin, "git"));
+  assert.ok(realGit, "fixture needs Git");
+  // The snapshot's diff first needs an answer from the pool listener, which a Git run that blocks its event loop never gets.
+  writeFileSync(join(bin, "git"), `#!/bin/sh
+case " $* " in *" diff "*) if [ -f "${bin}/git-needs-listener" ]; then node "${bin}/knock.cjs" || exit 1; echo ran >> "${bin}/git-knocked"; fi ;; esac
+exec "${realGit}" "$@"
+`, { mode: 0o700 });
+  writeFileSync(join(bin, "knock.cjs"), `const socket = require("node:net").connect(Number(require("node:fs").readFileSync(__dirname + "/port", "utf8")), "127.0.0.1",
+  () => socket.write(["CONNECT", "git.invalid:1", "HTTP/1.1"].join(" ") + "\\r\\n\\r\\n"));
+socket.setTimeout(8000, () => process.exit(1));
+socket.once("data", () => { socket.destroy(); });
+`);
+  const priorCodexHome = process.env.CODEX_HOME;
+  context.after(() => {
+    if (priorCodexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = priorCodexHome;
+  });
+  process.env.CODEX_HOME = join(scratch, "codex-home");
+  mkdirSync(process.env.CODEX_HOME);
+  writeFileSync(join(process.env.CODEX_HOME, "auth.json"), "{}", { mode: 0o600 });
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+
+  const key = "fixture-gateway-key";
+  const keyPath = join(scratch, "gateway-key");
+  const caPath = join(scratch, "ca.pem");
+  writeFileSync(keyPath, key, { mode: 0o600 });
+  writeFileSync(caPath, "fixture");
+  const heads: string[] = [];
+  let status = "200 Connection Established";
+  let onReview = () => {};
+  let onProbe: ((answer: () => void) => void) | undefined;
+  let codexStarted = Promise.withResolvers<void>();
+  const gateway = createServer(socket => socket.on("error", () => undefined).once("data", head => {
+    if (head.toString("latin1").startsWith("CODEX")) {
+      codexStarted.resolve();
+      socket.end("seen");
+      return;
+    }
+    heads.push(head.toString("latin1"));
+    const answer = () => socket.write(`HTTP/1.1 ${status}\r\n\r\n`);
+    if (onProbe && head.includes(`api.${modelHost}`)) onProbe(answer);
+    else answer();
+    if (head.includes(`review.${modelHost}`)) onReview();
+  }));
+  context.after(() => gateway.close());
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  writeFileSync(join(bin, "gateway-port"), String((gateway.address() as AddressInfo).port));
+  const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
+    environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+  config.connector!.modelGateway = { mode: "client", relayUrl: "wss://127.0.0.1", clientKeyPath: keyPath,
+    claude: { port: (gateway.address() as AddressInfo).port, caCertPath: caPath } };
+  const configure = (name: string, text: string) => {
+    process.env.XDG_CONFIG_HOME = join(scratch, name);
+    mkdirSync(join(scratch, name, "cairn"), { recursive: true });
+    writeFileSync(join(scratch, name, "cairn", "config.json"), text, { mode: 0o600 });
+  };
+  const panelArgs = (id: string, seats: string) => ["--prompt-file", prompt, "--request-id", id, "--repo", repo,
+    "--base-remote", "fixture", "--include", seats];
+  const run = async (id: string, signal?: AbortSignal, seats = "sonnet,conventions") => {
+    const output: string[] = [];
+    rmSync(join(bin, "launches"), { force: true });
+    await runReviewPanelCommand(panelArgs(id, seats), line => output.push(line),
+    { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()), ...(signal && { signal }) });
+    const envelope = JSON.parse(output[0]!) as PanelEnvelope;
+    const launches = existsSync(join(bin, "launches")) ? readFileSync(join(bin, "launches"), "utf8") : "";
+    return { envelope, launches, seats: envelope.seats.map(({ outcome }) =>
+      [outcome.status, outcome.routeKind, "reason" in outcome ? outcome.reason : undefined]) };
+  };
+  const closed = async (launches: string) => {
+    const port = Number(new URL((JSON.parse(launches.split("\n")[0]!) as { env: { HTTPS_PROXY: string } }).env.HTTPS_PROXY).port);
+    await assert.rejects(once(connect(port, "127.0.0.1"), "connect"), { code: "ECONNREFUSED" });
+  };
+  const loginRecord = join(directory, "seat-credentials-sonnet.json");
+  const both = (...seat: unknown[]) => [seat, seat];
+
+  configure("off", JSON.stringify(config));
+  assert.deepEqual((await run("switch-off")).seats, both("reviewed", "host", undefined));
+  assert.equal(heads.length, 0);
+  assert.equal(existsSync(loginRecord), true);
+  rmSync(loginRecord);
+
+  config.connector!.reviewSeatsUsePool = true;
+  configure("on", JSON.stringify(config));
+  const pooled = await run("switch-on");
+  assert.deepEqual(pooled.seats, both("reviewed", "pool", undefined));
+  assert.equal(heads.filter(head => head.includes(`Proxy-Authorization: Bearer ${key}`)).length, heads.length);
+  assert.equal(heads.filter(head => head.startsWith(`CONNECT api.${modelHost}:443 `)).length, 1);
+  assert.doesNotMatch(pooled.launches + JSON.stringify(pooled.envelope), new RegExp(key, "u"));
+  assert.equal(existsSync(loginRecord), false);
+  await closed(pooled.launches);
+  assert.deepEqual(calibrationPanelIdentity(panelArgs("calibration", "sonnet,conventions")).seats.map(seat => seat.route), ["pool", "pool"]);
+
+  const withCodex = "sonnet,conventions,codex-gpt-6.2-sol";
+  const claudeStates = (seats: unknown[][]) => seats.slice(0, 3).filter(seat => seat[1] === "pool").map(([state, , reason]) => [state, reason]);
+  const reviewed = [["reviewed", undefined], ["reviewed", undefined]];
+  // The gateway answers the pool check only once the Codex review runs: a Codex seat that waited for the check never would.
+  onProbe = answer => { void codexStarted.promise.then(answer); };
+  assert.deepEqual(claudeStates((await run("codex-does-not-wait", undefined, withCodex)).seats), reviewed);
+  onProbe = undefined;
+
+  codexStarted = Promise.withResolvers<void>();
+  rmSync(join(bin, "codex-reviews"));
+  rmSync(join(bin, "port"));
+  writeFileSync(join(bin, "needs-listener"), "");
+  assert.deepEqual(claudeStates((await run("codex-shares-loop", undefined, withCodex)).seats), reviewed);
+  assert.equal(existsSync(join(bin, "codex-reviews")), true);
+  rmSync(join(bin, "needs-listener"));
+
+  rmSync(join(bin, "port"));
+  writeFileSync(join(bin, "git-needs-listener"), "");
+  assert.deepEqual(claudeStates((await run("git-shares-loop")).seats), reviewed);
+  assert.equal(existsSync(join(bin, "git-knocked")), true);
+  rmSync(join(bin, "git-needs-listener"));
+
+  const stopOpening = new AbortController();
+  onProbe = () => stopOpening.abort();
+  assert.deepEqual(claudeStates((await run("stopped-opening", stopOpening.signal)).seats),
+    both("unavailable", "The round stopped before the gateway answered"));
+  onProbe = undefined;
+
+  writeFileSync(join(bin, "signed-out"), "");
+  const refused = await run("seat-refused");
+  assert.deepEqual(refused.seats.map(([state]) => state), ["unavailable", "unavailable"]);
+  rmSync(join(bin, "signed-out"));
+
+  writeFileSync(join(bin, "hang"), "");
+  const abort = new AbortController();
+  let reviewing = 0;
+  onReview = () => { if (++reviewing === 2) abort.abort(); };
+  const aborted = await run("run-aborted", abort.signal);
+  assert.deepEqual(aborted.seats.map(([state]) => state), ["no_output", "no_output"]);
+  await closed(aborted.launches);
+  rmSync(join(bin, "hang"));
+
+  status = "407 Proxy Authentication Required";
+  assert.deepEqual((await run("not-answering")).seats, both("unavailable", "pool", "The gateway answered HTTP 407"));
+
+  configure("broken", "{");
+  rmSync(join(bin, "codex-reviews"));
+  const broken = await run("unreadable", undefined, withCodex);
+  assert.deepEqual(broken.seats.slice(0, 3).filter(seat => String(seat[2]).startsWith("The Cairn config could not be read")).length, 2);
+  assert.equal(existsSync(join(bin, "codex-reviews")), true);
+  assert.equal(broken.launches, "");
+});
+
 void test("returns the accepted run for a repeated request ID and starts a new run for a new ID", posix, async context => {
   const { scratch, prompt, args } = requestSandbox(context);
   const directory = join(scratch, "admission");
@@ -756,4 +1097,147 @@ void test("Muse contributor changes withdraw calibration until the setting is re
   assert.deepEqual((await ReviewAdmission.readCapacity(service, fixtureHost())).calibration, approval.measurement);
   rmSync(settings);
   assert.deepEqual((await ReviewAdmission.readCapacity(service, fixtureHost())).calibration, approval.measurement);
+});
+
+// A one-commit repository over an empty tree, so the panel has a clean head and base without running git.
+/** The curl that reads the list. With `lose`, its exit never reaches the panel. */
+function watchListProcess(context: TestContext, lose?: (child: EventEmitter) => void) {
+  const seen = { args: [] as string[] };
+  const registerOnce = Reflect.get(EventEmitter.prototype, "once");
+  context.mock.method(EventEmitter.prototype, "once", function (this: EventEmitter & { spawnargs?: string[] },
+    event: string | symbol, listener: (...args: unknown[]) => void) {
+    if (event !== "close" || !this.spawnargs?.some(arg => arg.endsWith("/v1/models"))) return registerOnce.call(this, event, listener);
+    seen.args = this.spawnargs;
+    if (!lose) return registerOnce.call(this, event, listener);
+    lose(this);
+    return this;
+  });
+  return seen;
+}
+
+type Listing = { status: number; body: unknown; held?: (response: ServerResponse, sidecars: string) => void };
+
+async function gatewayRound(context: TestContext, listing: Listing, include = "qwen3.8,glm-5.3",
+  aroundListLaunch = <Result,>(start: () => Result): Result => start()) {
+  const { scratch, prompt } = requestSandbox(context);
+  const repo = join(scratch, "repo");
+  emptyCommitCheckout(repo);
+  // A seat outside the gateway must never reach an installed Claude.
+  const bin = join(scratch, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  const requests: string[] = [];
+  const server = createHttpServer((request, response) => {
+    void text(request).then(body => {
+      const models = request.url === "/v1/models";
+      const listed = request.method === "GET" && /^Bearer \S/u.test(request.headers.authorization ?? "");
+      requests.push(models ? listed ? "list" : "bad list request" : (JSON.parse(body) as { model: string }).model);
+      response.writeHead(models ? listing.status : 400, { "content-type": "application/json" });
+      const answer = () => response.end(JSON.stringify(models ? listing.body : { error: "request-refused" }));
+      if (!models || !listing.held) return void answer();
+      response.once("release", answer);
+      listing.held(response, join(scratch, "sidecars", "gateway-round"));
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}/v1`;
+  const header = writeOwnerCredential(createCredentialDirectory(scratch), "gateway", new URL(`${base}/chat/completions`), "fixture-only");
+  const prior = { url: process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, header: process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE };
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = base;
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = header;
+  context.after(() => {
+    if (prior.url === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL; else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = prior.url;
+    if (prior.header === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE; else process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = prior.header;
+  });
+  const directory = await admissionFixture(context);
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
+  const output: string[] = [];
+  let listLaunches = 0;
+  const openAdmission = async () => {
+    const admission = await ReviewAdmission.open(directory, fixtureHost());
+    const launch = admission.launch.bind(admission);
+    admission.launch = (id, signal, action, role, seat) => {
+      if (role !== "preparation" || seat !== undefined) return launch(id, signal, action, role, seat);
+      listLaunches += 1;
+      return launch(id, signal, record => aroundListLaunch(() => action(record)), role, seat);
+    };
+    return admission;
+  };
+  await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", "gateway-round", "--repo", repo, "--base-remote", "fixture",
+    "--include", include,
+    "--sidecar-dir", join(scratch, "sidecars")], line => output.push(line), { openAdmission });
+  assert.equal(output.length, 1, stderr.join(""));
+  const envelope = JSON.parse(output[0]!) as PanelEnvelope;
+  const seats = new Map(envelope.seats.map(seat => [seat.id, [seat.outcome.status, "reason" in seat.outcome ? seat.outcome.reason : ""]]));
+  return { requests, seats, listLaunches, stderr: stderr.join("") };
+}
+
+const refused = (model: string) => ["config_error", `Gateway answered HTTP 400 for model ${model}: request-refused`];
+
+void test("a gateway seat whose model is not on the list is named and makes no call", posix, async context => {
+  const data = ["glm-5.3", "ember-1", "qwen3.8-2.4t-a95b"].map(id => ({ id, object: "model" }));
+  const listCurl = watchListProcess(context);
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data } }, "qwen3.8,kimi-k3.1-pro");
+  assert.deepEqual(round.seats.get("kimi-k3.1-pro-gw"), ["unavailable", "Gateway model list has no model kimi-k3.1-pro"]);
+  assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
+  assert.deepEqual(round.requests, ["list", "qwen3.8-2.4t-a95b"]);
+  assert.equal(round.listLaunches, 1);
+  assert.match(listCurl.args.join(" "), / --max-time 10 /u);
+});
+
+void test("a model list process whose end is unverified stops the round before any gateway seat", posix, async context => {
+  watchListProcess(context, child => {
+    child.emit("error", new Error("fixture"));
+    context.mock.timers.tick(3000);
+  });
+  // The clock is stepped only while the launch runs, so it sets and clears its timers on one clock.
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [] } }, undefined, start => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    try { return start(); }
+    finally { context.mock.timers.reset(); }
+  });
+  for (const id of ["qwen3.8-gw", "glm-gw"]) assert.deepEqual(round.seats.get(id), ["harness_error", "Seat could not complete"]);
+  assert.deepEqual(round.requests.filter(request => request !== "list"), []);
+});
+
+async function assertSeatsStart(context: TestContext, listing: { status: number; body: unknown }) {
+  const round = await gatewayRound(context, listing);
+  assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
+  assert.deepEqual(round.seats.get("glm-gw"), refused("glm-5.3"));
+  assert.deepEqual(round.requests.sort(), ["glm-5.3", "list", "qwen3.8-2.4t-a95b"]);
+  assert.match(round.stderr, /^Review gateway model list could not be read; gateway seats start unchecked$/mu);
+}
+
+void test("a refused model list lets the gateway seats start", posix, async context => {
+  await assertSeatsStart(context, { status: 503, body: { error: "models-unavailable" } });
+});
+
+void test("an unparsable model list lets the gateway seats start", posix, async context => {
+  await assertSeatsStart(context, { status: 200, body: { object: "list", data: [{}] } });
+});
+
+void test("an empty model list lets the gateway seats start", posix, async context => {
+  await assertSeatsStart(context, { status: 200, body: { object: "list", data: [] } });
+});
+
+void test("a seat outside the gateway starts while the model list is unanswered", posix, async context => {
+  let startedWhileHeld = false;
+  await gatewayRound(context, { status: 200, body: { object: "list", data: [] }, held(response, sidecars) {
+    const seat = join(sidecars, "sonnet.json");
+    const release = () => {
+      if (!existsSync(seat)) return;
+      watcher.close();
+      startedWhileHeld = !response.destroyed;
+      response.emit("release");
+    };
+    const watcher = watch(sidecars, release);
+    context.after(() => watcher.close());
+    release();
+  } }, "qwen3.8,sonnet");
+  assert.equal(startedWhileHeld, true);
 });

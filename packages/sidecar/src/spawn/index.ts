@@ -2460,6 +2460,7 @@ function agentCliRefusalLine(code: string | undefined, nodeId: string): string {
     case "claude-signed-out": return `Claude Code is not signed in on ${nodeId}; run claude auth login`;
     case "codex-signed-out": return `Codex is not signed in on ${nodeId}; run codex login`;
     case "muse-signed-out": return `Muse sign-in required on ${nodeId}`;
+    case "gemini-signed-out": return `Gemini is not signed in on ${nodeId}; run agy and sign in`;
     case "claude-cli-missing": return "Claude Code is not installed on this machine";
     case "codex-app-server-start-timeout": return "Codex app-server startup timed out";
     case "codex-cli-missing": return "Codex is not installed on this machine";

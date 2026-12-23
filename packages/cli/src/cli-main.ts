@@ -62,7 +62,7 @@ const USAGE = [
   "  --launch-daemon: start the macOS connector and Herdr at boot. Run sudo -v first, then install as the Cairn user.",
   "  Corpus registration: --register-claude-corpus [--claude-executable <absolute path>]",
   "  Install exit 3: plane ready; notifications unconfirmed; retry record retained.",
-  "  Install exit 4: config written; Claude registration failed.",
+  "  Install exit 4: config written; corpus registration failed.",
   "  cairn admit --review-research-host <node> -- <member-node> <credential>",
   REVOKE_USAGE,
   LANE_START_USAGE,

@@ -35,7 +35,5 @@ export function feedAsOfText(asOf: string | null): string {
   return `as of ${railClockTime(asOf)}`;
 }
 
-/** The sentence under a starting agent that has had no terminal for too long. */
-export function stuckStartingText(row: Pick<AgentRow, "machine">): string {
-  return `No terminal for this agent on ${row.machine}; it may have been closed outside Cairn.`;
-}
+/** The marker on an agent that has been starting for too long. */
+export const stuckStartingText = "Stuck starting";

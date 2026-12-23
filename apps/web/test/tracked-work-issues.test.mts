@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { before } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { Page } from "playwright";
 import type { ProjectDetail, TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
 import type { FleetAgent, IssuesView as IssuesViewComponent, orchestratorMenu as orchestratorMenuFunction, orchestratorNames as orchestratorNamesFunction, ProjectView as ProjectViewComponent, TaskOpenRequest } from "../src/features/tracked-work/index.ts";
@@ -185,6 +186,15 @@ void test("CAI-5714: an ask on a started ticket opens the oldest ask over its bl
   assert.deepEqual(eligible, ["ask_OLD", "ask_OLD", "ask_OLD", "ask_OLD", null, null], "a closed ticket's ask gives no chip, as the sidecar's rule");
 });
 
+void test("CAI-6644: a lane waiting on its run shows Waiting on run with the Working dot, also on a ticket In Review", () => {
+  const detail = selected(webV1WorstCasePage);
+  const assignments = detail.assignments.map((assignment) => (assignment.issueRef?.externalId === "CAI-2024" ? { ...assignment, rowState: "waiting-on-run" as const } : assignment));
+  const members = (detail.members ?? []).map((member) => (member.identifier === "CAI-2024" ? { ...member, workflowStateName: "In Review" } : member));
+  const found = row(render({ ...detail, assignments, members, asks: [] }), "CAI-2024");
+  assert.equal(chip(found)?.[2], "waiting-on-run");
+  assert.match(found, /class="overview-dot overview-dot--working"><\/span>Waiting on run<\/span>/u);
+});
+
 void test("CAI-6173: a stalled keel task shows Stalled beside its task with the reason as a tooltip", () => {
   const detail = selected(webV1WorstCasePage);
   // CAI-2024 is a started ticket outside the keel; mapping it to the first task gives it a keel cell.
@@ -260,4 +270,89 @@ void test("CAI-6069: an in-flight row whose task waits for an event shows it, an
   const html = render({ ...detail, keel, taskMapping: [...detail.taskMapping, { task, issueRef }] });
   assert.match(row(html, "CAI-2024"), />Waits for: three green nights<\/span>$/u);
   assert.equal(html.split("Waits for:").length, 2);
+});
+
+const urlSearch = (page: Page) => page.evaluate(() => (window.dashboardHistory!.location as unknown as Location).search);
+/** The router drops a used ticket in a later step than the one that opens the panel. */
+const ticketDropped = (page: Page) => page.waitForFunction(() => !(window.dashboardHistory!.location as unknown as Location).search.includes("ticket"));
+const wide = { width: 1280, height: 800 };
+
+/** Runs in the page: the host fails its next slice read, and each later summary carries a new Completed revision, as after a completion. */
+function failNextSlice(): void {
+  const host = window.realSizeHost!;
+  host.troubleNext("oversize");
+  const { answer } = host;
+  host.answer = (message) => {
+    const reply = answer(message);
+    if (message.type !== "tracked-work.summary.get") return reply;
+    return JSON.parse(JSON.stringify(reply).replaceAll("completed-revision-001", "completed-revision-002")) as typeof reply;
+  };
+}
+
+void test("CAI-6188: the key in a row or its panel opens the ticket in its own project once, and choosing projects by hand afterwards opens nothing", ceiling, async () => {
+  const sample = selected(trackedWorkSamplePage("antigravity"));
+  const base = selected(webV1WorstCasePage).keel!.tasks[0]!;
+  const ticket = { where: "tracked", identifier: "CAI-5301", itemId: "review-service", projectName: "Review", category: "started", workflowStateName: "In Progress", url: selected(webV1WorstCasePage).members![0]!.url } as const;
+  const keel: NonNullable<ProjectDetail["keel"]> = { sections: [{ section: base.section, title: "Build" }], criticalPath: [], tasks: [{ ...base, task: "1.1", title: "Shared work", state: "in-flight", dependsOn: [], ticket }] };
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: { ...sample, keel } });
+    const choose = async (project: string) => {
+      await page.locator(`[data-project="${project}"].tracked-work-rail__project`).click();
+      await page.locator(`.tracked-issues[data-project="${project}"]`).waitFor();
+    };
+    for (const place of [".tw-rows", "[role=dialog]"]) {
+      for (const summary of [/^Other open issues/u, /^In flight/u, /Build/u]) await page.locator("summary").filter({ hasText: summary }).click();
+      if (place !== ".tw-rows") await page.getByRole("button", { name: "Shared work" }).click();
+      const key = page.locator(place).getByRole("button", { name: /CAI-5301/u });
+      assert.equal(await key.count(), 1, place);
+      await key.click();
+      await page.getByRole("dialog", { name: "Review rounds on every fleet machine" }).waitFor();
+      await ticketDropped(page);
+      assert.match(await urlSearch(page), /project=review-service/u);
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+      await choose("antigravity");
+    }
+    await choose("review-service");
+    assert.equal(await page.getByRole("dialog").count(), 0);
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-6188: a ticket in the URL opens from the summary or through the Completed slices, stays while membership is unread, and otherwise goes and opens nothing", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const paged = async (search: string) => {
+      const page = await openDashboardPage(browser, wide, { realSize: "paged", route: `/tracked-work?${search}` });
+      await ticketDropped(page);
+      await page.locator(".tracked-issues").waitFor();
+      const reads = await page.evaluate(() => window.realSizeHost?.asked ?? []);
+      const titles = await page.getByRole("dialog").getByRole("heading", { level: 2 }).allInnerTexts();
+      await closeDashboardPage(page);
+      return { slices: reads.filter((read) => read.startsWith("completed")), title: titles[0]?.slice(0, 8) };
+    };
+    const [open, completed, absent, noProject, notKey] = await Promise.all([paged("project=web-v1&ticket=CAI-1000"), paged("project=web-v1&ticket=CAI-1060"),
+      paged("project=web-v1&ticket=CAI-9"), paged("ticket=CAI-1000"), paged("project=web-v1&ticket=nonsense")]);
+    assert.deepEqual([noProject, notKey], [{ slices: [], title: undefined }, { slices: [], title: undefined }]);
+    assert.deepEqual(open, { slices: [], title: "Ship 0: " });
+    assert.deepEqual(completed, { slices: ["completed first", "completed t1_50"], title: "Ship 60:" });
+    assert.deepEqual([absent.slices.length, absent.title], [Math.ceil(1162 / 50), undefined]);
+    // CAI-1001 is in the first slice, which fails once, so the list that loads after the refresh holds it.
+    const failing = await openDashboardPage(browser, wide, { realSize: "paged", route: "/tracked-work?project=web-v1" });
+    await failing.locator(".tracked-issues").waitFor();
+    await failing.evaluate(failNextSlice);
+    await failing.evaluate(() => window.dashboardHistory!.push("/tracked-work?project=web-v1&ticket=CAI-1001"));
+    await failing.locator(".tw-more").filter({ hasText: "Retry" }).waitFor();
+    await failing.evaluate(() => window.dispatchEvent(new Event("online")));
+    await failing.locator(".tw-more").filter({ hasText: /^More$/u }).waitFor();
+    assert.equal(await failing.getByRole("dialog").count(), 0, "a failed slice ends the lookup");
+    await ticketDropped(failing);
+    await closeDashboardPage(failing);
+    for (const [project, words, kept] of [["muse", "Not read yet", true], ["ghost", "Project not found", false], ["tracker", "Too large to show", false]] as const) {
+      const page = await openDashboardPage(browser, wide, { trackedWork: true, route: `/tracked-work?project=${project}&ticket=CAI-5412` });
+      await page.getByText(words).first().waitFor();
+      if (!kept) await ticketDropped(page);
+      assert.deepEqual([(await urlSearch(page)).includes("ticket=CAI-5412"), await page.getByRole("dialog").count()], [kept, 0], project);
+      await closeDashboardPage(page);
+    }
+  });
 });

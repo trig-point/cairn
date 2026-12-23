@@ -35,3 +35,10 @@ void test("the refusal words table covers exactly the codes a kill can be refuse
   };
   assert.deepEqual({ ...KILL_REFUSAL_WORDS }, expected);
 });
+
+void test("Kill reads as sending only once a kill was sent, not while a confirmation is open", () => {
+  const open = startingKillState({ status: "confirming" }, "occ-1", true, true);
+  assert.equal(open.busy, false);
+  assert.equal(open.canKill, false);
+  assert.equal(startingKillState({ status: "ending" }, "occ-1", true, true).busy, true);
+});

@@ -498,6 +498,40 @@ else console.log(JSON.stringify({ loggedIn: true, authMethod: ${JSON.stringify([
   assert.equal(profile.review("claude-sonnet-5-5", "high", "prompt").env.CLAUDE_CONFIG_DIR, undefined);
 });
 
+void test("a pool Claude seat and an own-login seat each accept only their own login report", { skip: process.platform === "win32" }, async context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-claude-pool-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  for (const directory of ["repo", "workspace", "home"]) mkdirSync(join(scratch, directory));
+  const command = join(scratch, "claude");
+  writeFileSync(command, `#!/usr/bin/env node
+if (process.argv[2] === "--version") console.log("2.1.333 (Claude Code)");
+else console.log(JSON.stringify({ loggedIn: true, authMethod: require("node:fs").readFileSync(__dirname + "/method", "utf8"), apiProvider: "firstParty" }));
+`, { mode: 0o700 });
+  const repo = join(scratch, "repo");
+  const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
+  let round = 0;
+  const qualify = async (method: string, pooled: boolean, admitted: SeatProcessGate | null = gate) => {
+    writeFileSync(join(scratch, "method"), method);
+    const seat = join(scratch, `seat-${++round}`);
+    mkdirSync(seat);
+    const profile = prepareCli("claude", command, dirname(process.execPath), repo, join(scratch, "home"), seat, join(scratch, "workspace"),
+      false, repo, [], false, undefined, discoverSeatTools(repo, undefined), undefined, pooled ? { env: { ANTHROPIC_AUTH_TOKEN: "placeholder" } } : undefined);
+    await qualifyCli(profile, "claude-sonnet-5-6", Date.now() + 10_000, AbortSignal.timeout(10_000), admitted ?? undefined);
+    const { env, args } = profile.review("claude-sonnet-5-6", "high", "prompt");
+    return Object.assign({ settings: JSON.parse(args[args.indexOf("--settings") + 1]!) as { env?: unknown; disableAllHooks: boolean } }, env);
+  };
+  const own = ["claude", "ai"].join(".");
+  const pooled = await qualify("oauth_token", true);
+  assert.equal(pooled.ANTHROPIC_AUTH_TOKEN, "placeholder");
+  assert.equal(pooled.CLAUDE_CONFIG_DIR, join(scratch, "seat-1", "claude"));
+  assert.deepEqual([pooled.settings.env, pooled.settings.disableAllHooks], [{ ANTHROPIC_AUTH_TOKEN: "placeholder" }, true]);
+  const ownSeat = await qualify(own, false);
+  assert.deepEqual([ownSeat.CLAUDE_CONFIG_DIR, ownSeat.settings.env], [undefined, undefined]);
+  await assert.rejects(qualify(own, true), /subscription login check failed/u);
+  await assert.rejects(qualify("oauth_token", false), /subscription login check failed/u);
+  await assert.rejects(qualify("oauth_token", true, null), /requires review admission/u);
+});
+
 void test("a CLI seat's read_file and grep return the reviewed commit, not stale or edited files on disk", { skip: process.platform === "win32" }, async context => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-committed-seat-")));
   const original = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
@@ -692,6 +726,69 @@ void test("a CLI seat input for a checkout without links is unchanged", { skip: 
 void test("a CLI seat that cannot prepare its inputs names the step and the path", { skip: process.platform === "win32" }, async context => {
   assert.deepEqual(await promptEchoSeat(context, [["bad:name", "text", "100644"]]), { status: "config_error",
     reason: 'CLI review checkout or inputs could not be prepared: build the committed view at "bad:name"', usage: null });
+});
+
+const claudeFailed = (fields: Record<string, unknown> | undefined, code: number | null = 1, diagnostic = "") => {
+  const capture = captureSeatOutput("claude", "claude-sonnet-5-6", "");
+  if (fields) capture.record(JSON.stringify({ type: "result", subtype: "success", is_error: true, ...fields }));
+  return capture.finish({ code, diagnostic, droppedRow: false });
+};
+
+void test("a Claude seat at its account limit says so, with the reset time", () => {
+  const limit = "You've hit your 5-hour limit · resets 3am (America/New_York) · out of usage credits";
+  assert.deepEqual(claudeFailed({ api_error_status: 429, result: limit }),
+    { status: "unavailable", reason: "Account limit is used up, resets 3am (America/New_York)" });
+  assert.deepEqual(claudeFailed({ api_error_status: 429, result: "private request text, resets soon" }),
+    { status: "unavailable", reason: "Account limit is used up" });
+  assert.deepEqual(claudeFailed({ api_error_status: 429, result: "Server is temporarily limiting requests (not your usage limit)" }),
+    { status: "harness_error", reason: "CLI seat reported a failure (API status 429)" });
+  for (const unread of ["You've hit your 5-hour limit\nresets 3am (America/New_York)", "You've hit your 5-hour limit · resets 3am (Private/Text)"]) {
+    assert.deepEqual(claudeFailed({ api_error_status: 429, result: unread }),
+      { status: "unavailable", reason: "Account limit is used up" }, unread);
+  }
+  assert.deepEqual(claudeFailed({ api_error_status: 429, result: "You've hit your weekly limit · resets Jan 2, 2027, 3pm (America/New_York)" }),
+    { status: "unavailable", reason: "Account limit is used up, resets Jan 2, 2027, 3pm (America/New_York)" });
+});
+
+void test("a Codex seat at its account limit gives the same reason as a Claude seat", () => {
+  const codexFailed = (message: string) => {
+    const capture = captureSeatOutput("codex", "gpt-6.2-sol", "");
+    capture.record(JSON.stringify({ type: "error", message }));
+    return capture.finish({ code: 1, diagnostic: "", droppedRow: false });
+  };
+  assert.deepEqual(codexFailed("You’ve hit your usage limit. Try again at 3:05 PM."),
+    { status: "unavailable", reason: "Account limit is used up, resets 3:05 PM" });
+  assert.deepEqual(codexFailed("You’ve hit your usage limit. To get more access now, send a request to your admin or try again at Dec 29th, 2026 9:00 AM."),
+    { status: "unavailable", reason: "Account limit is used up, resets Dec 29th, 2026 9:00 AM" });
+  assert.deepEqual(codexFailed("You’ve hit your usage limit. Try again later."),
+    { status: "unavailable", reason: "Account limit is used up" });
+});
+
+void test("a Claude seat refused with 401 reports its login as unavailable", () => {
+  assert.deepEqual(claudeFailed({ api_error_status: 401, result: "Invalid authentication credentials" }),
+    { status: "unavailable", reason: "CLI subscription login unavailable" });
+});
+
+void test("an unknown Claude API failure names its status and none of its text", () => {
+  assert.deepEqual(claudeFailed({ api_error_status: 529, result: "private request text" }),
+    { status: "harness_error", reason: "CLI seat reported a failure (API status 529)" });
+  assert.deepEqual(claudeFailed({ api_error_status: 529, result: "HTTP 401" }, 1, "HTTP 429"),
+    { status: "harness_error", reason: "CLI seat reported a failure (API status 529)" });
+});
+
+void test("a Claude seat that fails without a result names how it exited", () => {
+  assert.deepEqual(claudeFailed(undefined), { status: "harness_error", reason: "CLI seat reported a failure (exit code 1)" });
+  assert.deepEqual(claudeFailed(undefined, null), { status: "harness_error", reason: "CLI seat reported a failure (no exit code)" });
+});
+
+void test("a gateway seat that throws says so, or names the exit code it already has", async () => {
+  const launch = { command: process.execPath, args: ["-e", "console.log('row'); process.exit(3)"], cwd: tmpdir(), env: process.env };
+  const unread = { record(): void { throw new Error("unreadable row"); }, finish: (): never => assert.fail("finish must not run") };
+  const refused = await runGatewayReview(launch, new AbortController().signal, () => Promise.reject(new Error("admission refused")), unread);
+  assert.deepEqual(refused.outcome, { status: "harness_error", reason: "CLI seat reported a failure (the run threw an exception)" });
+  if (process.platform === "win32") return;
+  const exited = await runGatewayReview(launch, new AbortController().signal, start => Promise.resolve(start(() => undefined)), unread);
+  assert.deepEqual(exited.outcome, { status: "harness_error", reason: "CLI seat reported a failure (exit code 3)" });
 });
 
 void test("approach maps a Muse quota refusal to seat exit three", () => {
@@ -1038,7 +1135,7 @@ void test("gateway seat classifies a nonzero 429 exit without exposing stderr", 
     'console.error("HTTP 429 Authorization: fixture-secret"); process.exitCode = 1;'],
   cwd: process.cwd(), env: {} }, new AbortController().signal, start => Promise.resolve(start(() => undefined)),
   captureSeatOutput("codex", "fixture", "", [], false, "codex-cap"));
-  assert.deepEqual(seat.outcome, { status: "unavailable", reason: "CLI subscription quota exhausted" });
+  assert.deepEqual(seat.outcome, { status: "unavailable", reason: "Account limit is used up" });
 });
 
 void test("gateway review enters admission as a seat", { skip: process.platform === "win32" }, async () => {
@@ -2124,6 +2221,7 @@ void test("launches a pinned seat and isolates credential and route failures", {
   let redirect: URL | undefined;
   let sameOriginTargets = 0;
   let errorStatus = 0;
+  let errorBody = "fixture-only. Retry in 18s.";
   let configuredHeaderSeen = false;
   const server = createServer((request, response) => {
     void text(request).then((body) => {
@@ -2138,7 +2236,7 @@ void test("launches a pinned seat and isolates credential and route failures", {
         return;
       }
       if (errorStatus) {
-        response.writeHead(errorStatus).end("fixture-only. Retry in 18s.");
+        response.writeHead(errorStatus, { "retry-after": "1200" }).end(errorBody);
         return;
       }
       calls.push({ authorization: request.headers.authorization, path: request.url, body });
@@ -2175,6 +2273,13 @@ void test("launches a pinned seat and isolates credential and route failures", {
   assert.match(calls[0]?.body ?? "", /Private focus; \/etc\/passwd is text\./u);
   assert.doesNotMatch(calls[0]?.body ?? "", /fixture-only/u);
   assert.match(calls[0]?.body ?? "", /"name":"read_file"/u);
+  // Git alone is supervised, so the seat keeps the review tools a preparation gate would refuse.
+  let gitRuns = 0;
+  const gitGate: SeatProcessGate = start => { gitRuns += 1; return Promise.resolve(start(() => undefined)); };
+  // The absent credential stops the seat after its setup, so the fixture receives no request.
+  const noCredential = { ...options.route, credentialHeaderFile: join(scratch, "absent") };
+  assert.equal((await launchReviewSeat({ ...options, route: noCredential, gitGate, tools: {} })).status, "unavailable");
+  assert.ok(gitRuns > 0);
   const previousConfig = process.env.XDG_CONFIG_HOME;
   process.env.XDG_CONFIG_HOME = "relative";
   try { assert.equal(discoverSeatTools(realpathSync.native(repo), undefined).corpus, undefined); }
@@ -2205,6 +2310,37 @@ void test("launches a pinned seat and isolates credential and route failures", {
   assert.throws(() => providerEndpoint({ ...options.route, baseUrl: "https://localhost/v1" }), /Invalid seat provider URL/u);
   assert.throws(() => providerEndpoint({ ...options.route, kind: "direct", baseUrl: "https://127.0.0.1/v1beta/openai" }), /Invalid seat provider URL/u);
   assert.throws(() => providerEndpoint({ ...options.route, baseUrl: gateway.href.replace("127.0.0.1", "127.1") }), /Invalid seat provider URL/u);
+
+  finishReason = "stop";
+  // Later cases count connections from the runs above only.
+  const opened = connections;
+  await context.test("a refused gateway seat names the gateway's code and the model", async () => {
+    for (const [status, body, outcome, code] of [
+      [400, { error: "request-refused" }, "config_error", ": request-refused"],
+      [503, { error: "yo-login-required", operatorAlert: { sent: false, reason: "fixture" } }, "unavailable", ": yo-login-required"],
+      [504, { error: { code: "yo-timeout" } }, "unavailable", ": yo-timeout"],
+      [401, { error: "unauthorized" }, "unavailable", ": unauthorized"],
+      [400, { error: "fixture-only" }, "config_error", ""],
+      [400, { error: { code: "request-refused " } }, "config_error", ""],
+    ] as const) {
+      errorStatus = status;
+      errorBody = JSON.stringify(body);
+      const answer = await launchReviewSeat(options);
+      assert.equal(answer.status, outcome);
+      assert.equal(answer.reason, `Gateway answered HTTP ${status} for model model-fixture${code}`);
+    }
+  });
+  await context.test("an unknown refusal body stays blank", async () => {
+    errorStatus = 400;
+    for (const [body, kept] of [['{"error":"fixture-only"}', ""], ["fixture-only", ""], ["null", ""], ['{"error":"request-refused","echo":"fixture-only"}', "request-refused"]] as const) {
+      errorBody = body;
+      const response = await openSeatTransport(options.route, endpoint, new AbortController().signal)(endpoint.href, { method: "POST", body: "{}" });
+      assert.equal(await response.text(), kept);
+    }
+  });
+  errorStatus = 0;
+  errorBody = "fixture-only. Retry in 18s.";
+  connections = opened;
 
   const fetchProvider = openSeatTransport(options.route, endpoint, new AbortController().signal);
   await assert.rejects(fetchProvider(new URL("/other", endpoint).href, { method: "POST", body: "{}" }), /selected seat route/u);

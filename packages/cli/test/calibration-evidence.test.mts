@@ -52,3 +52,12 @@ void test("scores safety stops and provider errors independently of slot count",
   assert.deepEqual(result.reasons, ["safety", "seat failed or exceeded solo p99"]);
   assert.deepEqual(result.errors, { gateway: 1, direct: 0, codexLoadBalancer: 0 });
 });
+
+void test("counts a gateway's error answer as a gateway error and its rejected request as none", () => {
+  const counted = [["unavailable", 429], ["config_error", 400]].map(([status, http]) => {
+    const control = measurements([panel("first", 90, gateway.id)], 1, [gateway]);
+    Object.assign(control.panels[0]!.envelope!.seats[0]!.outcome, { status, reason: `Gateway answered HTTP ${http} for model fixture` });
+    return evaluateCalibration({ ...control, concurrency: 1 }).errors.gateway;
+  });
+  assert.deepEqual(counted, [1, 0]);
+});

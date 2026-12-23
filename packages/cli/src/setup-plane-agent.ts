@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
-import type { AgentSpawnedMessage, AgentStateMessage, ServerMessage } from "@cairn/contract";
+import { setupCheckAgentNamePrefix, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 
 import { occurrenceLeaseKey } from "@cairn/sidecar";
 import type { ToolClock } from "./herdr-signing/mac-tools.ts";
@@ -231,7 +231,7 @@ async function readBriefReply(plane: PlaneConnection, target: Target, kind: Plan
 
 // Herdr accepts agent names of at most 32 characters; the full nonce stays in the reply marker.
 export function planeAgentCheckName(nonce: string): string {
-  return `setup-check-${createHash("sha256").update(nonce).digest("hex").slice(0, 20)}`;
+  return `${setupCheckAgentNamePrefix}${createHash("sha256").update(nonce).digest("hex").slice(0, 20)}`;
 }
 
 async function captureFailedPromptScreen(plane: PlaneConnection, target: Target,

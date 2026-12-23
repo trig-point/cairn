@@ -2,7 +2,7 @@ import { Fragment, useState } from "react";
 import type { RailEntry, TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 
 import { GroupBox, GroupLanes } from "../fleet/index.ts";
-import { lanesText, orchestratorText, projectName, sectionsNotSetUp, statusText, type StatusView } from "./railText.ts";
+import { lanesText, orchestratorText, projectName, sectionsNotSetUp, statusText, workspaceName, type StatusView } from "./railText.ts";
 import "../../shared/components/statusDot.css";
 import "./TrackedWork.css";
 
@@ -51,6 +51,12 @@ export function StatusLine({ status }: { readonly status: StatusView }): React.J
   );
 }
 
+/** The title carries the whole name when the label is cut. */
+function WorkspaceLabel({ project }: { readonly project: RailEntry["project"] }): React.JSX.Element | null {
+  const workspace = workspaceName(project);
+  return workspace === null ? null : <span className="tracked-work-rail__meta block min-w-0 truncate" title={workspace}>{workspace}</span>;
+}
+
 /** Remove, then a one-clause confirm naming the project. */
 function RemoveProject({ name, onRemove }: { readonly name: string; readonly onRemove: () => Promise<boolean> }): React.JSX.Element {
   const [step, setStep] = useState<"idle" | "confirm" | "removing">("idle");
@@ -92,6 +98,7 @@ export interface ProjectRailProps {
 /** The director's projects, one group per tier, in the order the read gives them. */
 export function ProjectRail({ page, selectedId, onSelect, onRemove }: ProjectRailProps): React.JSX.Element {
   const notSetUp = sectionsNotSetUp(page);
+  const severalWorkspaces = new Set(page.rail.map((entry) => workspaceName(entry.project)).filter((workspace) => workspace !== null)).size > 1;
   return (
     <nav aria-label="Projects" className="tracked-work-rail">
       <h2 className="tracked-work-rail__heading">
@@ -112,6 +119,7 @@ export function ProjectRail({ page, selectedId, onSelect, onRemove }: ProjectRai
                     onClick={() => onSelect(entry.itemId)}
                   >
                     <span className="tracked-work-rail__name">{projectName(entry)}</span>
+                    {severalWorkspaces ? <WorkspaceLabel project={entry.project} /> : null}
                     <span className="tracked-work-rail__meta">{orchestratorText(entry)} · {lanesText(entry.lanes, !notSetUp.has("lanes"))}</span>
                     <StatusLine status={statusText(entry.status)} />
                   </button>

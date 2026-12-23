@@ -11,6 +11,7 @@ import {cairnConfig} from "../test/support.mts";
 import {connectBundle, report, scratchPublisher} from "./smoke-support.mts";
 
 const EXPECTED: readonly [string, readonly string[]][] = [
+	["account_usage_read", []],
 	["aidb_backlinks", ["relative_path"]],
 	["aidb_conventions", []],
 	["aidb_disposition_lookup", ["dedupe_key"]],
@@ -31,6 +32,8 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["knowledge_name_topic", ["name", "operator_confirmed"]],
 	["knowledge_read", ["topic"]],
 	["knowledge_record", ["subject", "event", "level", "evidence", "context"]],
+	["tracked_work_add_project", ["url"]],
+	["tracked_work_set_orchestrator", ["itemId", "name"]],
 ];
 
 const REPORT_PREFIX = "_global/personal/cairn/reports";
@@ -68,6 +71,8 @@ try {
 				assert.ok(subject && "oneOf" in subject && Array.isArray(subject.oneOf), "knowledge_record.subject distinguishes topics and terms");
 			} else if (name === "knowledge_record" && field === "evidence") {
 				assert.partialDeepStrictEqual(schema.properties?.[field], {anyOf: [{type: "string"}, {type: "object", required: ["question", "answer", "reason"]}]});
+			} else if (name === "tracked_work_set_orchestrator" && field === "name") {
+				assert.partialDeepStrictEqual(schema.properties?.[field], {type: ["string", "null"]});
 			} else {
 				assert.partialDeepStrictEqual(schema.properties?.[field], {type: fieldType}, `${name}.${field}`);
 			}

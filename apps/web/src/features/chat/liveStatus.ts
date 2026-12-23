@@ -1,4 +1,5 @@
 import type { AgentRow } from "../../shared/fleet/model.js";
+import type { ChatFooterView } from "@cairn/chat-view/chatTypes";
 import type { TranscriptItem } from "./merge.ts";
 
 /**
@@ -17,8 +18,7 @@ export type ChatInputState =
   | "not-observed"
   | "input-unknown";
 
-/** What the footer shows: nothing, Working, waiting on the terminal, or one of the unknown readings. */
-export type ChatFooterView = "none" | Exclude<ChatInputState, "idle">;
+export type { ChatFooterView };
 
 export function chatInputState(
   agent: Pick<AgentRow, "assignment" | "feed" | "inputUnknownReason">,

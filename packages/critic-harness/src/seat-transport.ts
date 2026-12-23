@@ -16,6 +16,11 @@ export { SeatRouteUnavailable };
 export class SeatRequestNotSent extends SeatRouteUnavailable {}
 /** No process of this account was seen holding the gateway's accepted connection, so the bearer was never written. */
 export class SeatListenerUnconfirmed extends SeatRequestNotSent {}
+export class SeatGatewayRejected extends SeatRouteUnavailable {
+  readonly status = 401;
+  readonly code: string | undefined;
+  constructor(code: string | undefined) { super("Seat route rejected access"); this.code = code; }
+}
 
 const listenerGuard = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./seat-listener-guard.mts" : "./seat-listener-guard.mjs", import.meta.url));
 
@@ -98,14 +103,35 @@ export function providerEndpoint(route: CredentialProviderRoute): URL {
   return credentialEndpoint(route.kind, route.baseUrl);
 }
 
-function safeResponseBody(status: number, body: string): string | null {
+// Owned by trig-point/agent-config review-gateway/src: REFUSALS (request-policy.mts) and FailureCode (response-policy.mts).
+export const gatewayRefusalCodes: ReadonlySet<string> = new Set([
+  "request-refused", "unauthorized", "request-timeout", "request-too-large", "yo-refused", "overloaded",
+  "models-unavailable", "gateway-unavailable", "yo-login-required", "yo-timeout", "yo-response-invalid",
+]);
+
+function gatewayRefusalCode(body: string): string | undefined {
+  let answer: { error?: unknown } | null;
+  try { answer = JSON.parse(body) as { error?: unknown } | null; }
+  catch (cause) {
+    if (cause instanceof SyntaxError) return undefined;
+    throw cause;
+  }
+  const error = answer?.error;
+  const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : error;
+  return typeof code === "string" && gatewayRefusalCodes.has(code) ? code : undefined;
+}
+
+// An error body may echo request content, so only the gateway's exact codes and a retry hint survive.
+function safeResponseBody(status: number, body: string, gateway: boolean): string | null {
   if (status === 204 || status === 205) return null;
   if (status < 400) return body;
+  const code = gateway ? gatewayRefusalCode(body) : undefined;
+  if (code !== undefined) return code;
   const retryHint = parseRetryHintFromBody(body);
   return retryHint !== null && Number.isFinite(retryHint) ? `Retry in ${retryHint / 1000}s` : "";
 }
 
-function parseResponse(output: string): Response {
+function parseResponse(output: string, gateway = false): Response {
   let remaining = output;
   for (;;) {
     const separator = remaining.indexOf("\r\n\r\n");
@@ -116,6 +142,7 @@ function parseResponse(output: string): Response {
     }
     remaining = remaining.slice(separator + 4);
     if (status < 200) continue;
+    if (gateway && status === 401) throw new SeatGatewayRejected(gatewayRefusalCode(remaining));
     if (status === 401 || status === 403 || (status >= 300 && status < 400)) {
       throw new SeatRouteUnavailable("Seat route rejected access");
     }
@@ -127,16 +154,18 @@ function parseResponse(output: string): Response {
         headers.append(name, line.slice(colon + 1));
       }
     }
-    return new Response(safeResponseBody(status, remaining), { headers, status });
+    return new Response(safeResponseBody(status, remaining, gateway), { headers, status });
   }
 }
 
-function requestArguments(endpoint: string, protocol: string, headerFile: string): string[] {
+function requestArguments(endpoint: string, protocol: string, headerFile: string, post = true): string[] {
   return [
     "-q", "--silent", "--no-buffer", "--suppress-connect-headers", "--dump-header", "-",
     "--noproxy", "*", "--no-netrc", "--no-netrc-optional", "--proto", "=" + protocol, "--no-location", "--max-redirs", "0",
     "--globoff", "--connect-timeout", "10", "--header", "@" + headerFile,
-    "--header", "Content-Type: application/json", "--data-binary", "@-", "--url", endpoint,
+    // The list read limits its own run, so it ends even when the process that started it is killed.
+    ...(post ? ["--header", "Content-Type: application/json", "--data-binary", "@-"] : ["--max-time", String(OWNER_CEILING_MS / 1000)]),
+    "--url", endpoint,
   ];
 }
 
@@ -189,7 +218,7 @@ export function bindSeatLaunch(record: SeatLaunchRecord, signal: AbortSignal) {
 }
 
 function sendSeatRequest(
-  endpoint: string, protocol: string, openHeader: () => number, body: string, signal: AbortSignal, ownerCeilingMs: number,
+  endpoint: string, protocol: string, openHeader: () => number, body: string | undefined, signal: AbortSignal, ownerCeilingMs: number,
   gate?: SeatProcessGate, unverifiedDrain?: () => void, supervised = false, activity?: () => void,
 ): Promise<Response> {
   const start = (record: SeatLaunchRecord) => new Promise<Response>((resolve, reject) => {
@@ -215,7 +244,7 @@ function sendSeatRequest(
     const held = supervised || record.paid === true;
     try {
       requestSignal.throwIfAborted();
-      const target = curlLaunch(endpoint, protocol, requestArguments(endpoint, protocol, "/dev/fd/3"), ownerCeilingMs);
+      const target = curlLaunch(endpoint, protocol, requestArguments(endpoint, protocol, "/dev/fd/3", body !== undefined), ownerCeilingMs);
       ({ removeSocket, guarded } = target);
       descriptor = openHeader();
       // Only curl reads the header file, through FD 3 bound to the file Cairn just verified. On plain HTTP the
@@ -273,7 +302,7 @@ function sendSeatRequest(
           return reject(new SeatRequestNotSent("Seat route could not be reached"));
         }
         if (code !== 0 || requestSignal.aborted || oversized) return failed();
-        try { resolve(parseResponse(Buffer.concat(chunks, size).toString("utf8"))); }
+        try { resolve(parseResponse(Buffer.concat(chunks, size).toString("utf8"), protocol === "http")); }
         catch (error: unknown) {
           reject(error instanceof SeatRouteUnavailable
             ? error : new SeatRouteUnavailable("Seat route returned an invalid HTTP response"));
@@ -297,6 +326,28 @@ function sendSeatRequest(
     } finally { if (descriptor !== undefined) closeSync(descriptor); }
   });
   return gate ? gate(start) : start(() => {});
+}
+
+/** The gateway's model IDs over the seats' own credential handoff, or the reason the list cannot be read. */
+export async function readGatewayModels(
+  route: CredentialProviderRoute, signal: AbortSignal, gate?: SeatProcessGate, unverifiedDrain?: () => void,
+): Promise<ReadonlySet<string> | Error> {
+  const unreadable = "Gateway model list is unreadable";
+  try {
+    const completions = providerEndpoint(route);
+    const openDescriptor = () => {
+      const header = openCredentialHeader(route.credentialHeaderFile, "gateway", completions.href, undefined, route.credentialRoot);
+      if (header.kind !== "descriptor") throw new SeatRouteUnavailable("Seat credential descriptor is unavailable");
+      return header.descriptor;
+    };
+    const response = await sendSeatRequest(new URL("../models", completions).href, "http", openDescriptor, undefined,
+      AbortSignal.any([signal, AbortSignal.timeout(OWNER_CEILING_MS)]), OWNER_CEILING_MS, gate, unverifiedDrain, gate !== undefined);
+    if (!response.ok) return new Error(unreadable);
+    const { data } = await response.json() as { data?: unknown };
+    if (!Array.isArray(data)) return new Error(unreadable);
+    const ids = data.map(entry => (entry as { id?: unknown } | null)?.id);
+    return ids.length > 0 && ids.every(id => typeof id === "string") ? new Set(ids) : new Error(unreadable);
+  } catch (cause) { return new Error(unreadable, { cause }); }
 }
 
 export function openSeatTransport(

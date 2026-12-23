@@ -103,10 +103,13 @@ export {
   isReadyWithoutSession,
   isRunningWithoutSession,
   isStartingAgentStuck,
+  isSetupCheckAgentName,
+  setupCheckAgentNamePrefix,
   startingStuckThresholdSeconds,
   realAgentName,
 } from "./fleet/agent-grouping.ts";
 export { sameLaunchSeat, type LaunchSeat } from "./fleet/launch-seat.ts";
+export { waitingOnRun } from "./fleet/run-wait.ts";
 export {
   LAUNCH_ENVIRONMENT_UNCHECKED_REASONS,
   LAUNCH_ROUTE_LABEL_PATTERN,
@@ -195,6 +198,7 @@ export {
   type GitHubCommit, type GitHubCommitRequest, type GitHubCommitResponse,
 } from "./github-commit.ts";
 export { LINEAR_TEAM_KEYS_PATH, LINEAR_WEB_ORIGIN, linearTeamKeysResponseSchema, requestLinearTeamKeys, type LinearTeamKey, type LinearTeamKeysResponse } from "./linear-team-keys.ts";
+export { parseLinearTarget, projectRegistrationInput } from "./linear-target.ts";
 export { normalizeRepositoryKey } from "./repository-key.ts";
 export { architectureModelSchema } from "./architecture/model-check.ts";
 export { ONBOARDING_ANSWER_WAIT_MS, REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, REPOSITORY_ONBOARDING_PATH, REPOSITORY_ONBOARDING_RELEASE_PATH, repositoryLayoutSaveSchema, repositoryOnboardingReleaseSchema, repositoryOnboardingStartSchema, requestRepositoryList, requestRepositoryMap, releaseRepositoryOnboarding, saveRepositoryLayout, startRepositoryOnboarding, repositoryListResponseSchema, repositoryMapResponseSchema, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryOnboardingStart, type RepositoryRow } from "./repository-maps.ts";
