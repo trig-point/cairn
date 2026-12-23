@@ -91,6 +91,7 @@ void test("the address with nothing in it lists every repository in the host's o
     assert.match(await text("octo/quiet"), /Not read yet[\s\S]*Could not check the map/u);
     assert.match(await text(OLD), /3 links out of date/u);
     assert.doesNotMatch(await text("octo/empty"), /out of date/u);
+    await capture(page, "repository-list-links");
     await repositoryRow(page, "octo/broken").getByText("Map invalid").click();
     await repositoryRow(page, "octo/broken").getByText('box "a" has no name').waitFor();
     await page.getByText("Not counted: earlier work, and starts without a checked GitHub repository.").waitFor();
@@ -193,6 +194,7 @@ void test("a map with an outdated link says so at that link", async () => {
     const code = panel(page).getByRole("region", { name: "Code" });
     await code.getByText("Link out of date", { exact: true }).waitFor();
     assert.equal(await code.getByRole("link").getAttribute("href"), `${GITHUB_WEB_ORIGIN}/${OLD}/blob/${COMMIT}/src%20dir/a%23b.ts`);
+    await node(page, "widget").waitFor();
     await capture(page, "outdated-link");
   });
 });
