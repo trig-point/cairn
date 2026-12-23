@@ -530,9 +530,9 @@ void test("the ask says what the relay proved about the brief, told before or af
     if (early) live.briefLost(brief);
     await live.pass(120_000);
     if (!early && brief !== undefined) live.briefLost(brief);
-    live.list(stuck());
-    live.list(stuck());
     assert.equal((await live.detail(live.open()[0]!.id)).body, body, name);
+    live.list(stuck());
+    live.list(stuck());
     assert.deepEqual(live.writes, early || brief === undefined ? ["post"] : ["post", "reword"], name);
   }
 });
