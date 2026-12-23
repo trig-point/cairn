@@ -147,8 +147,13 @@ void test("the command dispatches one authenticated request and reports confirme
       output.length = warnings.length = 0;
       requests.pop();
     });
-    assert.equal(await runLaneStartCommand(args, options), 0);
-    assert.equal(output.at(-1), "No parent orchestrator");
+    await context.test("a start with no parent whose roster write failed prints as standalone and exits 0", async () => {
+      const groupedReply = hooks.reply;
+      hooks.reply = { ...facts, outcome: "started", groupingStatus: "ungrouped", groupingReason: "roster write failed" };
+      assert.equal(await runLaneStartCommand(args, options), 0);
+      assert.deepEqual([output[0], output.at(-1), warnings], ["started worker on member in w1:p1 standalone", "No parent orchestrator", []]);
+      hooks.reply = groupedReply;
+    });
     for (const [unconfirmed, brief] of [[{ outcome: "started-not-delivered", reasonCode: "claude-theme-selection" }, "brief not delivered"],
       [{ outcome: "started-not-delivered", reasonCode: "shell-prompt" }, "brief not delivered"], [{ outcome: "delivery-unconfirmed" }, "brief delivery unconfirmed"],
       [{ outcome: "delivery-unconfirmed", reasonCode: "brief-in-composer" }, "brief typed, not submitted in pane w1:p1"],
