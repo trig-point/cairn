@@ -159,6 +159,7 @@ function HoverLink({ source, subject, href, attributes, children, opens }: Omit<
           aria-label={`${kind.noun} ${subject.reference}`}
           className={`${POPOVER_MOTION_CLASSES} ${HOVER_FRAME_CLASSES}`}
           collisionPadding={8}
+          data-hover-frame
           {...{ [`data-${kind.slug}-popover`]: true }}
           ref={content}
           role="dialog"

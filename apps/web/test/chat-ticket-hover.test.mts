@@ -703,13 +703,13 @@ const placement = (page: Page) => openBox(page).evaluate((element: HTMLElement) 
   const card = element.getBoundingClientRect(), anchor = document.querySelector("a[aria-expanded=true]")!.getBoundingClientRect();
   const above = frame.dataset["side"] === "top";
   const farEdge = document.elementFromPoint(left + width / 2, above ? top + 4 : bottom - 4);
-  return { above, gap: Math.round(above ? anchor.top - card.bottom : card.top - anchor.bottom), takesPointer: frame.contains(farEdge) };
+  return { above, gap: Math.round(above ? anchor.top - card.bottom : card.top - anchor.bottom), takesPointer: farEdge?.closest("[data-radix-popper-content-wrapper]") != null };
 });
 
 /** Opens the box of a link at this height in the window and lets its facts arrive. */
 const staysPut = (linkTop: number, above: boolean) => mount(async (page, host) => {
-  const { y } = (await link(page, "CAI-6476").boundingBox())!;
-  await page.addStyleTag({ content: `[data-test-scroller] { padding-top: ${String(linkTop - y)}px; }` });
+  const box = (await link(page, "CAI-6476").boundingBox())!;
+  await page.addStyleTag({ content: `[data-test-scroller] { padding-top: ${String(linkTop - box.y)}px; }` });
   await hover(page);
   await shows(page, "loading");
   await page.waitForFunction(() => document.querySelector("[role=dialog]")!.getAnimations().length === 0);

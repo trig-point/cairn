@@ -35,7 +35,8 @@ export interface HoverBoxProps {
 
 /**
  * The invisible frame around a box. Its height fits the tallest box, so arriving facts never move the box to
- * the link's other side; the box itself stands against the link.
+ * the link's other side; the box itself stands against the link. The page's styles let clicks through the popover
+ * library's wrapper around a `data-hover-frame`, which these classes cannot reach.
  */
 export const HOVER_FRAME_CLASSES = "pointer-events-none flex min-h-[max(220px,calc(220px*var(--ui-zoom,1)))] flex-col items-center data-[side=top]:justify-end *:pointer-events-auto";
 
