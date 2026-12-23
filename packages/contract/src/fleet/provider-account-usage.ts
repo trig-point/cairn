@@ -1,6 +1,6 @@
 import { z as zod } from "zod";
 
-export const PROVIDER_USAGE_VERSION = 1;
+export const PROVIDER_USAGE_VERSION = 2;
 export const MAX_PROVIDER_USAGE_ACCOUNTS = 256;
 export const MAX_PROVIDER_USAGE_BYTES = 256 * 1024;
 export const MAX_USAGE_SNAPSHOT_BYTES = 2 * MAX_PROVIDER_USAGE_BYTES + 4 * 1024;
@@ -39,10 +39,13 @@ const planeWindowSchema = zod.discriminatedUnion("status", [
   unavailableWindowSchema,
 ]);
 
+const accountStateSchema = zod.enum(["active", "sign-in-required", "refused", "off", "unknown"]);
+
 const accountSchema = zod.strictObject({
   provider: providerSchema,
   displayLabel: displayLabelSchema,
   observedAt: timestampSchema,
+  accountState: accountStateSchema,
   fiveHour: sourceWindowSchema,
   weekly: sourceWindowSchema,
 });
@@ -111,6 +114,7 @@ const usageSnapshotSchema = zod.strictObject({
 }).refine((snapshot) => fitsJsonBudget(JSON.stringify(snapshot), MAX_USAGE_SNAPSHOT_BYTES));
 
 export type UsageProvider = zod.infer<typeof providerSchema>;
+export type ProviderAccountState = zod.infer<typeof accountStateSchema>;
 export type ProviderUsageWindow = zod.infer<typeof sourceWindowSchema>;
 export type PlaneUsageWindow = zod.infer<typeof planeWindowSchema>;
 export type ProviderUsageAccount = zod.infer<typeof accountSchema>;

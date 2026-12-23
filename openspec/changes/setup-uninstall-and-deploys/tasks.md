@@ -55,7 +55,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 
 - [x] 4.1 CAI-6638 The Windows install page names Git's long paths setting and the firewall dialog for cloudflared
   - Covers CAI-4083.
-- [ ] 4.2 CAI-4021 The download step in the install pages handles a `.txt` checksum file and a long unpack path (depends on: 4.1)
+- [x] 4.2 CAI-4021 The download step in the install pages handles a `.txt` checksum file and a long unpack path (depends on: 4.1)
   - Both happen before Cairn's own script runs. The two notes in the troubleshooting page then go.
 - [x] 4.3 CAI-5245 Going back to an older release on a member also puts the CLI launcher and the MCP registrations back
   - Probably a docs change: run the old release's installer. Prove it once on a member.

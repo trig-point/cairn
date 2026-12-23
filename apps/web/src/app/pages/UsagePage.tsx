@@ -1,6 +1,6 @@
 import { useLocation, useNavigate, useRouteContext } from "@tanstack/react-router";
 import { useEffect, useSyncExternalStore } from "react";
-import type { PlaneUsageWindow, UsageProviderState } from "@cairn/contract";
+import type { PlaneUsageWindow, ProviderAccountState, UsageProviderState } from "@cairn/contract";
 
 import { useFleetSnapshot } from "../../features/fleet/index.ts";
 import { listenForPageWake, type UsageReading } from "../../features/transport/index.ts";
@@ -19,6 +19,15 @@ const unavailable: UsageReading = { kind: "unavailable" };
 const readUnavailable = (): UsageReading => unavailable;
 const subscribeUnavailable = () => () => undefined;
 
+type PlaneUsageAccount = Extract<UsageProviderState, { status: "fresh" }>["accounts"][number];
+const accountStateText: Record<ProviderAccountState, string | null> = {
+  active: null,
+  "sign-in-required": "Needs sign-in",
+  refused: "Access refused",
+  off: "Turned off",
+  unknown: "State unknown",
+};
+
 function Time({ value }: { value: string }): React.JSX.Element {
   return <time dateTime={value}>{usageTime.format(new Date(value))}</time>;
 }
@@ -34,6 +43,25 @@ function Window({ value }: { value: PlaneUsageWindow }): React.JSX.Element {
       </div>
       {value.measuredAt === null && <div className="text-ink-2">Reading age unknown</div>}
     </>
+  );
+}
+
+export function AccountRow({ account }: { account: PlaneUsageAccount }): React.JSX.Element {
+  return (
+    <li className="grid min-w-0 gap-3 rounded border border-border p-4 sm:grid-cols-[minmax(0,1fr)_2fr]">
+      <div className="min-w-0">
+        <h3 className="m-0 break-words text-step-0 font-semibold">
+          {account.displayLabel ?? "Label unavailable"}
+        </h3>
+        {accountStateText[account.accountState] !== null
+          && <p className="m-0 text-step--1 text-caution">{accountStateText[account.accountState]}</p>}
+      </div>
+      <dl className="m-0 grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-3 text-step--1">
+        <div><dt className="font-semibold">5-hour</dt><dd className="m-0"><Window value={account.fiveHour} /></dd></div>
+        <div><dt className="font-semibold">Weekly</dt><dd className="m-0"><Window value={account.weekly} /></dd></div>
+        <div><dt className="font-semibold">Last read</dt><dd className="m-0"><Time value={account.observedAt} /></dd></div>
+      </dl>
+    </li>
   );
 }
 
@@ -54,16 +82,7 @@ function Provider({ name, provider }: { name: string; provider: UsageProviderSta
         : (
           <ul className="m-0 grid list-none gap-2 p-0">
             {provider.accounts.map((account, index) => (
-              <li key={index} className="grid min-w-0 gap-3 rounded border border-border p-4 sm:grid-cols-[minmax(0,1fr)_2fr]">
-                <h3 className="m-0 min-w-0 break-words text-step-0 font-semibold">
-                  {account.displayLabel ?? "Label unavailable"}
-                </h3>
-                <dl className="m-0 grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-3 text-step--1">
-                  <div><dt className="font-semibold">5-hour</dt><dd className="m-0"><Window value={account.fiveHour} /></dd></div>
-                  <div><dt className="font-semibold">Weekly</dt><dd className="m-0"><Window value={account.weekly} /></dd></div>
-                  <div><dt className="font-semibold">Last read</dt><dd className="m-0"><Time value={account.observedAt} /></dd></div>
-                </dl>
-              </li>
+              <AccountRow key={index} account={account} />
             ))}
           </ul>
         ))}

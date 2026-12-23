@@ -10,8 +10,8 @@ const observedAt = "2026-12-23T06:00:00.000Z";
 const password = "sentinel-password";
 const cookie = 'codex_lb_dashboard_session="sentinel-cookie"';
 const unavailableWindow = { status: "unavailable" };
-const failure = (reason: string) => ({ provider: "codex", version: 1, status: "unavailable", reason });
-const empty = { provider: "codex", version: 1, status: "available", observedAt, accounts: [] };
+const failure = (reason: string) => ({ provider: "codex", version: 2, status: "unavailable", reason });
+const empty = { provider: "codex", version: 2, status: "available", observedAt, accounts: [] };
 const guest = { authenticated: true, role: "guest" };
 
 type Reply = { status?: number; body?: unknown; headers?: Record<string, string | string[]> } | "stall";
@@ -234,4 +234,18 @@ void test("an abort, a timeout and transport diagnostics leave the session and c
   });
   assert.deepEqual(await poll(), failure("read-failed"));
   assert.deepEqual(sent(), []);
+});
+
+void test("names the state of each codex-lb account", async (context) => {
+  const { gateway, poll } = await codexLb(context);
+  const table: [unknown, string][] = [
+    ["active", "active"], ["rate_limited", "active"], ["quota_exceeded", "active"],
+    ["reauth_required", "sign-in-required"], ["deactivated", "refused"], ["paused", "off"],
+    ["constructor", "unknown"], ["", "unknown"], [undefined, "unknown"],
+  ];
+  gateway.inventory = { body: { accounts: table.map(([status], index) => ({ accountId: "id", alias: `row ${index}`, status })) } };
+  const reading = await poll();
+  assert.ok(reading?.status === "available");
+  assert.deepEqual(new Map(reading.accounts.map((account) => [account.displayLabel, account.accountState])),
+    new Map(table.map(([, state], index) => [`row ${index}`, state])));
 });

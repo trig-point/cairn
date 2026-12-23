@@ -7,7 +7,7 @@ import { ProviderUsageReadings } from "../src/connector-uplink/provider-usage.ts
 const observedAt = "2026-11-22T09:20:00.000Z";
 const owner = { id: "first", nodeId: "owner", credentialGeneration: 1 };
 const other = { ...owner, id: "other", nodeId: "other" };
-const empty = (provider: UsageProvider) => ({ version: 1, provider, status: "available", observedAt, accounts: [] });
+const empty = (provider: UsageProvider) => ({ version: 2, provider, status: "available", observedAt, accounts: [] });
 
 function fixture() {
   const clock = { wallMs: Date.parse(observedAt), monotonicMs: 0 };
@@ -17,7 +17,7 @@ function fixture() {
   usage.controlOpened(owner);
   const echo = (pollNonce: string, leg = owner, sent = true) => {
     let result: ProviderUsageEcho | undefined;
-    usage.heartbeat(leg, pollNonce, { version: 1, ports: { claude: 1234, codex: 2345 } }, reply => { result = reply; return sent; });
+    usage.heartbeat(leg, pollNonce, { version: 2, ports: { claude: 1234, codex: 2345 } }, reply => { result = reply; return sent; });
     return result?.grants;
   };
   const receive = (provider: UsageProvider, generation: number, revision: number, pollNonce: string, body: unknown, leg = owner) => {
@@ -45,7 +45,7 @@ void test("only the live provider grant can replace or withdraw its reading", ()
   assert.equal(read().codex.status, "fresh");
   assert.equal(echo("3")!.claude?.receivedRevision, 1);
   receive("codex", codex!.generation, 2, "3", JSON.stringify({
-    version: 1, provider: "codex", status: "unavailable", reason: "read-failed",
+    version: 2, provider: "codex", status: "unavailable", reason: "read-failed",
   }));
   assert.deepEqual(read().codex, { status: "unavailable", reason: "read-failed", lastObservedAt: observedAt });
   const replacement = { ...owner, id: "replacement" };
@@ -85,7 +85,7 @@ void test("provider deadlines stay bound to their echo while each window expires
     const grant = echo("1")!.claude!.generation;
     const iso = (offset: number) => new Date(Date.parse(observedAt) + offset).toISOString();
     const window = { status: "available", percentUsed: 10, measuredAt: null, resetAt: iso(10) };
-    const account = { displayLabel: null, provider: "claude", observedAt, fiveHour: window,
+    const account = { displayLabel: null, provider: "claude", observedAt, accountState: "active", fiveHour: window,
       weekly: { ...window, resetAt: null, measuredAt: iso(20 - 900_000) } };
     const body = JSON.stringify({ ...empty("claude"), accounts: [account] });
     clock.monotonicMs = delay;
@@ -106,4 +106,21 @@ void test("provider deadlines stay bound to their echo while each window expires
     const corrected = read().claude;
     assert.deepEqual(corrected.status === "fresh" && corrected.accounts[0]?.fiveHour, { ...window, stale: false });
   }), { examples: [[0], [9], [10], [19], [20], [179_999], [180_000]] });
+});
+
+void test("a signed-out account keeps its state while its windows age", () => {
+  const { clock, echo, receive, read } = fixture();
+  const grant = echo("1")!.claude!.generation;
+  const window = { status: "available", percentUsed: 10, measuredAt: null,
+    resetAt: new Date(Date.parse(observedAt) + 10).toISOString() };
+  const account = { displayLabel: null, provider: "claude", observedAt, accountState: "sign-in-required",
+    fiveHour: window, weekly: window };
+  receive("claude", grant, 1, "1", JSON.stringify({ ...empty("claude"), accounts: [account] }));
+  for (const [delay, stale] of [[0, false], [10, true]] as const) {
+    clock.monotonicMs = delay;
+    clock.wallMs = Date.parse(observedAt) + delay;
+    const view = read().claude;
+    assert.ok(view.status === "fresh");
+    assert.deepEqual([view.accounts[0]?.accountState, view.accounts[0]?.fiveHour], ["sign-in-required", { ...window, stale }]);
+  }
 });
