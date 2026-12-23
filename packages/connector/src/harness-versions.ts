@@ -16,6 +16,7 @@ import {
   type HarnessVersion,
 } from "@cairn/contract/fleet";
 import type { SupportedAgentKind } from "@cairn/contract";
+import { BUILD_CAPABILITIES_FILE } from "@cairn/contract/config";
 
 import { generationOf, readCheckout, systemRunGit, type RunGit } from "./harness-git.ts";
 import { parseClaudeRoute, parseCodexRoute } from "./harness-routing.ts";
@@ -285,8 +286,22 @@ export class HarnessProbe {
       return { status: "unknown", reason: "unparsed" };
     }
     if (!isHarnessVersion(version)) return { status: "unknown", reason: "unparsed" };
-    const count = await this.runGit(root, { kind: "count", revision: { commit: build } });
-    return { status: "read", value: { version, build, generation: generationOf(count) } };
+    const generation = exists(join(root, ".git"))
+      ? generationOf(await this.runGit(root, { kind: "count", revision: { commit: build } }))
+      : this.packedCommitCount(root, build);
+    return { status: "read", value: { version, build, generation } };
+  }
+
+  /** An installed release has no history to count, so the count was written when it was packed. */
+  private packedCommitCount(root: string, build: string): number | null {
+    try {
+      const stamp = JSON.parse(this.readText(join(root, BUILD_CAPABILITIES_FILE), CONFIG_MAX_BYTES)) as { build?: unknown; commitCount?: unknown } | null;
+      const count = stamp?.commitCount;
+      return stamp?.build === build && typeof count === "number" && Number.isSafeInteger(count) && count > 0 ? count : null;
+    } catch (error: unknown) {
+      this.options.onDiagnostic(`${BUILD_CAPABILITIES_FILE} could not be read: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
   }
 
   private async readConfigCheckout(directory: string, ownRoot: boolean): Promise<HarnessReading<HarnessRevision>> {
