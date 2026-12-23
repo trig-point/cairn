@@ -171,10 +171,15 @@ process.stdout.write(state + "\n");
 // TeamClaude's own documented example (docs/quota.md). Its default is off.
 const TEAMCLAUDE_QUOTA_PROBE_SECONDS = 300;
 // An absent field means nobody chose; any value, 0 included, is a person's choice.
+// Killing the Docker client leaves this running in the container, so it takes the limit and ends itself.
 const TEAMCLAUDE_QUOTA_PROBE_SCRIPT = String.raw`
-require("/app/src/config.js").atomicConfigUpdate((config) => {
-  if (!("quotaProbeSeconds" in config)) config.quotaProbeSeconds = ${TEAMCLAUDE_QUOTA_PROBE_SECONDS};
-});
+const limit = setTimeout(() => process.exit(1), Number(process.argv[1]));
+(async () => {
+  await require("/app/src/config.js").atomicConfigUpdate((config) => {
+    if (!("quotaProbeSeconds" in config)) config.quotaProbeSeconds = ${TEAMCLAUDE_QUOTA_PROBE_SECONDS};
+  });
+  clearTimeout(limit);
+})();
 `;
 const TEAMCLAUDE_LOGIN_ENTRYPOINT = "/usr/local/bin/docker-entrypoint.sh";
 const TEAMCLAUDE_CA_EXPORT_SCRIPT = String.raw`
@@ -829,11 +834,20 @@ async function provisionTeamClaude(inputs: ModelGatewayResourceInputs, preflight
 }
 
 async function enableTeamClaudeQuotaProbe(inputs: ModelGatewayResourceInputs, loginContainerId: string): Promise<void> {
-  const problem = await installWait(inputs, "turning on Claude usage refresh", inputs.clock ?? admissionClock,
-    () => runDiscardingOutput(inputs.adapter, ["exec", "--user", "1000:1000", loginContainerId,
-      "node", "-e", TEAMCLAUDE_QUOTA_PROBE_SCRIPT], inputs.signal));
-  inputs.signal?.throwIfAborted();
-  if (problem !== undefined) inputs.print("Idle Claude accounts won't refresh their usage.");
+  const clock = inputs.clock ?? admissionClock;
+  const budget = TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS;
+  try {
+    const result = await installWait(inputs, "turning on Claude usage refresh", clock,
+      () => withinGatewayReadiness(clock, clock.now() + budget,
+        stop => inputs.adapter.run(["exec", "--user", "1000:1000", loginContainerId,
+          "node", "-e", TEAMCLAUDE_QUOTA_PROBE_SCRIPT, String(budget)], "discard", stop), false, inputs.signal),
+      value => value.exitCode === 0);
+    if (result.exitCode === 0) return;
+  } catch (error) {
+    inputs.signal?.throwIfAborted();
+    if (isAbortError(error)) throw error;
+  }
+  inputs.print("Idle Claude accounts won't refresh their usage.");
 }
 
 function confirmCompanySetup(inputs: ModelGatewayResourceInputs): Promise<boolean> | boolean {
