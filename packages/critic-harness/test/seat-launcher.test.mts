@@ -1842,6 +1842,14 @@ else if (args[0] === "exec") {
   }
 });
 
+function missingSettings(launch: string, args: readonly string[]): string[] {
+  const given = (flag: string, value: string) => args.some((arg, at) => arg === flag && args[at + 1] === value);
+  return [
+    ...given("-c", "agents.enabled=false") ? [] : [`${launch}: helper agents are on`],
+    ...given("--disable", "goals") ? [] : [`${launch}: goals are on`],
+  ];
+}
+
 void test("a Codex review seat starts with helper agents and goals switched off", {
   skip: process.platform !== "darwin" && process.platform !== "linux",
 }, async context => {
@@ -1903,11 +1911,7 @@ else process.exitCode = 3;
     const kinds = launches.map(entry => entry.qualification ? "qualification" : "review");
     const expected = route === "gateway" ? ["qualification", "review"] : ["review"];
     if (kinds.join() !== expected.join()) failures.push(`${route}: launched ${kinds.join() || "nothing"}`);
-    for (const [index, { args }] of launches.entries()) {
-      const given = (flag: string, value: string) => args.some((arg, at) => arg === flag && args[at + 1] === value);
-      if (!given("-c", "agents.enabled=false")) failures.push(`${route} ${kinds[index]}: helper agents are on`);
-      if (!given("--disable", "goals")) failures.push(`${route} ${kinds[index]}: goals are on`);
-    }
+    failures.push(...launches.flatMap(({ args }, index) => missingSettings(`${route} ${kinds[index]}`, args)));
   }
   assert.ok(failures.length === 0, failures.join("; "));
 });
