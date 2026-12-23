@@ -224,7 +224,7 @@ const realHostCheck = (host: HostSandbox, answers: ReturnType<typeof setupAnswer
 async function recordGateway(host: HostSandbox, balancers: readonly ModelBalancerId[] | undefined): Promise<void> {
   const record = await json<object>(host.recordPath);
   const modelGateway = balancers === undefined ? undefined
-    : { balancers, publicCaPath: join(host.cairnState, "ca.pem"), resources: [{ kind: "volume", name: "teamclaude-data", created: true }] };
+    : { balancers, publicCaPath: join(host.cairnState, "gateway-ca"), resources: [{ kind: "volume", name: "teamclaude-data", created: true }] };
   await writeFile(host.recordPath, JSON.stringify({ ...record, modelGateway }));
 }
 

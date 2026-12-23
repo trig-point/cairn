@@ -45,7 +45,7 @@ export async function readSavedSetupAnswers(environment: ConfigEnvironment, plat
   try { return parseSetupAnswers(await readSetupDocument(resolveSetupAnswersPath(environment), platform), print); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
 }
-export type InstalledGateway = Readonly<{ machine: string; relayHostname: string }>;
+type InstalledGateway = Readonly<{ machine: string; relayHostname: string }>;
 /** Asks where the installed gateway is, for answers that chose none. */
 export type AskInstalledGateway = (answers: SetupAnswers, installed: InstalledGateway) => Promise<SetupAnswers>;
 /**
