@@ -18,7 +18,7 @@ import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
-import { roundStop, roundStopReason } from "../src/review-panel/round-stop.ts";
+import { roundStop, roundStopReason, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "../src/review-panel/run-state.ts";
@@ -1118,7 +1118,7 @@ function watchListProcess(context: TestContext, lose?: (child: EventEmitter) => 
 type Listing = { status: number; body: unknown; held?: (response: ServerResponse, sidecars: string) => void };
 type Launch = ReviewAdmission["launch"];
 /** What a test does to a round: a model request it holds open, or its own answer to a seat's launch. */
-type Disturbance = { heldModel?: () => void; seatLaunch?: (launch: Launch) => Launch };
+type Disturbance = { heldModel?: (response: ServerResponse, model: string) => void; seatLaunch?: (launch: Launch) => Launch };
 
 async function gatewayRound(context: TestContext, listing: Listing, include = "qwen3.8,glm-5.3",
   aroundListLaunch = <Result,>(start: () => Result): Result => start(), disturbance: Disturbance = {}) {
@@ -1136,7 +1136,7 @@ async function gatewayRound(context: TestContext, listing: Listing, include = "q
       const models = request.url === "/v1/models";
       const listed = request.method === "GET" && /^Bearer \S/u.test(request.headers.authorization ?? "");
       requests.push(models ? listed ? "list" : "bad list request" : (JSON.parse(body) as { model: string }).model);
-      if (!models && disturbance.heldModel) return void disturbance.heldModel();
+      if (!models && disturbance.heldModel) return void disturbance.heldModel(response, requests.at(-1)!);
       response.writeHead(models ? listing.status : 400, { "content-type": "application/json" });
       const answer = () => response.end(JSON.stringify(models ? listing.body : { error: "request-refused" }));
       if (!models || !listing.held) return void answer();
@@ -1247,7 +1247,7 @@ void test("a refused seat launch is named on its seat and as the stop of the oth
   const asked = Promise.withResolvers<void>();
   const data = ["glm-5.3", "qwen3.8-2.4t-a95b"].map(id => ({ id, object: "model" }));
   const round = await gatewayRound(context, { status: 200, body: { object: "list", data } }, "qwen3.8,glm-5.3,kimi-k3.1-pro", undefined, {
-    heldModel: asked.resolve,
+    heldModel: () => asked.resolve(),
     seatLaunch: launch => (...parameters) => parameters[4] !== "glm-gw" ? launch(...parameters)
       : asked.promise.then(() => { throw new Error("Review ownership unknown"); }),
   });
@@ -1258,21 +1258,84 @@ void test("a refused seat launch is named on its seat and as the stop of the oth
 
 void test("a seat process that fails unverified is named as the stop and keeps its own reason", posix, async context => {
   const asked = Promise.withResolvers<void>();
+  let roundSignal: AbortSignal | undefined;
+  let stoppedAtExit: boolean | undefined;
   watchListProcess(context, child => {
     void asked.promise.then(() => {
       child.emit("error", new Error("fixture"));
       context.mock.timers.tick(3000);
+      stoppedAtExit = roundSignal?.aborted;
       context.mock.timers.reset();
     });
   }, "/chat/completions");
   const round = await gatewayRound(context, emptyList, "qwen3.8", undefined, {
-    heldModel: asked.resolve,
+    heldModel: () => asked.resolve(),
     seatLaunch: launch => (id, signal, action, role, seat) => launch(id, signal, record => {
+      roundSignal = signal;
       context.mock.timers.enable({ apis: ["setTimeout"] });
       return action(record);
     }, role, seat),
   });
-  assertStopped(round, "Seat process failed for seat qwen3.8-gw: Seat route could not be reached", { "qwen3.8-gw": "Seat exit unverified" });
+  const stop = "Seat exit unverified for seat qwen3.8-gw";
+  assertStopped(round, stop, { "qwen3.8-gw": "Seat exit unverified" });
+  // The round's signal is what admission checks, so no request starts once it is aborted.
+  assert.equal(stoppedAtExit, true);
+});
+
+function reviewStream(model: string): string {
+  const review = "The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP";
+  return [
+    { model, choices: [{ index: 0, delta: { role: "assistant", content: review }, finish_reason: null }] },
+    { model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+    { model, choices: [], usage: { prompt_tokens: 5, completion_tokens: 3 } },
+  ].map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n";
+}
+
+void test("a seat whose request fails ends alone and the other seat still reviews", posix, async context => {
+  const round = await gatewayRound(context, emptyList, undefined, undefined, {
+    heldModel: (response, model) => {
+      if (model === "glm-5.3") return void response.destroy();
+      response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model));
+    },
+  });
+  assert.deepEqual(Object.fromEntries(round.seats), { "qwen3.8-gw": ["reviewed", ""], "glm-gw": ["unavailable", "Seat route unavailable"] });
+  assert.deepEqual([round.exitCode, round.stopReason, round.stopped], [0, undefined, []]);
+});
+
+void test("a seat launch that cannot be recorded stops the round", posix, async context => {
+  const round = await gatewayRound(context, emptyList, "qwen3.8", undefined, {
+    seatLaunch: launch => (id, signal, action, role, seat) => launch(id, signal,
+      () => action(() => { throw new Error("Review ownership unknown"); }), role, seat),
+  });
+  const stop = "Launch refused for seat qwen3.8-gw: Review ownership unknown";
+  assertStopped(round, stop, { "qwen3.8-gw": stop });
+});
+
+void test("a seat that stalls for the idle limit is retried and the round goes on", posix, async context => {
+  let launches = 0;
+  let asked = 0;
+  const round = await gatewayRound(context, emptyList, "qwen3.8", undefined, {
+    heldModel: (response, model) => {
+      if (asked++ > 0) return void response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model));
+      context.mock.timers.tick(5 * 60 * 1000);
+      context.mock.timers.reset();
+    },
+    seatLaunch: launch => (id, signal, action, role, seat) => launch(id, signal, record => {
+      if (launches++ === 0) context.mock.timers.enable({ apis: ["setTimeout"] });
+      return action(record);
+    }, role, seat),
+  });
+  assert.deepEqual(Object.fromEntries(round.seats), { "qwen3.8-gw": ["reviewed", ""] });
+  assert.deepEqual([launches, round.exitCode, round.stopped], [2, 0, []]);
+});
+
+void test("a Muse seat that another seat's stop ended names the stop", () => {
+  const signal = AbortSignal.abort(roundStop("Launch refused", { seat: "glm-gw", refused: true }));
+  for (const probe of ["version", "config"]) {
+    const outcome = { status: "unavailable", reason: `Muse ${probe} probe could not be admitted`, providerFinishReason: null } as const;
+    assert.equal(stoppedSeatOutcome(outcome, signal, "musewonder-1.0").status, "unavailable");
+    assert.deepEqual(stoppedSeatOutcome(outcome, signal, "musewonder-1.0"), { ...outcome, reason: "Round stopped: Launch refused for seat glm-gw" });
+  }
 });
 
 void test("a stop reason repeats Cairn's own error text and no other", () => {
