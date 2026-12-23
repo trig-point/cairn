@@ -12,7 +12,7 @@ import { SPAWN_PERSON_GATE_REASONS, isAgentRole, isLaneTicketKey, parseSpawnRela
 import { LOCAL_RESUME_BUDGET_MS, loadSpawnRelayKey, parseLocalResume, requestLocalResume, requestSpawnRelay, readVerifiedAgentProfile, readWritableDispatchRoster, roleForAgentName, type WritableDispatchRoster } from "@cairn/connector";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
-import { agentKindAcceptsEffort, isGroupLeader, supportedAgentKindFor, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
+import { agentKindAcceptsEffort, isGroupLeader, supportedAgentKindFor, UNRECORDED_LAUNCH_VALUE, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract/connect-retry";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { planeWaitLine, type PlaneConnection, type PlaneRetryOptions } from "./setup-plane-client.ts";
@@ -436,9 +436,9 @@ function warnRefusedStart(reply: Extract<SpawnRelayReply, { outcome: "refused" }
   return 1;
 }
 
-// The sidecar says "unrecorded" when neither the request nor a saved record named one.
+// The sidecar sends the unrecorded value when neither the request nor a saved record named one.
 function printLaunched({ model, effort }: Readonly<{ model?: string | undefined; effort?: string | undefined }>, print: (line: string) => void): void {
-  const named = (value: string | undefined) => value === undefined || value === "unrecorded" ? "machine default" : value;
+  const named = (value: string | undefined) => value === undefined || value === UNRECORDED_LAUNCH_VALUE ? "machine default" : value;
   if (model !== undefined) print(`model ${named(model)}, effort ${named(effort)}`);
 }
 

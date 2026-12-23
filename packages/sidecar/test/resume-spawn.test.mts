@@ -118,13 +118,15 @@ void test("a resume whose start reply is lost after herdr took it is still openi
 void test("a resume without options replies with the saved model and effort", async () => {
   await withHarness(() => true, async (harness) => {
     const handler = handlerFor(harness);
-    const first = spawned(await handler.handleClientMessage({ ...spawnMessage("claude", "pinned-run", ENDED_SESSION), model: "opus", effort: "high" }, REQUESTER));
+    const first = spawned(await handler.handleClientMessage({ ...spawnMessage("claude", "pinned-run"), model: "opus", effort: "high" }, REQUESTER));
+    const firstArgs = harness.world.startArgs[0] ?? [];
+    const session = firstArgs[firstArgs.indexOf("--session-id") + 1] ?? "";
     harness.world.exitAgent(first.paneId);
-    await until(() => !harness.consumer.getRoster().some((entry) => entry.message.sessionId === ENDED_SESSION), "the ended agent leaving the feed");
+    await until(() => !harness.consumer.getRoster().some((entry) => entry.message.sessionId === session), "the ended agent leaving the feed");
 
-    const resumed = spawned(await handler.handleClientMessage(spawnMessage("claude", "back-again", ENDED_SESSION), REQUESTER));
+    const resumed = spawned(await handler.handleClientMessage(spawnMessage("claude", "back-again", session), REQUESTER));
     assert.deepEqual([resumed.model, resumed.effort], ["opus", "high"]);
-    assert.deepEqual(harness.world.startArgs[1], ["--model", "opus", "--effort", "high", "--resume", ENDED_SESSION]);
+    assert.deepEqual(harness.world.startArgs[1], ["--model", "opus", "--effort", "high", "--resume", session]);
   });
 });
 

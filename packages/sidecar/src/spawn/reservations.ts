@@ -339,6 +339,10 @@ export class LaneReservations {
     return this.withLaunchStore(target.management, launches => launches.transaction(() => launches.insert(randomUUID(), target, record)));
   }
 
+  public describeLaunch(nodeId: string, paneId: string, record: AgentLaunchRecord): void {
+    this.withLaunchStore(false, launches => launches.describe(nodeId, paneId, record));
+  }
+
   public requireLaunchSlot(target: LaunchTarget): void {
     this.withLaunchStore(target.management, launches => launches.requireSlot(target));
   }

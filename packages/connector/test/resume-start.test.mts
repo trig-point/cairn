@@ -178,7 +178,6 @@ async function world(t: test.TestContext, options: Readonly<{
   geminiOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
 }> = {}) {
   let nowMs = 0;
-  let admitting = false;
   const directory = await mkdtemp(join(await realpath(tmpdir()), "cairn-resume-start-"));
   t.after(async () => await rm(directory, { recursive: true, force: true }));
   const rosterPath = join(directory, "dispatch-roster.json");
@@ -291,8 +290,8 @@ async function world(t: test.TestContext, options: Readonly<{
     maxBudgetMilliseconds: 600_000,
     maxOutstandingActions: 8,
     isCurrentLink: (candidate) => candidate === link,
-    // A Codex resume workspace needs an admitted link; an admitted agent.start would need a real pane shell.
-    ...(options.admitted === true ? { isAdmittedLink: () => admitting } : {}),
+    // Only the workspace create is admitted: an admitted agent.start would need a real pane shell.
+    ...(options.admitted === true ? { isAdmittedLink: () => frames.length === 0 } : {}),
     timer: () => () => undefined,
     ...(options.identities === "absent" ? {} : { identities }),
     ...(options.recordRoster === true ? { rosterMutation: {
@@ -305,7 +304,6 @@ async function world(t: test.TestContext, options: Readonly<{
     ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
   });
   const receive = (payload: Readonly<Record<string, unknown>>, requestId = "resume-1", action = "agent.start" as "agent.start" | "workspace.create") => {
-    admitting = action === "workspace.create";
     executor.receive({
       type: "connector.action.request",
       requestId,
@@ -793,6 +791,7 @@ void test("a gemini member upgrade resumes with its saved bypass, model and effo
     tuple: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: SESSION },
     launchPaneId: "w1:p1", launchTerminalId: "previous", launchId: KEPT_ID, launchProcess: priorProcess, permissionMode: "bypass",
     launchSettings: { model: "gemini-4-neon", effort: "high", permissionMode: "bypass" } }, []);
+  harness.daemon.cwd = harness.directory;
   const target = { ...restoreTarget(harness.directory), kind: "gemini", sessionId: SESSION,
     duringUpgrade: true, priorTerminalId: "previous", priorProcess } as const;
   assert.equal(await harness.resume(target, 0), undefined);
@@ -841,6 +840,7 @@ void test("a deploy restore refuses a changed pane before sending shell setup", 
 
 void test("a member upgrade refuses a resume without workspace trust", async (context) => {
   const harness = await world(context, { gatewayMember: "configured" });
+  harness.daemon.cwd = harness.directory;
   await assert.rejects(harness.resume({ ...restoreTarget(harness.directory), duringUpgrade: true }, 0), /not-authorized/u);
   assert.deepEqual(harness.daemon.starts, []);
 });
@@ -850,6 +850,7 @@ void test("a local Claude resume launches a conversation moved under its worktre
   const folder = join(harness.claudeHome, "projects", claudeProjectKey(`${harness.directory}-worktree`));
   await mkdir(folder, { recursive: true });
   await writeFile(join(folder, `${SESSION}.jsonl`), `${JSON.stringify({ type: "user", sessionId: SESSION, cwd: harness.directory })}\n`);
+  harness.daemon.cwd = harness.directory;
   harness.receive(resumePayload("claude", { workingDirectory: harness.directory }));
   await harness.replied();
   assert.equal(harness.reply().reason?.code, "session-not-found", "a remote start keeps the direct lookup");
@@ -888,6 +889,7 @@ void test("a deploy restore distinguishes a gateway outage from missing configur
 
 void test("a Gemini restore reports missing gateway configuration", async context => {
   const harness = await world(context, { gatewayMember: "missing", geminiGateway: true });
+  harness.daemon.cwd = harness.directory;
   await assert.rejects(harness.resume({ ...restoreTarget(harness.directory), kind: "gemini", sessionId: SESSION }, 0),
     { message: "Gemini gateway route missing or invalid" });
   assert.deepEqual(harness.daemon.starts, []);
@@ -1457,6 +1459,7 @@ void test("Gemini resumes a conversation with the agy bypass flag", async (conte
 
 void test("gemini resume reads a daemon-returned agy antigravity_cli agent_session", async (context) => {
   const harness = await world(context, { gatewayMember: "configured" });
+  harness.daemon.cwd = harness.directory;
   harness.daemon.startAgentSession = { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: SESSION };
   await harness.resume({
     type: "session.resume", kind: "gemini", name: "resume-agy", cwd: harness.directory,
@@ -1511,7 +1514,7 @@ const savedLaunch = { model: "gpt-saved", effort: "low", permissionMode: "defaul
 
 async function resumeSaved(context: test.TestContext, saved: AgentIdentityRecord["launchSettings"],
   extra: Readonly<Record<string, unknown>> = {}, pane: "created-for-resume" | "existing" = "created-for-resume") {
-  const harness = await world(context, { admitted: true, trustWorkspace: true, platform: "linux" });
+  const harness = await world(context, { ...(pane === "existing" ? {} : { admitted: true }), trustWorkspace: true, platform: "linux" });
   await recordAgentIdentity(harness.path, keptIdentity("codex", { ...previousPane,
     ...(saved === undefined ? {} : { launchId: "launch-old", launchSettings: saved }) }), []);
   if (pane === "created-for-resume") {
@@ -1548,4 +1551,42 @@ void test("a Codex resume in a new pane with no model is refused, and a pane tha
   assert.equal(given.reply.outcome, "ok", given.harness.diagnostics.join("\n"));
   const existing = await resumeSaved(context, undefined, {}, "existing");
   assert.equal(existing.reply.outcome, "ok", existing.harness.diagnostics.join("\n"));
+});
+
+void test("a lane resume into a pane an earlier resume left behind is not refused", async (context) => {
+  const harness = await world(context, { admitted: true, gatewayMember: "configured", platform: "linux" });
+  harness.daemon.cwd = harness.directory;
+  harness.receive({ label: "lane", workingDirectory: harness.directory, profile: null, resumeSessionId: THREAD }, "create-1", "workspace.create");
+  await harness.replied();
+  await harness.resume(restoreTarget(harness.directory), 0);
+  assert.equal(harness.daemon.starts.length, 1);
+});
+
+void test("a member upgrade over a record saved without a terminal takes the running process's settings", async (context) => {
+  const harness = await world(context, { trustWorkspace: true, gatewayMember: "configured", platform: "linux" });
+  await recordAgentIdentity(harness.path, keptIdentity("claude", { launchSettings: savedLaunch }), []);
+  harness.daemon.cwd = harness.directory;
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, duringUpgrade: true, priorTerminalId: "previous",
+    legacySettings: { model: "gpt-running", effort: "high", permissionMode: "default" } }, 0);
+  const args = JSON.stringify(harness.daemon.starts[0]?.args);
+  assert.ok(args.includes('"--model","gpt-running"') && args.includes('"--effort","high"'), args);
+});
+
+void test("a Gemini resume names the model and effort that start when the model name carries an effort", async (context) => {
+  for (const row of [
+    { saved: undefined, given: { model: "gemini-4-neon-high" }, effort: "high" },
+    { saved: "gemini-4-neon-high", given: { effort: "low" }, effort: "low" },
+    { saved: undefined, given: { model: "gemini-4-neon", effort: "medium" }, effort: "medium" },
+  ] as const) {
+    const harness = await world(context);
+    await recordAgentIdentity(harness.path, { cairnAgentId: KEPT_ID, herdrSession: "default", agentKind: "gemini",
+      tuple: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: SESSION },
+      ...(row.saved === undefined ? {} : { launchSettings: { model: row.saved, permissionMode: "default" } }) }, []);
+    harness.receive(resumePayload("gemini", row.given));
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+    assert.ok(JSON.stringify(harness.daemon.starts[0]?.args).includes(`"--model","gemini-4-neon-${row.effort}"`), JSON.stringify(harness.daemon.starts[0]?.args));
+    const launch = (await harness.records())[0]?.launchSettings;
+    for (const named of [harness.reply().result, launch]) assert.deepEqual([named?.model, named?.effort], ["gemini-4-neon", row.effort]);
+  }
 });

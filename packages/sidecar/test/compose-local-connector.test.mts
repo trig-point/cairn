@@ -1878,7 +1878,7 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
         await waitForCondition(() => [parentName, selectedName].every(name => browser.messages.some(message =>
           message.type === "agent.state" && (message.agentName ?? message.name) === name)), "relay parent and leader");
         const launch = { relay: 1, name: "relay-proof-lane", kind: "codex", workingDirectory: ".", keepOpen: false, parentName: selectedName,
-          firstPrompt: "Relay proof brief", resumeSessionId: sessionId } as const;
+          firstPrompt: "Relay proof brief", resumeSessionId: sessionId, model: "gpt-resumed" } as const;
         if (mode === "unmanaged") {
           assert.partialDeepStrictEqual(await send({ ...launch, nodeId: LOCAL_NODE_ID }), { outcome: "started" });
         } else {
@@ -2011,7 +2011,7 @@ void test("managed resume recovery waits for a matching provider session across 
     const confirmation = { nodeId: LOCAL_NODE_ID, startId, kind: "codex", route };
     const send = (requestId: string, confirm = false, logicalId = startId) => browser.socket.send(JSON.stringify({ type: "agent.spawn.managed", requestId,
       placement: { version: "1", mode: "explicit", nodeId: LOCAL_NODE_ID, startId: logicalId, ...(confirm ? { confirmation } : {}) },
-      name: "orch-resumed-conversation", kind: "codex", resumeSessionId: sessionId, workingDirectory: ".", parentAgentId: null }));
+      name: "orch-resumed-conversation", kind: "codex", model: "gpt-resumed", resumeSessionId: sessionId, workingDirectory: ".", parentAgentId: null }));
     const reply = async (id: string, logicalId?: string) => {
       send(id, false, logicalId);
       await waitForCondition(() => browser.messages.some(frame => settlesSpawn(frame, id)), id);

@@ -1,6 +1,7 @@
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
-import { agentKindAcceptsEffort, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
+import { type AgentEffortLevel, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import { normalizeRepositoryKey } from "@cairn/contract";
+import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
 import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
@@ -3532,7 +3533,7 @@ export class ActionExecutor {
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
       : { kind: "claude" as const, sessionId: held.sessionId };
     // After the Claude workspace check above, which compares what was sent with what was verified.
-    request = entry.request = await this.withSavedLaunch(request, resume, newResumePane);
+    request = entry.request = await this.withSavedLaunch(request, resume, { newResumePane, local, pinned });
     const launchFlags = buildLaunchFlags(request.payload);
     if (!launchFlags.accepted) throw new ActionRefusalError("invalid-payload", launchFlags.reason);
     await this.placeRole(entry, request.payload, resume);
@@ -3648,7 +3649,7 @@ export class ActionExecutor {
     const stored = await identities?.read();
     const matches = stored?.kind === "ok" && target.priorTerminalId !== undefined ? sessionRecords(stored.records, target) : [];
     const record = matches.length === 1 ? matches[0] : undefined;
-    if (record?.launchSettings !== undefined) {
+    if (record?.launchSettings !== undefined && record.launchTerminalId !== undefined) {
       if (record.herdrSession === identities?.herdrSession && record.launchPaneId === target.paneId
         && record.launchTerminalId === target.priorTerminalId && record.launchId !== undefined) {
         local.priorLaunch = record;
@@ -3675,21 +3676,19 @@ export class ActionExecutor {
 
   /** Each of model and effort: the one sent, else the one saved for this conversation. */
   private async withSavedLaunch(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
-    resume: ResumeTarget | undefined, newResumePane: boolean): Promise<Extract<ConnectorActionRequestFrame, { action: "agent.start" }>> {
+    resume: ResumeTarget | undefined, start: Readonly<{ newResumePane: boolean; local: unknown; pinned: CheckedCodexLaunch | undefined }>,
+  ): Promise<Extract<ConnectorActionRequestFrame, { action: "agent.start" }>> {
     if (resume === undefined) return request;
     const stored = await this.identities?.read();
     if (stored?.kind === "unreadable") this.onDiagnostic(`Saved model unreadable for ${resume.kind} session ${resume.sessionId}.`);
     const saved = stored?.kind === "ok" ? sessionRecords(stored.records, resume)[0]?.launchSettings : undefined;
-    const model = request.payload.model ?? saved?.model;
-    // A gemini model can end in its own effort level, which a saved effort must not contradict.
-    const effortInModel = resume.kind === "gemini" && request.payload.model !== undefined
-      && agentKindAcceptsEffort("gemini", request.payload.model.slice(request.payload.model.lastIndexOf("-") + 1));
-    const effort = request.payload.effort ?? (effortInModel ? undefined : saved?.effort);
-    // Only a pane made for this resume: an upgrade or a permission-mode switch would be left without its agent.
-    if (newResumePane && resume.kind === "codex" && model === undefined) {
+    const launched = resumedModelAndEffort(resume.kind, request.payload, saved);
+    // Only a pane made for this resume has no agent to lose; a pinned session's flags are fixed by its pin.
+    const refusable = start.newResumePane && start.local === undefined && start.pinned?.launch.resumeFlags === undefined;
+    if (refusable && resume.kind === "codex" && launched.model === undefined) {
       throw new ActionRefusalError("resume-model-unknown", "No saved model for this Codex session. Give a model.");
     }
-    return { ...request, payload: { ...request.payload, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) } };
+    return { ...request, payload: { ...request.payload, ...launched } };
   }
 
   /** A wire role wins; a resume with none takes its saved role, and an unknown one uses the name rule. */
@@ -3785,7 +3784,7 @@ export class ActionExecutor {
       identity = await this.prepareResumeIdentity(entry, { kind: "claude", sessionId: held.sessionId }, github);
       const cairnAgentId = verifiedCairnAgentId(request.payload, identity);
       const repo = githubRepoForLaunch(github);
-      const baseResult = { agentId: held.terminalId, paneId, ...identity.result, ...repositoryField(repo) };
+      const baseResult = { agentId: held.terminalId, paneId, ...identity.result, ...repositoryField(repo), ...resumedLaunchReply(request.payload) };
       let trustSeeded: TrustSeedOutcome | undefined;
       const result = (sessionId: string | null) => ({
         ...baseResult, sessionId, ...(trustSeeded === undefined ? {} : { trustSeeded }),
@@ -6442,6 +6441,19 @@ function managedSessionId(payload: Extract<ConnectorActionRequestFrame, { action
 function sessionRecords(records: readonly AgentIdentityRecord[], target: ResumeTarget): AgentIdentityRecord[] {
   return records.filter(record => record.agentKind === target.kind && record.tuple.agent === herdrAgentKindFor(target.kind)
     && record.tuple.kind === "id" && record.tuple.source === herdrSessionSourceFor(target.kind) && record.tuple.value === target.sessionId);
+}
+
+function resumedModelAndEffort(kind: ResumeTarget["kind"], sent: Readonly<{ model?: string; effort?: AgentEffortLevel }>,
+  saved: SavedLaunchSettings | undefined): { model?: string; effort?: AgentEffortLevel } {
+  let model = sent.model ?? saved?.model;
+  let effort = sent.effort ?? saved?.effort;
+  if (kind === "gemini") {
+    // A gemini name can carry its effort, which must not contradict the effort that starts.
+    const named = parseGeminiModelAndEffort(model);
+    effort = sent.effort ?? (sent.model === undefined ? saved?.effort : named.effort ?? saved?.effort) ?? named.effort;
+    if (effort !== undefined) model = named.model ?? model;
+  }
+  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
 }
 
 function resumedLaunchReply({ resumeSessionId, model, effort }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]):
