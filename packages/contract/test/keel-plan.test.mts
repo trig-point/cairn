@@ -52,6 +52,16 @@ await test("a task is released only when its whole prerequisite chain is finishe
   }
 });
 
+await test("CAI-6069: an open task that waits for an event is not ready, with or without a ticket, and keeps its state, wave and path", () => {
+  const members: KeelMember[] = [{ identifier: "CAI-12", category: "unstarted" }, { identifier: "CAI-13", category: "completed" }];
+  const free = [task("1.1"), task("1.2", [], "CAI-12"), task("1.3", [], "CAI-13"), task("1.4", ["1.3"])];
+  const held = free.map((entry) => (entry.task === "1.4" ? entry : { ...entry, waitsFor: "three green nights" }));
+  const plan = planKeel(held, members);
+  assert.deepEqual(plan.ready, ["1.4"], "a finished task's own wait holds nothing back");
+  assert.deepEqual({ ...plan, ready: [] }, { ...planKeel(free, members), ready: [] });
+  assert.deepEqual(planKeel(free, members).ready, ["1.1", "1.2", "1.4"]);
+});
+
 await test("a task with more dependencies than Math.max takes as arguments still plans", () => {
   const wide = Array.from({ length: 200_000 }, (_, index) => task(`2.${index + 1}`));
   const plan = planKeel([...wide, task("3.1", wide.map((entry) => entry.task))], null);
@@ -81,6 +91,13 @@ await test("a wave splits into parts of at most the free-lane count, blockers of
   ] as const) {
     assert.deepEqual(lettersOf(tasks, freeLanes), expected, name);
   }
+});
+
+await test("CAI-6069: a task that waits for an event takes no lane and no part, and what it depends on still goes first", () => {
+  const waitsFor = "three green nights";
+  const tasks = [node("1.1", 1), node("1.2", 1), { ...node("1.3", 1, "waiting"), waitsFor }, { ...node("2.1", 2, "waiting", ["1.2"]), waitsFor }];
+  assert.deepEqual(lettersOf(tasks, 2), {}, "two startable tasks fit two lanes");
+  assert.deepEqual(lettersOf(tasks, 1), { "1.2": "A", "1.1": "B" });
 });
 
 await test("part letters are bijective past Z: AA follows Z and BA follows AZ", () => {

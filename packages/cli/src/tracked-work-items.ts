@@ -81,6 +81,8 @@ function orchestratorText({ namedOrchestrator: named, orchestrator }: RailEntry)
 function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: SummaryDetail): string[] {
   const members = (detail.members ?? []).map(member =>
     `  ${printable(member.identifier)}  ${printable(member.workflowStateName)}  ${member.stage}  ${printable(member.title)}`);
+  const waits = (detail.keel?.tasks ?? []).flatMap(({ task, state, waitsFor }) =>
+    (state === "waiting" && waitsFor !== undefined ? [`Task ${printable(task)}  Waits for: ${printable(waitsFor)}`] : []));
   return [
     `${entry.itemId}  ${statusText(entry.status)}`,
     `${nameOf(entry)} (${printable(entry.tier)})`,
@@ -88,6 +90,7 @@ function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: Summar
     ...(detail.noAccess ?? []).map(owner => `No access to ${printable(owner)} on GitHub`),
     `Orchestrator: ${orchestratorText(entry)}`,
     ...(detail.nextStep === null ? [] : [`Next: ${printable(detail.nextStep.identifier)}`]),
+    ...waits,
     ...(detail.members === null ? ["Members: not read yet"] : [`Members shown: ${detail.members.length}`, ...members]),
     ...(detail.completed === null ? [] : [`Completed: ${detail.completed.count}`]),
     ...(detail.pullRequests === null ? [] : [`Pull requests: ${detail.pullRequests.distinct}`]),

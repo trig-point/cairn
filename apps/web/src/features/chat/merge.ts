@@ -1,6 +1,6 @@
-import type { TranscriptPageMessage } from "@cairn/contract";
+import type { TranscriptItem } from "@cairn/chat-view/chatTypes";
 
-export type TranscriptItem = TranscriptPageMessage["items"][number];
+export type { TranscriptItem };
 
 /**
  * Every page merged so far for one session, kept as parts that each merge the same way in any

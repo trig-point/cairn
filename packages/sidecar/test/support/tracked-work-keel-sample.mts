@@ -3,12 +3,12 @@ import type { KeelSource, StoredSnapshot } from "@cairn/contract/tracked-work";
 export const KEEL_SOURCE: KeelSource = { repository: "trig-point/cairn", changeId: "tracked-work-items" };
 export const KEEL_EXPRESSION = `HEAD:openspec/changes/${KEEL_SOURCE.changeId}/tasks.md`;
 
-type Row = Readonly<{ task: string; ticket: string | null; dependsOn?: readonly string[]; checked?: boolean }>;
+type Row = Readonly<{ task: string; ticket: string | null; dependsOn?: readonly string[]; checked?: boolean; waitsFor?: string }>;
 
 /** A tasks.md with one `json keel` block, as the keel reader accepts it. */
 export function tasksFile(rows: readonly Row[], extra = ""): string {
   const lines = rows.map(({ task, checked }) => `- [${checked === true ? "x" : " "}] ${task} Task ${task}`);
-  const block = { version: 1, tasks: rows.map(({ task, ticket, dependsOn }) => ({ task, ticket, noPr: null, dependsOn: dependsOn ?? [], complexity: "standard", gate: null })) };
+  const block = { version: 1, tasks: rows.map(({ task, ticket, dependsOn, waitsFor }) => ({ task, ticket, noPr: null, dependsOn: dependsOn ?? [], complexity: "standard", gate: null, waitsFor })) };
   return ["# Tasks", "", "## 1. Build", "", ...lines, "", extra, "## Keel", "", "```json keel", JSON.stringify(block, null, 2), "```", ""].join("\n");
 }
 

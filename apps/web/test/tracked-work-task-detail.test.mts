@@ -150,3 +150,10 @@ void test("CAI-5462: a keel task, an outside ticket and a completed-slice ticket
   assert.equal(taskDetail(detail, { kind: "task", task: "9.8" })?.history, null);
   assert.doesNotMatch(body("9.8"), />History</u);
 });
+
+void test("CAI-6069: the panel shows the event a task waits for, and no such field without one", () => {
+  const keel = { ...detail.keel!, tasks: detail.keel!.tasks.map((task) => (task.task === "1.1" ? { ...task, waitsFor: "three green nights" } : task)) };
+  const view = taskDetail({ ...detail, keel }, { kind: "task", task: "1.1" }) ?? assert.fail("no task 1.1");
+  assert.match(renderToStaticMarkup(createElement(TaskDetailBody, { view })), /<dt[^>]*>Waits for<\/dt><dd[^>]*>three green nights<\/dd>/u);
+  assert.doesNotMatch(body("1.1"), /Waits for/u);
+});

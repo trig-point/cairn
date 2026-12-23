@@ -24,7 +24,7 @@ import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
 import { startTrackedWork, TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { busyStoreSetup, holdReadTransaction } from "./support/tracked-work-busy-store.mts";
-import { blob, KEEL_EXPRESSION, KEEL_SNAPSHOT, KEEL_SOURCE, keelReply } from "./support/tracked-work-keel-sample.mts";
+import { blob, KEEL_EXPRESSION, KEEL_SNAPSHOT, KEEL_SOURCE, keelReply, tasksFile } from "./support/tracked-work-keel-sample.mts";
 import { PROJECT_UUID, fakeLinear, issue, move, type Call, type Source } from "./tracked-work-linear-fake.mts";
 
 const directory = mkdtempSync(join(tmpdir(), "tracked-work-refresh-"));
@@ -48,8 +48,8 @@ const storePath = () => join(directory, `store-${stores += 1}.sqlite`);
 const OPENED = { stores: openedStores, holders: openedHolders };
 const BUSY_READ = { project: { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked-work" }, readAt: NOW.toISOString() };
 
-function openStore(): TrackedWorkStore {
-  const opened = TrackedWorkStore.open(storePath());
+function openStore(path = storePath()): TrackedWorkStore {
+  const opened = TrackedWorkStore.open(path);
   assert.equal(opened.kind, "opened");
   if (opened.kind !== "opened") return assert.fail();
   openedStores.push(opened.store);
@@ -503,10 +503,10 @@ const present = ({ id, completedAt, category }: Linked) => ({ issueRef: { connec
   blockedBy: [] as never[], sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void } = {}) {
+function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
-  const store = busy?.store ?? openStore();
+  const store = busy?.store ?? openStore(options.path);
   const itemId = register(store);
   if (options.keelSource !== undefined) assert.equal(store.updateInputs(itemId, 1, { keelSource: options.keelSource }).kind, "updated");
   const itemIds = [itemId];
@@ -994,6 +994,27 @@ void test("CAI-5426: a keel source is read on each membership interval, a failed
   assert.ok("latest" in failedKeel);
   assert.deepEqual([failedKeel.latest.failure, failedKeel.confirmed?.snapshot, shown()], ["keel-truncated", KEEL_SNAPSHOT, KEEL_SNAPSHOT.tasks.length]);
   assert.equal(page(itemId).sources.github.state, "partial");
+});
+
+void test("CAI-6069: a wait in tasks.md reaches the page through the store and a reopen, and goes with the next read that has none", async () => {
+  const path = storePath();
+  const file = (waitsFor?: string) => () => Response.json(keelReply(blob(tasksFile([{ task: "1.1", ticket: null, ...(waitsFor === undefined ? {} : { waitsFor }) }]))));
+  const shown = ({ page }: Pick<ReturnType<typeof mergeSetup>, "page">) => {
+    const { selection } = page();
+    const [task] = (selection.kind === "project" ? selection.detail.keel?.tasks : undefined) ?? assert.fail("no keel on the page");
+    return [task?.state, task?.waitsFor];
+  };
+  const first = mergeSetup({ path, linkedKeel: KEEL_SOURCE });
+  first.keel.reply = file("three green nights");
+  await first.poll(0);
+  assert.deepEqual(shown(first), ["waiting", "three green nights"]);
+  openedStores.splice(openedStores.indexOf(first.store), 1);
+  first.store.close();
+  const reopened = mergeSetup({ path, linkedKeel: KEEL_SOURCE });
+  assert.deepEqual(shown(reopened), ["waiting", "three green nights"]);
+  reopened.keel.reply = file();
+  await reopened.poll(60);
+  assert.deepEqual(shown(reopened), ["ready", undefined]);
 });
 
 void test("a project tracked with no typed source records the repository its read links, once and again when it changes", async () => {
