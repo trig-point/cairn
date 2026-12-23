@@ -116,7 +116,7 @@ void test("a start with no role exports the role its name implies, directors inc
     ["fix-login", undefined, "lane"],
     ["cairn-director", "lane", "lane"],
   ] as const;
-  assert.deepEqual(starts.map(([name, agentRole]) => [name, agentRole, ...Object.values(agentStartEnvironment({ kind: "claude", name, agentRole }))]),
+  assert.deepEqual(starts.map(([name, agentRole]) => [name, agentRole, ...Object.values(agentStartEnvironment({ name, agentRole }))]),
     starts.map(start => [...start, undefined]));
 });
 
