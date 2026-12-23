@@ -7,7 +7,7 @@ import test from "node:test";
 import { FeedConsumer, type RawAgentSnapshot } from "../src/feed/index.ts";
 import { TurnCheckpointStore } from "../src/feed/turn-checkpoint.ts";
 import { TURN_CHECKPOINT_MAX_AGE_MS } from "../src/feed/turn-completions.ts";
-import { LaneFinishedNotices, PARENT_WAIT_MS, REPEAT_NOTICE_MS, SHELL_HOLD_MS } from "../src/router/lane-finished-notices.ts";
+import { LaneFinishedNotices, PARENT_WAIT_MS, SHELL_HOLD_MS } from "../src/router/lane-finished-notices.ts";
 import type { NoticeReceipts, ReportAttemptListener, ReportOutcome } from "../src/router/report-prompts.ts";
 import { agentList, paneClosed, rawAgent, ScriptedFeedSource } from "./feed-question-harness.mts";
 import { SteppedClock } from "./spawn-stages-harness.mts";
@@ -35,8 +35,8 @@ type Step = Partial<Pick<RawAgentSnapshot, "agent_status" | "completion_seq" | "
 type Checkpoint = Readonly<{ path: string; wall: { ms: number }; logs: string[] }>;
 
 /** A real FeedConsumer over scripted daemon lists, a stepped clock, and a report queue that records notices. */
-function world({ parentListed = true, parentRole = "orchestrator", settleNotices = true, timersFire = true, checkpoint, subscribed = true }:
-  { parentListed?: boolean; parentRole?: "orchestrator" | "director"; settleNotices?: boolean; timersFire?: boolean; checkpoint?: Checkpoint; subscribed?: boolean } = {}) {
+function world({ parentListed = true, parentRole = "orchestrator", settleNotices = true, checkpoint, subscribed = true, reopens = true }:
+  { parentListed?: boolean; parentRole?: "orchestrator" | "director"; settleNotices?: boolean; checkpoint?: Checkpoint; subscribed?: boolean; reopens?: boolean } = {}) {
   const laneSource = new ScriptedFeedSource(LANE_NODE);
   const parentSource = new ScriptedFeedSource(PARENT_NODE);
   let listAt = START;
@@ -45,38 +45,40 @@ function world({ parentListed = true, parentRole = "orchestrator", settleNotices
   const consumer = new FeedConsumer([laneSource, parentSource], { heartbeatSilenceMs: 3_600_000, now: () => listAt,
     ...(store === undefined ? {} : { turnCheckpoint: store }) });
   const clock = new SteppedClock();
-  let armed = 0;
-  const timer: typeof clock.timer = (callback, delay) => {
-    armed += 1;
-    let pending = true;
-    const end = () => { if (pending) { pending = false; armed -= 1; } };
-    const cancel = timersFire ? clock.timer(() => { end(); callback(); }, delay) : () => undefined;
-    return () => { end(); cancel(); };
-  };
   const sent: { text: string; to: string; receipts: NoticeReceipts | undefined }[] = [];
   let attempts: ReportAttemptListener | undefined;
   const subscribe = (): LaneFinishedNotices => new LaneFinishedNotices({
-    feed: consumer, now: () => new Date(Date.parse(START) + clock.nowMs), timer,
+    feed: consumer, now: () => new Date(Date.parse(START) + clock.nowMs), timer: clock.timer,
     reports: {
       onReportAttempts: (listener) => { attempts = listener; return () => { attempts = undefined; }; },
       submitNotice: (target, text, receipts) => {
         assert.match(target.sessionId, /^session-orch/u);
         sent.push({ text, to: target.sessionId, receipts });
+        // A message after each notice keeps the lane owed, so a finish counted twice still shows.
+        if (reopens) message("written");
         if (settleNotices) { receipts?.written(); receipts?.settled("written"); }
       },
     },
   });
+  let attemptCount = 0;
+  /** A message sent through Cairn to the lane: queued, then settled as the report queue saw it end. */
+  const message = (outcome: ReportOutcome | "pending" = "written"): string => {
+    attemptCount += 1;
+    const attemptId = `attempt-${attemptCount}`;
+    attempts?.queued({ attemptId, sendId: attemptId, senderNodeId: PARENT_NODE, sender: undefined, completionHeadline: undefined,
+      target: { nodeId: LANE_NODE, sessionId: "session-lane", occurrenceId: undefined } });
+    if (outcome !== "pending") attempts?.settled(attemptId, outcome, false);
+    return attemptId;
+  };
   let notices: LaneFinishedNotices | undefined = subscribed ? subscribe() : undefined;
   laneSource.open(1);
   parentSource.open(1);
   if (parentListed) parentSource.emit(agentList([{ ...orchestrator, role: parentRole }]));
-  let attemptCount = 0;
   return {
     consumer, clock, laneSource, parentSource, sent,
     get notices(): LaneFinishedNotices { assert.ok(notices !== undefined, "the notices are subscribed"); return notices; },
     subscribe() { notices = subscribe(); },
     texts: () => sent.map(({ text }) => text),
-    armedTimers: () => armed,
     indexedAttempts: () => (notices as unknown as { attempts: Map<string, unknown> }).attempts.size,
     list(step: Step, extra: Partial<RawAgentSnapshot> = {}, fresh?: false, others: readonly RawAgentSnapshot[] = []) {
       const { at, ...fields } = step;
@@ -93,6 +95,7 @@ function world({ parentListed = true, parentRole = "orchestrator", settleNotices
         completionHeadline: completionSendId === undefined ? undefined : "DONE" });
       return attemptId;
     },
+    message,
     settle(attemptId: string, outcome: ReportOutcome, closing = false) { attempts?.settled(attemptId, outcome, closing); },
     /** Compose's shutdown order: the checkpoint freezes, the notices close, then the consumer and the store. */
     close() { consumer.freezeTurnCheckpoint(); notices?.close(); consumer.close(); store?.close(); },
@@ -104,13 +107,13 @@ const step = (row: Extract<Row, { status: unknown }>): Step => ({ at: row.at, ag
 const turn = (completion: number, at?: string): Step => ({ agent_status: "done", completion_seq: completion, state_change_seq: completion, ...(at === undefined ? {} : { at }) });
 const busy: Step = { agent_status: "working", state_change_seq: 1 };
 
-/** Replays a recorded trace, stepping past the repeat window between lists so every finish is its own notice. */
+/** Replays a recorded trace; the harness reopens after each notice, so every finish is its own. */
 function replay(rows: readonly Row[], extra: Partial<RawAgentSnapshot> = {}): string[] {
   const live = world();
   try {
     for (const row of rows) {
       if ("status_event" in row) live.statusEvent(row.status_event);
-      else { live.list(step(row), extra); live.clock.advance(REPEAT_NOTICE_MS + 1); }
+      else { live.list(step(row), extra); }
     }
     return live.texts().map(text => /at (?:[A-Z][a-z]{2} \d+, )?(\d+:\d+ [AP]M) ET/u.exec(text)?.[1] ?? text);
   } finally {
@@ -214,7 +217,6 @@ void test("a turn finished by completion_seq is not finished again by an idle af
   const live = world();
   try {
     live.list(busy); live.list(turn(10));
-    live.clock.advance(REPEAT_NOTICE_MS + 1);
     live.laneSource.close("daemon replaced"); live.laneSource.open(2);
     live.list({ agent_status: "idle", state_change_seq: 11 });
     assert.equal(live.texts().length, 1);
@@ -228,10 +230,8 @@ void test("on Herdr 0.9.1 working or blocked then done with a higher state seque
   try {
     for (const row of TRACES.hostMac ?? []) if (!("status_event" in row)) live.list({ at: row.at, agent_status: row.status, state_change_seq: row.state_change_seq });
     fallback("working", 100); fallback("done", 101);
-    live.clock.advance(REPEAT_NOTICE_MS + 1);
     fallback("blocked", 102); fallback("idle", 103);
     fallback("blocked", 104); fallback("done", 105);
-    live.clock.advance(REPEAT_NOTICE_MS + 1);
     live.statusEvent("working");
     fallback("done", 105);
     assert.equal(live.texts().length, 2);
@@ -240,14 +240,90 @@ void test("on Herdr 0.9.1 working or blocked then done with a higher state seque
   } finally { live.close(); }
 });
 
+const moved = { parent_name: "agent-orch-2" };
+const inShell: Partial<RawAgentSnapshot> = { claude_session_status: "shell" };
+
+void test("the parent is told of an unreported lane once, in every order of turns, reports, messages and notices", () => {
+  type Script = Readonly<{
+    live: World;
+    /** One more turn of the lane, finished. */
+    ends: (extra?: Partial<RawAgentSnapshot>) => void;
+    notice: (index: number, outcome: ReportOutcome) => void;
+    /** Records how many notices went out so far. */
+    count: () => void;
+  }>;
+  const cases: [string, (script: Script) => void, number[]][] = [
+    ["a message after a finish that waited on a pending notice", ({ live, ends, notice, count }) => {
+      ends(); ends(); live.message(); notice(0, "written"); count();
+    }, [1]],
+    ["a refused notice with a newer finish waiting", ({ ends, notice, count }) => {
+      ends(); ends(); count(); notice(0, "not-written"); count();
+    }, [1, 2]],
+    ["a notice possibly written", ({ ends, notice, count }) => {
+      ends(); notice(0, "possibly-written"); count(); ends(); count();
+    }, [1, 2]],
+    ["another parent, then the first one again", ({ live, ends, notice, count }) => {
+      live.parentSource.emit(agentList([orchestrator, rawAgent("orch-2", { role: "orchestrator" })]));
+      ends(); notice(0, "written"); ends(moved); count(); notice(1, "written"); ends(); count();
+    }, [2, 3]],
+    ["a parent change after a reported turn", ({ live, ends, count }) => {
+      live.parentSource.emit(agentList([orchestrator, rawAgent("orch-2", { role: "orchestrator" })]));
+      live.settle(live.report(), "written"); ends(); live.list({}, { ...turn(2), ...moved }); count();
+    }, [0]],
+    ["a report pending at a finish with a shell fails", ({ live, ends, count }) => {
+      const report = live.report(); ends(inShell); live.settle(report, "not-written"); count(); live.clock.advance(SHELL_HOLD_MS); count();
+    }, [0, 1]],
+    ["a report of an earlier turn pending, then written", ({ live, ends, count }) => {
+      const report = live.report(); ends(); ends(); count(); live.settle(report, "written"); ends(); count();
+    }, [0, 0]],
+    ["a report of an earlier turn pending, then refused while a newer finish waits on a shell", ({ live, ends, count }) => {
+      const report = live.report(); ends(); ends(inShell); live.settle(report, "not-written"); count(); live.clock.advance(SHELL_HOLD_MS); count();
+    }, [0, 1]],
+    ["a refused notice, then another turn", ({ ends, notice, count }) => {
+      ends(); notice(0, "not-written"); count(); ends(); count();
+    }, [1, 2]],
+    ["an older report fails after a later message", ({ live, ends, count }) => {
+      const report = live.report(); ends(); live.message(); live.settle(report, "not-written"); count();
+    }, [0]],
+    ["a message queued before a report and written after it", ({ live, ends, count }) => {
+      const message = live.message("pending"); const report = live.report();
+      live.settle(message, "written"); live.settle(report, "written"); ends(); count();
+    }, [1]],
+    ["a message written after the finish that followed its report", ({ live, ends, count }) => {
+      const message = live.message("pending"); live.settle(live.report(), "written"); ends(); live.settle(message, "written"); count(); ends(); count();
+    }, [0, 1]],
+    ["one notice for each message", ({ live, ends, notice, count }) => {
+      ends(); notice(0, "written"); ends(); count();
+      live.message("not-written"); ends(); count();
+      live.message("possibly-written"); ends(); count(); notice(1, "written");
+      live.message(); live.settle(live.report(), "written"); ends(); ends(); count();
+    }, [1, 1, 2, 2]],
+  ];
+  for (const [name, run, expected] of cases) {
+    const live = world({ settleNotices: false, reopens: false });
+    let value = 1;
+    const counts: number[] = [];
+    try {
+      live.list(turn(value));
+      run({ live,
+        ends: extra => { live.list(busy, extra); live.list(turn(value += 1), extra); },
+        notice: (index, outcome) => { live.sent[index]?.receipts?.settled(outcome); },
+        count: () => counts.push(live.sent.length) });
+      assert.deepEqual(counts, expected, name);
+    } finally { live.close(); }
+  }
+});
+
 void test("a report queued during the turn silences it, and the next unreported turn names the report's time", () => {
   const live = world();
   try {
     live.list(turn(1)); live.list(busy);
-    live.report();
+    const sent = live.report();
     live.clock.advance(60_000);
     live.list(turn(2));
     assert.deepEqual(live.texts(), []);
+    live.settle(sent, "written");
+    live.message();
     live.list(busy); live.list(turn(3, "2026-12-10T12:30:00.000Z"));
     assert.deepEqual(live.texts(), ["Automated notice: lane agent-lane on lane-machine finished another turn at 7:30 AM ET; its last report arrived at 7:20 AM ET."]);
   } finally { live.close(); }
@@ -304,10 +380,10 @@ void test("a report from an unresolved sender marks the lane's open turn, surviv
     live.list(turn(1)); live.list(busy);
     live.clock.advance(60_000);
     live.report(null); live.list(turn(2, "2026-12-10T12:22:00.000Z"));
-    live.clock.advance(REPEAT_NOTICE_MS);
+    live.clock.advance(600_000);
     live.report(null);
     live.list(busy); live.list(turn(3, "2026-12-10T12:40:00.000Z"));
-    live.clock.advance(REPEAT_NOTICE_MS);
+    live.clock.advance(600_000);
     live.list(busy); live.list(turn(4, "2026-12-10T12:55:00.000Z"));
     assert.deepEqual(live.texts(), [
       "Automated notice: lane agent-lane on lane-machine finished its turn at 7:22 AM ET and no report from it has arrived. An unattributed report from lane-machine arrived at 7:21 AM ET.",
@@ -397,33 +473,16 @@ void test("a parent whose machine has no complete roster yet, or a partial list 
   }
 });
 
-void test("replay: repeat-window expiry while the parent's feed is down ends the cap, so the next window sends no stale summary", () => {
-  const live = world();
-  try {
-    live.list(turn(1));
-    for (const value of [2, 3, 4]) live.list(turn(value, `2026-12-10T12:2${value}:00.000Z`));
-    live.parentSource.close("feed lost");
-    live.clock.advance(REPEAT_NOTICE_MS);
-    live.parentSource.open(2); live.parentSource.emit(agentList([orchestrator]));
-    live.list(turn(5, "2026-12-10T12:40:00.000Z"));
-    live.clock.advance(REPEAT_NOTICE_MS);
-    assert.deepEqual(live.texts(), [
-      "Automated notice: lane agent-lane on lane-machine finished its turn at 7:22 AM ET and no report from it has arrived.",
-      "Automated notice: lane agent-lane on lane-machine finished its turn at 7:40 AM ET and no report from it has arrived.",
-    ]);
-  } finally { live.close(); }
-});
-
 void test("a partial successor list omitting the lane keeps its last report for the next finishes", () => {
   const live = world();
   try {
     live.list(turn(1)); live.list(busy);
-    live.report();
+    live.settle(live.report(), "written");
     live.list(turn(2)); live.list(busy);
+    live.message();
     live.consumer.evictSessionlessRecords(LANE_NODE);
     live.laneSource.emit(agentList([]));
     live.list(turn(3, "2026-12-10T12:30:00.000Z"));
-    live.clock.advance(REPEAT_NOTICE_MS);
     live.list(busy); live.list(turn(4, "2026-12-10T12:45:00.000Z"));
     assert.deepEqual(live.texts(), [
       "Automated notice: lane agent-lane on lane-machine finished another turn at 7:30 AM ET; its last report arrived at 7:20 AM ET.",
@@ -460,76 +519,6 @@ void test("a report settling after its lane was pruned and relisted under the sa
   } finally { live.close(); }
 });
 
-void test("repeat notices wait out the window from the write receipt and close with one summary; a report resets it", () => {
-  const live = world();
-  try {
-    live.list(turn(1));
-    for (const value of [2, 3, 4]) live.list(turn(value, `2026-12-10T12:2${value}:00.000Z`));
-    assert.equal(live.texts().length, 1);
-    live.clock.advance(REPEAT_NOTICE_MS);
-    assert.equal(live.texts()[1], "Automated notice: lane agent-lane on lane-machine finished 2 more turns, latest at 7:24 AM ET.");
-    live.list(busy); live.list(turn(5));
-    live.settle(live.report(), "written");
-    live.list(busy); live.list(turn(6)); live.list(busy); live.list(turn(7));
-    assert.match(live.texts()[2] ?? "", /finished another turn/u);
-    assert.equal(live.texts().length, 3);
-  } finally { live.close(); }
-});
-
-void test("a new turn inside the window drops the suppressed count from the closing notice", () => {
-  const live = world();
-  try {
-    live.list(turn(1)); live.list(busy); live.list(turn(2));
-    live.list(busy); live.list(turn(3)); live.list(busy); live.list(turn(4));
-    live.clock.advance(REPEAT_NOTICE_MS);
-    assert.match(live.texts()[1] ?? "", /finished 1 more turn,/u);
-  } finally { live.close(); }
-});
-
-void test("a finish after an expired window whose timer never fired sends its own notice, not the old summary", () => {
-  const live = world({ timersFire: false });
-  try {
-    live.list(turn(1));
-    live.list(turn(2, "2026-12-10T12:22:00.000Z")); live.list(turn(3, "2026-12-10T12:23:00.000Z"));
-    live.clock.advance(REPEAT_NOTICE_MS + 60_000);
-    live.list(turn(4, "2026-12-10T12:40:00.000Z"));
-    assert.deepEqual(live.texts(), [
-      "Automated notice: lane agent-lane on lane-machine finished its turn at 7:22 AM ET and no report from it has arrived.",
-      "Automated notice: lane agent-lane on lane-machine finished its turn at 7:40 AM ET and no report from it has arrived.",
-    ]);
-  } finally { live.close(); }
-});
-
-void test("a notice write receipt while the parent's machine is undecided keeps the cap and arms the window", () => {
-  const live = world({ settleNotices: false });
-  try {
-    live.list(turn(1)); live.list(busy); live.list(turn(2));
-    live.parentSource.close("feed lost");
-    live.sent[0]?.receipts?.written();
-    assert.deepEqual([live.armedTimers(), live.sent.length], [1, 1]);
-  } finally { live.close(); }
-});
-
-void test("a notice receipt after close, a prune, a written report or a new parent arms no timer and sends no closing notice", () => {
-  for (const end of ["close", "gone", "report", "parent"] as const) {
-    for (const receipt of ["written", "refused"] as const) {
-      const live = world({ settleNotices: false });
-      try {
-        live.list(turn(1)); live.list(busy); live.list(turn(2)); live.list(busy); live.list(turn(3));
-        if (end === "close") live.notices.close();
-        else if (end === "gone") live.laneSource.emit(agentList([]));
-        else if (end === "report") live.settle(live.report(), "written");
-        else {
-          live.parentSource.emit(agentList([orchestrator, rawAgent("orch-2", { role: "orchestrator" })]));
-          live.list(turn(3), { parent_name: "agent-orch-2" });
-        }
-        if (receipt === "written") live.sent[0]?.receipts?.written(); else live.sent[0]?.receipts?.settled("not-written");
-        assert.deepEqual([live.armedTimers(), live.sent.length], [0, 1], `${end} ${receipt}`);
-      } finally { live.close(); }
-    }
-  }
-});
-
 void test("a control-leg replacement's partial successor list keeps the lane, and its next finish sends one notice", () => {
   const live = world();
   try {
@@ -538,19 +527,6 @@ void test("a control-leg replacement's partial successor list keeps the lane, an
     live.laneSource.emit(agentList([]));
     live.list(turn(2));
     assert.equal(live.texts().length, 1);
-  } finally { live.close(); }
-});
-
-void test("a notice still pending or refused in the queue starts no window", () => {
-  const live = world({ settleNotices: false });
-  try {
-    live.list(turn(1)); live.list(busy); live.list(turn(2)); live.list(busy); live.list(turn(3));
-    assert.equal(live.sent.length, 1);
-    live.sent[0]?.receipts?.settled("not-written");
-    assert.equal(live.sent.length, 2);
-    live.sent[1]?.receipts?.settled("not-written");
-    live.list(busy); live.list(turn(4));
-    assert.equal(live.sent.length, 3);
   } finally { live.close(); }
 });
 
@@ -930,13 +906,13 @@ void test("a prompt answered within 3 seconds gives no notice", () => {
   } finally { live.close(); }
 });
 
-void test("a prompt notice neither uses nor is held by the 10-minute limit", () => {
-  const live = world();
+void test("a prompt notice neither closes the finished notice nor is closed by it", () => {
+  const live = world({ reopens: false });
   try {
     live.list(blockedAt(0)); live.list(blockedAt(3)); live.list(turn(2, second(4)));
     assert.equal(live.sent.length, 2, "the finished notice still goes out after a prompt notice");
     live.list(workingAt(5)); live.list(blockedAt(6)); live.list(blockedAt(9));
-    assert.equal(live.sent.length, 3, "a prompt inside the finished notice's window still goes out");
+    assert.equal(live.sent.length, 3, "a prompt after the finished notice still goes out");
   } finally { live.close(); }
 });
 

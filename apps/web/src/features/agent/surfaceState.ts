@@ -439,10 +439,10 @@ export function startingKillState(
   if (record === undefined) {
     return { canKill: true, busy: false, notice: null, action: readyAction };
   }
-  const busy = record.status === "confirming"
-    || record.status === "ending"
+  // An open confirmation has sent nothing, so it blocks the button without reading as a kill under way.
+  const busy = record.status === "ending"
     || (record.status === "stalled" && !feedIsLive);
-  const canKill = !busy && record.status !== "departed";
+  const canKill = !busy && record.status !== "confirming" && record.status !== "departed";
   return {
     canKill,
     busy,
