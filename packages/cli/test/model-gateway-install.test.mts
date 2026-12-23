@@ -222,6 +222,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   private runVolumeCommand(subcommand: string | undefined, argumentsList: readonly string[]): DockerCommandResult {
     switch (subcommand) {
       case "ls": return this.listVolumes(argumentsList);
+      case "rm": return this.removeVolume(argumentsList[2] ?? "");
       case "create": {
         const name = argumentsList[2] ?? "";
         this.volumes.add(name);
@@ -236,6 +237,14 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
       }
       default: return { exitCode: 2, stdout: "" };
     }
+  }
+
+  // Docker refuses to remove a volume that is missing or mounted by any container.
+  private removeVolume(name: string): DockerCommandResult {
+    if (!this.volumes.has(name) || [...this.containers.values()].some((container) => container.volume === name)) return { exitCode: 1, stdout: "" };
+    this.volumes.delete(name);
+    this.volumeLabels.delete(name);
+    return { exitCode: 0, stdout: "" };
   }
 
   private startContainer(argumentsList: readonly string[]): DockerCommandResult {
@@ -267,7 +276,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
 
   private listContainers(argumentsList: readonly string[]): DockerCommandResult {
     const filter = argumentsList[argumentsList.indexOf("--filter") + 1] ?? "";
-    const expectedName = filter.replace(/^name=\^\//u, "").replace(/\$$/u, "");
+    const expectedName = filter.replace(/^name=\^\/?/u, "").replace(/\$$/u, "");
     const container = this.containers.get(expectedName);
     return { exitCode: 0, stdout: container === undefined ? "" : `${container.name}\n` };
   }
@@ -282,6 +291,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
       return { exitCode: this.healthInspectExitCode, stdout: this.healthInspectOutput ?? `true|${status}` };
     }
     if (this.malformedContainerInspection) return { exitCode: 0, stdout: "not-a-container-inspection" };
+    if (format === "{{.Id}} {{.Config.Image}}") return { exitCode: 0, stdout: `${container.containerId} ${container.image}\n` };
     if (format.includes(".Config.Labels")) return { exitCode: 0, stdout: `${container.containerId} ${this.labelled.has(container.name) ? "1" : ""}\n` };
     const effectivePorts = JSON.stringify(container.effectivePorts);
     const mounts = [
@@ -2568,6 +2578,131 @@ void test("adding Gemini leaves the Claude and Codex containers as they were", a
       || args[0] === "run" && ["teamclaude", "codex-lb"].includes(args[args.indexOf("--name") + 1]!)), false);
   });
 });
+
+/** A gateway running all three kinds, its record on disk; `run` installs from that saved record as a later process would. */
+async function geminiGateway(directory: string, balancers: readonly ("claude" | "codex" | "gemini")[] = ["claude", "codex", "gemini"]) {
+  const { adapter, docker } = fakeGemini("darwin");
+  const recordPath = join(directory, "install-record.json");
+  const output: string[] = [];
+  const saved = () => readInstallRecord(recordPath, []);
+  const run = async (kinds?: readonly ("claude" | "codex" | "gemini")[], overrides: Partial<Parameters<typeof installModelGatewayProduction>[0]> = {}) => {
+    const record = await saved();
+    record.agentKinds ??= ["claude", "codex"];
+    return installModelGatewayProduction({ adapter, record, platform: "darwin", stateDirectory: directory, rerunCommand: "finish-command",
+      clock: new SteppedAdmissionClock(), persist: () => writeInstallRecord(recordPath, record), print: (line) => { output.push(line); },
+      confirmTeamClaudeCompany: () => Promise.resolve(false), confirmCodexLogin: () => Promise.resolve(true),
+      confirmExistingCodexLogin: () => Promise.resolve(true),
+      dashboardSessionTransport: () => Promise.resolve({ bootstrapRequired: false, localPasswordConfigured: true }),
+      ...(kinds === undefined ? {} : { balancers: kinds }), ...overrides });
+  };
+  assert.equal(await run(balancers), undefined);
+  output.length = 0;
+  docker.calls.length = 0;
+  const geminiEntries = async () => (await saved()).modelGateway!.resources
+    .filter((entry) => entry.name.startsWith("cliproxyapi")).map((entry) => entry.kind).sort();
+  const others = () => ["teamclaude", "codex-lb"].map((name) => docker.containers.get(name)?.containerId);
+  return { adapter, docker, output, recordPath, saved, run, geminiEntries, others };
+}
+
+const GEMINI_WARNING = "Removing Gemini deletes its Google keys and every machine's access to Gemini.";
+const GEMINI_REMOVED = "Removed the Gemini gateway and its keys.";
+
+void test("taking Gemini out removes its container, volume and record entries and says so", async () => withTemporaryDirectory(async (directory) => {
+  const { docker, output, saved, run, geminiEntries, others } = await geminiGateway(directory);
+  const before = others();
+  assert.equal(await run(["claude", "codex"]), undefined);
+  assert.equal(docker.containers.has("cliproxyapi"), false);
+  assert.equal(docker.volumes.has("cliproxyapi-data"), false);
+  assert.deepEqual(await geminiEntries(), []);
+  assert.deepEqual((await saved()).modelGateway?.balancers, ["claude", "codex"]);
+  assert.deepEqual(others(), before);
+  const at = (line: string) => output.indexOf(line);
+  assert.ok(at(GEMINI_WARNING) >= 0 && at(GEMINI_WARNING) < at("Removed Docker container cliproxyapi."), output.join("\n"));
+  assert.ok(at("Removed Docker volume cliproxyapi-data.") < at(GEMINI_REMOVED), output.join("\n"));
+  assert.equal(output.includes("Left Docker container cliproxyapi unchanged."), false);
+}));
+
+void test("taking Codex out still leaves its container and says so", async () => withTemporaryDirectory(async (directory) => {
+  const { docker, output, run } = await geminiGateway(directory);
+  assert.equal(await run(["claude", "gemini"]), undefined);
+  assert.ok(output.includes("Left Docker container codex-lb unchanged."));
+  assert.equal(docker.containers.has("codex-lb"), true);
+  assert.equal(docker.containers.has("cliproxyapi"), true);
+  assert.equal(output.includes(GEMINI_WARNING), false);
+}));
+
+void test("a rerun finishes a Gemini removal stopped at any step", async () => {
+  const stopOn = (adapter: ModelGatewayDockerAdapter, matches: (args: readonly string[]) => boolean): ModelGatewayDockerAdapter =>
+    Object.create(adapter, { run: { value: (...args: Parameters<ModelGatewayDockerAdapter["run"]>) =>
+      matches(args[0]) ? Promise.reject(new Error("stopped")) : adapter.run(...args) } }) as ModelGatewayDockerAdapter;
+  for (const stop of ["behind the container", "behind the volume", "refused last save", "unanswered last save"] as const) {
+    await withTemporaryDirectory(async (directory) => {
+      const { adapter, docker, recordPath, run, geminiEntries, others } = await geminiGateway(directory);
+      const before = others();
+      let volumeRemoved = false;
+      const interrupted = stop === "behind the container" ? { adapter: stopOn(adapter, (args) => args[0] === "volume" && args[1] === "rm") }
+        : stop === "behind the volume" ? { adapter: stopOn(adapter, (args) => {
+          if (args[0] === "volume" && args[1] === "rm") volumeRemoved = true;
+          return volumeRemoved && args[0] === "volume" && args[1] === "ls";
+        }) } : {};
+      const record = await readInstallRecord(recordPath, []);
+      const failedSave = stop.endsWith("last save") ? { record, persist: async () => {
+        const removing = !record.modelGateway!.resources.some((entry) => entry.name.startsWith("cliproxyapi"));
+        if (!removing || stop === "unanswered last save") await writeInstallRecord(recordPath, record);
+        if (removing) throw new ConfigPublicationError(stop === "refused last save" ? "confirmed-refused" : "unconfirmed", "stopped");
+      } } : {};
+      await assert.rejects(run(["claude", "codex"], { ...interrupted, ...failedSave }), /stopped/u, stop);
+      assert.deepEqual(await geminiEntries(), stop === "unanswered last save" ? [] : ["container", "volume"], stop);
+      assert.equal(await run(), undefined, stop);
+      assert.deepEqual(await geminiEntries(), [], stop);
+      assert.equal(docker.containers.has("cliproxyapi") || docker.volumes.has("cliproxyapi-data"), false, stop);
+      assert.deepEqual(others(), before, stop);
+    });
+  }
+});
+
+void test("Gemini removal stops and keeps both entries when ownership or Docker is not confirmed", async () => {
+  const failing = (adapter: ModelGatewayDockerAdapter, command: string): ModelGatewayDockerAdapter =>
+    Object.create(adapter, { run: { value: (...args: Parameters<ModelGatewayDockerAdapter["run"]>) =>
+      args[0].slice(0, 2).join(" ") === command ? Promise.resolve({ exitCode: 1, stdout: "" }) : adapter.run(...args) } }) as ModelGatewayDockerAdapter;
+  const cases = [
+    { name: "another container ID", problem: "Docker container cliproxyapi is not the one the install created", kept: ["container", "volume"] },
+    { name: "volume without the label", problem: "Docker volume cliproxyapi-data is not confirmed as Cairn's", kept: ["container", "volume"] },
+    { name: "entry not created by the install", problem: "Docker volume cliproxyapi-data was not created by the install", kept: ["container", "volume"] },
+    { name: "container rm", problem: "Docker container cliproxyapi removal failed", kept: ["container", "volume"] },
+    { name: "volume rm", problem: "Docker volume cliproxyapi-data removal failed", kept: ["volume"] },
+  ] as const;
+  for (const { name, problem, kept } of cases) {
+    await withTemporaryDirectory(async (directory) => {
+      const { adapter, docker, output, recordPath, run, geminiEntries } = await geminiGateway(directory);
+      if (name === "another container ID") docker.containers.get("cliproxyapi")!.containerId = fakeContainerId("cliproxyapi", 2);
+      if (name === "volume without the label") docker.volumeLabels.delete("cliproxyapi-data");
+      if (name === "entry not created by the install") {
+        const record = await readInstallRecord(recordPath, []);
+        record.modelGateway = { ...record.modelGateway!, resources: record.modelGateway!.resources
+          .map((entry) => entry.name === "cliproxyapi-data" ? { ...entry, created: false } : entry) };
+        await writeInstallRecord(recordPath, record);
+      }
+      const overrides = name === "container rm" || name === "volume rm" ? { adapter: failing(adapter, name) } : {};
+      assert.equal(await run(["claude", "codex"], overrides),
+        `${problem}. Run again: finish-command. A Gemini revoke is not confirmed until then.`, name);
+      // The record holds both entries until both objects are gone, so a partial removal keeps both.
+      assert.deepEqual(await geminiEntries(), ["container", "volume"], name);
+      assert.equal(docker.volumes.has("cliproxyapi-data"), true, name);
+      assert.equal(docker.containers.has("cliproxyapi"), kept.length === 2, name);
+      assert.equal(output.includes(GEMINI_REMOVED), false, name);
+    });
+  }
+});
+
+void test("Gemini removal adopts a container whose create reply was lost", async () => withTemporaryDirectory(async (directory) => {
+  const { adapter, docker, run, geminiEntries } = await geminiGateway(directory, ["claude", "codex"]);
+  assert.match(await run(["claude", "codex", "gemini"], { adapter: losingCreateReply(adapter, "cliproxyapi") }) ?? "", /could not create container/u);
+  assert.deepEqual(await geminiEntries(), ["volume"]);
+  assert.equal(await run(["claude", "codex"]), undefined);
+  assert.equal(docker.containers.has("cliproxyapi"), false);
+  assert.deepEqual(await geminiEntries(), []);
+}));
 
 void test("the resource check refuses a taken port only for a container it would create", async () => {
   const { adapter } = fakeGemini("darwin");

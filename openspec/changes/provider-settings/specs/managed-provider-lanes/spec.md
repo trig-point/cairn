@@ -116,6 +116,12 @@ The production API-key route SHALL support all wire models `agy` sends: `gemini-
 - **THEN** the qualification records the main turn, the title call and a successful `countTokens` request through the authenticated gateway
 - **AND** a revoked machine client key cannot make another request, and an outage reports a route refusal or error with zero direct provider requests
 
+#### Scenario: The operator takes Gemini out of the gateway
+- **WHEN** a host install deselects `gemini` and finishes provisioning the other kinds
+- **THEN** the install removes the Gemini container, its volume with the Google and machine client keys, and their install record entries
+- **AND** the Claude and Codex containers are unchanged
+- **AND** a rerun finishes a removal that was interrupted
+
 ### Requirement: New routes qualify on their target before becoming eligible
 
 An unqualified mode and member combination SHALL be available only for an operator-approved private run through the same launch path. A receipt SHALL require a real authenticated reply, observed lane binding and exact resume under the current executable and service identity, with the authorized billing and credential boundary. Only a current matching receipt SHALL enable normal picker and relay offers. A receipt for a Linux WSL member SHALL apply only to that member.

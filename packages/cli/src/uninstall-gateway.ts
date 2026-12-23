@@ -3,7 +3,7 @@ import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/cont
 import type { ModelGatewayContainerRecord, ModelGatewayInstallRecord, ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { dockerAvailable, teamClaudeCaPath } from "./model-gateway-install.ts";
-import { dockerServerUnreachable, leftoverDockerLine } from "./uninstall-docker.ts";
+import { dockerServerUnreachable, leftoverDockerLine, removeContainer, removeVolume } from "./uninstall-docker.ts";
 import { entryAt } from "./uninstall-files.ts";
 
 // The fixed names install gives the balancers (model-gateway-install.ts). A container counts only when it runs an image
@@ -119,27 +119,6 @@ function createdImages(gateway: ModelGatewayInstallRecord): string[] {
     && resource.image !== MODEL_GATEWAY_IMAGES.gemini.repoDigest ? [resource.image] : []))];
 }
 
-async function removeContainer(adapter: ModelGatewayDockerAdapter, resource: Extract<ModelGatewayInstallRecord["resources"][number], { kind: "container" }>,
-  print: (line: string) => void, problems: string[]): Promise<boolean> {
-  const inspected = await adapter.run(["container", "inspect", "--format", "{{.Id}} {{.Config.Image}}", resource.name]);
-  if (inspected.exitCode !== 0) {
-    const listing = await adapter.run(["container", "ls", "--all", "--quiet", "--filter", `name=^${resource.name}$`]);
-    if (listing.exitCode === 0 && listing.stdout.trim() === "") { print(`Already absent: Docker container ${resource.name}.`); return true; }
-    problems.push(`Docker container ${resource.name} could not be inspected`);
-    return false;
-  }
-  const [id, image] = inspected.stdout.trim().split(" ");
-  const gemini = resource.image === MODEL_GATEWAY_IMAGES.gemini.repoDigest;
-  if (resource.containerId === undefined ? gemini || image !== resource.image : id !== resource.containerId) {
-    print(`Left Docker container ${resource.name}: not the container the install created.`);
-    return false;
-  }
-  const removed = await adapter.run(["container", "rm", "--force", gemini && id !== undefined ? id : resource.name]);
-  if (removed.exitCode !== 0) { problems.push(`Docker container ${resource.name} removal failed`); return false; }
-  print(`Removed Docker container ${resource.name}.`);
-  return true;
-}
-
 function reportUnavailableDocker(gateway: ModelGatewayInstallRecord, probe: DockerCommandResult | undefined, adapter: ModelGatewayDockerAdapter,
   print: (line: string) => void, problems: string[], reported: Set<string>): void {
   if (!dockerServerUnreachable(adapter, probe)) {
@@ -173,11 +152,4 @@ export async function removeGateway(gateway: ModelGatewayInstallRecord | undefin
     const removed = await adapter.run(["image", "rm", image]);
     print(removed.exitCode === 0 ? `Removed Docker image ${image}.` : `Left Docker image ${image}: Docker refused to remove it. Remove it with: docker image rm ${image}`);
   }
-}
-
-async function removeVolume(adapter: ModelGatewayDockerAdapter, name: string, print: (line: string) => void, problems: string[]): Promise<void> {
-  const removed = await adapter.run(["volume", "rm", name]);
-  const listing = await adapter.run(["volume", "ls", "--quiet", "--filter", `name=^${name}$`]);
-  if (listing.exitCode !== 0 || listing.stdout.trim() !== "") problems.push(`Docker volume ${name} removal failed`);
-  else print(removed.exitCode === 0 ? `Removed Docker volume ${name}.` : `Already absent: Docker volume ${name}.`);
 }
