@@ -18,7 +18,7 @@ import { connectionPolicy, keyFileSource, reconcileLinearConnections } from "../
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
 import { decodeTrackedWorkSummary } from "@cairn/contract/tracked-work-page";
 import { buildTrackedWorkPage } from "../src/tracked-work-page.ts";
-import { confirmFailure } from "../src/tracked-work-pr-status.ts";
+import { confirmFailure, loadStartedPrReads } from "../src/tracked-work-pr-status.ts";
 import { createTrackedWorkDispositions, loadItemEvidence } from "../src/tracked-work-read.ts";
 import { deriveTrackedWork } from "../src/tracked-work-state.ts";
 import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
@@ -504,7 +504,7 @@ const present = ({ id, completedAt, category }: Linked) => ({ issueRef: { connec
   blockedBy: [] as never[], sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch } = {}) {
+function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; readyOwners?: string[] } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
   const store = busy?.store ?? openStore(options.path);
@@ -523,6 +523,7 @@ function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partia
   const quota = new LinearQuota(() => clock);
   const diagnostics: unknown[] = [];
   const linkFailure: { reason?: string } = {};
+  const linkWait: { current?: (ids: readonly string[]) => Promise<void> } = {};
   const membership = { fail: false, wait: undefined as Promise<void> | undefined };
   const linked: { current: KeelSource | null | undefined } = { current: options.linkedKeel ?? null };
   let clock = NOW;
@@ -537,12 +538,13 @@ function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partia
       cost: NO_COST,
       };
     },
-    readLinks: (ids) => {
+    readLinks: async (ids) => {
       linksAsked.push([...ids]);
+      await linkWait.current?.(ids);
       const reads = linkReads(ids.map((id): [string, RefreshResult<"links">] => [id, linkFailure.reason !== undefined ? { outcome: "failed", failure: linkFailure.reason, readAt: clock.toISOString() }
       : { outcome: "read", readAt: clock.toISOString(), sourceChangedAt: null,
         snapshot: { links: members.find((member) => member.id === id)!.prs.map((externalId) => ({ prRef: { connectionId: "github-work", externalId } })) } }]));
-      return Promise.resolve(options.status === undefined ? reads : Object.assign(reads, { cost: { requests: 1, points: 1 } }));
+      return options.status === undefined ? reads : Object.assign(reads, { cost: { requests: 1, points: 1 } });
     },
   };
   const access = (owner: string) => {
@@ -551,7 +553,7 @@ function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partia
   };
   const fetchMerge = githubFetch({ calls, states, failing, limited, unauthorized, keel, onSend: () => options.onSend?.(store) });
   const reader = new GitHubMergeReader({
-    access, now: () => clock, refreshIntervalMs: intervalMs, ...options.caps === undefined ? {} : { caps: options.caps },
+    access, now: () => clock, refreshIntervalMs: intervalMs, ...options.caps === undefined ? {} : { caps: options.caps }, readyOwners: () => Promise.resolve(options.readyOwners ?? []),
     fetchRequest: (url, init) => typeof init?.body === "string" && init.body.includes("PullRequestStatuses") && options.status !== undefined ? options.status(url, init) : fetchMerge(url, init),
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
@@ -589,9 +591,9 @@ function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partia
   };
   const state = () => deriveTrackedWork({ item: store.item(itemId)!, evidence: loadItemEvidence(store, store.item(itemId)!), evaluatedAt: clock.getTime(), policy: derive });
   const page = (shown = itemId) => buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: null }, evaluatedAt: clock.getTime(), mergeReader: true,
-    items: [{ item: store.item(shown)!, evidence: loadItemEvidence(store, store.item(shown)!) }], neglectWindowMs: new Map(), claims: [],
+    items: [{ item: store.item(shown)!, evidence: loadItemEvidence(store, store.item(shown)!) }], startedPrReads: loadStartedPrReads(store, [store.item(shown)!.projectRef]), neglectWindowMs: new Map(), claims: [],
     policyFor: () => ({ derive, staleAfterMs: null }) });
-  return { store, owners, states, failing, limited, unauthorized, calls, keel, link, addProject, poll, rows, state, page, refresher, itemId, wake, linkFailure, linked, pending: stepped.pending, holder: busy?.holder, members, linksAsked, tick, quota, diagnostics,
+  return { store, owners, states, failing, limited, unauthorized, calls, keel, link, addProject, poll, rows, state, page, refresher, itemId, wake, linkFailure, linkWait, linked, pending: stepped.pending, holder: busy?.holder, members, linksAsked, tick, quota, diagnostics,
     membership, fireDue, delayReply: (ms: number) => { clock = new Date(clock.getTime() + ms); } };
 }
 const cairnPr = (number: number) => `trig-point/cairn#${number}`;
@@ -734,8 +736,8 @@ void test("started links and checks follow separate clocks and yield to completi
   await run.refresher.stop();
 });
 
-void test("a queued or running status tick cannot overlap and hold, cancel and stop abort it", async () => {
-  for (const action of ["hold", "cancel", "stop"]) {
+void test("a queued or running status tick cannot overlap, and a hold, a removal and a stop that leave no active project abort it", async () => {
+  for (const action of ["hold", "remove", "stop"]) {
     const sent = Promise.withResolvers<void>();
     const aborted = Promise.withResolvers<void>();
     let requests = 0;
@@ -753,7 +755,7 @@ void test("a queued or running status tick cannot overlap and hold, cancel and s
     await sent.promise;
     run.tick(4, 2);
     if (action === "hold") await run.refresher.hold("linear-work");
-    else if (action === "cancel") run.refresher.cancelItem(run.itemId);
+    else if (action === "remove") removeLikeTheRoute(run.store, run.refresher, run.itemId);
     else await run.refresher.stop();
     await aborted.promise;
     await run.refresher.idle();
@@ -819,8 +821,8 @@ void test("a second ready failure one tick later confirms it, however late the f
   }
 });
 
-void test("a draft read stored by one item resets the failure another item is waiting to confirm", async () => {
-  const drafts = [false, false, true, false, false, false];
+void test("a pull request two projects link is read once a tick, and a draft between two ready failures starts the wait again", async () => {
+  const drafts = [false, true, false, false];
   const run = mergeSetup({ caps: { pointsSharePercent: 100 }, status: () => Promise.resolve(statusReply("FAILURE", drafts.shift())) });
   run.addProject("project-2");
   run.link("first", [cairnPr(1)], X, "started");
@@ -831,10 +833,218 @@ void test("a draft read stored by one item resets the failure another item is wa
     await run.refresher.idle();
     return stored(run.store.readObservation({ connectionId: "github-work", externalId: cairnPr(1) }, { role: "pr-status" })).confirmed?.snapshot?.checks;
   };
-  assert.deepEqual([await checksAt(2), drafts.length], ["pending", 4], "both items read the pull request");
-  assert.deepEqual([await checksAt(4), drafts.length], ["pending", 2], "the draft between two ready failures starts the wait again");
-  assert.deepEqual([await checksAt(6), drafts.length], ["failed", 0]);
+  assert.deepEqual([await checksAt(2), drafts.length], ["pending", 3], "one read serves both projects");
+  assert.deepEqual([await checksAt(4), drafts.length], ["pending", 2], "the draft");
+  assert.deepEqual([await checksAt(6), drafts.length], ["pending", 1], "the first ready failure after the draft");
+  assert.deepEqual([await checksAt(8), drafts.length], ["failed", 0]);
   await run.refresher.stop();
+});
+
+const statusRow = (run: ReturnType<typeof mergeSetup>, externalId: string) => run.store.readObservation({ connectionId: "github-work", externalId }, { role: "pr-status" });
+
+/** GitHub answering every pull request a status call asks for, one point a call; `answer` replaces a reply, or one pull request's state. */
+function statusGithub(answer: (asked: readonly string[], sends: number) => Response | Promise<Response> | ReadonlyMap<string, "CLOSED" | "unreadable"> = () => new Map()) {
+  const sent: string[][] = [];
+  const status: typeof fetch = async (_url, init) => {
+    const { variables } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { variables: Record<string, unknown> };
+    const aliases = Object.keys(variables).filter((key) => key.startsWith("name")).map((key) => key.slice(4));
+    const asked = aliases.map((alias) => `${String(variables.owner)}/${String(variables[`name${alias}`])}#${String(variables[`number${alias}`])}`);
+    sent.push(asked.toSorted());
+    const answered = await answer(asked, sent.length);
+    if (answered instanceof Response) return answered;
+    const entries = asked.map((externalId, index) => [`pr${aliases[index]}`, answered.get(externalId) === "unreadable" ? null : { nameWithOwner: externalId.split("#")[0],
+      pullRequest: { number: Number(externalId.split("#")[1]), state: answered.get(externalId) ?? "OPEN", isDraft: false, headRefOid: "a".repeat(40),
+        commits: { nodes: [{ commit: { oid: "a".repeat(40), statusCheckRollup: { state: "SUCCESS" } } }] } } }] as const);
+    return Response.json({ data: { rateLimit: { cost: 1, limit: 5000, remaining: 4000, resetAt: "2026-12-05T13:00:00Z" }, ...Object.fromEntries(entries) } });
+  };
+  return { sent, status };
+}
+
+void test("thirteen projects of one owner keep their check status for an hour on at most sixty points, however their Linear answers arrive", async () => {
+  const github = statusGithub();
+  const run = mergeSetup({ intervalMs: 60 * MINUTE, status: github.status });
+  const items = [run.itemId, ...Array.from({ length: 12 }, (_, index) => run.addProject(`project-${index + 2}`))];
+  for (const index of items.keys()) run.link(`t${index}`, [cairnPr(index + 1)], X, "started", `project-${index + 1}`);
+  await run.poll(0);
+  const arrivals: (() => void)[] = [];
+  run.linkWait.current = () => new Promise((resolve) => arrivals.push(resolve));
+  for (let minute = 2; minute < 60; minute += 2) {
+    // Every link sweep finds one new pull request, in another project each time.
+    if (minute % 6 === 0) run.members[minute / 6]!.prs.push(cairnPr(100 + minute));
+    run.fireDue(minute);
+    if (minute % 6 === 0) await until(() => arrivals.length === items.length);
+    for (const arrive of arrivals.splice(0)) {
+      run.delayReply(1_000);
+      arrive();
+      await drain();
+    }
+    await run.refresher.idle();
+    const checks = items.flatMap((item) => {
+      const { selection } = run.page(item);
+      return selection.kind === "project" ? (selection.detail.members ?? []).flatMap((member) => (member.pullRequests ?? []).map((pull) => pull.checks)) : [];
+    });
+    assert.deepEqual([checks.length, new Set(checks)], [13 + Math.floor(minute / 6), new Set(["passed"])], `minute ${minute}`);
+  }
+  assert.ok(github.sent.length <= 60, `${github.sent.length} points`);
+  await run.refresher.stop();
+});
+
+void test("a Linear read that hangs delays no project's status", async () => {
+  const github = statusGithub();
+  const run = mergeSetup({ intervalMs: 60 * MINUTE, status: github.status });
+  run.addProject("project-2");
+  run.link("hangs", [cairnPr(1)], X, "started");
+  run.link("answers", [cairnPr(2)], X, "started", "project-2");
+  await run.poll(0);
+  const hang = Promise.withResolvers<void>();
+  run.linkWait.current = (ids) => ids.includes("hangs") ? hang.promise : Promise.resolve();
+  for (const [minute, sends] of [[2, 1], [4, 2], [6, 3], [8, 4], [10, 5]] as const) {
+    run.fireDue(minute);
+    await until(() => github.sent.length >= sends && [1, 2].every((number) => {
+      const row = statusRow(run, cairnPr(number));
+      return "latest" in row && Date.parse(row.latest.readAt) === NOW.getTime() + minute * MINUTE;
+    }));
+  }
+  hang.resolve();
+  await run.refresher.idle();
+  assert.deepEqual(github.sent, Array.from({ length: 5 }, () => [cairnPr(1), cairnPr(2)]));
+  await run.refresher.stop();
+});
+
+void test("a project busy on the tick has its links read when its pass ends, and only the pull request they bring is asked again in that slot", async () => {
+  const github = statusGithub();
+  const run = mergeSetup({ intervalMs: 60 * MINUTE, status: github.status });
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  for (const minute of [2, 4]) {
+    run.fireDue(minute);
+    await run.refresher.idle();
+  }
+  const membership = Promise.withResolvers<void>();
+  run.membership.wait = membership.promise;
+  const pass = run.poll(6);
+  run.members[0]!.prs.push(cairnPr(2));
+  run.fireDue(6);
+  await until(() => github.sent.length === 3);
+  assert.equal(run.linksAsked.length, 1, "the link read waits for the pass");
+  membership.resolve();
+  await pass;
+  await run.refresher.idle();
+  assert.deepEqual([run.linksAsked.length, github.sent.slice(2)], [2, [[cairnPr(1)], [cairnPr(2)]]]);
+  await run.refresher.stop();
+});
+
+void test("a project that joins between two ticks has its links and a reopened pull request read by the grid's ticks", async () => {
+  const states = new Map<string, "CLOSED">([[cairnPr(1), "CLOSED"]]);
+  const github = statusGithub(() => states);
+  const run = mergeSetup({ intervalMs: 60 * MINUTE, status: github.status });
+  run.link("first", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  run.addProject("project-2");
+  run.link("joins", [cairnPr(2)], X, "started", "project-2");
+  await run.poll(1.9);
+  run.fireDue(2);
+  await run.refresher.idle();
+  states.clear();
+  await run.poll(3);
+  const before = github.sent.length;
+  run.fireDue(4);
+  await run.refresher.idle();
+  assert.deepEqual(github.sent.slice(before), [[cairnPr(1), cairnPr(2)]], "the pull request the pass found open again is due at once");
+  run.fireDue(6);
+  await run.refresher.idle();
+  assert.deepEqual(run.linksAsked.slice(2).flat().sort(), ["first", "joins"]);
+  await run.refresher.stop();
+});
+
+void test("an answer is stored under a project that still links the pull request, and with none left it changes nothing", async (context) => {
+  for (const leaves of [["project-1"], ["project-2"], ["project-1", "project-2"]]) {
+    for (const how of ["removed", "stopped"]) {
+      await context.test(`${leaves.join(" and ")} ${how}`, async () => {
+        const reply = Promise.withResolvers<Response>();
+        const github = statusGithub((_asked, sends) => sends === 1 ? reply.promise : new Map());
+        const run = mergeSetup({ intervalMs: 60 * MINUTE, status: github.status });
+        const items = new Map([["project-1", run.itemId], ["project-2", run.addProject("project-2")]]);
+        run.addProject("project-3");
+        for (const project of items.keys()) run.link(`of ${project}`, [cairnPr(1)], X, "started", project);
+        run.link("stays", [], X, "started", "project-3");
+        await run.poll(0);
+        run.fireDue(2);
+        await until(() => github.sent.length === 1);
+        for (const project of leaves) {
+          if (how === "removed") removeLikeTheRoute(run.store, run.refresher, items.get(project)!);
+          else {
+            run.members.find((member) => member.project === project)!.category = "canceled";
+            await run.refresher.refreshItem(items.get(project)!);
+          }
+        }
+        reply.resolve(new Response(null, { status: 503 }));
+        await run.refresher.idle();
+        const row = statusRow(run, cairnPr(1));
+        assert.equal("latest" in row ? row.latest.failure : row.outcome, leaves.length === 1 ? "http-503" : "unread");
+        // Another project links it: an answer that was not stored has started no backoff.
+        run.link("later", [cairnPr(1)], X, "started", "project-3");
+        await run.refresher.refreshItem(run.store.listItems().find((item) => item.projectRef.externalId === "project-3")!.itemId);
+        run.fireDue(4);
+        await run.refresher.idle();
+        assert.equal(github.sent.length, leaves.length === 1 ? 1 : 2);
+        await run.refresher.stop();
+      });
+    }
+  }
+});
+
+void test("a failed call keeps the confirmed checks and backs a pull request two projects link off once, and it then goes last among more than fifty", async () => {
+  const github = statusGithub((_asked, sends) => sends === 2 ? new Response(null, { status: 503 }) : new Map());
+  const run = mergeSetup({ intervalMs: 60 * MINUTE, status: github.status });
+  run.addProject("project-2");
+  run.link("first", [cairnPr(1)], X, "started");
+  run.link("second", [cairnPr(1)], X, "started", "project-2");
+  await run.poll(0);
+  for (const minute of [2, 4]) {
+    run.fireDue(minute);
+    await run.refresher.idle();
+  }
+  const failed = stored(statusRow(run, cairnPr(1)));
+  assert.deepEqual([failed.latest.failure, failed.confirmed?.snapshot?.checks], ["http-503", "passed"]);
+  run.link("many", Array.from({ length: 59 }, (_, index) => cairnPr(index + 2)), X, "started", "project-2");
+  await run.poll(5);
+  run.fireDue(6);
+  await run.refresher.idle();
+  assert.deepEqual(github.sent.slice(2).map((asked) => asked.length), [50, 9], "still waiting at minute 6");
+  run.fireDue(8);
+  await run.refresher.idle();
+  assert.deepEqual(github.sent.slice(4).map((asked) => [asked.length, asked.includes(cairnPr(1))]), [[50, false], [10, true]]);
+  await run.refresher.stop();
+});
+
+void test("each owner has its own calls and sends, so an unreadable pull request of one leaves four others read", async () => {
+  const owners = ["acme", "contoso", "example", "fabrikam", "northwind"];
+  const github = statusGithub(() => new Map([["acme/app#1", "unreadable"]]));
+  const run = mergeSetup({ status: github.status, readyOwners: owners });
+  run.link("active", owners.map((owner) => `${owner}/app#1`), X, "started");
+  await run.poll(0);
+  run.fireDue(2);
+  await run.refresher.idle();
+  assert.deepEqual(owners.map((owner) => stored(statusRow(run, `${owner}/app#1`)).latest.outcome), ["failed", "read", "read", "read", "read"]);
+  assert.ok(github.sent.every((asked) => asked.length === 1), "no call carries two owners");
+  await run.refresher.stop();
+});
+
+void test("after a restart the first passes ask nothing about open pull requests, and the first tick asks once for all of them", async () => {
+  const path = storePath();
+  for (const start of ["first", "restarted"]) {
+    const github = statusGithub();
+    const run = mergeSetup({ path, status: github.status });
+    run.addProject("project-2");
+    run.link("one", [cairnPr(1)], X, "started");
+    run.link("two", [cairnPr(2)], X, "started", "project-2");
+    await run.poll(0);
+    run.fireDue(2);
+    await run.refresher.idle();
+    assert.deepEqual(github.sent, [[cairnPr(1), cairnPr(2)]], start);
+    await run.refresher.stop();
+  }
 });
 
 void test("draft and head changes reset failure confirmation and closed PRs wait for a membership pass", async () => {

@@ -36,7 +36,7 @@ it again. Cairn never sends it a second time by itself.
 
 ## Scroll back
 
-Scroll up with the mouse wheel or trackpad to read earlier output, and press **Back to live** to
+Scroll up with the mouse wheel or trackpad, or swipe down with a finger on a touch screen, to read earlier output, and press **Back to live** to
 return.
 
 ## Close it

@@ -1,7 +1,8 @@
 # Terminal frame and history
 
 The terminal on an agent page shows the pane's current screen, drawn at the pane's own size. History
-above that screen isn't part of the live stream. You get it by scrolling up, and the browser fetches
+above that screen isn't part of the live stream. You get it by scrolling up with the wheel, or by
+swiping down with a finger on a touch screen, and the browser fetches
 it then.
 
 ## How the frame is sized
