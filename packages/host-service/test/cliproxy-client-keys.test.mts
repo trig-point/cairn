@@ -55,7 +55,7 @@ function proxy(faults: WriteFault[] = []) {
     const body = fault === "invalid" || fault === "invalid-unreadable" ? "{}" : '{"status":"ok"}';
     return Promise.resolve({ status: 200, etag: etag(revision), body });
   };
-  return { admin: createCliproxyClientKeys(manage), owned, calls, placeholder, foreign, concurrent,
+  return { admin: createCliproxyClientKeys(manage), other: createCliproxyClientKeys(manage), owned, calls, placeholder, foreign, concurrent,
     remember: (entry: Owner) => { calls.push("RECORD"); owned.push(entry); return Promise.resolve(); },
     fingerprints: () => stored.map(machineSecretHash),
     noEtag: () => { missingEtag = true; },
@@ -172,4 +172,36 @@ void test("client list retries HTTP 409 once from the latest snapshot", async ()
   const busy = proxy(["409", "409", "409"]);
   await assert.rejects(busy.admin.mint("alpha", busy.remember, signal()), /HTTP 409/u);
   assert.deepEqual(busy.calls, ["GET", "RECORD", "PUT", "GET", "PUT", "GET"]);
+});
+
+void test("a removal answers with the list it verified, classified against every owner", async () => {
+  const { admin, calls, placeholder, foreign } = proxy();
+  const keptKey = secret();
+  const removedKey = secret();
+  const kept = { nodeId: "alpha", fingerprint: machineSecretHash(keptKey) };
+  const removed = { nodeId: "bravo", fingerprint: machineSecretHash(removedKey) };
+  await admin.ensure(kept, keptKey, signal());
+  await admin.ensure(removed, removedKey, signal());
+  await admin.list([kept, removed], signal());
+  calls.length = 0;
+  const after = await admin.remove([removed], signal(), [kept, removed]);
+  assert.deepEqual(after, {
+    keys: [{ ...kept, name: gatewayKeyName("alpha", kept.fingerprint) }],
+    foreign: [machineSecretHash(foreign)],
+  });
+  assert.equal(JSON.stringify(after).includes(keptKey), false);
+  let probed = "";
+  assert.equal(await admin.checkPlaceholder(key => { probed = key; return Promise.resolve(true); }, signal()), true);
+  assert.equal(probed, placeholder);
+  assert.deepEqual(calls, ["PUT", "GET"]);
+});
+
+void test("a removal reads the list again when the last one holds no key to delete", async () => {
+  const { admin, other, owned, calls, remember, fingerprints } = proxy();
+  await admin.list([], signal());
+  const { fingerprint } = await other.mint("alpha", remember, signal());
+  calls.length = 0;
+  await admin.remove(owned, signal());
+  assert.deepEqual(calls, ["GET", "PUT", "GET"]);
+  assert.equal(fingerprints().includes(fingerprint), false);
 });
