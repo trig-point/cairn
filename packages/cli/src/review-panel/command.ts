@@ -456,6 +456,15 @@ export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId:
   return windows ? settleWindowsGate(gate, "Review seat transport failed") : gate;
 }
 
+async function listedGatewayModels(route: SeatProviderRoute | undefined, signal: AbortSignal,
+  gate: SeatProcessGate | undefined, unverifiedDrain: () => void): Promise<ReadonlySet<string> | undefined> {
+  if (!route) return undefined;
+  const listed = await readGatewayModels(route, signal, gate, unverifiedDrain);
+  if (!(listed instanceof Error)) return listed;
+  process.stderr.write("Review gateway model list could not be read; gateway seats start unchecked\n");
+  return undefined;
+}
+
 async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
@@ -504,11 +513,8 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const billed = await billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null);
     const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
-    let gatewayModels: ReadonlySet<string> | undefined;
-    if (context && !windows && routes.gateway && options.seats.some(seat => seat.kind === "gateway")) {
-      gatewayModels = await readGatewayModels(routes.gateway, signal, preparationGate, unverifiedDrain);
-      if (!gatewayModels) process.stderr.write("Review gateway model list could not be read; gateway seats start unchecked\n");
-    }
+    const gatewayModels = context && !windows && options.seats.some(seat => seat.kind === "gateway")
+      ? await listedGatewayModels(routes.gateway, signal, preparationGate, unverifiedDrain) : undefined;
     progress();
     const pending = new Set(options.seats.map(seat => seat.id));
     const seatStartedOrFailed = (id: string) => {

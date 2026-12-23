@@ -107,7 +107,10 @@ export const gatewayRefusalCodes: ReadonlySet<string> = new Set([
 function gatewayRefusalCode(body: string): string | undefined {
   let answer: { error?: unknown } | null;
   try { answer = JSON.parse(body) as { error?: unknown } | null; }
-  catch { return undefined; }
+  catch (cause) {
+    if (cause instanceof SyntaxError) return undefined;
+    throw cause;
+  }
   const error = answer?.error;
   const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : error;
   return typeof code === "string" && gatewayRefusalCodes.has(code) ? code : undefined;
@@ -317,10 +320,11 @@ function sendSeatRequest(
   return gate ? gate(start) : start(() => {});
 }
 
-/** The gateway's model IDs over the seats' own credential handoff, or undefined when the list cannot be read. */
+/** The gateway's model IDs over the seats' own credential handoff, or the reason the list cannot be read. */
 export async function readGatewayModels(
   route: CredentialProviderRoute, signal: AbortSignal, gate?: SeatProcessGate, unverifiedDrain?: () => void,
-): Promise<ReadonlySet<string> | undefined> {
+): Promise<ReadonlySet<string> | Error> {
+  const unreadable = "Gateway model list is unreadable";
   try {
     const completions = providerEndpoint(route);
     const openDescriptor = () => {
@@ -330,12 +334,12 @@ export async function readGatewayModels(
     };
     const response = await sendSeatRequest(new URL("../models", completions).href, "http", openDescriptor, undefined,
       AbortSignal.any([signal, AbortSignal.timeout(OWNER_CEILING_MS)]), OWNER_CEILING_MS, gate, unverifiedDrain, gate !== undefined);
-    if (!response.ok) return undefined;
+    if (!response.ok) return new Error(unreadable);
     const { data } = await response.json() as { data?: unknown };
-    if (!Array.isArray(data)) return undefined;
+    if (!Array.isArray(data)) return new Error(unreadable);
     const ids = data.map(entry => (entry as { id?: unknown } | null)?.id);
-    return ids.every(id => typeof id === "string") ? new Set(ids) : undefined;
-  } catch { return undefined; }
+    return ids.every(id => typeof id === "string") ? new Set(ids) : new Error(unreadable);
+  } catch (cause) { return new Error(unreadable, { cause }); }
 }
 
 export function openSeatTransport(

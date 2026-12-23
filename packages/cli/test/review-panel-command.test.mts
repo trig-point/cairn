@@ -808,15 +808,18 @@ void test("a gateway seat whose model is not on the list is named and makes no c
   assert.deepEqual(round.requests, ["list", "glm-5.3"]);
 });
 
-for (const [name, listing] of [
-  ["refused", { status: 503, body: { error: "models-unavailable" } }],
-  ["unparsable", { status: 200, body: { object: "list", data: [{}] } }],
-] as const) {
-  void test(`an unreadable model list lets the gateway seats start: ${name}`, posix, async context => {
-    const round = await gatewayRound(context, listing);
-    assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
-    assert.deepEqual(round.seats.get("glm-gw"), refused("glm-5.3"));
-    assert.deepEqual(round.requests.sort(), ["glm-5.3", "list", "qwen3.8-2.4t-a95b"]);
-    assert.match(round.stderr, /^Review gateway model list could not be read; gateway seats start unchecked$/mu);
-  });
+async function assertSeatsStart(context: TestContext, listing: { status: number; body: unknown }) {
+  const round = await gatewayRound(context, listing);
+  assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
+  assert.deepEqual(round.seats.get("glm-gw"), refused("glm-5.3"));
+  assert.deepEqual(round.requests.sort(), ["glm-5.3", "list", "qwen3.8-2.4t-a95b"]);
+  assert.match(round.stderr, /^Review gateway model list could not be read; gateway seats start unchecked$/mu);
 }
+
+void test("a refused model list lets the gateway seats start", posix, async context => {
+  await assertSeatsStart(context, { status: 503, body: { error: "models-unavailable" } });
+});
+
+void test("an unparsable model list lets the gateway seats start", posix, async context => {
+  await assertSeatsStart(context, { status: 200, body: { object: "list", data: [{}] } });
+});
