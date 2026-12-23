@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
-import { createElement, type ComponentType, type ReactElement, type ReactNode } from "react";
+import { createElement, type ComponentType, type ReactNode } from "react";
 import test, { before } from "node:test";
 
 import { renderToStaticMarkup } from "react-dom/server";
 
+import type { renderPreSessionAgentCenter } from "../src/app/pages/AgentPage.tsx";
 import { KillStateStore } from "../src/features/kill/state.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
-type Center = (input: Record<string, unknown>) => { readonly element: ReactElement };
+type Center = (input: Record<string, unknown>) => ReturnType<typeof renderPreSessionAgentCenter>;
 let pageModule!: { renderPreSessionAgentCenter: Center };
 let killModule!: { KillProvider: ComponentType<{ value: unknown; children: ReactNode }> };
 
