@@ -89,7 +89,7 @@
   },
   "apps/web/src/features/transport/operator-asks.ts": {
     "count": 1,
-    "reason": "request: catch without a binding."
+    "reason": "exchange: catch without a binding."
   },
   "apps/web/src/features/transport/ownerIdentity.ts": {
     "count": 3,
@@ -1191,6 +1191,10 @@
     "count": 1,
     "reason": "serializeByPath: silent rejection handler."
   },
+  "packages/connector/src/uplink/codex-lb-usage.ts": {
+    "count": 1,
+    "reason": "parsePassword: catch without a binding."
+  },
   "packages/connector/src/uplink/credential.ts": {
     "count": 1,
     "reason": "readMachineCredential: catch without a binding."
@@ -1223,9 +1227,9 @@
     "count": 1,
     "reason": "neverThrows: catch without a binding."
   },
-  "packages/connector/src/uplink/teamclaude-usage.ts": {
-    "count": 3,
-    "reason": "requestStatus: catch without a binding (x2); isCurrent: catch without a binding."
+  "packages/connector/src/uplink/usage-source.ts": {
+    "count": 2,
+    "reason": "isCurrent: catch without a binding; requestUsageJson: catch without a binding."
   },
   "packages/connector/src/windows-gh-launcher.ts": {
     "count": 1,

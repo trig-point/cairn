@@ -352,12 +352,6 @@ const usageCredentialPathSchema = zod.string().refine(
   "Must be an absolute local file path",
 );
 
-const usageDisplayLabelSchema = zod.string().refine(
-  (label) => label.trim().length > 0
-    && /^[^@\p{Cc}\p{Cs}\p{Bidi_Control}\p{Zl}\p{Zp}]{1,80}$/u.test(label),
-  "Must be a single-line display label of 1 to 80 characters without @ or control characters",
-);
-
 const localProviderUsageSchema = zod.strictObject({
   claude: zod.strictObject({
     port: loopbackPortSchema,
@@ -365,8 +359,7 @@ const localProviderUsageSchema = zod.strictObject({
   }).optional(),
   codex: zod.strictObject({
     port: loopbackPortSchema,
-    viewerCredentialPath: usageCredentialPathSchema,
-    approvedDisplayLabels: zod.array(usageDisplayLabelSchema),
+    guestPasswordPath: usageCredentialPathSchema,
   }).optional(),
 });
 
@@ -1172,8 +1165,7 @@ export const externalizedConfigPaths = [
   "connector.providerUsage.claude.port",
   "connector.providerUsage.claude.keyPath",
   "connector.providerUsage.codex.port",
-  "connector.providerUsage.codex.viewerCredentialPath",
-  "connector.providerUsage.codex.approvedDisplayLabels",
+  "connector.providerUsage.codex.guestPasswordPath",
   "notifications.keywords",
   "sidecar.webBuildDirectory",
   "connector.uplink.keepaliveIntervalMilliseconds",

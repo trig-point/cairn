@@ -13,6 +13,7 @@ import { createSubscriptionJudge } from "./subscription-judge.ts";
 import { createPaidJudge } from "./paid-judge.ts";
 import { installedReviewAdmissionService, readReviewCredentials, type ReviewAdmissionService } from "@cairn/critic-harness";
 import { installedReviewCapacityPublisher } from "./uplink/review-capacity-publisher.ts";
+import { createCodexLbUsageReader } from "./uplink/codex-lb-usage.ts";
 import { openTeamClaudeUsage } from "./uplink/teamclaude-usage.ts";
 import { inspectAgentEnvironment } from "@cairn/agent-environment";
 import { manageCodexProfile, reconcileCodexHookRuntime } from "./codex-profile.ts";
@@ -694,7 +695,7 @@ export async function buildConnector(
     onRevoked,
     directoryListing: createConnectorDirectoryListing(config, credential.nodeId),
     ...publication.options,
-    providerUsage: { sources: getLocalProviderUsage(config), readers: { claude: openTeamClaudeUsage } },
+    providerUsage: { sources: getLocalProviderUsage(config), readers: { claude: openTeamClaudeUsage, codex: createCodexLbUsageReader() } },
     ...(corpusReader === undefined ? {} : { corpusReader }),
     ...(corpusInbox === undefined ? {} : { corpusInbox }),
     ...await canonicalApprovalOptions(config, corpusInbox !== undefined, credential.nodeId, environment, corpusApprovalAccessKeySet, onDiagnostic),
