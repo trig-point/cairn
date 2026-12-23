@@ -864,7 +864,7 @@ socket.once("data", () => { socket.destroy(); });
   const stopOpening = new AbortController();
   onProbe = () => stopOpening.abort();
   assert.deepEqual(claudeStates((await run("stopped-opening", stopOpening.signal)).seats),
-    both("unavailable", "The round stopped before the gateway answered"));
+    both("unavailable", "Round stopped: Review panel was cancelled"));
   onProbe = undefined;
 
   writeFileSync(join(bin, "signed-out"), "");

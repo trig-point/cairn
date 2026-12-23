@@ -8,6 +8,7 @@ import { activateReviewAdmission } from "../src/review-panel/activate.ts";
 import { runCalibrationCommand } from "../src/review-panel/calibration.ts";
 import { launchSeat, panelPreparationGate, panelSeatGate, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
+import { roundStopReason, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 
 const windows = { skip: process.platform !== "win32" };
 
@@ -36,6 +37,11 @@ void test("A failed Windows seat preparation leaves another seat running", async
   finally { finish.resolve("sonnet still running"); }
   assert.equal(await healthy, "sonnet still running");
   assert.equal(panel.signal.aborted, false);
+  const unsettled = panelPreparationGate(admission, "fixture-round", panel.signal, panel, undefined, "codex");
+  await assert.rejects(unsettled(() => Promise.reject(failed)), error => error === failed);
+  const exit = { status: "harness_error", reason: "Seat exit unverified" } as const;
+  assert.deepEqual([roundStopReason(panel.signal), stoppedSeatOutcome(exit, panel.signal, "codex")],
+    ["Seat preparation failed for seat codex", exit]);
 });
 
 void test("Windows panel defaults to the CLI seats and any direct seat that is not paused", windows, () => {

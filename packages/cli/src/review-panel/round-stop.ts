@@ -9,7 +9,8 @@ const repeatable = new Set([
   "Seat route listener could not be confirmed",
 ]);
 // What a seat reports when the round's stop, not its own work, ended it.
-const stoppedSeatReasons = new Set(["Seat stopped", "CLI seat stopped", "Seat could not complete", "Review preparation failed"]);
+const stoppedSeatReasons = new Set(["Seat stopped", "CLI seat stopped", "Seat could not complete", "Review preparation failed",
+  "The round stopped before the gateway answered"]);
 
 /** Why a whole round stopped; the abort reason of every path except the time budget. */
 class RoundStop extends Error {

@@ -441,7 +441,8 @@ async function qualifyMuse(profile: CliProfile, deadline: number, signal: AbortS
   const expected = museVersionText(profile.command);
   let probed = "version";
   const preparation: SeatProcessGate | undefined = gate && (start => gate(start, "preparation").catch(error => {
-    if (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) throw error;
+    // A stop keeps the error it was given, so the seat's status does not turn into a probe refusal.
+    if (signal.aborted || error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) throw error;
     throw new SeatQualificationError(`Muse ${probed} probe could not be admitted`);
   }));
   async function inspect(args: string[], capture: CliSeatCapture): Promise<boolean> {

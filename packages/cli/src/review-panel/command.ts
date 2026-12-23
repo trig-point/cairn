@@ -446,10 +446,17 @@ function recordedSeatRoute(seat: Seat, routes: ApiRoutes, login: SeatLogin): Non
 
 export function panelPreparationGate(admission: Pick<ReviewAdmission, "launch">, runId: string, signal: AbortSignal,
   abort: AbortController, windowsPreparation: SeatProcessGate["windowsPreparation"], seat?: string): SeatProcessGate {
-  const gate: SeatProcessGate = start => admission.launch(runId, signal, start, "preparation", seat).catch(error => {
-    if (seat !== undefined) abort.abort(roundStop("Preparation refused", { seat, error, refused: true }));
-    throw error;
-  });
+  const gate: SeatProcessGate = start => {
+    let admitted = false;
+    return admission.launch(runId, signal, record => {
+      admitted = true;
+      return start(record);
+    }, "preparation", seat).catch(error => {
+      if (seat !== undefined) abort.abort(admitted ? roundStop("Seat preparation failed", { seat, error })
+        : roundStop("Preparation refused", { seat, error, refused: true }));
+      throw error;
+    });
+  };
   if (windowsPreparation === undefined) return gate;
   return Object.assign(settleWindowsGate(gate, "Review preparation failed"), { windowsPreparation });
 }

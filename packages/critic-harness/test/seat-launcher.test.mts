@@ -1463,6 +1463,11 @@ void test("a Muse build is staged and version-checked against its own file", asy
     const renamed = join(scratch, "muse-bin-1.6.1-R3.1");
     writeFileSync(renamed, readFileSync(source), { mode: 0o700 });
     await assert.rejects(qualify(renamed), /Muse version could not be verified/u);
+    const stop = new AbortController();
+    const stopped = new Error("Round stopped");
+    await assert.rejects(qualifyCli({ binary: "muse", command: staged.path, cwd: scratch, env: process.env, scratch, toolSurface: [],
+      review: () => assert.fail("No review starts here") }, "muse-wonder-1.0", Date.now() + readTestTimeout(), stop.signal,
+    () => { stop.abort(stopped); return Promise.reject(stopped); }), error => error === stopped);
   }
   writeFileSync(source, "#!/bin/sh\nexit 0\n");
   assert.throws(() => stageQualifiedMuse(source, staging("changed"), staged.digest), /changed during preparation/u);
