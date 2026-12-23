@@ -229,7 +229,8 @@ balancer container as it is and names each one it left. A running container keep
 its account volume.
 
 Removing `gemini` deletes its container, its volume, your Google keys and Gemini access for every
-machine. If the removal stops partway, run the same install again to finish it.
+machine. If the removal stops partway, run the same install again to finish it. If it names
+something to remove by hand, remove that first, then run the same install again.
 
 If a member has an agent kind installed that the gateway doesn't run, agents of that kind refuse
 to start before anything launches on the member. The member install prints
