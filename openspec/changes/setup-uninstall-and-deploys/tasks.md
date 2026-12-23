@@ -4,13 +4,13 @@
 
 Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent and still say that it is complete.
 
-- [ ] 1.1 CAI-6477 A member upgrade that restarts Herdr waits until Herdr has rebuilt its own session, then resumes the agents, and exits non-zero when one is left out
+- [x] 1.1 CAI-6477 A member upgrade that restarts Herdr waits until Herdr has rebuilt its own session, then resumes the agents, and exits non-zero when one is left out
   - On Dec 21, 0 of 12 agents came back and setup said "Setup complete."; the wait is 15 seconds, and Herdr needed about 40.
 - [ ] 1.2 CAI-4914 A host install that restarts Herdr brings every agent back, as a member upgrade does (depends on: 1.1)
   - Left to do: the restore is skipped without a model gateway, and any Codex agent on Windows is refused. First find out why the gateway condition exists.
 - [ ] 1.3 CAI-5387 A Windows host install leaves Herdr's own session restore off until every agent has answered, also after a failure (depends on: 1.2)
   - Uses the same code as 1.2. If one change solves both, one ticket is closed as a duplicate before work starts.
-- [ ] 1.4 CAI-6480 A Windows member upgrade ends leftover hook processes in Herdr's job instead of refusing
+- [x] 1.4 CAI-6480 A Windows member upgrade ends leftover hook processes in Herdr's job instead of refusing
   - Reproduce first: the check refuses only processes whose program path it cannot read.
 - [ ] 1.5 CAI-5025 A Windows member upgrade replaces a Herdr that still runs under the old packaged launcher (depends on: 1.4)
   - The launcher that starts Herdr directly works. Only the old one still refuses.
