@@ -530,6 +530,37 @@ void test("CAI-5905: a lane clears a parent only under its own lease, and a leas
   assert.deepEqual(world.actionRequests.filter(request => request.action === "agent.parent.set").map(request => request.payload.parent), [null]);
 });
 
+void test("a lane is re-parented onto a Director whose role was stored after the last agent listing", async (context) => {
+  const world = await startWorld(context, {}, { parentSet: true });
+  const lane = await openLane(world);
+  const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  lane.socket.send(serializeFrame({ type: "agent.feed.subscribe", requestId: "lane-feed" }));
+  world.control.send(agentList("idle", [{
+    terminal_id: "director-terminal", agent_status: "idle", agent: "claude", name: "cairn-director-gem",
+    agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "director-session" },
+    pane_id: "director-pane", workspace_id: "director-workspace",
+  }]));
+  const row = (sessionId: string) => lane.messages.find(message => message.type === "agent.state" && message.sessionId === sessionId);
+  await waitFor(() => row(SESSION_ID) !== undefined && row("director-session") !== undefined, "both agents");
+  const child = row(SESSION_ID);
+  const director = row("director-session");
+  assert.ok(child?.type === "agent.state" && child.occurrenceId && director?.type === "agent.state");
+  const request = async (connection: typeof lane, message: ClientMessage & { requestId: string }) => {
+    connection.socket.send(serializeFrame(message));
+    const reply = () => connection.messages.find(frame => "requestId" in frame && frame.requestId === message.requestId);
+    await waitFor(() => reply() !== undefined, message.requestId);
+    return reply();
+  };
+  const role = await request(browser, { type: "agent.roles.request", requestId: "director-role", operation: { action: "set",
+    ref: { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", "director-session"]) }, role: "director" } });
+  assert.equal(role?.type, "agent.roles.snapshot");
+  const granted = await request(lane, { type: "lease.claim", requestId: "lane-claim", nodeId: LANE_NODE_ID, sessionId: SESSION_ID });
+  assert.ok(granted?.type === "lease.granted");
+  assert.partialDeepStrictEqual(await request(lane, { type: "agent.parent.set", requestId: "onto-director", nodeId: LANE_NODE_ID,
+    agentId: child.agentId, occurrenceId: child.occurrenceId, epoch: granted.epoch, parentNodeId: LANE_NODE_ID, parentAgentId: director.agentId,
+  }), { type: "agent.parent.set.result", outcome: "updated" });
+});
+
 void test("a lane dial with the machine's credential gets a browser hello and leaves that machine's connector attached and feeding", async (context) => {
   const world = await startWorld(context);
   const lane = await openLane(world);

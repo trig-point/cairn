@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { renameSync } from "node:fs";
-import { readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { loadConfig, resolveConfigFilePath, resolveDispatchRosterPath, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import type { SpawnRelayReply } from "@cairn/contract/fleet";
 import { withSharedPowerShell } from "@cairn/host-service";
@@ -15,6 +16,34 @@ import "../src/lane-start-journal.ts";
 import { assertRecordedGrouping, flags, managed, MANAGED_TICKET_REFUSAL, pins, prepareManagedStarts, startLaneStartFixture, laneStartFixtureHooks, writeApprovalChecker } from "./support/lane-start-fixture.mts";
 
 const managedStarts = laneStartFixtureHooks(prepareManagedStarts);
+
+void test("lane start from a pane takes the Director from its stored role, not its name", () => withSharedPowerShell(async () => {
+  const fixture = await startLaneStartFixture();
+  const { root, environment, parent, agents, hooks, requests, args, options, warnings } = fixture;
+  try {
+    agents.push({ ...parent, name: "cairn-director-gem", paneId: "w1:p9", agentId: "director", occurrenceId: "director-occurrence", role: "director" });
+    // A copy of node answers as herdr on every platform; the preload replies before node reads "agent" as a script.
+    await copyFile(process.execPath, join(root, process.platform === "win32" ? "herdr.exe" : "herdr"));
+    const reply = join(root, "herdr-reply.mjs");
+    await writeFile(reply, 'if (/herdr(\\.exe)?$/.test(process.execPath)) { process.stdout.write(process.env.CAIRN_TEST_PARENT_REPLY); process.exit(0); }\n');
+    const from = async (name: string) => {
+      const inPane = { ...environment, HERDR_PANE_ID: "w1:p9", PATH: root, NODE_OPTIONS: `--import=${pathToFileURL(reply).href}`,
+        CAIRN_TEST_PARENT_REPLY: JSON.stringify({ result: { agent: { name, pane_id: "w1:p9" } } }) };
+      assert.equal(await runLaneStartCommand(args, { ...options, environment: inPane }), 0, warnings.join("\n"));
+      return requests.at(-1)?.parentName;
+    };
+    const roster = (parentName: string) => writeFile(resolveDispatchRosterPath(undefined, environment),
+      JSON.stringify({ version: 2, agents: { caller: { parentName, parentNode: "host", pane: "w1:p9" } } }));
+    hooks.onRelay = () => undefined;
+    assert.equal(await from("cairn-director-gem"), "cairn-director-gem");
+    await roster("cairn-director-gem");
+    assert.equal(await from("caller"), "cairn-director-gem");
+    await roster("crew-orch");
+    hooks.refuseFeed = true;
+    assert.equal(await from("caller"), "crew-orch");
+    assert.match(warnings.join("\n"), /stored roles unavailable/u);
+  } finally { await fixture.close(); }
+}));
 
 void test("Gemini lane options accept an effort in the model ID or an explicit effort", () => {
   const args = ["start", "worker", "--machine", "member", "--kind", "gemini",

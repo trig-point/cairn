@@ -1401,9 +1401,7 @@ async function composeStartedSidecar(
     clock: options.fenceReadinessClock,
   });
   const parentHandler = new AgentParentHandler({ authority: machineAuthority, feed: consumer, leases,
-    roster: () => consumer.getRoster().map(({ nodeId, message: { parentRef, role, ...message } }) => ({ ...message, nodeId, name: message.agentName ?? "",
-      ...(role === undefined ? {} : { role }),
-      ...(parentRef === undefined ? {} : { parentRef: fleetParentRefFromWire(parentRef) }) })),
+    roster: () => parentCandidates(consumer, readParentRoles),
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId), isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
     callDeadlineMs: config.input.deliveryTimeoutMilliseconds, feedDueMs: config.kill.deadlineMilliseconds,
     timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
@@ -2363,6 +2361,23 @@ function composeStartPaneCheck(authority: MachineAuthorityRegistry, generationFo
   };
 }
 
+/** Roster rows as a parent is chosen from them: a role stored since the last listing already counts. */
+function parentCandidates(consumer: FeedConsumer, readParentRoles: () => ReadonlyMap<string, AgentRole>) {
+  const roles = readParentRoles();
+  return consumer.getRoster().map(({ nodeId, message: { parentRef, role, ...message } }) => {
+    // Parent lookup uses the raw Herdr name instead of the row's display label.
+    const agent = { ...message, nodeId, name: message.agentName ?? "" };
+    const ref = stableAgentRef(agent);
+    const storedRole = ref === undefined ? undefined : roles.get(fleetParentRefKey(fleetParentRefFromWire(ref)));
+    const parentRole = isGroupLeader(storedRole) ? storedRole : role;
+    return {
+      ...agent,
+      ...(parentRef === undefined ? {} : { parentRef: fleetParentRefFromWire(parentRef) }),
+      ...(parentRole === undefined ? {} : { role: parentRole }),
+    };
+  });
+}
+
 function composedSpawnHandler(options: Readonly<{
   reservations: LaneReservations | undefined;
   launchTarget(nodeId: string): LaunchTarget | null | undefined;
@@ -2462,21 +2477,7 @@ function composedSpawnHandler(options: Readonly<{
     forgetLaunch: (nodeId, paneId) => {
       options.launchRecords.forget(nodeId, paneId);
     },
-    parentRoster: () => {
-      const roles = options.readParentRoles();
-      return options.consumer.getRoster().map(({ nodeId, message: { parentRef, role, ...message } }) => {
-        // Parent lookup uses the raw Herdr name instead of the row's display label.
-        const agent = { ...message, nodeId, name: message.agentName ?? "" };
-        const ref = stableAgentRef(agent);
-        const storedRole = ref === undefined ? undefined : roles.get(fleetParentRefKey(fleetParentRefFromWire(ref)));
-        const parentRole = isGroupLeader(storedRole) ? storedRole : role;
-        return {
-          ...agent,
-          ...(parentRef === undefined ? {} : { parentRef: fleetParentRefFromWire(parentRef) }),
-          ...(parentRole === undefined ? {} : { role: parentRole }),
-        };
-      });
-    },
+    parentRoster: () => parentCandidates(options.consumer, options.readParentRoles),
     supportsQualifiedGrouping: (nodeId) => uplink?.supportsQualifiedGrouping(nodeId) === true,
     launchRouteFor: (nodeId, kind) => {
       const routes = uplink?.launchRoutesFor(nodeId);
