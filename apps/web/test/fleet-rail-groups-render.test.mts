@@ -236,8 +236,10 @@ async function openRail(context: BrowserContextOptions = {}): Promise<Page> {
       harness.createElement(harness.RailWithGroups, {
         rows: next,
         machineFeeds,
-        renderRowShell: (_row: AgentRow, rowElement: unknown, items: unknown) =>
-          harness.createElement(RailRowMenu, { items, children: rowElement }),
+        renderRowShell: (row: AgentRow, rowElement: unknown, items: unknown) => row.name === "renaming"
+          ? harness.createElement("div", { className: "fleet-rail__row" },
+            harness.createElement("input", { defaultValue: row.name }))
+          : harness.createElement(RailRowMenu, { items, children: rowElement }),
         onAgentSelect: (selection: { sessionId: string }) => opened.push(selection.sessionId),
       })));
     window.railWire = { sent, opened, show, reply: (frame) => { store.receive(frame); } };
@@ -343,5 +345,86 @@ void test("on a touch screen a long press opens the row menu and starts no drag"
   assert.equal(await page.locator("[data-rail-unit][draggable=true]").count(), 0);
   await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   assert.deepEqual(await sentOrders(page), []);
+  await page.context().close();
+});
+
+void test("a row with no session can be dragged like any other", ceiling, async () => {
+  const page = await openRail();
+  const stuck = { liveness: "starting", quietSeconds: 4000 } as const;
+  await page.evaluate((rows) => window.railWire.show(rows), orderedRows.map((row) =>
+    row.name === "api-orch" ? { ...row, sessionId: null, ...stuck } : row.name.endsWith("orch") || row.name === "scratch" ? { ...row, sessionId: null } : row));
+  await page.locator("[data-rail-unit] button:disabled", { hasText: "scratch" }).waitFor();
+  for (const name of ["api-orch", "web-orch", "scratch"]) {
+    const box = (await unitRow(page, name).boundingBox())!;
+    await page.mouse.move(box.x + 20, box.y + 6);
+    await page.mouse.down();
+    assert.equal(await page.locator("[data-rail-unit][draggable=true]", { hasText: name }).count(), 1, name);
+    await page.mouse.up();
+  }
+  await dragToTop(page, "scratch");
+  await page.mouse.up();
+  await page.waitForFunction(() => window.railWire.sent.length === 2);
+  assert.deepEqual(await sentOrders(page), [[last, first, away, second]]);
+  await page.context().close();
+});
+
+/** Drags something over the top of the first unit and drops it, with no mouse drag of a row. */
+const dropAtTop = (page: Page) => page.locator("[data-rail-unit]").first().evaluate((unit) => {
+  const dataTransfer = new DataTransfer();
+  dataTransfer.setData("text/plain", "selected words");
+  const at = { bubbles: true, cancelable: true, clientY: unit.getBoundingClientRect().top + 1, dataTransfer };
+  unit.dispatchEvent(new DragEvent("dragover", at));
+  unit.dispatchEvent(new DragEvent("drop", at));
+});
+
+void test("dragging selected text out of the rename field moves nothing", ceiling, async () => {
+  const page = await openRail();
+  await page.evaluate((rows) => window.railWire.show(rows), orderedRows.map((row) =>
+    row.name === "scratch" ? { ...row, name: "renaming" } : row));
+  // Headless Chromium starts no text drag, so the field is sent the event a browser would send it.
+  await page.getByRole("textbox").dispatchEvent("dragstart", { dataTransfer: await page.evaluateHandle(() => new DataTransfer()) });
+  await dropAtTop(page);
+  assert.deepEqual(await sentOrders(page), []);
+  await page.context().close();
+});
+
+void test("a row drawn anew during its drag leaves nothing for a later drag to move", ceiling, async () => {
+  const page = await openRail();
+  await dragToTop(page, "scratch");
+  await page.evaluate((rows) => window.railWire.show(rows), orderedRows.map((row) =>
+    row.name === "scratch" ? { ...row, id: "term_f", quietSeconds: 95 } : row));
+  await unitRow(page, "scratch").filter({ hasText: "1m" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await unitRow(page, "api-orch").click();
+  await page.waitForFunction(() => window.railWire.opened.length === 1);
+  await dropAtTop(page);
+  assert.deepEqual(await sentOrders(page), []);
+  await page.context().close();
+});
+
+void test("focus stays on a row moved from its menu, so the next move needs no tabbing", ceiling, async () => {
+  const page = await openRail();
+  const move = async (name: "Move up" | "Move down") => {
+    await page.keyboard.press("ContextMenu");
+    await page.getByRole("menuitem", { name }).press("Enter");
+    await page.getByRole("menu").waitFor({ state: "detached" });
+  };
+  const accept = () => page.evaluate(() => {
+    const { requestId, operation } = window.railWire.sent.at(-1)!;
+    window.railWire.reply({ type: "fleet.rail-groups.snapshot", requestId, groups: operation.action === "replace" ? operation.groups : [] });
+  });
+  const focused = () => page.evaluate(() => document.activeElement?.getAttribute("data-agent-name"));
+  await unitRow(page, "api-orch").focus();
+  await move("Move down");
+  assert.deepEqual(await sentOrders(page), [[away, second, first, last]]);
+  await accept();
+  await page.locator(`[data-rail-unit]:first-child [data-agent-name="web-orch"]`).waitFor();
+  assert.equal(await focused(), "api-orch");
+  await move("Move up");
+  await accept();
+  await page.locator(`[data-rail-unit]:first-child [data-agent-name="api-orch"]`).waitFor();
+  assert.equal(await focused(), "api-orch");
+  assert.deepEqual(await sentOrders(page), [[away, second, first, last], [away, first, second, last]]);
   await page.context().close();
 });

@@ -19,6 +19,8 @@ export interface RailRowMenuItem {
   readonly label: string;
   readonly onSelect: () => void;
   readonly disabled?: boolean;
+  /** The row stays where the menu was opened, so the focus goes back as on dismissal. */
+  readonly returnsFocus?: boolean;
   /** Why the item is disabled, shown on hover. */
   readonly title?: string;
   /** Marks the current choice among a submenu's items. */
@@ -74,7 +76,7 @@ export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps
       title={item.title}
       aria-current={item.checked === true ? "true" : undefined}
       onSelect={() => {
-        itemChosen.current = true;
+        itemChosen.current = item.returnsFocus !== true;
         item.onSelect();
       }}
     >
@@ -106,7 +108,7 @@ export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps
         className="rail-row-menu"
         data-rail-row-menu=""
         // A chosen item may put a field where the row was; returning focus to the row would take it.
-        // If dismissed without a choice, focus returns to whichever control opened the menu.
+        // Otherwise focus returns to whichever control opened the menu.
         onCloseAutoFocus={(event) => {
           const menuButton = openedFromButton.current;
           openedFromButton.current = null;

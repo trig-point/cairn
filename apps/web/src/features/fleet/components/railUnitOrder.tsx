@@ -33,6 +33,7 @@ export function railOrderItems({ row, placed, writable, apply }: {
     label,
     disabled: !writable || !possible,
     ...(writable ? {} : { title: "Not available" }),
+    returnsFocus: true,
     onSelect: () => apply({ kind: "reorder", groupId: placed.group.id, memberId, beforeMemberId }),
   });
   return [
@@ -58,9 +59,11 @@ function landingBefore(list: Element, pointerY: number): string | null {
 
 /** Only the unit's own head row starts a drag: not a lane, a field, or anything on a touch screen. */
 function startsAtHead(unit: Element, target: EventTarget, pointerType: string): boolean {
-  const row = target instanceof Element ? target.closest(".fleet-rail__row") : null;
-  return pointerType !== "touch" && row !== null && row === unit.querySelector(".fleet-rail__row")
-    && row.querySelector("input") === null;
+  const row = unit.querySelector(".fleet-rail__row");
+  // A disabled button passes the pointer to its title wrapper.
+  const handle = row?.closest(".fleet-rail__row-tip") ?? row;
+  return pointerType !== "touch" && target instanceof Node && handle?.contains(target) === true
+    && handle.querySelector("input") === null;
 }
 
 /**
@@ -110,7 +113,8 @@ export function RailUnitList({ memberIds, enabled, onReorder, children }: {
         }
       }}
     >
-      {Children.map(children, (child, index) => {
+      {/* Not Children.map, whose keys follow the child's: a redrawn row must not remount its dragged unit. */}
+      {Children.toArray(children).map((child, index) => {
         const memberId = memberIds[index];
         if (memberId === undefined) {
           return child;
@@ -127,6 +131,10 @@ export function RailUnitList({ memberIds, enabled, onReorder, children }: {
               event.currentTarget.draggable = enabled && startsAtHead(event.currentTarget, event.target, event.pointerType);
             }}
             onDragStart={(event) => {
+              // Selected text dragged out of a field inside the unit bubbles here too.
+              if (event.target !== event.currentTarget) {
+                return;
+              }
               event.dataTransfer.setData(RAIL_MEMBER_DRAG_TYPE, memberId);
               event.dataTransfer.effectAllowed = "move";
               setDrag({ memberId });
