@@ -12,7 +12,7 @@ const ORCHESTRATOR_AGENT_ID = "agent-orch";
 const LANE_OCCURRENCE = "occurrence-lane";
 const LANE_SESSION = "session-lane";
 
-type SpawnOutcome = "spawned" | "at-prompt-starting" | "pending" | "failed" | "bypass-refused" | "node-unavailable" | "pin-unavailable";
+type SpawnOutcome = "spawned" | "at-prompt-starting" | "pending" | "failed" | "bypass-refused" | "node-unavailable" | "pin-unavailable" | "held";
 type PromptOutcome = "accepted" | "pending" | "text-then-running" | "text-only" | "working" | "text" | "error" | "closed" | "gone" | "wrong-session";
 
 export type FakePlaneOptions = Readonly<{
@@ -44,7 +44,7 @@ export type FakePlaneOptions = Readonly<{
   /** A reading of the spawned agent sent right after its brief is accepted. */
   readingAfterBrief?: AgentStateMessage["state"];
   sessionAfterBrief?: string;
-  checkPromptError?: boolean | "pending";
+  checkPromptError?: boolean | "pending" | "held";
   releaseError?: boolean | "absent";
   onRequest?: (message: ClientMessage) => void;
   startManagement?: (message: AgentSpawnStuckListMessage | AgentSpawnReleaseMessage) => ServerMessage;
@@ -287,6 +287,7 @@ function answerPrompt(message: Extract<ClientMessage, { type: "session.prompt" }
     return;
   }
   if (options.checkPromptError && !brief) {
+    if (options.checkPromptError === "held") return;
     reply(options.checkPromptError === "pending"
       ? { type: "prompt.pending", requestId, nodeId, sessionId, epoch, waitedMs: 15_000, deliveryNote: "Enter sent; activity not observed." }
       : { type: "error", requestId, code: "not-found", message: "Prompt refused" });
@@ -335,6 +336,7 @@ function answerSpawn(
   runsWhileStarting: boolean,
 ): void {
   const requestId = message.requestId;
+  if (outcome === "held") return;
   if (typeof outcome !== "string") return reply({ type: "error", requestId, ...outcome });
   if (!isValidAgentName(message.name)) return reply({ type: "error", requestId, code: "spawn-failed", message: `${message.name} is not a valid agent name` });
   if (outcome === "pin-unavailable") return reply({ type: "error", requestId, code: "spawn-failed", message: "Repository Node pin is unavailable" });

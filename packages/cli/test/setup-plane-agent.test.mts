@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { AgentStateMessage, ClientMessage, TranscriptPageMessage } from "@cairn/contract";
+import type { AgentStateMessage, ClientMessage, ServerMessage, TranscriptPageMessage } from "@cairn/contract";
 import { isValidAgentName } from "@cairn/contract";
 import { checkPlaneAgent, planeAgentCheckName } from "../src/setup-plane-agent.ts";
 import { openPlaneConnection, type OpenPlaneConnection } from "@cairn/host-service/plane-client";
@@ -241,73 +241,142 @@ const LIMIT_SCREEN = "You've hit your weekly limit · resets Dec 27, 1am (Americ
 
 // Holds the brief's reply poll open, so only the check's own limit or the test moves it on.
 async function withOpenBrief(options: Partial<FakePlaneOptions>, body: (world: World & {
-  pending: ReturnType<typeof checkPlaneAgent>; clock: SteppedClock; armed: Promise<void>; disarmed: Promise<void>;
+  pending: ReturnType<typeof checkPlaneAgent>; clock: SteppedClock; armed: Promise<void>; spawnSent: Promise<void>;
+  polling: Promise<void>; marked: Promise<void>; heard: (match: (message: ServerMessage) => boolean) => Promise<void>;
   say: (state: AgentStateMessage["state"], unknownReason?: AgentStateMessage["unknownReason"]) => void; answer: () => void;
 }) => Promise<void>): Promise<void> {
   const items: Item[] = [];
   const marker = [reply()];
+  const spawnSent = Promise.withResolvers<void>();
   const polling = Promise.withResolvers<void>();
-  const onRequest = (message: ClientMessage): void => { if (message.type === "transcript.read") polling.resolve(); };
+  const marked = Promise.withResolvers<void>();
+  const onRequest = (message: ClientMessage): void => {
+    if (message.type === "agent.spawn") spawnSent.resolve();
+    if (message.type === "transcript.read") polling.resolve();
+    if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") marked.resolve();
+  };
   await withPlane({ briefTranscript: { items }, transcript: { items: marker }, onRequest, ...options }, async ({ plane, runtime }) => {
     const clock = new SteppedClock();
     const armed = Promise.withResolvers<void>();
-    const disarmed = Promise.withResolvers<void>();
     const resumed = Promise.withResolvers<void>();
     const blockedClock = { set: (callback: () => void, milliseconds: number) => { const handle = clock.set(callback, milliseconds); armed.resolve(); return handle; },
-      clear: (handle: unknown) => { clock.clear(handle); disarmed.resolve(); } };
+      clear: (handle: unknown) => clock.clear(handle) };
     const pause = (signal: AbortSignal): Promise<void> => Promise.race([resumed.promise, new Promise<void>((_, reject) => {
       signal.addEventListener("abort", () => reject(new Error("The operation was aborted")), { once: true });
     })]);
-    const pending = checkPlaneAgent({ ...INPUT, kind: "claude" }, {}, { ...runtime, blockedClock, pause });
+    // The check's block watch is offered each new message first, so a resolved wait means it has counted it.
+    const offered = new WeakSet<ServerMessage>();
+    const listeners = new Set<(message: ServerMessage) => void>();
+    const openPlane: OpenPlaneConnection = async (endpoint, signal) => {
+      const connection = await openPlaneConnection(endpoint, signal);
+      return { ...connection, waitFor: (match, waitSignal, fromIndex) => connection.waitFor(message => {
+        const result = match(message);
+        if (!offered.has(message)) { offered.add(message); for (const listener of listeners) listener(message); }
+        return result;
+      }, waitSignal, fromIndex) };
+    };
+    const heard = (match: (message: ServerMessage) => boolean): Promise<void> => new Promise(resolve => {
+      listeners.add(message => { if (match(message)) resolve(); });
+    });
+    const pending = checkPlaneAgent({ ...INPUT, kind: "claude" }, {}, { ...runtime, openPlane, blockedClock, pause });
     const say = (state: AgentStateMessage["state"], unknownReason?: AgentStateMessage["unknownReason"]): void => plane.broadcast({
       ...GONE, type: "agent.state", name: planeAgentCheckName(NONCE), parentAgentId: null,
       questionId: state === "question" ? "question-lane" : null, state, ...(unknownReason === undefined ? {} : { unknownReason }) });
     const answer = (): void => { items.push(reply({ text: "READY", itemId: "brief-answer" })); resumed.resolve(); };
-    await Promise.race([polling.promise, pending.then(result => assert.fail(`Check ended before its reply poll: ${JSON.stringify(result)}`))]);
-    await body({ plane, runtime, pending, clock, armed: armed.promise, disarmed: disarmed.promise, say, answer });
+    await body({ plane, runtime, pending, clock, armed: armed.promise, spawnSent: spawnSent.promise, polling: polling.promise,
+      marked: marked.promise, heard, say, answer });
   });
 }
 
+async function reached(step: Promise<void>, pending: ReturnType<typeof checkPlaneAgent>): Promise<void> {
+  await Promise.race([step, pending.then(result => assert.fail(`Check ended early: ${JSON.stringify(result)}`))]);
+}
+
 async function endsBlocked(options: Partial<FakePlaneOptions>, state: AgentStateMessage["state"],
-  unknownReason: AgentStateMessage["unknownReason"], expected: string): Promise<void> {
-  await withOpenBrief(options, async ({ plane, pending, clock, armed, say }) => {
+  unknownReason: AgentStateMessage["unknownReason"], expected: string, stage: "brief" | "prompt" = "brief"): Promise<void> {
+  await withOpenBrief(options, async ({ plane, pending, clock, armed, polling, marked, say, answer }) => {
+    await reached(polling, pending);
+    if (stage === "prompt") { answer(); await reached(marked, pending); }
     say(state, unknownReason);
     await armed;
     clock.advance(BLOCK_WAIT);
     const result = await pending;
-    assert.equal(result.reason, `${INPUT.machine} claude brief: ${expected}`);
+    assert.equal(result.reason, `${INPUT.machine} claude ${stage}: ${expected}`);
     assert.equal(result.cleanup, "gone", result.cleanupReason); assert.equal(kills(plane).length, 1);
-    assert.equal(plane.received.filter(message => message.type === "session.prompt").length, 1);
+    assert.equal(plane.received.filter(message => message.type === "session.prompt").length, stage === "prompt" ? 2 : 1);
   });
 }
 
+const WAITS = "the agent waits for an answer on its screen";
+const LIMITED = "Claude Code has reached its usage limit; it resets Dec 27, 1am (America/New_York)";
+
 void test("an agent that stays blocked ends the check with what it waits for", SOCKET_TEST, async () =>
-  endsBlocked({}, "blocked", undefined, "the agent waits for an answer on its screen"));
+  endsBlocked({}, "blocked", undefined, WAITS));
 
 void test("a blocked agent at the usage limit is named with the reset time on its screen", SOCKET_TEST, async () =>
-  endsBlocked({ output: LIMIT_SCREEN }, "question", undefined,
-    `Claude Code has reached its usage limit on ${INPUT.machine}; it resets Dec 27, 1am (America/New_York)`));
+  endsBlocked({ output: LIMIT_SCREEN }, "question", undefined, LIMITED));
+
+void test("a limit with a hyphen in its name is named too", SOCKET_TEST, async () =>
+  endsBlocked({ output: LIMIT_SCREEN.replace("weekly", "5-hour") }, "blocked", undefined, LIMITED));
 
 void test("a blocked agent at another screen is not called a usage limit", SOCKET_TEST, async () =>
-  endsBlocked({ output: "Do you trust the files in this folder?\n" }, "unknown", "screen-unparsed",
-    "the agent waits for an answer on its screen"));
+  endsBlocked({ output: "Do you trust the files in this folder?\n" }, "unknown", "screen-unparsed", WAITS));
 
-void test("a block that clears before the limit changes nothing", SOCKET_TEST, async () => withOpenBrief({}, async ({ pending, clock, armed, disarmed, say, answer }) => {
-  say("blocked");
-  await armed;
-  clock.advance(BLOCK_WAIT - 1);
-  say("waiting");
-  await disarmed;
-  clock.advance(BLOCK_WAIT);
-  answer();
-  const result = await pending;
-  assert.equal(result.ok, true, result.reason);
-}));
+void test("a block in the prompt stage still says not to resend", SOCKET_TEST, async () =>
+  endsBlocked({ checkPromptError: "held" }, "blocked", undefined, `${WAITS}; do not resend.`, "prompt"));
 
-void test("an agent that is only slow keeps its full time", SOCKET_TEST, async () => withOpenBrief({ readingAfterBrief: "running" }, async ({ pending, clock, say, answer }) => {
-  clock.advance(BLOCK_WAIT * 20);
-  say("waiting");
-  answer();
-  const result = await pending;
-  assert.equal(result.ok, true, result.reason);
-}));
+void test("a block reported before the start is answered still closes the agent", SOCKET_TEST, async () =>
+  withOpenBrief({ spawn: "held" }, async ({ plane, pending, clock, armed, spawnSent, heard, say }) => {
+    await reached(spawnSent, pending);
+    const seen = heard(message => message.type === "agent.state" && message.state === "blocked");
+    say("blocked");
+    await reached(seen, pending);
+    clock.advance(BLOCK_WAIT);
+    plane.broadcast({ type: "agent.spawned", requestId: `lane-start-spawn-${planeAgentCheckName(NONCE)}`, nodeId: INPUT.machine,
+      agentId: GONE.agentId, name: planeAgentCheckName(NONCE), sessionId: null, paneId: GONE.paneId, parentAgentId: null,
+      occurrenceId: GONE.occurrenceId, cairnAgentId: "cai-agent-lane", cairnAgentIdStatus: "recorded" });
+    await armed;
+    clock.advance(BLOCK_WAIT);
+    const result = await pending;
+    assert.equal(result.cleanup, "gone", result.cleanupReason); assert.equal(kills(plane).length, 1);
+    assert.equal(result.reason, `${INPUT.machine} claude start: ${WAITS}`);
+  }));
+
+void test("a feed lost after a block stops the count", SOCKET_TEST, async () =>
+  withOpenBrief({}, async ({ plane, pending, clock, armed, polling, heard, say, answer }) => {
+    await reached(polling, pending);
+    say("blocked");
+    await armed;
+    const lost = heard(message => message.type === "agent.feed.status" && message.status === "feed-unavailable");
+    plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-unavailable" });
+    await reached(lost, pending);
+    clock.advance(BLOCK_WAIT);
+    answer();
+    const result = await pending;
+    assert.equal(result.ok, true, result.reason);
+  }));
+
+void test("a block that clears before the limit changes nothing", SOCKET_TEST, async () =>
+  withOpenBrief({}, async ({ pending, clock, armed, polling, heard, say, answer }) => {
+    await reached(polling, pending);
+    say("blocked");
+    await armed;
+    clock.advance(BLOCK_WAIT - 1);
+    const cleared = heard(message => message.type === "agent.state" && message.state === "waiting");
+    say("waiting");
+    await reached(cleared, pending);
+    clock.advance(BLOCK_WAIT);
+    answer();
+    const result = await pending;
+    assert.equal(result.ok, true, result.reason);
+  }));
+
+void test("an agent that is only slow keeps its full time", SOCKET_TEST, async () =>
+  withOpenBrief({ readingAfterBrief: "running" }, async ({ pending, clock, polling, say, answer }) => {
+    await reached(polling, pending);
+    clock.advance(BLOCK_WAIT * 20);
+    say("waiting");
+    answer();
+    const result = await pending;
+    assert.equal(result.ok, true, result.reason);
+  }));
