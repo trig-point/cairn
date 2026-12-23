@@ -1,4 +1,21 @@
-import type { KeelNote, Observation, StoredSnapshot } from "@cairn/contract/tracked-work";
+import { scopeKey, type KeelNote, type Observation, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
+import { keelSourceOf, newestConfirmed, type ItemEvidence } from "./tracked-work-state.ts";
+
+type KeelEvidence = Pick<ItemEvidence, "project" | "keel">;
+
+/** The stored read of the item's current keel source: unread when none landed yet, undefined when the item has no source. */
+export function keelObservation(item: TrackedItem, evidence: KeelEvidence): Observation<"keel"> | undefined {
+  const source = keelSourceOf(item, newestConfirmed(evidence.project));
+  if (!source) return undefined;
+  const wanted = scopeKey({ role: "keel", ...source });
+  return evidence.keel?.find((row) => scopeKey(row.scope) === wanted) ?? { outcome: "unread" };
+}
+
+/** The last accepted keel of the item's current source; a failed attempt leaves it in place. */
+export function keelSnapshot(item: TrackedItem, evidence: KeelEvidence): StoredSnapshot<"keel"> | null {
+  const observation = keelObservation(item, evidence);
+  return observation !== undefined && "latest" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot : null;
+}
 
 /**
  * How far a keel read may trail the membership read it is checked against. A poll reads the keel just after
@@ -79,7 +96,7 @@ function compare(tasks: readonly KeelTask[], present: readonly Present[], resolv
   const ticketOf = new Map(tasks.map(({ task, ticket }) => [task, ticket?.toUpperCase()]));
   const localTickets = new Set([...ticketOf.values()].flatMap((ticket) => ticket !== undefined && byIdentifier.has(ticket) ? [ticket] : []));
   const notes = tasks.flatMap((task): KeelNote[] => {
-    if (task.ticket === null) return task.checked || task.noPr !== null ? [] : [{ code: "task-without-ticket", task: task.task }];
+    if (task.ticket === null) return task.checked || task.noPr !== null || task.waitsFor !== undefined ? [] : [{ code: "task-without-ticket", task: task.task }];
     const key = task.ticket.toUpperCase();
     const member = byIdentifier.get(key);
     if (member === undefined) return resolved?.has(key) === true ? [] : [{ code: "keel-ticket-not-member", task: task.task, ticket: task.ticket }];

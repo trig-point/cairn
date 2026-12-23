@@ -27,7 +27,7 @@ function Field({ name, children }: { name: string; children: ReactNode }): React
   return (
     <>
       <dt className="text-ink-3">{name}</dt>
-      <dd className="min-w-0 text-ink">{children}</dd>
+      <dd className="min-w-0 wrap-anywhere text-ink">{children}</dd>
     </>
   );
 }
@@ -78,6 +78,7 @@ export function TaskDetailBody({ view, onOpen, onOpenProjectTicket, renderTitle 
         <Field name="Section">{view.section}</Field>
         <Field name="Wave">{view.wave}</Field>
         <Field name="State">{view.state}</Field>
+        <Field name="Waits for">{view.waitsFor}</Field>
         <Field name="Complexity">{view.complexity}</Field>
         <Field name="Lane">{view.lane}</Field>
         <Field name="Prerequisites">{tasks(view.prerequisites)}</Field>

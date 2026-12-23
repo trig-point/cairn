@@ -151,6 +151,13 @@ void test("CAI-5462: a keel task, an outside ticket and a completed-slice ticket
   assert.doesNotMatch(body("9.8"), />History</u);
 });
 
+void test("CAI-6069: the panel shows the event a task waits for, and no such field without one", () => {
+  const keel = { ...detail.keel!, tasks: detail.keel!.tasks.map((task) => (task.task === "1.1" ? { ...task, waitsFor: "three green nights" } : task)) };
+  const view = taskDetail({ ...detail, keel }, { kind: "task", task: "1.1" }) ?? assert.fail("no task 1.1");
+  assert.match(renderToStaticMarkup(createElement(TaskDetailBody, { view })), /<dt[^>]*>Waits for<\/dt><dd[^>]*>three green nights<\/dd>/u);
+  assert.doesNotMatch(body("1.1"), /Waits for/u);
+});
+
 void test("CAI-6188: the panel names a ticket outside the project and points at its project instead of a lane, and only a tracked one is a control", () => {
   const tracked = { where: "tracked", identifier: "ACME-7", itemId: "billing", projectName: "Billing", category: "started", workflowStateName: "In Review", url: detail.members![0]!.url } as const;
   const panel = (ticket: NonNullable<ProjectDetail["keel"]>["tasks"][number]["ticket"], onOpenProjectTicket?: () => void) => {

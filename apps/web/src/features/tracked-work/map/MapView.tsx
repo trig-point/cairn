@@ -53,6 +53,7 @@ function TrayTask({ task, onOpenTask }: { readonly task: MapTask; readonly onOpe
       <span className="tracked-map__state" data-tone={state.tone}>{state.label}</span>
       {ticketState(task) === null ? null : <span className="tracked-map__state">{ticketState(task)}</span>}
       {task.warning === undefined ? null : <span className="tracked-map__state" data-tone={MAP_STYLE.stalled.tone} title={MAP_STYLE.stalledReason(task.warning)}>{MAP_STYLE.stalled.label}</span>}
+      {task.waitsFor === undefined ? null : <span className="tracked-map__state">{MAP_STYLE.waitsFor(task.waitsFor)}</span>}
       {task.part === undefined ? null : <span className="tracked-map__state" data-part="">{MAP_STYLE.waveLabel(task.wave, task.part)}</span>}
     </li>
   );

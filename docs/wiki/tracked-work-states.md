@@ -28,6 +28,15 @@ A row's state comes from an open ask or a lane claim first. Only a ticket with n
 
 Tickets in Todo, Backlog or triage that no lane claims get no row in the lane section. They are listed under "Other open issues" (`outsideKeel`, `issuesBottomModel.ts`), with a Needs you chip when an open ask names them.
 
+## Tasks that wait for an outside event
+
+A keel task whose row has `waitsFor` waits for something that is not a ticket. While its ticket is not started, the task is **Waiting**, even when its prerequisites are done (`planKeel`, `packages/contract/src/keel-plan.ts`).
+
+- **What the page shows.** `Waits for: <event>`, on the task's row, in its panel, on its Map card and in the list of unlinked tasks. The waiting list under "Blocked by" also shows the open prerequisites (`BlockedBy`, `IssuesBottom.tsx`). `cairn tracked-work show` prints one line for each waiting task that has an event.
+- **Next step.** The next step skips the task's ticket until it is started, and reads "No next step" when every open ticket is skipped (`work`, `packages/sidecar/src/tracked-work-attention.ts`).
+- **Started or finished work wins.** A started ticket's task is in flight and still shows the event. A finished task is done and does not.
+- **How to clear it.** Remove `waitsFor` from the row. The next accepted keel read makes the task ready when its prerequisites are done. Cairn never clears it by itself.
+
 ## Where Needs you comes from
 
 - **Lane questions.** Every read with lanes set up maps a question lane to Needs you, whoever reads the page, signed-in automation included.
