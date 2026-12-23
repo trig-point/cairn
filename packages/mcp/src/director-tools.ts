@@ -13,7 +13,7 @@ import type {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "no-pane-id" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "invalid-reply";
+type LocalCode = "no-pane-id" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 
@@ -33,6 +33,7 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	unconfirmed: "The host did not confirm, so the change may have been made; the same call is safe to send again.",
 	"usage-version-mismatch": "The host and this machine differ on account usage; update the older Cairn.",
 	"no-answer": "The host did not answer the usage request.",
+	"usage-unreadable": "The host could not read the usage.",
 	"invalid-reply": "The host's usage answer could not be read.",
 	"pane-not-found": "The host does not see this session's pane.",
 	"not-the-director": "This session is not the named director.",
@@ -111,7 +112,7 @@ function usageAnswer(reply: ServerMessage) {
 	if (reply.type === "error") {
 		// The router answers an unsupported usage version as an unknown type, whichever side is older.
 		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("usage-version-mismatch");
-		return failure(reply.code === "internal" ? "no-answer" : "refused");
+		return failure(reply.code === "internal" ? "usage-unreadable" : "refused");
 	}
 	const snapshot = reply.type === "usage.snapshot" ? decodeUsageSnapshot(reply.snapshot) : undefined;
 	return snapshot === undefined ? failure("invalid-reply") : line(JSON.stringify(snapshot));

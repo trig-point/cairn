@@ -20,8 +20,9 @@ const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/projec
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
 const USAGE = {name: "account_usage_read", arguments: {}};
-const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: null, providers: {
-	claude: {status: "unavailable", reason: "stale", lastObservedAt: null},
+const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: 60_000, providers: {
+	claude: {status: "fresh", observedAt: "2026-09-21T14:13:20.000Z", accounts: [{provider: "claude", displayLabel: "Personal", observedAt: "2026-09-21T14:13:20.000Z",
+		fiveHour: {status: "available", percentUsed: 42, resetAt: null, measuredAt: null, stale: false}, weekly: {status: "unavailable"}}]},
 	codex: {status: "unconfigured"},
 }} satisfies UsageSnapshot;
 const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join("."), snapshot});
@@ -136,7 +137,7 @@ void test("a usage read with no readable snapshot fails by name and never says a
 		["usage-version-mismatch", {}, {type: "error", code: "unknown-message-type", message: "Usage version unsupported"}],
 		["usage-version-mismatch", {}, {type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}],
 		["refused", {}, {type: "error", code: "not-implemented", message: "Usage unavailable"}],
-		["no-answer", {}, {type: "error", code: "internal", message: "detail"}],
+		["usage-unreadable", {}, {type: "error", code: "internal", message: "detail"}],
 		["no-answer", {closeOnRequest: 1011}, {}],
 	] as [string, FakeOptions, Record<string, unknown>][]) {
 		const sidecar = await host(context, () => reply, options);
