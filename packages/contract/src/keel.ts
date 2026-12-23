@@ -3,7 +3,7 @@ import { isNode, parseDocument } from "yaml";
 import { z as zod } from "zod";
 import { planKeel, walkDependenciesFirst, type KeelMember, type KeelPlan } from "./keel-plan.ts";
 import {
-  CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, KEEL_SECTION_TITLE_MAX, KEEL_TASK_TEXT_MAX, KEEL_TASK_TITLE_CUT, KEEL_TICKET_KEY, ticketClassSchema, type TicketClass,
+  CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, KEEL_SECTION_TITLE_MAX, KEEL_TASK_TEXT_MAX, KEEL_TASK_TITLE_CUT, KEEL_TICKET_KEY, KEEL_WAITS_FOR_MAX, ticketClassSchema, type TicketClass,
 } from "./tracked-work.ts";
 
 export type { KeelMember } from "./keel-plan.ts";
@@ -22,6 +22,8 @@ const SECTION_HEADING = /^(\d+)\.\s+(\S.*)$/u;
 /** The line endings CommonMark recognizes, so line numbers agree with the parser's positions. */
 const LINE_ENDING = /\r\n|\r|\n/u;
 
+// Line breaks are checked before trimming, which would otherwise remove leading or trailing ones undetected.
+const oneLine = (max: number) => zod.string().regex(/^[^\r\n]*$/u).trim().min(1).max(max);
 const taskId = zod.string().regex(TASK_ID);
 const keelBlockSchema = zod.strictObject({
   version: zod.literal(1),
@@ -32,7 +34,8 @@ const keelBlockSchema = zod.strictObject({
     dependsOn: zod.array(taskId),
     complexity: ticketClassSchema.nullable(),
     gate: zod.enum(["mutation", "none"]).nullable(),
-  })),
+    waitsFor: oneLine(KEEL_WAITS_FOR_MAX).nullish(),
+  }).transform(({ waitsFor, ...row }): typeof row & { waitsFor?: string } => (waitsFor == null ? row : { ...row, waitsFor }))),
 });
 type KeelBlockTask = zod.output<typeof keelBlockSchema>["tasks"][number];
 
@@ -92,8 +95,6 @@ export function readKeel(document: string, members: readonly KeelMember[] | null
   }
 }
 
-// Line breaks are checked before trimming, which would otherwise remove leading or trailing ones undetected.
-const oneLine = (max: number) => zod.string().regex(/^[^\r\n]*$/u).trim().min(1).max(max);
 const reclassifiedSchema = zod.strictObject({
   version: zod.literal(1),
   from: ticketClassSchema,
