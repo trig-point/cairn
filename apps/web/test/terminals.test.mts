@@ -1184,7 +1184,9 @@ async function assertSwipeReadsOlderRows(path: string): Promise<void> {
     : { type: "pane.output", paneId: shownPane, epoch: 1, sequence: 1, full: false, epochReason: "resubscribe",
       geometry: shownGeometry, data: Buffer.from("\r\n".repeat(30) + "later-line").toString("base64") });
   await page.locator(".xterm-rows").getByText(/older-/u).first().waitFor();
-  assert.equal(await boxTop(), held, `${path}: output moved a reader`);
+  // A keyboard that changes height runs the hold again, which must leave a reader where they are.
+  await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
+  assert.equal(await boxTop(), held, `${path}: the box moved under a reader`);
   await back.tap();
   await back.waitFor({ state: "detached" });
   await page.waitForFunction(() => {
