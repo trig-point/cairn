@@ -41,6 +41,8 @@ export type TrackedWorkAccess = Readonly<{
   cancelItem: (itemId: string) => void;
   /** True when a GitHub merge reader runs. */
   mergeReader?: boolean;
+  /** The connections whose webhook Linear has turned off. */
+  linearUpdatesPaused?: () => readonly string[];
 }>;
 
 /**
@@ -357,6 +359,7 @@ export function createTrackedWorkDispositions(
       const input = {
         request, evaluatedAt: now(), items, fleet: reading, policyFor: access!.policyFor, neglectWindowMs, freeLanes: readFreeLanes(),
         claims: claimsFromRoster(fleet.roster, fleet.stamping, issueOf), fleetReporting: fleet.stamping.size > 0, notReporting: [...fleet.notReporting.values()], mergeReader: access!.mergeReader === true,
+        linearUpdatesPaused: access!.linearUpdatesPaused?.() ?? [],
         lostAttempts: store.lostAttempts(),
         startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
         ...asks === undefined ? {} : { asks },

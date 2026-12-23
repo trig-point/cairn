@@ -73,6 +73,8 @@ export type PageInput = Readonly<{
   fleetReporting?: boolean;
   /** The machines that gave no lanes, shown as lines under the page header. */
   notReporting?: readonly NotReportingMachine[];
+  /** The connections whose webhook Linear has turned off, shown the same way. */
+  linearUpdatesPaused?: readonly string[];
   /** True when a GitHub merge reader is running; Merge state leaves Not set up once any merge read is confirmed. */
   mergeReader?: boolean;
   /** Lane admission headroom; a known count above 0 splits each wave too big for it into parts. Absent means unknown. */
@@ -193,6 +195,7 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
       selection: { kind: request.project === null ? "none" : "missing" },
       notSetUp: request.directors.scope === "director" ? [...waiting, "directors"] : waiting,
       ...(input.notReporting === undefined || input.notReporting.length === 0 ? {} : { notReporting: [...input.notReporting].sort((left, right) => compareText(left.machine, right.machine)) }),
+      ...(input.linearUpdatesPaused === undefined || input.linearUpdatesPaused.length === 0 ? {} : { linearUpdatesPaused: [...input.linearUpdatesPaused].sort(compareText) }),
       ...(input.freeLanes === undefined ? {} : { freeLanes: input.freeLanes }),
     },
     selected: selected === undefined ? undefined : selectedProject(selected, input, resolveKeelTickets(selected.item)),

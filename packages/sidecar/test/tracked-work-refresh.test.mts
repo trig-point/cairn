@@ -2312,7 +2312,7 @@ void test("a Settings connection's key reaches no diagnostic or store row when L
  * Starts tracked work on one config connection whose key file is missing, with a stored item on it and one on
  * `gone-work`, which neither config nor the vault names. `logged` settles once a diagnostic starts with the prefix.
  */
-async function startWith(name: string, vault: CredentialVault, options: Readonly<{ ownerAccess?: (owner: string) => Promise<OwnerAccess>; schedule?: ReturnType<typeof steppedSchedule>["schedule"]; configWork?: boolean; fetchRequest?: typeof fetch; configKeyPath?: string; configNamesNoWorkspace?: boolean; github?: GitHubMergeReader }> = {}) {
+async function startWith(name: string, vault: CredentialVault, options: Readonly<{ ownerAccess?: (owner: string) => Promise<OwnerAccess>; schedule?: ReturnType<typeof steppedSchedule>["schedule"]; configWork?: boolean; fetchRequest?: typeof fetch; configKeyPath?: string; configNamesNoWorkspace?: boolean; github?: GitHubMergeReader; linearWebhookVault?: CredentialVault }> = {}) {
   const statePath = join(directory, `${name}.json`);
   const seeded = TrackedWorkStore.open(trackedWorkStorePath(statePath));
   if (seeded.kind !== "opened") return assert.fail(seeded.kind);
@@ -2326,8 +2326,8 @@ async function startWith(name: string, vault: CredentialVault, options: Readonly
   const { configWork = true, configKeyPath = join(directory, "absent.key"), configNamesNoWorkspace = false, ownerAccess, ...startOptions } = options;
   const github = ownerAccess === undefined ? undefined : new GitHubMergeReader({ access: ownerAccess, refreshIntervalMs: 3_600_000 });
   const connection = { tokenPath: configKeyPath, reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900, ...configNamesNoWorkspace ? {} : { workspace: "config-ws" } };
-  // Startup reads only sidecar.linear and sidecar.webhooks.
-  const config = { sidecar: { linear: { connections: configWork ? { "config-work": connection } : {} } } } as unknown as CairnConfig;
+  // Startup reads only sidecar.linear and sidecar.webhooks; a webhook block with no port reads the webhook vault and opens no listener.
+  const config = { sidecar: { linear: { connections: configWork ? { "config-work": connection } : {} }, ...options.linearWebhookVault === undefined ? {} : { webhooks: {} } } } as unknown as CairnConfig;
   const started = await startTrackedWork({ config, statePath, quota: new LinearQuota(() => NOW), linearVault: vault, ...startOptions, ...github === undefined ? {} : { github }, diagnostics: (message) => {
     const text = String(message);
     messages.push(text);
@@ -2907,4 +2907,44 @@ void test("stopping lookups releases a waiting ticket request while Linear has n
   await waiting;
   await run.started.stop();
   assert.deepEqual(released, { outcome: "refused", reason: "unavailable" });
+});
+
+void test("each pass asks Linear once whether the connection's webhook is on, the poll never waits for the answer, and removing the connection clears its pause", async () => {
+  const [config, settings] = [{ organizationId: randomUUID(), workspace: "config-ws" }, settingsRow("second", "lin_api_b")];
+  const hook = ({ organizationId, workspace }: { organizationId: string; workspace: string }) => ({ organizationId, workspace, webhookId: randomUUID(), secret: "5e".repeat(32), createdAt: NOW.toISOString() });
+  const stepped = steppedSchedule();
+  let answer = Promise.withResolvers<Response>();
+  const { fetchRequest, sent } = linearByKey({ lin_api_fixture: { issues: [] }, lin_api_b: { issues: [] } });
+  const asked: string[] = [];
+  const held = ((url: string, init: RequestInit) => {
+    if (!(init.body as string).includes("query WebhookState")) return fetchRequest(url, init);
+    asked.push((init.headers as Record<string, string>).authorization!);
+    return asked.at(-1) === "lin_api_b" ? Promise.resolve(Response.json({ data: { webhook: { enabled: false, archivedAt: null } } })) : answer.promise;
+  }) as typeof fetch;
+  const run = await startWith("webhook-state", rowsVault([settings]), { fetchRequest: held, configKeyPath: tokenPath, schedule: stepped.schedule, linearWebhookVault: rowsVault([hook(config), hook(settings)]) });
+  const configAsks = () => asked.filter((key) => key === "lin_api_fixture").length;
+  const polls = () => sent.filter((call) => call === "lin_api_fixture ProjectIssues").length;
+  const pollPast = async (count: number) => {
+    while (polls() <= count) {
+      stepped.pending.find((entry) => entry.delayMs === 900_000)!.callback();
+      await nextTick();
+    }
+  };
+  try {
+    while (configAsks() === 0 || run.access.linearUpdatesPaused!().length === 0) await nextTick();
+    await pollPast(polls() + 1);
+    assert.deepEqual([configAsks(), run.access.linearUpdatesPaused!()], [1, ["second"]], "polls go on while one read waits, and none is stacked behind it");
+    answer.resolve(Response.json({ data: { webhook: { enabled: false, archivedAt: null } } }));
+    while (run.access.linearUpdatesPaused!().length < 2) await nextTick();
+    answer = Promise.withResolvers<Response>();
+    answer.resolve(Response.json({ data: { webhook: { enabled: true, archivedAt: null } } }));
+    await pollPast(polls());
+    while (run.access.linearUpdatesPaused!().length > 1) await nextTick();
+    assert.deepEqual(run.access.linearUpdatesPaused!(), ["second"]);
+    await run.started.linear!.change([settings], [], () => { assert.deepEqual(run.access.linearUpdatesPaused!(), []); return Promise.resolve(); });
+    assert.deepEqual(run.access.linearUpdatesPaused!(), []);
+  } finally {
+    answer.resolve(Response.json({}));
+    await run.started.stop();
+  }
 });

@@ -9,6 +9,7 @@ import { LinearMirror, type Exchange } from "./tracked-work-linear-mirror.ts";
 import { LinearQuota, POINTS_BUDGET, REQUEST_BUDGET_CEILING, type Spend } from "./tracked-work-linear-quota.ts";
 import { REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
 import type { TeamKeysRead } from "./linear-team-keys.ts";
+import type { WebhookRead } from "./linear-webhook-registry.ts";
 import type { TicketRead } from "./linear-ticket-lookup.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { isOpen } from "./tracked-work-state.ts";
@@ -68,6 +69,7 @@ const TEAM_KEYS_QUERY = `query WorkspaceTeams($first: Int!, $after: String) {
   organization { urlKey } teams(first: $first, after: $after, includeArchived: true) { nodes { key } ${PAGE_INFO} } }`;
 const TICKET_QUERY = `query TicketByKey($id: String!) {
   issue(id: $id) { identifier title updatedAt trashed state { name type } project { name } } }`;
+const WEBHOOK_QUERY = "query WebhookState($id: String!) { webhook(id: $id) { enabled archivedAt } }";
 const CLASS_LABELS_QUERY = `query ClassLabels($names: [String!]!, $after: String) {
   issueLabels(first: ${MAX_PAGE_SIZE}, after: $after, includeArchived: true, filter: { name: { in: $names } }) { nodes { id name } ${PAGE_INFO} } }`;
 const COMMENT_PAGE = `nodes { id body createdAt } ${PAGE_INFO}`;
@@ -162,6 +164,8 @@ class ReadFailure extends Error {
 }
 
 const isAuthenticationError = (error: Fields) => fields(error.extensions ?? {}).code === "AUTHENTICATION_ERROR";
+/** The type Linear's own SDK maps to Forbidden. */
+const isForbidden = (error: Fields) => fields(error.extensions ?? {}).type === "forbidden";
 
 /** The project or initiative a read started from is confirmed gone; a project read then makes both project and membership absent. */
 class RootMissing extends Error {}
@@ -477,6 +481,25 @@ export class LinearDriver implements TrackerDriver {
     } catch (error) {
       const reason = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";
       // The session latches every quota, points and rate-limit refusal.
+      return { kind: !signal.aborted && opened?.refusal != null ? "quota" : "failed", reason };
+    }
+  }
+
+  /** Whether Linear has turned this webhook off, never from the share of the hour kept for the polls. */
+  async readWebhook(webhookId: string, signal: AbortSignal): Promise<WebhookRead> {
+    let opened: Session | undefined;
+    try {
+      const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, keepReserve: true };
+      opened = session;
+      const reply = await this.#post(session, WEBHOOK_QUERY, { id: webhookId });
+      if (reply.errors.some((error) => isAuthenticationError(error) || isForbidden(error))) return { kind: "unknown" };
+      const webhook = single(reply, "webhook", "Webhook");
+      if (webhook === MISSING) return { kind: "unknown" };
+      if (typeof webhook.enabled !== "boolean") return malformed();
+      return { kind: "read", paused: !webhook.enabled || webhook.archivedAt != null };
+    } catch (error) {
+      if (error instanceof ReadFailure && (error.denied || error.reason === "http-403")) return { kind: "unknown" };
+      const reason = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";
       return { kind: !signal.aborted && opened?.refusal != null ? "quota" : "failed", reason };
     }
   }
