@@ -20,7 +20,7 @@ import { PANE_READ_COVERAGES } from "./pane-read-coverage.ts";
 import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
 import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES } from "./director-inbox.ts";
 import { MAX_USAGE_SNAPSHOT_BYTES } from "./fleet/provider-account-usage.ts";
-import { AGENT_NAME_PATTERN, TRACKED_WORK_PAGE_MAX_BYTES, TRACKED_WORK_REQUEST_MAX_BYTES } from "./tracked-work-page.ts";
+import { AGENT_NAME_PATTERN, NAMED_ORCHESTRATOR_STATES, TRACKED_WORK_PAGE_MAX_BYTES, TRACKED_WORK_REQUEST_MAX_BYTES } from "./tracked-work-page.ts";
 import { KEEL_TICKET_KEY } from "./tracked-work.ts";
 import {
   MAX_PANE_RESIZE_DIMENSION,
@@ -1451,6 +1451,48 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "tracked-work.orchestrator.saved" },
       requestId: usageRequestIdField,
       itemId: nonEmptyStringField,
+    },
+  },
+  "tracked-work.director.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.director.request" },
+      requestId: usageRequestIdField,
+      paneId: requiredIdentifier,
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          // The address and the name carry no bound here, so a bad one gets its named refusal, after the sender check.
+          add: { url: { kind: "string" } },
+          "set-orchestrator": { itemId: nonEmptyStringField, name: { kind: "string", nullable: true } },
+        },
+      },
+    },
+  },
+  "tracked-work.director.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.director.result" },
+      requestId: usageRequestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          added: { itemId: nonEmptyStringField, linear: { kind: "literal", value: "not-read-yet" } },
+          "already-tracked": { itemId: nonEmptyStringField },
+          "orchestrator-set": { itemId: nonEmptyStringField, state: { kind: "enum", values: NAMED_ORCHESTRATOR_STATES } },
+          "orchestrator-cleared": { itemId: nonEmptyStringField },
+          error: {
+            code: { kind: "enum", values: [
+              "pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address",
+              "workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable",
+            ] },
+          },
+        },
+      },
     },
   },
   "glossary.define": {

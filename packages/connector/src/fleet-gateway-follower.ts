@@ -75,7 +75,7 @@ export class FleetGatewayFollower {
       if (kind === "gemini" && requireGateway === true && this.#options.route?.gemini === undefined) return refusal(NO_ROUTE);
       const problem = this.#spawnProblem(kind, requireGateway === true);
       return problem === undefined
-        ? inner(kind, paneId, waitMs, workingDirectory, model && this.#options.route !== undefined ? true : managed)
+        ? inner(kind, paneId, waitMs, workingDirectory, model && this.#options.route !== undefined ? true : managed, requireGateway)
         : refusal(problem);
     };
   }
@@ -91,7 +91,7 @@ export class FleetGatewayFollower {
 
   public laneQualification(kind: ModelBalancerId): "allowed" | "unavailable" | "unknown" {
     if (this.#acknowledgedGateway === undefined) return "unknown";
-    return this.#spawnProblem(kind) === undefined ? "allowed" : "unavailable";
+    return this.#spawnProblem(kind, kind === "gemini") === undefined ? "allowed" : "unavailable";
   }
 
   public servesGemini(): boolean | undefined {
@@ -108,7 +108,7 @@ export class FleetGatewayFollower {
     const fleet = this.#acknowledgedGateway;
     if (fleet?.mode !== "gateway" || this.#options.route === undefined) return [];
     return MODEL_BALANCER_IDS.filter(kind =>
-      (kind !== "gemini" || fleet.balancers?.includes(kind) === true) && this.#spawnProblem(kind) === undefined);
+      (kind !== "gemini" || fleet.balancers?.includes(kind) === true) && this.#spawnProblem(kind, kind === "gemini") === undefined);
   }
 
   #gatewayRouteMissing(requireGateway = false): boolean {
@@ -117,7 +117,7 @@ export class FleetGatewayFollower {
 
   #spawnProblem(kind: string, requireGateway = false): string | undefined {
     const fleet = this.#acknowledgedGateway;
-    if (kind === "gemini" && fleet?.mode === "gateway" && fleet.balancers?.includes(kind)) {
+    if (kind === "gemini" && requireGateway && fleet?.mode === "gateway" && fleet.balancers?.includes(kind)) {
       const problem = missingMemberRoute(kind, this.#options.route);
       if (problem !== undefined) return problem;
     }

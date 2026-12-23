@@ -78,6 +78,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "tracked-work.register",
   "tracked-work.remove",
   "tracked-work.orchestrator.set",
+  "tracked-work.director.request",
   "glossary.define",
 ]);
 
@@ -997,4 +998,18 @@ void test("a terminal resize and its reply name the terminal and no pane or leas
   }
   const resized = { ...resize, type: "pane.resized" };
   assert.deepEqual(parseWireMessage(resized), resized);
+});
+
+void test("the director's tracked-work message is strict, leaves a bad address or name to the host, and answers from one closed list of refusals", () => {
+  const request = { type: "tracked-work.director.request", requestId: "r", paneId: "pane-1" };
+  const add = { ...request, operation: { action: "add", url: "" } };
+  for (const accepted of [add, ...["two\nlines", null].map((name) => ({ ...request, operation: { action: "set-orchestrator", itemId: "item-1", name } }))]) assert.deepEqual(parseClientMessage(accepted), accepted);
+  for (const refused of [{ ...add, by: "director" }, { ...add, operation: { ...add.operation, tier: "now" } }, { ...add, operation: { action: "remove", itemId: "item-1" } }, { ...add, paneId: "" }]) {
+    assert.throws(() => parseClientMessage(refused), JSON.stringify(refused));
+  }
+  const answer = (code: string) => ({ type: "tracked-work.director.result", requestId: "r", result: { kind: "error", code } });
+  for (const code of ["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address", "workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable"]) {
+    assert.deepEqual(parseServerMessage(answer(code)), answer(code));
+  }
+  assert.throws(() => parseServerMessage(answer("host-unreachable")), "the caller's own words are not the host's");
 });

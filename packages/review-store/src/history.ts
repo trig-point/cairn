@@ -110,6 +110,8 @@ function readWithin<Result>(database: DatabaseSync, read: (history: HistoryRead)
       throw new ReviewHistoryError("invalid-use", "Review history transaction requires a synchronous callback");
     }
     return result;
+  } catch (cause) {
+    throw translateHistoryBusy(cause);
   } finally {
     active = false;
     for (const iterator of iterators) iterator.return?.();

@@ -79,6 +79,21 @@ export const itemPatchSchema = zod.object({
 }).strict();
 export type ItemPatch = zod.output<typeof itemPatchSchema>;
 
+/**
+ * Who added a project or last set its orchestrator. The director's name is the one saved when they were named; a name
+ * the page could not show is stored as none.
+ */
+export const trackedActorSchema = zod.discriminatedUnion("kind", [
+  zod.object({ kind: zod.literal("operator") }).strict(),
+  zod.object({ kind: zod.literal("initiative") }).strict(),
+  zod.object({
+    kind: zod.literal("director"),
+    ref: zod.object({ kind: zod.enum(["cairn", "session"]), node: zod.string().min(1), value: zod.string().min(1) }).strict(),
+    name: label(200).nullable().catch(null),
+  }).strict(),
+]);
+export type TrackedActor = zod.output<typeof trackedActorSchema>;
+
 /** The tracked initiative an item came from, by the host's own ID. Its projects are added and removed as Linear's list changes. */
 export type TrackedInitiative = Readonly<{ initiativeId: string; name: string }>;
 
@@ -92,8 +107,12 @@ export type TrackedItem = Readonly<Omit<Registration, "keelSource"> & {
   canonicalProjectId: string | null;
   /** Absent for a project tracked on its own. */
   initiative?: TrackedInitiative;
-  /** The orchestrator the operator named, a name and never a machine. Absent while none is stored; setting it does not change `version`. */
+  /** The orchestrator the operator or the director named, a name and never a machine. Absent while none is stored; setting it does not change `version`. */
   orchestratorName?: string;
+  /** Absent for a change made before Cairn recorded who made it. */
+  addedBy?: TrackedActor;
+  /** Kept when the name is cleared. Absent as above, or while nobody has set a name. */
+  orchestratorSetBy?: TrackedActor;
   itemId: string;
   abandonment: Readonly<{ recordedAt: string }> | null;
   registeredAt: string;

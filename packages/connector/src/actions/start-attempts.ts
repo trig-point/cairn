@@ -25,6 +25,8 @@ const GATEWAY_LANE_ROWS = `
     AND (outcome IS NULL OR outcome = 'ready') AND json_type(result, '$.launch.childEnv') = 'object'
 `;
 
+const RECEIPT_SESSION = "COALESCE(json_extract(result, '$.result.sessionId'), json_extract(result, '$.expectedSessionId'))";
+
 /** The verified Cairn agent ID is kept beside the public receipt, so its launches can be read in order. */
 export type AttemptReceipt = StartResultReceipt & Readonly<{ cairnAgentId?: string; daemonIdentity?: string }>;
 type ProvisionalStartReceipt = AttemptReceipt & Readonly<{ launch?: LaunchEvidence }>;
@@ -437,11 +439,12 @@ export class StartAttempts {
       FROM (
         SELECT attempts.id, attempts.terminal, attempts.rowid AS receiptOrder, start_receipts.result,
           COALESCE(json_extract(sample, '$.daemonIdentity'), json_extract(result, '$.daemonIdentity')) AS daemon,
-          COALESCE(json_extract(result, '$.result.sessionId'), json_extract(result, '$.expectedSessionId')) AS session
+          json_extract(result, '$.terminalReleased') AS released,
+          ${RECEIPT_SESSION} AS session
         ${GATEWAY_LANE_ROWS} AND workspace = ?
       ) AS attempts
-      WHERE (terminal = ? AND daemon = ?) OR session = ?
-      ORDER BY (terminal = ? AND daemon = ?) DESC, receiptOrder DESC LIMIT 1
+      WHERE (terminal = ? AND daemon = ? AND released IS NOT 1) OR session = ?
+      ORDER BY (terminal = ? AND daemon = ? AND released IS NOT 1) DESC, receiptOrder DESC LIMIT 1
     `).get(daemonIdentity, target.paneId, target.workspaceId, target.terminalId, daemonIdentity, session ?? null,
       target.terminalId, daemonIdentity);
     if (row === undefined) return undefined;
@@ -454,7 +457,48 @@ export class StartAttempts {
   }
 
   public hasGeminiGatewayLane(paneId: string): boolean {
-    return this.existingDatabase()?.prepare(`SELECT 1 ${GATEWAY_LANE_ROWS} LIMIT 1`).get(paneId) !== undefined;
+    return this.existingDatabase()?.prepare(`SELECT 1 ${GATEWAY_LANE_ROWS} AND json_extract(result, '$.terminalReleased') IS NOT 1 LIMIT 1`).get(paneId) !== undefined;
+  }
+
+  /** Reads every pane and needs no socket identity, so a conversation is found wherever it began. Throws on an unreadable store. */
+  public geminiGatewayConversation(sessionId: string): boolean {
+    return this.existingDatabase()?.prepare(`
+      SELECT 1 FROM start_receipts
+      WHERE json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_SESSION} = ? LIMIT 1
+    `).get(sessionId) !== undefined;
+  }
+
+  /** Decided by conversation ID and pane alone, since a terminal changes on upgrade and is released by own-login starts. */
+  public geminiConversationRoute(sessionId: string, paneId: string): "gateway" | "own-login" | "unrecorded" {
+    if (this.geminiGatewayConversation(sessionId)) return "gateway";
+    const started = `SELECT 1 FROM start_attempts AS attempts JOIN start_receipts USING (id)
+      WHERE started = 1 AND refusal IS NULL`;
+    const database = this.existingDatabase();
+    if (database === undefined || database.prepare(`${started} AND ${RECEIPT_SESSION} = ? LIMIT 1`).get(sessionId) !== undefined) {
+      return "own-login";
+    }
+    const unbound = database.prepare(`${started} AND pane = ?
+      AND json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_SESSION} IS NULL LIMIT 1`).get(paneId);
+    return unbound === undefined ? "own-login" : "unrecorded";
+  }
+
+  /** True once an own-login start has taken this terminal back from its latest gateway lane. */
+  public releasedGeminiTerminal(target: LaunchProofTarget): boolean {
+    return this.existingDatabase()?.prepare(`
+      SELECT json_extract(result, '$.terminalReleased') AS released
+      FROM start_attempts JOIN start_receipts USING (id)
+      WHERE workspace = ? AND pane = ? AND terminal = ? AND json_type(result, '$.launch.childEnv') = 'object'
+      ORDER BY start_attempts.rowid DESC LIMIT 1
+    `).get(target.workspaceId, target.paneId, target.terminalId)?.released === 1;
+  }
+
+  /** An own-login start takes the terminal back; the gateway conversations stay recorded by ID. */
+  public releaseGeminiTerminal(target: LaunchProofTarget): void {
+    this.existingDatabase()?.prepare(`
+      UPDATE start_receipts SET result = json_set(result, '$.terminalReleased', json('true'))
+      WHERE id IN (SELECT id FROM start_attempts WHERE workspace = ? AND pane = ? AND terminal = ?)
+        AND json_type(result, '$.launch.childEnv') = 'object'
+    `).run(target.workspaceId, target.paneId, target.terminalId);
   }
 
   public bindGeminiGatewaySession(id: string, sessionId: string): void {
