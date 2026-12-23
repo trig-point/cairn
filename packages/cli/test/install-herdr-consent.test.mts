@@ -543,30 +543,37 @@ void test("CAI-6477: a host Herdr that never answers exits non-zero and prints a
     "2 agents need a manual resume.",
   ]);
   for (const agent of agents) {
-    assert.ok(fixture.output.includes(`herdr pane get ${agent.pane_id}`));
+    assert.ok(fixture.output.some(printed => printed.includes("HERDR_SOCKET_PATH=") && printed.endsWith(`herdr pane get ${agent.pane_id}`)));
     const line = fixture.output.find(printed => printed.startsWith(`cairn lane resume ${agent.name} `));
     assert.match(line ?? "", new RegExp(`--kind claude --pane ${agent.pane_id} --terminal '<terminal ID>' --cwd .+ --session ${agent.agent_session.value}$`, "u"));
   }
 }));
 
-void test("CAI-6477: the printed pane command names the Herdr session this machine runs", () => hostSandbox(async fixture => {
+void test("CAI-6477: the printed pane command reaches the configured Herdr socket from any window", () => hostSandbox(async fixture => {
   await installGatewayHost(fixture);
   const paths = resolveHostInstallPaths(fixture.context.environment, request.nodeId);
-  const text = await readFile(paths.configPath, "utf8");
-  const config = parseExistingConfig(text, paths.configPath);
+  const installed = await readFile(paths.configPath, "utf8");
+  const installedUrl = parseExistingConfig(installed, paths.configPath).daemon.stateFeedUrl;
   await mkdir(paths.herdr, { recursive: true });
   await writeFile(join(paths.herdr, "config.toml"), "[session]\nresume_agents_on_restore = false\n");
   const agent = { name: "worker", agent: "claude", pane_id: "w1:p1", workspace_id: "w1", terminal_id: "before", cwd: "/work",
     agent_session: claudeSession, agent_status: "idle" };
-  let answering = true;
-  const lines: string[] = [];
-  // herdrRead stands in for the Herdr socket. Windows refuses a named session, so this machine is a Linux one.
-  const restore = memberHerdrRestore({ paths, priorText: text }, { ...config, daemon: { ...config.daemon, session: "work" } }, {
-    clock: new SteppedAdmissionClock(), environment: {}, platform: "linux", print: line => lines.push(line),
-    herdrRead: method => !answering ? Promise.reject(new Error("agent.list timed out"))
-      : Promise.resolve(method === "agent.list" ? { type: "agent_list", agents: [agent] } : {}) })!;
-  assert.equal(await restore.prepare(true, true), undefined);
-  answering = false;
-  await restore.interrupted();
-  assert.ok(lines.includes("herdr --session work pane get w1:p1"), lines.join("\n"));
+  for (const [platform, url, expected] of [
+    ["win32", "unix:///%2F.%2Fpipe%2FC%3A%2Fherdr%20dir%2Fherdr.sock", "$env:HERDR_SOCKET_PATH='C:\\herdr dir\\herdr.sock'; herdr pane get w1:p1"],
+    ["linux", "unix:/srv/herdr%20dir/herdr.sock", "HERDR_SOCKET_PATH='/srv/herdr dir/herdr.sock' herdr pane get w1:p1"],
+  ] as const) {
+    const priorText = installed.replace(JSON.stringify(installedUrl), JSON.stringify(url));
+    const config = parseExistingConfig(priorText, paths.configPath);
+    assert.equal(config.daemon.stateFeedUrl, url);
+    let answering = true;
+    const lines: string[] = [];
+    // herdrRead stands in for the Herdr socket.
+    const restore = memberHerdrRestore({ paths, priorText }, config, { clock: new SteppedAdmissionClock(), environment: {}, platform,
+      print: line => lines.push(line), herdrRead: method => !answering ? Promise.reject(new Error("agent.list timed out"))
+        : Promise.resolve(method === "agent.list" ? { type: "agent_list", agents: [agent] } : {}) })!;
+    assert.equal(await restore.prepare(true, true), undefined);
+    answering = false;
+    await restore.interrupted();
+    assert.ok(lines.includes(expected), lines.join("\n"));
+  }
 }));

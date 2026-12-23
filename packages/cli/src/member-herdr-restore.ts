@@ -15,7 +15,7 @@ import { decodeConfigBytes, readOptionalBytes } from "./member-config-copy.ts";
 import { checkMemberPathAncestors, type MemberPaths } from "./member-install-materials.ts";
 import type { ResolvedMemberContext } from "./member-install-types.ts";
 import type { HerdrResumeIssue, MemberHerdrRead } from "./install-shared-types.ts";
-import { shellCommandLine } from "./setup-tool-platform.ts";
+import { quotePowerShell, shellCommandLine } from "./setup-tool-platform.ts";
 
 type RestoreTarget = NonNullable<ReturnType<typeof parseLocalResume>>;
 type RestoreContext = Pick<ResolvedMemberContext, "clock" | "environment" | "herdrRead" | "phases" | "platform" | "print" | "progress" | "signal" | "writeOperations">;
@@ -261,6 +261,14 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     return installWait({ phases: context.phases, print: line => context.print?.(line), progress: context.progress, signal: context.signal, heartbeat: true },
       label, clock, endLine => operation(clock, context.signal ?? new AbortController().signal, endLine));
   };
+  // A bare herdr call follows the window's environment, so the socket setup talked to goes with it.
+  const paneLookup = (paneId: string): string => {
+    const socket = decodeUnixSocketPath(config.daemon.stateFeedUrl);
+    const command = shellCommandLine(context.platform, ["herdr", "pane", "get", paneId]);
+    return context.platform === "win32"
+      ? `$env:HERDR_SOCKET_PATH=${quotePowerShell(socket.replaceAll("/", "\\").replace(/^\\\\\.\\pipe\\/u, ""))}; ${command}`
+      : `HERDR_SOCKET_PATH=${shellCommandLine(context.platform, [socket])} ${command}`;
+  };
   // null: Herdr answered and the pane is not a confirmed restored shell. undefined: Herdr did not say.
   const unconfirmed = (target: RestoreTarget, reason: string, terminalId: string | null | undefined): HerdrResumeIssue => {
     const issue: HerdrResumeIssue = { status: "unconfirmed", paneId: target.paneId, name: target.name, reason };
@@ -269,11 +277,10 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
       return issue;
     }
     if (terminalId === undefined) {
-      context.print?.("Once Herdr answers, run this in a new terminal and replace <terminal ID> below with its terminal_id:");
-      const session = config.daemon.session === undefined ? [] : ["--session", config.daemon.session];
-      context.print?.(shellCommandLine(context.platform, ["herdr", ...session, "pane", "get", target.paneId]));
+      context.print?.("Once Herdr answers, replace <terminal ID> below with terminal_id from this command:");
+      context.print?.(paneLookup(target.paneId));
     }
-    context.print?.("Run from a new terminal with the restored pane at a shell prompt.");
+    context.print?.("Run from another terminal with the restored pane at a shell prompt.");
     context.print?.(shellCommandLine(context.platform, [
       "cairn", "lane", "resume", target.name, "--kind", target.kind, "--pane", target.paneId,
       "--terminal", terminalId ?? "<terminal ID>", "--cwd", target.cwd, "--session", target.sessionId,
