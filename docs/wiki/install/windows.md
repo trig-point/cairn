@@ -2,11 +2,11 @@
 
 [Install overview](../onboarding.md)
 
-The installer supports Windows x64. Windows ARM64 is unsupported. Stay signed in as the Windows user who ran setup so Cairn?s tasks can run in that session.
+The installer supports Windows x64. Windows ARM64 is unsupported. Stay signed in as the Windows user who ran setup so Cairn's tasks can run in that session.
 
 ## Get the bootstrap
 
-Install [Git](https://git-scm.com/downloads) if you don't have it, then let it use long paths. Setup stops without this:
+Once [Git](../onboarding.md#before-you-start) is installed, let it use long paths. Setup stops without this:
 
 ```powershell
 git config --global core.longpaths true

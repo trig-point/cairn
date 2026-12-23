@@ -6,7 +6,7 @@ One Mac is enough to start and control agents from your phone. Add member machin
 
 ## Before you start
 
-- [Git](https://git-scm.com/downloads) on every machine. On Mac, install Xcode Command Line Tools with `xcode-select --install`. On Windows, also run `git config --global core.longpaths true`.
+- [Git](https://git-scm.com/downloads) on every machine. On Mac, install Xcode Command Line Tools with `xcode-select --install`. On Windows, also [let Git use long paths](install/windows.md#get-the-bootstrap).
 - A Cloudflare account and a domain you own. If the domain isn't on Cloudflare yet, setup opens Cloudflare's page for adding it.
 - For a new Cloudflare account, turn on Zero Trust before running setup. In the Cloudflare dashboard, open Zero Trust, select your account, choose a team name and the Free plan, and finish onboarding.
 - The email address you'll sign in to the web app with.
