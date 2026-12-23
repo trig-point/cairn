@@ -329,7 +329,7 @@ function attachmentUpdates(
     }
     const otherSession = !rotating.has(cairnAgentId) && listsAnotherSession(record, agents);
     if (otherSession !== undefined && otherSession !== (attached.otherSession === true)) {
-      const { otherSession: _noted, ...mark } = attached;
+      const mark = { cwd: attached.cwd, ...(attached.working === undefined ? {} : { working: attached.working }) };
       updates.push({ cairnAgentId, attached: otherSession ? { ...mark, otherSession } : mark });
     }
     if (hasLeft(record, agents, view.panes)) {
