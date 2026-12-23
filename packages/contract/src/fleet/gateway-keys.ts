@@ -100,7 +100,7 @@ export type GatewayKeyReport =
 export const GATEWAY_KEY_REFUSAL_CODES = [
   // The connector is not the gateway machine, or serves no balancer.
   "not-gateway",
-  // A balancer container is missing, stopped, or not the pinned image, or its internals moved.
+  // A balancer container is missing or stopped, runs an image Cairn does not accept, or its internals moved.
   "gateway-container-mismatch",
   // Docker or a balancer could not be reached, so nothing was confirmed.
   "gateway-container-unreachable",

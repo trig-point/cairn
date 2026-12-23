@@ -604,7 +604,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       await retireHostCorpusSync(record, paths, context, manager, config);
     }
     if (request.modelGateway === true) step = "model gateway";
-    return await installGatewayAfterHostReadiness(request, context, readiness, paths, record, config.sidecar.port);
+    return await installGatewayAfterHostReadiness(request, context, readiness, paths, record, config);
   } catch (error) {
     await linked.failed();
     attempt.resumeIssues.push(...await restoreHerdr?.interrupted() ?? []);
@@ -696,14 +696,15 @@ function saveHostFleetMode(config: CairnConfig, mode: InstallRecord["fleetModelG
 }
 
 async function installGatewayAfterHostReadiness(request: HostInstallRequest, context: HostInstallContext, readiness: InstallOutcome,
-  paths: HostPaths, record: InstallRecord, sidecarPort: number): Promise<InstallOutcome> {
+  paths: HostPaths, record: InstallRecord, config: CairnConfig): Promise<InstallOutcome> {
   if (readiness.status !== "written" || request.modelGateway !== true) return readiness;
   // Flag validation pairs --model-gateway with --model-gateway-machine, which needs --relay-hostname.
   if (request.relayHostname === undefined) return { status: "refused", reason: "--model-gateway on a host needs --relay-hostname", ...notificationRetryOutcome(record, paths.recordPath) };
   installStep(context, "installing model gateway");
   const gatewayProblem = await installModelGateway({
     adapter: context.docker,
-    sidecarPort,
+    codexGatewayImage: config.connector?.codexGatewayImage,
+    sidecarPort: config.sidecar.port,
     ...(context.modelGatewayRuntime?.signal === undefined ? {} : { signal: context.modelGatewayRuntime.signal }),
     stateDirectory: paths.cairnState,
     rerunCommand: hostGatewayRerunCommand(request.nodeId, request.relayHostname),

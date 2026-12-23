@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { gatewayDockerEndpointSchema, resolveConfigFilePath } from "@cairn/contract/config";
+import { configSchema, gatewayDockerEndpointSchema, resolveConfigFilePath, type ConfigEnvironment } from "@cairn/contract/config";
 import { createModelGatewayDockerAdapter } from "./model-gateway-install.ts";
 
 /**
@@ -8,17 +8,33 @@ import { createModelGatewayDockerAdapter } from "./model-gateway-install.ts";
  * so a broken config never silently sends gateway Docker calls to a local engine.
  */
 export function configuredGatewayDockerEndpoint(environment: NodeJS.ProcessEnv): string | undefined {
-  let text: string;
-  try { text = readFileSync(resolveConfigFilePath(environment), "utf8"); }
-  catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
-    throw new Error("Cannot read the Cairn config for the gateway Docker endpoint.", { cause: error });
-  }
+  const text = readConfigText(environment, "the gateway Docker endpoint");
+  if (text === undefined) return undefined;
   const gateway = (JSON.parse(text) as { connector?: { modelGateway?: { mode?: unknown; dockerHost?: unknown } } }).connector?.modelGateway;
   if (gateway?.mode !== "gateway" || gateway.dockerHost === undefined) return undefined;
   const parsed = gatewayDockerEndpointSchema.safeParse(gateway.dockerHost);
   if (!parsed.success) throw new Error("connector.modelGateway.dockerHost must be an ssh://user@host URL.");
   return parsed.data;
+}
+
+export class GatewayImageUnreadable extends Error {}
+
+/** The codex-lb image this gateway's owner named (connector.codexGatewayImage). A config that does not parse throws, so it never counts as none named. */
+export function configuredCodexGatewayImage(environment: ConfigEnvironment): string | undefined {
+  try {
+    const text = readConfigText(environment, "the codex-lb image");
+    return text === undefined ? undefined : configSchema.parse(JSON.parse(text)).connector?.codexGatewayImage;
+  } catch (error) {
+    throw new GatewayImageUnreadable("Cannot read connector.codexGatewayImage from the Cairn config. Fix the config, then retry.", { cause: error });
+  }
+}
+
+function readConfigText(environment: ConfigEnvironment, purpose: string): string | undefined {
+  try { return readFileSync(resolveConfigFilePath(environment), "utf8"); }
+  catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw new Error(`Cannot read the Cairn config for ${purpose}.`, { cause: error });
+  }
 }
 
 /** The gateway Docker adapter for a CLI command, aimed at the configured endpoint when one is set. */

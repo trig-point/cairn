@@ -2,6 +2,9 @@ import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 
 export const CAIRN_CREATED_LABEL = "cairn.created=1";
+/** Setup reads these two lines from the install's output. */
+export const GATEWAY_SIGN_IN_COMPLETE = "Gateway sign-in complete.";
+export const CODEX_SIGN_IN_OWED = "codex-lb sign-in is not confirmed.";
 
 type ModelGatewayVolumeRecord = Readonly<{
   kind: "volume";
@@ -24,6 +27,8 @@ export type ModelGatewayResourceRecord = ModelGatewayVolumeRecord | ModelGateway
 export type ModelGatewayInstallRecord = Readonly<{
   resources: readonly ModelGatewayResourceRecord[];
   balancers?: readonly ModelBalancerId[];
+  /** Kinds whose setup, sign-in included, has started and not finished. Absent when there are none. */
+  unfinished?: readonly ModelBalancerId[];
   publicCaPath: string;
   codexOnboarding?: Readonly<{ confirmed: true; containerId: string }>;
 }>;
@@ -32,7 +37,8 @@ export const resolveInstalledGemini: typeof import("@cairn/host-service/cliproxy
   async (...args) => (await import("@cairn/host-service/cliproxy-install")).resolveInstalledGemini(...args);
 
 export function validModelGatewayRecord(value: unknown): value is ModelGatewayInstallRecord {
-  if (!isRecord(value) || !Array.isArray(value.resources) || value.resources.length === 0 || !absolutePath(value.publicCaPath)) return false;
+  if (!isRecord(value) || !Array.isArray(value.resources) || !absolutePath(value.publicCaPath)) return false;
+  if (value.unfinished === undefined ? value.resources.length === 0 : !validGatewayBalancers(value.unfinished)) return false;
   if (value.balancers !== undefined && !validGatewayBalancers(value.balancers)) return false;
   const resourceKeys = new Set<string>();
   for (const resource of value.resources) {
