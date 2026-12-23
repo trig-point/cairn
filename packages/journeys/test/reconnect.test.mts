@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import test from "node:test";
+import { test } from "@playwright/test";
 import { JourneyHarness } from "../support/harness.mts";
 import {  WORK_CEILING_MS } from "../support/processes.mts";
 import { MemberSocketGate, claim, currentLane, inventory, prompt, sendPrompt, socketRead, spawnLane, transcriptAfter } from "../support/reconnect.mts";
