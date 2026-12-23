@@ -595,6 +595,7 @@ declare global {
   interface Window {
     pane: ReturnType<typeof import("./support/fake-pane-socket.mts").installFakePaneSocket>;
     scrolled: number;
+    resized: boolean;
     goneShown: boolean;
     focusAtKeys: string[];
   }
@@ -786,8 +787,13 @@ void test("a terminal that mounts under an open reply keyboard sends its size an
     await spyOnScroll(page);
     await stored(page, ran("running"));
     await running(page);
+    await page.evaluate(() => {
+      window.resized = false;
+      window.visualViewport!.addEventListener("resize", () => { window.resized = true; }, { once: true });
+    });
     await page.setViewportSize({ width: 412, height: 480 });
-    await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
+    // The browser reports the new size a frame later. After the focus, each report would scroll once more.
+    await page.waitForFunction(() => window.resized);
     assert.equal(await page.evaluate(() => window.scrolled), 0);
     await shell(page).focus();
     assert.equal(await page.evaluate(() => window.scrolled), 1);
