@@ -33,6 +33,7 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 
 ## 5. Host rulings store
 
+- [x] 5.1a CAI-6612: cairn ruling and cairn director start without loading the whole CLI, so a rulings read fits a session hook on a slow machine
 - [ ] 5.1 CAI-5942: every agent-config override.mts command, the sweep, config-audit and every unavailable caller switch to the host rulings store together
 - [ ] 5.2 CAI-5888 (container, no PR): operator rulings live in one store on the Cairn host, so a ruling made on any machine binds agents on every machine
 
@@ -75,7 +76,8 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
     { "task": "3.2", "ticket": "CAI-5205", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.3", "ticket": "CAI-5886", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "4.1", "ticket": "CAI-4926", "noPr": "OPS", "dependsOn": ["1.5", "2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "3.2"], "complexity": "judgment", "gate": "none" },
-    { "task": "5.1", "ticket": "CAI-5942", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.1a", "ticket": "CAI-6612", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.1", "ticket": "CAI-5942", "noPr": null, "dependsOn": ["5.1a"], "complexity": "judgment", "gate": "none" },
     { "task": "5.2", "ticket": "CAI-5888", "noPr": "OPS", "dependsOn": ["5.1"], "complexity": "judgment", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-4803", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.2", "ticket": "CAI-4792", "noPr": "OPS", "dependsOn": ["6.1"], "complexity": "judgment", "gate": "none" },
