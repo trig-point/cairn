@@ -236,7 +236,7 @@ await test("CAI-6740 setup after an install finds the folder made and records it
   const machine = { environment, platform: process.platform, repositoryRoot: root };
   const warned: string[] = [];
   await ensureSetupProbeDirectory(machine, line => warned.push(line));
-  assert.deepEqual(warned, []);
+  assert.equal(warned.length, 0, warned.join("\n"));
   const step = setupProbeDirectoryStep();
   assert.deepEqual(await step.check({ ...machine, answers: {} as SetupAnswers }, new AbortController().signal), { state: "done-and-ours" });
   await ensureSetupProbeDirectory(machine, line => warned.push(line));
