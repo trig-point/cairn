@@ -606,7 +606,7 @@ interface PreSessionAgentCenterInput {
   phoneBack: PhoneBack;
 }
 
-export function renderPreSessionAgentCenter({
+function renderPreSessionAgentCenter({
   agent,
   kill,
   onKill,
