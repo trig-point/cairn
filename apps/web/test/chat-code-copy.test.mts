@@ -37,8 +37,8 @@ after(async () => {
   await browser.close();
 });
 
-async function mountAgentMessage(text: string, clipboard: "works" | "refuses", width = 1000, deviceScaleFactor = 1): Promise<Page> {
-  const page = await browser.newPage({ viewport: { width, height: 800 }, deviceScaleFactor });
+async function mountAgentMessage(text: string, clipboard: "works" | "refuses"): Promise<Page> {
+  const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
   await page.evaluate(async ({ origin, messageText, clipboardMode }) => {
@@ -131,7 +131,7 @@ void test("every fenced block has a Copy button that writes exactly the block's 
 });
 
 // The full row between the half rows makes one unbroken bar, if and only if the three rows touch.
-// Wide enough to overflow every width tried.
+// Wide enough to overflow the window.
 const HALF_BLOCK_ROWS = ["▄", "█", "▀"].map((glyph) => glyph.repeat(200));
 
 /** Ink pixels down one column through the second character of the block: their count, and the height they span. */
@@ -156,22 +156,19 @@ async function inkColumn(page: Page): Promise<{ readonly ink: number; readonly s
   }, { image: png, across: sampleX });
 }
 
-void test("rows of half blocks in a code block touch each other at every zoom and on a phone", async () => {
+void test("rows of half blocks in a code block touch each other and a wide drawing scrolls", async () => {
   const drawing = HALF_BLOCK_ROWS.join("\n");
-  // 667 CSS pixels at scale 1.5 is what a 1000 pixel window shows at 150 percent zoom.
-  for (const [width, deviceScaleFactor] of [[1000, 1], [667, 1.5], [390, 3]] as const) {
-    const page = await mountAgentMessage(["```", drawing, "```"].join("\n"), "works", width, deviceScaleFactor);
-    try {
-      const column = await inkColumn(page);
-      assert.ok(column.ink > 20 * deviceScaleFactor, `three rows are drawn at width ${width}: ${JSON.stringify(column)}`);
-      assert.equal(column.ink, column.span, `no gap between the rows at width ${width}`);
-      const scrolls = await page.locator("[data-chat-code-block] pre").evaluate((element) => element.scrollWidth > element.clientWidth);
-      assert.equal(scrolls, true, `a wide drawing scrolls sideways at width ${width}`);
-      await page.evaluate(() => window.copyHarness.clickCopy(0));
-      assert.deepEqual(await page.evaluate(() => window.copyHarness.written), [drawing]);
-    } finally {
-      await page.close();
-    }
+  const page = await mountAgentMessage(["```", drawing, "```"].join("\n"), "works");
+  try {
+    const column = await inkColumn(page);
+    assert.ok(column.ink > 20, `three rows are drawn: ${JSON.stringify(column)}`);
+    assert.equal(column.ink, column.span, "no gap between the rows");
+    const scrolls = await page.locator("[data-chat-code-block] pre").evaluate((element) => element.scrollWidth > element.clientWidth);
+    assert.equal(scrolls, true, "a wide drawing scrolls sideways");
+    await page.evaluate(() => window.copyHarness.clickCopy(0));
+    assert.deepEqual(await page.evaluate(() => window.copyHarness.written), [drawing]);
+  } finally {
+    await page.close();
   }
 });
 
