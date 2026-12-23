@@ -277,7 +277,7 @@ export async function assertRecordedGrouping(fixture: LaneStartFixture, mode: Re
     if (mode === "assigned-elsewhere" || mode === "child-flag-legacy" || readFailure !== undefined) {
       assert.equal(result.exit, 1, result.stdout);
       if (readFailure !== undefined) assert.ok(result.stderr.includes(`cairn: grouping reread failed: ${readFailure}`), result.stderr);
-      assert.match(result.stderr, /grouping unconfirmed; do not retry/u);
+      assert.match(result.stderr, /grouping unconfirmed[\s\S]*cairn: do not retry/u);
     } else if (grouped) {
       assert.equal(result.exit, 0, result.stderr);
       assert.doesNotMatch(result.stderr, /grouping reread failed/u);

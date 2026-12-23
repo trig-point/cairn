@@ -1296,3 +1296,10 @@ void test("the host's own start carries its claim, repository and published prof
     assert.throws(() => parseConnectorFrame(JSON.stringify({ ...managed, [field]: host[field] })), /invalid-fields/u);
   }
 });
+
+void test("a parent link that was not stored reaches the relay reply with its reason", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options, state } = harness(undefined, "session", { ...spawned, parentAgentId: null, groupingStatus: "ungrouped", groupingReason: "roster write failed" });
+  options.feed.getRoster = () => [{ nodeId: "source", message: { ...state("parent", "waiting"), agentName: "crew-orch", agentId: "parent" } }];
+  const reply = await new SpawnRelay(options).relay("source", { ...frame, parentName: "crew-orch" }, new AbortController().signal);
+  assert.partialDeepStrictEqual(reply, { outcome: "started", groupingStatus: "ungrouped", groupingReason: "roster write failed" });
+});
