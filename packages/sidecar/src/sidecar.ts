@@ -57,6 +57,7 @@ import { runServerHello, type HelloIdentity } from "./handshake/hello.ts";
 import type { FleetOccupancyReport, LaneCounts } from "./feed/lane-counts.ts";
 import { directLoopbackRequest, FLEET_OCCUPANCY_PATH, LANE_COUNT_PATH, serveLoopbackReading } from "./lane-count-http.ts";
 import { createStaticWebHandler } from "./static-web.ts";
+import { createSentImageHandler, type SentImageRoute } from "./sent-image-route.ts";
 import { SIDECAR_CLOSE_HANDSHAKE_MS } from "./shutdown.ts";
 
 export const SIDECAR_VERSION = "0.1.0";
@@ -140,6 +141,7 @@ export type StartSidecarOptions = Readonly<{
   /** Without it, the onboarding routes answer that onboarding is not available. */
   onboardingStarts?: Pick<OnboardingStarts, "start" | "release"> | undefined;
   linearTickets?: TicketRoute | undefined;
+  sentImages?: SentImageRoute | undefined;
   githubPullRequests?: PullRequestRoute | undefined;
   githubCommits?: CommitRoute | undefined;
   authenticateSetupHost?: (secret: string) => (() => boolean) | undefined;
@@ -188,6 +190,8 @@ export async function startSidecar(
   const repositoryOnboarding = createRepositoryOnboardingHandler(validatedConfig, options.onboardingStarts, accessVerifier, message => process.stderr.write(`${message}\n`));
   const linearTickets = options.linearTickets === undefined ? undefined
     : createLinearTicketHandler(validatedConfig, options.linearTickets, accessVerifier);
+  const sentImages = options.sentImages === undefined ? undefined
+    : createSentImageHandler(validatedConfig, options.sentImages, accessVerifier);
   const pullRequests = options.githubPullRequests === undefined ? undefined
     : createPullRequestHandler(validatedConfig, options.githubPullRequests, accessVerifier);
   const commits = options.githubCommits === undefined ? undefined
@@ -251,6 +255,7 @@ export async function startSidecar(
     if (repositoryLayout?.(request, response) === true) return;
     if (repositoryOnboarding(request, response)) return;
     if (linearTickets?.(request, response) === true) return;
+    if (sentImages?.(request, response) === true) return;
     if (pullRequests?.(request, response) === true) return;
     if (commits?.(request, response) === true) return;
     if (options.agentProfile?.handleHttp(request, response, accessVerifier) === true) return;

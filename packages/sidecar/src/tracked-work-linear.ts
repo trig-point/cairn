@@ -485,7 +485,7 @@ export class LinearDriver implements TrackerDriver {
     }
   }
 
-  /** Whether Linear has turned this webhook off, never from the share of the hour kept for follow-up reads. */
+  /** Whether Linear has turned this webhook off, never from the share of the hour kept for the polls. */
   async readWebhook(webhookId: string, signal: AbortSignal): Promise<WebhookRead> {
     let opened: Session | undefined;
     try {

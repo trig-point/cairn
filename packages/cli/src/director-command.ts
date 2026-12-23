@@ -8,7 +8,7 @@ import {
 import { admissionClock } from "./admission-probe.ts";
 import { readBody } from "./body-file.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
-import { CALLER_PANE_REFUSALS, callerPane, loadLanePlaneEndpoint, openPlaneConnection, PlaneConnectionError } from "@cairn/host-service/plane-client";
+import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnection, PANE_CHECK_MILLISECONDS, PlaneConnectionError, type PaneCheck } from "@cairn/host-service/plane-client";
 
 export const DIRECTOR_USAGE = [
   "  cairn director post --kind <decision|blocked|named-result> --body-file <json> [--id <uuid>]",
@@ -17,7 +17,7 @@ export const DIRECTOR_USAGE = [
   "  cairn director escalate <id>",
   "  cairn director status --body-file <json>",
   "  cairn director status --read",
-  "  Run it in the session's own Herdr pane; a Claude background session is refused.",
+  "  Run it in the session's own Herdr pane; a Claude background or moved session is refused.",
   "  Retry an unconfirmed post with its --id.",
   "  Exit 2 invalid, 3 not configured, 4 host unreachable, 5 refused, 6 not found.",
 ].join("\n");
@@ -43,6 +43,7 @@ type DirectorIo = Readonly<{
   print: (line: string) => Promise<void>;
   warn: (line: string) => void;
   deadline?: (milliseconds: number) => AbortSignal;
+  checkPane?: PaneCheck;
 }>;
 
 async function jsonBody(path: string): Promise<unknown> {
@@ -108,6 +109,13 @@ async function exchange(request: DirectorInboxRequestMessage, io: DirectorIo, si
     if (ack === undefined || ack.protocolVersion < DIRECTOR_INBOX_PROTOCOL_VERSION_MIN) {
       throw new DirectorError("refused", "Update the host to use the director inbox", "host-too-old");
     }
+    // Last before the send, because the pane can change hands while the connection opens.
+    const refused = await (io.checkPane ?? createPaneCheck(io.environment))(request.paneId);
+    signal.throwIfAborted();
+    if (refused !== undefined) {
+      if ("cause" in refused) io.warn(`cairn director: pane not checked: ${refused.cause}`);
+      throw new DirectorError("invalid", CALLER_PANE_REFUSALS[refused.refusal], refused.refusal);
+    }
     const from = connection.history().length;
     connection.send(request);
     const result = await connection.waitFor(message => {
@@ -127,7 +135,7 @@ async function exchange(request: DirectorInboxRequestMessage, io: DirectorIo, si
 }
 
 async function contactHost(request: DirectorInboxRequestMessage, io: DirectorIo) {
-  const signal = (io.deadline ?? AbortSignal.timeout)(3_000);
+  const signal = (io.deadline ?? AbortSignal.timeout)(3_000 + PANE_CHECK_MILLISECONDS);
   const started = admissionClock.now();
   const cancelProgress = admissionClock.schedule(() => {
     io.warn(`cairn director: Contacting the host (${Math.floor((admissionClock.now() - started) / 1_000)}s)`);

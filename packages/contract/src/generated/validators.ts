@@ -2397,6 +2397,12 @@ export const transcriptPageSchema = zod.object({
       "machine": zod.string().min(1).optional(),
       "via": zod.enum(["web", "ask"]).optional(),
     }).strip().optional(),
+    "images": zod.array(zod.object({
+      "id": zod.string().min(1),
+      "type": zod.enum(["png", "jpeg"]),
+      "sizeBytes": zod.number().int().min(1),
+      "state": zod.enum(["kept", "gone", "not-kept"]),
+    }).strip()).optional(),
   }).strict(), zod.object({
     "kind": zod.literal("agent"),
     "itemId": zod.string().min(1),

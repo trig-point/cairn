@@ -297,6 +297,8 @@ serves `/healthz`, `/ws`, `/lane-counts`, `/fleet-occupancy` and the web build, 
 - `resize`: pane sizing. See [terminal-view.md](terminal-view.md).
 - `router`: sends each browser message to the right module.
 - `sender-identity.ts`: who sent each prompt, for the chat view's sender labels.
+- `sent-images.ts`, `sent-image-route.ts`: the host's copy of each image the operator sends
+  (`/api/sent-images/<image ID>`).
 - `tracked-work-*.ts`: the Tracked Work page, its Linear and GitHub reads, and lane claims. See
   [Tracked work states](tracked-work-states.md).
 - `transcript`: transcript reads for the chat view.

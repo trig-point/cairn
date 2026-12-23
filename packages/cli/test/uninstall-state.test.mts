@@ -40,6 +40,17 @@ void test("CAI-3707: custom corpus scratch is removed only for the recorded node
   assert.equal(await readFile(join(corpus, "document.md"), "utf8"), "authored bytes\n");
 });
 
+void test("uninstall removes the folder of sent images beside the default and a configured fleet state file", async () => {
+  const { root } = await scratch();
+  const environment = { HOME: join(root, "home") };
+  const paths = resolveHostInstallPaths(environment, "local-node");
+  const fleetState = join(root, "elsewhere", "fleet.json");
+  const folders = [join(paths.cairnState, "fleet-revocation.json.sent-images"), `${fleetState}.sent-images`];
+  for (const folder of folders) await mkdir(folder, { recursive: true });
+  const plan = await planState(await stateLayout(paths, environment, process.platform, [], process.execPath, [], false, [], { fleetState }));
+  for (const folder of folders) assert.ok(plan.remove.includes(folder), folder);
+});
+
 async function scratch() {
   const root = await mkdtemp(join(await realpath(tmpdir()), "cairn-uninstall-state-"));
   roots.push(root);
