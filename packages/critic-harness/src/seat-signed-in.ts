@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
 import type { SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
@@ -11,6 +11,7 @@ import { watchSeatIdle } from "./seat-launcher.ts";
 import { within } from "./seat-repo-tools.ts";
 import { CommittedPathError, createReviewSnapshot, omittedNotice, quotedPath, ReviewContextOverflow, reviewDigest, snapshotGitEnvironment, splitReviewPatch, type PatchChunk } from "./seat-snapshot.ts";
 import { discoverSeatTools, patchReceipt, trustedSeatPath, unofferedSeatTools, verifyPatchDelivery, type PatchDelivery, type ReviewSeatTools, type SeatToolDiscovery } from "./seat-tools.ts";
+import { processSignal } from "./review-admission/platform.ts";
 import { museFloorNotice, resolveQualifiedMuse, resolveReviewAgentCli, resolveReviewExecutable, reviewLauncherFingerprint, stageQualifiedMuse, verifyReviewLauncher } from "./review-launcher.ts";
 import { prepareCli, qualifyCli, qualifyCodexGateway, SeatQualificationError, SeatUnavailable, windowsReviewDirectory, type CodexGatewayRoute, type ReviewCodexStore, type ReviewPreflight } from "./seat-cli-profile.ts";
 import type { ReviewProcessRows } from "./review-admission/calibration-processes.ts";
@@ -196,6 +197,21 @@ function separateSeatRoots(repo: string): { home: string; tempRoot: string } {
   return { home, tempRoot };
 }
 
+// A seat folder holds a login copy and is named for its process. One whose process has ended, or with no name, is removed.
+// A gateway round keeps its seat folders in its own directory, which the seat worker sweeps.
+function removeEndedSeatScratch(root: string, gateway: SignedInReviewSeatInput["gateway"]): void {
+  if (gateway) return;
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith(REVIEW_SEAT_SCRATCH_PREFIX)) continue;
+    const owner = /^(\d+)-/u.exec(entry.name.slice(REVIEW_SEAT_SCRATCH_PREFIX.length))?.[1];
+    if (owner !== undefined && processSignal(Number(owner)) !== "dead") continue;
+    try {
+      setViewDirectories(join(root, entry.name, "committed-view"), 0o700);
+      rmSync(join(root, entry.name), { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) { process.emitWarning(`Could not remove ended review scratch ${entry.name}: ${(error as Error).message}`); }
+  }
+}
+
 function snapshotPreparationGate(gate: SeatProcessGate | undefined, deadline: number, retainScratch: () => void): SeatProcessGate | undefined {
   const preparation = gate?.windowsPreparation;
   if (!gate || !preparation) return gate;
@@ -326,6 +342,8 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
   try {
     signal.throwIfAborted();
     const repo = realpathSync.native(input.repo);
+    const { home, tempRoot } = separateSeatRoots(repo);
+    removeEndedSeatScratch(tempRoot, input.gateway);
     const paths = trustedSeatPath(repo, process.env.PATH);
     const git = resolveReviewExecutable(repo, paths, "git");
     if (!git) return result({ status: "config_error", reason: "Git is unavailable for the CLI seat", usage: null });
@@ -340,8 +358,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
       const notice = pin.command === "muse" ? `: ${museFloorNotice}` : "";
       return result({ status: "unavailable", reason: `${pin.command} CLI is unavailable${notice}` });
     }
-    const { home, tempRoot } = separateSeatRoots(repo);
-    const seatScratch = mkdtempSync(join(input.gateway?.roundDirectory ?? tempRoot, REVIEW_SEAT_SCRATCH_PREFIX));
+    const seatScratch = mkdtempSync(join(input.gateway?.roundDirectory ?? tempRoot, `${REVIEW_SEAT_SCRATCH_PREFIX}${process.pid}-`));
     // The worker must verify both process groups before deleting the round.
     if (!input.gateway) scratch = seatScratch;
     seatRoot = seatScratch;

@@ -404,7 +404,8 @@ export function museMachineConfigRefusal(output: string): string | undefined {
   const missing = new Set(museConfigSources);
   for (const source of sources) {
     const { plane, source_class: kind, state } = (source ?? {}) as Record<string, unknown>;
-    const name = `${String(plane)} ${String(kind)}`;
+    if (typeof plane !== "string" || typeof kind !== "string") return "unreadable output";
+    const name = `${plane} ${kind}`;
     if (!missing.delete(name)) return `unexpected source ${name} is ${String(state)}`;
     if (state !== "absent") return `${name} is ${String(state)}`;
   }
@@ -412,13 +413,20 @@ export function museMachineConfigRefusal(output: string): string | undefined {
   return unreported && `${unreported} is not reported`;
 }
 
+/** What `--version` must print for a staged build; only Windows names the build with `.exe`. */
+export function museVersionText(command: string, platform: NodeJS.Platform = process.platform): string {
+  const name = basename(command).replace(/^muse-bin-/u, "");
+  const build = platform === "win32" ? name.replace(/\.exe$/u, "") : name;
+  return `Muse Code ${build.split("-")[0]} (${build})`;
+}
+
 async function qualifyMuse(profile: CliProfile, deadline: number, signal: AbortSignal, gate?: SeatProcessGate,
   unverifiedDrain?: () => void, checkLaunch?: () => void): Promise<void> {
-  const build = basename(profile.command).replace(/^muse-bin-/u, "").replace(/\.exe$/u, "");
-  const expected = `Muse Code ${build.split("-")[0]} (${build})`;
+  const expected = museVersionText(profile.command);
+  let probed = "version";
   const preparation: SeatProcessGate | undefined = gate && (start => gate(start, "preparation").catch(error => {
     if (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) throw error;
-    throw new SeatQualificationError("Muse version probe could not be admitted");
+    throw new SeatQualificationError(`Muse ${probed} probe could not be admitted`);
   }));
   async function inspect(args: string[], capture: CliSeatCapture): Promise<boolean> {
     const timeout = Math.max(1, Math.min(5_000, deadline - Date.now()));
@@ -439,6 +447,7 @@ async function qualifyMuse(profile: CliProfile, deadline: number, signal: AbortS
   })) throw new SeatUnavailable("Muse version could not be verified");
   // Windows machine sources include the registry, so Muse reports them; elsewhere they are fixed paths.
   if (process.platform !== "win32") return;
+  probed = "config";
   const report: string[] = [];
   let size = 0;
   let refusal: string | undefined;

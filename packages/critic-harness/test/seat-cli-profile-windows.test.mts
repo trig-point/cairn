@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { museMachineConfigRefusal, prepareCli, qualifyCli, readMuseContributorMode, reviewCodexStore, reviewMachinePolicy, SeatUnavailable } from "../src/seat-cli-profile.ts";
+import { museMachineConfigRefusal, museVersionText, prepareCli, qualifyCli, readMuseContributorMode, reviewCodexStore, reviewMachinePolicy, SeatUnavailable } from "../src/seat-cli-profile.ts";
 import { approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { launchSignedInReviewSeat } from "../src/seat-signed-in.ts";
 import type { SeatProcessGate } from "../src/seat-cli-process.ts";
@@ -95,7 +95,8 @@ function museConfigReport(change: (sources: Array<Record<string, string>>) => vo
   const sources = ["system_file", "windows_machine_policy"].flatMap(kind =>
     ["defaults", "policy"].map(plane => ({ plane, source_class: kind, state: "absent" })));
   change(sources);
-  return JSON.stringify({ schema_version: schema, pinned_at: "runtime_open", sources }, null, 2);
+  return JSON.stringify({ schema_version: schema, generation: "sha256:609defc2d94b40e3d6e41472981b4cc5223800127c407707853f82615165c70d",
+    pinned_at: "runtime_open", sources }, null, 2);
 }
 
 void test("Muse machine configuration is accepted only when every known source is absent", () => {
@@ -107,9 +108,15 @@ void test("Muse machine configuration is accepted only when every known source i
     [museConfigReport(sources => { sources.pop(); }), "policy windows_machine_policy is not reported"],
     [museConfigReport(() => {}, 2), "unreadable output"],
     ["null", "unreadable output"],
+    [museConfigReport(sources => { Object.assign(sources[0]!, { plane: ["defaults"] }); }), "unreadable output"],
     ["not a report", "unreadable output (SyntaxError)"],
   ];
   for (const [report, refusal] of refusals) assert.equal(museMachineConfigRefusal(report), refusal);
+});
+
+void test("the expected Muse version text drops .exe only for a Windows build", () => {
+  assert.equal(museVersionText("muse-bin-1.5.4-R11531.1.exe", "win32"), "Muse Code 1.5.4 (1.5.4-R11531.1)");
+  assert.equal(museVersionText("muse-bin-1.5.4-R11531.1.exe", "darwin"), "Muse Code 1.5.4 (1.5.4-R11531.1.exe)");
 });
 
 function museFixture(context: TestContext) {

@@ -1371,6 +1371,32 @@ void test("a Muse build is staged and version-checked against its own file", asy
   assert.throws(() => stageQualifiedMuse(source, staging("changed"), staged.digest), /changed during preparation/u);
 });
 
+void test("a seat folder left by an ended panel is removed before the next seat", async context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-ended-scratch-")));
+  const windows = process.platform === "win32";
+  const profile = process.env.USERPROFILE;
+  if (windows) process.env.USERPROFILE = root;
+  const scratchRoot = windows ? join(root, ".local", "state", "cairn", "review-scratch") : realpathSync.native("/tmp");
+  mkdirSync(scratchRoot, { recursive: true });
+  const made = (name: string) => mkdtempSync(join(scratchRoot, name));
+  const unnamed = made("cairn-cli-seat-"), ended = made("cairn-cli-seat-2147483646-"), live = made(`cairn-cli-seat-${process.pid}-`);
+  context.after(() => {
+    if (profile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = profile;
+    for (const path of [root, unnamed, ended, live]) rmSync(path, { recursive: true, force: true });
+  });
+  const outside = join(root, "outside"), repo = join(root, "repository");
+  mkdirSync(outside); mkdirSync(repo);
+  writeFileSync(join(outside, "kept"), "");
+  symlinkSync(outside, join(ended, "linked"), "junction");
+  const gate: SeatProcessGate = () => Promise.reject(new Error("Nothing launches"));
+  const preparation: SeatProcessGate = () => Promise.reject(new Error("Nothing prepares"));
+  const preparationGate = Object.assign(preparation,
+    { windowsPreparation: { deadline: Date.now() + readTestTimeout(), unverifiedDrain: () => {} } });
+  await launchSignedInReviewSeat({ kind: "codex", repo, head: "HEAD", baseRef: "main", prompt: "Review", processGate: gate, preparationGate });
+  assert.deepEqual([unnamed, ended, live].map(path => existsSync(path)), [false, false, true]);
+  assert.equal(existsSync(join(outside, "kept")), true, "a link out of the folder is not followed");
+});
+
 void test("any sign of a Muse tool, or no model intent, makes the seat unavailable", () => {
   const rows = readFileSync(new URL("./fixtures/muse-seat-events.jsonl", import.meta.url), "utf8").trim().split("\n");
   const intent = rows.find(row => row.includes('"payload_type":"task.lifecycle.side_effect_intent"'))!;
