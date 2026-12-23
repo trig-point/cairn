@@ -13,11 +13,14 @@ const stoppedSeatReasons = new Set(["Seat stopped", "CLI seat stopped", "Seat co
   "The round stopped before the gateway answered"]);
 
 /** Why a whole round stopped; the abort reason of every path except the time budget. */
-class RoundStop extends Error {
+class RoundStop extends DOMException {
   readonly seat: string | undefined;
   readonly refused: boolean;
   constructor(message: string, seat: string | undefined, refused: boolean, cause: unknown) {
-    super(message, { cause });
+    // Readers of an abort reason go by its name, so a stop keeps the name of what it was given.
+    const name = cause === undefined ? "AbortError" : cause instanceof Error ? cause.name : "Error";
+    super(message, name);
+    this.cause = cause;
     this.seat = seat;
     this.refused = refused;
   }

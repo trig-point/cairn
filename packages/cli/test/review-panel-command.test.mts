@@ -1279,6 +1279,8 @@ void test("a stop reason repeats Cairn's own error text and no other", () => {
   const reason = (message: string) => roundStopReason(AbortSignal.abort(roundStop("Launch refused", { error: new Error(message) })));
   assert.deepEqual([reason("Review launch lock unavailable"), reason("ENOENT: /srv/fixture/authorization.header")],
     ["Launch refused: Review launch lock unavailable", "Launch refused"]);
+  const kind = (error?: Error) => roundStop("Launch refused", { error }).name;
+  assert.deepEqual([kind(), kind(new DOMException("fixture", "TimeoutError")), kind(new Error("fixture"))], ["AbortError", "TimeoutError", "Error"]);
 });
 
 async function assertSeatsStart(context: TestContext, listing: { status: number; body: unknown }) {
