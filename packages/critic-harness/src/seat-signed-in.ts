@@ -12,7 +12,7 @@ import { within } from "./seat-repo-tools.ts";
 import { CommittedPathError, createReviewSnapshot, omittedNotice, quotedPath, ReviewContextOverflow, reviewDigest, snapshotGitEnvironment, splitReviewPatch, type PatchChunk } from "./seat-snapshot.ts";
 import { discoverSeatTools, patchReceipt, trustedSeatPath, unofferedSeatTools, verifyPatchDelivery, type PatchDelivery, type ReviewSeatTools, type SeatToolDiscovery } from "./seat-tools.ts";
 import { museFloorNotice, resolveQualifiedMuse, resolveReviewAgentCli, resolveReviewExecutable, reviewLauncherFingerprint, stageQualifiedMuse, verifyReviewLauncher } from "./review-launcher.ts";
-import { prepareCli, qualifyCli, qualifyCodexGateway, SeatQualificationError, SeatUnavailable, windowsReviewDirectory, type CodexGatewayRoute, type ReviewCodexStore, type ReviewPreflight } from "./seat-cli-profile.ts";
+import { prepareCli, qualifyCli, qualifyCodexGateway, SeatQualificationError, SeatUnavailable, windowsReviewDirectory, type ClaudeGatewayRoute, type CodexGatewayRoute, type ReviewCodexStore, type ReviewPreflight } from "./seat-cli-profile.ts";
 import type { ReviewProcessRows } from "./review-admission/calibration-processes.ts";
 
 type SeatKind = "codex" | "sonnet" | "conventions" | "muse";
@@ -51,6 +51,8 @@ export interface SignedInReviewSeatInput {
   readonly preparationGate?: SeatProcessGate;
   readonly qualificationGate?: SeatProcessGate;
   readonly gateway?: { readonly route: CodexGatewayRoute; readonly roundDirectory: string };
+  /** A Claude seat on the account pool; absent means the machine's own login. */
+  readonly claudeRoute?: ClaudeGatewayRoute;
   readonly observeCredentials?: (reading: ReviewPreflight, launcher: string, observedAt: number, store: ReviewCodexStore | undefined) => void;
 }
 
@@ -125,7 +127,9 @@ export function reviewSeatPlatform(platform: string): "supported" | "process-con
   return "supported";
 }
 
-function reviewCredentialObservation(observe: SignedInReviewSeatInput["observeCredentials"]) {
+function reviewCredentialObservation(input: SignedInReviewSeatInput) {
+  // The stored reading describes the machine's own login, which a pool run says nothing about.
+  const observe = input.claudeRoute ? undefined : input.observeCredentials;
   let launcher: string | undefined;
   let observedAt = Date.now();
   let store: ReviewCodexStore | undefined;
@@ -319,7 +323,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
   let preserveScratch = false;
   let step = "resolve the checkout";
   let seatRoot: string | undefined;
-  const evidence = reviewCredentialObservation(input.observeCredentials);
+  const evidence = reviewCredentialObservation(input);
   const finish = (outcome: SeatOutcome, timedOut = false): SignedInReviewResult => ({
     ...result(preserveScratch ? { status: "harness_error", reason: "CLI process termination could not be verified" } : outcome, timedOut),
     ...(preserveScratch && { unverifiedDrain: true }),
@@ -363,7 +367,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
     step = "prepare and qualify the CLI";
     const profile = prepareCli(pin.command, launcher.path, path,
       repo, home, seatScratch, workspace, false, view?.root, [], contributorMode,
-      () => evidence.record({ policy: "allowed" }), discovery, gateway?.route);
+      () => evidence.record({ policy: "allowed" }), discovery, gateway?.route, input.claudeRoute);
     evidence.selectedStore(profile.codexStore);
     const rulesOffered = Boolean(view?.operatorRules);
     const mode = evidenceMode(pin.command, gateway !== undefined);

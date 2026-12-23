@@ -1,6 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { reviewPanelRoster, type CodexGatewayRoute } from "@cairn/critic-harness";
-import { configSchema } from "@cairn/contract/config";
+import { configSchema, type CairnConfig } from "@cairn/contract/config";
 import { sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -13,6 +13,7 @@ import { readClientKey, type ClientKeyRead } from "./client-key.ts";
 import type { WindowsPrivacy } from "./windows-privacy.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
 import { CODEX_BASE_PATH, openLaneIngress, type LaneIngress } from "./lane-ingress.ts";
+import { teamClaudeVerdict } from "./acceptance.ts";
 
 /** What the spawn form shows for a CLI the gateway serves. */
 const GATEWAY_ROUTE_LABEL = "model gateway";
@@ -25,10 +26,30 @@ const PROXY_VARIABLES = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy"
 /** The state-root folder where standalone Claude profile launches keep their files. */
 export const PROFILE_LAUNCH_FOLDER = "claude-profile-launch";
 
+/** One Claude review round's way through the pool: the seats' environment, or why there is none. */
+export type ReviewClaudeRoute =
+  | Readonly<{ env: Readonly<Record<string, string>>; release: () => void }>
+  | Readonly<{ refusal: string }>;
+
+/** Writes nothing: the route directory is never created, so a restarted connector has nothing to adopt. */
+export async function openReviewClaudeRoute(
+  connector: Readonly<{ modelGateway?: GatewayConfig | undefined; paths: Readonly<{ stateRoot: string }> }>,
+  platform: NodeJS.Platform = process.platform,
+): Promise<ReviewClaudeRoute> {
+  const gateway = connector.modelGateway;
+  if (gateway?.claude === undefined) return { refusal: "This machine's config has no Claude gateway route" };
+  return await new GatewayLaunchRoute({
+    ports: { claude: gateway.claude.port }, clientKeyPath: gateway.clientKeyPath, claudeCaCertPath: gateway.claude.caCertPath,
+    routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
+  }).openReviewClaudeRoute();
+}
+
 /** Where each production Claude gateway route writes its settings files. */
 export function gatewayRouteDirectories(stateRoot: string): Readonly<{ connector: string; profile: string }> {
   return { connector: join(stateRoot, "gateway-routes"), profile: join(stateRoot, PROFILE_LAUNCH_FOLDER, "gateway-routes") };
 }
+
+type GatewayConfig = NonNullable<NonNullable<CairnConfig["connector"]>["modelGateway"]>;
 
 export type GatewayLaunchRouteOptions = Readonly<{
   /** The loopback port each CLI's traffic enters: the client listener, or the balancer itself on the gateway machine. */
@@ -257,6 +278,24 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       const ingress = await openLaneIngress({ upstreamPort, protocol: "codex", readKey: this.ingressKey });
       return { route: { flags: this.codexFlags(ingress.port), pool: billing.pool, metered: billing.metered }, release: ingress.close };
     } catch { return { refusal: "gateway-unqualified" }; }
+  }
+
+  public async openReviewClaudeRoute(): Promise<ReviewClaudeRoute> {
+    if (this.gatewayPlatform === "win32") return { refusal: "Pool review seats are unavailable on Windows" };
+    const upstreamPort = this.gatewayOptions.ports.claude;
+    const unusable = this.unusable("claude");
+    if (upstreamPort === undefined || unusable !== undefined) {
+      return { refusal: `The pool route is unusable: ${unusable ?? "missing-route-key"}` };
+    }
+    let ingress: LaneIngress;
+    try { ingress = await this.openIngress(upstreamPort); }
+    catch (error: unknown) { return { refusal: `The pool listener could not open: ${String(error)}` }; }
+    const { env } = this.claudeSettings(ingress.port);
+    // A bound port proves nothing: only an accepted tunnel does. No model request is made.
+    const verdict = await teamClaudeVerdict(ingress.port, env.ANTHROPIC_AUTH_TOKEN);
+    if (verdict === "accepted") return { env, release: ingress.close };
+    ingress.close();
+    return { refusal: verdict === "rejected" ? "The gateway refused this machine's key" : "The gateway did not answer" };
   }
 
   private async listenForCodex(upstreamPort: number): Promise<LaneIngress> {

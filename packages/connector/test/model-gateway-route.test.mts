@@ -15,7 +15,7 @@ import { openLaneIngress } from "../src/model-gateway/lane-ingress.ts";
 import { RELAY_HANDSHAKE_MILLISECONDS } from "../src/model-gateway/bridge.ts";
 import { GatewayStreamPool } from "../src/model-gateway/gateway-pool.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
-import { GatewayLaunchRoute } from "../src/model-gateway/launch-route.ts";
+import { GatewayLaunchRoute, openReviewClaudeRoute } from "../src/model-gateway/launch-route.ts";
 import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.ts";
 import { powershellPrivacy } from "../src/model-gateway/windows-privacy.ts";
 import type { WindowsPrivacy } from "../src/model-gateway/windows-privacy.ts";
@@ -102,6 +102,42 @@ void test("leases a key-free Codex client route with subscription billing", posi
   await assert.rejects(once(afterRelease, "connect"), { code: "ECONNREFUSED" });
   assert.deepEqual(await launch.openReviewCodexRoute("unknown"), { refusal: "unknown-gateway-route" });
   assert.deepEqual(await routeFor(scratch(context), {}).openReviewCodexRoute("client"), { refusal: "gateway-unqualified" });
+});
+
+void test("a Claude review route is opened only through an accepted tunnel, and released closes its port", posixOnly, async context => {
+  const paths = scratch(context);
+  const heads: string[] = [];
+  let status = "200 Connection Established";
+  const gateway = createServer(socket => socket.on("error", () => undefined).once("data", head => {
+    heads.push(head.toString("latin1"));
+    socket.write(`HTTP/1.1 ${status}\r\n\r\n`);
+  }));
+  context.after(() => gateway.close());
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  const port = (gateway.address() as AddressInfo).port;
+  const connector = { paths: { stateRoot: join(paths.root, "state") },
+    modelGateway: { mode: "client" as const, relayUrl: "wss://127.0.0.1", clientKeyPath: paths.keyPath, claude: { port, caCertPath: paths.caPath } } };
+
+  const opened = await openReviewClaudeRoute(connector);
+  assert.ok("env" in opened);
+  assert.match(heads[0]!, /^CONNECT api\.anthropic\.com:443 [\s\S]*Proxy-Authorization: Bearer clk-gateway-key/u);
+  assert.doesNotMatch(JSON.stringify(opened.env), new RegExp(KEY, "u"));
+  assert.equal(existsSync(connector.paths.stateRoot), false);
+  const lane = Number(new URL(opened.env.HTTPS_PROXY!).port);
+  opened.release();
+  await assert.rejects(once(createConnection(lane, "127.0.0.1"), "connect"), { code: "ECONNREFUSED" });
+
+  status = "407 Proxy Authentication Required";
+  assert.deepEqual(await openReviewClaudeRoute(connector), { refusal: "The gateway refused this machine's key" });
+  status = "502 Bad Gateway";
+  assert.deepEqual(await openReviewClaudeRoute(connector), { refusal: "The gateway did not answer" });
+  const before = heads.length;
+  assert.deepEqual(await openReviewClaudeRoute(connector, "win32"), { refusal: "Pool review seats are unavailable on Windows" });
+  assert.deepEqual(await openReviewClaudeRoute({ paths: connector.paths }), { refusal: "This machine's config has no Claude gateway route" });
+  rmSync(paths.keyPath);
+  assert.deepEqual(await openReviewClaudeRoute(connector), { refusal: "The pool route is unusable: gateway-key-missing" });
+  assert.equal(heads.length, before);
 });
 
 void test("Claude lanes use the default renderer whatever the user's settings say", posixOnly, async (context) => {

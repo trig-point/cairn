@@ -929,6 +929,7 @@ void test("same-identity reruns preserve publisher, routes, capacity and non-own
   raw.connector!.session.defaultGeometryWidth = 160;
   raw.connector!.reviewGateway = { role: "client", relayUrl: "wss://127.0.0.1", listenPort: 43187 };
   raw.machine = { capacity: { maxConcurrentTasks: 7 } };
+  raw.connector!.reviewSeatsUsePool = true;
   await writeFile(fixture.paths.configPath, JSON.stringify(raw));
   await runMemberInstall(rerun, fixture.context);
   const next = await config(fixture);
@@ -937,6 +938,7 @@ void test("same-identity reruns preserve publisher, routes, capacity and non-own
   assert.equal(next.connector?.session.defaultGeometryWidth, 160);
   assert.deepEqual(next.connector?.reviewGateway, raw.connector!.reviewGateway);
   assert.deepEqual(next.machine, raw.machine);
+  assert.equal(next.connector?.reviewSeatsUsePool, true);
 }));
 
 void test("host role, changed node and malformed config remain refusals", async () => sandbox(async (fixture) => {

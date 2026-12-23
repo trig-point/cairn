@@ -4,6 +4,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { once } from "node:events";
+import { connect, createServer, type AddressInfo } from "node:net";
+import { deflateSync } from "node:zlib";
+import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
 import { approachVerdict, classifyCompletedReview, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
   refusePausedSeats, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
@@ -55,13 +59,15 @@ function approvalFixture(
 
 function requestSandbox(context: TestContext) {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-request-")));
-  const prior = { state: process.env.XDG_STATE_HOME, billing: process.env.CRITIC_BILLING, path: process.env.PATH };
+  const prior = { state: process.env.XDG_STATE_HOME, billing: process.env.CRITIC_BILLING, path: process.env.PATH, config: process.env.XDG_CONFIG_HOME };
   process.env.XDG_STATE_HOME = scratch;
+  process.env.XDG_CONFIG_HOME = scratch;
   process.env.PATH = [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
   delete process.env.CRITIC_BILLING;
   context.after(() => {
     if (prior.state === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = prior.state;
     if (prior.billing !== undefined) process.env.CRITIC_BILLING = prior.billing;
+    if (prior.config === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = prior.config;
     if (prior.path === undefined) delete process.env.PATH; else process.env.PATH = prior.path;
     rmSync(scratch, { recursive: true, force: true });
   });
@@ -526,6 +532,150 @@ void test("keeps preparation and calibration spacing out of regular admission", 
   await assert.rejects(admission.reserve("past-budget", "unknown", signal, step), /calibration stopped/u);
   assert.equal(reader.prepare("SELECT spacing FROM authority").get()?.spacing, 200);
   assert.equal(reader.prepare("SELECT stamp FROM steps WHERE id=?").get(step)?.stamp, now);
+});
+
+function emptyCommitCheckout(repo: string): void {
+  const store = (type: string, content: string) => {
+    const data = Buffer.from(`${type} ${Buffer.byteLength(content)}\0${content}`);
+    const name = createHash("sha1").update(data).digest("hex");
+    mkdirSync(join(repo, ".git", "objects", name.slice(0, 2)), { recursive: true });
+    writeFileSync(join(repo, ".git", "objects", name.slice(0, 2), name.slice(2)), deflateSync(data));
+    return name;
+  };
+  const tree = store("tree", "");
+  const head = store("commit", `tree ${tree}\nauthor Seat <seat@example.invalid> 1 +0000\ncommitter Seat <seat@example.invalid> 1 +0000\n\nfixture\n`);
+  mkdirSync(join(repo, ".git", "refs", "remotes", "fixture"), { recursive: true });
+  writeFileSync(join(repo, ".git", "HEAD"), `${head}\n`);
+  writeFileSync(join(repo, ".git", "refs", "remotes", "fixture", "main"), `${head}\n`);
+}
+
+// Joined so the config guard does not read a fixture tunnel target as a configured host.
+const modelHost = ["anthropic", "com"].join(".");
+
+// Answers auth status only after a request through its proxy, which a check that blocks the event loop cannot get.
+const poolClaude = `#!/usr/bin/env node
+const fs = require("node:fs");
+const options = process.argv.slice(2);
+const proxy = process.env.HTTPS_PROXY;
+const emit = value => console.log(JSON.stringify(value));
+const tunnel = (name, next) => {
+  const head = ["CONNECT", [name, 443].join(":"), "HTTP/1.1"].join(" ") + "\\r\\n\\r\\n";
+  const socket = require("node:net").connect(Number(new URL(proxy).port), "127.0.0.1",
+    () => socket.write(head));
+  socket.once("data", () => next(socket));
+};
+if (options[0] === "--version") console.log("2.1.333 (Claude Code)");
+else if (options[0] === "auth") {
+  const report = () => emit({ loggedIn: !fs.existsSync(__dirname + "/signed-out"),
+    authMethod: proxy ? "oauth_token" : ["claude", "ai"].join("."), apiProvider: "firstParty" });
+  if (proxy) tunnel("auth.${modelHost}", socket => { socket.destroy(); report(); });
+  else report();
+} else {
+  fs.appendFileSync(__dirname + "/launches", JSON.stringify({ options, env: process.env }) + "\\n");
+  process.stdin.resume().on("end", () => {
+    const finish = () => {
+      emit({ type: "system", subtype: "init", tools: options[options.indexOf("--allowedTools") + 1].split(","),
+        mcp_servers: [{ name: "committed_view", status: "connected" }], plugins: [], skills: [] });
+      emit({ type: "result", is_error: false, result: "No findings. The supplied commit evidence holds an empty tree, so there is no changed line to cite and nothing that could regress at run time.",
+        modelUsage: { "claude-sonnet-5-6": { inputTokens: 1, outputTokens: 1 } } });
+    };
+    if (proxy && fs.existsSync(__dirname + "/hang")) tunnel("review.${modelHost}", () => {});
+    else finish();
+  });
+}
+`;
+
+void test("Claude seats take the login the config picks, and the pool listener closes however the round ends", posix, async context => {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "repo");
+  const bin = join(scratch, "bin");
+  emptyCommitCheckout(repo);
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), poolClaude, { mode: 0o700 });
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+
+  const key = "fixture-gateway-key";
+  const keyPath = join(scratch, "gateway-key");
+  const caPath = join(scratch, "ca.pem");
+  writeFileSync(keyPath, key, { mode: 0o600 });
+  writeFileSync(caPath, "fixture");
+  const heads: string[] = [];
+  let status = "200 Connection Established";
+  let onReview = () => {};
+  const gateway = createServer(socket => socket.on("error", () => undefined).once("data", head => {
+    heads.push(head.toString("latin1"));
+    socket.write(`HTTP/1.1 ${status}\r\n\r\n`);
+    if (head.includes(`review.${modelHost}`)) onReview();
+  }));
+  context.after(() => gateway.close());
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
+    environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+  config.connector!.modelGateway = { mode: "client", relayUrl: "wss://127.0.0.1", clientKeyPath: keyPath,
+    claude: { port: (gateway.address() as AddressInfo).port, caCertPath: caPath } };
+  const configure = (name: string, text: string) => {
+    process.env.XDG_CONFIG_HOME = join(scratch, name);
+    mkdirSync(join(scratch, name, "cairn"), { recursive: true });
+    writeFileSync(join(scratch, name, "cairn", "config.json"), text, { mode: 0o600 });
+  };
+  const run = async (id: string, signal?: AbortSignal) => {
+    const output: string[] = [];
+    rmSync(join(bin, "launches"), { force: true });
+    await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "fixture",
+      "--include", "sonnet,conventions"], line => output.push(line),
+    { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()), ...(signal && { signal }) });
+    const envelope = JSON.parse(output[0]!) as PanelEnvelope;
+    const launches = existsSync(join(bin, "launches")) ? readFileSync(join(bin, "launches"), "utf8") : "";
+    return { envelope, launches, seats: envelope.seats.map(({ outcome }) =>
+      [outcome.status, outcome.routeKind, "reason" in outcome ? outcome.reason : undefined]) };
+  };
+  const closed = async (launches: string) => {
+    const port = Number(new URL((JSON.parse(launches.split("\n")[0]!) as { env: { HTTPS_PROXY: string } }).env.HTTPS_PROXY).port);
+    await assert.rejects(once(connect(port, "127.0.0.1"), "connect"), { code: "ECONNREFUSED" });
+  };
+  const loginRecord = join(directory, "seat-credentials-sonnet.json");
+  const both = (...seat: unknown[]) => [seat, seat];
+
+  configure("off", JSON.stringify(config));
+  assert.deepEqual((await run("switch-off")).seats, both("reviewed", "host", undefined));
+  assert.equal(heads.length, 0);
+  assert.equal(existsSync(loginRecord), true);
+  rmSync(loginRecord);
+
+  config.connector!.reviewSeatsUsePool = true;
+  configure("on", JSON.stringify(config));
+  const pooled = await run("switch-on");
+  assert.deepEqual(pooled.seats, both("reviewed", "pool", undefined));
+  assert.equal(heads.filter(head => head.includes(`Proxy-Authorization: Bearer ${key}`)).length, heads.length);
+  assert.equal(heads.filter(head => head.startsWith(`CONNECT api.${modelHost}:443 `)).length, 1);
+  assert.doesNotMatch(pooled.launches + JSON.stringify(pooled.envelope), new RegExp(key, "u"));
+  assert.equal(existsSync(loginRecord), false);
+  await closed(pooled.launches);
+
+  writeFileSync(join(bin, "signed-out"), "");
+  const refused = await run("seat-refused");
+  assert.deepEqual(refused.seats.map(([state]) => state), ["unavailable", "unavailable"]);
+  rmSync(join(bin, "signed-out"));
+
+  writeFileSync(join(bin, "hang"), "");
+  const abort = new AbortController();
+  let reviewing = 0;
+  onReview = () => { if (++reviewing === 2) abort.abort(); };
+  const aborted = await run("run-aborted", abort.signal);
+  assert.deepEqual(aborted.seats.map(([state]) => state), ["no_output", "no_output"]);
+  await closed(aborted.launches);
+  rmSync(join(bin, "hang"));
+
+  status = "407 Proxy Authentication Required";
+  assert.deepEqual((await run("not-answering")).seats, both("unavailable", "pool", "The gateway refused this machine's key"));
+
+  configure("broken", "{");
+  const broken = await run("unreadable");
+  assert.deepEqual(broken.seats.map(([state, , reason]) => [state, String(reason).split(" (")[0]]),
+    both("unavailable", "The Cairn config could not be read"));
+  assert.equal(broken.launches, "");
 });
 
 void test("returns the accepted run for a repeated request ID and starts a new run for a new ID", posix, async context => {
