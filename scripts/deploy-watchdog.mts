@@ -118,14 +118,54 @@ function cairnProblem(host: HostReading, accepted: string[]): string | undefined
 
 type Look = { incidents: Incident[]; quiet?: Incident[]; unseen?: boolean; outcome?: string | undefined };
 
+/** The update to ask the host about: one still without a result, else the one the state file records. */
+function updateToRead(state: State, outbox: Outbox): Update | undefined {
+  const { deploy } = state;
+  // The go script restores the state file as soon as an update is refused or rolled back, so it is remembered here.
+  if (deploy?.mode === "installing" && deploy.goDigest !== undefined) outbox.update = { digest: deploy.goDigest, release: deploy.release };
+  return outbox.update ?? (deploy?.goDigest === undefined ? undefined : { digest: deploy.goDigest, release: deploy.release });
+}
+
+/** What is wrong with the update itself. `running` means it is still inside its window, so nothing else is judged. */
+function judgeUpdate(installing: Deploy | undefined, updated: Update | undefined, host: HostReading, now: number): Incident | "running" | undefined {
+  if (host.receipt) {
+    const outcome = receiptOutcome(host.receipt);
+    return updated && !isGood(outcome) ? badOutcome(updated.digest, outcome, updated.release) : undefined;
+  }
+  if (!installing) return undefined;
+  if (host.claimed === true && isStopped(host.taskState)) {
+    return { key: `dead:${String(installing.goDigest)}`, what: "Cairn update runner died without a result", release: installing.release };
+  }
+  if (now - Date.parse(String(installing.startedAt)) < UPDATE_WINDOW_MS) return "running";
+  return { key: `unfinished:${String(installing.goDigest)}`, what: "Cairn update has not finished after 20 min", release: installing.release };
+}
+
+/** Which builds may be served: the receipt settles an installing record the go script has not rewritten. */
+function acceptedBuilds(expected: string, installing: Deploy | undefined, outcome: string | undefined): string[] {
+  if (!installing) return [expected];
+  const plan = outcome === undefined ? undefined : receiptPlan("run", "confirmed", outcome).watchdog;
+  if (plan === "live") return [installing.release];
+  if (plan === "restore") return [installing.previous];
+  return [installing.release, installing.previous];
+}
+
+/** The host's own Cairn first; the public address is judged only when that is well. */
+async function judgeCairn(machine: Machine, host: HostReading, accepted: string[], release: string, deps: Deps): Promise<Incident | undefined> {
+  const problem = cairnProblem(host, accepted);
+  if (problem !== undefined) return { key: "cairn", what: problem, release };
+  const address = await deps.readAddress();
+  if (address.open) return { key: "open", what: `${machine.origin} answers without sign-in`, release };
+  if (address.status === 200) return undefined;
+  const failure = address.status === 0 ? "no answer" : `HTTP ${String(address.status)}`;
+  return { key: "address", what: `Cairn is healthy on the host but ${machine.origin} fails (${failure})`, release };
+}
+
 /** `incidents` are alerted; `quiet` ones are the same trouble seen twice, marked as alerted without a message. */
 async function look(machine: Machine, state: State, deps: Deps, outbox: Outbox): Promise<Look> {
   const { deploy, expected } = state;
   const held = await heldIncident(machine, state);
   const installing = deploy?.mode === "installing" ? deploy : undefined;
-  // The go script restores the state file as soon as an update is refused or rolled back, so it is remembered here.
-  if (installing?.goDigest !== undefined) outbox.update = { digest: installing.goDigest, release: installing.release };
-  const updated = outbox.update ?? (deploy?.goDigest === undefined ? undefined : { digest: deploy.goDigest, release: deploy.release });
+  const updated = updateToRead(state, outbox);
   let host: HostReading;
   try { host = deps.readHost(updated?.digest); }
   catch (error) {
@@ -134,42 +174,14 @@ async function look(machine: Machine, state: State, deps: Deps, outbox: Outbox):
     return { incidents: held ? [held, unreachable] : [unreachable], unseen: true };
   }
   const outcome = host.receipt ? receiptOutcome(host.receipt) : undefined;
-  const inWindow = installing !== undefined && deps.now() - Date.parse(String(installing.startedAt)) < UPDATE_WINDOW_MS;
-  let update = held;
-  if (updated && outcome !== undefined && !isGood(outcome)) update = badOutcome(updated.digest, outcome, updated.release);
+  const judged = judgeUpdate(installing, updated, host, deps.now());
   // A result, or an update that never reached the runner, ends the wait.
   if (outcome !== undefined || (!installing && host.claimed === false)) delete outbox.update;
-  if (installing && outcome === undefined) {
-    if (host.claimed === true && isStopped(host.taskState)) {
-      update = { key: `dead:${String(installing.goDigest)}`, what: "Cairn update runner died without a result", release: installing.release };
-    } else if (inWindow) {
-      return { incidents: [] };
-    } else {
-      update = { key: `unfinished:${String(installing.goDigest)}`, what: "Cairn update has not finished after 20 min", release: installing.release };
-    }
-  }
-
-  // Which builds may be served: the receipt settles an installing record the go script has not rewritten.
-  let accepted = [expected];
-  if (installing) {
-    const plan = outcome === undefined ? undefined : receiptPlan("run", "confirmed", outcome).watchdog;
-    if (plan === "live") accepted = [installing.release];
-    else if (plan === "restore") accepted = [installing.previous];
-    else accepted = [installing.release, installing.previous];
-  }
+  if (judged === "running") return { incidents: [] };
+  const update = judged ?? held;
   const incidents = update ? [update] : [];
-  let trouble: Incident | undefined;
-  const problem = cairnProblem(host, accepted);
-  if (problem !== undefined) trouble = { key: "cairn", what: problem, release: expected };
-  else {
-    const address = await deps.readAddress();
-    if (address.open) trouble = { key: "open", what: `${machine.origin} answers without sign-in`, release: expected };
-    else if (address.status !== 200) {
-      const failure = address.status === 0 ? "no answer" : `HTTP ${String(address.status)}`;
-      trouble = { key: "address", what: `Cairn is healthy on the host but ${machine.origin} fails (${failure})`, release: expected };
-    }
-  }
-  // A failed update that left Cairn down is one incident, so only the update speaks.
+  const trouble = await judgeCairn(machine, host, acceptedBuilds(expected, installing, outcome), expected, deps);
+  // A failed update that left Cairn down is one incident, so only the update alerts.
   if (trouble && update && !outbox.open.includes(update.key)) return { incidents, quiet: [trouble], outcome };
   return { incidents: trouble ? [...incidents, trouble] : incidents, outcome };
 }
