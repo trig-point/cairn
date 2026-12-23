@@ -1508,8 +1508,8 @@
     "reason": "admitted: silent rejection handler; retire: caught error not rethrown, returned or recorded; finish: caught error not rethrown, returned or recorded."
   },
   "packages/critic-harness/src/judge-subscription-seat.ts": {
-    "count": 2,
-    "reason": "record: catch without a binding; verifyLogin: catch without a binding."
+    "count": 1,
+    "reason": "verifyLogin: catch without a binding."
   },
   "packages/critic-harness/src/review-admission/admission.ts": {
     "count": 4,

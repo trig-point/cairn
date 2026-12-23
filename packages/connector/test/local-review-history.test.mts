@@ -12,7 +12,7 @@ import {
   parseLocalReviewJudgeReply,
   type LocalReviewJudgeReply, type LocalReviewJudgeRequest, type ReviewHistoryOperation, type ReviewHistoryResult,
 } from "@cairn/contract/fleet";
-import { JudgeSeatFailure, type SubscriptionRound } from "@cairn/critic-harness/judge-execution";
+import { JudgeSeatFailure, ReviewCapacityUnavailable, type SubscriptionRound } from "@cairn/critic-harness/judge-execution";
 import { subscriptionJudgeIdentity } from "@cairn/critic-harness/judge-identity-node";
 import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readJudgePreflight } from "@cairn/review-store";
 import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCall } from "@cairn/review-store/judge-round";
@@ -389,6 +389,8 @@ async function judgeWriterFixture(context: TestContext) {
 type RoundVariant = Readonly<{
   score?: (round: Parameters<SubscriptionRound>[0], onPhase: (phase: string) => void) => ReturnType<SubscriptionRound>;
   claimUnconfirmed?: true;
+  /** Requests sent first on the same fixture, each to a seat that refuses before it runs. */
+  refusals?: readonly Error[];
 }>;
 
 /**
@@ -415,10 +417,12 @@ async function judgeSubscriptionRound(context: TestContext, findingCount: number
   const { judgeVersion, rulesetVersion } = subscriptionJudgeIdentity;
   const scored: number[] = [];
   const diagnostics: string[] = [];
+  const refusals = [...variant.refusals ?? []];
+  let refusal: Error | undefined;
   const subscriptionJudge = createSubscriptionJudge(
     { command: "/unused", fingerprint: "unused", registryPath: "/unused", profile: "/unused" },
     {} as Parameters<typeof createSubscriptionJudge>[1],
-    { diagnostic: line => diagnostics.push(line), seat: (seat, run) => run(round => {
+    { diagnostic: line => diagnostics.push(line), seat: (seat, run) => refusal ? Promise.reject(refusal) : run(round => {
       scored.push(round.findings.length);
       if (variant.score) return variant.score(round, seat.onPhase);
       const judgments = round.findings.map(({ id }, rank) => ({ findingId: id, judgeVersion, rulesetVersion, reasoning: "Fixture",
@@ -433,12 +437,26 @@ async function judgeSubscriptionRound(context: TestContext, findingCount: number
     recoverSubscriptionJudgeRound(request.arguments, callHistory, { callerNodeId: credential.nodeId, invocationId: request.invocationId,
       signal, waitForHistoryRetry: () => Promise.resolve(),
       admission: { ...subscriptionJudge(signal, window.budget), settled: () => Promise.resolve(true) } }), timer);
-  const reply = await judge.request({ ...judgeRequest, subscription: 1, arguments: { ...judgeRequest.arguments, roundKey } }, context.signal);
-  return { reply, historyCalls, scored, diagnostics };
+  const send = (invocationId: string) =>
+    judge.request({ ...judgeRequest, invocationId, subscription: 1, arguments: { ...judgeRequest.arguments, roundKey } }, context.signal);
+  const refused: (LocalReviewJudgeReply | undefined)[] = [];
+  for (refusal of refusals) refused.push(await send(`refused-${refused.length + 1}`));
+  refusal = undefined;
+  const refusedWrites = historyCalls.filter(name => name !== "judge.preflight");
+  diagnostics.length = 0;
+  const reply = await send(judgeRequest.invocationId);
+  return { reply, refused, refusedWrites, historyCalls, scored, diagnostics };
 }
 
 void privateFixtureTest("an 11-finding subscription round plans past 120 s and is judged", options, async context => {
-  const { reply, historyCalls, scored, diagnostics } = await judgeSubscriptionRound(context, 11);
+  const message = "Subscription judge needs Claude Code 2.1.330 or later, found 2.1.320";
+  const { reply, refused, refusedWrites, historyCalls, scored, diagnostics } = await judgeSubscriptionRound(context, 11,
+    { refusals: [new JudgeSeatFailure("transport_failed", message), new ReviewCapacityUnavailable()] });
+  assert.deepEqual(refused, [{ kind: "judge", invocationId: "refused-1", result: {
+    ok: false, status: "failed", code: "transport_failed", message, judgeRunId: null, costUsd: 0, costStatus: "known",
+  } }, { kind: "judge-unavailable", invocationId: "refused-2", reason: "busy" }]);
+  assert.deepEqual(parseLocalReviewJudgeReply(JSON.stringify(refused[0])), refused[0]);
+  assert.deepEqual(refusedWrites, [], "a refusal before the claim wrote to the history");
   assert.equal(reply?.kind, "judge", `expected a judged reply for 11 findings, got ${JSON.stringify(reply)}`);
   assert.ok(reply.kind === "judge" && reply.result.status === "completed" && reply.result.judgments === 11,
     `expected 11 completed judgments, got ${JSON.stringify(reply)}`);

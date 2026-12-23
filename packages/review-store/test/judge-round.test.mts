@@ -285,7 +285,7 @@ void test("subscription replay waits for cleanup committed by a refused paid req
     assert.equal(await settled(oldId), false);
     assert.equal(await recoverSubscriptionJudgeRound(request, call, { ...settings, admission: admit }), undefined);
     assert.deepEqual([claims, failures, await settled(oldId)], [1, 0, false]);
-    assert.equal(await recoverSubscriptionJudgeRound(request, call, { ...settings, invocationId: "fresh", admission: admit }), undefined);
+    assert.equal((await recoverSubscriptionJudgeRound(request, call, { ...settings, invocationId: "fresh", admission: admit }))?.result.status, "failed");
     assert.deepEqual([claims, failures, await settled(oldId)], [1, 0, true]);
     await recoverSubscriptionJudgeRound(request, call, { ...settings, admission: admit });
     assert.equal(failures, 1);

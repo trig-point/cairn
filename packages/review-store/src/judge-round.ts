@@ -10,7 +10,7 @@ import {
 } from "@cairn/contract/judge-history";
 import { judgeRoundInput } from "@cairn/contract/review-history-tools";
 import {
-  executeRecordedJudgeRound, JudgeBudgetExhaustedError, JudgeRoundTooLargeError, JudgeSeatFailure, resolveJudgeTier, zeroJudgeCost, type SubscriptionRound, type JudgeExecutionOptions, type JudgeTier,
+  executeRecordedJudgeRound, JudgeBudgetExhaustedError, JudgeRoundTooLargeError, JudgeSeatFailure, resolveJudgeTier, ReviewCapacityUnavailable, zeroJudgeCost, type SubscriptionRound, type JudgeExecutionOptions, type JudgeTier,
 } from "@cairn/critic-harness/judge-execution";
 
 export type JudgeHistoryCall = (operation: ReviewHistoryOperation, signal?: AbortSignal) => Promise<ReviewHistoryResult>;
@@ -530,6 +530,15 @@ function seatFailureCode(error: unknown): JudgeSeatFailure["code"] {
     ? "budget_exhausted" : "transport_failed";
 }
 
+/** Nothing was claimed or written, so the refusal is the whole outcome. A plain error can quote a path. */
+function refusedBeforeClaim(error: unknown): SubscriptionJudgeResult {
+  if (error instanceof JudgeRoundTooLargeError || error instanceof JudgeBudgetExhaustedError || error instanceof ReviewCapacityUnavailable) throw error;
+  const code = seatFailureCode(error);
+  if (code === "budget_exhausted") throw new JudgeBudgetExhaustedError(error instanceof Error ? error.message : code);
+  const message = error instanceof JudgeSeatFailure ? error.message : "Subscription judge seat unavailable";
+  return { result: failed(code, message, null, noJudgeSpend) };
+}
+
 async function scoreFreshSubscription(callHistory: JudgeHistoryCall, options: SubscriptionOptions,
   admission: SubscriptionJudgeAdmission, ids: SubscriptionIds, repoRoot: string): Promise<SubscriptionJudgeResult | undefined> {
   const { roundKey, judgeRunId, claimOperationId, completeOperationId, failOperationId } = ids;
@@ -541,6 +550,7 @@ async function scoreFreshSubscription(callHistory: JudgeHistoryCall, options: Su
   }, options);
   if (readiness.kind !== "receipt") return;
   const now = () => new Date().toISOString();
+  let claimSent = false;
   let claimed = false;
   let execution: Execution | Extract<SubscriptionClaimReply, { status: "noop" }> | undefined;
   try {
@@ -548,6 +558,7 @@ async function scoreFreshSubscription(callHistory: JudgeHistoryCall, options: Su
       phase?.("claim");
       const operation = { name: "judge.claim", operationId: claimOperationId,
         arguments: { roundKey, judgeRunId, details: { subscription: 1, skip: false } } } satisfies JudgeWrite;
+      claimSent = true;
       const claim = await retryHistoryOperation(callHistory, operation, value => {
         const parsed = subscriptionClaimReply.safeParse(value);
         return parsed.success && matchesSubscriptionClaim(parsed.data, owner) ? parsed.data : undefined;
@@ -569,8 +580,8 @@ async function scoreFreshSubscription(callHistory: JudgeHistoryCall, options: Su
       return execute(live.receipt.grant.round, repoRoot, now);
     });
   } catch (error) {
-    // Refused before the claim: nothing was written, so the caller learns the round did not fit.
-    if (!claimed && (error instanceof JudgeBudgetExhaustedError || error instanceof JudgeRoundTooLargeError)) throw error;
+    if (!claimSent) return refusedBeforeClaim(error);
+    // A claim sent without a receipt may be stored, so the outcome stays in doubt.
     if (!claimed || !await admission.settled(judgeRunId).catch(() => false)) return;
     execution = {
       ok: false, code: seatFailureCode(error),

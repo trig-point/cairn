@@ -28,6 +28,13 @@ export class JudgeSeatFailure extends Error {
   }
 }
 
+/** Another run holds the machine's review slots: a seat failure that a later retry can clear. */
+export class ReviewCapacityUnavailable extends JudgeSeatFailure {
+  constructor() {
+    super("transport_failed", "Review capacity unavailable");
+  }
+}
+
 function launchCutoff(work: JudgeSeatWindow, launches: number): number {
   return launches > 0 ? Math.min(work.executeUntil, work.launchUntil(launches)) : work.executeUntil;
 }

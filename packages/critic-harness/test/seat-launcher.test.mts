@@ -2406,13 +2406,7 @@ void test("subscription judge rejects invalid auth and score output", async () =
   for (const [name, records] of [
     ["wrong assistant model", [initLine, JSON.stringify({ type: "assistant", message: { ...scoreMessage, model: "other" } }), resultLine]],
     ["extra result model", [initLine, assistantLine, JSON.stringify({ ...scoreResult, modelUsage: { ...scoreResult.modelUsage, other: {} } })]],
-    ...(["tools", "mcp_servers", "plugins"] as const).map(key =>
-      [key, [JSON.stringify({ ...scoreInit, [key]: ["unexpected"] }), assistantLine, resultLine]] as const),
-    ["non-object message", [initLine, JSON.stringify({ type: "assistant", message: null }), resultLine]],
     ["missing text", [initLine, JSON.stringify({ type: "assistant", message: { ...scoreMessage, content: [{ type: "text" }] } }), resultLine]],
-    ["hook event", [initLine, '{"type":"system","subtype":"hook_started"}', assistantLine, resultLine]],
-    ["noise", ["noise", ...scoreStream]],
-    ["second init", [initLine, ...scoreStream]],
     ["duplicate model", [initLine, assistantLine.replace('"model":', '"model":"other","model":'), resultLine]],
     ["duplicate usage", [initLine, assistantLine, resultLine.replace('"modelUsage":', '"modelUsage":{"other":{}},"modelUsage":')]],
     ["second result", [...scoreStream, resultLine]],
@@ -2420,6 +2414,182 @@ void test("subscription judge rejects invalid auth and score output", async () =
     const capture = captureScore();
     for (const line of records) capture.record(line);
     assert.equal(capture.finish({ code: 0, diagnostic: "", droppedRow: false }).status, "no_output", name);
+  }
+});
+
+// Claude Code 2.1.354 on Windows with the judge's arguments and environment; IDs replaced and unread fields shortened.
+const currentStream = [
+  '{"type":"system","subtype":"init","cwd":"/fixture","session_id":"00000000-0000-4000-8000-000000000001","tools":[],"mcp_servers":[],"model":"claude-sonnet-5-6","permissionMode":"plan","slash_commands":[],"apiKeySource":"none","claude_code_version":"2.1.354","output_style":"default","agents":["claude","Explore","general-purpose","Plan"],"skills":[],"plugins":[],"uuid":"00000000-0000-4000-8000-000000000002"}',
+  '{"type":"system","subtype":"thinking_tokens","estimated_tokens":50,"estimated_tokens_delta":50,"session_id":"00000000-0000-4000-8000-000000000001","uuid":"00000000-0000-4000-8000-000000000003"}',
+  '{"type":"system","subtype":"thinking_tokens","estimated_tokens":262,"estimated_tokens_delta":212,"session_id":"00000000-0000-4000-8000-000000000001","uuid":"00000000-0000-4000-8000-000000000004"}',
+  '{"type":"assistant","message":{"model":"claude-sonnet-5-6","id":"msg_fixture","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"fixture"}],"stop_reason":null},"parent_tool_use_id":null,"session_id":"00000000-0000-4000-8000-000000000001","uuid":"00000000-0000-4000-8000-000000000005","request_id":"req_fixture"}',
+  '{"type":"assistant","message":{"model":"claude-sonnet-5-6","id":"msg_fixture","type":"message","role":"assistant","content":[{"type":"text","text":"{\\"arrival\\":\\"19:04\\"}"}],"stop_reason":null},"parent_tool_use_id":null,"session_id":"00000000-0000-4000-8000-000000000001","uuid":"00000000-0000-4000-8000-000000000006","request_id":"req_fixture"}',
+  '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1798351200,"rateLimitType":"seven_day","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false},"uuid":"00000000-0000-4000-8000-000000000007","session_id":"00000000-0000-4000-8000-000000000001"}',
+  '{"duration_api_ms":1925,"stop_reason":"end_turn","session_id":"00000000-0000-4000-8000-000000000001","total_cost_usd":0.013274900000000001,"modelUsage":{"claude-sonnet-5-6":{"inputTokens":2,"outputTokens":229,"provider":"firstParty"}},"is_error":false,"num_turns":1,"subtype":"success","result":"{\\"arrival\\":\\"19:04\\"}","type":"result","duration_ms":1965,"uuid":"00000000-0000-4000-8000-000000000008"}',
+] as const;
+
+interface SeatScript {
+  readonly version?: string;
+  readonly versionExit?: number;
+  readonly lines?: readonly string[];
+  readonly exit?: number;
+  readonly flood?: true;
+  readonly changeLauncher?: true;
+}
+
+async function subscriptionRig(context: TestContext) {
+  const { executeSubscriptionJudgeRound } = await import("../src/judge-execution.ts");
+  const { withSubscriptionFixture } = await import("../src/judge-subscription-seat.ts");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-judge-versions-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const script = join(root, "fixture.cjs"), control = join(root, "control"), trace = join(root, "trace");
+  writeFileSync(script, `
+    const fs = require("node:fs");
+    const options = process.argv.slice(2), control = JSON.parse(fs.readFileSync(${JSON.stringify(control)}, "utf8"));
+    fs.appendFileSync(${JSON.stringify(trace)}, options[0] + "\\n");
+    process.stdin.resume();
+    process.stdin.on("end", () => {
+      if (options[0] === "--version") { console.log(control.version); process.exitCode = control.versionExit; return; }
+      if (options[0] === "auth") return console.log(JSON.stringify({loggedIn:true, authMethod:["claude","ai"].join("."), apiProvider:"firstParty"}));
+      if (control.flood) {
+        const block = "x".repeat(1 << 22);
+        const pump = () => { while (process.stdout.write(block)); process.stdout.once("drain", pump); };
+        return pump();
+      }
+      for (const line of control.lines) process.stdout.write(line + "\\n");
+      process.exitCode = control.exit;
+    });
+  `, { mode: 0o700 });
+  const repo = join(root, "repo"), revision = checkout(repo, [["evidence.txt", "fixture evidence\n", "100644"]]);
+  writeFileSync(join(repo, "evidence.txt"), "fixture evidence\n");
+  await checkoutGit(repo, Date.now() + readTestTimeout(undefined, "hangCeilingMs"), ["read-tree", revision]);
+  const round = { roundKey: "versions", targetRef: revision,
+    findings: [{ id: "one", summary: "finding-one", severity: "high" as const, locations: ["evidence.txt:1"] }] };
+  function prepare(seat: SeatScript) {
+    const { version = "2.1.354 (Claude Code)", versionExit = 0, lines = currentStream, exit = 0, flood, changeLauncher } = seat;
+    writeFileSync(control, JSON.stringify({ version, versionExit, lines, exit, flood }));
+    writeFileSync(trace, "");
+    return {
+      fixture: { kind: "controlled-fixture" as const, role: "JUDGE_SONNET" as const, uid: process.geteuid!(), script,
+        fingerprint: reviewLauncherFingerprint(realpathSync(process.execPath)), scriptFingerprint: reviewLauncherFingerprint(script) },
+      signal: context.signal, now: () => 0, executeUntil: 20_000, drainUntil: 21_000, launchUntil: () => 10_000,
+      schedule(deadline: number, callback: () => void) {
+        if (deadline > DRAIN_PROBE_MS) return () => {};
+        const retry = setImmediate(callback);
+        return () => clearImmediate(retry);
+      },
+      gate: ((start, role) => {
+        if (changeLauncher && role === "seat") writeFileSync(script, readFileSync(script));
+        return Promise.resolve(start(() => {}));
+      }) satisfies SeatProcessGate,
+      unverifiedDrain: () => assert.fail("A fixture child was left running"),
+    };
+  }
+  const launched = () => readFileSync(trace, "utf8").split("\n").filter(Boolean);
+  return {
+    launched,
+    /** One probe pair and one score, without an evidence checkout. */
+    async score(seat: SeatScript) {
+      try {
+        return { text: await withSubscriptionFixture(prepare(seat), 1, score => score("prompt")) };
+      } catch (error) {
+        const { code, message } = error as { code: string; message: string };
+        return { code, message };
+      }
+    },
+    async round(seat: SeatScript) {
+      const result = await executeSubscriptionJudgeRound(round, repo, () => "2026-12-22T00:00:00.000Z", prepare(seat));
+      return result.ok ? { scored: result.decision.judgments.length } : { code: result.code, message: result.message };
+    },
+  };
+}
+
+void test("subscription judge scores on Claude Code 2.1.330 and later", { skip: process.platform === "win32" }, async context => {
+  const judge = await subscriptionRig(context);
+  for (const version of ["2.1.354", "2.1.330"]) {
+    assert.deepEqual(await judge.score({ version: `${version} (Claude Code)` }), { text: '{"arrival":"19:04"}' }, version);
+  }
+});
+
+void test("subscription judge refuses an older or unreadable Claude Code version by name", { skip: process.platform === "win32" }, async context => {
+  const judge = await subscriptionRig(context);
+  const refusal = (found: string) =>
+    ({ code: "transport_failed", message: `Subscription judge needs Claude Code 2.1.330 or later, found ${found}` });
+  for (const [version, found] of [["2.1.329 (Claude Code)", "2.1.329"], ["2.1.354 (Claude Cod)", "an unrecognized version"]] as const) {
+    assert.deepEqual(await judge.score({ version }), refusal(found), version);
+    assert.deepEqual(judge.launched(), ["--version"], version);
+  }
+  assert.deepEqual(await judge.round({ version: "2.1.329 (Claude Code)" }), refusal("2.1.329"));
+  assert.deepEqual(await judge.score({ versionExit: 1 }), { code: "transport_failed", message: "Subscription judge seat unavailable" });
+});
+
+void test("subscription judge names the first reason a score was refused", { skip: process.platform === "win32" }, async context => {
+  const judge = await subscriptionRig(context);
+  const { captureScore } = await import("../src/judge-subscription-seat.ts");
+  const read = (lines: readonly string[], droppedRow = false) => {
+    const capture = captureScore();
+    for (const line of lines) capture.record(line);
+    return capture.finish({ code: 0, diagnostic: "", droppedRow });
+  };
+  const invalid = (label: string) => ({ status: "no_output", reason: `Subscription judge output was invalid: ${label}`, usage: null });
+  const [start, thinking, , , answer, , result] = currentStream;
+  const event = (fields: object) => JSON.stringify(fields);
+  const startWith = (fields: object) => event({ ...(JSON.parse(start) as object), ...fields });
+  const hook = event({ type: "system", subtype: "hook_started" });
+  for (const [lines, label] of [
+    [[thinking, ...currentStream], "unexpected event system/thinking_tokens"],
+    [[...currentStream, thinking], "unexpected event system/thinking_tokens"],
+    [[start, hook, answer, result], "unexpected event system/hook_started"],
+    [[start, event({ type: "system", subtype: "Hook Started" }), answer, result], "unexpected event system/unknown"],
+    [[start, event({ type: "ping" })], "unexpected event ping/unknown"],
+    [[start, event({ type: "system", subtype: "a".repeat(58) })], "unexpected event unknown"],
+    [[event({ type: "rate_limit_event", rate_limit_info: { status: "allowed" } }), ...currentStream], "unexpected event rate_limit_event/unknown"],
+    [[start, start], "unexpected event system/init"],
+    [[startWith({ model: "other", tools: ["Bash"] })], "wrong model at start"],
+    [[startWith({ tools: ["Bash"], mcp_servers: ["server"] })], "tools not empty at start"],
+    [[startWith({ mcp_servers: ["server"], plugins: ["plugin"] })], "mcp_servers not empty at start"],
+    [[startWith({ plugins: ["plugin"], skills: ["skill"] })], "plugins not empty at start"],
+    [[startWith({ skills: ["skill"] })], "skills not empty at start"],
+    [["noise", ...currentStream], "a line was not a JSON object"],
+    [["[]", ...currentStream], "a line was not a JSON object"],
+    [[start, thinking.replace('"uuid":', '"uuid":"other","uuid":'), answer, result], "a line repeated a key"],
+    [[start, event({ type: "assistant", message: null }), result], "bad assistant event"],
+    [[start, result], "bad result"],
+    [[start, answer, event({ type: "result", subtype: "success", is_error: false, result: "score" })], "bad result"],
+    [[start, event({ type: "rate_limit_event" }), answer, result], "malformed rate limit data"],
+    [[start, event({ type: "rate_limit_event", rate_limit_info: { status: "allowed", isUsingOverage: true } }), answer, result], "overage is in use"],
+    [[start, answer], "no result"],
+  ] as const) {
+    assert.deepEqual(read(lines), invalid(label), label);
+  }
+  assert.deepEqual(read([start, answer], true), invalid("a row was dropped"));
+  assert.deepEqual(read([start, hook], true), invalid("unexpected event system/hook_started"));
+  assert.deepEqual(await judge.score({ lines: ["x".repeat(1024 * 1024 + 1), start, answer] }),
+    { code: "invalid_scorer_output", message: "Subscription judge output was invalid: a row was dropped" });
+  assert.deepEqual(await judge.round({ lines: [start, hook, answer, result] }),
+    { code: "invalid_scorer_output", message: "Subscription judge output was invalid: unexpected event system/hook_started" });
+  assert.deepEqual(await judge.score({ lines: [start, hook], exit: 1 }), { code: "transport_failed", message: "Subscription judge child failed" });
+  assert.deepEqual(await judge.score({ flood: true }), { code: "invalid_scorer_output", message: "CLI output exceeded the stream limit" });
+  assert.deepEqual(await judge.score({ changeLauncher: true }), { code: "transport_failed", message: "Review launcher changed" });
+});
+
+void test("subscription judge reports a reached usage limit over any other reason", { skip: process.platform === "win32" }, async context => {
+  const judge = await subscriptionRig(context);
+  const [start] = currentStream;
+  const limit = JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", isUsingOverage: true } });
+  const hook = JSON.stringify({ type: "system", subtype: "hook_started" });
+  const { captureScore } = await import("../src/judge-subscription-seat.ts");
+  for (const lines of [[limit], [start, hook, limit], [start, limit, hook], [...currentStream, limit]]) {
+    for (const [exit, status] of [[0, "no_output"], [1, "unavailable"]] as const) {
+      const capture = captureScore();
+      for (const line of lines) capture.record(line);
+      const outcome = capture.finish({ code: exit, diagnostic: "", droppedRow: false });
+      assert.ok("reason" in outcome);
+      assert.deepEqual([outcome.status, outcome.reason], [status, "Claude usage limit reached"], `${exit} ${lines.length}`);
+    }
+  }
+  for (const [exit, code] of [[0, "invalid_scorer_output"], [1, "transport_failed"]] as const) {
+    assert.deepEqual(await judge.score({ lines: [start, limit], exit }), { code, message: "Claude usage limit reached" }, `${exit}`);
   }
 });
 
@@ -2481,7 +2651,7 @@ void test("subscription fixture qualifies before releasing isolated judge scores
         emit({loggedIn:true, authMethod:["claude","ai"].join("."), apiProvider:"firstParty"});
         process.exit(7);
       }
-      ${claudeProbeFixture('mode === "version"', "2.1.332", '["claude","ai"].join(".")', 'mode !== "login"')}
+      ${claudeProbeFixture('mode === "version"', "2.1.329", '["claude","ai"].join(".")', 'mode !== "login"')}
       if (mode === "timeout" || mode === "undrained") { process.stdin.resume(); return fs.watch(__dirname, () => {}); }
       for (const line of ${JSON.stringify(scoreStream)}) console.log(line);
       if (mode === "overflow") console.log("x".repeat(1048577));
@@ -2808,11 +2978,11 @@ void test("native judge refuses a drifting registry or launcher before releasing
     schedule: () => () => {}, gate: () => assert.fail("Started a child"), unverifiedDrain: () => assert.fail("No child to drain") };
   for (const [registry, digest, message] of [
     [pins.replace("claude-cap", "dollars"), fingerprint, "Subscription judge registry pins do not match"],
-    [pins, "bad-fingerprint", "Subscription judge launcher fingerprint changed"],
+    [pins, "bad-fingerprint", { code: "transport_failed", message: "Subscription judge launcher fingerprint changed" }],
   ] as const) {
     writeFileSync(registryPath, registry, { mode: 0o600 });
     await assert.rejects(withNativeSubscriptionSeat(work, { command, fingerprint: digest, registryPath, profile: root }, 1,
-      () => assert.fail("Released the judge before readiness")), { message });
+      () => assert.fail("Released the judge before readiness")), typeof message === "string" ? { message } : message);
   }
 });
 

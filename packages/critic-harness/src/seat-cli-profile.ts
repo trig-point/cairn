@@ -45,12 +45,14 @@ function meetsVersionFloor(version: string, floor: string): boolean {
   return version === floor;
 }
 
+export const claudeReviewFloor = "2.1.330";
+
 export function reviewCliQualification(binary: Binary, version: string, login = ""): Qualification {
   const cliVersion = harnessVersionIn(version);
   const qualified = binary === "muse" ? version === `Muse Code ${museQualifiedVersion.split("-")[0]} (${museQualifiedVersion})`
     : cliVersion !== undefined && (binary === "codex"
       ? version === `codex-cli ${cliVersion}` && meetsVersionFloor(cliVersion, REVIEW_CODEX_FLOOR)
-      : version === `${cliVersion} (Claude Code)` && meetsVersionFloor(cliVersion, "2.1.330"));
+      : version === `${cliVersion} (Claude Code)` && meetsVersionFloor(cliVersion, claudeReviewFloor));
   return {
     version: qualified ? "qualified" : "unsupported",
     ...(cliVersion === undefined ? {} : { cliVersion }),
