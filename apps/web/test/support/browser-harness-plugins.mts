@@ -9,6 +9,16 @@ interface BrowserHarnessDefinition {
 
 const browserHarnessDefinitions: BrowserHarnessDefinition[] = [
   {
+    pluginName: "stuck-starts-browser-harness",
+    publicId: "/stuck-starts-browser-harness.js",
+    virtualId: "\0stuck-starts-browser-harness",
+    source: [
+      'export { act, createElement } from "react";',
+      'export { createRoot } from "react-dom/client";',
+      'export { StuckStarts, StuckStartsProvider } from "/src/features/fleet/components/StuckStarts.tsx";',
+    ].join("\n"),
+  },
+  {
     pluginName: "agent-page-lease-browser-harness",
     publicId: "/agent-page-lease-browser-harness.js",
     virtualId: "\0agent-page-lease-browser-harness",
