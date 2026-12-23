@@ -314,6 +314,7 @@ function gracefulHerdrStopLines(taskName: WindowsTaskName, { launcherPath, resta
       }
       $server = $servers[0]
       $server.Handle | Out-Null
+      $serverName = $server.ProcessName
       if ($running) {
         $launcher = $launchers[0]
         $launcher.Handle | Out-Null
@@ -363,7 +364,7 @@ function gracefulHerdrStopLines(taskName: WindowsTaskName, { launcherPath, resta
           if ($restarted.Count -gt 0) { throw "Herdr restarted before task stop (PID $($restarted -join ', ')). Stop Herdr and retry." }
           # A respawn can be visible to the job before its path is readable; any other program ends with the job.
           $unverified = @($laterIds | Where-Object { $_ -ne $launcherId -and !$memberPaths[$_] -and
-            (!$memberNames[$_] -or $memberNames[$_] -ieq ${quote(win32.parse(identity.executable).name)}) } |
+            (!$memberNames[$_] -or $memberNames[$_] -ieq $serverName) } |
             ForEach-Object { ("PID $_ " + $memberNames[$_]).TrimEnd() })
           if ($unverified.Count -gt 0) { throw "Herdr job member unverified ($($unverified -join ', ')). Stop Herdr and retry." }
           $taskStopAttempted = $true

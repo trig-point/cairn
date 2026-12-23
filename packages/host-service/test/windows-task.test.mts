@@ -259,6 +259,9 @@ void test("a packaged upgrade goes on past a suspended node.exe member with no r
 void test("a packaged upgrade goes on past a nameless member that has left the job when listed again", herdrScenarioOptions,
   () => checkHerdrReplacement("packaged-exited", ["verify-pipe", "disable", "send-stop", "wait-server", "stop-task"], undefined, true));
 
+void test("a packaged task refuses a restarted Herdr that appears only when the job is listed again", herdrScenarioOptions,
+  () => checkHerdrReplacement("packaged-respawn-late", ["verify-pipe", "disable", "send-stop", "wait-server", "respawn:14", "enable"], /Herdr restarted before task stop.*14/u, true));
+
 async function checkHerdrReplacement(mode: string, expectedEvents: string[], reason?: RegExp, restartHerdr = false) {
   return withSharedPowerShell(async () => {
     const root = await mkdtemp(join(tmpdir(), "cairn-herdr-replace-"));
@@ -355,6 +358,7 @@ class CairnTaskJobProcesses {
   static [void] PreserveOnClose([string]$name) { $global:jobProtected = $true; [IO.File]::AppendAllText('events', "protect-job\`n") }
   static [long[]] List([IntPtr]$job) {
     if ($global:fixtureMode -eq 'powershell-pane') { return @(11, 12, 13) }
+    if ($global:replacementAlive -and $global:fixtureMode.EndsWith('late') -and ++$global:listings -eq 1) { return @(11) }
     if ($global:replacementAlive) { return @(11, 14) }
     if (!$global:serverAlive -and $global:fixtureMode -eq 'packaged-exited') {
       $global:listings++
