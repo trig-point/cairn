@@ -296,3 +296,9 @@ void test("a resting lane waiting on a live run reads waiting on run with its la
   assert.match(waiting, /title="waiting on run: web tests, 12m">waiting on run<\/span> · <span class="num quieter">web tests, 12m/u);
   assert.match(rowStatus(resting({})), />idle<\/span>/u);
 });
+
+void test("the rail marks a stuck starting agent without saying it has no terminal", () => {
+  const markup = renderRail(mapAgentStateMessage(frame(300, {}), "live", receivedAtMs));
+  assert.match(markup, /class="fleet-rail__stuck-copy">Stuck starting</);
+  assert.doesNotMatch(markup, /No terminal for this agent/);
+});

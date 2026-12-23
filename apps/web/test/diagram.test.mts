@@ -271,3 +271,10 @@ void test("the notice page carries each bundled license, its source and its noti
     "Copyright 2001 Robert Penner",
   ]) assert.ok(notice.includes(field), `notice is missing: ${field}`);
 });
+
+void test("CAI-6174: a node with a title carries it on its cut label, and a node without one gets no title attribute", () => {
+  const titled = [{ ...nodes[0]!, title: "Task a in full" }, ...nodes.slice(1)];
+  const markup = view({ status: "ready", nodes: titled, edges, preset: model.columnsPreset, positions: new Map([["a", { x: 0, y: 0 }], ["b", { x: 300, y: 0 }], ["c", { x: 300, y: 100 }]]) });
+  assert.match(markup, /<div class="diagram-card-title" title="Task a in full">Task a<\/div>/u);
+  assert.match(markup, /<div class="diagram-card-title">Task b<\/div>/u);
+});

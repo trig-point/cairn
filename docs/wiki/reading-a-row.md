@@ -24,8 +24,8 @@ from.
 - **A note on the row** sometimes: `started, not grouped: <reason>` when the agent started but
   couldn't be put under its orchestrator (see [Fleet grouping](fleet-grouping.md)),
   `same conversation as <names>` when another row shares its conversation, and, after two minutes
-  without a terminal, `No terminal for this agent on <machine>; it may have been closed outside
-  Cairn.`
+  of starting, `Stuck starting`. Its page keeps the live terminal, so you can answer what it
+  is waiting on.
 
 The narrow rail has no room for the word. It shows a dot in the word's colour instead, plus a
 `starting` or `stale` tag where one applies. A screen reader still hears the word.

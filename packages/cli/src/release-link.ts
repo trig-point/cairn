@@ -1,6 +1,6 @@
 import * as nodeFs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { isAbsolute, join, win32 } from "node:path";
+import { isAbsolute, join, posix, win32 } from "node:path";
 
 /** A release folder name that agent-config's verifyConnectorPath accepts: lowercase hex only. */
 const RELEASE_FOLDER_NAME = /^cairn-[0-9a-f]{40}$/u;
@@ -288,13 +288,143 @@ export function pruneReleases(releases: string, decision: RetentionDecision, fs:
   const removed: string[] = [], warnings: string[] = [];
   for (const name of fs.readdir(releases)) {
     if (!RELEASE_FOLDER_NAME.test(name) || decision.names.has(name)) continue;
-    const path = win32.join(releases, name);
+    const path = (releases.startsWith("/") ? posix : win32).join(releases, name);
     const entry = fs.lstat(path);
     if (entry === undefined || entry.isSymbolicLink() || !entry.isDirectory()) continue;
     try { fs.removeTree(path); removed.push(name); }
     catch (error) { warnings.push(`Cannot remove ${path}: ${(error as Error).message}`); }
   }
   return { removed, warnings };
+}
+
+const RELEASE_NAMED = /cairn-[0-9a-f]{40}/giu;
+const LAUNCHER_SCRIPT = /[\\/]cairn(?:-connector|-review-credential-owner)?\.mjs/iu;
+const releaseNames = (text: string): string[] => (text.match(RELEASE_NAMED) ?? []).map((name) => name.toLowerCase());
+
+/** `startedAt` is epoch milliseconds, NaN when unreadable; `command` is null when the system hides it. */
+type ListedProcess = Readonly<{ command: string | null; startedAt: number; node: boolean }>;
+
+export function releaseProcessQuery(platform: string, powerShell: () => string): Readonly<{ program: string; argumentList: string[]; environment: Record<string, string> }> {
+  if (platform !== "win32") return { program: "/bin/ps", argumentList: ["-A", "-ww", "-o", "pid=,lstart=,command="], environment: { LC_ALL: "C", TZ: "UTC" } };
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+    "$rows = @(Get-CimInstance -ClassName Win32_Process | Where-Object { $_.Name -eq 'node.exe' -or $_.CommandLine -match 'cairn' } | ForEach-Object { [ordered]@{ node = $_.Name -eq 'node.exe'; command = $_.CommandLine; started = $(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { $null }) } })",
+    "[Console]::Out.Write((ConvertTo-Json -InputObject $rows -Compress))",
+  ].join("; ");
+  return { program: powerShell(), argumentList: ["-NoProfile", "-NonInteractive", "-Command", script], environment: {} };
+}
+
+/** Throws on anything but a complete, non-empty list: a partial one could hide a process that runs a release. */
+function parseProcessList(platform: string, output: string): ListedProcess[] {
+  let rows: ListedProcess[];
+  if (platform === "win32") {
+    const parsed = JSON.parse(output) as { node: boolean; command: string | null; started: string | null }[];
+    rows = parsed.map(({ node, command, started }) => ({ node, command: command || null, startedAt: Date.parse(started ?? "") }));
+  } else {
+    rows = output.split("\n").filter((line) => line.trim() !== "").map((line) => {
+      const row = /^\s*\d+\s+\w{3}\s+(\w{3}\s+\d+\s+[\d:]{8}\s+\d{4})\s+(.+)$/u.exec(line);
+      if (row === null) throw new Error("unexpected process line");
+      return { node: false, command: row[2]!, startedAt: Date.parse(`${row[1]!} UTC`) };
+    });
+  }
+  if (rows.length === 0) throw new Error("empty process list");
+  return rows;
+}
+
+/** Every release name in the files that exist. A named file may itself be a link; any other failure throws. */
+function namedInFiles(paths: readonly string[]): string[] {
+  return paths.flatMap((path) => nodeFs.statSync(path, { throwIfNoEntry: false })?.isFile() === true ? releaseNames(nodeFs.readFileSync(path, "utf8")) : []);
+}
+
+/** The folder's own matching files. No link and no subfolder is entered: a Codex profile links to sign-ins and transcripts. */
+function filesIn(folder: string, pattern: RegExp): string[] {
+  if (nodeFs.statSync(folder, { throwIfNoEntry: false }) === undefined) return [];
+  return nodeFs.readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isFile() && pattern.test(entry.name)).map((entry) => join(folder, entry.name));
+}
+
+function referenceFiles(platform: string, environment: NodeJS.ProcessEnv, home: string, tools: string, bin: string): string[] {
+  const configHome = environment.XDG_CONFIG_HOME || join(home, ".config");
+  const config = join(configHome, "cairn", "config.json");
+  const codexHomes = [environment.CODEX_HOME || join(home, ".codex")];
+  if (nodeFs.existsSync(config)) {
+    const configured = (JSON.parse(nodeFs.readFileSync(config, "utf8")) as { connector?: { transcript?: { codexHome?: unknown } } }).connector?.transcript?.codexHome;
+    if (typeof configured === "string") codexHomes.push(configured);
+  }
+  // Launch files can outlive the install record.
+  const launchFolder = platform === "darwin" ? join(home, "Library", "LaunchAgents") : platform === "linux" ? join(configHome, "systemd", "user") : undefined;
+  return [
+    installRecordPath({ ...environment, HOME: home }, home), config, join(home, ".config", "aidb-corpus", "config.json"), join(tools, "checkout.json"),
+    ...["cairn", "cairn-connector", "cairn-review-credential-owner"].map((name) => join(bin, `${name}.mjs`)),
+    join(environment.CLAUDE_CONFIG_DIR || home, ".claude.json"),
+    ...codexHomes.flatMap((codex) => [join(codex, "config.toml"), join(codex, "hooks.json"), ...filesIn(join(codex, ".cairn-profile"), /^dispatch.*\.mjs$|\.json$/u)]),
+    ...(launchFolder === undefined ? [] : filesIn(launchFolder, /cairn/iu)),
+  ];
+}
+
+/** The launcher as it was before this upgrade rewrote it; `names` is undefined when it cannot say which release it ran. */
+export type OldLauncher = Readonly<{ writtenAt: number; names: readonly string[] | undefined }>;
+
+export function readOldLauncher(path: string): OldLauncher {
+  try {
+    const entry = nodeFs.statSync(path, { throwIfNoEntry: false });
+    if (entry === undefined) return { writtenAt: Number.NaN, names: [] };
+    const names = releaseNames(nodeFs.readFileSync(path, "utf8"));
+    return { writtenAt: entry.mtimeMs, names: names.length === 0 ? undefined : names };
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error)) throw error;
+    return { writtenAt: Number.NaN, names: undefined };
+  }
+}
+
+export type UpgradePrune = Readonly<{
+  platform: string; environment: NodeJS.ProcessEnv; home: string; tools: string; bin: string;
+  /** The release this upgrade installed, and the one the build record named before it. */
+  checkout: string; previous: string | undefined;
+  launcher: OldLauncher;
+  listProcesses: () => Promise<string>;
+  fs?: ReleaseLinkFileSystem;
+}>;
+
+/**
+ * Deletes release folders after a Mac, Linux or member upgrade, keeping the live one, the previous one and any a
+ * file or process names. Returns the lines to print; it never throws, so a delete cannot fail an install.
+ */
+export async function pruneAfterUpgrade(inputs: UpgradePrune): Promise<readonly string[]> {
+  // A rerun of the same release no longer knows the previous one.
+  if (inputs.previous === undefined || inputs.previous === inputs.checkout) return [];
+  try {
+    const home = inputs.environment.HOME || inputs.environment.USERPROFILE || inputs.home;
+    if (inputs.platform === "win32") {
+      // A Windows host prunes by its release link.
+      const record = installRecordPath({ ...inputs.environment, HOME: home }, home);
+      if (nodeFs.existsSync(record) && !("member" in (JSON.parse(nodeFs.readFileSync(record, "utf8")) as object))) return [];
+    }
+    // The build record is written before the launcher, so a failed launcher write leaves it ahead of what `cairn` ran.
+    if (inputs.launcher.names === undefined) return ["Kept old releases: the old launcher names no release"];
+    const folder = join(inputs.tools, "releases");
+    if (!nodeFs.lstatSync(folder).isDirectory()) return ["Kept old releases: the releases folder is not a real folder"];
+    const releases = nodeFs.realpathSync.native(folder);
+    const named = [...inputs.launcher.names, ...namedInFiles(referenceFiles(inputs.platform, inputs.environment, home, inputs.tools, inputs.bin))];
+    for (const { command, startedAt, node } of parseProcessList(inputs.platform, await inputs.listProcesses())) {
+      const running = releaseNames(command ?? "");
+      named.push(...running);
+      // A process that started after the old launcher was written runs the previous or the live release.
+      const hidden = running.length === 0 && (command === null ? node : LAUNCHER_SCRIPT.test(command));
+      if (hidden && !(startedAt > inputs.launcher.writtenAt)) return ["Kept old releases: a process from before this upgrade may still use one"];
+    }
+    const decision = releasesToKeep(releases, {
+      linkTarget: inputs.checkout, rollbackTarget: { read: "ok", value: null }, launcherPin: { read: "ok", value: null },
+      startedReleases: { read: "ok", value: named.map((name) => join(releases, name)) },
+      previousReleases: { read: "ok", value: releaseNames(inputs.previous).map((name) => join(releases, name)) },
+      flipHistory: [], oldestLiveStart: { kind: "none" },
+    });
+    return pruneReleases(releases, decision, inputs.fs).warnings;
+  } catch (error) {
+    // A parse error quotes the text it read, which can be a file that holds keys.
+    const reason = error instanceof SyntaxError ? "a file or the process list is not readable" : (error as Error).message;
+    return [`Kept old releases: ${reason}`];
+  }
 }
 
 /**
