@@ -82,12 +82,17 @@ function useNoticeAfterRead(askId: string, stopped: boolean, gone: boolean): boo
 
 const CardTerminal = createContext<Readonly<{ askId: string; onGone: () => void }>>({ askId: "", onGone: () => undefined });
 
+const SHELL_FIELD = ".xterm-helper-textarea";
+
 /** A tap on the key bar leaves the focus in a reply, where a password typed next would land. */
 function takeFocus(event: React.MouseEvent<HTMLElement>): void {
   const box = event.currentTarget.closest("[data-ask-terminal]");
   const focused = document.activeElement;
   if (focused?.matches("input, textarea, [contenteditable]") === true && box?.contains(focused) === false) {
-    box.querySelector<HTMLElement>(".xterm-helper-textarea")?.focus({ preventScroll: true });
+    const shell = box.querySelector<HTMLElement>(SHELL_FIELD);
+    // A terminal still loading has no field to take the focus, and the reply must not keep it.
+    if (shell === null) (focused as HTMLElement).blur();
+    else shell.focus({ preventScroll: true });
   }
 }
 
@@ -96,7 +101,10 @@ const showBox = (box: Element): void => box.scrollIntoView({ block: "nearest" })
 /** A keyboard that opens over the focused terminal would cover it. A reply's keyboard moves nothing. */
 function keepInSight(box: HTMLDivElement | null): (() => void) | undefined {
   if (box === null) return undefined;
-  const resized = (): void => { if (box.contains(document.activeElement)) showBox(box); };
+  const resized = (): void => {
+    const focused = document.activeElement;
+    if (box.contains(focused) && focused?.matches(SHELL_FIELD) === true) showBox(box);
+  };
   window.addEventListener("resize", resized);
   window.visualViewport?.addEventListener("resize", resized);
   return () => {
@@ -191,7 +199,7 @@ export function AskCommand({ ask, changed = false, panel = false }: {
       {click.error instanceof AskRefusal && click.error.code === "unauthorized" ? SIGN_IN_AGAIN : click.error.message}
     </p>}
     {boxed && <div ref={keepInSight} data-ask-terminal className="flex h-[360px] min-w-0 flex-col gap-1"
-      onFocus={event => { if (!event.currentTarget.contains(event.relatedTarget)) showBox(event.currentTarget); }}>
+      onFocus={event => { if (event.target.matches(SHELL_FIELD)) showBox(event.currentTarget); }}>
       {terminalId === undefined ? <div className="min-h-0 overflow-y-auto">{result}</div> : <>
         {result}
         <CardTerminal.Provider value={{ askId: ask.id, onGone }}>

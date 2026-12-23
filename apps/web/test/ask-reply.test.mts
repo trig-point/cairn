@@ -655,7 +655,10 @@ void test("an ended run replaces the terminal with no gone line, also when the f
     await card(page).getByRole("link", { name: "Open terminal" }).waitFor({ state: "detached" });
     assert.equal(await card(page).getByRole("button", { name: "Close" }).count(), 0);
     assert.equal(await runButton(page).isDisabled(), true);
+    const answered = await page.evaluate(() => window.storyAsks!.answered());
     await answerReads(page);
+    // The next poll goes out only once the answer before it was handled.
+    await page.waitForFunction((count) => window.storyAsks!.answered() > count + 1, answered);
     assert.equal(await panel(page).getByRole("alert").count(), 0);
     await stored(page, ran("exited", { exitCode: 7 }));
     await card(page).getByText("Exited with code 7").waitFor();
@@ -712,6 +715,7 @@ void test("a key bar tap with the reply focused moves the focus to the terminal 
   withPane(ran("running"), async (page) => {
     await running(page);
     const reply = page.getByRole("textbox", { name: "Reply" });
+    await reply.fill("Half");
     await reply.tap();
     await page.evaluate(() => {
       window.focusAtKeys = [];
@@ -724,6 +728,17 @@ void test("a key bar tap with the reply focused moves the focus to the terminal 
     await panel(page).getByRole("toolbar", { name: "Terminal keys" }).getByRole("button", { name: /esc/iu }).tap();
     await nthPane(page, "terminal.keys");
     assert.deepEqual(await page.evaluate(() => window.focusAtKeys), ["xterm-helper-textarea"]);
+    await page.keyboard.type("hunter2");
+    assert.equal(await reply.inputValue(), "Half");
+  }, { touch: true, viewport: PHONE }));
+
+void test("a key bar tap before the terminal has its input field takes the focus from the reply", () =>
+  withPane(ran("running"), async (page) => {
+    const reply = page.getByRole("textbox", { name: "Reply" });
+    await reply.tap();
+    assert.equal(await shell(page).count(), 0);
+    await panel(page).getByRole("toolbar", { name: "Terminal keys" }).getByRole("button", { name: /esc/iu }).tap();
+    await page.keyboard.type("hunter2");
     assert.equal(await reply.inputValue(), "");
   }, { touch: true, viewport: PHONE }));
 
@@ -753,6 +768,20 @@ void test("a terminal that mounts under an open reply keyboard sends its size an
     assert.equal(Math.round(box.height), 360);
     assert.ok(box.y >= appBar - 1 && box.y + box.height <= 496, JSON.stringify({ box, appBar }));
   }, { touch: true, viewport: PHONE }));
+
+void test("focus on a button in the terminal's box scrolls nothing, and focus on the terminal's field does", () =>
+  withPane(ran("running"), async (page) => {
+    await running(page);
+    await endStream(page, "Another terminal holds this pane");
+    const retry = panel(page).getByRole("button", { name: "Retry" });
+    await retry.waitFor();
+    await spyOnScroll(page);
+    await retry.focus();
+    await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
+    assert.equal(await page.evaluate(() => window.scrolled), 0);
+    await shell(page).focus();
+    assert.equal(await page.evaluate(() => window.scrolled), 1);
+  }));
 
 void test("the terminal stays mounted when its ask is answered during the run", () =>
   withPane(ran("running"), async (page) => {
