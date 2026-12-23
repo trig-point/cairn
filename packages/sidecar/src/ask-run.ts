@@ -255,11 +255,8 @@ export function createAskRuns(options: AskRunOptions) {
       // A refusal proves the line unsent; "unknown" does not, and is watched.
       const reason = reasonOf(settlement);
       if (reason === "busy") return notStarted(sending, "The shell was busy");
-      if (reason === "not-found") {
-        // A moved pane is refused the same way, so only the list says whether the terminal is gone.
-        await protection.reconcile(run.nodeId);
-        return notStarted(sending, rowOf(run.terminalId) === undefined ? CLOSED : STILL_OPEN);
-      }
+      // A moved pane is refused the same way; the close that follows settles whether it is still open.
+      if (reason === "not-found") return notStarted(sending, STILL_OPEN);
       const note = notSentText(settlement);
       return notStarted(sending, settlement.cause === "reply" ? note : refusedHere(reason, note));
     }

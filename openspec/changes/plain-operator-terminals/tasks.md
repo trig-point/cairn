@@ -49,6 +49,9 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
 - [x] 3.9 CAI-6597 An agent posts an ask's command with the CLI, and an ask's run names its terminal to the operator
   Landed in the pull request that added this row.
 - [ ] 3.10 CAI-6598 The card of an Operator Ask shows the running terminal in place
+  Tests: the card shows the terminal only while a run is going; the end of a run replaces it; the terminal page keeps its behavior.
+- [ ] 3.11 CAI-6533 A second press of Open terminal after a lost answer does not open a second terminal
+  Waits for its trigger: duplicate terminals show up in the Terminals list.
 
 ## Keel
 
@@ -75,7 +78,8 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
     { "task": "3.7", "ticket": "CAI-6545", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.8", "ticket": "CAI-6546", "noPr": null, "dependsOn": ["3.5"], "complexity": "judgment", "gate": "none" },
     { "task": "3.9", "ticket": "CAI-6597", "noPr": null, "dependsOn": ["3.5", "3.7", "3.8"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.10", "ticket": "CAI-6598", "noPr": null, "dependsOn": ["3.2", "3.6"], "complexity": "judgment", "gate": "none" }
+    { "task": "3.10", "ticket": "CAI-6598", "noPr": null, "dependsOn": ["3.2", "3.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.11", "ticket": "CAI-6533", "noPr": null, "dependsOn": ["3.3"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

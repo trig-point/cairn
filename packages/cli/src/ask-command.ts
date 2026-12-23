@@ -20,7 +20,7 @@ export const ASK_USAGE = [
   "  --command-file <path> --machine <node> --folder <path> adds one command that the operator can run once.",
   "  A push with the operator's login names the primary checkout, not a lane's worktree: a worktree still sends its Git traffic to the relay.",
   "  A file that the command runs can change after the post.",
-  "  exit in PowerShell loses the exit code. Programs that the command starts end with the terminal.",
+  "  On Windows, exit loses the exit code. Programs that the command starts end with the terminal.",
   "  From Git Bash, set MSYS_NO_PATHCONV=1 for a folder on a Mac.",
   "  cairn ask update <id> --body-file <path>",
   "  cairn ask withdraw <id>",
@@ -68,7 +68,7 @@ async function commandField(flags: CommandFlags, review: boolean): Promise<Pick<
   if (file === undefined && machine === undefined && folder === undefined) return {};
   if (!file || !machine || !folder) throw new Error("--command-file, --machine and --folder go together");
   if (review) throw new Error("A review ask cannot hold a command");
-  const text = (await readBody(file)).replace(/\n$/u, "");
+  const text = (await readBody(file, "Command file")).replace(/\r?\n$/u, "");
   if (text.includes("\r")) throw new Error("Save the command file with LF line endings");
   if (text.includes("\n")) throw new Error("The command file must hold one line");
   if (text.trim() === "") throw new Error("The command file is empty");
@@ -176,7 +176,7 @@ function checkStoredCommand(operation: AskOperation, reply: Extract<AskResult, {
   const stored = reply.kind === "detail" ? reply.ask.command : undefined;
   if (stored === undefined) throw new Error(UPGRADE_FOR_COMMAND);
   const { nodeId, folder, text } = operation.command;
-  if (stored.nodeId !== nodeId || stored.folder !== folder || stored.text !== text) throw new Error("The host stored a different command");
+  if (stored.nodeId !== nodeId || stored.folder !== folder || stored.text !== text) throw new Error(`The host stored a different command in ask ${operation.id}`);
 }
 
 async function checkReceiptDirectory(operation: AskOperation): Promise<void> {

@@ -234,12 +234,12 @@ void test("CAI-6526: a line proven unsent ends the run as not started and closes
 
 void test("CAI-6597: a run refused while its shell starts is called closed only when its terminal is gone", async (context) => {
   const stillOpen = "Still open: close this terminal in Herdr";
-  const moved = ok({ terminals: [], panes: [{ paneId: "p1", state: "replaced", movedTo: { paneId: "p9", workspaceId: "w9" } }] });
+  const moved = ok({ terminals: [], panes: [{ paneId: "p1", state: "gone", movedTo: { paneId: "p9", workspaceId: "w9" } }] });
   const cases: [name: string, lists: Reply[], closing: Reply, note: string][] = [
     ["gone", [gone], closedOk, "Terminal closed"],
-    ["moved to another workspace", [moved, moved], refused("not-found"), stillOpen],
-    ["moved, and its close is not answered", [moved, moved], lost, stillOpen],
-    ["gone, but the first list failed", [lost, gone], ok({ alreadyGone: true }), "Terminal closed"],
+    ["moved to another workspace", [moved], refused("not-found"), stillOpen],
+    ["moved, and its close is not answered", [moved], lost, stillOpen],
+    ["gone, but the list failed", [lost], ok({ alreadyGone: true }), "Terminal closed"],
   ];
   for (const [name, lists, closing, note] of cases) {
     const answered = Promise.withResolvers<Reply>();
@@ -252,6 +252,21 @@ void test("CAI-6597: a run refused while its shell starts is called closed only 
     assert.deepEqual(await sidecar.state(posted.id, sidecar.operatorCaller),
       { id: runId, state: "not-started", note, terminalId: sidecar.asks.openDatabase()!.prepare("SELECT terminal_id AS id FROM ask_runs").get()!.id }, name);
   }
+});
+
+void test("CAI-6597: a refused line is saved as not started before anything waits", async (context) => {
+  const answered = Promise.withResolvers<Reply>();
+  const state = await clicked(context, answered.promise);
+  const unanswered = new Promise<Reply>(() => undefined);
+  state.answer("terminal.list", unanswered);
+  state.answer("terminal.close", unanswered);
+  answered.resolve(refused("not-found"));
+  await settle();
+  state.sidecar.stop();
+  const sidecar = state.start();
+  sidecar.runs.resume();
+  await sidecar.tick();
+  assert.deepEqual([(await sidecar.state(state.posted.id))!.state, state.count("terminal.run.read"), state.count("terminal.run")], ["not-started", 0, 1]);
 });
 
 void test("CAI-6597: a run names its terminal record to an operator only", async (context) => {

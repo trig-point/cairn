@@ -364,13 +364,14 @@ void test("CAI-6083: ask receipt reads only the local disk and exits 0 found, 10
 });
 void test("CAI-6597: ask post sends the command file's one line, refuses a host that dropped it, and ask get shows its run", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
   let host: "current" | "refuses the field" | "drops the command" | "changes the command" = "current";
+  let changed: "nodeId" | "folder" | "text" = "nodeId";
   let ask: OperatorAsk | undefined;
   const { plane, root } = await lanePlane(context, { askReplies: ({ requestId, operation }) => {
     if (operation.action === "post") {
       if (host === "refuses the field") return [{ type: "error", requestId, code: "validation-failed", message: 'Unrecognized key: "command"', fieldPath: "operation" }];
       const { command, reviewRound, ...post } = operation;
       void reviewRound;
-      const stored = host === "changes the command" ? { ...command!, folder: "/elsewhere" } : command;
+      const stored = host === "changes the command" ? { ...command!, [changed]: "/elsewhere" } : command;
       ask = { ...post, ...(host === "drops the command" ? {} : { command: stored }), machine: REMOTE_NODE, createdAt: new Date(0).toISOString(),
         updatedAt: new Date(0).toISOString(), status: "open", answer: null, deliveryPane: "pane-asking" };
     }
@@ -395,11 +396,15 @@ void test("CAI-6597: ask post sends the command file's one line, refuses a host 
 
   assert.deepEqual(await attempt("git push origin main\n"), [0, [], 1]);
   assert.deepEqual(ask!.command, { nodeId: "member-a", folder: "/work/repo", text: "git push origin main" });
+  assert.deepEqual(await attempt("git push origin main\r\n"), [0, [], 1]);
+  assert.equal(ask?.command?.text, "git push origin main");
   const sent = plane.received.length;
   const refused: [text: string, extra: string[], line: string][] = [
     ["one\ntwo\n", where, "The command file must hold one line"],
     ["one\n\n", where, "The command file must hold one line"],
-    ["one\r\n", where, "Save the command file with LF line endings"],
+    ["one\r", where, "Save the command file with LF line endings"],
+    ["one\r\r\n", where, "Save the command file with LF line endings"],
+    ["one\r\ntwo\r\n", where, "Save the command file with LF line endings"],
     ["\n", where, "The command file is empty"],
     ["git\tpush", where, "Remove tabs and invisible characters from the command"],
     ["git push", ["--machine", "member-a"], "--command-file, --machine and --folder go together"],
@@ -414,16 +419,23 @@ void test("CAI-6597: ask post sends the command file's one line, refuses a host 
     assert.deepEqual(await attempt("git push"), [1, ["cairn ask: Upgrade the plane host"], 0], old);
   }
   host = "changes the command";
-  assert.deepEqual(await attempt("git push"), [1, ["cairn ask: The host stored a different command"], 0]);
+  for (const field of ["nodeId", "folder", "text"] as const) {
+    changed = field;
+    const reply = await attempt("git push");
+    assert.deepEqual(reply, [1, [`cairn ask: The host stored a different command in ask ${ask?.id}`], 0], field);
+  }
+  errors.mock.resetCalls();
+  assert.equal(await runAskCommand([...post, "--command-file", root, ...where], undefined), 1);
+  assert.deepEqual(errors.mock.calls.map(call => call.arguments[0] as unknown), ["cairn ask: Command file must be a regular file"]);
   host = "current";
   await attempt("git push");
   output.mock.resetCalls();
-  assert.equal(await runAskCommand(["get", ask!.id], undefined), 0);
+  assert.equal(await runAskCommand(["get", ask?.id], undefined), 0);
   assert.equal(output.mock.calls[0]?.arguments[0], JSON.stringify({ status: "open", answer: null, run: { state: "exited", exitCode: 7 } }));
   output.mock.resetCalls();
   assert.equal(await runAskCommand(["--help"], undefined), 0);
   const help = String(output.mock.calls[0]?.arguments[0]);
-  for (const stated of [/--command-file <path> --machine <node> --folder <path>/u, /primary checkout/u, /can change after the post/u, /exit in PowerShell/u, /end with the terminal/u, /MSYS_NO_PATHCONV=1/u]) {
+  for (const stated of [/--command-file <path> --machine <node> --folder <path>/u, /primary checkout/u, /can change after the post/u, /On Windows, exit loses the exit code/u, /end with the terminal/u, /MSYS_NO_PATHCONV=1/u]) {
     assert.match(help, stated);
   }
 });

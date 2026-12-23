@@ -209,7 +209,8 @@ A machine that is away does not end a run; a terminal that is gone does. No time
 whose marker never comes stays `sending` or `running` until its terminal is closed. An ask's detail
 carries the latest run's state and exit code, and for the operator a note and the ID of the run's
 terminal record (`terminalId`). A run changes neither the ask's `updatedAt` nor its status. A line
-refused `not-found` ends the run as "Terminal closed" only when a list shows the terminal gone.
+refused `not-found` ends the run `not-started` at once, noted "Still open: close this terminal in
+Herdr". A close that succeeds changes the note to "Terminal closed".
 
 Opening and typing need the operator who clicked. After that the run is the permission, and only for
 `terminal.run.read` on its own terminal and, once the exit code is stored or the run is
