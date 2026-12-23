@@ -70,6 +70,8 @@ export function AskCommand({ ask, changed = false }: { ask: OperatorAsk; changed
   const click = useMutation({
     networkMode: "always",
     mutationFn: async () => {
+      // A frame handed to a dead network is delivered later. This read fails first, so no run frame is left to arrive.
+      await client?.request({ action: "get", id: ask.id });
       const result = await client?.run(ask.id, ask.updatedAt, endedRunId(run));
       if (result?.kind !== "run") throw new Error("Run unconfirmed");
       return result.run;

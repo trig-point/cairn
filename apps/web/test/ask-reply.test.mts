@@ -464,14 +464,21 @@ const goOnline = (page: Page) => page.evaluate(() => {
   window.dispatchEvent(new Event("online"));
 });
 
-void test("a click goes out at once while the browser says it is offline, and nothing more goes later", async () => {
+void test("a click sends no run until a fresh read is answered, offline too, and a failed click never sends one", async () => {
   await withCommand(commandAsk, async (page) => {
     await goOffline(page);
+    await page.evaluate(() => window.storyAsks!.reads("hold"));
     await runButton(page).click();
-    await card(page).getByRole("button", { name: "Starting" }).waitFor();
-    assert.equal((await sentFrames(page, "operator.ask.run")).length, 1);
-    const run = await nextFrame(page, "operator.ask.run");
+    // The read is on its way at once, though the browser says it is offline.
+    await page.waitForFunction(() => window.storyAsks!.unanswered() > 0 || window.storyAsks!.sent.some(frame => frame.type === "operator.ask.run"));
+    assert.equal((await sentFrames(page, "operator.ask.run")).length, 0);
+    await page.evaluate(() => window.storyAsks!.reads("fail"));
+    await card(page).getByRole("alert").filter({ hasText: "Ask store unreadable" }).waitFor();
+    await page.evaluate(() => window.storyAsks!.reads("answer"));
     await goOnline(page);
+    assert.equal((await sentFrames(page, "operator.ask.run")).length, 0);
+    await runButton(page).click();
+    const run = await nextFrame(page, "operator.ask.run");
     await stored(page, ran("exited", { exitCode: 7 }));
     await receive(page, { type: "operator.ask.result", requestId: run.requestId,
       result: { kind: "run", askId: RUN_ASK, run: ran("exited", { exitCode: 7 }).run } });
