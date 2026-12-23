@@ -20,7 +20,7 @@ import { PANE_READ_COVERAGES } from "./pane-read-coverage.ts";
 import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
 import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES } from "./director-inbox.ts";
 import { MAX_USAGE_SNAPSHOT_BYTES } from "./fleet/provider-account-usage.ts";
-import { TRACKED_WORK_PAGE_MAX_BYTES, TRACKED_WORK_REQUEST_MAX_BYTES } from "./tracked-work-page.ts";
+import { AGENT_NAME_PATTERN, TRACKED_WORK_PAGE_MAX_BYTES, TRACKED_WORK_REQUEST_MAX_BYTES } from "./tracked-work-page.ts";
 import { KEEL_TICKET_KEY } from "./tracked-work.ts";
 import {
   MAX_PANE_RESIZE_DIMENSION,
@@ -1432,6 +1432,25 @@ export const wireMessageTable = {
       requestId: usageRequestIdField,
       /** False when the item was already gone. */
       removed: { kind: "boolean" },
+    },
+  },
+  "tracked-work.orchestrator.set": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.orchestrator.set" },
+      requestId: usageRequestIdField,
+      version: { kind: "literal", value: "1" },
+      itemId: nonEmptyStringField,
+      /** Null clears the stored name. */
+      name: { kind: "string", pattern: AGENT_NAME_PATTERN, nullable: true },
+    },
+  },
+  "tracked-work.orchestrator.saved": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.orchestrator.saved" },
+      requestId: usageRequestIdField,
+      itemId: nonEmptyStringField,
     },
   },
   "glossary.define": {

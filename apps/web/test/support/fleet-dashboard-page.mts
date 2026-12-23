@@ -89,9 +89,9 @@ declare global {
     storyHovers?: StoryHovers;
     /** The real-size host behind tracked work, when the page was opened with `realSize`. */
     realSizeHost?: import("./tracked-work-real-size.mts").RealSizeHost;
-    /** While true, the tracked work host keeps a removal's reply until `releaseRemoval` runs. */
-    holdRemoval?: boolean;
-    releaseRemoval?: () => Promise<void>;
+    /** While true, the tracked work host keeps the reply to a removal or an orchestrator choice until `releaseReply` runs. */
+    holdReply?: boolean;
+    releaseReply?: () => Promise<void>;
   }
 }
 
@@ -331,6 +331,16 @@ export async function openDashboardPage(
       // A tracked initiative lists three projects, all at the tier it was added at.
       const tareProjects = ["tare-core", "tare-web", "tare-keel"];
       let tareTracked = false;
+      const orchestrators = new Map<string, string>();
+      const setOrchestrator = ({ requestId, itemId, name }: { requestId: string; itemId: string; name: string | null }) => {
+        if (name === null) orchestrators.delete(itemId);
+        else orchestrators.set(itemId, name);
+        return { type: "tracked-work.orchestrator.saved", requestId, itemId };
+      };
+      const withOrchestrator = (entry: TrackedWorkPage["rail"][number]) => {
+        const name = orchestrators.get(entry.itemId);
+        return name === undefined ? entry : { ...entry, orchestrator: null, namedOrchestrator: { name, state: "not-running" } };
+      };
       const registerInitiative = (requestId: string, externalId: string) => {
         if (externalId !== "a1b2c3d4e5f6") return { type: "error", requestId, code: "invalid-request", message: `unexpected initiative ${externalId}` };
         const created = !tareTracked;
@@ -353,12 +363,13 @@ export async function openDashboardPage(
           if (itemId === "tare") tareTracked = false;
           return { type: "tracked-work.removed", requestId: message.requestId, removed };
         }
+        if (message.type === "tracked-work.orchestrator.set") return setOrchestrator(message as unknown as Parameters<typeof setOrchestrator>[0]);
         const request = JSON.parse(message.request ?? "") as TrackedWorkPageRequest;
         const sample = trackedWorkSamplePage(request.project);
         const single = sample.rail.filter((entry) => tracked.has(entry.itemId));
         const grouped = tareTracked ? tareProjects.map((itemId) => ({ ...sample.rail[0]!, itemId, words: itemId, project: { name: `Tare ${itemId.slice(5)}`, url: sample.rail[0]!.project!.url.replace("tracker", itemId) }, tier: "now", initiative: { id: "tare", name: "Tare 1.0" } })) : [];
         const afterNow = single.findLastIndex((entry) => entry.tier === "now") + 1;
-        const rail = [...single.slice(0, afterNow), ...grouped, ...single.slice(afterNow)];
+        const rail = [...single.slice(0, afterNow), ...grouped, ...single.slice(afterNow)].map(withOrchestrator);
         const tooLarge = (request.project ?? rail[0]?.itemId) === "tracker";
         // Installer carries a keel, as a project with a Keel link does; Antigravity has none and its keel is not set up.
         const keel = { sections: [{ section: 1, title: "Build" }], criticalPath: ["1.1", "1.2"], tasks: [
@@ -374,7 +385,7 @@ export async function openDashboardPage(
         const message = JSON.parse(text) as { type: string; requestId: string; request?: string };
         const reply = answer(message);
         const deliver = () => harness.act(() => { bridge.receive(reply, JSON.stringify(reply)); });
-        if (message.type === "tracked-work.remove" && window.holdRemoval === true) window.releaseRemoval = deliver;
+        if ((message.type === "tracked-work.remove" || message.type === "tracked-work.orchestrator.set") && window.holdReply === true) window.releaseReply = deliver;
         else queueMicrotask(() => void deliver());
         return true;
       });

@@ -90,6 +90,8 @@ export type TrackedItem = Readonly<Omit<Registration, "keelSource"> & {
   canonicalProjectId: string | null;
   /** Absent for a project tracked on its own. */
   initiative?: TrackedInitiative;
+  /** The orchestrator the operator named, a name and never a machine. Absent while none is stored; setting it does not change `version`. */
+  orchestratorName?: string;
   itemId: string;
   abandonment: Readonly<{ recordedAt: string }> | null;
   registeredAt: string;

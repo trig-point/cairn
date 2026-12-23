@@ -130,7 +130,7 @@ void test("a lane connection is refused every message outside the lane list, bef
   const socket = connect(router, LANE_NODE_ID);
   const mustRefuse = ["agent.rename", "agent.restart", "agent.forget", "fleet.join.answer", "corpus.approval",
     "corpus.cancel", "session.input", "session.keys", "occurrence.keys",
-    "pane.attach", "agent.question.answer", "directory.list", "tracked-work.register", "tracked-work.remove"];
+    "pane.attach", "agent.question.answer", "directory.list", "tracked-work.register", "tracked-work.remove", "tracked-work.orchestrator.set"];
   // hello is refused earlier, as a handshake-only message, whatever the connection.
   const refused = Object.entries(wireMessageTable)
     .filter(([messageType, definition]) => definition.direction === "client-to-server" && messageType !== "hello"
@@ -160,13 +160,14 @@ void test("CAI-5905: a lane's agent.parent.set reaches its handler, while agent.
     message: "A lane connection cannot send agent.rename", fieldPath: "type" }]);
 });
 
-void test("CAI-5803: a lane's valid tracked-work register and remove frames are refused by the router before any handler runs", async () => {
+void test("CAI-5803: a lane's valid tracked-work register, remove and orchestrator frames are refused by the router before any handler runs", async () => {
   const handled: ClientMessage[] = [];
   const router = new MessageRouter({ dispositions: recordingTable(handled), nodeIdDefault: "host-node" });
   const socket = connect(router, LANE_NODE_ID, { laneCredentialCurrent: () => true, revoked: new AbortController().signal });
   const writes = [
     { type: "tracked-work.register", requestId: "lane-register", version: "1", registration: "{" },
     { type: "tracked-work.remove", requestId: "lane-remove", version: "1", itemId: "item-1" },
+    { type: "tracked-work.orchestrator.set", requestId: "lane-orchestrator", version: "1", itemId: "item-1", name: "lane-1" },
   ] as const;
   for (const frame of writes) socket.emit("message", Buffer.from(JSON.stringify(frame)), false);
   await flushDispatch();

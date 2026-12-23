@@ -7,13 +7,14 @@ import test, { type TestContext } from "node:test";
 import { TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage } from "@cairn/contract";
 import { configSchema, resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
-import { encodeTrackedWorkSummary } from "@cairn/contract/tracked-work-page";
+import { encodeTrackedWorkSummary, type RailEntry } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
 import { buildHostInstallConfig, buildInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { composeSidecar, TrackedWorkStore, trackedWorkStorePath } from "@cairn/sidecar";
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import type { InstallProgress } from "../src/install-progress.ts";
 import { runTrackedWorkCommand } from "../src/tracked-work-command.ts";
+import { ORCHESTRATOR_STATES } from "../src/tracked-work-items.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 import { REMOTE_NODE, startFakePlane } from "./support/setup-plane.mts";
 
@@ -122,7 +123,7 @@ const HOSTILE_ESCAPED = "\\u001b[2J\\u009b31m\\u202e\\udb40\\udc41\\u2028end";
 const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 /** The sample tracker project as a summary, with a hostile string in every field the CLI prints. */
-function hostileSummary(): string {
+function hostileSummary(orchestrator: Partial<RailEntry> = {}): string {
   const page = trackedWorkSamplePage("tracker");
   if (page.selection.kind !== "project") return assert.fail("no sample project");
   const { pullRequests, keelNotes, members, ...rest } = page.selection.detail;
@@ -135,7 +136,7 @@ function hostileSummary(): string {
       records: [{ record: "matched" as const, changedAt: "2026-12-07T01:44:33.544Z", from: "standard", to: "judgment", actor: HOSTILE, reason: HOSTILE }] } }], notes: [], keelNotes: { notInKeel: 0 },
     completed: { count: 0, list: { rows: 0, revision: "A".repeat(22) }, latest: null }, pullRequests: { distinct: 0, list: { rows: 0, revision: "B".repeat(22) } } };
   const rail = [{ ...entry, tier: HOSTILE, project: { ...entry.project, name: HOSTILE }, status: { word: "blocked" as const, reason: HOSTILE },
-    orchestrator: { ...entry.orchestrator, name: HOSTILE, node: HOSTILE } }];
+    orchestrator: { ...entry.orchestrator, name: HOSTILE, node: HOSTILE }, ...orchestrator }];
   const encoded = encodeTrackedWorkSummary({ ...page, rail, selection: { kind: "project", detail } });
   return encoded.ok ? encoded.value : assert.fail(encoded.detail);
 }
@@ -164,4 +165,31 @@ void test("tracked-work escapes control, format and line-separator characters in
     const history = parsed.detail?.members[0]?.classChanges.records[0];
     if (parsed.detail !== undefined) assert.deepEqual([history?.actor, history?.reason], [HOSTILE, HOSTILE], "show --json carries the class history");
   }
+});
+
+// Purpose: show names the operator's stored orchestrator on one escaped line, and never prints the lanes' guess as that choice.
+void test("CAI-5428: tracked-work show prints the stored orchestrator and its state on one escaped line, and marks the lanes' guess", SOCKET, async context => {
+  const secret = randomBytes(32).toString("base64url");
+  let rail: Partial<RailEntry> = {};
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary(rail) }] });
+  context.after(plane.close);
+  const cairn = await member(context, plane.endpoint.url, secret);
+  const line = async (next: Partial<RailEntry>) => {
+    rail = next;
+    return (await cairn("show", "tracker")).out.filter(text => text.startsWith("Orchestrator:"));
+  };
+  const named = (state: NonNullable<RailEntry["namedOrchestrator"]>["state"], name = "providers-orch") => line({ orchestrator: null, namedOrchestrator: { name, state } });
+  assert.deepEqual(await line({ orchestrator: { agentId: "a1", name: "boss", node: "mini" } }), ["Orchestrator: boss on mini (from lanes)"]);
+  assert.deepEqual(await line({ orchestrator: { agentId: "a1", name: "boss", node: "mini" }, namedOrchestrator: { name: "boss", state: "running" } }), ["Orchestrator: boss on mini"]);
+  assert.deepEqual([await named("not-running"), await named("ambiguous"), await named("unknown"), await named("not-running", HOSTILE)].flat(), [
+    "Orchestrator: providers-orch, not running", "Orchestrator: providers-orch, more than one running",
+    "Orchestrator: providers-orch, status unknown", `Orchestrator: ${HOSTILE_ESCAPED}, not running`,
+  ]);
+  assert.deepEqual(await line({ orchestrator: null }), ["Orchestrator: none"]);
+});
+
+// Purpose: a state added later cannot print without its own words.
+void test("CAI-5428: the orchestrator state table holds exactly these words", () => {
+  assert.deepEqual(ORCHESTRATOR_STATES, { ambiguous: "more than one running", unknown: "status unknown", "not-running": "not running" });
 });
