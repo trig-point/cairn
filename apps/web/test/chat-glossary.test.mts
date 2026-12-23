@@ -56,6 +56,8 @@ interface ChatHarness {
   readonly sent: string[];
   /** The object URLs the page made and has not released. */
   readonly liveUrls: Set<string>;
+  /** Whether something is scheduled for exactly this long from now. */
+  timerDue(milliseconds: number): boolean;
   advance(milliseconds: number): Promise<void>;
   /** Answers the read in flight, after the agent wrote this many more messages. */
   answer(newMessages?: number): Promise<void>;
@@ -856,6 +858,7 @@ async function mountChat(prompts: SentImagePrompts = {}): Promise<Page> {
     const harness: ChatHarness = {
       sent: [],
       liveUrls,
+      timerDue: (milliseconds) => timers.some((timer) => timer.at === now + milliseconds),
       advance: (milliseconds) => settled(() => {
         const end = now + milliseconds;
         for (;;) {
@@ -920,6 +923,8 @@ async function mountChat(prompts: SentImagePrompts = {}): Promise<Page> {
 
 const chat = {
   advance: (page: Page, milliseconds: number) => page.evaluate((step) => window.chatHarness.advance(step), milliseconds),
+  /** Waits until something is scheduled for exactly this long from now. */
+  timerDue: (page: Page, milliseconds: number) => page.waitForFunction((wait) => window.chatHarness.timerDue(wait), milliseconds),
   answer: (page: Page, newMessages = 0) => page.evaluate((count) => window.chatHarness.answer(count), newMessages),
   change: (page: Page, next: Partial<ChatProps>) => page.evaluate((props) => window.chatHarness.change(props), next),
   olderReads: (page: Page) => page.evaluate(() => window.chatHarness.sent.filter((read) => /^before \d/u.test(read))),
@@ -1143,7 +1148,16 @@ void test("a sent image's words stay until its picture is drawn, and an image th
 
   await chat.advance(page, 5_000);
   await (await request()).abort("connectionfailed");
-  await chat.advance(page, 5_000);
+  await chat.timerDue(page, 10_000);
+  await page.evaluate(() => Object.defineProperty(document, "hidden", { configurable: true, value: true }));
+  await chat.advance(page, 10_000);
+  assert.equal(await page.evaluate(() => window.chatHarness.timerDue(10_000)), true, "a hidden tab waits again and asks for nothing");
+  await page.evaluate(() => Reflect.deleteProperty(document, "hidden"));
+  await chat.advance(page, 10_000);
+  await request();
+  await chat.advance(page, 120_000);
+  await chat.timerDue(page, 20_000);
+  await chat.advance(page, 20_000);
   await (await request()).fulfill({ body: PNG });
   await picture(page, "late").waitFor();
   assert.deepEqual(await page.locator("[data-chat-sent-image]").evaluateAll((boxes) => boxes.map((node) => node.getAttribute("data-chat-sent-image"))),
