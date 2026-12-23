@@ -741,7 +741,7 @@ void test("an agent that leaves stops being a link and its open box closes, and 
 
 const AROUND_NAMES = [
   "Ask lane-7, or `lane-7`, about it.",
-  "Not xlane-7, lane-70, lane-7-old, Lane-7, src/lane-7, lane-7.md or https://example.com/lane-7",
+  "Not xlane-7, lane-70, lane-7-old, Lane-7, src/lane-7, lane-7.md or https://localhost/lane-7",
   "```\nlane-7\n```",
 ].join("\n\n");
 
