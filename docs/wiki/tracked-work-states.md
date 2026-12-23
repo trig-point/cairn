@@ -51,6 +51,7 @@ A keel task whose row has `waitsFor` waits for something that is not a ticket. W
 A keel task can name a ticket that another project holds. Its row, its panel and its Map card show the ticket's key, that project and the ticket's Linear status (`OtherProjectTicket.tsx`, `mapInputOf` in `map/mapInput.ts`).
 
 - **Opening it.** Click the key in the row or the panel to open that project with the ticket's panel. The Linear link beside it opens the ticket in Linear. A Map card opens the task's own panel.
+- **When it cannot open.** The ticket is looked up once. If it is not in the project, the project is missing or too large to show, or a part of Completed issues cannot be read, nothing opens and the address drops the ticket. After a failed read, Completed issues stays open with Retry; pressing it loads the list and opens no ticket.
 - **In flight.** A started task is listed under "Other open issues" in "In flight" (`inFlightElsewhere`, `issuesBottomModel.ts`). Its row has no lane text, and its panel says `See <project>` for the lane, because the lane belongs to the other project.
 - **Canceled.** A canceled ticket finishes its task, and the status still reads Canceled.
 - **External.** A key that no tracked project holds reads "External" and opens nothing.

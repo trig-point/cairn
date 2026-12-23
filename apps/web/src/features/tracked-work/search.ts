@@ -47,7 +47,7 @@ export const withoutKeys = (search: object, ...keys: string[]) => Object.fromEnt
 
 export type TicketLookup = Readonly<{ kind: "wait" | "show" | "more" | "absent" }> | Readonly<{ kind: "open"; request: TaskOpenRequest }>;
 
-/** The next step for an arriving ticket. It is absent only once membership and every Completed slice are read; a failed slice waits for Retry. */
+/** The next step for an arriving ticket. Only an unread membership keeps it: a failed Completed slice ends the lookup, with the list open so its Retry shows. */
 export function ticketLookup(detail: ProjectDetail, ticket: string, completed?: ListControl<unknown>): TicketLookup {
   if (detail.members === null) return { kind: "wait" };
   const issueRef = detail.members.find((member) => member.identifier.toUpperCase() === ticket)?.issueRef;
@@ -56,8 +56,9 @@ export function ticketLookup(detail: ProjectDetail, ticket: string, completed?: 
     return { kind: "open", request: task === undefined ? { kind: "ticket", issueRef } : { kind: "task", task } };
   }
   if (completed === undefined) return { kind: "absent" };
-  if (!completed.ready || completed.failed || completed.fetching) return { kind: "wait" };
+  if (!completed.ready || completed.fetching) return { kind: "wait" };
   if (!completed.open) return { kind: "show" };
+  if (completed.failed) return { kind: "absent" };
   if (completed.more) return { kind: "more" };
   return { kind: completed.loaded ? "absent" : "wait" };
 }

@@ -146,7 +146,7 @@ void test("CAI-6188: the URL keeps a ticket key only beside a project, and the r
   assert.deepEqual(requestFromSearch({ project: "tracker", ticket: "ACME-7" }), { directors, project: "tracker" });
 });
 
-void test("CAI-6188: an arriving ticket opens as its task or itself, waits while membership or a slice is unread or failed, and is absent only after the last slice", () => {
+void test("CAI-6188: an arriving ticket opens as its task or itself, waits while membership or a slice is unread, and is absent after the last slice or a failed one", () => {
   const held = tracker.members?.[0] ?? assert.fail("the sample has members");
   const { issueRef, identifier } = held;
   const list = { ...listOf({ open: true, loaded: true }), rows: [] };
@@ -154,6 +154,6 @@ void test("CAI-6188: an arriving ticket opens as its task or itself, waits while
   assert.deepEqual(look(tracker, identifier, list), { kind: "open", request: { kind: "ticket", issueRef } });
   assert.deepEqual(look({ ...tracker, taskMapping: [{ task: "1.1", issueRef }] }, identifier), { kind: "open", request: { kind: "task", task: "1.1" } });
   assert.equal(look({ ...tracker, members: null }, identifier).kind, "wait");
-  const steps = [undefined, list, { ...list, open: false, loaded: false }, { ...list, more: true }, { ...list, fetching: true }, { ...list, failed: true }, { ...list, ready: false }];
-  assert.deepEqual(steps.map((step) => look(tracker, "ACME-7", step).kind), ["absent", "absent", "show", "more", "wait", "wait", "wait"]);
+  const steps = [undefined, list, { ...list, open: false, loaded: false }, { ...list, more: true }, { ...list, fetching: true }, { ...list, ready: false }, { ...list, failed: true, more: true }, { ...list, failed: true, open: false }];
+  assert.deepEqual(steps.map((step) => look(tracker, "ACME-7", step).kind), ["absent", "absent", "show", "more", "wait", "wait", "absent", "show"]);
 });

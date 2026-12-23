@@ -17,7 +17,7 @@ import { MapView } from "../../features/tracked-work/map/MapView.tsx";
 import { answersSelection, TRACKED_WORK_LIST_KEY, useProjectLists, type Paging } from "../../features/tracked-work/pagedLists.ts";
 import type { OpenProjectTicket } from "../../features/tracked-work/OtherProjectTicket.tsx";
 import { projectNoteLines, sectionsNotSetUp } from "../../features/tracked-work/railText.ts";
-import { requestFromSearch, ticketLookup, withoutKeys } from "../../features/tracked-work/search.ts";
+import { requestFromSearch, ticketLookup, validateTrackedWorkSearch, withoutKeys } from "../../features/tracked-work/search.ts";
 import { pageFromSummary, withCompleted } from "../../features/tracked-work/summaryPage.ts";
 import { listenForPageWake, trackedWorkAccess, type SliceReader, type TrackedWorkAccess, type TrackedWorkFailure, type TrackedWorkReading, type TrackedWorkRegisterOutcome } from "../../features/transport/index.ts";
 import { easternTime } from "../../shared/easternTime.ts";
@@ -245,7 +245,9 @@ const subscribeNone = () => () => undefined;
 /** The /tracked-work route: the URL search picks the selection, and the reader answers it. */
 export function TrackedWorkRoute(): React.JSX.Element {
   const { trackedWork } = useRouteContext({ from: "/_authenticated/tracked-work" });
-  const search = useSearch({ from: "/_authenticated/tracked-work" });
+  // The router keeps the keys the validator refused beside the ones it returned, so the page reads only the validated ones.
+  const rawSearch = useSearch({ from: "/_authenticated/tracked-work" });
+  const search = useMemo(() => validateTrackedWorkSearch({ ...rawSearch }), [rawSearch]);
   const navigate = useNavigate({ from: "/tracked-work" });
   const router = useRouter();
   const location = useLocation();
@@ -284,8 +286,8 @@ export function TrackedWorkRoute(): React.JSX.Element {
   const answered = reading.kind === "ready" && answersSelection(reading.page.request, request) ? reading.page.selection.kind : null;
   const { ticket } = search;
   const dropTicket = useCallback(() => { void navigate({ replace: true, search: (previous) => withoutKeys(previous, "ticket") }); }, [navigate]);
-  // A missing project has no view that could use the ticket.
-  const ticketLost = ticket !== undefined && answered === "missing";
+  // A refused key opens nothing, and a project that is missing or too large has no view that could use the ticket.
+  const ticketLost = rawSearch.ticket !== undefined && (ticket === undefined || answered === "missing" || answered === "too-large");
   useEffect(() => { if (ticketLost) dropTicket(); }, [ticketLost, dropTicket]);
 
   if (access === "denied") {
