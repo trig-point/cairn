@@ -80,6 +80,71 @@ void test("ship waits for the panel and returns its exact-head artifacts", posix
   assert.equal((await run(changed, execution)).code, 2);
 });
 
+async function movingCheckout(context: TestContext, move: "base-during-seats" | "base-while-queued" | "head") {
+  const root = scratch(context), repo = join(root, "checkout"), prompt = join(root, "focus.md"), artifactRoot = join(root, "artifacts");
+  mkdirSync(repo);
+  const commit = (message: string) => gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "commit", "--allow-empty", "-qm", message]);
+  gitIn(repo, ["init", "-q"]);
+  commit("base");
+  const head = gitIn(repo, ["rev-parse", "HEAD"]).trim();
+  gitIn(repo, ["update-ref", "refs/remotes/origin/main", head]);
+  const later = gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "commit-tree", "-p", head, "-m", "later", `${head}^{tree}`]).trim();
+  const moveBase = () => { gitIn(repo, ["update-ref", "refs/remotes/origin/main", later]); };
+  writeFileSync(prompt, "Review the fixture");
+  const admission = join(root, "admission");
+  await provisionReviewAdmission("fixture", admission);
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "muse"), "", { mode: 0o700 });
+  context.mock.property(process, "env", { ...process.env, PATH: [bin, process.env.PATH].join(delimiter) });
+  const execution = { artifactRoot, openAdmission: async () => {
+    const opened = await ReviewAdmission.open(admission, {
+      boot: reviewBootIdentity(), wall: () => 100, now: () => 100, inspect: () => "fixture-owner",
+    });
+    const grant = opened.grant.bind(opened);
+    opened.grant = (...parameters) => { if (move === "base-while-queued") moveBase(); return grant(...parameters); };
+    const endBurst = opened.endBurst.bind(opened);
+    opened.endBurst = id => {
+      endBurst(id);
+      if (move === "base-during-seats") moveBase();
+      if (move === "head") commit("moved");
+    };
+    return opened;
+  } };
+  const args = ["run", "--expected-head", head, "--request-id", "moving-run", "--repo", repo, "--prompt-file", prompt,
+    "--include", "musewonder-1.0"];
+  return { args, execution, head, later, reviews: join(artifactRoot, "moving-run"),
+    base: () => gitIn(repo, ["rev-parse", "refs/remotes/origin/main"]).trim() };
+}
+
+async function assertPinnedBase(context: TestContext, move: "base-during-seats" | "base-while-queued") {
+  const fixture = await movingCheckout(context, move);
+  const { code, result } = await run(fixture.args, fixture.execution);
+  assert.equal(fixture.base(), fixture.later);
+  assert.equal(code, 0, JSON.stringify(result));
+  assert.equal((result.manifest as { baseCommit?: string }).baseCommit, fixture.head);
+}
+
+void test("ship keeps the pinned base when the base ref moves during the seats", posix, async context => {
+  await assertPinnedBase(context, "base-during-seats");
+});
+
+void test("ship reviews the fingerprinted base when the base ref moves while queued", posix, async context => {
+  await assertPinnedBase(context, "base-while-queued");
+});
+
+void test("ship refuses a moved head and names the finished reviews", posix, async context => {
+  const fixture = await movingCheckout(context, "head");
+  const errors: string[] = [];
+  const write = process.stderr.write.bind(process.stderr);
+  context.mock.method(process.stderr, "write", (text: string) => { errors.push(text); return write(text); });
+  assert.equal((await run(fixture.args, fixture.execution)).code, 2);
+  assert.ok(errors.join("").includes(`changed during the run; finished reviews are in ${fixture.reviews}`), errors.join(""));
+  assert.equal(existsSync(join(fixture.reviews, "musewonder-1.0.json")), true);
+});
+
 void test("ship reads linked records through the authenticated local route", posix, async context => {
   const stateRoot = scratch(context), credentialPath = join(stateRoot, "credential.json");
   const credential = { nodeId: "ship-fixture", secret: "synthetic-review-secret" };
