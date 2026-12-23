@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { machineNotTested, machineReady, missingWorkflowInputs } from "../packages/journeys/support/install-preflight.mts";
+import { machineNotTested, machineReady, missingWorkflowInputs, routeMachines } from "../packages/journeys/support/install-preflight.mts";
 import { tmpdir } from "node:os";
 import { MAC_HOST_PAIR, PAIR_JOBS, PAIR_STEPS, pairReadiness, pairStepStatus, requirePairDeadline } from "../packages/journeys/support/install-pair.mts";
-import { actionlintArgs, changedTargets, checkRoute, lintSelection, lintTargets, readInstallWorkflow, verifyRoutes, type WorkflowJob } from "../ci/install-route-jobs.mts";
+import { actionlintArgs, changedTargets, checkRoute, lintPathspec, lintSelection, lintTargets, readInstallWorkflow, verifyRoutes, type WorkflowJob } from "../ci/install-route-jobs.mts";
 import { compatibilitySummary } from "../ci/install-compatibility-result.mts";
 import { evaluateCondition, evaluateExpression, evaluateJob } from "../ci/install-workflow-expressions.mts";
 import { inputRows } from "./install-workflow-inputs.mts";
@@ -318,6 +318,23 @@ function assertNightlyConcurrency({ group, "cancel-in-progress": cancel, queue }
   assert.equal(cancel, false);
   assert.equal(queue, "max", "pending runs in each group must queue without replacing one another");
 }
+
+void test("an unavailable Windows host is reported without stopping the Mac check, and a hand run with no machines is refused", async testContext => {
+  const directory = await mkdtemp(join(tmpdir(), "install-host-route-"));
+  testContext.after(() => rm(directory, { recursive: true, force: true }));
+  const output = join(directory, "output"), summary = join(directory, "summary");
+  testContext.mock.property(process, "env", { ...process.env, GITHUB_EVENT_NAME: "workflow_dispatch", REPLICA_TARGET: "all", MEMBER_LABELS: "",
+    GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary });
+  for (const [role, available] of [["host", true], ["member", false]] as const) {
+    Object.assign(process.env, { INSTALL_SLOT: "2026-11-26", MACHINES: "cloud", CLOUD_LABELS: JSON.stringify(["self-hosted", "Windows", `cairn-cloud-windows-${role}`]) });
+    await Promise.all([writeFile(output, ""), writeFile(summary, "")]);
+    // Exit 0 is what lets the Mac check go on.
+    assert.deepEqual([await routeMachines(), await readFile(output, "utf8")], [0, `host=${available}\n`], role);
+    assert.equal((await readFile(summary, "utf8")).includes("WINDOWS_ROUTE_UNAVAILABLE"), !available, role);
+  }
+  Object.assign(process.env, { INSTALL_SLOT: "", MACHINES: "" });
+  assert.equal(await routeMachines(), 1);
+});
 
 void test("nightly shares the main queue and gives PR dispatches ref groups", async () => {
   const { workflow } = await readWorkflow("nightly.yml");
@@ -762,6 +779,12 @@ void test("a configured Install workflow directory supplies the routes, the lint
   assert.deepEqual(actionlintArgs([".github/workflows/install-runs.yml"], ".github/actionlint.yaml"), ["-shellcheck=", "-pyflakes=", ".github/workflows/install-runs.yml"]);
   assert.deepEqual(lintSelection(paths, config, []), []);
   assert.deepEqual(lintSelection(paths, config, [config]), paths);
+  const own = lintTargets({});
+  for (const source of ["ci/install-route-jobs.mts", "ci/install-workflow-expressions.mts"]) {
+    assert.ok(lintPathspec(own.paths, own.config, own.repository).includes(source), source);
+    assert.deepEqual(lintSelection(own.paths, own.config, [source]), own.paths, source);
+  }
+  assert.deepEqual(lintPathspec(paths, config, repository), [...paths, config]);
   mkdirSync(join(root, "empty"));
   for (const [missing, reason] of [[join(root, "absent"), "cannot be read"], [join(root, "empty"), "holds no .yml or .yaml file"]] as const) {
     const refused = (error: Error) => error.message === `Install workflow directory ${missing} ${reason}`;

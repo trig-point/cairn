@@ -144,14 +144,22 @@ export function actionlintArgs(selected: string[], config: string, repository?: 
   return ["-shellcheck=", "-pyflakes=", ...repository ? ["-config-file", config] : [], ...selected];
 }
 
-/** The targets a pull request changed, or all of them when the lint config changed or nothing names a diff. */
+// The linter's own code, as git names it. A configured directory is another repository, so these never match there.
+const LINTER_SOURCES = ["ci/install-route-jobs.mts", "ci/install-workflow-expressions.mts"];
+
+/** The targets a pull request changed, or all of them when the lint config or the linter changed or nothing names a diff. */
 export function lintSelection(paths: string[], config: string, changed: string[] | null): string[] {
-  return !changed || changed.includes(config) ? paths : paths.filter(path => changed.includes(path));
+  return !changed || [config, ...LINTER_SOURCES].some(file => changed.includes(file)) ? paths : paths.filter(path => changed.includes(path));
+}
+
+/** The paths a pull request diff is limited to. */
+export function lintPathspec(paths: string[], config: string, repository?: string): string[] {
+  return [...paths, config, ...repository ? [] : LINTER_SOURCES];
 }
 
 function changedFiles(paths: string[], config: string, repository?: string): string[] {
   const git = (args: string[]) => execFileSync("git", repository ? ["-C", repository, ...args] : args, { encoding: "utf8", windowsHide: true }).trim();
-  const listed = git(["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD", "--", ...paths, config]);
+  const listed = git(["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD", "--", ...lintPathspec(paths, config, repository)]);
   return repository ? changedTargets(listed, realpathSync(git(["rev-parse", "--show-toplevel"]))) : listed.split("\n");
 }
 
