@@ -21,7 +21,7 @@ import { deflateSync } from "node:zlib";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
-import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, removeEndedSeatScratch, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
+import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, reviewSeatScratchRoot, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, removeEndedSeatScratch, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
 import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
@@ -2035,6 +2035,66 @@ else process.exitCode = 3;
   assert.ok(failures.length === 0, failures.join("; "));
 });
 
+void test("a local Codex seat on the pool runs as on its own login, without touching that login", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-seat-pool-")));
+  const original = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
+  context.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const repo = join(root, "repo");
+  const head = checkout(repo);
+  const receipt = join(root, "launches.jsonl");
+  const { executable } = await loginShellAgent(root, "codex", `
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const record = entry => fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify(entry) + "\\n");
+if (args[0] === "--version") console.log("codex-cli 0.172.0");
+else if (args.includes("login")) { record({ login: true }); console.log("Logged in using ChatGPT"); }
+else if (args[0] === "debug") console.log(JSON.stringify({models:[{slug:"gpt-6.2-sol"}]}));
+else require("node:stream/consumers").text(process.stdin).then(prompt => {
+  record({ args, prompt, env: process.env, linked: fs.existsSync(process.env.CODEX_HOME + "/auth.json") });
+  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "The Codex fixture checked the supplied evidence.\\nAPPROVE" }));
+  console.log(JSON.stringify({type:"turn.completed"}));
+});
+`);
+  symlinkSync("/usr/bin/git", join(dirname(executable), "git"));
+  const authority = join(root, "authority");
+  mkdirSync(authority);
+  writeFileSync(join(authority, "auth.json"), "fixture", { mode: 0o600 });
+  Object.assign(process.env, { PATH: dirname(executable), CODEX_HOME: authority });
+  const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
+  const flags = ["-c", "model_provider='fixture'"];
+  const launch = async (pooled: boolean) => {
+    rmSync(receipt, { force: true });
+    let readings = 0;
+    const result = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
+      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) }, preparationGate: gate, processGate: gate,
+      observeCredentials: () => { readings += 1; }, ...(pooled && { codexRoute: { flags, pool: "codex-cap" as const, metered: false } }) });
+    assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
+    const launches = readFileSync(receipt, "utf8").trim().split("\n").map(line => JSON.parse(line) as
+      { login?: true; args: string[]; prompt: string; env: Record<string, string>; linked: boolean });
+    const review = launches.at(-1)!;
+    const scratch = dirname(review.env.CODEX_HOME!);
+    assert.equal(dirname(scratch), reviewSeatScratchRoot());
+    const plain = (value: string) => value.replaceAll(scratch, "SCRATCH").replace(/REVIEW-EVIDENCE-[\w-]+/gu, "BOUNDARY");
+    return { readings, logins: launches.filter(entry => entry.login).length, launched: launches.length, linked: review.linked,
+      args: review.args.map(plain), prompt: plain(review.prompt), gateway: result.gateway };
+  };
+  const own = await launch(false);
+  assert.deepEqual([own.readings > 0, own.logins, own.linked], [true, 1, true]);
+  rmSync(join(authority, "auth.json"));
+  const pooled = await launch(true);
+  assert.deepEqual([pooled.readings, pooled.logins, pooled.launched, pooled.linked, pooled.gateway], [0, 0, 1, false, undefined]);
+  assert.equal(pooled.prompt, own.prompt);
+  const login = own.args.indexOf('cli_auth_credentials_store="file"') - 1;
+  assert.deepEqual(pooled.args, own.args.toSpliced(login, 2, ...flags));
+});
+
 void test("keeps Codex credentials and refresh lock in the authoritative profile", { skip: process.platform === "win32" }, (context) => {
   const scratch = mkdtempSync(join("/tmp", "cairn-seat-auth-"));
   const original = process.env.CODEX_HOME;
@@ -2471,6 +2531,21 @@ void test("launches a pinned seat and isolates credential and route failures", {
   assert.equal(down.exitCode, 3);
   await assert.rejects(openSeatTransport(route, offlineEndpoint, new AbortController().signal)(
     offlineEndpoint.href, { method: "POST", body: "{}" }), error => error instanceof SeatRequestNotSent && !(error instanceof SeatListenerUnconfirmed));
+  await context.test("the seat's own Git runs pass through the gate, and a stop during setup is a stop", async () => {
+    errorStatus = 0;
+    redirect = undefined;
+    finishReason = "stop";
+    const setupRuns = gitRuns;
+    gitRuns = 0;
+    const fresh = writeOwnerCredential(createCredentialDirectory(mkdtempSync(join(scratch, "again-"))), "gateway", endpoint, "fixture-only");
+    assert.equal((await launchReviewSeat({ ...options, route: { ...options.route, credentialHeaderFile: fresh }, gitGate, tools: {} })).status, "reviewed");
+    assert.ok(gitRuns > setupRuns, "the Git runs of the seat's own review pass through the gate");
+    const round = new AbortController();
+    const stopping: SeatProcessGate = () => { round.abort(); return Promise.reject(new Error("The round stopped")); };
+    const stopped = await launchReviewSeat({ ...options, gitGate: stopping, signal: round.signal });
+    assert.ok(stopped.status === "no_output", stopped.status);
+    assert.deepEqual([stopped.reason, stopped.timedOut], ["Seat stopped", undefined]);
+  });
 });
 
 void test("returns read-only tool results and keeps the seat running after refusals", { skip: unsupportedCredentialPlatform }, async (context) => {

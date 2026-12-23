@@ -51,11 +51,18 @@ export interface SignedInReviewSeatInput {
   readonly drainClock?: SeatDrainClock;
   readonly preparationGate?: SeatProcessGate;
   readonly qualificationGate?: SeatProcessGate;
+  /** The remote share: a Codex seat another machine asked for, with its own round folder, supervision and proof. */
   readonly gateway?: { readonly route: CodexGatewayRoute; readonly roundDirectory: string };
+  /** A local Codex seat on the account pool: the login route alone. Absent means the machine's own login. */
+  readonly codexRoute?: CodexGatewayRoute;
   /** A Claude seat on the account pool; absent means the machine's own login. */
   readonly claudeRoute?: ClaudeGatewayRoute;
   readonly observeCredentials?: (reading: ReviewPreflight, launcher: string, observedAt: number, store: ReviewCodexStore | undefined) => void;
 }
+
+/** What a remote caller must hand over, so a missing round folder cannot quietly mean a seat without proof. */
+export type RemoteReviewSeatInput = SignedInReviewSeatInput &
+  Required<Pick<SignedInReviewSeatInput, "gateway" | "preparationGate" | "processGate">> & { readonly codexRoute?: never };
 
 const DEFAULT_TIMEOUT_MS = 900_000;
 export const REVIEW_SEAT_SCRATCH_PREFIX = "cairn-cli-seat-";
@@ -130,7 +137,7 @@ export function reviewSeatPlatform(platform: string): "supported" | "process-con
 
 function reviewCredentialObservation(input: SignedInReviewSeatInput) {
   // The stored reading describes the machine's own login, which a pool run says nothing about.
-  const observe = input.claudeRoute ? undefined : input.observeCredentials;
+  const observe = input.claudeRoute || input.codexRoute ? undefined : input.observeCredentials;
   let launcher: string | undefined;
   let observedAt = Date.now();
   let store: ReviewCodexStore | undefined;
@@ -389,7 +396,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
     step = "prepare and qualify the CLI";
     const profile = prepareCli(pin.command, launcher.path, path,
       repo, home, seatScratch, workspace, false, view?.root, [], contributorMode,
-      () => evidence.record({ policy: "allowed" }), discovery, gateway?.route, input.claudeRoute);
+      () => evidence.record({ policy: "allowed" }), discovery, gateway?.route ?? input.codexRoute, input.claudeRoute);
     evidence.selectedStore(profile.codexStore);
     const rulesOffered = Boolean(view?.operatorRules);
     const mode = evidenceMode(pin.command, gateway !== undefined);

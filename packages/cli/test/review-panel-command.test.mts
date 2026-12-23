@@ -16,7 +16,7 @@ import { approachVerdict, classifyCompletedReview, credentialEndpoint, currentCr
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
-import { calibrationPanelIdentity, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { calibrationPanelIdentity, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { roundStop, roundStopReason, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
@@ -718,14 +718,15 @@ const options = process.argv.slice(2);
 const read = name => fs.readFileSync(__dirname + "/" + name, "utf8");
 const loggedIn = () => console.log("Logged in using ChatGPT");
 if (options[0] === "--version") console.log("codex-cli 999.0.0");
-else if (options.includes("debug")) console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
-else if (options.includes("login")) {
-  if (!fs.existsSync(__dirname + "/needs-listener")) loggedIn();
+else if (options.includes("login")) loggedIn();
+else if (options.includes("debug")) {
+  const catalog = () => console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+  if (!fs.existsSync(__dirname + "/needs-listener")) catalog();
   else {
     const tunnel = () => {
       watcher?.close();
       const socket = net.connect(Number(read("port")), "127.0.0.1", () => socket.write(["CONNECT", "codex.invalid:1", "HTTP/1.1"].join(" ") + "\\r\\n\\r\\n"));
-      socket.once("data", () => { socket.destroy(); loggedIn(); });
+      socket.once("data", () => { socket.destroy(); catalog(); });
     };
     let watcher;
     if (fs.existsSync(__dirname + "/port")) tunnel();
@@ -733,6 +734,8 @@ else if (options.includes("login")) {
   }
 } else {
   fs.appendFileSync(__dirname + "/codex-reviews", "started\\n");
+  const provider = options.find(option => option.includes(".base_url="));
+  if (provider) fs.appendFileSync(__dirname + "/codex-routes", provider + "\\n");
   const socket = net.connect(Number(read("gateway-port")), "127.0.0.1", () => socket.write("CODEX\\r\\n\\r\\n"));
   socket.once("data", () => process.exit(1));
 }
@@ -798,6 +801,16 @@ socket.once("data", () => { socket.destroy(); });
     environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
   config.connector!.modelGateway = { mode: "client", relayUrl: "wss://127.0.0.1", clientKeyPath: keyPath,
     claude: { port: (gateway.address() as AddressInfo).port, caCertPath: caPath } };
+  let catalogStatus = "200 OK";
+  let catalogReads = 0;
+  const balancer = createServer(socket => socket.on("error", () => undefined).once("data", () => {
+    catalogReads += 1;
+    socket.end(["HTTP/1.1 " + catalogStatus, "Content-Length: 0", "", ""].join("\r\n"));
+  }));
+  context.after(() => balancer.close());
+  balancer.listen(0, "127.0.0.1");
+  await once(balancer, "listening");
+  config.connector!.modelGateway.codex = { port: (balancer.address() as AddressInfo).port };
   const configure = (name: string, text: string) => {
     process.env.XDG_CONFIG_HOME = join(scratch, name);
     mkdirSync(join(scratch, name, "cairn"), { recursive: true });
@@ -825,6 +838,7 @@ socket.once("data", () => { socket.destroy(); });
   configure("off", JSON.stringify(config));
   assert.deepEqual((await run("switch-off")).seats, both("reviewed", "host", undefined));
   assert.equal(heads.length, 0);
+  assert.equal(catalogReads, 0);
   assert.equal(existsSync(loginRecord), true);
   rmSync(loginRecord);
 
@@ -840,12 +854,39 @@ socket.once("data", () => { socket.destroy(); });
   assert.deepEqual(calibrationPanelIdentity(panelArgs("calibration", "sonnet,conventions")).seats.map(seat => seat.route), ["pool", "pool"]);
 
   const withCodex = "sonnet,conventions,codex-gpt-6.2-sol";
-  const claudeStates = (seats: unknown[][]) => seats.slice(0, 3).filter(seat => seat[1] === "pool").map(([state, , reason]) => [state, reason]);
+  const claudeStates = (seats: unknown[][]) => seats.slice(-2).filter(seat => seat[1] === "pool").map(([state, , reason]) => [state, reason]);
   const reviewed = [["reviewed", undefined], ["reviewed", undefined]];
   // The gateway answers the pool check only once the Codex review runs: a Codex seat that waited for the check never would.
   onProbe = answer => { void codexStarted.promise.then(answer); };
   assert.deepEqual(claudeStates((await run("codex-does-not-wait", undefined, withCodex)).seats), reviewed);
   onProbe = undefined;
+
+  assert.equal(catalogReads, 1);
+  assert.match(readFileSync(join(bin, "codex-routes"), "utf8"), /base_url='http:\/\/127\.0\.0\.1:\d+\/backend-api\/codex'/u);
+  const codexPort = Number(/127\.0\.0\.1:(\d+)/u.exec(readFileSync(join(bin, "codex-routes"), "utf8"))![1]);
+  await assert.rejects(once(connect(codexPort, "127.0.0.1"), "connect"), { code: "ECONNREFUSED" });
+  assert.deepEqual(calibrationPanelIdentity(panelArgs("calibration", withCodex)).seats.map(seat => seat.route), ["pool", "pool", "pool"]);
+
+  const codexOnly = "codex-gpt-6.2-sol";
+  const pooledIdentity = calibrationPanelIdentity(panelArgs("calibration", codexOnly)).identity;
+  config.connector!.reviewSeatsUsePool = false;
+  configure("on", JSON.stringify(config));
+  assert.notEqual(calibrationPanelIdentity(panelArgs("calibration", codexOnly)).identity, pooledIdentity);
+  config.connector!.reviewSeatsUsePool = true;
+  configure("on", JSON.stringify(config));
+
+  catalogStatus = "401 Unauthorized";
+  rmSync(join(bin, "codex-reviews"));
+  const codexRefused = await run("codex-refused", undefined, withCodex);
+  assert.deepEqual(codexRefused.seats[0], ["unavailable", "pool", "The Codex gateway refused this machine's key"]);
+  assert.deepEqual(claudeStates(codexRefused.seats), reviewed);
+  assert.equal(existsSync(join(bin, "codex-reviews")), false);
+  catalogStatus = "200 OK";
+  status = "407 Proxy Authentication Required";
+  const claudeRefused = await run("claude-refused", undefined, withCodex);
+  assert.deepEqual(claudeStates(claudeRefused.seats).map(([state]) => state), ["unavailable", "unavailable"]);
+  assert.equal(existsSync(join(bin, "codex-reviews")), true);
+  status = "200 Connection Established";
 
   codexStarted = Promise.withResolvers<void>();
   rmSync(join(bin, "codex-reviews"));
@@ -860,6 +901,14 @@ socket.once("data", () => { socket.destroy(); });
   assert.deepEqual(claudeStates((await run("git-shares-loop")).seats), reviewed);
   assert.equal(existsSync(join(bin, "git-knocked")), true);
   rmSync(join(bin, "git-needs-listener"));
+
+  // A preparation gate refuses an API seat's optional tools, so reaching its credential shows it got the Git gate.
+  const apiRoute = { CAIRN_REVIEW_GATEWAY_BASE_URL: "http://127.0.0.1:9/v1", CAIRN_REVIEW_GATEWAY_HEADER_FILE: join(scratch, "absent-header") };
+  const priorRoute = Object.keys(apiRoute).map(name => [name, process.env[name]] as const);
+  Object.assign(process.env, apiRoute);
+  const api = await run("api-seat-beside-pool", undefined, "sonnet,qwen3.8");
+  for (const [name, value] of priorRoute) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+  assert.deepEqual(api.seats.find(seat => seat[1] === "gateway"), ["unavailable", "gateway", "Seat credential is missing or inaccessible"]);
 
   const stopOpening = new AbortController();
   onProbe = () => stopOpening.abort();
@@ -887,9 +936,35 @@ socket.once("data", () => { socket.destroy(); });
   configure("broken", "{");
   rmSync(join(bin, "codex-reviews"));
   const broken = await run("unreadable", undefined, withCodex);
-  assert.deepEqual(broken.seats.slice(0, 3).filter(seat => String(seat[2]).startsWith("The Cairn config could not be read")).length, 2);
-  assert.equal(existsSync(join(bin, "codex-reviews")), true);
+  assert.deepEqual(broken.seats.filter(seat => String(seat[2]).startsWith("The Cairn config could not be read")).length, 3);
+  assert.equal(existsSync(join(bin, "codex-reviews")), false);
+  const alone = await run("unreadable-codex-only", undefined, codexOnly);
+  assert.match(String(alone.seats[0]![2]), /^The Cairn config could not be read/u);
   assert.equal(broken.launches, "");
+});
+
+void test("a pool run with a Codex seat never replays a run recorded while that seat used the machine's own login", () => {
+  const commits = { head: "a".repeat(40), base: "b".repeat(40) };
+  const routes = { gateway: undefined, direct: undefined };
+  const pool = { kind: "pool" as const, connector: undefined as never };
+  const parsed = (seats: string) => {
+    const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "fingerprint-fixture", "--repo", "/fixture/repo", "--include", seats]);
+    assert.ok(options !== "help");
+    return options;
+  };
+  // The record format of the releases whose Codex seat always used the machine's own login.
+  const earlier = (seats: string, login: string[]) => {
+    const options = parsed(seats);
+    return createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, options.targetBranch,
+      options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, options.toolCapability,
+      null, null, null, null, null, null, process.env.CODEX_HOME ?? null, commits.head, commits.base,
+      createHash("sha256").update("Focus").digest("hex"), ...login])).digest("hex");
+  };
+  const now = (seats: string, login: Parameters<typeof requestFingerprint>[5]) =>
+    requestFingerprint(parsed(seats), "Focus", undefined, routes, commits, login);
+  assert.notEqual(now("codex-gpt-6.2-sol", pool), earlier("codex-gpt-6.2-sol", ["pool"]));
+  assert.equal(now("sonnet", pool), earlier("sonnet", ["pool"]));
+  assert.equal(now("codex-gpt-6.2-sol", { kind: "own" }), earlier("codex-gpt-6.2-sol", []));
 });
 
 void test("returns the accepted run for a repeated request ID and starts a new run for a new ID", posix, async context => {

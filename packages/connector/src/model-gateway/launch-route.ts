@@ -13,7 +13,7 @@ import { readClientKey, type ClientKeyRead } from "./client-key.ts";
 import type { WindowsPrivacy } from "./windows-privacy.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
 import { CODEX_BASE_PATH, openLaneIngress, type LaneIngress } from "./lane-ingress.ts";
-import { teamClaudeTunnel, type TunnelReply } from "./acceptance.ts";
+import { codexLbVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance.ts";
 
 /** What the spawn form shows for a CLI the gateway serves. */
 const GATEWAY_ROUTE_LABEL = "model gateway";
@@ -32,6 +32,24 @@ export type ReviewClaudeRoute =
   | Readonly<{ refusal: string }>;
 
 export type ReviewClaudeRouteOptions = Readonly<{ platform?: NodeJS.Platform; signal?: AbortSignal; timeoutMs?: number }>;
+
+/** One Codex review seat's way to the pool: its launch flags, or why there is none. */
+export type ReviewCodexRoute =
+  | Readonly<{ route: CodexGatewayRoute; release: () => void }>
+  | Readonly<{ refusal: string }>;
+
+/** For a local seat: the login route alone, opened only once the gateway accepts this machine's key. */
+export async function openReviewCodexRoute(
+  connector: Parameters<typeof openReviewClaudeRoute>[0],
+  options: ReviewClaudeRouteOptions = {},
+): Promise<ReviewCodexRoute> {
+  const gateway = connector.modelGateway;
+  if (gateway?.codex === undefined) return { refusal: "This machine's config has no Codex gateway route" };
+  return await new GatewayLaunchRoute({
+    ports: { codex: gateway.codex.port }, clientKeyPath: gateway.clientKeyPath,
+    routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform: options.platform ?? process.platform,
+  }).openLocalReviewCodexRoute(options);
+}
 
 /** Writes nothing: the route directory is never created, so a restarted connector has nothing to adopt. */
 export async function openReviewClaudeRoute(
@@ -270,17 +288,44 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   }
 
   public async openReviewCodexRoute(kind: string): Promise<
-    { route: CodexGatewayRoute; release: () => void } | { refusal: "unknown-gateway-route" | "gateway-unqualified" }> {
-    if (kind !== CODEX_REVIEW_GATEWAY_MODE) return { refusal: "unknown-gateway-route" };
+    { route: CodexGatewayRoute; release: () => void } | { refusal: "unknown-gateway-route" | "gateway-unqualified"; reason: string }> {
+    if (kind !== CODEX_REVIEW_GATEWAY_MODE) return { refusal: "unknown-gateway-route", reason: `No review seat route is named ${kind}` };
+    const target = this.codexReviewTarget();
+    const opened = "refusal" in target ? target : await this.openCodexReviewListener(target.upstreamPort);
+    return "refusal" in opened ? { refusal: "gateway-unqualified", reason: opened.refusal } : opened;
+  }
+
+  public async openLocalReviewCodexRoute(options: ReviewClaudeRouteOptions = {}): Promise<ReviewCodexRoute> {
+    if (this.gatewayPlatform === "win32") return { refusal: "Pool review seats are unavailable on Windows" };
+    const target = this.codexReviewTarget();
+    if ("refusal" in target) return target;
+    // Asked of the gateway itself: the seat's own listener answers 403 outside the seat's path. No model request is made.
+    const verdict = await codexLbVerdict(target.upstreamPort, target.key, options.timeoutMs, options.signal);
+    if (options.signal?.aborted) return { refusal: "The round stopped before the Codex gateway answered" };
+    if (verdict === "rejected") return { refusal: "The Codex gateway refused this machine's key" };
+    if (verdict !== "accepted") return { refusal: "The Codex gateway gave no usable answer on its configured port" };
+    return await this.openCodexReviewListener(target.upstreamPort);
+  }
+
+  private codexReviewTarget(): Readonly<{ upstreamPort: number; key: string }> | Readonly<{ refusal: string }> {
     const upstreamPort = this.gatewayOptions.ports.codex;
-    const billing = reviewPanelRoster.find(seat => seat.kind === "codex");
-    if (billing === undefined || upstreamPort === undefined || this.unusable("codex") !== undefined || this.ingressKey() === undefined) {
-      return { refusal: "gateway-unqualified" };
+    const unusable = this.unusable("codex");
+    if (upstreamPort === undefined || unusable !== undefined) {
+      return { refusal: `The pool route is unusable: ${unusable ?? "missing-route-key"}` };
     }
+    const key = this.ingressKey();
+    return key === undefined ? { refusal: "The pool route is unusable: gateway-key-unsafe" } : { upstreamPort, key };
+  }
+
+  private async openCodexReviewListener(upstreamPort: number): Promise<ReviewCodexRoute> {
+    const billing = reviewPanelRoster.find(seat => seat.kind === "codex");
+    if (billing === undefined) return { refusal: "The review roster has no Codex seat" };
     try {
       const ingress = await openLaneIngress({ upstreamPort, protocol: "codex", readKey: this.ingressKey });
       return { route: { flags: this.codexFlags(ingress.port), pool: billing.pool, metered: billing.metered }, release: ingress.close };
-    } catch { return { refusal: "gateway-unqualified" }; }
+    } catch (error: unknown) {
+      return { refusal: listenerRefusal(error) };
+    }
   }
 
   public async openReviewClaudeRoute(options: ReviewClaudeRouteOptions = {}): Promise<ReviewClaudeRoute> {
@@ -293,10 +338,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     let ingress: LaneIngress;
     let unreachable = false;
     try { ingress = await this.openIngress(upstreamPort, undefined, () => { unreachable = true; }); }
-    catch (error: unknown) {
-      const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "unknown";
-      return { refusal: `The pool listener could not open (${code})` };
-    }
+    catch (error: unknown) { return { refusal: listenerRefusal(error) }; }
     const { env } = this.claudeSettings(ingress.port);
     // A bound port proves nothing: only an accepted tunnel does. No model request is made.
     const reply = await teamClaudeTunnel(ingress.port, env.ANTHROPIC_AUTH_TOKEN, options.timeoutMs, options.signal);
@@ -444,6 +486,11 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       "-c", `model_provider='${GATEWAY_CODEX_PROVIDER}'`,
     ];
   }
+}
+
+function listenerRefusal(error: unknown): string {
+  const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "unknown";
+  return `The pool listener could not open (${code})`;
 }
 
 function tunnelRefusal(reply: TunnelReply): string {
