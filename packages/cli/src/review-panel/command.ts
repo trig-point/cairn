@@ -21,6 +21,7 @@ import { openSeatLogins, readSeatLogin, usesClaude, type SeatLogin, type SeatLog
 import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, verifyApproachReplay,
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
+import { roundStop, roundStopReason, stoppedSeatOutcome } from "./round-stop.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "./options.ts";
 import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
   type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
@@ -211,6 +212,10 @@ function failure(error: unknown): ReviewRequestResult {
   return { exitCode: 2, stdout: "", stderr: `cairn review-panel: ${error instanceof Error ? error.message : "Review panel failed"}` };
 }
 
+function stoppedLine(reason: string | undefined): string {
+  return reason === undefined ? "" : `Review round stopped: ${reason}`;
+}
+
 type Commits = { readonly head: string | null; readonly base: string | null };
 
 function providerRoutes(): ApiRoutes {
@@ -340,7 +345,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
       run: async (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void): Promise<PanelRun> => ({
         result: await runReservedApproach(options, prompt, root, approach, admission, AbortSignal.any([budget, abort.signal]), () => {
           unverifiedDrain();
-          abort.abort();
+          abort.abort(roundStop("Seat exit unverified"));
         }),
       }),
     };
@@ -387,7 +392,8 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
   const billing = options.mode === "approach" ? undefined : requestedBilling();
   const runId = options.requestId;
   const abort = new AbortController();
-  const stop = () => abort.abort();
+  // A process signal passes its name; a caller's abort passes an event.
+  const stop = (name?: unknown) => abort.abort(roundStop(typeof name === "string" ? `Review panel received ${name}` : "Review panel was cancelled"));
   if (execution.signal?.aborted) stop();
   execution.signal?.addEventListener("abort", stop, { once: true });
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, stop);
@@ -440,10 +446,17 @@ function recordedSeatRoute(seat: Seat, routes: ApiRoutes, login: SeatLogin): Non
 
 export function panelPreparationGate(admission: Pick<ReviewAdmission, "launch">, runId: string, signal: AbortSignal,
   abort: AbortController, windowsPreparation: SeatProcessGate["windowsPreparation"], seat?: string): SeatProcessGate {
-  const gate: SeatProcessGate = start => admission.launch(runId, signal, start, "preparation", seat).catch(error => {
-    if (seat !== undefined) abort.abort(error);
-    throw error;
-  });
+  const gate: SeatProcessGate = start => {
+    let admitted = false;
+    return admission.launch(runId, signal, record => {
+      admitted = true;
+      return start(record);
+    }, "preparation", seat).catch(error => {
+      if (seat !== undefined) abort.abort(admitted ? roundStop("Seat preparation failed", { seat, error })
+        : roundStop("Preparation refused", { seat, error, refused: true }));
+      throw error;
+    });
+  };
   if (windowsPreparation === undefined) return gate;
   return Object.assign(settleWindowsGate(gate, "Review preparation failed"), { windowsPreparation });
 }
@@ -471,11 +484,23 @@ function seatGates(seat: Seat, supervised: boolean, listens: boolean, own: SeatP
 export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId: string, signal: AbortSignal,
   abort: AbortController, seat: string, started: () => void): SeatProcessGate {
   const windows = process.platform === "win32";
-  const gate: SeatProcessGate = action => admission.launch(runId, signal, record => action(pid => {
-    try { record(pid); }
-    catch (error) { if (windows) abort.abort(error); throw error; }
-    if (pid !== undefined) started();
-  }), "seat", seat).catch(error => { abort.abort(error); throw error; });
+  const refuse = (error: unknown) => abort.abort(roundStop("Launch refused", { seat, error, refused: true }));
+  const gate: SeatProcessGate = action => {
+    // The gate also rejects when the seat's own request fails, which is no refusal.
+    let admitted = false;
+    return admission.launch(runId, signal, record => {
+      admitted = true;
+      return action(pid => {
+        try { record(pid); }
+        catch (error) { if (windows) refuse(error); throw error; }
+        if (pid !== undefined) started();
+      });
+    }, "seat", seat).catch(error => {
+      if (admitted) abort.abort(roundStop("Seat process failed", { seat, error }));
+      else refuse(error);
+      throw error;
+    });
+  };
   return windows ? settleWindowsGate(gate, "Review seat transport failed") : gate;
 }
 
@@ -508,7 +533,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   const windows = process.platform === "win32";
   const windowsPreparation = windows ? {
     deadline: Date.now() + options.timeoutMs,
-    unverifiedDrain: () => { unverifiedDrain(); abort.abort(); },
+    unverifiedDrain: () => { unverifiedDrain(); abort.abort(roundStop("Review preparation exit unverified")); },
   } : undefined;
   const admitPreparation = (seat?: string) => panelPreparationGate(admission, runId, signal, abort, windowsPreparation, seat);
   const preparationGate = calibration || windows ? admitPreparation() : undefined;
@@ -517,7 +542,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   const interval = setInterval(progress, 15_000).unref();
   const calibrationWatcher = calibration ? setInterval(() => {
     try { admission.assertCalibrationRunning(runId); }
-    catch (error) { abort.abort(error); }
+    catch (error) { abort.abort(roundStop("Calibration check failed", { error })); }
   }, 250).unref() : undefined;
   try {
     let snapshot: Checkout | null = null;
@@ -546,7 +571,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
     // Only gateway seats await the list, so a slow gateway delays no other seat.
     const listing = listedGatewayModels(context !== null && !windows, options.seats, routes.gateway, signal,
-      preparationGate ?? admitPreparation(), () => { unverifiedDrain(); abort.abort(); });
+      preparationGate ?? admitPreparation(), () => { unverifiedDrain(); abort.abort(roundStop("Gateway model list exit unverified")); });
     progress();
     const logins = openSeatLogins(login, context ? options.seats : [], signal);
     const pending = new Set(options.seats.map(seat => seat.id));
@@ -580,7 +605,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
         if (result.unverifiedDrain) {
           unverified = true;
           unverifiedDrain();
-          abort.abort();
+          abort.abort(roundStop("Seat exit unverified", { seat: seat.id }));
           result = { ...result, outcome: { status: "harness_error", reason: "Seat exit unverified" } };
         }
       } catch {
@@ -588,7 +613,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
         unverifiedDrain();
         result = { timedOut: false, outcome: { status: "harness_error", reason: "Seat could not complete" } };
       } finally { seatStartedOrFailed(seat.id); }
-      const { discarded, ...launched } = result;
+      const { discarded, ...launched } = { ...result, outcome: stoppedSeatOutcome(result.outcome, signal, seat.id) };
       const outcome: PanelSeatResult = { seat, route: recordedSeatRoute(seat, routes, login), startedAt, durationMs: Math.round(performance.now() - seatStart),
         durationSource: "measured", ...launched, timedOut: result.timedOut || (budget.aborted && result.outcome.status !== "reviewed") };
       try { writeSeatSidecar(sidecarDir, outcome); }
@@ -602,14 +627,18 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     });
     completedReviews = recordedReviewCount(finished.flatMap(seat => seat.status === "fulfilled" ? [seat.value] : []));
     await confirmPinnedCheckout(options, context, sidecarDir);
+    const stopReason = roundStopReason(signal);
     const envelope = buildPanelEnvelope(results, {
+      stopReason,
       ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,
       sidecarErrors, toolCapability: options.toolCapability, ...(options.finalDisposition ? { finalDisposition: options.finalDisposition } : {}),
     });
     const exitCode = context && !signal.aborted && sidecarErrors.length === 0 ? 0 : 2;
-    return { result: { exitCode, stdout: JSON.stringify(envelope), stderr: "" }, finalize };
+    return { result: { exitCode, stdout: JSON.stringify(envelope), stderr: stoppedLine(stopReason) }, finalize };
   } catch (error) {
-    return { result: failure(error), finalize };
+    const failed = failure(error);
+    const stopped = stoppedLine(roundStopReason(signal));
+    return { result: { ...failed, stderr: [stopped, failed.stderr].filter(Boolean).join("\n") }, finalize };
   } finally {
     clearInterval(interval);
     clearInterval(calibrationWatcher);
