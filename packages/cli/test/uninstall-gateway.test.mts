@@ -5,7 +5,7 @@ import { recordReceipt } from "@cairn/contract/install-receipt";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { CODEX_LB_IMAGE, TEAMCLAUDE_IMAGE } from "../src/model-gateway-install.ts";
-import { BALANCER_SIGN_OUT, discoverGateway } from "../src/uninstall-gateway.ts";
+import { BALANCER_SIGN_OUT, discoverGateway, previewGateway } from "../src/uninstall-gateway.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
 import { type Fixture, sandbox, scratchHome, uninstallContext, uninstall, put, entryAt, fakeContainerId, fakeDocker } from "./support/uninstall-fixture.mts";
@@ -213,5 +213,11 @@ void test("uninstall keeps a volume the record gives to its owner, whatever the 
   assert.equal(removals.includes("volume codex-lb-data"), false, fixture.output.join("\n"));
   assert.ok(fixture.output.includes("Left Docker volume codex-lb-data: Cairn did not create it."), fixture.output.join("\n"));
 }));
+
+void test("the preview's removal command for an owner's volume uses the gateway's Docker command", async () => {
+  const adapter = { commandPrefix: "docker -H ssh://owner@gateway", run: () => Promise.resolve({ exitCode: 1, stdout: "" }) } as unknown as ModelGatewayDockerAdapter;
+  assert.deepEqual(await previewGateway({ publicCaPath: "/unused", resources: [{ kind: "volume", name: "codex-lb-data", created: false }] }, adapter),
+    ["Left Docker volume codex-lb-data: it existed before the install. Remove it with: docker -H ssh://owner@gateway volume rm codex-lb-data"]);
+});
 
 await finishTests();

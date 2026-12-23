@@ -29,7 +29,7 @@ Setup asks for each selected kind's sign-in on the gateway machine, whether host
 
   If setup finds no ChatGPT account, it says so and asks again. To stop and come back later, type `no` or press Ctrl+C.
 
-You'll see `Gateway sign-in complete.` when it's done.
+You'll see `Gateway sign-in complete.` when it's done. If setup added a kind and left the others running, the last line names what it did not check instead.
 
 If sign-in does not finish, setup asks `Try again? [Y/n]`. Press Enter to retry, or `n` to stop. After three attempts, rerun the original command.
 

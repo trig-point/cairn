@@ -13,7 +13,8 @@ import { CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, CODEX_LB_OAUTH_HOST_PORT, TE
 import type { InstallRecord } from "./install-shared-types.ts";
 import { IMAGE_ID, type ReceiptItem } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
-import { CAIRN_CREATED_LABEL, CODEX_SIGN_IN_OWED, GATEWAY_SIGN_IN_COMPLETE, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { memberGatewayRerunCommand } from "./install-command.ts";
+import { CAIRN_CREATED_LABEL, CODEX_SIGN_IN_OWED, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { readCodexAccountPresence, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
@@ -392,7 +393,6 @@ export async function installModelGateway(inputs: Readonly<{
     const healthPolling = inputs.healthPolling ?? { now: () => clock.now(), wait: (milliseconds: number) => clock.wait(milliseconds, new AbortController().signal) };
     const problem = await installModelGatewayResources({ ...inputs, clock, healthPolling });
     exitCode = problem === undefined ? 0 : 1;
-    if (problem === undefined) inputs.print(codexSignInOwed(inputs.record) ? `${CODEX_SIGN_IN_OWED} Finish it with: ${loginRetryCommand(inputs)}` : GATEWAY_SIGN_IN_COMPLETE);
     return problem;
   } finally {
     // The report is best effort and must not replace the install's own error.
@@ -445,7 +445,14 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   }
   const removalProblem = problem ?? await removeDeselectedGemini(inputs, plan);
   if (removalProblem === undefined && inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "end");
+  if (removalProblem === undefined) printSignInOutcome(inputs, balancers, preflight.plan.balancers);
   return removalProblem;
+}
+
+function printSignInOutcome(inputs: ModelGatewayResourceInputs, selected: readonly ModelBalancerId[], checked: readonly ModelBalancerId[]): void {
+  const unchecked = selected.filter((kind) => !checked.includes(kind));
+  if (codexSignInOwed(inputs.record)) inputs.print(`${CODEX_SIGN_IN_OWED} Finish it with: ${loginRetryCommand(inputs)}`);
+  else inputs.print(unchecked.length === 0 ? GATEWAY_SIGN_IN_COMPLETE : gatewayPartlyCheckedLine(checked, unchecked, loginRetryCommand(inputs)));
 }
 
 /**
@@ -1316,7 +1323,6 @@ type GatewayInspectionInputs = {
   adapter: ModelGatewayDockerAdapter; codexGatewayImage: string | undefined; stateDirectory: string; record: InstallRecord;
   balancer: ModelBalancerId; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride;
   dashboardSessionTransport?: DashboardSessionTransport;
-  print?: (line: string) => void;
 };
 
 export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): Promise<import("./setup-types.ts").SetupCheck> {
@@ -1360,8 +1366,10 @@ async function inspectGeminiPool(inputs: GatewayInspectionInputs, adapter: Model
     return { state: "done-and-ours" };
   } catch (error) {
     inputs.signal.throwIfAborted();
-    inputs.print?.(cliproxyDiagnostic(error, "CLIProxyAPI did not answer."));
-    return { state: "absent" };
+    // Not "absent": setup answers that with an install or a sign-in, which also works on the kinds that are fine.
+    const member = inputs.record.member;
+    const command = loginRetryCommand({ record: inputs.record, rerunCommand: member === undefined ? "" : memberGatewayRerunCommand(member.nodeId) });
+    return { state: "unknown", reason: `${cliproxyDiagnostic(error, "CLIProxyAPI did not answer.")} Check with: ${command}` };
   }
 }
 
