@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { BookMarked, ChevronRight, Circle, CircleCheck, CircleDashed, Contrast, type LucideIcon } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { releaseRepositoryOnboarding } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
@@ -36,30 +36,37 @@ const PullRequestLink = ({ url }: { readonly url: string }) => <a className={LIN
 type RowActions = {
   readonly accessToken: string | undefined;
   readonly readAgain: () => void;
+  readonly focusList: () => void;
   readonly onOnboard: (repository: string, opener: HTMLElement) => void;
 };
 
 /** Frees a repository whose lane will not come back. */
-function AllowNewStart({ repository, accessToken, readAgain }: Omit<RowActions, "onOnboard"> & { readonly repository: string }): React.JSX.Element {
+function AllowNewStart({ repository, accessToken, readAgain, focusList }: Omit<RowActions, "onOnboard"> & { readonly repository: string }): React.JSX.Element {
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const released = useRef(false);
   const release = useMutation({
     mutationFn: () => releaseRepositoryOnboarding({ repository, accessToken }),
     networkMode: "always",
     onSettled: readAgain,
-    onSuccess: (answer) => { if (answer.kind === "answered" && answer.reply.released) setOpen(false); },
+    onSuccess: (answer) => { if (answer.kind === "answered" && answer.reply.released) { released.current = true; setOpen(false); } },
   });
   const answer = release.data;
   const problem = answer?.kind === "refused" ? answer.line : answer?.kind === "lost" ? "No answer. Try again." : answer?.reply.released === false ? "No start to clear" : null;
   return (
     <Dialog open={open} onOpenChange={(next) => { release.reset(); setOpen(next); }}>
-      <DialogTrigger asChild><button className="button-quiet" type="button" aria-label={`Allow a new start for ${repository}`}>Allow a new start</button></DialogTrigger>
-      <DialogContent className="grid-cols-[minmax(0,1fr)]" showCloseButton={false}>
+      <DialogTrigger asChild><button ref={trigger} className="button-quiet" type="button" aria-label={`Allow a new start for ${repository}`}>Allow a new start</button></DialogTrigger>
+      <DialogContent
+        className="grid-cols-[minmax(0,1fr)]"
+        showCloseButton={false}
+        onCloseAutoFocus={(event) => { if (released.current || trigger.current === null) { event.preventDefault(); focusList(); } }}
+      >
         <DialogTitle>Allow a new start?</DialogTitle>
         <DialogDescription>A lane that still runs is not stopped.</DialogDescription>
         {problem === null ? null : <p className="m-0 text-caution" role="alert">{problem}</p>}
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={() => { setOpen(false); }}>Cancel</button>
-          <button type="button" disabled={release.isPending} onClick={() => { release.mutate(); }}>Allow</button>
+          <button type="button" disabled={release.isPending} onClick={(event) => { if (event.detail <= 1) release.mutate(); }}>Allow</button>
         </div>
       </DialogContent>
     </Dialog>
@@ -127,14 +134,16 @@ export function RepositoryList({ access }: { readonly access: HostAccess }): Rea
   const rows = withCairn(data);
   useRecheck(refreshing || rows.some((row) => row.onboarding.state === "onboarding"), refetch);
   const readAgain = () => { void refetch(); };
+  const heading = useRef<HTMLHeadingElement>(null);
+  const focusList = () => { heading.current?.focus(); };
   // Held here rather than in the row, which a filter or a new state can remove while the dialog is open.
   const [chosen, setChosen] = useState<{ readonly repository: string; readonly opener: HTMLElement } | null>(null);
-  const actions: RowActions = { accessToken: access.accessToken, readAgain, onOnboard: (repository, opener) => { setChosen({ repository, opener }); } };
+  const actions: RowActions = { accessToken: access.accessToken, readAgain, focusList, onOnboard: (repository, opener) => { setChosen({ repository, opener }); } };
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>("all");
   const matching = (wanted: (typeof FILTERS)[number]) => rows.filter((row) => wanted === "all" || row.onboarding.state === wanted);
   return (
     <div className="grid gap-3">
-      <h1 className="m-0 text-step-2 font-semibold">Repository maps <span className="font-normal text-ink-2">{rows.length}</span></h1>
+      <h1 ref={heading} tabIndex={-1} className="m-0 text-step-2 font-semibold">Repository maps <span className="font-normal text-ink-2">{rows.length}</span></h1>
       {isPending ? <p className="m-0">Loading repositories.</p> : null}
       {isError ? <p className="m-0" role="status">Repository list unavailable.</p> : null}
       <div role="group" aria-label="Status" className="flex flex-wrap gap-2">
@@ -157,7 +166,7 @@ export function RepositoryList({ access }: { readonly access: HostAccess }): Rea
         </table>
       </div>
       <p className="m-0 text-ink-2">Not listed: older work outside Tracked Work, starts without a checked repository.</p>
-      {chosen === null ? null : <OnboardDialog {...chosen} accessToken={access.accessToken} onSettled={readAgain} onClose={() => { setChosen(null); }} />}
+      {chosen === null ? null : <OnboardDialog {...chosen} focusList={focusList} accessToken={access.accessToken} onSettled={readAgain} onClose={() => { setChosen(null); }} />}
     </div>
   );
 }

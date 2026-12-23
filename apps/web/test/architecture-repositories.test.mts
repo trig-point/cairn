@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import test, { after, before } from "node:test";
 import { chromium, type Browser, type Locator, type Page } from "playwright";
-import { REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, REPOSITORY_ONBOARDING_PATH, REPOSITORY_ONBOARDING_RELEASE_PATH, SPAWN_ACTION_CAPABILITIES, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
+import { ONBOARDING_ANSWER_WAIT_MS, REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, REPOSITORY_ONBOARDING_PATH, REPOSITORY_ONBOARDING_RELEASE_PATH, SPAWN_ACTION_CAPABILITIES, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 
 import type { MachineFeed } from "../src/shared/fleet/model.ts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import {
-  askSentinel, atSearch, capture, type Host, layoutSelect, levelCrumbs, mount, NO_COPY, node, OLD, panel, search, SENTINEL, serveHost, settled, WINDOW,
+  askSentinel, atSearch, capture, changeFeeds, type Host, layoutSelect, levelCrumbs, mount, NO_COPY, node, OLD, panel, search, SENTINEL, serveHost, settled, WINDOW,
 } from "./support/architecture-page.mts";
 import { BUNDLED_MAP_WAIT_MS, REFRESH_RECHECK_MS } from "../src/features/architecture/repositoryQueries.ts";
 
@@ -430,12 +430,77 @@ void test("Bypass starts on where the machine allows it, is confirmed once, and 
   }, false, FEEDS);
 });
 
-void test("Escape in the dialog closes the folder list, the confirmation, then the dialog, and focus returns to Onboard", async () => {
+void test("a start on its way keeps the dialog open, and one minute without an answer ends the wait", async () => {
+  await onHost({ rows: [emptyRow({})], maps: {} }, "/architecture", async (page) => {
+    // Never answered.
+    await page.route(`**${REPOSITORY_ONBOARDING_PATH}`, () => {});
+    await fillOnboard(page, "alpha");
+    await page.clock.install();
+    await startInBypass(page);
+    await dialog(page).getByRole("button", { name: "Starting" }).waitFor();
+    assert.equal(await dialog(page).getByRole("button", { name: "Cancel" }).isDisabled(), true);
+    await dialog(page).getByRole("button", { name: "Close" }).click();
+    await page.keyboard.press("Escape");
+    await askSentinel(page);
+    assert.equal(await dialog(page).getByRole("button", { name: "Starting" }).count(), 1);
+    await page.clock.runFor(ONBOARDING_ANSWER_WAIT_MS);
+    await dialog(page).getByText("No answer. The lane may have started.", { exact: true }).waitFor();
+    await dialog(page).getByRole("button", { name: "Cancel" }).click();
+    await dialog(page).waitFor({ state: "detached" });
+  }, false, FEEDS);
+});
+
+void test("a double-click on Start lane only asks, and a press of its own then starts one lane", async () => {
+  const sent: unknown[] = [];
+  const host: Host = { rows: [emptyRow({})], maps: {}, onboarding: (path) => { sent.push(path); return { status: 202, json: { started: true } }; } };
+  await onHost(host, "/architecture", async (page) => {
+    await fillOnboard(page, "alpha");
+    await dialog(page).getByRole("button", { name: "Start lane" }).dblclick();
+    await dialog(page).getByRole("alertdialog").waitFor();
+    await askSentinel(page);
+    assert.deepEqual(sent, []);
+    await dialog(page).getByRole("button", { name: "Start in bypass" }).click();
+    await dialog(page).waitFor({ state: "detached" });
+    assert.deepEqual(sent, [REPOSITORY_ONBOARDING_PATH]);
+  }, false, FEEDS);
+});
+
+void test("a question about a start goes away for good when the machine's change would alter that start", async () => {
   await onHost({ rows: [emptyRow({})], maps: {} }, "/architecture", async (page, asked) => {
+    await fillOnboard(page, "alpha");
+    const kind = dialog(page).getByRole("combobox", { name: "agent type" });
+    const question = dialog(page).getByRole("alertdialog");
+    await dialog(page).getByRole("button", { name: "Start lane" }).click();
+    await question.waitFor();
+    await changeFeeds(page, [machineFeed("alpha", { agentCliPresence: { claude: "missing", codex: "present" } })]);
+    await question.waitFor({ state: "detached" });
+    assert.equal(await kind.inputValue(), "codex");
+    await changeFeeds(page, FEEDS);
+    await kind.locator('option[value="claude"]').waitFor({ state: "attached" });
+    assert.equal(await kind.inputValue(), "claude");
+    assert.equal(await question.count(), 0);
+    assert.deepEqual(asked, [REPOSITORY_LIST_PATH]);
+  }, false, FEEDS);
+});
+
+void test("Escape in the dialog closes the folder list, the confirmation, then the dialog, and focus returns to Onboard", async () => {
+  const host: Host = {
+    rows: [emptyRow({})], maps: {},
+    onboarding: () => {
+      host.rows = [emptyRow({ onboarding: { state: "onboarding", step: "Starting lane" } })];
+      return { status: 202, json: { started: true } };
+    },
+  };
+  await onHost(host, "/architecture", async (page, asked) => {
     await fillOnboard(page, "alpha");
     await dialog(page).getByRole("button", { name: "browse" }).click();
     const folders = dialog(page).getByRole("region", { name: "Choose working directory" });
     await folders.waitFor();
+    await dialog(page).getByRole("button", { name: "Start lane" }).click();
+    await dialog(page).getByRole("alertdialog").waitFor();
+    await page.keyboard.press("Escape");
+    await dialog(page).getByRole("alertdialog").waitFor({ state: "detached" });
+    assert.equal(await folders.count(), 1);
     await page.keyboard.press("Escape");
     await folders.waitFor({ state: "detached" });
     await dialog(page).getByLabel("working directory").press("Enter");
@@ -448,6 +513,11 @@ void test("Escape in the dialog closes the folder list, the confirmation, then t
     await dialog(page).waitFor({ state: "detached" });
     await page.waitForFunction((name) => document.activeElement?.getAttribute("aria-label") === name, `Onboard ${EMPTY}`);
     assert.deepEqual(asked, [REPOSITORY_LIST_PATH]);
+    // After a successful start, the button goes away with the row's new state.
+    await fillOnboard(page, "alpha");
+    await startInBypass(page);
+    await repositoryRow(page, EMPTY).getByText("Starting lane").waitFor();
+    await page.waitForFunction(() => document.activeElement?.tagName === "H1");
   }, false, FEEDS);
 });
 
@@ -467,12 +537,16 @@ void test("Allow a new start asks once, says when nothing was held, and then off
     const confirmation = page.getByRole("dialog", { name: "Allow a new start?" });
     await confirmation.getByText("A lane that still runs is not stopped.", { exact: true }).waitFor();
     await capture(page, "allow-new-start");
+    // The rest of a double-click on the opening button.
+    await confirmation.getByRole("button", { name: "Allow" }).dispatchEvent("click", { detail: 2 });
+    await askSentinel(page);
     assert.deepEqual(sent, []);
     await confirmation.getByRole("button", { name: "Allow" }).click();
     await confirmation.getByText("No start to clear", { exact: true }).waitFor();
     await confirmation.getByRole("button", { name: "Allow" }).click();
     await repositoryRow(page, EMPTY).getByRole("button", { name: `Onboard ${EMPTY}` }).waitFor();
     await confirmation.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement?.tagName === "H1");
     assert.deepEqual(sent, Array(2).fill([REPOSITORY_ONBOARDING_RELEASE_PATH, { repository: EMPTY }]));
   });
 });

@@ -3,7 +3,7 @@ import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/reac
 import { requestRepositoryList, requestRepositoryMap, saveRepositoryLayout, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
-/** How long after a reply that says the host is still reading before the page asks again. */
+/** How often the page asks again: for a map while the host still reads it, and for the list while something in it is under way. */
 export const REFRESH_RECHECK_MS = 5_000;
 
 /** How long Cairn's map, which ships with the page, waits for the host before it is drawn without it. */

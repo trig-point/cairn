@@ -89,10 +89,10 @@ export async function requestRepositoryList({ accessToken, signal }: Readonly<{
   return repositoryListResponseSchema.parse(await readFromHost(REPOSITORY_LIST_PATH, "Repository list", accessToken, signal));
 }
 
-function postToHost(path: string, body: object, accessToken: string | undefined): Promise<Response> {
+function postToHost(path: string, body: object, accessToken: string | undefined, signal?: AbortSignal): Promise<Response> {
   const headers = new Headers({ "content-type": "application/json" });
   if (accessToken !== undefined) headers.set("authorization", `Bearer ${accessToken}`);
-  return fetch(path, { method: "POST", headers, body: JSON.stringify(body), cache: "no-store", mode: "same-origin", redirect: "error" });
+  return fetch(path, { method: "POST", headers, body: JSON.stringify(body), cache: "no-store", mode: "same-origin", redirect: "error", signal: signal ?? null });
 }
 
 export async function saveRepositoryLayout({ repository, layout, accessToken }: Readonly<{
@@ -105,19 +105,26 @@ export async function saveRepositoryLayout({ repository, layout, accessToken }: 
 /** `refused` carries the host's own message. `lost` means that no answer from the host arrived, so it may have acted. */
 export type OnboardingAnswer<Reply> = Readonly<{ kind: "answered"; reply: Reply } | { kind: "refused"; line: string } | { kind: "lost"; error: unknown }>;
 
+/** The host may read GitHub many times before it answers, so the page stops waiting after this. */
+export const ONBOARDING_ANSWER_WAIT_MS = 60_000;
+
 const onboardingStartedSchema = z.object({ started: z.literal(true) });
 const onboardingReleasedSchema = z.object({ released: z.boolean() });
 const onboardingRefusalSchema = z.object({ error: z.string().min(1) });
 
 async function askOnboarding<Reply>(path: string, body: object, accessToken: string | undefined, replySchema: z.ZodType<Reply>): Promise<OnboardingAnswer<Reply>> {
+  const unanswered = new AbortController();
+  const timer = setTimeout(() => { unanswered.abort(); }, ONBOARDING_ANSWER_WAIT_MS);
   try {
-    const response = await postToHost(path, body, accessToken);
+    const response = await postToHost(path, body, accessToken, unanswered.signal);
     const answer: unknown = await response.json();
     if (response.ok) return { kind: "answered", reply: replySchema.parse(answer) };
     return { kind: "refused", line: onboardingRefusalSchema.parse(answer).error };
   } catch (error: unknown) {
     // A proxy's error page does not count as an answer from the host either.
     return { kind: "lost", error };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

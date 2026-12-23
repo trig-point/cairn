@@ -17,6 +17,7 @@ import {
 } from "../directory-tree.ts";
 import { useDirectoryResolution, useDirectoryState, useDirectoryTransport } from "../directory.ts";
 import {
+  DIRECTORY_PANEL_LABEL,
   directoryPickerReducer,
   initialDirectoryPickerState,
   shouldOpenDirectoryPicker,
@@ -237,7 +238,7 @@ function DirectoryTreePanel({
   const loadFailure = listingError ?? loadFailures.get(pickerState.currentPath) ?? null;
 
   return (
-    <section data-walk="spawn-working-directory-panel" className="grid gap-2 border border-border bg-bg p-3" aria-label="Choose working directory">
+    <section data-walk="spawn-working-directory-panel" className="grid gap-2 border border-border bg-bg p-3" aria-label={DIRECTORY_PANEL_LABEL}>
       <header className="flex items-center justify-between gap-3">
         <strong className="text-ink">{machine}</strong>
         <button data-walk="spawn-working-directory-close" type="button" className="text-ink-2 underline" onClick={() => dispatchPicker({ type: "close" })} disabled={disabled}>close</button>

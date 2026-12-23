@@ -5,7 +5,7 @@ import { repositoryOnboardingStartSchema, startRepositoryOnboarding, type Reposi
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../shared/ui/dialog.tsx";
 import { useFleetSnapshot } from "../fleet/index.ts";
 import {
-  availableAgentKinds, bypassAvailability, BypassConfirmation, BypassField, effortOptionsForKind, emptySpawnDraft, listSpawnMachineOptions,
+  availableAgentKinds, bypassAvailability, BypassConfirmation, BypassField, DIRECTORY_PANEL_LABEL, effortOptionsForKind, emptySpawnDraft, listSpawnMachineOptions,
   machineSupportsDirectoryListing, missingDirectoryCapability, ModelAndEffortFields, spawnSubmitStep, updateSpawnDraft, WorkingDirectoryPicker,
   type SpawnDraft, type SpawnDraftField,
 } from "../spawn/index.tsx";
@@ -21,20 +21,23 @@ const SELECT = "border border-border-strong bg-bg px-3 py-2 text-ink outline-acc
 const focusCancel = (confirmation: HTMLDivElement | null) => { confirmation?.querySelector<HTMLButtonElement>("button:last-of-type")?.focus(); };
 
 /** Asks for what one onboarding start needs. After a send, only a refusal or a lost answer keeps the dialog open. */
-export function OnboardDialog({ repository, accessToken, opener, onSettled, onClose }: {
+export function OnboardDialog({ repository, accessToken, opener, focusList, onSettled, onClose }: {
   readonly repository: string;
   readonly accessToken: string | undefined;
   readonly opener: HTMLElement;
+  /** Takes the focus when the opener is gone, or goes with the start. */
+  readonly focusList: () => void;
   readonly onSettled: () => void;
   readonly onClose: () => void;
 }): React.JSX.Element {
   const fleet = useFleetSnapshot().data;
   const machines = fleet === undefined ? [] : listSpawnMachineOptions(fleet);
   const [draft, setDraft] = useState<SpawnDraft>({ ...emptySpawnDraft, bypass: ONBOARDING_BYPASS_DEFAULT });
-  const [confirming, setConfirming] = useState(false);
+  const [asked, setAsked] = useState<RepositoryOnboardingStart | null>(null);
   const form = useRef<HTMLFormElement>(null);
+  const started = useRef(false);
   const start = useMutation({
-    mutationFn: (asked: RepositoryOnboardingStart) => startRepositoryOnboarding({ start: asked, accessToken }),
+    mutationFn: (request: RepositoryOnboardingStart) => startRepositoryOnboarding({ start: request, accessToken }),
     // Fail at once when offline: a paused start would go out by itself once the browser reconnects.
     networkMode: "always",
     onSettled,
@@ -48,43 +51,52 @@ export function OnboardDialog({ repository, accessToken, opener, onSettled, onCl
   const availability = bypassAvailability(feed);
   const bypass = draft.bypass === true && availability.available;
   const folder = draft.workingDirectory.trim();
-  const ready = machine?.disabled === false && kind !== undefined && folder !== "" && !start.isPending;
-  const asksFirst = confirming && ready && bypass;
+  const model = draft.model.trim();
+  const request: RepositoryOnboardingStart | null = machine?.disabled !== false || kind === undefined || folder === "" || start.isPending ? null : {
+    repository, machine: draft.machine, folder, kind,
+    ...(model === "" ? {} : { model }), ...(effort === undefined ? {} : { effort }), ...(bypass ? { permissionMode: "bypass" } : {}),
+  };
+  const asksFirst = asked !== null && JSON.stringify(asked) === JSON.stringify(request);
+  // Dropped for good, so that a question about another request cannot come back.
+  if (asked !== null && !asksFirst) setAsked(null);
   const locked = start.isPending || asksFirst;
 
   const update = (field: SpawnDraftField, value: string): void => {
     // The spawn form resets this choice when the machine changes; here it applies to every machine that allows it.
     setDraft((current) => ({ ...updateSpawnDraft(current, field, value), bypass: current.bypass === true }));
   };
-  const send = (): void => {
-    setConfirming(false);
-    if (!ready) return;
-    const model = draft.model.trim();
-    start.mutate({
-      repository, machine: draft.machine, folder, kind,
-      ...(model === "" ? {} : { model }), ...(effort === undefined ? {} : { effort }), ...(bypass ? { permissionMode: "bypass" } : {}),
-    }, { onSuccess: (answer) => { if (answer.kind === "answered") onClose(); } });
+  const send = (confirmed: RepositoryOnboardingStart): void => {
+    setAsked(null);
+    start.mutate(confirmed, { onSuccess: (answer) => {
+      if (answer.kind !== "answered") return;
+      started.current = true;
+      onClose();
+    } });
   };
   const submit = (event: FormEvent): void => {
     event.preventDefault();
-    if (!ready || asksFirst) return;
-    if (spawnSubmitStep({ ...draft, bypass }, false) === "confirm") setConfirming(true);
-    else send();
+    if (request === null || asksFirst) return;
+    if (spawnSubmitStep({ ...draft, bypass }, false) === "confirm") setAsked(request);
+    else send(request);
   };
   // Escape closes only the topmost layer: the confirmation, then the open folder list, then the dialog.
   const escape = (event: KeyboardEvent): void => {
-    if (asksFirst) setConfirming(false);
-    else if (form.current?.querySelector('[aria-label="Choose working directory"]') == null) return;
+    if (asksFirst) {
+      setAsked(null);
+      // The folder list closes itself on an Escape that reaches the window.
+      event.stopPropagation();
+    } else if (form.current?.querySelector(`[aria-label="${DIRECTORY_PANEL_LABEL}"]`) == null) return;
     event.preventDefault();
   };
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    // If closed while a start is on its way, the dialog could not show a refusal.
+    <Dialog open onOpenChange={(open) => { if (!open && !start.isPending) onClose(); }}>
       <DialogContent
         className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] overflow-y-auto"
         onEscapeKeyDown={escape}
         onInteractOutside={(event) => { event.preventDefault(); }}
-        onCloseAutoFocus={(event) => { event.preventDefault(); opener.focus(); }}
+        onCloseAutoFocus={(event) => { event.preventDefault(); if (started.current || !opener.isConnected) focusList(); else opener.focus(); }}
       >
         <DialogTitle>Onboard</DialogTitle>
         <DialogDescription className="break-words">{repository}</DialogDescription>
@@ -129,12 +141,12 @@ export function OnboardDialog({ repository, accessToken, opener, onSettled, onCl
           {start.data?.kind === "lost" ? <p className="m-0 text-caution" role="alert">No answer. The lane may have started.</p> : null}
           {asksFirst ? (
             <div ref={focusCancel}>
-              <BypassConfirmation draft={{ name: "a lane", machine: feed?.machineName ?? draft.machine }} onConfirm={send} onCancel={() => { setConfirming(false); }} />
+              <BypassConfirmation draft={{ name: "a lane", machine: feed?.machineName ?? draft.machine }} onConfirm={() => { send(asked); }} onCancel={() => { setAsked(null); }} />
             </div>
           ) : (
             <div className="flex flex-wrap gap-2">
-              <button className="button-primary disabled:opacity-50" type="submit" disabled={!ready}>{start.isPending ? "Starting" : "Start lane"}</button>
-              <button className="button-quiet" type="button" onClick={onClose}>Cancel</button>
+              <button className="button-primary disabled:opacity-50" type="submit" disabled={request === null}>{start.isPending ? "Starting" : "Start lane"}</button>
+              <button className="button-quiet" type="button" disabled={start.isPending} onClick={onClose}>Cancel</button>
             </div>
           )}
         </form>

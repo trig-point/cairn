@@ -4,4 +4,5 @@ export { WorkingDirectoryPicker } from "./components/WorkingDirectoryPicker.tsx"
 export { bypassAvailability, spawnSubmitStep } from "./bypass.ts";
 export { machineSupportsDirectoryListing, missingDirectoryCapability } from "./capabilities.ts";
 export { availableAgentKinds, effortOptionsForKind } from "./launchOptions.ts";
+export { DIRECTORY_PANEL_LABEL } from "./picker-state.ts";
 export { emptySpawnDraft, listSpawnMachineOptions, updateSpawnDraft, type SpawnDraft, type SpawnDraftField } from "./state.ts";

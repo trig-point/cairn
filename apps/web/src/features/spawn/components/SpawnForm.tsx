@@ -229,6 +229,7 @@ export function ModelAndEffortFields({ kind, draft, machineFeed, disabled, onCha
   );
 }
 
+/** A second click of the gesture that opened the question lands on its button, so only a press of its own confirms. */
 export function BypassConfirmation({ draft, onConfirm, onCancel }: Readonly<{
   draft: Pick<SpawnDraft, "name" | "machine">;
   onConfirm: () => void;
@@ -246,7 +247,7 @@ export function BypassConfirmation({ draft, onConfirm, onCancel }: Readonly<{
         Start {draft.name} on {draft.machine} with no permission prompts?
       </p>
       <div className="flex gap-2">
-        <button data-walk="spawn-bypass-confirm-start" className="button-primary" type="button" onClick={onConfirm}>
+        <button data-walk="spawn-bypass-confirm-start" className="button-primary" type="button" onClick={(event) => { if (event.detail <= 1) onConfirm(); }}>
           Start in bypass
         </button>
         <button className="button-quiet" type="button" onClick={onCancel}>

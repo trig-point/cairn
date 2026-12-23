@@ -15,6 +15,13 @@ export async function mount(page: Page, feeds: MachineFeed[] = []): Promise<void
   }, { origin: sharedWebTestServerUrl(), machines: feeds });
 }
 
+export async function changeFeeds(page: Page, feeds: MachineFeed[]): Promise<void> {
+  await page.evaluate(async ({ origin, machines }) => {
+    const harness = await import(`${origin}/test/support/architecture-browser-harness.mts`) as typeof import("./architecture-browser-harness.mts");
+    harness.setFeeds(machines);
+  }, { origin: sharedWebTestServerUrl(), machines: feeds });
+}
+
 // A box on a sectioned level is drawn once per section that connects to it, in section order. The first match is the box's own
 // only when no earlier section draws it as a stand-in, which holds for every box these tests open.
 export const node = (page: Page, id: string) => page.locator(`.react-flow__node[data-id="${id}"]`).first();
