@@ -136,3 +136,53 @@ void test("a launch commits while another connection's ticket read holds its rea
   } finally { reading.close(); }
   assert.deepEqual(read("agent-a"), { "agent-a": "CAI-2" });
 });
+
+void test("a changed ticket shows until a later launch that may be running decides, and no launch row is touched", async (context) => {
+  const { root, store, launch, read } = await ticketStore(context);
+  const launches = () => {
+    const database = new DatabaseSync(startAttemptsPath(root, NODE_ID), { readOnly: true });
+    try { return database.prepare("SELECT id, ticket, outcome FROM start_attempts JOIN launch_settlements ON attempt = id ORDER BY id").all(); }
+    finally { database.close(); }
+  };
+  for (const agent of ["changed", "fenced", "resumed", "unticketed", "unsettled"]) launch(`${agent}-first`, agent, "ready", "CAI-1");
+  launch("before-change", "still-starting", "unsettled", "CAI-1");
+  assert.equal(read("changed").changed, "CAI-1", "the reader is open before the first change");
+  const before = launches();
+  for (const agent of ["changed", "fenced", "resumed", "unticketed", "unsettled", "still-starting"]) store.setLaneTicket(agent, "CAI-2");
+  store.setLaneTicket("changed", "CAI-3");
+  assert.deepEqual(launches(), before);
+  launch("fenced-later", "fenced", "fenced", "CAI-4");
+  launch("fenced-no-write", "fenced", "no-write", "CAI-4");
+  launch("resumed-later", "resumed", "ready", "CAI-4");
+  launch("unticketed-later", "unticketed", "ready");
+  launch("unsettled-later", "unsettled", "unsettled", "CAI-4");
+  assert.deepEqual(read("changed", "fenced", "resumed", "unticketed", "unsettled", "still-starting"),
+    { changed: "CAI-3", fenced: "CAI-2", resumed: "CAI-4", "still-starting": "CAI-2" });
+  store.setLaneTicket("resumed", "CAI-5");
+  assert.deepEqual(read("resumed"), { resumed: "CAI-5" }, "a change after the resume wins again");
+});
+
+void test("a changed ticket survives a restart of its writer and its reader", async (context) => {
+  const { root, store, launch } = await ticketStore(context);
+  launch("first", "agent-a", "ready", "CAI-1");
+  store.setLaneTicket("agent-a", "CAI-2");
+  store.close();
+  const reopened = new StartAttempts(root, NODE_ID);
+  const reader = new LaneTicketReader(root, NODE_ID);
+  try {
+    assert.equal(reopened.sourceHold(), null);
+    assert.deepEqual(Object.fromEntries(reader.read(["agent-a"])), { "agent-a": "CAI-2" });
+  } finally { reopened.close(); reader.close(); }
+});
+
+void test("a change shows in a store whose launches have no ticket column, and a store without the change table still reads its launches", async (context) => {
+  const { root, store, launch, read } = await ticketStore(context);
+  launch("first", "agent-a", "ready");
+  store.setLaneTicket("agent-a", "CAI-2");
+  assert.deepEqual(read("agent-a", "agent-b"), { "agent-a": "CAI-2" });
+  launch("ticketed", "agent-b", "ready", "CAI-1");
+  const earlier = new DatabaseSync(startAttemptsPath(root, NODE_ID));
+  earlier.exec("DROP TABLE lane_ticket_changes");
+  earlier.close();
+  assert.deepEqual(read("agent-a", "agent-b"), { "agent-b": "CAI-1" });
+});
