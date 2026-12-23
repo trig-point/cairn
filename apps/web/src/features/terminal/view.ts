@@ -102,7 +102,7 @@ export function TerminalPaneContent({
     "div",
     {
       className: [
-        "relative grid h-full min-h-0",
+        "relative grid h-full min-h-0 grid-cols-[minmax(0,1fr)]",
         keyRow === undefined ? "grid-rows-[auto_minmax(0,1fr)]" : "grid-rows-[auto_minmax(0,1fr)_auto]",
         epochReason === undefined ? "" : "gap-1",
       ].join(" ").trim(),

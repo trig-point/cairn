@@ -946,68 +946,103 @@ void test("a touch screen has the key row, and the page fits above the on-screen
   await page.close();
 });
 
-void test("the key bar stays above an open keyboard, on both pages and both Fold screens", async () => {
-  const screens = LAYOUT_VIEWPORTS.filter((screen) => screen.name === "phone-412x915" || screen.name === "inner-portrait-984x1092");
-  assert.equal(screens.length, 2);
-  const lines = `${Array.from({ length: 23 }, (_, row) => `row ${String(row)}`).join("\r\n")}\r\nlast-line`;
-  for (const { width, height } of screens) {
-    for (const path of ["/terminals/one", "/agents/session-invoice-retry"]) {
-      const page = await mountTerminalPage(undefined, { path, touch: true, viewport: { width, height } });
-      if (path === "/terminals/one") await page.evaluate((row) => window.terminalPage.list(row), ROW);
-      else await page.getByRole("tab", { name: "Terminal" }).click();
-      if (path === "/terminals/one") await answerAttach(page, 1, lines, 40, 24);
-      else {
-        const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
-        await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
-          epochReason: "resubscribe", geometry, data: Buffer.from(lines).toString("base64") });
-      }
-      await page.getByText("last-line").first().waitFor();
-      await page.locator(".xterm-helper-textarea").focus();
-      // The shell's own bottom strip stands under the page on the wider screen.
-      // An agent takes no blank paste; the first return below would be counted after it.
-      if (path !== "/terminals/one") {
-        await paste(page, " \n");
-        await page.locator('[data-terminal-key="enter"]').tap();
-        await nthSent(page, "agent.keys", 1);
-        assert.equal((await sentOf(page, "agent.paste")).length, 0);
-      }
-      const rest = await page.locator("[data-terminal-key-row]").evaluate((bar) => bar.getBoundingClientRect().bottom);
-      for (const windowShrinks of [false, true]) {
-        const visible = height - 420;
-        const resizes = (await sentOf(page, "pane.resize")).length;
-        const returns = () => page.evaluate(() => window.terminalPage.sent.filter((message) => JSON.stringify(message).includes('"\\r"')).length);
-        const sentReturns = await returns();
-        const shrink = async (to: number) => {
-          if (windowShrinks) await page.setViewportSize({ width, height: to });
-          else await page.evaluate((shown) => {
-            Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => shown });
-            window.visualViewport?.dispatchEvent(new Event("resize"));
-          }, to);
-        };
-        const barBottom = (at: number) => page.waitForFunction((edge) => Math.abs(
-          (document.querySelector("[data-terminal-key-row]")?.getBoundingClientRect().bottom ?? 0) - edge) <= 1, at);
-        await shrink(visible);
-        await barBottom(visible);
-        await page.waitForFunction(() => {
-          const bar = document.querySelector("[data-terminal-key-row]")?.getBoundingClientRect();
-          const line = [...document.querySelectorAll(".xterm-rows > div")].findLast((row) => row.textContent?.includes("last-line"))
-            ?.getBoundingClientRect();
-          return bar !== undefined && line !== undefined && line.bottom <= bar.top + 1 && line.top >= 0;
-        });
-        const enter = page.locator('[data-terminal-key="enter"]');
-        const box = await enter.boundingBox();
-        assert.ok(box !== null && box.x >= 0 && box.x + box.width <= width && box.y + box.height <= visible + 1);
-        await enter.tap();
-        await page.waitForFunction((count) => window.terminalPage.sent
-          .filter((message) => JSON.stringify(message).includes('"\\r"')).length === count, sentReturns + 1);
-        assert.equal(await page.locator(".xterm-helper-textarea").evaluate((field) => field === document.activeElement), true);
-        assert.equal((await sentOf(page, "pane.resize")).length, resizes, `${path} ${String(width)}`);
-        await shrink(height);
-        await barBottom(rest);
-      }
-      await page.close();
-    }
+const KEY_BAR_LINES = `${Array.from({ length: 23 }, (_, row) => `row ${String(row)}`).join("\r\n")}\r\nlast-line`;
+
+/** What the page measures, for a failure to say where the bar and the last line stand. */
+const keyBarReading = (page: Page) => page.evaluate(() => {
+  const box = (element: Element | null | undefined) => {
+    const rect = element?.getBoundingClientRect();
+    return rect === undefined ? null : { top: rect.top, bottom: rect.bottom, height: rect.height };
+  };
+  const rows = [...document.querySelectorAll(".xterm-rows > div")];
+  const scroller = document.querySelector("[data-soft-keyboard] > div");
+  return {
+    window: window.innerHeight,
+    bar: box(document.querySelector("[data-terminal-key-row]")),
+    line: box(rows.findLast((row) => row.textContent?.includes("last-line"))),
+    row: box(rows[0])?.height,
+    cursor: box(document.querySelector(".xterm-helper-textarea")),
+    scroller: box(scroller),
+    scrollTop: scroller?.scrollTop,
+    pane: box(scroller?.firstElementChild),
+  };
+});
+
+/** Opens the keyboard over one page both ways, taps Enter under it, and closes it again. */
+async function assertKeyBarAboveKeyboard(path: string, screenName: string): Promise<void> {
+  const screen = LAYOUT_VIEWPORTS.find((candidate) => candidate.name === screenName);
+  assert.ok(screen !== undefined, screenName);
+  const { width, height } = screen;
+  const page = await mountTerminalPage(undefined, { path, touch: true, viewport: { width, height } });
+  const agent = path !== "/terminals/one";
+  if (agent) {
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
+    await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
+      epochReason: "resubscribe", geometry, data: Buffer.from(KEY_BAR_LINES).toString("base64") });
+    await page.getByText("last-line").first().waitFor();
+  } else {
+    await page.evaluate((row) => window.terminalPage.list(row), ROW);
+    await answerAttach(page, 1, KEY_BAR_LINES, 40, 24);
   }
+  await page.locator(".xterm-helper-textarea").focus();
+  // An agent takes no blank paste; the first return below would be counted after it.
+  if (agent) {
+    await paste(page, " \n");
+    await page.locator('[data-terminal-key="enter"]').tap();
+    await nthSent(page, "agent.keys", 1);
+    assert.equal((await sentOf(page, "agent.paste")).length, 0);
+  }
+  // The shell's own bottom strip stands under the page on the wider screen.
+  const rest = await page.locator("[data-terminal-key-row]").evaluate((bar) => bar.getBoundingClientRect().bottom);
+  const visible = height - 420;
+  const barBottom = (at: number) => page.waitForFunction((edge) => Math.abs(
+    (document.querySelector("[data-terminal-key-row]")?.getBoundingClientRect().bottom ?? 0) - edge) <= 1, at);
+  const openAndClose = async (kind: "visual viewport" | "window"): Promise<void> => {
+    const where = `${path} ${screenName}, ${kind} shrinks`;
+    const shrink = async (to: number) => {
+      if (kind === "window") await page.setViewportSize({ width, height: to });
+      else await page.evaluate((shown) => {
+        Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => shown });
+        window.visualViewport?.dispatchEvent(new Event("resize"));
+      }, to);
+    };
+    const resizes = (await sentOf(page, "pane.resize")).length;
+    const returns = () => page.evaluate(() => window.terminalPage.sent.filter((message) => JSON.stringify(message).includes('"\\r"')).length);
+    const sentReturns = await returns();
+    await shrink(visible);
+    try {
+      await barBottom(visible);
+      await page.waitForFunction(() => {
+        const bar = document.querySelector("[data-terminal-key-row]")?.getBoundingClientRect();
+        const line = [...document.querySelectorAll(".xterm-rows > div")].findLast((row) => row.textContent?.includes("last-line"))
+          ?.getBoundingClientRect();
+        return bar !== undefined && line !== undefined && line.bottom <= bar.top + 1 && line.top >= 0;
+      });
+    } catch (error) {
+      throw new Error(`${where}: ${JSON.stringify(await keyBarReading(page))}`, { cause: error });
+    }
+    const enter = page.locator('[data-terminal-key="enter"]');
+    const box = await enter.boundingBox();
+    assert.ok(box !== null && box.x >= 0 && box.x + box.width <= width && box.y + box.height <= visible + 1, where);
+    await enter.tap();
+    await page.waitForFunction((count) => window.terminalPage.sent
+      .filter((message) => JSON.stringify(message).includes('"\\r"')).length === count, sentReturns + 1);
+    assert.equal(await page.locator(".xterm-helper-textarea").evaluate((field) => field === document.activeElement), true, where);
+    assert.equal((await sentOf(page, "pane.resize")).length, resizes, where);
+    await shrink(height);
+    await barBottom(rest);
+  };
+  await openAndClose("visual viewport");
+  await openAndClose("window");
+  await page.close();
+}
+
+void test("the key bar stays above an open keyboard, on both pages and both Fold screens", async () => {
+  await assertKeyBarAboveKeyboard("/terminals/one", "phone-412x915");
+  await assertKeyBarAboveKeyboard("/agents/session-invoice-retry", "phone-412x915");
+  await assertKeyBarAboveKeyboard("/terminals/one", "inner-portrait-984x1092");
+  await assertKeyBarAboveKeyboard("/agents/session-invoice-retry", "inner-portrait-984x1092");
 });
 
 void test("the kill dialog names no terminal while the only other terminal is still opening", async () => {
