@@ -72,7 +72,7 @@ type Attributes = ComponentProps<"a">;
 export function AgentLink({ source, name, attributes, children }: { source: TicketFactsSource; name: string; attributes: Attributes; children: ReactNode }): ReactNode {
   const agent = useContext(LinkableAgentsContext).get(name);
   if (agent === undefined) return children;
-  return <HoverLink attributes={{ ...attributes, href: agent.href, target: undefined }} href={agent.href} key={agent.href} opens={agent} source={source} subject={{ kind: AGENT_KIND, reference: name, live: agentContent(agent) }}>{children}</HoverLink>;
+  return <HoverLink attributes={{ ...attributes, href: agent.href, target: undefined }} href={agent.href} key={name} opens={agent} source={source} subject={{ kind: AGENT_KIND, reference: name, live: agentContent(agent) }}>{children}</HoverLink>;
 }
 
 /**
@@ -102,7 +102,7 @@ function HoverLink({ source, subject, href, attributes, children, opens }: Omit<
     });
   };
   const { open, trigger, content, restoringFocus, show, scheduleOpen, cancelTimers, cancelPendingOpen, move, out, contentProps } =
-    useHoverPopover<HTMLAnchorElement>({ clock: source.clock, onOpen: lookUp });
+    useHoverPopover<HTMLAnchorElement>({ clock: source.clock, onOpen: lookUp, address: href });
 
   // A plain click stays in the app; one with a modifier or another button is the browser's.
   const openInApp = opens === undefined ? undefined : (event: MouseEvent): void => {

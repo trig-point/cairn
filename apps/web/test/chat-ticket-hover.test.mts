@@ -762,6 +762,26 @@ void test("an open box never moves to another agent when a name before it leaves
   assert.equal(await agentLink(page).getAttribute("href"), cleared);
 }, "Ask lane-7 and then lane-8.", undefined, [BUILDER, SECOND]));
 
+void test("when an agent is cleared, its open box closes and the keyboard focus is on its name", () => mount(async (page) => {
+  const cleared = "/agents/session-lane-7-cleared?node=studio";
+  const clearedOnce = async (href: string): Promise<void> => {
+    await setAgents(page, [{ ...BUILDER, href }]);
+    await page.locator("[role=dialog]").waitFor({ state: "detached" });
+    assert.equal(await agentLink(page).evaluate((link) => link === document.activeElement), true, href);
+    assert.equal(await agentLink(page).getAttribute("href"), href);
+    await advance(page, 250);
+    assert.equal(await page.locator("[role=dialog]").count(), 0, "the returned focus opens nothing");
+  };
+  await page.locator('[data-test-control="before"]').focus();
+  await page.keyboard.press("Tab");
+  await advance(page, 250);
+  await agentBox(page).waitFor();
+  await clearedOnce(cleared);
+  await agentLink(page).tap();
+  await page.locator("[data-agent-popover] [data-hover-link]").focus();
+  await clearedOnce(BUILDER.href);
+}, AGENT_MESSAGE, undefined, [BUILDER]));
+
 const AROUND_NAMES = [
   "Ask lane-7, or `lane-7`, about it.",
   "Not xlane-7, lane-70, lane-7-old, Lane-7, src/lane-7, lane-7.md or https://localhost/lane-7",
