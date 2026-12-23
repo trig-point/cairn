@@ -112,8 +112,19 @@ Before Gemini is turned on, the host and every member run the current release. O
 
 Before Migration M, every live Gemini probe runs in an isolated harness with its own container name, throwaway volume, ephemeral loopback port and temporary state. Keep it away from the live install, relay config, and TeamClaude and codex-lb containers.
 
+### 7. Other OpenAI-compatible endpoints live in the Gemini balancer
+
+CAI-6618 ran CLIProxyAPI v8.1.23, the pinned version, on Dec 23, 2026: the program alone, not its container image, against stand-in endpoints. It served such an endpoint with the endpoint's own key, for callers of the chat completions, responses and messages APIs. It passes all three on as chat completions. Antigravity's Gemini API was not tried with an endpoint. So Cairn builds no key store or forwarder of its own for them.
+
+An endpoint's key is entered and replaced only with the 9.4 command on the gateway machine, like a Gemini key. Settings lists, renames, turns off and removes endpoints; none of these requests carries a key. Entering a key in Settings waits for the separate secrets design, as in decisions 1 and 5.
+
+Each endpoint has a unique prefix, and the setting `force-model-prefix` under `routing` is on. Without both, two providers that offer the same model name take each other's requests, and a failed Gemini request falls through to an endpoint. With the setting on, a Gemini model name without a prefix uses only keys that have none. Cairn changes the list only as a whole and with `If-Match`. A change that carries no key, from Settings or from Gemini's own key commands, leaves every endpoint and its stored key as they are. The management API returns stored keys in plain text, so the gateway removes them before the list leaves the machine. A machine's client key reaches every endpoint; the balancer cannot limit it. Taking Gemini out of the gateway deletes the balancer's volume, and every endpoint with its key goes with it.
+
+The program also makes two network calls of its own at every start, to the npm registry and to a Google Cloud Run address, even with its panel off. That happens with Gemini alone too, so the question to the operator in 4.45 names them.
+
 ## Open decisions
 
+- **Paid Claude and OpenAI keys.** The operator decides whether they are wanted. The Gemini balancer can hold them. Like the Gemini keys, they would then be in plain text in its config on the gateway machine, which decision 5 avoids for TeamClaude. Every machine's client key could also use them, because the balancer cannot limit a client key. The other way is the key store of 2.3 and 2.6. In both cases a lane asks for a paid key by name, and it never takes over silently for a subscription.
 - **Muse gateway authentication.** The operator must choose between plan sign-in through the gateway and an API key held by the gateway. Leave the gateway route unavailable pending that choice. CAI-2684 is required for either managed route. Verify the chosen billing with a bounded installed-route run before offering it.
 - **TeamClaude account writes.** Recommend using upstream admin APIs for targeted re-login and removal. TeamClaude 1.1.33 and later sign one named account in again and refuse a different one (CAI-5013). CAI-5015 moves the gateway to it. Keep those actions unavailable until then.
 - **Yo as an account for lanes.** The operator must decide whether lanes may fall back to yo when the personal accounts are used up (CAI-4465). For now only the review service calls it.

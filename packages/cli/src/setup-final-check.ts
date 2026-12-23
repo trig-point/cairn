@@ -19,6 +19,8 @@ export interface SetupFinalOptions {
   /** The one machine to check; the whole fleet without it. */
   machine?: string;
   progress?: InstallProgress | false;
+  /** Keeps printing the elapsed time where there is no terminal, for a run nobody answers. */
+  heartbeat?: boolean;
   clock?: Pick<AdmissionClock, "now" | "schedule">;
 }
 /** Replaceable in tests; production reads and protects the real folder. */
@@ -87,7 +89,7 @@ export async function runSetupPlaneProbe(context: SetupContext<SetupCheckMachine
   let report: SetupPlaneReport | undefined;
   let failure: string | undefined;
   const progress = options.progress === false ? undefined : options.progress ?? bindInstallProgress();
-  const wait = <Result>(label: string, operation: () => Promise<Result>) => installWait({ progress, signal, heartbeat: options.machine !== undefined }, label, options.clock ?? admissionClock, operation);
+  const wait = <Result>(label: string, operation: () => Promise<Result>) => installWait({ progress, signal, heartbeat: options.heartbeat === true }, label, options.clock ?? admissionClock, operation);
   try {
     report = parseSetupPlaneReport(await wait("checking plane agents", () => runtime.plane(signal, options.machine)),
       options.machine === undefined ? [context.answers.nodeId, context.answers.destination.hostNodeId] : [options.machine]);

@@ -46,7 +46,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 
 - [x] 3.1 CAI-5352 When Claude's or Codex's corpus registration fails, the installer names the command, its exit code and the error
   - Covers CAI-4605.
-- [ ] 3.2 CAI-6639 On Windows, lane start and `cairn setup check` name a Claude that is not signed in or stands at its first-start screen
+- [x] 3.2 CAI-6639 On Windows, lane start and `cairn setup check` name a Claude that is not signed in or stands at its first-start screen
   - A new person waited 9 minutes in silence on Dec 22.
 - [x] 3.3 CAI-4986 `cairn setup check` can check one machine
   - A member's last step then starts no agents on other machines.
@@ -56,6 +56,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [ ] 3.7 CAI-6740 `cairn setup check` runs on a host that is updated by the deploy
   - Seen on Dec 23: the check refuses there, because only a full setup writes the record it asks for.
   - Ticked after the check has run on the live host.
+- [ ] 3.8 CAI-6760 `cairn setup check` says no agent was started when a start was refused, and shows its progress with `--machine-only`
 
 ## 4. The install pages
 
@@ -183,6 +184,7 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "3.5", "ticket": "CAI-4589", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.6", "ticket": "CAI-6705", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
     { "task": "3.7", "ticket": "CAI-6740", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.8", "ticket": "CAI-6760", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6638", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-4021", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-5245", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },

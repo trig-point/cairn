@@ -623,7 +623,23 @@ void test("pre-start refusals close the empty pane and return their own error", 
     else assert.match(actualMessage, message, code);
     assert.equal(harness.dispatcher.actions.at(-1), "pane.close", code);
     assert.equal(harness.dispatcher.actions.includes("pane.occupancy"), false, code);
+    const named = !["invalid-payload", "bypass-not-allowed", "bypass-unrecorded", "gateway-unreachable"].includes(code);
+    assert.equal(response.type === "error" ? response.daemonCode : undefined, named ? code : undefined, code);
   }
+});
+
+void test("a refused start whose pane did not close carries no refusal code", async () => {
+  const harness = spawnHarness();
+  harness.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "claude-signed-out" } });
+  harness.dispatcher.queue("pane.close", { outcome: "refused", reason: { code: "daemon-refused" } });
+  const handler = new SpawnHandler({ machines: { isConnected: () => true }, port: harness.port,
+    directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, parentRoster: () => [{ nodeId: SPAWN_NODE_ID, agentId: "parent-agent",
+      name: "parent-orch", parentAgentId: null, role: "orchestrator" }],
+    startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+  const response = await handler.handleClientMessage(spawnMessage(), SPAWN_REQUESTER);
+  assert.equal(response.type, "error");
+  assert.match(response.message, /not signed in.*left open|not signed in.*pane/u);
+  assert.equal(response.daemonCode, undefined);
 });
 
 void test("a launch precondition refusal closes the reserved pane", async () => {

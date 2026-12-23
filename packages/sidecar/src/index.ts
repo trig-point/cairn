@@ -11,6 +11,7 @@ export {
   type ConnectorUplinkServerOptions,
   type MachineCredentialVerifier,
 } from "./connector-uplink/index.ts";
+export { AGENT_CLI_START_REFUSAL_CODES } from "./spawn/start-refusal-codes.ts";
 export {
   attachPane,
   PaneBaselineTimeoutError,
