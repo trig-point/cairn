@@ -829,17 +829,11 @@ async function provisionTeamClaude(inputs: ModelGatewayResourceInputs, preflight
 }
 
 async function enableTeamClaudeQuotaProbe(inputs: ModelGatewayResourceInputs, loginContainerId: string): Promise<void> {
-  const clock = inputs.clock ?? admissionClock;
-  try {
-    const result = await installWait(inputs, "turning on Claude usage refresh", clock,
-      () => withinGatewayReadiness(clock, clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS,
-        signal => inputs.adapter.run(["exec", "--user", "1000:1000", loginContainerId,
-          "node", "-e", TEAMCLAUDE_QUOTA_PROBE_SCRIPT], "discard", signal), true, inputs.signal));
-    if (result.exitCode === 0) return;
-  } catch {
-    inputs.signal?.throwIfAborted();
-  }
-  inputs.print("Idle Claude accounts won't refresh their usage.");
+  const problem = await installWait(inputs, "turning on Claude usage refresh", inputs.clock ?? admissionClock,
+    () => runDiscardingOutput(inputs.adapter, ["exec", "--user", "1000:1000", loginContainerId,
+      "node", "-e", TEAMCLAUDE_QUOTA_PROBE_SCRIPT], inputs.signal));
+  inputs.signal?.throwIfAborted();
+  if (problem !== undefined) inputs.print("Idle Claude accounts won't refresh their usage.");
 }
 
 function confirmCompanySetup(inputs: ModelGatewayResourceInputs): Promise<boolean> | boolean {
