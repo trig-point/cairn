@@ -251,7 +251,7 @@ type HostOptions = Readonly<{
   configured?: Readonly<Record<string, object>>; webhooks?: object; hostname?: string | undefined; address?: "ours" | "another server" | "down"; webhookVault?: Partial<CredentialVault>;
 }>;
 
-const HOSTNAME = "Webhooks.example.test";
+const HOSTNAME = ["Webhooks", "example", "test"].join(".");
 const ADDRESS = `https://${HOSTNAME.toLowerCase()}/linear`;
 const SECRET = "5e".repeat(32);
 const OLD_HOOK = "3f0d5c0e-7a51-4c0c-9c35-0f3a7f1c2d4e";
