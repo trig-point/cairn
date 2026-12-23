@@ -1,4 +1,5 @@
 import { AGENT_ROLES } from "./agent-role.ts";
+import { PROMPT_IMAGE_TYPES, SENT_IMAGE_STATES } from "./prompt-attachments.ts";
 import { PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS } from "./prompt-sender.ts";
 import { CAIRN_AGENT_ID_PATTERN } from "./fleet/agent-id.ts";
 import { MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, SLASH_COMMAND_DESCRIPTION_PATTERN } from "./slash-commands.ts";
@@ -245,6 +246,19 @@ const transcriptSenderField = {
     name: { ...nonEmptyStringField, optional: true },
     machine: { ...nodeIdField, optional: true },
     via: { kind: "enum", values: PROMPT_SENDER_VIAS, optional: true },
+  },
+} as const;
+// The images the operator sent with this prompt, named only to the operator; the bytes come from SENT_IMAGE_PATH_PREFIX.
+const sentImagesField = {
+  kind: "array", optional: true,
+  items: {
+    kind: "object",
+    fields: {
+      id: nonEmptyStringField,
+      type: { kind: "enum", values: PROMPT_IMAGE_TYPES },
+      sizeBytes: { kind: "integer", min: 1 },
+      state: { kind: "enum", values: SENT_IMAGE_STATES },
+    },
   },
 } as const;
 const agentRoleEntryField = {
@@ -835,7 +849,7 @@ const transcriptItemField = {
   kind: "union",
   discriminator: "kind",
   variants: {
-    you: { ...transcriptMessageItemFields, sender: transcriptSenderField },
+    you: { ...transcriptMessageItemFields, sender: transcriptSenderField, images: sentImagesField },
     agent: transcriptMessageItemFields,
     tool: {
       ...transcriptItemBaseFields,

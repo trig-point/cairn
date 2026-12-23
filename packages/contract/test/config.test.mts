@@ -744,6 +744,13 @@ void test("sidecar config rejects multiline, empty and padded director copy crew
   assert.deepEqual(result.error?.issues.map(issue => issue.path), [0, 1, 2, 3, 4, 5].map(index => ["sidecar", "directorCopyCrews", index]));
 });
 
+void test("sidecar config takes the machines whose sent images are not kept, and refuses a blank or misspelled entry", () => {
+  const config = validConfigInput();
+  const parse = (sentImages: unknown) => configSchema.safeParse({ ...config, sidecar: { ...config.sidecar, sentImages } });
+  assert.deepEqual(parse({ notKeptOn: ["laptop-a"] }).data?.sidecar.sentImages, { notKeptOn: ["laptop-a"] });
+  for (const invalid of [{ notKeptOn: [" "] }, { notKeptOn: "laptop-a" }, { notKeptFor: ["laptop-a"] }, {}]) assert.equal(parse(invalid).success, false, JSON.stringify(invalid));
+});
+
 void test("sidecar config accepts only boolean auto-close switches", () => {
   const config = validConfigInput();
   const parse = (laneAutoClose: unknown) => configSchema.safeParse({ ...config, sidecar: { ...config.sidecar, laneAutoClose } });

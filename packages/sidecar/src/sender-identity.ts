@@ -7,7 +7,7 @@ import {
   isAgentRole, parsePromptSenderHeaders, realAgentName, resolveFleetParentRef, resolveRelativeAgentSender, stableAgentRef,
   type AgentParentLink, type AgentRole, type AgentRolesSnapshotMessage, type FleetGroupableAgent,
   type FleetResolvableAgent, type PromptSender, type PromptSenderHeader, type PromptSenderRef, type PromptSenderVia,
-  type TranscriptPageMessage, type TranscriptReadMessage,
+  type SentImage, type TranscriptPageMessage, type TranscriptReadMessage,
 } from "@cairn/contract";
 import { isLiveOperator } from "./access/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
@@ -20,7 +20,10 @@ export type AgentRoleEntry = AgentRolesSnapshotMessage["entries"][number];
 export type TranscriptPageItem = TranscriptPageMessage["items"][number];
 export type TranscriptPageDirection = TranscriptReadMessage["direction"];
 type YouItem = Extract<TranscriptPageItem, { kind: "you" }>;
-type VerifiedHeader = Readonly<{ header: PromptSenderHeader; senderJson: string }>;
+type VerifiedHeader = Readonly<{ header: PromptSenderHeader; senderJson: string; images: readonly SentImage[] }>;
+/** One image of a delivery, numbered from 1 in the order it was sent. */
+export type SentImageRow = Readonly<{ number: number }> & Omit<SentImage, "id">;
+export type KeptDelivery = Readonly<{ deliveryId: string; sizeBytes: number }>;
 export type SenderIdentityStoreOptions = Readonly<{
   path: string; readDesignatedDirector?: (() => DirectorDesignation | null) | undefined;
   nowMs?: (() => number) | undefined; mintDeliveryId?: (() => string) | undefined;
@@ -65,7 +68,8 @@ function openDatabase(path: string): DatabaseSync {
       "PRAGMA journal_mode = WAL;"
       + "CREATE TABLE IF NOT EXISTS agent_roles (ref_key TEXT PRIMARY KEY, ref_json TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('director', 'orchestrator', 'lane')), updated_at TEXT NOT NULL);"
       + "CREATE TABLE IF NOT EXISTS prompt_deliveries (delivery_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, session_id TEXT NOT NULL, sender_json TEXT NOT NULL, recorded_at INTEGER NOT NULL);"
-      + "CREATE INDEX IF NOT EXISTS prompt_deliveries_recorded_at ON prompt_deliveries (recorded_at);",
+      + "CREATE INDEX IF NOT EXISTS prompt_deliveries_recorded_at ON prompt_deliveries (recorded_at);"
+      + "CREATE TABLE IF NOT EXISTS sent_images (delivery_id TEXT NOT NULL, number INTEGER NOT NULL, type TEXT NOT NULL, size_bytes INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('kept', 'gone', 'not-kept')), PRIMARY KEY (delivery_id, number));",
     );
     return db;
   } catch (error) {
@@ -74,10 +78,23 @@ function openDatabase(path: string): DatabaseSync {
   }
 }
 
+export const sentImageId = (deliveryId: string, number: number): string => `${deliveryId}-${String(number)}`;
+
+function inTransaction(db: DatabaseSync, write: () => void): void {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    write();
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 /** One item per verified send when their senders differ, else one item without its verified lines. */
 function attributedPieces(item: YouItem, verified: readonly VerifiedHeader[]): YouItem[] {
   const split = new Set(verified.map(entry => entry.senderJson)).size > 1;
-  const pieces = (split ? verified : verified.slice(0, 1)).map<YouItem>(({ header, senderJson }, index) => {
+  const pieces = (split ? verified : verified.slice(0, 1)).map<YouItem>(({ header, senderJson, images: ownImages }, index) => {
     const nextStart = split ? verified[index + 1]?.header.start : undefined;
     let body = item.text.slice(header.end, nextStart);
     if (nextStart !== undefined) body = body.replace(/\r?\n$/u, "");
@@ -91,7 +108,9 @@ function attributedPieces(item: YouItem, verified: readonly VerifiedHeader[]): Y
     const { imagePrefix } = header;
     const text = body.length > 0 || (!split && imagePrefix.endsWith("\n")) ? `${imagePrefix}${body}` : imagePrefix.trimEnd();
     const itemId = index === 0 ? item.itemId : `${item.itemId}#${header.deliveryId}`;
-    return { ...item, itemId, text, clip: { clipped: false }, sender: JSON.parse(senderJson) as PromptSender };
+    const images = split ? ownImages : verified.flatMap(entry => entry.images);
+    return { ...item, itemId, text, clip: { clipped: false }, sender: JSON.parse(senderJson) as PromptSender,
+      ...(images.length === 0 ? {} : { images: [...images] }) };
   });
   const last = pieces.at(-1);
   const { clipped, shownBytes, totalBytes } = item.clip;
@@ -234,14 +253,21 @@ export class SenderIdentityStore {
     }
   }
 
-  public recordDelivery(record: Readonly<{ deliveryId: string; nodeId: string; sessionId: string; sender: PromptSender }>): boolean {
+  public recordDelivery(record: Readonly<{ deliveryId: string; nodeId: string; sessionId: string; sender: PromptSender; images?: readonly SentImageRow[] | undefined }>): boolean {
     if (this.#closed) return false;
     try {
       const db = this.#store();
       const recordedAt = this.#nowMs();
-      db.prepare("INSERT OR REPLACE INTO prompt_deliveries (delivery_id, node_id, session_id, sender_json, recorded_at) VALUES (?, ?, ?, ?, ?)")
-        .run(record.deliveryId, record.nodeId, record.sessionId, JSON.stringify(record.sender), recordedAt);
-      db.prepare("DELETE FROM prompt_deliveries WHERE recorded_at < ?").run(recordedAt - DELIVERY_RETENTION_MS);
+      inTransaction(db, () => {
+        db.prepare("INSERT OR REPLACE INTO prompt_deliveries (delivery_id, node_id, session_id, sender_json, recorded_at) VALUES (?, ?, ?, ?, ?)")
+          .run(record.deliveryId, record.nodeId, record.sessionId, JSON.stringify(record.sender), recordedAt);
+        const addImage = db.prepare("INSERT INTO sent_images (delivery_id, number, type, size_bytes, state) VALUES (?, ?, ?, ?, ?)");
+        for (const image of record.images ?? []) addImage.run(record.deliveryId, image.number, image.type, image.sizeBytes, image.state);
+        // A record outlives the limit while its images are kept, or removed to make room, which the page must still report.
+        const expired = recordedAt - DELIVERY_RETENTION_MS;
+        db.prepare("DELETE FROM sent_images WHERE state = 'not-kept' AND delivery_id IN (SELECT delivery_id FROM prompt_deliveries WHERE recorded_at < ?)").run(expired);
+        db.prepare("DELETE FROM prompt_deliveries WHERE recorded_at < ? AND delivery_id NOT IN (SELECT delivery_id FROM sent_images)").run(expired);
+      });
       this.#loggedFailure = false;
       return true;
     } catch (error: unknown) {
@@ -253,14 +279,35 @@ export class SenderIdentityStore {
   public deleteDelivery(deliveryId: string): void {
     if (this.#closed) return;
     try {
-      this.#store().prepare("DELETE FROM prompt_deliveries WHERE delivery_id = ?").run(deliveryId);
+      const db = this.#store();
+      inTransaction(db, () => {
+        db.prepare("DELETE FROM sent_images WHERE delivery_id = ?").run(deliveryId);
+        db.prepare("DELETE FROM prompt_deliveries WHERE delivery_id = ?").run(deliveryId);
+      });
     } catch (error: unknown) {
       this.#logStoreFailure("delete prompt delivery", error);
     }
   }
 
+  /** Deliveries with kept images, the oldest first. */
+  public keptDeliveries(): KeptDelivery[] {
+    return this.#store().prepare("SELECT delivery_id, SUM(size_bytes) AS size_bytes FROM sent_images JOIN prompt_deliveries USING (delivery_id) "
+      + "WHERE state = 'kept' GROUP BY delivery_id ORDER BY MIN(prompt_deliveries.rowid)").all()
+      .map(row => ({ deliveryId: String(row.delivery_id), sizeBytes: Number(row.size_bytes) }));
+  }
+
+  public markImagesGone(deliveryId: string): void {
+    this.#store().prepare("UPDATE sent_images SET state = 'gone' WHERE delivery_id = ? AND state = 'kept'").run(deliveryId);
+  }
+
+  #imagesOf(deliveryId: string): SentImage[] {
+    return this.#store().prepare("SELECT number, type, size_bytes, state FROM sent_images WHERE delivery_id = ? ORDER BY number").all(deliveryId)
+      .map(row => ({ id: sentImageId(deliveryId, Number(row.number)), type: row.type as SentImage["type"], sizeBytes: Number(row.size_bytes), state: row.state as SentImage["state"] }));
+  }
+
+  /** `namesImages` is true only for a live operator; any other reader's page never says that images were sent. */
   public annotateTranscriptItems(
-    nodeId: string, sessionId: string, items: readonly TranscriptPageItem[], direction: TranscriptPageDirection,
+    nodeId: string, sessionId: string, items: readonly TranscriptPageItem[], direction: TranscriptPageDirection, namesImages = false,
   ): TranscriptPageItem[] {
     if (this.#closed) return [...items];
     try {
@@ -277,7 +324,7 @@ export class SenderIdentityStore {
           const cut = item.clip.clipped && header.end === item.text.length && !item.text.endsWith("\n");
           const row = cut ? undefined : lookup.get(header.deliveryId, nodeId, sessionId);
           if (typeof row?.sender_json === "string" && Number(row.inserted) > lastInserted) {
-            verified.push({ header, senderJson: row.sender_json });
+            verified.push({ header, senderJson: row.sender_json, images: namesImages ? this.#imagesOf(header.deliveryId) : [] });
             lastInserted = Number(row.inserted);
           }
           if (verified.length === 0) return [item];

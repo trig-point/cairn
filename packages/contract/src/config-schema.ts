@@ -471,6 +471,8 @@ export const configSchemaForHome = (home?: string) => zod
           .refine((crew) => crew.trim().length > 0, { abort: true, params: { rule: "Crew name must not be empty" } })
           .refine((crew) => crew === crew.trim(), { abort: true, params: { rule: "Use one line without leading or trailing whitespace" } })
           .regex(new RegExp(askLabelField.pattern, "u"))).optional(),
+        // Node IDs of the machines whose sent images the host never keeps.
+        sentImages: zod.object({ notKeptOn: zod.array(zod.string().trim().min(1)) }).strict().optional(),
         // Omitted on machines without a web build; HTTP then names the missing configuration.
         webBuildDirectory: zod.string().min(1).optional(),
         // Absent on a sidecar that is not behind Cloudflare Access, which verifies no assertion and

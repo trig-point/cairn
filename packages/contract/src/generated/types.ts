@@ -2171,6 +2171,12 @@ export type TranscriptPageMessage = {
       machine?: string | undefined;
       via?: "web" | "ask" | undefined;
     } | undefined;
+    images?: Array<{
+      id: string;
+      type: "png" | "jpeg";
+      sizeBytes: number;
+      state: "kept" | "gone" | "not-kept";
+    }> | undefined;
   } | {
     kind: "agent";
     itemId: string;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -361,4 +361,79 @@ void test("an empty image prompt in the middle of a turn keeps its image", { tim
   const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: AUTOMATION, [SEND_THREE]: ASK });
   assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\none\n${stamp(SEND_TWO)}\n[Image #2]\n${stamp(SEND_THREE)}\nthree`),
     [["one", OPERATOR], ["[Image #2]", AUTOMATION], ["three", ASK]]);
+});
+
+/** Records one operator send with this many kept images. */
+const sendImages = (store: SenderIdentityStore, deliveryId: string, count: number, sender: PromptSender = OPERATOR) => assert.equal(store.recordDelivery({
+  deliveryId, nodeId: "worker-a", sessionId: "session-neon", sender,
+  images: Array.from({ length: count }, (_, position) => ({ number: position + 1, type: "png", sizeBytes: 9, state: "kept" })),
+}), true);
+/** Each returned item's image IDs, for a live operator. */
+const imageIds = (store: SenderIdentityStore, item: TranscriptPageMessage["items"][number]) =>
+  store.annotateTranscriptItems("worker-a", "session-neon", [item], "after", true).map(row => row.kind === "you" ? row.images?.map(image => image.id) : null);
+
+void test("recorded Claude, Codex and Antigravity image prompts name their images", { timeout: ceiling }, async (context) => {
+  type Recorded = Readonly<{ content: readonly Readonly<{ type: string; text?: string }>[] }>;
+  const fixture = JSON.parse(await readFile(new URL("../../../apps/web/test/fixtures/chat-echo-image-prompts.json", import.meta.url), "utf8")) as Readonly<{ claude: readonly Readonly<{ message: Recorded }>[]; codex: readonly Recorded[] }>;
+  const texts = [...fixture.claude.map(record => record.message), ...fixture.codex].map(record => record.content.map(block => block.text ?? "[image]").join("\n"));
+  // An Antigravity record on a Windows machine holds the text as it was typed.
+  texts.push("Fix chat view\n\nAttached image: C:\\shot.png");
+  assert.equal(texts.length, 5);
+  for (const text of texts) {
+    const count = text.split("Attached image:").length - 1;
+    const store = await deliveryStore(context, {});
+    sendImages(store, SEND_ONE, count);
+    // The captures predate the sender line, which each agent records after its own image tokens.
+    const stamped = text.replace(/^(?:\[Image #\d+\] ?)*/u, tokens => `${tokens}${stamp(SEND_ONE)}\n`);
+    assert.deepEqual(imageIds(store, turn(stamped)), [[`${SEND_ONE}-1`, `${SEND_ONE}-2`].slice(0, count)], text);
+  }
+});
+
+void test("each image is named on the message it was sent with, in split, merged, image-only, equal and clipped turns", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, {});
+  sendImages(store, SEND_ONE, 1);
+  sendImages(store, SEND_TWO, 2);
+  sendImages(store, SEND_THREE, 0, AUTOMATION);
+  sendImages(store, SEND_FOUR, 1);
+  const [one, two, four] = [[`${SEND_ONE}-1`], [`${SEND_TWO}-1`, `${SEND_TWO}-2`], [`${SEND_FOUR}-1`]] as const;
+  const path = "Attached image: /state/a.png";
+  const first = `${stamp(SEND_ONE)}\n${path}`;
+  for (const [name, item, expected] of [
+    ["merged turn of one sender, image only", turn(`${first}\n${stamp(SEND_TWO)}\n${path}\n${path}`), [[...one, ...two]]],
+    ["turn split by senders", turn(`${first}\n${stamp(SEND_THREE, "automation")}\nNotice.\n${stamp(SEND_FOUR)}\n${path}`), [one, undefined, four]],
+    ["first of two equal messages", turn(first), [one]],
+    ["second of two equal messages", turn(`${stamp(SEND_FOUR)}\n${path}`), [four]],
+    ["clipped before its path line", turn(`${stamp(SEND_TWO)}\nlong`, { clipped: true, shownBytes: 60, totalBytes: 90 }), [two]],
+  ] as const) assert.deepEqual(imageIds(store, item), expected, name);
+});
+
+void test("a record outlives 30 days while its image is kept or gone for room, and not when it was never kept", { timeout: ceiling }, async (context) => {
+  let nowMs = 1_000;
+  const store = await deliveryStore(context, {}, () => nowMs);
+  sendImages(store, SEND_ONE, 1);
+  sendImages(store, SEND_TWO, 1);
+  store.markImagesGone(SEND_TWO);
+  store.recordDelivery({ deliveryId: SEND_THREE, nodeId: "worker-a", sessionId: "session-neon", sender: OPERATOR, images: [{ number: 1, type: "png", sizeBytes: 9, state: "not-kept" }] });
+  nowMs += 31 * 24 * 60 * 60 * 1_000;
+  sendImages(store, SEND_FOUR, 0);
+  const states = [SEND_ONE, SEND_TWO, SEND_THREE].map(deliveryId => store.annotateTranscriptItems("worker-a", "session-neon", [turn(`${stamp(deliveryId)}\nx`)], "after", true)
+    .map(row => row.kind === "you" ? [row.sender?.kind, row.images?.[0]?.state] : null));
+  assert.deepEqual(states, [[["operator", "kept"]], [["operator", "gone"]], [[undefined, undefined]]]);
+});
+
+void test("only a live operator's history page names a sent image", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, {});
+  sendImages(store, SEND_ONE, 1);
+  const { authority } = recordingAuthority({ requestId: "tr", action: "transcript.read", outcome: "ok", cause: "reply", result: { items: [turn(`${stamp(SEND_ONE)}\nlook`)], cursor: "c1", reachedEnd: true } });
+  const reader = new SessionTranscriptReader({
+    authority, capabilitiesFor: () => ["transcript.read"], isConnectedFor: () => true, listsSession: () => true, departedSessionGraceMs: 60_000, callDeadlineMs: 5_000,
+    annotateItems: (nodeId, sessionId, list, direction, operator) => store.annotateTranscriptItems(nodeId, sessionId, list, direction, operator),
+  });
+  const imagesFor = async (connection: Partial<RouterHandlerContext>) => {
+    const page = await reader.read({ type: "transcript.read", requestId: "read", nodeId: "worker-a", sessionId: "session-neon", vendor: "claude", direction: "after", limit: 5 }, makeContext({ sent: [], ...connection }));
+    return page.type === "transcript.page" ? page.items.map(item => item.kind === "you" ? [item.text, item.images] : null) : page;
+  };
+  assert.deepEqual(await imagesFor({ operatorAuthenticated: true, inputOrigin: "operator" }), [["look", [{ id: `${SEND_ONE}-1`, type: "png", sizeBytes: 9, state: "kept" }]]]);
+  assert.deepEqual(await imagesFor({ laneNodeId: "worker-a", inputOrigin: "automation" }), [["look", undefined]]);
+  assert.deepEqual(await imagesFor({ operatorAccess: { expiresAt: 0 } as NonNullable<RouterHandlerContext["operatorAccess"]>, inputOrigin: "operator" }), [["look", undefined]]);
 });
