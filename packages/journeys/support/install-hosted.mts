@@ -72,17 +72,24 @@ export function hostAnswers(nodeId: string) {
     cloudflare: { domain, browserHostname: `browser.${domain}`, uplinkHostname: `uplink.${domain}`, allowedEmail: FIXTURE_EMAIL } } };
 }
 
-/** Kills the command's group and every descendant still linked to it, including those leading their own groups. */
-function stopTree(pid: number): void {
+/** Every process still linked under `pid`; a failed listing is logged and finds none. */
+function descendants(pid: number): number[] {
   const listing = spawnSync("/bin/ps", ["-axo", "pid=,ppid="], { encoding: "utf8", timeout: 3_000 });
-  if (listing.status !== 0) throw new Error("Process listing failed");
+  if (listing.status !== 0) { console.error(`Could not list the descendants of ${pid}`); return []; }
   const rows = listing.stdout.trim().split("\n").map(row => row.trim().split(/\s+/u).map(Number));
   const tree = new Set([pid]);
   for (let size = 0; size !== tree.size;) {
     size = tree.size;
     for (const [child, parent] of rows) if (tree.has(parent!)) tree.add(child!);
   }
-  for (const target of [-pid, ...tree]) {
+  return [...tree];
+}
+
+/** Ends the command's group, then descendants leading their own groups. */
+function stopTree(pid: number): void {
+  // Listed before the kill: once a parent dies, its children no longer link to it.
+  const found = descendants(pid);
+  for (const target of [-pid, ...found]) {
     try { process.kill(target, "SIGKILL"); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") console.error(`Could not stop process ${target}: ${String(error)}`); }
   }
@@ -95,8 +102,7 @@ export const run: Run = (program, args, { cwd, timeout, signal }) => new Promise
   const child = spawn(program, args, { cwd, stdio: ["ignore", "pipe", "pipe"], detached: group, windowsHide: true });
   const captured = captureCommandOutput(child.stdout, child.stderr);
   const stop = () => {
-    try { if (group && child.pid) stopTree(child.pid); else child.kill("SIGKILL"); }
-    catch (error) { console.error(`Could not stop ${program}'s descendants: ${String(error)}`); child.kill("SIGKILL"); }
+    if (group && child.pid) stopTree(child.pid); else child.kill("SIGKILL");
     // An orphan the tree walk cannot reach may still hold the pipes, which would keep "close" from firing.
     child.stdout.destroy(); child.stderr.destroy();
   };

@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 import { access, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { fetchPublished } from "../support/install-download.mts";
 import { ELEVATED_REFUSAL, STAGE_BODIES, STAGE_MINUTES, checkResult, followRedirects, hostAnswers, hostedMachine, plant, probeGui, refusedElevated, run, runStage, sidecarReady, stageDecision, type DriverStage, type PlanState } from "../support/install-hosted.mts";
@@ -146,19 +148,33 @@ void test("a command without its own limit gets no default one", async context =
   assert.equal(timeout.mock.callCount(), 0);
 });
 
-void test("a stage limit stops a descendant that leads its own process group", { skip: process.platform === "win32" }, async context => {
+/** Runs a parent that starts one long-lived child, hits the limit once the child exists, then waits for the child to be gone. */
+async function stopsChildAtLimit(context: TestContext, detached: boolean, beforeLimit = () => {}) {
   const marker = join(await temporary(context), "pid"), limit = new AbortController();
-  const parent = "const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });"
+  const parent = `const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: ${String(detached)}, stdio: 'ignore' });`
     + "require('node:fs').writeFileSync(process.argv[1], `${child.pid}\\n`); setInterval(() => {}, 1000);";
   const stopped = assert.rejects(run(process.execPath, ["-e", parent, marker], { signal: limit.signal }), /time limit/u);
   let written = "";
-  while (!written.endsWith("\n")) { written = await readFile(marker, "utf8").catch(() => ""); await nextTurn(); }
+  while (!written.endsWith("\n") && !context.signal.aborted) { written = await readFile(marker, "utf8").catch(() => ""); await nextTurn(); }
   const pid = Number(written);
   const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
   context.after(() => { if (alive()) process.kill(pid, "SIGKILL"); });
+  beforeLimit();
   limit.abort();
   await stopped;
-  while (alive()) await nextTurn();
+  while (alive() && !context.signal.aborted) await nextTurn();
+}
+
+void test("a stage limit stops a descendant that leads its own process group", { skip: process.platform === "win32" },
+  context => stopsChildAtLimit(context, true));
+
+void test("a stage limit still ends the process group when the process listing fails", { skip: process.platform === "win32" }, async context => {
+  const restore = () => { context.mock.restoreAll(); syncBuiltinESMExports(); };
+  context.after(restore);
+  await stopsChildAtLimit(context, false, () => {
+    context.mock.method(childProcess, "spawnSync", () => ({ status: null }));
+    syncBuiltinESMExports();
+  });
 });
 
 void test("the health poll ends at the stage limit", async () => {
