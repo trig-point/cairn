@@ -1,62 +1,61 @@
 import assert from "node:assert/strict";
-import { createElement, type ComponentType, type ReactNode } from "react";
-import test, { before } from "node:test";
+import test, { after, before } from "node:test";
+import { chromium, type Browser } from "playwright";
 
-import { renderToStaticMarkup } from "react-dom/server";
-
-import type { renderPreSessionAgentCenter } from "../src/app/pages/AgentPage.tsx";
-import { KillStateStore } from "../src/features/kill/state.ts";
+import type { FleetSnapshot } from "../src/shared/fleet/model.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
-import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
-type Center = (input: Record<string, unknown>) => ReturnType<typeof renderPreSessionAgentCenter>;
-let pageModule!: { renderPreSessionAgentCenter: Center };
-let killModule!: { KillProvider: ComponentType<{ value: unknown; children: ReactNode }> };
-
-before(async function setupStuckPageModules() {
-  [pageModule, killModule] = await loadWebSsrModules([
-    "/src/app/pages/AgentPage.tsx",
-    "/src/features/kill/hooks/useKillState.ts",
-  ]) as [typeof pageModule, typeof killModule];
-}, { timeout: WEB_TEST_HANG_CEILING_MS });
-
-function page(startingSeconds: number): string {
-  const nothing = (): void => undefined;
-  const kills = { store: new KillStateStore({ now: () => "2026-12-23T00:00:00.000Z" }), sendKill: () => false };
-  const center = pageModule.renderPreSessionAgentCenter({
-    agent: {
-      id: "term-claude", name: "claude-lane", machine: "orbit", parentId: null, sessionId: null,
-      paneId: "w1:p1", questionId: null, liveness: "starting", assignment: "waiting",
-      quietSeconds: null, asOf: null, feed: "live", occurrenceId: "occurrence-claude", startingSeconds,
-    },
-    kill: { canKill: true, busy: false, notice: null },
-    onKill: nothing,
-    normalKill: { record: undefined, owned: "none", request: nothing, confirm: nothing, cancel: nothing },
-    forget: { canForget: true, busy: false, notice: null },
-    onForget: nothing,
-    machineFeed: { machine: "orbit", feed: "live", since: null },
-    leaseState: { kind: "yours", epoch: 1, expiresAt: "2030-01-01T00:00:00.000Z" },
-    leaseTransport: { store: { ownerId: "operator" } },
-    sendTransport: {},
-    terminalPane: {
-      frameState: "live", droppedOutput: false, protocolError: null, notConnected: false, retry: nothing,
-      paneContent: createElement("pre", { "data-pane": "" }, "Do you trust this folder?"),
-      keyRow: createElement("div", { "data-key-row": "" }),
-    },
-    stopControl: { outcome: null, pendingCount: 0, refusalReason: undefined },
-    canAct: true,
-    occurrenceSendRecords: [],
-    phoneBack: { onBack: nothing, backCount: 0 },
-  });
-  return renderToStaticMarkup(createElement(killModule.KillProvider, { value: kills, children: center.element }));
+declare global {
+  interface Window { agePage: (startingSeconds: number) => void }
 }
 
-void test("a starting agent past 120 seconds keeps its terminal and keys, with Kill and Forget", () => {
-  const markup = page(300);
-  assert.match(markup, /data-pane="">Do you trust this folder\?/);
-  assert.match(markup, /data-key-row=""/);
-  assert.match(markup, /starting for 5m/);
-  assert.equal(markup.match(/>Kill</g)?.length, 1);
-  assert.match(markup, />Forget</);
-  assert.doesNotMatch(markup, /No terminal for this agent/);
+let browser!: Browser;
+before(async () => { browser = await chromium.launch({ headless: true }); }, { timeout: WEB_TEST_HANG_CEILING_MS });
+after(async () => { await browser.close(); });
+
+void test("a starting agent past 120 seconds keeps its terminal and draft, with one Kill and Forget", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  const page = await browser.newPage();
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    const load = (path: string) => import(/* @vite-ignore */ `${origin}${path}`);
+    const { createElement, createRoot, createPageStory, spawnedAgentWithoutSession: spawned, spawnedAgentWithoutSessionSnapshot } =
+      await load("/kill-confirmation-hook-harness.js") as Readonly<{
+        createElement: typeof import("react").createElement;
+        createRoot: typeof import("react-dom/client").createRoot;
+        createPageStory: typeof import("../src/app/pages/storySupport.tsx").createPageStory;
+        spawnedAgentWithoutSession: typeof import("../src/app/pages/storySupport.tsx").spawnedAgentWithoutSession;
+        spawnedAgentWithoutSessionSnapshot: typeof import("../src/app/pages/storySupport.tsx").spawnedAgentWithoutSessionSnapshot;
+      }>;
+    const { FixtureFleetSource } = await load("/src/shared/fleet/fixtureSource.ts") as typeof import("../src/shared/fleet/fixtureSource.ts");
+    // Only a ready agent takes a draft, and a ready one is never stuck, so it stops being ready as it turns 121.
+    const aged = (startingSeconds: number): FleetSnapshot => {
+      const snapshot = spawnedAgentWithoutSessionSnapshot();
+      return { ...snapshot, agents: snapshot.agents.map((agent) => agent.id === spawned.agentId ? { ...agent, startingSeconds, inputReady: startingSeconds < 120 } : agent) };
+    };
+    const source = new FixtureFleetSource("allLive", aged(119));
+    window.agePage = (startingSeconds) => source.push(aged(startingSeconds));
+    const host = document.createElement("div");
+    host.style.height = "700px";
+    document.body.append(host);
+    createRoot(host).render(createElement("div", { style: { height: "100%" } }, createPageStory(spawned.routePath, "allLive", { fleetSource: source })));
+  }, sharedWebTestServerUrl());
+  const terminal = page.locator(".xterm");
+  await terminal.waitFor();
+  const draft = page.locator("textarea:not(.xterm-helper-textarea)");
+  await draft.fill("half typed");
+  const terminalBefore = await terminal.elementHandle();
+  const draftBefore = await draft.elementHandle();
+  assert.equal(await page.getByRole("region", { name: "Agent stuck" }).count(), 0);
+  await page.evaluate(() => window.agePage(121));
+  const warning = page.getByRole("region", { name: "Agent stuck" });
+  await warning.getByText("starting for 2m").waitFor();
+  assert.equal(await terminal.evaluate((now, then) => now === then, terminalBefore), true);
+  assert.equal(await draft.evaluate((now, then) => now === then, draftBefore), true);
+  assert.equal(await draft.inputValue(), "half typed");
+  assert.equal(await page.getByRole("button", { name: /^kill$/iu }).count(), 1);
+  assert.equal(await warning.getByRole("button", { name: "Forget" }).count(), 1);
+  assert.equal(await page.getByText("No terminal for this agent").count(), 0);
+  await page.close();
 });

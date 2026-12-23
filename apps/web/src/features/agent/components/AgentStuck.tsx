@@ -58,7 +58,10 @@ export function AgentStuck({
             </p>
           )}
       </div>
-      {processPanel}
+      {processPanel === null ? null : (
+        // A long report scrolls here, so it cannot push the terminal off a short screen.
+        <div className="max-h-[20dvh] overflow-y-auto">{processPanel}</div>
+      )}
     </section>
   );
 }
