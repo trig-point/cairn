@@ -3608,3 +3608,4 @@ void test("closing one seat helper leaves a sibling in the shared group running"
   await first.tool.exited;
   assert.equal(inspectReviewProcess(sibling)?.live, true);
 });
+// CI proof for CAI-6630; never merged.
