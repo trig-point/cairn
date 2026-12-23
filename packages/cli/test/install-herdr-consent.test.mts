@@ -13,7 +13,7 @@ import { serviceName, withSharedPowerShell, type ServiceDefinition, type Service
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import type { InstallContext } from "./support/isolated-install-commands.mts";
-import { prepareHostFixture, treeBytes } from "./host-install-fixture.mts";
+import { prepareHostFixture, SOCKET_FIXTURE_PARENT, treeBytes } from "./host-install-fixture.mts";
 import { memberFixture, memberRequest, SteppedAdmissionClock } from "./member-install-fixture.mts";
 import { windowsMember } from "./support/windows-member-fixture.mts";
 import type { HerdrResumeIssue, InstallOutcome } from "../src/install-shared-types.ts";
@@ -318,7 +318,7 @@ void test("a managed host resumes after readiness and prints manual recovery onl
     await listener.close();
     key.fill(0);
   }
-}, process.platform === "darwin" ? "/tmp" : undefined));
+}, SOCKET_FIXTURE_PARENT));
 
 void test("a failed Herdr replace whose fresh plan still replaces names the flag, and an unflagged rerun refuses", schedulerOnly, () => hostSandbox(async (fixture) => {
   await installGatewayHost(fixture);
@@ -528,7 +528,7 @@ void test("CAI-6477: a host Herdr that lists its agents only after 30 seconds re
   assert.deepEqual(resumed.sort(), ["other", "worker"]);
   assert.ok(readinessWait >= 30_000, "host readiness starts after the restore");
   assert.equal(installCommandResult(outcome).exitCode, 0);
-}));
+}, SOCKET_FIXTURE_PARENT));
 
 void test("CAI-6477: a host Herdr that never answers exits non-zero and prints a resume line for each pane", () => hostSandbox(async fixture => {
   const { outcome, agents, resumed, leftOut, readinessWait } = await upgradeSlowRestore(fixture, Number.POSITIVE_INFINITY);
