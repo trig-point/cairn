@@ -48,7 +48,7 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
 - [x] 3.2 Orchestrators read tracked work through the sidecar API, and the operator registers items (CAI-5279)
   Merged: #2689 (CAI-5279) shipped the read route and idempotent registration; registration accepts the live operator only. Lanes read over the uplink since #2860 (CAI-5803). The version-checked update half was canceled on Dec 9 (CAI-5640): only the operator edits a tracked item by hand.
 - [ ] 3.1 A tracked work page shows each item's state, staleness, evidence and mirror result
-  Merged: the page contract, frame, Issues view, task panel, route and live reader (#2676, #2680, #2683, #2684, #2685, #2688, #2691, #2708). Left: mirror outcomes until 2.2 lands, the evidence notes (the summary adapter drops them, apps/web/src/features/tracked-work/summaryPage.ts:9), and the operator check on the operator's Cairn web install.
+  Merged: the page contract, frame, Issues view, task panel, route and live reader (#2676, #2680, #2683, #2684, #2685, #2688, #2691, #2708). The evidence notes show too. Left: the mirror's result for each project (the store keeps it, the page still sends none), and the operator check on the operator's Cairn web install.
 - [x] 3.4 A tracked project's keel comes from a "Keel" link on its Linear project, read on the existing project refresh, so the Track form needs only the project URL (CAI-5729) (merged: #2804)
 - [x] 3.5 A tracked ticket whose lane is asking a question, or that has an open operator ask, reads Needs you on the tracked work page (CAI-5714) (merged: #2853)
 - [x] 3.6 A tracked ticket whose Linear status is In Review reads In review on the tracked work page (CAI-5715) (merged: #2862)
@@ -56,7 +56,6 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
 - [x] 3.3 Orchestrators read and register tracked work from the cairn CLI, with or without a director (CAI-5283) (merged: #2854)
 - [x] 3.8 The tracked work page reads live data, gets its route and menu entry, and passes the operator check on his install (CAI-5415) (merged: #2896)
 - [ ] 3.9 OPS (no PR): the tracked work page passes the task 3.1 operator check on his install (CAI-5468)
-- [ ] 3.10 An operator ask can name the tracked work it blocks, and the tracked work page shows each item's open asks (CAI-5362)
 - [x] 3.11 A tracked ticket's history shows each class change with from, to, when, who and reason, read from Linear's label history and a tagged reclassification comment (CAI-5462) (merged: #2898)
 - [x] 3.12 The tracked work page's paged reads are proven on a real-size project, in both deploy orders and after a cached-assets reload (CAI-5584) (merged: #2873)
 - [x] 3.13 The tracked work "read" log line reports what the store accepted, and the page click test checks which project the form submitted (CAI-5527) (merged: #2796)
@@ -71,16 +70,18 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
 - [ ] 3.22 Schedule started-ticket PR reads and include their status on the page and summary (CAI-6316)
   An open pull request also clears the warning "No lane or PR" on its row (from CAI-6185).
 - [ ] 3.23 Show In CI and CI failed on the Tracked Work board (CAI-6286)
-- [ ] 3.24 Show a task that belongs to another project with its key, project and state, and open it there (CAI-6188)
+- [x] 3.24 Show a task that belongs to another project with its key, project and state, and open it there (CAI-6188) (merged: #391)
 - [ ] 3.25 Show a task without a ticket with its title on the map (CAI-6174)
-- [ ] 3.26 Say on a task that it waits for an outside event (CAI-6069)
+- [x] 3.26 Say on a task that it waits for an outside event (CAI-6069) (merged: #363)
   A row gets an optional `waitsFor`: the event in words, one line of at most 200 characters. An open task with it is not ready until somebody removes the field; the block version stays 1. The approved requirements are on the ticket. Until 6.25 such a task keeps a blocker in Linear.
 - [x] 3.27 Show one line for a GitHub owner the host may not read, not one failed read for each pull request (CAI-6641) (merged: #339)
   Seen on Dec 22: a project listed 226 failed reads of one owner without access. Tests: many refused reads of one owner give one line and no failed read; a real failure beside them stays listed; the plan of that owner adds no line of its own.
-- [ ] 3.28 Show a lane that waits for its own running job as "Waiting on run", not as idle (CAI-6644)
+- [x] 3.28 Show a lane that waits for its own running job as "Waiting on run", not as idle (CAI-6644) (merged: #379)
   Seen on Dec 22: two lanes at work read as idle. Builds on the Fleet rail's rule for "waiting on run"; no second rule. Tests: a lane with a live run is not idle and counts as at work; the same lane after the run is idle; a question to the operator wins over both.
 - [ ] 3.29 Settings shows that GitHub rejected a saved key (CAI-6668)
   Settings already says when a key has expired. A key that is revoked still reads "Can read repositories" until it is saved again. Start it when that happens on a host, or with the next change to GitHub keys in Settings. Tests: a rejected key changes its row in Settings; a new key clears it; an owner without a key keeps its line.
+- [ ] 3.30 Projects whose pull request status reads are due together share one GitHub call (CAI-6694)
+  Each project sends its own call every 2 minutes, so the share for status reads fits about 3 projects of one owner; the host tracks 13. After that every row reads "unknown" until the hour resets. An approach review comes before the build. Tests: one hour with 13 projects stays inside the share and no row turns unknown; stopping one project leaves the others' read alone; a pull request linked by two projects is read once.
 
 Tasks 1.2, 1.3 and 2.2 can land after the tasks that read their observations. Until a reader lands, its required read stays unread, so the item shows Not read yet or In review for that step, never a later state.
 
@@ -144,7 +145,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Skill text in four places. It lands before 6.25.
 - [x] 6.28 The connection a cairn command uses to reach the host moves to a shared place, for the MCP server (CAI-6669) (merged: #369)
   A move without a change of behaviour. The commands and the tools then use one implementation.
-- [ ] 6.29 The host accepts a new project and an orchestrator's name from the named director, and records who made the change (CAI-6670)
+- [x] 6.29 The host accepts a new project and an orchestrator's name from the named director, and records who made the change (CAI-6670) (merged: #393)
   Tests: an orchestrator, a lane and an unknown pane are refused and nothing is stored; removal is refused for the director; a repeated add changes nothing.
 - [ ] 6.30 A lane that goes on with a second ticket shows on that ticket, not on the finished one it was started for (CAI-6677)
   A new command changes the ticket on the lane's record, beside the one that changes its parent. Today the ticket is written once for each launch, so the board shows the lane idle on a Done ticket and no lane on the open one. An approach review comes before the build. Tests: the new ticket shows and the old one no longer claims the lane; a ticket that is not approved, or a lane of another orchestrator, is refused with nothing changed; a restart of the host keeps the new ticket.
@@ -159,7 +160,7 @@ The order between tasks is recorded only in the Keel block at the end of this fi
 - [x] 7.1 Linear connections, part 1: a shared credential vault, a typed vault reader, the Linear vault and key source, and startup loading config plus vault, with nothing the operator sees changing (CAI-5820) (merged: #2872)
   7.1 and 7.9 split CAI-5502 after its approach gate; together they cover its scope.
 - [x] 7.2 Settings has a Linear access section where the operator adds a workspace with its API key, sees each connection's state, replaces a key and removes a connection (CAI-5503)
-- [ ] 7.3 Each tracked project's rail entry shows which Linear workspace it is from once more than one is connected (CAI-5523)
+- [x] 7.3 Each tracked project's rail entry shows which Linear workspace it is from once more than one is connected (CAI-5523) (merged: #402)
 - [ ] 7.4 Linear webhook, part 1: the receiver verifies deliveries against every stored webhook secret, and the page shows "Linear updates paused" when Linear disables one (CAI-5839)
 - [ ] 7.5 A tracked project stores its canonical Linear project ID beside the slug at registration, and every reader compares IDs of one kind (CAI-5558)
 - [ ] 7.6 The tracked work refresher reads a project as soon as a stored Linear webhook hint arrives, with one trailing read and the poll as the safety net (CAI-5546)
@@ -168,7 +169,7 @@ The order between tasks is recorded only in the Keel block at the end of this fi
 - [x] 7.9 Linear connections, part 2: the Settings route adds, replaces and removes a verified Linear connection, and the tracker picks up each change without a restart (CAI-5821) (merged: #2888)
 - [ ] 7.10 Linear webhook, part 2: Settings creates a workspace's Linear webhook with a write-ahead secret, and removing the connection deletes it (CAI-5840)
 - [ ] 7.11 OPS (no PR): create the personal workspace's Linear webhook from Settings on the Windows host, and read its secret back from the Windows vault (CAI-5841)
-- [ ] 7.12 After a Linear connection's removal fails ambiguously and recovers, the tracked work page stops showing that connection as connected without a restart (CAI-5846)
+- [x] 7.12 After a Linear connection's removal fails ambiguously and recovers, the tracked work page stops showing that connection as connected without a restart (CAI-5846) (merged: #3106)
 
 Sections 1 to 5 hold no task for the Linear connection settings, the webhook or when refresh runs, which the page now depends on.
 
@@ -205,7 +206,6 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "3.3", "ticket": "CAI-5283", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": "mutation" },
     { "task": "3.8", "ticket": "CAI-5415", "noPr": null, "dependsOn": ["3.2"], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.9", "ticket": "CAI-5468", "noPr": "OPS", "dependsOn": ["3.8", "3.2", "3.1"], "complexity": "standard", "gate": "none" },
-    { "task": "3.10", "ticket": "CAI-5362", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.11", "ticket": "CAI-5462", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.12", "ticket": "CAI-5584", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.13", "ticket": "CAI-5527", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
@@ -218,7 +218,8 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "3.20", "ticket": "CAI-5907", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "3.21", "ticket": "CAI-6312", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.22", "ticket": "CAI-6316", "noPr": null, "dependsOn": ["3.21"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "3.23", "ticket": "CAI-6286", "noPr": null, "dependsOn": ["3.22"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.23", "ticket": "CAI-6286", "noPr": null, "dependsOn": ["3.22", "3.30"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.30", "ticket": "CAI-6694", "noPr": null, "dependsOn": ["3.22"], "complexity": "judgment", "gate": "none" },
     { "task": "3.24", "ticket": "CAI-6188", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.25", "ticket": "CAI-6174", "noPr": null, "dependsOn": ["3.24"], "complexity": "standard", "gate": "none" },
     { "task": "3.26", "ticket": "CAI-6069", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },

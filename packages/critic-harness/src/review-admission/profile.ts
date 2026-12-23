@@ -60,6 +60,8 @@ export function refusePausedSeats(requested: Iterable<string>, paused: readonly 
 export const defaultReviewPanelSeats = reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id) && !pausedSeatIds.includes(seat.callerId));
 
 export type ReviewProfileInput = Readonly<{
+  /** Present when the Claude seats use the account pool; absent keeps earlier profile keys unchanged. */
+  claudeLogin?: "pool";
   seatIds: readonly string[];
   billing?: "work" | "personal" | undefined;
   gatewayUrl?: string | undefined;
@@ -102,7 +104,8 @@ export function reviewPanelProfile(input: ReviewProfileInput) {
   const museContributorMode = input.museContributorMode === true;
   const workloadVersion = "review-panel-v1";
   const roster = [seats, input.billing ?? "work", gateway, direct, codex, sonnet, conventions,
-    ...(muse ? [{ ...muse, contributorMode: museContributorMode }] : [])];
+    ...(muse ? [{ ...muse, contributorMode: museContributorMode }] : []),
+    ...(input.claudeLogin ? [{ claudeLogin: input.claudeLogin }] : [])];
   const rosterVersion = createHash("sha256").update(JSON.stringify(roster)).digest("hex");
   const complete = seats.every(seat => {
     switch (seat.kind) {

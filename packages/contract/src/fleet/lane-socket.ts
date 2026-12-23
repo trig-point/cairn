@@ -34,6 +34,8 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "operator.ask.request",
   "operator.ruling.request",
   "director.inbox.request",
+  // Its handler accepts only the director named on the Operator asks page.
+  "tracked-work.director.request",
   "tracked-work.page.get",
   "tracked-work.summary.get",
   "tracked-work.slice.get",

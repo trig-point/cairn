@@ -53,13 +53,12 @@ export async function createGeminiAcpClient(
   cwd: string,
   onDiagnostic: (message: string, error?: unknown) => void,
   environment: NodeJS.ProcessEnv,
-  geminiGateway: boolean,
-  route?: GeminiGatewayLaunchRoute,
+  route: GeminiGatewayLaunchRoute | undefined,
 ): Promise<MuseServeClient> {
   const configured = environment[AGY_PATH_KEY];
   let executablePath = typeof configured === "string" && configured.length > 0 ? configured : agentCliExecutableFor("gemini");
-  if (geminiGateway || route !== undefined) {
-    if (route === undefined || (process.platform !== "darwin" && process.platform !== "linux") || configured === undefined) {
+  if (route !== undefined) {
+    if ((process.platform !== "darwin" && process.platform !== "linux") || configured === undefined) {
       throw new GeminiGatewayAcpRefusal();
     }
     const target = await nativeLaunchTarget(configured);

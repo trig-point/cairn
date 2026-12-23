@@ -326,6 +326,7 @@ void test("install exits 5 with one coded line per unconfirmed or defaulted Herd
   assert.deepEqual(result.stderr.trimEnd().split("\n"), [
     "herdr-resume-unconfirmed (w1:p1): worker-one: Restored shell unconfirmed",
     "herdr-resume-defaulted (w1:p2): worker-two: launch-settings-unavailable",
+    "1 agent needs a manual resume.",
   ]);
   assert.equal(installCommandResult(written).exitCode, 0);
 });

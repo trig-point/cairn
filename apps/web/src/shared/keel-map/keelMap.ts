@@ -9,8 +9,10 @@ export type KeelSections = Readonly<{ byTask: ReadonlyMap<string, MapSection>; u
 /** One keel task as the page supplies it. The map plans nothing: state and wave come from the host. */
 export type MapTask = Readonly<{
   task: string;
-  /** The key of the ticket proven to map to this task; null when none is. */
+  /** The key of the ticket proven to map to this task or known to be elsewhere; null when none is. */
   ticket: string | null;
+  /** Present when the ticket is outside this project: who holds it, and its live state when known. */
+  elsewhere?: Readonly<{ owner: string; state: string | null }>;
   dependsOn: readonly string[];
   wave: number;
   /** The task's part of a wave split by free lanes; absent when the wave is whole. */
@@ -50,6 +52,10 @@ export type KeelMap = Readonly<{
   /** The node holding the first critical-path task not done, when the view draws it. */
   focus: string | null;
 }>;
+
+/** The ticket's own state, or null when unknown or already said by the task's state. */
+export const ticketState = ({ elsewhere, state }: MapTask): string | null =>
+  (elsewhere === undefined || elsewhere.state === MAP_STYLE.states[state].label ? null : elsewhere.state);
 
 type Link = Readonly<{ source: string; target: string; critical: boolean }>;
 
@@ -132,11 +138,13 @@ function taskShape(drawn: readonly MapTask[], links: readonly Link[], tasks: Rea
   const state = (task: MapTask) => MAP_STYLE.states[task.state];
   const nodes = visible.map((task): DiagramNode => ({
     id: nodeId(task.task),
-    label: task.ticket === null ? task.task : `${task.task} ${task.ticket}`,
-    ariaLabel: `Task ${task.task}${task.ticket === null ? "" : `, ${task.ticket}`}, ${state(task).label.toLowerCase()}${task.warning === undefined ? "" : `, ${MAP_STYLE.stalled.label.toLowerCase()}: ${MAP_STYLE.stalledReason(task.warning)}`}${task.waitsFor === undefined ? "" : `, ${MAP_STYLE.waitsFor(task.waitsFor)}`}, ${MAP_STYLE.waveLabel(task.wave, task.part).toLowerCase()}`,
+    // The owner sits with the key because the card has room for one line of chips.
+    label: [task.task, task.ticket, task.elsewhere && `· ${task.elsewhere.owner}`].filter(Boolean).join(" "),
+    ariaLabel: `Task ${task.task}${task.ticket === null ? "" : `, ${task.ticket}`}${task.elsewhere === undefined ? "" : `, ${task.elsewhere.owner}`}, ${state(task).label.toLowerCase()}${ticketState(task) === null ? "" : `, ${ticketState(task)}`}${task.warning === undefined ? "" : `, ${MAP_STYLE.stalled.label.toLowerCase()}: ${MAP_STYLE.stalledReason(task.warning)}`}${task.waitsFor === undefined ? "" : `, ${MAP_STYLE.waitsFor(task.waitsFor)}`}, ${MAP_STYLE.waveLabel(task.wave, task.part).toLowerCase()}`,
     column: task.wave,
     kind: "card",
     chips: [{ text: state(task).label, tone: state(task).tone }, ...(task.warning === undefined ? [] : [{ text: MAP_STYLE.stalled.label, tone: MAP_STYLE.stalled.tone, title: MAP_STYLE.stalledReason(task.warning) }]), ...(task.part === undefined ? [] : [{ text: MAP_STYLE.waveLabel(task.wave, task.part), tone: "neutral" as const }]),
+      ...[ticketState(task)].flatMap((text) => (text === null ? [] : [{ text, tone: "neutral" as const, title: text }])),
       // Last, because the map cuts the last chip to the card's width; the full text is its title.
       ...(task.waitsFor === undefined ? [] : [{ text: MAP_STYLE.waitsFor(task.waitsFor), tone: "neutral" as const, title: MAP_STYLE.waitsFor(task.waitsFor) }])],
     ...(neighbors.has(task.task) ? { muted: true } : {}),

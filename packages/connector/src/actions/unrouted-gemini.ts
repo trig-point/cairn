@@ -1,12 +1,12 @@
 import { readFile } from "node:fs/promises";
-import { dirname, join, posix } from "node:path";
+import { dirname, join } from "node:path";
 import { herdrSessionSourceFor, isResumeSessionId } from "@cairn/contract";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { Deadline, type DaemonRequestOptions, type MonotonicClock } from "@cairn/herdr-client";
 import type { ProcessIdentity } from "../agent-identities.ts";
 import type { ProcessReadBounds } from "../agent-process-reader.ts";
 import { readGeminiChildEnvironment } from "../gemini-launch-env.ts";
-import { agentProcessId, harnessArgv } from "../launch-readback.ts";
+import { agentProcessId, harnessArgv, programName } from "../launch-readback.ts";
 import { markedProcess } from "../managed-pane-launch.ts";
 import type { GeminiGatewayLane, StartAttempts } from "./start-attempts.ts";
 
@@ -104,7 +104,11 @@ export class UnroutedGemini {
   private lane(target: Pick<GeminiGatewayLane, "paneId" | "workspaceId" | "terminalId">, session: string | undefined): GeminiGatewayLane | null | undefined {
     try {
       const identity = this.options.daemonIdentity();
-      return identity === undefined ? null : this.options.attempts.geminiGatewayLane(target, identity, session);
+      if (identity !== undefined) return this.options.attempts.geminiGatewayLane(target, identity, session);
+      // A Windows pipe has no socket identity; only a pane or conversation the gateway used is unreadable.
+      const { attempts } = this.options;
+      return attempts.hasGeminiGatewayLane(target.paneId)
+        || (session !== undefined && attempts.geminiGatewayConversation(session)) ? null : undefined;
     } catch { return null; }
   }
 
@@ -123,6 +127,8 @@ export class UnroutedGemini {
       const target = { paneId, terminalId, workspaceId: pane.workspace_id };
       const lane = this.lane(target, reported);
       const hasAgy = pane.agent === "agy" || isAgy(foreground);
+      // A released shell can still report the old gateway conversation, which holds nothing back.
+      if (!hasAgy && this.options.attempts.releasedGeminiTerminal(target)) return { status: "clear" };
       if (lane === undefined && !hasAgy) return { status: "clear" };
       if (lane === null && !hasAgy && reported === undefined) return { status: "clear" };
       if (lane === null || deadline.expired()) return { status: UNREAD, terminalId };
@@ -238,7 +244,7 @@ function verifiedConversation(attempts: StartAttempts, lane: GeminiGatewayLane, 
 
 function isOtherAgent(agent: unknown): boolean { return typeof agent === "string" && agent !== "agy"; }
 
-function isAgy(info: unknown): boolean { return posix.basename(harnessArgv(info)?.[0] ?? "") === "agy"; }
+function isAgy(info: unknown): boolean { return programName(harnessArgv(info)?.[0] ?? "") === "agy"; }
 
 function conversationOf(argv: readonly string[], reported: string | undefined): string | undefined {
   const flags = argv.flatMap((arg, index) => arg === "--conversation" ? [argv[index + 1]]

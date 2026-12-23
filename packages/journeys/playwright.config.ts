@@ -16,7 +16,7 @@ export default defineConfig({
   testDir: "./test",
   testMatch: installed ? ["installed-spawn.test.mts"] : pr ? ["pr.test.mts"] : [
     "spawn-chat.test.mts", "terminal.test.mts", "kill.test.mts", "rename-group.test.mts",
-    "corpus.test.mts", "cross-member.test.mts", "two-member-message.test.mts", "sign-in.test.mts", "corpus-screen.test.mts", "early-send.test.mts", "slash-command.test.mts", "reload-terminal.test.mts", "lease-wait.test.mts", "ownership.test.mts", "question.test.mts", "spa-fallback.test.mts", "spawn-menu.test.mts",
+    "corpus.test.mts", "cross-member.test.mts", "two-member-message.test.mts", "sign-in.test.mts", "corpus-screen.test.mts", "early-send.test.mts", "slash-command.test.mts", "reload-terminal.test.mts", "lease-wait.test.mts", "ownership.test.mts", "question.test.mts", "spa-fallback.test.mts", "spawn-menu.test.mts", "reconnect.test.mts",
   ],
   fullyParallel: false,
   workers: 1,

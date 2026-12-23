@@ -9,7 +9,7 @@ import {
   type ErrorMessage,
   type ServerMessage,
 } from "@cairn/contract";
-import type { AgentStartActionPayload, AgentStartActionResult, LaunchRoutes, RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { AgentStartActionPayload, AgentStartActionResult, GeminiConversationRoute, LaunchRoutes, RawAgentSnapshot } from "@cairn/contract/fleet";
 import { parentPlacement, placementField, rolePlacement, rowIdentity, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 
 import {
@@ -38,7 +38,10 @@ export const RESTART_WRAP_UP_WAIT_MS = 600_000;
 export const RESTART_STOP_WAIT_MS = 60_000;
 
 export type RestartableKind = "claude" | "gemini";
-type ObservedRestartProcess = RestartProcess & Readonly<{ permissionMode?: AgentPermissionMode }>;
+type ObservedRestartProcess = RestartProcess & Readonly<{
+  permissionMode?: AgentPermissionMode;
+  conversation?: GeminiConversationRoute;
+}>;
 
 const EXIT_COMMAND = "/exit";
 export const RESTART_OPERATOR_REQUIRED = "operator-session-required";
@@ -62,7 +65,7 @@ export type ConversationHeld = "held" | "not-held" | "unknown";
 export interface RestartPort {
   readScreen(nodeId: string, paneId: string): Promise<RestartScreenRead>;
   holdsConversation(nodeId: string, kind: RestartableKind, workingDirectory: string, sessionId: string): Promise<ConversationHeld>;
-  readProcess?(nodeId: string, paneId: string, kind: RestartableKind): Promise<ObservedRestartProcess | undefined>;
+  readProcess?(nodeId: string, paneId: string, kind: RestartableKind, conversationId?: string): Promise<ObservedRestartProcess | undefined>;
   processExited?(nodeId: string, process: RestartProcess): Promise<boolean>;
   submitPrompt(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep>;
   sendKeys(nodeId: string, caller: RestartCaller, paneId: string, keys: readonly string[], effect?: RestartEffect): Promise<RestartStep>;
@@ -387,12 +390,14 @@ export class AgentRestartHandler {
       if (target.kind === "gemini") {
         const beforeRead = this.#geminiRouteRefusal(message.nodeId, target.kind);
         if (beforeRead !== undefined) return this.#unavailable(message, beforeRead);
-        const process = await this.#options.port.readProcess?.(message.nodeId, target.record.paneId, target.kind);
+        const process = await this.#options.port.readProcess?.(message.nodeId, target.record.paneId, target.kind, sessionId);
         const afterRead = this.#geminiRouteRefusal(message.nodeId, target.kind);
         if (process === undefined || admission?.canWrite() === false || this.#stillTheAgent(target) === undefined
           || process.permissionMode === undefined || afterRead !== undefined) {
           return this.#unavailable(message, afterRead);
         }
+        const loginRefusal = geminiLoginRefusal(process.conversation);
+        if (loginRefusal !== undefined) return this.#unavailable(message, loginRefusal);
         if (process.permissionMode === message.permissionMode) {
           return this.#result(message, "same-mode");
         }
@@ -562,10 +567,10 @@ export class AgentRestartHandler {
     const { message, record } = target;
     const exited = await this.#inOrder(target, async (): Promise<PhaseEnd> => {
       if (target.kind === "gemini") {
-        const current = await this.#options.port.readProcess?.(message.nodeId, record.paneId, target.kind);
+        const current = await this.#options.port.readProcess?.(message.nodeId, record.paneId, target.kind, target.sessionId);
         if (prior === undefined || current === undefined || !sameProcess(prior, current)
           || this.#stillTheAgent(target) === undefined) return { kind: "reply", reply: this.#unavailable(message) };
-        const routeRefusal = this.#geminiRouteRefusal(message.nodeId, target.kind);
+        const routeRefusal = geminiLoginRefusal(current.conversation) ?? this.#geminiRouteRefusal(message.nodeId, target.kind);
         if (routeRefusal !== undefined) return { kind: "reply", reply: this.#unavailable(message, routeRefusal) };
       }
       const draft = await this.#draftCheck(target);
@@ -902,4 +907,10 @@ export class AgentRestartHandler {
       ...(extra.droppedFlags === undefined ? {} : { droppedFlags: [...extra.droppedFlags] }),
     };
   }
+}
+
+/** Only a conversation the member confirms as own-login may be relaunched without the gateway. */
+function geminiLoginRefusal(conversation: GeminiConversationRoute | undefined): string | undefined {
+  if (conversation === "own-login") return undefined;
+  return conversation === "gateway" ? "Gemini gateway cannot switch permissions" : "Gemini conversation records cannot be read";
 }
