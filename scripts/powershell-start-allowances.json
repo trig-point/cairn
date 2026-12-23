@@ -88,8 +88,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/lane-placement.test.mts": {
-    "count": 18,
-    "reason": "measured when this guard was added; not reduced yet"
+    "count": 20,
+    "reason": "two of the 20 are the two CLI calls of the repeated standalone start (CAI-6180)"
   },
   "packages/cli/test/lane-reopen.test.mts": {
     "count": 16,

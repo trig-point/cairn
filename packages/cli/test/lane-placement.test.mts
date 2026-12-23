@@ -185,7 +185,7 @@ void test("a confirmed capacity refusal or new route allows a fresh preview", pl
     } finally { os.userInfo = accountUserInfo; syncBuiltinESMExports(); hooks.fenceSettled = false; hooks.onRelay = relayHook; }
   });
   assert.doesNotMatch([...output, ...warnings].join("\n"), /PRIVATE-/u);
-  // Last, and in this case's shared PowerShell session: a case of its own would add a start on Windows.
+  // Last, and in this case's shared PowerShell session. On Windows each in-process CLI call still costs one start.
   const standalone = [...args.map(value => value === "worker" ? "solo-worker" : value), "--managed", "--standalone", "--ticket", "CAI-4200"];
   hooks.onRelay = () => {
     const { placement } = lastPlacement();

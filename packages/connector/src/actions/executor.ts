@@ -5398,7 +5398,7 @@ export class ActionExecutor {
       return { groupingStatus: "grouped" };
     } catch (error: unknown) {
       this.onDiagnostic(
-        `agent ${request.payload.name} started, not grouped: dispatch roster mutation failed`,
+        `agent ${request.payload.name} started, but its parent could not be saved or removed`,
         error,
       );
       return {
