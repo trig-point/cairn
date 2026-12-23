@@ -106,7 +106,8 @@ function reviewReceiptStatus(status: NonNullable<OperatorAsk["reviewReceipt"]>):
   }
 }
 
-function AskContent({ ask }: { ask: OperatorAsk }): React.JSX.Element {
+/** How an ask that is no longer open was answered and delivered. */
+function AskOutcome({ ask }: { ask: OperatorAsk }): React.JSX.Element {
   const retry = useAskWrite();
   const { reset } = retry;
   // A refused retry's alert is stale once the refetch shows how delivery actually settled.
@@ -116,9 +117,6 @@ function AskContent({ ask }: { ask: OperatorAsk }): React.JSX.Element {
     || (director?.delivery === "not-delivered" && director.retryableDelivery !== false);
   const sending = ask.delivery === "sending" || director?.delivery === "sending";
   return <>
-    <ReviewRoundDetails ask={ask} />
-    <OperatorText text={ask.body} githubRepo={ask.githubRepo} />
-    <AskCommand ask={ask} />
     <p className="whitespace-pre-wrap break-words"><strong>Answer</strong><br />{ask.answer ?? "No answer"}</p>
     {ask.status === "answered" && <p role="status">
       {director !== undefined && <strong>Posting agent · </strong>}{deliveryStatus(ask.delivery)}
@@ -132,6 +130,15 @@ function AskContent({ ask }: { ask: OperatorAsk }): React.JSX.Element {
     {canRetry && <Button className="w-fit" variant="outline" disabled={retry.isPending || sending}
       onClick={() => retry.submit({ action: "retry", id: ask.id })}>Retry delivery</Button>}
     {retry.isError && <p role="alert">{retry.error.message}</p>}
+  </>;
+}
+
+function AskContent({ ask }: { ask: OperatorAsk }): React.JSX.Element {
+  return <>
+    <ReviewRoundDetails ask={ask} />
+    <OperatorText text={ask.body} githubRepo={ask.githubRepo} />
+    <AskCommand ask={ask} />
+    <AskOutcome ask={ask} />
   </>;
 }
 
@@ -291,7 +298,11 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
     {connection === 0 ? <p role="status">Operator asks unavailable</p> : ask === undefined ? detail.isError ? <p role="alert">{detail.error.message}</p> : <p role="status">Loading ask</p> : <>
         <AskMetadata ask={ask} />
         {detail.isError && <p role="status">{detail.error.message}</p>}
-        {ask.status === "open" ? <><ReviewRoundDetails ask={ask} /><OperatorText text={ask.body} githubRepo={ask.githubRepo} /><AskCommand ask={ask} changed={changed} /></> : <AskContent ask={ask} />}
+        {/* One tree for every status: an answer during a run must not remount the card and its terminal. */}
+        <ReviewRoundDetails ask={ask} />
+        <OperatorText text={ask.body} githubRepo={ask.githubRepo} />
+        <AskCommand ask={ask} changed={changed} panel />
+        {ask.status !== "open" && <AskOutcome ask={ask} />}
         {ask.status === "open" && ask.startup !== undefined && <Link className="underline" to="/agents/on/$nodeId/$agentId"
           params={{ nodeId: ask.startup.nodeId, agentId: ask.startup.agentId }} search={{ occurrence: ask.startup.occurrenceId, view: "ask-terminal" }}>Open terminal</Link>}
         {ask.status === "open" && ask.startup === undefined && <>

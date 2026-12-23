@@ -76,8 +76,15 @@ An ask can carry one command. Its page shows a card with the **Machine**, the **
 characters is boxed with its code, such as `U+18AA`. Read the card, then select **Run**.
 
 - The command runs in a plain terminal of its own, which closes by itself when the command ends.
-  Once the terminal is open the card reads `No exit code yet` and offers **Open terminal**, to watch
-  it, and **Close**, to stop it. **Run** is greyed out until the run ends.
+  While it runs, the ask's page shows that terminal in the card, so you can read it and type a password
+  there. **Open terminal** shows it on its own page, and **Close** stops it. **Run** is greyed out
+  until the run ends.
+- The exit line can take a few seconds after **Close**, or after the terminal is closed in Herdr.
+- A lost connection drops what the card's terminal showed before it.
+- After Ctrl+C the shell waits. Select **Close**.
+- A swipe in the terminal reads older output. A swipe beside it scrolls the ask.
+- In Safari, use **Open terminal** if the keyboard covers the card's terminal.
+- A row you expand under **Answered** links to a running terminal and does not show it.
 - After the end the card shows the exit code, such as `Exited with code 7`, or a note saying what
   happened. After an exit code, open **Output** to read what the command printed. A run you closed
   has none.
@@ -119,7 +126,8 @@ reads this machine's record of what was posted for a pane, without asking the ho
 
 A director reads its own inbox with `cairn director`: `read`, `ack <id>`, `escalate <id>`,
 `post --kind decision|blocked|named-result --body-file <json>`, and `status` to write or `--read`
-its status. Run it from the director's pane.
+its status. Run it from the director's pane. A Claude background session is refused, because its
+pane can be another session's.
 
 Replies go to `--pane`, or to the pane in `HERDR_PANE_ID`; with neither, the ask only alerts you.
 `--ticket` puts the ask on that ticket's row in Tracked work, where it reads **Needs you**. See

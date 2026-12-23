@@ -402,6 +402,9 @@ const running = (terminal = "term-1", pane = "w1:p1", session = CLAUDE_SESSION):
   ({ ...agent(terminal, pane, "claude", session), cwd: FOLDER });
 const paneOf = (paneId = "w1:p1", terminalId = "term-1") => ({ paneId, terminalId });
 
+const sessionless = { ...agent("term-1", "w1:p1", "claude", undefined), cwd: FOLDER };
+const movedTo = (cwd: string): Step => ({ list: [{ ...running(), cwd }] });
+
 type Step =
   | Readonly<{ list: readonly RawAgentSnapshot[]; panes?: readonly ReturnType<typeof paneOf>[] | null }>
   | Readonly<{ wait: number }>
@@ -412,6 +415,7 @@ type Step =
 const SEEN: Step = { list: [running()] };
 const GONE: Step = { list: [] };
 const goneFor = (milliseconds: number): readonly Step[] => [GONE, { wait: milliseconds }, GONE];
+const REMOVAL_HELD: readonly Step[] = [SEEN, GONE, { wait: 60_000 }, "hold-writes", GONE];
 
 type Row = Readonly<{
   name: string;
@@ -458,6 +462,27 @@ const ROWS: readonly Row[] = [
     steps: [SEEN, GONE, { wait: 60_000 }, "drop-next-write", GONE, GONE], marks: [undefined] },
   { name: "a return while the removal waits to be written keeps the mark",
     steps: [SEEN, GONE, { wait: 60_000 }, "hold-writes", GONE, SEEN, "release-writes"], marks: [FOLDER] },
+  { name: "a return that first shows no session, while the removal waits, keeps the mark",
+    steps: [...REMOVAL_HELD, { list: [sessionless] }, SEEN, "release-writes"], marks: [FOLDER] },
+  { name: "a return after a feed gap, while the removal waits, keeps the mark",
+    steps: [...REMOVAL_HELD, { generation: undefined }, { generation: 1 }, SEEN, "release-writes"], marks: [FOLDER] },
+  { name: "a return on a new Herdr instance, while the removal waits, keeps the mark",
+    steps: [...REMOVAL_HELD, { generation: 2 }, SEEN, "release-writes"], marks: [FOLDER] },
+  { name: "a list without a pane list takes nothing from a waiting return",
+    steps: [...REMOVAL_HELD, SEEN, { list: [running()], panes: null }, "release-writes"], marks: [FOLDER] },
+  { name: "a return whose pane then closes, while the removal waits, keeps the mark",
+    steps: [...REMOVAL_HELD, SEEN, { list: [], panes: [] }, "release-writes"], marks: [FOLDER] },
+  { name: "each waiting list is applied to what the one before it left",
+    steps: [SEEN, "hold-writes", movedTo("/work/one"), movedTo("/work/two"), movedTo("/work/one"), "release-writes"],
+    marks: ["/work/one"] },
+  { name: "each waiting list is judged on the count the one before it left",
+    steps: [SEEN, GONE, { wait: 60_000 }, "hold-writes", { list: [running("term-2", "w2:p1")], panes: null },
+      { list: [{ ...sessionless, terminal_id: "term-2", pane_id: "w2:p1" }], panes: [paneOf(), paneOf("w2:p1", "term-2")] },
+      { list: [running("term-1", "w1:p1", OTHER_SESSION)] }, "release-writes"],
+    marks: [FOLDER] },
+  { name: "a list still waiting at a new Herdr instance leaves it no count",
+    steps: [SEEN, "hold-writes", movedTo("/work/one"), GONE, { generation: 2 }, "release-writes", { wait: 60_000 }, GONE],
+    marks: ["/work/one"] },
   { name: "every agent and pane vanishing for 50 seconds before the connector stops keeps every mark",
     stored: [marked, { ...marked, lastBoundTerminalId: "term-2", lastBoundPaneId: "w2:p1" }],
     steps: [{ list: [], panes: [] }, { wait: 50_000 }, { list: [], panes: [] }, "stop"], marks: [FOLDER, FOLDER] },
@@ -513,16 +538,19 @@ for (const row of ROWS) {
       return read.records.map((entry) => entry.attached?.cwd);
     };
     let mended = "";
+    const actions: Partial<Record<string, () => unknown>> = {
+      "break-store": async () => {
+        mended = await readFile(path, "utf8");
+        await writeFile(path, "{ broken");
+      },
+      "mend-store": async () => await writeFile(path, mended),
+    };
     for (const step of row.steps) {
       if (step === "stop") await connector.stop();
       else if (step === "status-event") {
         assert.ok(listener, "the feed subscribed");
         listener({ event: "pane.agent_status_changed", data: { pane_id: "w9:p1", workspace_id: "w9", agent_status: "working" } });
-      } else if (step === "break-store") {
-        mended = await readFile(path, "utf8");
-        await writeFile(path, "{ broken");
-      } else if (step === "mend-store") await writeFile(path, mended);
-      else if (typeof step === "object" && "expect" in step) assert.deepEqual(await marksNow(), step.expect);
+      } else if (typeof step === "object" && "expect" in step) assert.deepEqual(await marksNow(), step.expect);
       else if (step === "drop-next-write") drop = true;
       else if (step === "hold-writes") held = Promise.withResolvers<void>();
       else if (step === "release-writes") {
@@ -531,6 +559,7 @@ for (const row of ROWS) {
         held = undefined;
         await hintWriter.idle();
       }
+      else if (typeof step === "string") await actions[step]?.();
       else if ("wait" in step) now += step.wait;
       else if ("generation" in step) connector.daemonGenerationChanged(step.generation);
       else {

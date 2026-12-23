@@ -32,8 +32,10 @@ export type ModelGatewayOptions = Readonly<{
   /** The machine credential's secret, which the relay admits this machine by. */
   secret: string;
   nodeId: string;
+  /** connector.codexGatewayImage, which stands beside the modelGateway block. */
+  codexImage?: string;
   /** Overrides for the gateway machine's key minting, for tests and the smoke harness. */
-  keyAdmin?: Partial<Omit<BalancerKeyAdminOptions, "ports" | "clock" | "keyRecords">>;
+  keyAdmin?: Partial<Omit<BalancerKeyAdminOptions, "ports" | "clock" | "keyRecords" | "codexImage">>;
   stateRoot: string;
   installRecordPath?: string;
   claudeHome?: string;
@@ -95,6 +97,7 @@ export class ModelGateway {
               keyRecords: { path: join(options.stateRoot, "gateway-keys", "keys.json"), platform,
                 ...(windowsPrivacy === undefined ? {} : { windowsPrivacy }) },
               ...options.keyAdmin,
+              ...(options.codexImage === undefined ? {} : { codexImage: options.codexImage }),
               ports: this.ports(),
               clock: options.clock ?? systemClock,
             }),

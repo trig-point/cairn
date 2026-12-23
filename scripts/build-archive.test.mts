@@ -11,9 +11,9 @@ import { supportsRevocationStateVersion } from "../packages/contract/src/fleet-r
 import { CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN } from "../packages/contract/src/fleet/uplink-wire.ts";
 import { PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN } from "../packages/contract/src/protocol.ts";
 import { SCHEMA_VERSION } from "../packages/sidecar/src/tracked-work-store.ts";
-import { bootstrapKeys, checksumLine, publicKeys } from "./archive-names.mts";
+import { bootstrapDownloads, bootstrapKeys, checksumLine, publicKeys } from "./archive-names.mts";
 import { stageBootstrap } from "./archive-bootstrap.mts";
-import { REQUIRED_FILES, bootstrapDownloads, checksumMatches, commitCount, deployPage, latestRedirects, localPairProblem, mainCommitsDownTo, missingFiles, newestPublicBuild, pageBuildMarker, pruneReleases, publicBuildKeys, publicBuilds, publicBuildsToDelete, publishPublic, publishStep, releasesToDelete, renderPage, stampBuildCapabilities, verifyLatestRedirects, verifyPublicBuild, verifyWebRevision } from "./build-archive.mts";
+import { REQUIRED_FILES, checksumMatches, commitCount, deployPage, latestRedirects, localPairProblem, mainCommitsDownTo, missingFiles, newestPublicBuild, pageBuildMarker, pruneReleases, publicBuildKeys, publicBuilds, publicBuildsToDelete, publishPublic, publishStep, releasesToDelete, renderPage, stampBuildCapabilities, verifyLatestRedirects, verifyPublicBuild, verifyWebRevision } from "./build-archive.mts";
 import { pageStep } from "./build-release-rules.mts";
 
 void test("bootstrap stages the GitHub Releases URL when the downloads host is unset or empty", context => {

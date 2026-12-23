@@ -77,7 +77,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
 
 - [x] 5.1 Deliver a prompt that was sent while its machine was offline (CAI-3553) (merged: #350)
   The prompt names the lane's run from before the reconnect, and the lookup refuses the new one. The host follows the old run to the new one when both have the same terminal and same session. Tests: a prompt sent during the gap arrives once after the reconnect; a session in a new terminal, another session in the same terminal and a session in two panes still refuse it, and so does a lane restarted after the reconnect.
-- [ ] 5.2 Keep the reader's place when an older page of messages loads (CAI-2215)
+- [x] 5.2 Keep the reader's place when an older page of messages loads (CAI-2215) (merged: #452)
   The cause is proven in a real browser: a poll answered before the request for older messages goes out makes the panel forget the place. The fix is in the panel. That a second page loaded by itself, as first reported, was not reproduced. Tests: the message being read stays where it was; one scroll to the top loads one page.
 - [x] 5.3 Hide a typed /compact like the other slash command records (CAI-2216)
   No change was needed: Claude Code 2.1.357 records the command with the tag that the chat hides.
@@ -109,6 +109,8 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Both go out as one message today, and the chat says "Sent". Start it when that happens to the operator. Tests: the message is refused by name and the line stays; an empty input sends as today.
 - [ ] 5.16 Keep each image the operator sends on the host, and serve it to his browser only (CAI-6733)
   The agents' own histories hold only the image's path. The host keeps a copy, capped at 2 GB, dropping the oldest message's images first; a full store never blocks a message. A setting leaves a machine out. Tests: saved before typing; refused to every other reader; uninstall removes the folder.
+- [ ] 5.17 Keep the reader's place when a message grows while the chat is hidden, a tool row opens, or Tool calls is switched (CAI-6736)
+  Three small cases that 5.2 leaves; the next scroll already corrects them. Deferred until the next change to the saved place in `ChatPanel.tsx`, or until the operator reports it. Tests: one step for each case in the browser case of 5.2.
 
 ## Keel
 
@@ -151,7 +153,8 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.13", "ticket": "CAI-6674", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
     { "task": "5.14", "ticket": "CAI-6722", "noPr": null, "dependsOn": ["5.2"], "complexity": "standard", "gate": "none" },
     { "task": "5.15", "ticket": "CAI-6724", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "5.16", "ticket": "CAI-6733", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
+    { "task": "5.16", "ticket": "CAI-6733", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.17", "ticket": "CAI-6736", "noPr": null, "dependsOn": ["5.2"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

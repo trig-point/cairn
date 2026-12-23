@@ -6,9 +6,11 @@ import { parseFragment, serializeOuter, type DefaultTreeAdapterTypes } from "par
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type { AgentFeedStatusMessage } from "@cairn/contract";
-import { type HarnessReport } from "@cairn/contract/fleet";
+import { classifyHarness, type HarnessReport } from "@cairn/contract/fleet";
 import { COPY_ORIGIN, HARNESS_FIELD_LABELS, HARNESS_REASON_LABELS, HARNESS_STATE_LABELS } from "../src/shared/fleet/harness.ts";
+import { updateCommands } from "../src/shared/fleet/updateCommand.ts";
 import { fleetSettingsView } from "../src/features/settings/fleet/model.ts";
+import type { FleetRailProps } from "../src/features/fleet/types.ts";
 import type { FleetSettingsSectionProps } from "../src/features/settings/fleet/FleetSettingsSection.tsx";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
@@ -16,11 +18,16 @@ import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 type HarnessStatus = NonNullable<AgentFeedStatusMessage["harness"]>;
 
 let settingsModule!: { FleetSettingsSection: ComponentType<FleetSettingsSectionProps> };
+let railModule!: { FleetRail: ComponentType<FleetRailProps> };
+// Through Vite, which supplies the download address the view reads.
+let builtModel!: { fleetSettingsView: typeof fleetSettingsView };
 
 before(async function setupHarnessModules() {
-  [settingsModule] = await loadWebSsrModules([
+  [settingsModule, railModule, builtModel] = await loadWebSsrModules([
     "/src/features/settings/fleet/FleetSettingsSection.tsx",
-  ]) as [{ FleetSettingsSection: ComponentType<FleetSettingsSectionProps> }];
+    "/src/features/fleet/components/FleetRail.tsx",
+    "/src/features/settings/fleet/model.ts",
+  ]) as [typeof settingsModule, typeof railModule, typeof builtModel];
 }, { timeout: WEB_TEST_HANG_CEILING_MS });
 
 const report: HarnessReport = {
@@ -127,4 +134,48 @@ void test("Fleet shows the service reason beside the compared state", () => {
     drift: { ...allCurrent.drift, claudeCode: { state: "behind", reason: "service-sourced" } },
   });
   assert.match(harnessRow(markup, "Claude Code"), />Behind<.*2\.1\.296.*>Service reading</u);
+});
+
+void test("only a machine whose Cairn is behind gets both commands, each for the host's exact build", () => {
+  const release = (build: string, generation: number): HarnessReport => (
+    { ...report, cairn: { status: "read", value: { version: "0.1.0", build, generation } } }
+  );
+  const hostBuild = "a".repeat(40);
+  const bootstrapName = ["cairn-bootstrap-{build}", "tar", "gz"].join(".");
+  const older = release("b".repeat(40), 1289);
+  const commandsFor = (hostReport: HarnessReport, memberReport: HarnessReport) => updateCommands(
+    { machine: "member", feed: "live", since: null, harness: { report: memberReport, freshness: "current", drift: classifyHarness(hostReport, memberReport) } },
+    { machine: "host", isHost: true, feed: "live", since: null, harness: { report: hostReport, freshness: "current", drift: classifyHarness(hostReport, hostReport) } },
+    "https://downloads/build-{build}/" + bootstrapName,
+  );
+  const host = release(hostBuild, 1290);
+
+  const commands = commandsFor(host, older);
+  for (const command of [commands?.macos, commands?.windows]) {
+    assert.ok(command?.includes(`'https://downloads/build-${hostBuild}/cairn-bootstrap-${hostBuild}.tar.gz'`), command);
+    assert.doesNotMatch(command ?? "", /\{build\}|--restart-herdr|--ref|--downloads/u);
+  }
+  assert.equal(commandsFor(host, host), null, "same build");
+  assert.equal(commandsFor(older, host), null, "ahead");
+  assert.equal(commandsFor(host, { ...host, claudeCode: { status: "read", value: { version: "2.0.0" } } }), null, "only another field differs");
+  assert.equal(commandsFor(release("v0.1.0", 1290), older), null, "host build is not a commit");
+
+  const feedFor = (machine: string, memberReport: HarnessReport) => ({
+    machine, feed: "live" as const, since: null,
+    harness: { report: memberReport, freshness: "current" as const, drift: classifyHarness(host, memberReport) },
+  });
+  const hostFeed = { ...feedFor("the-host", host), isHost: true as const };
+  const shown = (member: HarnessReport, selected: string) => {
+    const feeds = [hostFeed, feedFor("member", member)];
+    const view = builtModel.fleetSettingsView(feeds);
+    return [
+      renderToStaticMarkup(createElement(railModule.FleetRail, { machineFeeds: feeds, rows: [] })),
+      renderToStaticMarkup(createElement(settingsModule.FleetSettingsSection, { view, initialScope: selected })),
+    ];
+  };
+  for (const markup of shown(older, "member")) {
+    assert.match(markup, /Copy Cairn update command:.*data-update-system="macos">macOS<.*data-update-system="windows">Windows</u);
+  }
+  const none = [...shown(older, "the-host").slice(1), ...shown(release("c".repeat(40), 1291), "member")];
+  for (const markup of none) assert.doesNotMatch(markup, /data-update-system/u);
 });

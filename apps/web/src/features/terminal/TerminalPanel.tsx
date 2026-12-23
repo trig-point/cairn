@@ -16,6 +16,10 @@ export type TerminalFrameProps = Readonly<{
   pane: React.ReactNode;
   notice: React.ReactNode;
   keyRow: React.ReactNode;
+  /** The stream ended and no attach is running. */
+  stopped: boolean;
+  /** The list no longer holds the terminal. */
+  gone: boolean;
 }>;
 
 type TerminalPanelProps = Readonly<{
@@ -145,6 +149,8 @@ function AttachedTerminal({ id, frame: Frame }: Readonly<{ id: string; frame: Re
       pane={started ? pane.paneContent : null}
       notice={<TerminalNotice line={line ?? pane.scrollbackLabel} onRetry={retry} />}
       keyRow={pane.keyRow}
+      stopped={stop !== undefined}
+      gone={gone}
     />
   );
 }
