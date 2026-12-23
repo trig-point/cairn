@@ -1,4 +1,4 @@
-import { agentIdentityRef, fleetParentRefKey, groupFleetAgents, realAgentName, resolveFleetParentRef, waitingOnRun, type FleetParentRef } from "@cairn/contract";
+import { agentIdentityRef, fleetParentRefKey, groupFleetAgents, realAgentName, resolveFleetParentRef, type FleetParentRef } from "@cairn/contract";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
 import { statusWord, type StatusWord } from "../../shared/fleet/statusWord.ts";
@@ -44,10 +44,10 @@ export function workingLanesStatus(row: AgentRow, lanes: readonly AgentRow[]): S
   return { word: label, tone: "ok", title: label };
 }
 
-// A lane whose turn ended while a background shell or a run of its own is running is still doing work for its orchestrator.
+// A lane whose turn ended while a background shell runs is still doing work for its orchestrator.
 function isWorkingLane(lane: AgentRow): boolean {
   const word = statusWord(lane).word;
-  return word === "working" || word === "background" || waitingOnRun(word === "idle", lane.activeRun) !== undefined;
+  return word === "working" || word === "background";
 }
 
 /**

@@ -3,7 +3,7 @@ import type { RowState } from "@cairn/contract/tracked-work-page";
 import type { ChipTarget } from "./issuesModel.ts";
 import { AskLink, ExternalLink, LaneLink } from "./links.tsx";
 
-/** The row state's word and dot. Only these seven words appear; a fleet status word never does. */
+/** The row state's word and dot. Only these seven words appear. */
 function rowStateLook(rowState: RowState): { readonly word: string; readonly dot: string } {
   switch (rowState) {
     case "needs-you": return { word: "Needs you", dot: "overview-dot overview-dot--needs-you" };

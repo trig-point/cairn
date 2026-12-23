@@ -225,12 +225,11 @@ void test("an idle orchestrator counts a lane running a background shell as work
   assert.equal(workingLanesStatus(orchestrator, [{ ...backgroundLane, feed: "dropped" }]), null);
 });
 
-void test("an idle orchestrator counts a lane waiting on its own run as working, and not after the run", () => {
-  const orchestrator = createRow("orch", "orch");
-  const lane = createRow("run-lane", "run-lane", under("orch"));
-  const waiting = { ...lane, activeRun: { label: "web tests", elapsedSeconds: 60 } };
+void test("a lane only waiting on its run is not a lane working, so an orchestrator keeps its own waiting on run", () => {
+  const activeRun = { label: "web tests", elapsedSeconds: 60 };
+  const orchestrator = createRow("orch", "orch", { activeRun });
+  const lane = createRow("run-lane", "run-lane", { ...under("orch"), activeRun });
 
-  assert.equal(workingLanesStatus(orchestrator, [waiting])?.word, "1 lane working");
   assert.equal(workingLanesStatus(orchestrator, [lane]), null);
 });
 

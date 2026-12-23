@@ -160,7 +160,7 @@ function chipTarget(rowState: RowState, lane: LaneView, issueRef: ExternalRef | 
 function assignedRow(joined: Joins, assignment: Assignment, lane: LaneView): IssueRow {
   const { issueRef, task } = assignment;
   const member = issueRef === null ? null : joined.members?.get(refKey(issueRef)) ?? null;
-  // A running lane is still working the ticket; a waiting lane on an In Review ticket is waiting on the review.
+  // A lane running or waiting on its run is still working the ticket; an idle lane on an In Review ticket reads In review.
   const rowState = assignment.rowState === "idle" && isInReview(member) ? "in-review" : assignment.rowState;
   const keel = keelCell(joined, task, issueRef);
   return {
