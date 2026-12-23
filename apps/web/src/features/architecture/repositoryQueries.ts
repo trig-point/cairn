@@ -59,7 +59,7 @@ export function useRecheckOnce(refreshing: boolean, refetch: () => unknown) {
   }, [refreshing, refetch]);
 }
 
-/** The present name the host gives for a name its list does not hold. `asking` until the host has answered. */
+/** What the host says about a name its list does not hold. Only its 404 says that the name is unknown. */
 export function useRenamedRepository(repository: string | undefined, { enabled, accessToken }: HostAccess) {
   const query = useQuery({
     queryKey: ["architecture", "renamed", repository],
@@ -71,7 +71,8 @@ export function useRenamedRepository(repository: string | undefined, { enabled, 
     refetchOnReconnect: false,
     queryFn: ({ signal }) => requestRepositoryMap({ repository: repository!, accessToken, signal }),
   });
-  return { name: query.data?.repository, asking: query.isLoading };
+  const unknown = (query.error as { status?: number } | null)?.status === 404;
+  return { name: query.data?.repository, asking: query.isLoading, unknown, failed: query.isError && !unknown };
 }
 
 /** Asks for the map once per opening, then again for as long as the host says it is still reading. */

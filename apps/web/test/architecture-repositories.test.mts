@@ -270,6 +270,23 @@ void test("Cairn is listed first when the host's list does not have it", async (
   });
 });
 
+void test("a present name that the held list lacks has the list read again", async () => {
+  const held = ROWS.filter((entry) => entry.repository !== OLD);
+  await onHost({ rows: held, later: ROWS, maps: { "octo/before": { ...DRAWABLE, repository: OLD }, [OLD]: DRAWABLE } }, "/architecture?repo=octo/before", async (page) => {
+    await atSearch(page, { repo: OLD });
+    await page.getByText("Read Jan 1, 10:04 PM ET. Latest check failed", { exact: true }).waitFor();
+    assert.equal(await page.getByText("Repository not listed.").count(), 0);
+  });
+});
+
+void test("a lookup of an unlisted name that fails says so and does not call the name unlisted", async () => {
+  await onHost({ rows: ROWS, maps: {}, failing: "octo/gone" }, "/architecture?repo=octo/gone", async (page) => {
+    await page.getByRole("main").getByText("GitHub could not be read.", { exact: true }).waitFor();
+    assert.equal(await page.getByText("Repository not listed.").count(), 0);
+    assert.equal(await page.locator(".react-flow__node").count(), 0);
+  });
+});
+
 void test("an unlisted repository shows Cairn's map with one line and keeps the address", async () => {
   await onHost({ rows: ROWS, maps: {} }, "/architecture?repo=octo/gone&level=cairn", async (page, asked) => {
     await page.getByText("Repository not listed.").waitFor();

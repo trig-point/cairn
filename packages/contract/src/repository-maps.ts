@@ -79,7 +79,7 @@ export type RepositoryMapResponse = z.infer<typeof repositoryMapResponseSchema>;
 async function readFromHost(path: string, what: string, accessToken: string | undefined, signal: AbortSignal | undefined): Promise<unknown> {
   const headers = new Headers(accessToken === undefined ? undefined : { authorization: `Bearer ${accessToken}` });
   const response = await fetch(path, { headers, cache: "no-store", mode: "same-origin", redirect: "error", signal: signal ?? null });
-  if (!response.ok) throw new Error(`${what} request failed (${response.status})`);
+  if (!response.ok) throw Object.assign(new Error(`${what} request failed (${response.status})`), { status: response.status });
   return response.json();
 }
 
