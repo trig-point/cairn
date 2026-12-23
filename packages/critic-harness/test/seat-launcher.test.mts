@@ -14,7 +14,6 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { text } from "node:stream/consumers";
 import { setImmediate as checkpoint } from "node:timers/promises";
-import { learnProcessDescendants } from "../src/review-admission/process-ownership.ts";
 import { inspectReviewProcess, reviewProcessCensus, reviewProcessRows, signalCalibrationProcess, type ReviewProcessRows } from "../src/review-admission/calibration-processes.ts";
 import test, { type TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
@@ -25,7 +24,8 @@ import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, OPERATOR_RULES
 import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
-import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runGatewayReview, runReviewPreparation, type SeatDrainClock, type SeatProcessGate } from "../src/seat-cli-process.ts";
+import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runGatewayReview, runReviewPreparation, runSeatCli, type SeatDrainClock, type SeatProcessGate } from "../src/seat-cli-process.ts";
+import { startToolProcess } from "../src/seat-stdio.ts";
 import { createCredentialDirectory, credentialOwnerRoot, ownerFailure, ownerRoutes, prepareOwnerCredential, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
 import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
 import { linuxCredentialFilesystem, readFleetCredential, UnsupportedFleetCredentialFilesystem, withFleetCredentialDirectory } from "../src/fleet-credential-source.ts";
@@ -66,23 +66,6 @@ function steppedDrainClock(): SeatDrainClock {
       const pending = setImmediate(callback);
       return () => clearImmediate(pending);
     },
-  };
-}
-
-/**
- * Real process rows limited to init, this test's ancestors and its own descendants. A shared runner's other jobs start
- * daemons that init adopts, and the drain census cannot tell those from an escaped seat descendant (CAI-6358).
- */
-function ownProcessTree(): ReviewProcessRows {
-  return () => {
-    const rows = reviewProcessRows();
-    const byPid = new Map(rows.flatMap(row => row ? [[row.pid, row] as const] : []));
-    const ancestors = new Set<number>([1]);
-    for (let row = byPid.get(process.pid); row && !ancestors.has(row.pid); row = byPid.get(row.parentPid ?? 0)) ancestors.add(row.pid);
-    const self = byPid.get(process.pid);
-    const descendants = new Set(self ? [self.birth] : []);
-    learnProcessDescendants(rows.filter(row => row !== undefined), descendants);
-    return rows.filter(row => !row || ancestors.has(row.pid) || descendants.has(row.birth));
   };
 }
 
@@ -565,7 +548,7 @@ else if (args[0] === "exec") process.stdin.resume().on("end", () => {
   symlinkSync(process.execPath, join(bin, "node"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
   const result = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
-    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
+    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } });
   assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
   const { text, toolCalls } = result.outcome as { text: string; toolCalls: unknown };
   assert.match(text, /^export const beacon = 12;$/mu);
@@ -623,7 +606,7 @@ else if (args[0] === "exec") {
   symlinkSync(process.execPath, join(bin, "node"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
   const result = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
-    operatorRules: "Never duplicate a constant.\n", expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
+    operatorRules: "Never duplicate a constant.\n", expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } });
   assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
   const { text } = result.outcome as { text: string };
   assert.match(text, /^Rules file: Never duplicate a constant\.$/mu);
@@ -664,7 +647,7 @@ else if (args[0] === "exec") require("node:stream/consumers").text(process.stdin
   symlinkSync(process.execPath, join(bin, "node"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
   return (await launchSignedInReviewSeat({ repo, head, baseRef, kind: "codex", prompt: "Review fixture",
-    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree())).outcome;
+    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } })).outcome;
 }
 
 void test("a CLI seat reviews a checkout with links and is told which paths were left out", { skip: process.platform === "win32" }, async context => {
@@ -825,28 +808,38 @@ process.stdin.on("end", async () => {
   assert.equal(drainReads, 8);
   assert.equal(live.outcome.status, "reviewed");
   assert.equal(live.outcome.usage?.outputTokens, 20);
-  await context.test("drains a detached CLI worker or keeps its scratch unverified", async () => {
-    const receipt = join(bin, "detached-ready");
-    const readReceipt = () => JSON.parse(readFileSync(receipt, "utf8")) as { pid: number; cwd: string };
+  const receipt = join(bin, "detached-ready");
+  const strayWorkerSeat = async (member: boolean) => {
+    rmSync(receipt, { force: true });
     const drainClock = steppedDrainClock();
-    const result = await launch({ ...pin, kind: "sonnet", prompt: "detached fixture", drainClock }, phase => {
+    let seatPid: number | undefined;
+    const result = await launch({ ...pin, kind: "sonnet", prompt: "detached fixture", drainClock,
+      processGate: start => Promise.resolve(start(pid => { seatPid = pid; })) }, phase => {
       if (phase === "launch" || !existsSync(receipt)) return rows;
-      const worker = inspectReviewProcess(readReceipt().pid);
-      return [...rows, ...(worker ? [{ ...worker, parent: "" }] : []),
-        { ...orphan, pid: 2_000_002, birth: "ambiguous", parent: "", group: 30, session: 30 }];
+      const stray = inspectReviewProcess((JSON.parse(readFileSync(receipt, "utf8")) as { pid: number }).pid);
+      return [...rows, ...(stray ? [{ ...stray, parent: "" }] : []),
+        ...(member ? [{ ...orphan, pid: 2_000_002, birth: "member", parent: "", group: 30, session: seatPid! }] : [])];
     });
-    const ready = readReceipt();
+    const ready = JSON.parse(readFileSync(receipt, "utf8")) as { pid: number; cwd: string };
     const worker = inspectReviewProcess(ready.pid);
-    try {
-      assert.equal(worker?.live, true);
-      assert.equal(result.unverifiedDrain, true);
-      assert.ok(drainClock.now() >= DRAIN_MS, "the drain deadline passed on the stepped clock");
-      assert.equal(result.outcome.status, "harness_error");
-      assert.equal(existsSync(ready.cwd), true);
-    } finally {
+    context.after(() => {
       if (worker?.live) signalCalibrationProcess(worker);
       rmSync(join(ready.cwd, ".."), { recursive: true, force: true });
-    }
+    });
+    return { result, worker, cwd: ready.cwd, drained: drainClock.now() };
+  };
+  await context.test("keeps the scratch folder when a session member stays live past the drain deadline", async () => {
+    const { result, cwd, drained } = await strayWorkerSeat(true);
+    assert.equal(result.unverifiedDrain, true);
+    assert.ok(drained >= DRAIN_MS, "the drain deadline passed on the stepped clock");
+    assert.equal(result.outcome.status, "harness_error");
+    assert.equal(existsSync(cwd), true);
+  });
+  await context.test("does not notice a worker with its own session and a dead parent", async () => {
+    const { result, worker } = await strayWorkerSeat(false);
+    assert.equal(worker?.live, true);
+    assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
+    assert.equal(result.unverifiedDrain, undefined);
   });
   await context.test("completes a review while a sibling CLI is still active", async subtest => {
     const server = createSocketServer();
@@ -1394,9 +1387,9 @@ void test("signed-in Codex kills the leader at the deadline when the census thro
   await checkSignedInIdle(context, "census-error");
 });
 
-/** The census-error case fails every drain read; the others read their own process tree. */
-function idleSeatProcessRows(launchRows: ReturnType<ReviewProcessRows> | undefined): ReviewProcessRows {
-  if (!launchRows) return ownProcessTree();
+/** The census-error case fails every drain read; the others read the real process table. */
+function idleSeatProcessRows(launchRows: ReturnType<ReviewProcessRows> | undefined): ReviewProcessRows | undefined {
+  if (!launchRows) return undefined;
   return phase => {
     if (phase === "drain") throw new Error("Fixture census unavailable");
     return launchRows;
@@ -1670,7 +1663,7 @@ else if (args[0] === "exec") {
   };
   const { outcome } = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
     signal: controller.signal, processGate,
-    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
+    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } });
   await daemon.settled();
   assert.equal(outcome.status, expectedStatus, JSON.stringify(outcome));
   assert.equal(readFileSync(receipt, "utf8"), "exec\n".repeat(attempts));
@@ -1721,7 +1714,7 @@ else if (args[0] === "exec") {
   Object.assign(process.env, { PATH: launcher === "review seat" ? bin : environment.PATH, CODEX_HOME: authority });
   if (launcher === "review seat") {
     const result = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
-      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
+      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } });
     assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
     assert.equal(result.outcome.text, answer);
   } else {
@@ -1742,7 +1735,7 @@ else if (args[0] === "exec") {
     const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
     const result = await launchApproachSeat({ seat, cwd: repo, round: "R1", prompt: "Review fixture", signal: context.signal,
       launcher: await approachLauncher(seat, repo, [], environment), processGate: gate, preparationGate: gate,
-      unverifiedDrain: () => assert.fail("fixture did not drain"), readProcessRows: ownProcessTree() });
+      unverifiedDrain: () => assert.fail("fixture did not drain") });
     assert.equal(result.exitCode, 0, result.reason);
     assert.equal(result.text, answer);
   }
@@ -3262,7 +3255,7 @@ else if (args[0] === "exec") process.stdin.resume().on("end", () => {
   const review = async (firstReset: boolean) => {
     writeFileSync(executable, script(firstReset), { mode: 0o700 });
     return (await launchSignedInReviewSeat({ repo, head, baseRef: base, kind: "codex", prompt: "Review fixture",
-      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree())).outcome;
+      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } })).outcome;
   };
   const read = await review(false);
   assert.equal(read.status, "reviewed", JSON.stringify(read));
@@ -3377,7 +3370,7 @@ else if (args[0] === "exec") process.stdin.resume().on("end", () => {
   symlinkSync(process.execPath, join(bin, "node"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
   return (await launchSignedInReviewSeat({ repo, head, baseRef: base, kind: "codex", prompt: "Review fixture", ...(operatorRules !== undefined && { operatorRules }),
-    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree())).outcome;
+    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } })).outcome;
 }
 
 void test("a signed-in seat pages the files left out of its prompt, metadata files included", { skip: process.platform === "win32" }, async context => {
@@ -3393,4 +3386,116 @@ void test("a signed-in seat given operator rules is refused when a committed fil
   const outcome = await servedSeat(context, [[OPERATOR_RULES_PATH, "committed, not the operator's\n", "100644"]],
     [{ path: OPERATOR_RULES_PATH }], "the operator's rules\n");
   assert.deepEqual(outcome, { status: "unavailable", reason: "Operator rules unavailable" });
+});
+
+/** A corpus server that answers the handshake, then never answers and outlives its stdin. */
+const HELD_CORPUS_SERVER = `
+  import { writeFileSync } from "node:fs";
+  import { createInterface } from "node:readline";
+  setInterval(() => {}, 2 ** 30);
+  createInterface({ input: process.stdin }).on("line", line => {
+    const { id, method, params } = JSON.parse(line);
+    if (method === "tools/call") writeFileSync("corpus-pid", String(process.pid));
+    if (method !== "initialize") return;
+    const result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "held", version: "1" } };
+    console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+  });
+`;
+
+const HELD_CODE_SEARCH = `#!/bin/sh
+cd "$(dirname "$0")"
+/bin/sleep 1000 &
+echo $! > search-child-pid
+echo $$ > search-pid
+wait
+`;
+
+const rpc = (message: object) => JSON.stringify({ jsonrpc: "2.0", ...message });
+
+/** A seat that starts the real file server, leaves both helpers busy, ends the server by a signal and then exits or waits. */
+const HELPER_SEAT = `
+mkfifo requests replies
+"$1" "$2" "$PWD" "$3" < requests > replies 2>/dev/null &
+server=$!
+echo $server > server-pid
+exec 3> requests 4< replies
+printf '%s\\n' "$4" >&3
+read -r reply <&4
+printf '%s\\n' "$5" "$6" "$7" >&3
+until [ -s corpus-pid ] && [ -s search-pid ] && [ -s search-child-pid ]; do /bin/sleep 0.01; done
+kill -INT $server
+wait $server
+echo ready
+[ "$8" = exit ] || exec /bin/sleep 1000
+`;
+
+const HELPER_REQUESTS = [
+  rpc({ id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "seat", version: "1" } } }),
+  rpc({ method: "notifications/initialized" }),
+  rpc({ id: 2, method: "tools/call", params: { name: "cairn_search", arguments: { query: "fixture" } } }),
+  rpc({ id: 3, method: "tools/call", params: { name: "semantic_search", arguments: { query: "fixture" } } }),
+];
+
+for (const [finish, title] of [
+  ["exit", "a finished seat finds and stops the helpers its signalled file server left, and keeps the review"],
+  ["wait", "an aborted seat finds and stops the helpers of its signalled file server"],
+] as const) void test(title, { skip: process.platform !== "darwin" && process.platform !== "linux" }, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-seat-helpers-")));
+  const names = ["corpus", "search", "search-child"];
+  const pid = (name: string) => Number(readFileSync(join(root, `${name}-pid`), "utf8"));
+  context.after(() => {
+    for (const name of ["server", ...names]) {
+      const row = existsSync(join(root, `${name}-pid`)) ? inspectReviewProcess(pid(name)) : undefined;
+      if (row?.live) signalCalibrationProcess(row);
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  writeFileSync(join(root, "corpus.mjs"), HELD_CORPUS_SERVER);
+  writeFileSync(join(root, "search.sh"), HELD_CODE_SEARCH, { mode: 0o700 });
+  writeFileSync(join(root, "index"), "snapshot");
+  const env = { PATH: process.env.PATH, HOME: root };
+  const discovery = { env, corpus: { server: join(root, "corpus.mjs"), env }, semanticConfigured: true,
+    semantic: { command: join(root, "search.sh"), config: join(root, "index"), index: join(root, "index") }, unavailableTools: [] };
+  const server = new URL("../src/seat-tools-server.ts", import.meta.url).pathname;
+  const args = ["-c", HELPER_SEAT, "seat", process.execPath, server, JSON.stringify({ discovery, scratch: root }),
+    ...HELPER_REQUESTS, finish];
+  await startUnrelatedDaemon(root, context);
+  const unrelated = Number(readFileSync(join(root, "daemon-pid"), "utf8"));
+  const abort = new AbortController();
+  let seatPid: number | undefined;
+  const sessions = new Map<number, number | undefined>();
+  const result = await runSeatCli({ command: "/bin/sh", args, cwd: root, env: process.env,
+    readProcessRows: () => {
+      const rows = reviewProcessRows();
+      for (const row of rows) if (row?.live && !sessions.has(row.pid)) sessions.set(row.pid, row.session);
+      return rows;
+    } }, AbortSignal.any([context.signal, abort.signal]), {
+    record: () => { if (finish === "wait") abort.abort(); },
+    finish: () => ({ status: "no_output", reason: "review kept", usage: null }),
+  }, undefined, undefined, undefined, false, launched => { seatPid = launched; });
+  assert.deepEqual([result.outcome, result.canRemoveScratch],
+    [{ status: "no_output", reason: finish === "exit" ? "review kept" : "CLI seat stopped", usage: null }, true]);
+  assert.deepEqual(names.map(name => sessions.get(pid(name))), names.map(() => seatPid));
+  assert.deepEqual(names.filter(name => inspectReviewProcess(pid(name))?.live), []);
+  assert.equal(inspectReviewProcess(unrelated)?.live, true);
+});
+
+void test("closing one seat helper leaves a sibling in the shared group running", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, async context => {
+  const start = () => {
+    const ready = Promise.withResolvers<number>();
+    const tool = startToolProcess({ command: process.execPath, args: ["-e", "console.log(process.pid); setInterval(() => {}, 2 ** 30)"],
+      cwd: tmpdir(), env: {}, signal: context.signal, inSeatSession: true,
+      receive: chunk => ready.resolve(Number(chunk.toString())), disconnected: () => {} });
+    context.after(() => tool.close());
+    return { tool, ready: ready.promise };
+  };
+  const first = start(), second = start();
+  const sibling = await second.ready;
+  await first.ready;
+  assert.equal(inspectReviewProcess(sibling)?.group, inspectReviewProcess(process.pid)?.group);
+  first.tool.close();
+  await first.tool.exited;
+  assert.equal(inspectReviewProcess(sibling)?.live, true);
 });

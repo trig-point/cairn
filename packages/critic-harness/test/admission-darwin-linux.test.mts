@@ -33,8 +33,7 @@ void test("regular admission reclaims a stopped calibration after its runner die
     const init: ProcessRow = { pid: 1, birth: birth(1, 1), parent: "", parentPid: 0, group: 1, session: 1, live: true };
     const waiter = { ...init, pid: process.pid, birth: birth(process.pid, 10), parent: init.birth, parentPid: 1 };
     const detached = { ...init, pid: 2_000_001, birth: birth(2_000_001, 20), parent: init.birth, parentPid: 1, group: 20, session: 20 };
-    const ambiguous = { ...detached, pid: 2_000_002, birth: birth(2_000_002, 40), group: 40, session: 40,
-      parent: process.platform === "darwin" ? "" : init.birth };
+    const member = { ...detached, pid: 2_000_002, birth: birth(2_000_002, 40), group: 2_000_000, session: 2_000_000 };
     const child = runSeatCli({ command: process.execPath, cwd: root, env: process.env,
       args: ["--input-type=module", "-e", `
         import { mkdirSync, writeFileSync } from "node:fs";
@@ -78,7 +77,7 @@ void test("regular admission reclaims a stopped calibration after its runner die
         phase => reviewProcessCensus(phase, () => {
           const rows = [init, waiter, detached];
           if (unreadable) { unreadable = false; return [...rows, undefined]; }
-          return hold ? [...rows, ambiguous] : rows;
+          return hold ? [...rows, member] : rows;
         })) });
     const database = new DatabaseSync(join(directory, "admission.sqlite"), { readOnly: true });
     context.after(() => { admission.close(); database.close(); });
@@ -87,7 +86,7 @@ void test("regular admission reclaims a stopped calibration after its runner die
     assert.equal((await child).canRemoveScratch, true);
     assert.deepEqual(admission.admit("regular", "unknown", "fixture-request"), { kind: "queued" });
     const held = new AbortController();
-    const refused = admission.grant("regular", held.signal, () => assert.fail("sampled host with an ambiguous process"));
+    const refused = admission.grant("regular", held.signal, () => assert.fail("sampled host while the seat's session has a member"));
     assert.equal(unreadable, false);
     held.abort();
     await assert.rejects(refused, { name: "AbortError" });
@@ -744,9 +743,6 @@ void test("paid recovery clears a reused nonleader PID with a stable unrelated b
   }
   database.prepare("UPDATE launches SET pid=?,birth=? WHERE run='@paid:reuse'").run(occupant.pid, recordedBirth);
   evidence.push({ ...orphan, birth: birth(orphanPid, order + 1n) });
-  await assert.rejects(admit("ambiguous", () => assert.fail("Missing ancestry released a slot")), /Review ownership unknown/u);
-  assert.equal(panel("reuse")?.phase, "running");
-  evidence.splice(1, 1, { ...orphan, birth: birth(orphanPid, recordedOrder - 1n) });
   await admit("clean", () => Promise.resolve());
   assert.equal(panel("reuse"), undefined);
   assert.equal(inspectReviewProcess(occupant.pid)?.birth, occupant.birth);

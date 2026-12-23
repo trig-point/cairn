@@ -202,9 +202,10 @@ export function unofferedSeatTools(discovery: SeatToolDiscovery): string[] {
   return [SEMANTIC, ...CORPUS].map(({ function: tool }) => tool.name).filter(name => !offered.has(name));
 }
 
-export function seatToolDependencies(discovery: SeatToolDiscovery, cwd: string, signal: AbortSignal, scratchRoot = cwd) {
+export function seatToolDependencies(discovery: SeatToolDiscovery, cwd: string, signal: AbortSignal, scratchRoot = cwd,
+  inSeatSession = false) {
   const home = { HOME: discovery.env.HOME ?? cwd, USERPROFILE: discovery.env.USERPROFILE ?? cwd };
-  const semantic = createSemanticSearch(discovery.semantic, scratchRoot, discovery.env, signal);
+  const semantic = createSemanticSearch(discovery.semantic, scratchRoot, discovery.env, signal, inSeatSession);
   const readChunk = patchReader(discovery.patchDelivery);
   return {
     closeSemantic: semantic.close,
@@ -212,7 +213,7 @@ export function seatToolDependencies(discovery: SeatToolDiscovery, cwd: string, 
     buildToolRuntime: (repo: string, evalMode: boolean) => createToolRuntime(repo, {
       createCairn() {
         if (!discovery.corpus) throw new Error("Corpus server unavailable");
-        return connectCorpus(discovery.corpus.server, { cwd, env: { ...discovery.corpus.env, ...home }, signal });
+        return connectCorpus(discovery.corpus.server, { cwd, env: { ...discovery.corpus.env, ...home }, signal, inSeatSession });
       },
       runRepoTool: (root, name, args) => {
         if (name === CHUNK.function.name) return readChunk(root, args.path);
