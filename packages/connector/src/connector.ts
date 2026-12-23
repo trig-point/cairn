@@ -2018,8 +2018,13 @@ export class FleetConnector {
     }
   }
 
-  private parentActionOptions(): Pick<ActionExecutorOptions, "rosterMutation" | "parentAssignment"> {
+  private parentActionOptions(): Pick<ActionExecutorOptions, "rosterMutation" | "parentAssignment" | "forgetParentLink"> {
+    const parentLinks = this.options.parentLinks;
     return {
+      ...(parentLinks === undefined ? {} : { forgetParentLink: async (holder) => {
+        await parentLinks.remove(holder);
+        this.options.feedSource.refresh?.();
+      } }),
       ...(this.options.rosterMutation === undefined ? {} : { rosterMutation: this.options.rosterMutation }),
       ...(this.options.parentLinks === undefined || this.options.feedSource.refresh === undefined ? {} : { parentAssignment: (event, terminalId, parent, check) => this.assignParent(event, terminalId, parent, check) }),
     };

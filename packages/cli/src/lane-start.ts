@@ -500,11 +500,10 @@ function printReply(reply: SpawnRelayReply, lane: Readonly<{ name: string; paren
     print(`agent may be starting${reply.nodeId === undefined ? "" : ` on ${reply.nodeId}`}${reply.paneId === undefined ? "" : ` in ${reply.paneId}`}`);
     if (reply.code !== undefined) warn(reasonLine(reply.code, reply.message));
   }
-  if (reply.outcome === "started") {
-    print("brief submitted");
-    if (grouping === " standalone") print("No parent orchestrator");
-    return ungrouped ? 1 : 0;
-  }
+  if (reply.outcome === "started") print("brief submitted");
+  // A repeated start never reports a delivered brief, and still has to say that the lane has no parent.
+  if ("agentId" in reply && grouping === " standalone") print("No parent orchestrator");
+  if (reply.outcome === "started") return ungrouped ? 1 : 0;
   warnUndelivered(reply, guarded, warn);
   return 1;
 }
@@ -620,7 +619,8 @@ async function runGuardedLaneStart(
       const reply = replayedLane(result);
       if (reply !== result) {
         endLine();
-        return printReply(reply, { name, parentName: parsed.parentName }, " (grouping unconfirmed)", options, true);
+        return printReply(reply, { name, parentName: parsed.parentName },
+          describeGrouping(undefined, parsed.parentName !== undefined), options, true);
       }
       if (result.outcome === "placement" && result.status === "replay") {
         endLine();

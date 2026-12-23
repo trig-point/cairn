@@ -1,3 +1,4 @@
+import type { ParentLinkHolder } from "../agent-parent-links.ts";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
 import { type AgentEffortLevel, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import { normalizeRepositoryKey } from "@cairn/contract";
@@ -363,6 +364,7 @@ export type ActionExecutorOptions = Readonly<{
   onDiagnostic?: (message: string, error?: unknown) => void;
   supportsStartRefusalCause?: (link: ActionControlLink) => boolean;
   rosterMutation?: ActionRosterMutation;
+  forgetParentLink?: (holder: ParentLinkHolder) => Promise<void>;
   parentAssignment?: (event: Extract<RawFeedEvent, { event: "agent.list" }>, terminalId: string, parent: AgentParentLink | null, check: (committing?: boolean) => Promise<void>) => Promise<void>;
   laneIdentity?: LaneIdentityPort | undefined;
   /**
@@ -837,6 +839,7 @@ export class ActionExecutor {
   private readonly onDiagnostic: (message: string, error?: unknown) => void;
   private readonly supportsStartRefusalCause: ActionExecutorOptions["supportsStartRefusalCause"];
   private readonly rosterMutation: ActionRosterMutation | undefined;
+  private readonly forgetParentLink: ActionExecutorOptions["forgetParentLink"];
   private readonly parentAssignment: ActionExecutorOptions["parentAssignment"];
   private readonly laneIdentity: LaneIdentityPort | undefined;
   private readonly seedTrust: ActionExecutorOptions["seedTrust"];
@@ -941,6 +944,7 @@ export class ActionExecutor {
     this.unroutedGemini = options.unroutedGemini;
     this.supportsStartRefusalCause = options.supportsStartRefusalCause;
     this.rosterMutation = options.rosterMutation;
+    this.forgetParentLink = options.forgetParentLink;
     this.parentAssignment = options.parentAssignment;
     this.laneIdentity = options.laneIdentity;
     this.seedTrust = options.seedTrust;
@@ -5373,6 +5377,9 @@ export class ActionExecutor {
       }
       if (request.payload.parentName === undefined) {
         await this.rosterMutation.clearParent({ agentName: request.payload.name, pane: paneId });
+        // A permission-mode restart over a Cairn Web assignment sends no parent name, and no null parent ID.
+        if (request.payload.resumeSessionId !== undefined && request.payload.parentAgentId !== null) return {};
+        await this.forgetResumedParentLink(request.payload, cairnAgentId);
         return { groupingStatus: "standalone" };
       }
       await this.rosterMutation.setParent({
@@ -5387,6 +5394,7 @@ export class ActionExecutor {
           ? {}
           : { cairnAgentId }),
       });
+      await this.forgetResumedParentLink(request.payload, cairnAgentId);
       return { groupingStatus: "grouped" };
     } catch (error: unknown) {
       this.onDiagnostic(
@@ -5398,6 +5406,15 @@ export class ActionExecutor {
         groupingReason: error instanceof Error ? error.message : String(error),
       };
     }
+  }
+
+  /** An assignment saved for a resumed conversation would otherwise override the parent this start settled. */
+  private async forgetResumedParentLink(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
+    cairnAgentId: string | undefined): Promise<void> {
+    const kind = supportedAgentKindFor(payload.kind);
+    if (payload.resumeSessionId === undefined || kind === undefined) return;
+    await this.forgetParentLink?.({ agentKind: herdrAgentKindFor(kind), sessionId: payload.resumeSessionId,
+      ...(cairnAgentId === undefined ? {} : { cairnAgentId }) });
   }
 
   private async readPaneOccupancy(entry: PendingAction, paneId: string,

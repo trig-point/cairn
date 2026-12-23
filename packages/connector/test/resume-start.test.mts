@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { inspect } from "node:util";
 import fc from "fast-check";
-import { parseConnectorFrame, type ConnectorActionReplyFrame, type TrustSeedOutcome } from "@cairn/contract/fleet";
+import { CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, serializeFrame, type ConnectorActionReplyFrame, type TrustSeedOutcome } from "@cairn/contract/fleet";
 import { HerdrDaemonClientError, HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
 
 import {
@@ -21,6 +21,8 @@ import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { GitHubWorktreeRefusal, probeGitHubWorktree, writeGitRelayConfig } from "../src/github-lane-environment.ts";
+import { AgentParentLinks } from "../src/agent-parent-links.ts";
+import { DispatchRosterReader } from "../src/dispatch-roster.ts";
 import { ActionExecutor, type ActionControlLink, type AgentIdentityPort } from "../src/actions/executor.ts";
 import { profileDigest } from "../src/agent-profile.ts";
 import { writeClaudeProfileFile } from "../src/claude-profile-selection.ts";
@@ -213,6 +215,7 @@ async function world(t: test.TestContext, options: Readonly<{
   budgetMs?: number;
   consumedBeforeStartMs?: number;
   recordRoster?: boolean;
+  parentLinks?: true;
   museOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
   geminiOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
 }> = {}) {
@@ -352,6 +355,7 @@ async function world(t: test.TestContext, options: Readonly<{
       restoreParent: async (entry) => await restoreDispatchRosterParent({ rosterPath }, entry),
       forgetAgent: async (entry) => await forgetDispatchRosterAgent({ rosterPath }, entry),
     } } : {}),
+    ...parentLinkPort(directory, options.parentLinks),
     ...(options.lister === "absent" ? {} : { sessionLister }),
     ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
   });
@@ -1901,4 +1905,126 @@ void test("a resume in a pane with no saved settings starts as before and says n
     assert.equal(await resumeInPane(harness), "launch-settings-unavailable", `${record}: ${harness.diagnostics.join("\n")}`);
     assert.equal(harness.daemon.starts.length, 1, record);
   }
+});
+
+const parentLinksAt = (directory: string) => new AgentParentLinks({ path: join(directory, "agent-parent-links.json"), nodeId: NODE_ID, onDiagnostic: () => undefined });
+function parentLinkPort(directory: string, wanted: true | undefined): Pick<ConstructorParameters<typeof ActionExecutor>[0], "forgetParentLink"> {
+  return wanted === undefined ? {} : { forgetParentLink: async (holder) => await parentLinksAt(directory).remove(holder) };
+}
+const oldParent = { ref: { kind: "session", node: "mac", value: '["claude","old-orch-session"]' }, label: "old-orch" } as const;
+const conversation = (kind: "claude" | "codex") => ({ terminal_id: "term-w1:p1", pane_id: "w1:p1", workspace_id: "work", agent_status: "idle" as const,
+  agent: kind, name: `resume-${kind}`, agent_session: tupleOf(kind, kind === "claude" ? SESSION : THREAD) });
+const bound = { cairn_agent_id: KEPT_ID, cairn_agent_id_status: "bound" as const };
+
+/** The parents the next list gives the conversation, looked up by its session alone and by its Cairn identity alone. */
+function listedParents(harness: Awaited<ReturnType<typeof world>>) {
+  const roster = new DispatchRosterReader({ path: harness.rosterPath, nodeId: NODE_ID });
+  return [conversation("claude"), { ...conversation("claude"), ...bound, agent_session: null }].map((agent) => {
+    const event = parentLinksAt(harness.directory).apply(roster.apply({ event: "agent.list", agents: [agent] }));
+    assert.ok(event.event === "agent.list");
+    return event.agents[0]?.parent_link?.label ?? event.agents[0]?.parent_name ?? null;
+  });
+}
+
+async function assignedWorld(context: test.TestContext) {
+  const harness = await world(context, { recordRoster: true, parentLinks: true });
+  await recordAgentIdentity(harness.path, keptIdentity("claude", previousPane), []);
+  await setDispatchRosterParent({ rosterPath: harness.rosterPath }, { agentName: "resume-claude", parentName: "roster-orch", parentLabel: "roster-orch", pane: "w1:p1" });
+  await parentLinksAt(harness.directory).set({ ...conversation("claude"), ...bound }, oldParent, () => undefined);
+  assert.deepEqual(listedParents(harness), ["old-orch", "old-orch"]);
+  return harness;
+}
+
+for (const [label, extra, parent, grouping] of [
+  ["standalone", { parentAgentId: null }, null, "standalone"],
+  ["under a named parent", { parentName: "parent-orch", parentNode: "mac" }, "parent-orch", "grouped"],
+] as const) void test(`a resume ${label} replaces the parent assigned in Cairn Web`, async (context) => {
+  const harness = await assignedWorld(context);
+  harness.receive(resumePayload("claude", extra));
+  await harness.replied();
+  assert.equal(harness.reply().result?.groupingStatus, grouping, JSON.stringify(harness.reply()));
+  assert.equal(listedParents(harness)[0], parent);
+  assert.notEqual(listedParents(harness)[1], "old-orch");
+});
+
+// A permission-mode restart sends no parent name over an assigned parent, with its ID or without one.
+for (const [label, extra] of [["with the parent's ID", { parentAgentId: MINTED_ID }], ["with no parent field", {}]] as const) {
+  void test(`a permission-mode restart ${label} keeps the parent assigned in Cairn Web`, async (context) => {
+    const harness = await assignedWorld(context);
+    harness.receive(resumePayload("claude", extra));
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+    assert.equal(harness.reply().result?.groupingStatus, undefined);
+    assert.deepEqual(listedParents(harness), ["old-orch", "old-orch"]);
+  });
+}
+
+void test("an agent restored in its pane keeps the parent assigned in Cairn Web", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", recordRoster: true, parentLinks: true });
+  const target = restoreTarget(harness.directory);
+  harness.daemon.cwd = target.cwd;
+  const links = parentLinksAt(harness.directory);
+  await links.set(conversation("codex"), oldParent, () => undefined);
+  await harness.resume(target, 0);
+  const event = parentLinksAt(harness.directory).apply({ event: "agent.list", agents: [conversation("codex")] });
+  assert.ok(event.event === "agent.list");
+  assert.deepEqual(event.agents[0]?.parent_link, oldParent);
+});
+
+void test("a saved parent that cannot be removed leaves the start done and reports it ungrouped", async (context) => {
+  const harness = await world(context, { recordRoster: true, parentLinks: true });
+  await writeFile(join(harness.directory, "agent-parent-links.json"), "not json");
+  harness.receive(resumePayload("claude", { parentAgentId: null }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  assert.equal(harness.reply().result?.groupingStatus, "ungrouped");
+  assert.match(String(harness.reply().result?.groupingReason), /JSON/u);
+  assert.equal(harness.daemon.starts.length, 1);
+});
+
+// The one test through the connector's own wiring: the cases above hand the executor its remover themselves.
+void test("the connector removes the assigned parent and asks for a new list after a standalone resume", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "resume-parent-wiring-"));
+  context.after(async () => await rm(directory, { recursive: true, force: true }));
+  const links = parentLinksAt(directory);
+  await links.set(conversation("claude"), oldParent, () => undefined);
+  const daemon = new ResumeDaemon([]);
+  daemon.cwd = directory;
+  const socket = fakeSocket();
+  let refreshes = 0;
+  const connector = new FleetConnector({
+    uplinkUrl: "ws://127.0.0.1:1/connector",
+    credential: { nodeId: NODE_ID, secret: "resume-secret-value-here" },
+    daemon: { clientSocketPath: "/unused", protocolVersion: 20, forkCommit: "8504e5cf", helloTimeoutMs: 1_000, maxFrameBytes: 4_194_304 },
+    session: { defaultGeometry: { width: 120, height: 40 }, maxPendingFrames: 8, maxPendingBytes: 65_536,
+      reobserveBudget: 4, reobserveWindowMs: 60_000, baselineTimeoutMs: 1_000 },
+    feedSource: { nodeId: NODE_ID, subscribe: (_listener, lifecycle) => { lifecycle.open(7); return () => undefined; },
+      refresh: () => { refreshes += 1; } },
+    reconnectInitialDelayMs: 60_000,
+    reconnectMaxDelayMs: 60_000,
+    socketFactory: () => socket,
+    observationFactory: fakeObservations().factory,
+    daemonClient: daemon,
+    parentLinks: links,
+    agentCliPresence: () => ({ claude: "present", codex: "present", muse: "present", gemini: "present" }),
+    rosterMutation: { setParent: () => Promise.resolve(), clearParent: () => Promise.resolve(), forgetAgent: () => Promise.resolve(false) },
+    sessionLister: { list: () => Promise.reject(new Error("unused")), find: () => Promise.resolve(true) },
+  });
+  try {
+    connector.start(); socket.open(); connector.daemonGenerationChanged(7);
+    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: NODE_ID, incarnation: "resume-test", fence: 1 }));
+    socket.receive(serializeFrame({ type: "connector.fence", nodeId: NODE_ID, fence: 1 }));
+    const frames = () => socket.sent.map((text) => parseConnectorFrame(text));
+    const arrived = async (condition: () => boolean) => { while (!condition()) { context.signal.throwIfAborted(); await new Promise((done) => setImmediate(done)); } };
+    await arrived(() => frames().some((frame) => frame.type === "connector.fence.ack"));
+    socket.receive(serializeFrame({ type: "connector.action.request", requestId: "wired", nodeId: NODE_ID, budgetMs: 60_000, fence: 1,
+      daemonGeneration: 7, action: "agent.start", payload: resumePayload("claude", { parentAgentId: null }) }));
+    await arrived(() => frames().some((frame) => frame.type === "connector.action.reply"));
+    const reply = frames().find((frame) => frame.type === "connector.action.reply");
+    assert.ok(reply?.type === "connector.action.reply" && reply.outcome === "ok", JSON.stringify(reply));
+    const event = parentLinksAt(directory).apply({ event: "agent.list", agents: [conversation("claude")] });
+    assert.ok(event.event === "agent.list");
+    assert.equal(event.agents[0]?.parent_link, undefined);
+    assert.equal(refreshes, 1);
+  } finally { await connector.stop(); }
 });

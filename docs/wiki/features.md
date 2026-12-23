@@ -186,7 +186,7 @@ that start to an approved ticket:
 cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effort <effort> --brief <file> --parent <name> --ticket <KEY> --managed
 ```
 
-- `--ticket` needs `--parent`, and `--managed` needs `--ticket`. `--managed` takes tickets from the
+- `--ticket` needs `--parent` or `--standalone`, and `--managed` needs `--ticket`. `--managed` takes tickets from the
   Cairn team only; `--ticket` without `--managed` takes a ticket from any Linear team.
 - The lane's name gains the ticket key in lower case, unless it already has it.
 - Cairn checks that the ticket is approved for a lane before it starts anything.

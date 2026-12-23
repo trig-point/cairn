@@ -8,6 +8,7 @@ import { readRosterFileIdentity, matchesRosterFileIdentity } from "./dispatch-ro
 
 type Entry = Readonly<{ parent: AgentParentLink | null; revision: number }>;
 type Entries = Record<string, Entry>;
+export type ParentLinkHolder = Readonly<{ agentKind: string; sessionId: string; cairnAgentId?: string }>;
 type Options = Readonly<{ path: string; nodeId: string; onDiagnostic: (message: string) => void }>;
 
 export class ParentLinksWriteError extends Error {
@@ -30,9 +31,12 @@ export class AgentParentLinks {
   public constructor(options: Options) { this.options = options; }
 
   private keys(snapshot: RawAgentSnapshot): string[] {
-    const candidate = { nodeId: this.options.nodeId, agentKind: snapshot.agent,
+    return this.identityKeys({ nodeId: this.options.nodeId, agentKind: snapshot.agent,
       sessionId: snapshot.agent_session?.value, cairnAgentId: snapshot.cairn_agent_id,
-      cairnAgentIdStatus: snapshot.cairn_agent_id_status };
+      cairnAgentIdStatus: snapshot.cairn_agent_id_status });
+  }
+
+  private identityKeys(candidate: Parameters<typeof stableAgentRef>[0]): string[] {
     return [stableAgentRef(candidate), stableAgentRef({ ...candidate, cairnAgentIdStatus: undefined })]
       .flatMap((ref) => ref === undefined ? [] : [JSON.stringify([ref.kind, ref.value])]);
   }
@@ -105,6 +109,23 @@ export class AgentParentLinks {
     const keys = this.keys(snapshot);
     if (keys.length === 0) throw new Error("Agent is starting");
     const selection = parseAgentParentLink(parent);
+    await this.write((entries) => {
+      const revision = Math.max(0, ...Object.values(entries).map((entry) => entry.revision)) + 1;
+      if (!Number.isSafeInteger(revision)) writeFailed(new Error("Parent assignment revision exhausted"));
+      for (const key of keys) entries[key] = { parent: selection, revision };
+    }, assertRunnable);
+  }
+
+  /** Forgets the assignment under both identities, so the dispatch roster alone names the parent. */
+  public async remove(holder: ParentLinkHolder): Promise<void> {
+    const keys = this.identityKeys({ ...holder, nodeId: this.options.nodeId, cairnAgentIdStatus: "bound" })
+      .concat(this.identityKeys({ ...holder, nodeId: this.options.nodeId, cairnAgentIdStatus: undefined }));
+    const saved = this.read();
+    if (!keys.some((key) => key in saved)) return;
+    await this.write((entries) => { for (const key of keys) delete entries[key]; }, () => undefined);
+  }
+
+  private async write(update: (entries: Entries) => void, assertRunnable: (committing?: boolean) => void | Promise<void>): Promise<void> {
     await mkdir(dirname(this.options.path), { recursive: true }).catch(writeFailed);
     const lock = await acquireRosterKernelLock(`${this.options.path}.lock`).catch(writeFailed);
     const temporary = `${this.options.path}.${process.pid}.${randomUUID()}.tmp`;
@@ -112,9 +133,7 @@ export class AgentParentLinks {
     try {
       let entries: Entries;
       try { entries = this.read(); } catch (error) { writeFailed(error); }
-      const revision = Math.max(0, ...Object.values(entries).map((entry) => entry.revision)) + 1;
-      if (!Number.isSafeInteger(revision)) writeFailed(new Error("Parent assignment revision exhausted"));
-      for (const key of keys) entries[key] = { parent: selection, revision };
+      update(entries);
       await assertRunnable();
       created = true;
       await writeFile(temporary, `${JSON.stringify({ version: 2, agents: entries })}\n`, { mode: 0o600 }).catch(writeFailed);
