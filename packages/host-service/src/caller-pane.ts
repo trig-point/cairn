@@ -1,4 +1,10 @@
-type CallerPane = Readonly<{ paneId: string }> | Readonly<{ refusal: "no-pane-id" | "background-session" }>;
+/** Why no pane can be trusted, in the words that every caller of `callerPane` shows. */
+export const CALLER_PANE_REFUSALS = Object.freeze({
+  "no-pane-id": "This session has no Herdr pane ID; start or resume it through Cairn.",
+  "background-session": "This session has a Claude background session's environment, so its pane is not certain; start or resume it through Cairn.",
+});
+
+type CallerPane = Readonly<{ paneId: string }> | Readonly<{ refusal: keyof typeof CALLER_PANE_REFUSALS }>;
 
 /**
  * The pane of the session that this environment belongs to, or why no pane can be trusted.

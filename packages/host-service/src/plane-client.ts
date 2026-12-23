@@ -7,7 +7,7 @@ import { loadConfig, resolveConfigFilePath } from "@cairn/contract/config";
 import { connectCauseRetryable, describeConnectCause, retryConnect, systemRetryClock, type ConnectCause, type RetryClock } from "@cairn/contract/connect-retry";
 import { LANE_UPLINK_PATH, machineSubprotocols, parseMachineCredential } from "@cairn/contract/fleet";
 
-export { callerPane } from "./caller-pane.ts";
+export { CALLER_PANE_REFUSALS, callerPane } from "./caller-pane.ts";
 
 export type PlaneEndpoint = Readonly<{
   url: string; origin: string; protocols: readonly string[];

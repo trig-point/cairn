@@ -6,11 +6,11 @@ import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rea
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { GITHUB_HOST, SETUP_CLOUDFLARE_API, SOURCE_REVISION_FILE_NAME, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config.ts";
+import { SETUP_CLOUDFLARE_API, SOURCE_REVISION_FILE_NAME, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config.ts";
 import { BUILD_CAPABILITIES_FILE } from "../packages/contract/src/release-build.ts";
 import { HOST_INSTALL_BUILT_FILES } from "../packages/contract/src/install-config.ts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
-import { REPOSITORY, TAG_PREFIX, archiveName, isRepositoryName, bootstrapName, bootstrapKeys, checksumLine, publicKeys } from "./archive-names.mts";
+import { TAG_PREFIX, archiveName, bootstrapName, bootstrapKeys, bootstrapDownloads, checksumLine, publicKeys } from "./archive-names.mts";
 import { stageBootstrap } from "./archive-bootstrap.mts";
 import { confirmedPageReleases, type PublicRelease } from "./deploy-release.mts";
 import { isMainModule } from "./main-module.mts";
@@ -601,16 +601,6 @@ export async function deployPage(
 }
 
 const USAGE = "Usage: build-archive.mts pack | pack-bootstrap --commit <sha> --out <dir> | prune --repo <owner/name> [--keep <n>] | publish-public --commit <sha> --dir <dir> | deploy-page --commit <sha> --repo <owner/name>";
-
-export function bootstrapDownloads(environment: NodeJS.ProcessEnv): { url: string; source: string } {
-  const repository = environment.GITHUB_REPOSITORY ?? REPOSITORY;
-  if (!isRepositoryName(repository)) {
-    throw new Error("GITHUB_REPOSITORY must be owner/name");
-  }
-  const host = environment.CAIRN_DOWNLOADS_HOST;
-  if (host) return { url: `https://${host}`, source: host };
-  return { url: `https://${GITHUB_HOST}/${repository}/releases/download`, source: `GitHub Releases for ${repository}` };
-}
 
 const readbackNonce = () => `${process.env.GITHUB_RUN_ID ?? Date.now()}-${process.env.GITHUB_RUN_ATTEMPT ?? 1}`;
 

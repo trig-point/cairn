@@ -49,8 +49,8 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 - [ ] 6.3 CAI-4904 (OPS, no PR): a lane on each machine pushes to the operator's personal repo with the Settings token, not the admin login
 - [ ] 6.4 CAI-4804 (OPS, no PR): every lane machine pushes with no-admin tokens, and the admin logins are revoked
 - [ ] 6.5 CAI-4793 (container, no PR): lane machines push with a no-admin token, and agents cannot get a full GitHub login back
-- [ ] 6.6 CAI-4815 (OPS, no PR): CAI-4794's four changes go live together after the installed comparison
-- [ ] 6.7 CAI-4794 (container, no PR): only the operator can take a session away from its holder, and operator-only actions need the operator's verified Access identity
+- [x] 6.6 CAI-4815 (OPS, no PR): CAI-4794's four changes go live together after the installed comparison
+- [x] 6.7 CAI-4794 (container, no PR): only the operator can take a session away from its holder, and operator-only actions need the operator's verified Access identity
 
 ## 7. Director dispatch
 

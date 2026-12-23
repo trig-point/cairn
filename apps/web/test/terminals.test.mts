@@ -411,32 +411,9 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
     const { createTerminalTransport } = await load("/src/features/transport/terminals.ts") as typeof import("../src/features/transport/terminals.ts");
     const { FixtureFleetSource, createFixtureSnapshot } = await load("/src/shared/fleet/fixtureSource.ts") as typeof import("../src/shared/fleet/fixtureSource.ts");
     const { TerminalProvider } = await load("/src/shared/fleet/terminals.ts") as typeof import("../src/shared/fleet/terminals.ts");
-    const sent: Wire[] = [];
-    let closed = 0;
-    const sockets: FakeSocket[] = [];
-    class FakeSocket {
-      static readonly OPEN = 1;
-      readyState = 0;
-      onopen: ((event: Event) => void) | null = null;
-      onmessage: ((event: MessageEvent) => void) | null = null;
-      onclose: ((event: CloseEvent) => void) | null = null;
-      constructor() {
-        sockets.push(this);
-        queueMicrotask(() => { this.readyState = 1; this.onopen?.(new Event("open")); });
-      }
-      send(payload: string): void {
-        const message = JSON.parse(payload) as Wire;
-        if (message.type !== "hello") { sent.push(message); return; }
-        const versions = message.protocolVersions as { max: number };
-        queueMicrotask(() => this.deliver({ type: "hello.ack", requestId: message.requestId, protocolVersion: versions.max,
-          protocolVersions: versions, capabilities: [], ownerId: "fixture-owner" }));
-      }
-      deliver(message: Record<string, unknown>): void { this.onmessage?.({ data: JSON.stringify(message) } as MessageEvent); }
-      close(): void { closed += 1; this.readyState = 3; }
-      addEventListener(): void {}
-      removeEventListener(): void {}
-    }
-    window.WebSocket = FakeSocket as unknown as typeof WebSocket;
+    const { installFakePaneSocket } = await load("/test/support/fake-pane-socket.mts") as typeof import("./support/fake-pane-socket.mts");
+    const socket = installFakePaneSocket();
+    const sent: Wire[] = socket.sent;
     let listRequestId = "";
     const transport = createTerminalTransport((text: string) => {
       const message = JSON.parse(text) as Wire;
@@ -461,15 +438,10 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
       reconnect: () => { transport.disconnect(); transport.connect(); },
       machine: (fields) => source.push(fleetWith({ ...feedFields, ...fields })),
       sent,
-      closed: () => closed,
+      closed: socket.closed,
       asked: () => listRequestId !== "",
-      drop: () => {
-        const socket = sockets.at(-1);
-        if (socket === undefined) return;
-        socket.readyState = 3;
-        socket.onclose?.(new CloseEvent("close", { code: 1006 }));
-      },
-      emit: (message) => sockets.at(-1)?.deliver(message),
+      drop: socket.drop,
+      emit: socket.emit,
       list: (...terminals) => {
         transport.receive({ type: "terminal.list", requestId: listRequestId, terminals: terminals as TerminalRows });
       },
