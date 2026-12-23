@@ -427,7 +427,7 @@ void test("reopen sends one resume start and leaves the retry to the operator wh
   assert.equal(exitCode, 1);
   assert.equal(requests.length, 1);
   assert.partialDeepStrictEqual(requests[0], { nodeId: "member", name: "fix-lane", resumeSessionId: sessionId, parentName: "lanes-orch-jet-3", parentNode: "node-gamma", firstPrompt: "PRIVATE-BRIEF-CANARY" });
-  assert.equal(warnings.at(-1), "cairn: delivery-unconfirmed; do not retry");
+  assert.deepEqual(warnings.slice(-2), ["cairn: delivery-unconfirmed", "cairn: do not retry"]);
 }));
 
 void test("reopen shows a progress step with elapsed time while it reads live Herdr agents", async context => {

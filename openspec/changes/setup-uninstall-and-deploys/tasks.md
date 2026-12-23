@@ -32,7 +32,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - It compares panes by their ID.
 - [ ] 2.7 CAI-3167 A finished host update deletes old staging folders and keeps the live and the previous one
   - 16 of them were on the host on Dec 22, 212 to 864 MB each.
-- [ ] 2.8 CAI-3845 An upgrade on a Mac or a member deletes old release folders and keeps the live and the previous one
+- [x] 2.8 CAI-3845 An upgrade on a Mac or a member deletes old release folders and keeps the live and the previous one
   - About 632 MB each. The Windows host already does this; use the same code.
 - [ ] 2.9 CAI-5232 The fleet page shows the command that updates a machine which is behind the host
 

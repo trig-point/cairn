@@ -23,7 +23,7 @@ const CardAction = createContext<((id: string) => void) | undefined>(undefined);
 
 const DiagramCard = memo(function DiagramCard({ data: { node } }: NodeProps<CardNode>) {
   const onAction = useContext(CardAction);
-  const title = <div className="diagram-card-title">{node.label}</div>;
+  const title = <div className="diagram-card-title" title={node.title}>{node.label}</div>;
   return (
     <div className="diagram-card" data-kind={node.kind ?? "card"} data-muted={node.muted === true ? "" : undefined}>
       <Handle type="target" position={Position.Left} isConnectable={false} />

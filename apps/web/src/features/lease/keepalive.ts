@@ -25,6 +25,8 @@ export interface LeaseKeepaliveControllerOptions {
   readonly now?: () => number;
   readonly schedule?: LeaseKeepaliveScheduler;
   readonly onError?: (error: Error) => void;
+  /** No renewal goes out this long after the controller was made. */
+  readonly holdForMs?: number | undefined;
 }
 
 function scheduleKeepalive(delayMs: number, callback: () => void): LeaseKeepaliveCancel {
@@ -74,6 +76,7 @@ export class LeaseKeepaliveController {
   readonly #now: () => number;
   readonly #schedule: LeaseKeepaliveScheduler;
   readonly #onError: (error: Error) => void;
+  readonly #holdEndsAt: number;
   #cancelScheduled: LeaseKeepaliveCancel | undefined;
   #unsubscribe: LeaseKeepaliveCancel | undefined;
 
@@ -84,6 +87,7 @@ export class LeaseKeepaliveController {
     this.#now = options.now ?? Date.now;
     this.#schedule = options.schedule ?? scheduleKeepalive;
     this.#onError = options.onError ?? console.error;
+    this.#holdEndsAt = options.holdForMs === undefined ? Infinity : this.#now() + options.holdForMs;
   }
 
   public start(): void {
@@ -145,12 +149,12 @@ export class LeaseKeepaliveController {
       : MINIMUM_KEEPALIVE_DELAY_MS;
     this.#cancelScheduled = this.#schedule(delayMs, () => {
       this.#cancelScheduled = undefined;
-      this.#renewLease(this.#key, state.epoch);
+      if (this.#now() < this.#holdEndsAt) this.#renewLease(this.#key, state.epoch);
     });
   }
 }
 
-export function useLeaseKeepalive(key: LeaseKey | null, renewWhenHidden = false): void {
+export function useLeaseKeepalive(key: LeaseKey | null, renewWhenHidden = false, holdForMs?: number): void {
   const { store, renewLease } = useLeaseTransport();
   const runtime = useContext(keepaliveRuntimeContext);
   const nodeId = key?.nodeId;
@@ -173,6 +177,7 @@ export function useLeaseKeepalive(key: LeaseKey | null, renewWhenHidden = false)
       now: runtime.now,
       schedule: runtime.schedule,
       renewLease,
+      holdForMs,
     });
     const updateVisibility = (): void => {
       if (document.visibilityState === "visible") {
@@ -191,6 +196,7 @@ export function useLeaseKeepalive(key: LeaseKey | null, renewWhenHidden = false)
     };
   }, [
     agentId,
+    holdForMs,
     renewLease,
     renewWhenHidden,
     nodeId,

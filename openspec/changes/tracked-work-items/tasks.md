@@ -71,7 +71,7 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
   An open pull request also clears the warning "No lane or PR" on its row (from CAI-6185).
 - [ ] 3.23 Show In CI and CI failed on the Tracked Work board (CAI-6286)
 - [x] 3.24 Show a task that belongs to another project with its key, project and state, and open it there (CAI-6188) (merged: #391)
-- [ ] 3.25 Show a task without a ticket with its title on the map (CAI-6174)
+- [x] 3.25 Show a task without a ticket with its title on the map (CAI-6174) (merged: #409)
 - [x] 3.26 Say on a task that it waits for an outside event (CAI-6069) (merged: #363)
   A row gets an optional `waitsFor`: the event in words, one line of at most 200 characters. An open task with it is not ready until somebody removes the field; the block version stays 1. The approved requirements are on the ticket. Until 6.25 such a task keeps a blocker in Linear.
 - [x] 3.27 Show one line for a GitHub owner the host may not read, not one failed read for each pull request (CAI-6641) (merged: #339)
@@ -139,7 +139,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Same accept and reject cases as 3.26; the two may land in either order. The keel skills say: `dependsOn` for a row in the same plan, `waitsFor` for everything else.
 - [ ] 6.25 Cairn's plans record what a task waits for in `waitsFor` instead of stand-in rows and prose (CAI-6657)
   First a proof on a throwaway branch: the running host and the installed project pass accept such a row, leave it out and still offer a ready neighbour. Only stand-in blockers leave Linear.
-- [ ] 6.26 The director adds a Linear project to the board and sets its orchestrator with two MCP tools (CAI-6660)
+- [x] 6.26 The director adds a Linear project to the board and sets its orchestrator with two MCP tools (CAI-6660) (merged: #403)
   Only the operator and the director named on the Operator asks page may do it, and the board records who did. Removing a project stays with the operator alone. The approach review approved three pull requests: 6.28, 6.29, then this one with the tools.
 - [x] 6.27 agent-config: the keel and flotilla skills leave a task with `waitsFor` out of the ready set they hand on (CAI-6665) (merged: agent-config #696)
   Skill text in four places. It lands before 6.25.
@@ -148,7 +148,11 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
 - [x] 6.29 The host accepts a new project and an orchestrator's name from the named director, and records who made the change (CAI-6670) (merged: #393)
   Tests: an orchestrator, a lane and an unknown pane are refused and nothing is stored; removal is refused for the director; a repeated add changes nothing.
 - [ ] 6.30 A lane that goes on with a second ticket shows on that ticket, not on the finished one it was started for (CAI-6677)
-  A new command changes the ticket on the lane's record, beside the one that changes its parent. Today the ticket is written once for each launch, so the board shows the lane idle on a Done ticket and no lane on the open one. An approach review comes before the build. Tests: the new ticket shows and the old one no longer claims the lane; a ticket that is not approved, or a lane of another orchestrator, is refused with nothing changed; a restart of the host keeps the new ticket.
+  A new command changes the ticket on the lane's record. The lane's parent, the director or the operator may use it, a lane never: the rule of `cairn lane stop`. Today the ticket is written once for each launch, so the board shows the lane idle on a Done ticket and no lane on the open one. An approach review comes before the build. Tests: the new ticket shows and the old one no longer claims the lane; a ticket that is not approved, or a lane of another orchestrator, is refused with nothing changed; a restart of the host keeps the new ticket.
+- [ ] 6.31 Each agent session's Cairn MCP server lists only the tools its role needs (CAI-6703)
+  Every session lists the director's two tools today and the host refuses the others. Each tool names its roles in one place, and a lane no longer lists the director's tools. It is a display rule: the host still checks every call. An approach review comes before the build. Tests: a lane lists no director tool; an unknown role keeps its tools; a tool without a role does not register; the host still refuses a call by the wrong role.
+- [ ] 6.32 A Codex session's own pane reaches Cairn's MCP server, also when Codex runs one shared server (CAI-6698)
+  Codex and Claude's background sessions get the pane of the session that started their shared process, so a Codex session has no pane ID for Cairn's tools yet. It follows 6.31, because one change at a time touches the MCP server. An approach review comes before the build. It lands before the first tool that acts for an orchestrator's session and cannot be undone. Tests: two sessions through one shared process each reach the host as their own pane; a session that cannot be told apart is refused by name.
   6.11 to 6.21, 6.24 and 6.27 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
@@ -262,6 +266,8 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.28", "ticket": "CAI-6669", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.29", "ticket": "CAI-6670", "noPr": null, "dependsOn": ["6.4", "6.28"], "complexity": "judgment", "gate": "none" },
     { "task": "6.30", "ticket": "CAI-6677", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "6.31", "ticket": "CAI-6703", "noPr": null, "dependsOn": ["6.26"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.32", "ticket": "CAI-6698", "noPr": null, "dependsOn": ["6.31"], "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
