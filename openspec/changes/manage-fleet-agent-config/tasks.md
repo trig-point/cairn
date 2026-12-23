@@ -50,6 +50,10 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
 - [x] 5.14 The Claude status line on native Windows starts node directly (CAI-6712) (merged: agent-config #710)
 - [x] 5.15 The local telemetry log stays under a size limit instead of growing without end (CAI-6716) (merged: agent-config #712)
 - [x] 5.16 The reminder to write a handoff ends once the session has written it, also on the machine that holds the corpus (CAI-6687) (merged: agent-config #715)
+- [x] 5.17 The runner switch, first part of 5.3, is deleted instead of moved, since nothing reads it any more (CAI-6741) (merged: agent-config #716)
+- [x] 5.18 The Mac install tests run the disposable-guest tool from this repository, second part of 5.3 (CAI-6743) (merged: #488)
+- [ ] 5.19 The Windows install runs use the disposable-guest tool that this repository builds (CAI-6747)
+- [ ] 5.20 agent-config drops its copy of the disposable-guest tool (CAI-6748)
 
 ## Keel
 
@@ -88,7 +92,11 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
     { "task": "5.13", "ticket": "CAI-6709", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.14", "ticket": "CAI-6712", "noPr": null, "dependsOn": ["5.10"], "complexity": "standard", "gate": "none" },
     { "task": "5.15", "ticket": "CAI-6716", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
-    { "task": "5.16", "ticket": "CAI-6687", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" }
+    { "task": "5.16", "ticket": "CAI-6687", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
+    { "task": "5.17", "ticket": "CAI-6741", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.18", "ticket": "CAI-6743", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.19", "ticket": "CAI-6747", "noPr": null, "dependsOn": ["5.18"], "complexity": "standard", "gate": "none" },
+    { "task": "5.20", "ticket": "CAI-6748", "noPr": null, "dependsOn": ["5.19"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
