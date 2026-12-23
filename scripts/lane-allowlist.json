@@ -1,5 +1,5 @@
 {
-  "projects": ["Source cut", "Test diet", "CI pipeline", "Guardrails", "Web V1 fast follows", "Web V1: cross-machine control plane", "Every crew, any ticket, every machine", "Tracked work board", "PR review loop: integrity, cost, and enforcement", "PR review service on every fleet machine", "Lanes of every kind on every machine", "Director tier", "Cairn 1.0: Reliable Fleet & Green Nightlies", "Public open-source cutover", "Plain operator terminals", "Provider settings"],
+  "projects": ["Source cut", "Test diet", "CI pipeline", "Guardrails", "Web V1 fast follows", "Web V1: cross-machine control plane", "Every crew, any ticket, every machine", "Tracked work board", "PR review loop: integrity, cost, and enforcement", "PR review service on every fleet machine", "Lanes of every kind on every machine", "Director tier", "Cairn 1.0: Reliable Fleet & Green Nightlies", "Public open-source cutover", "Plain operator terminals", "Provider settings", "Security: secrets and agent access", "Setup, uninstall and deploys", "Agent status, connections and moving lanes", "Web fleet pages, asks and alerts", "Agent profiles", "Architecture map", "Chat View: links, live hovers and its own package"],
   "tickets": {
     "CAI-6482": { "reason": "operator-request" },
     "CAI-6483": { "reason": "operator-request" },
