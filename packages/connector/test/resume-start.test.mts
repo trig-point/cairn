@@ -212,6 +212,7 @@ async function world(t: test.TestContext, options: Readonly<{
   forget?: typeof deleteAgentIdentity;
   allowBypass?: boolean;
   platform?: NodeJS.Platform;
+  staleLeg?: true;
   newCodexThread?: string;
   trustWorkspace?: true | TrustSeedOutcome;
   seedTrust?: ConstructorParameters<typeof ActionExecutor>[0]["seedTrust"];
@@ -347,7 +348,7 @@ async function world(t: test.TestContext, options: Readonly<{
     client: daemon,
     maxBudgetMilliseconds: 600_000,
     maxOutstandingActions: 8,
-    isCurrentLink: (candidate) => candidate === link,
+    isCurrentLink: (candidate) => options.staleLeg !== true && candidate === link,
     // Only the workspace create is admitted: an admitted agent.start would need a real pane shell.
     ...admission(options, () => frames.length === 0),
     timer: (callback) => { timers.add(callback); return () => timers.delete(callback); },
@@ -955,6 +956,17 @@ void test("a deploy restore distinguishes a gateway outage from missing configur
     assert.deepEqual(harness.daemon.starts, []);
   }
   assert.deepEqual(refusals, ["Codex gateway unavailable", "Codex gateway route missing or invalid"]);
+});
+
+void test("a resume refused before it is admitted says nothing reached the pane", async (context) => {
+  const harness = await world(context, { staleLeg: true });
+  harness.daemon.cwd = harness.directory;
+  await assert.rejects(harness.resume(restoreTarget(harness.directory), 0), (error: Error) => {
+    assert.ok(error instanceof LocalResumeRefusal);
+    assert.deepEqual([error.code, error.unwritten], ["stale-leg", true]);
+    return true;
+  });
+  assert.deepEqual(harness.daemon.starts, []);
 });
 
 // Test contract corrected because: a resume of a conversation the gateway never held runs on the machine's own login.

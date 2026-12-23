@@ -200,7 +200,7 @@ import {
   captureProcessTree,
   membersStillRunning,
   paneProcessInfoFrom,
-  REUSED_PARENT_MARGIN_MS,
+  windowsShellState,
   type IdentityPlatform,
   type ProcessCapture,
 } from "../process-capture.ts";
@@ -1089,7 +1089,7 @@ export class ActionExecutor {
     const local: LocalResumeAttempt = { target, reply: response.resolve };
     this.localResumes.set(requestId, local);
     let reply: ConnectorActionReplyFrame;
-    let unwritten: boolean | undefined;
+    let unwritten: boolean;
     try {
       if (target.duringUpgrade === true) await this.readUpgradeLaunch(local);
       // Read before the request is built: the permission check and the launch flags come from it.
@@ -1102,17 +1102,18 @@ export class ActionExecutor {
           ...replayedSettings(local.settings) },
       }, link);
       // A fence raise can settle the action while its runner is still undoing the launch.
-      [reply, unwritten] = await Promise.all([response.promise, local.settledUnwritten]);
+      // Unset means receive() refused before admitting the action, so nothing was sent.
+      [reply, unwritten] = await Promise.all([response.promise, local.settledUnwritten ?? true]);
     } finally {
       this.localResumes.delete(requestId);
     }
     if (reply.outcome === "ok" && "sessionId" in reply.result && reply.result.sessionId === target.sessionId) return resumeNotice(local);
     if (reply.outcome === "unknown" || reply.outcome === "ok") throw new Error(withRecordWarning("Session resume is unconfirmed.", local));
     const { reason } = reply;
-    if (reason.code === "stale-fence" && unwritten === true) throw new UnwrittenResumeFenceError();
+    if (reason.code === "stale-fence" && unwritten) throw new UnwrittenResumeFenceError();
     const refusal = resumeRefusalLine(target.kind, reason);
     const routeMissing = reason.code === "gateway-unreachable" && reason.cause === GATEWAY_CONFIGURATION_CAUSE;
-    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten === true, routeMissing);
+    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing);
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
@@ -4529,14 +4530,12 @@ export class ActionExecutor {
   private async requireIdleWindowsGitHubPane(entry: PendingAction, shell: WindowsPaneShell, deadline: Deadline) {
     const processTable = this.requireProcessTable();
     const result = await this.readTable(entry, processTable, Math.floor(deadline.remainingMs()));
-    if (result.kind !== "ok" || result.rows.some(row => row.pid === undefined || row.parentPid === undefined)) {
+    const state = windowsShellState(result, shell.pid);
+    if (state.kind === "unread") {
       const cause = "Lane shell processes unavailable.";
       throw new ActionRefusalError("daemon-refused", cause, cause);
     }
-    const read = result.rows.filter(row => row.pid === shell.pid);
-    const [parent] = read;
-    if (read.length !== 1 || parent?.kind !== "valid" || programName(parent.basename) !== shell.name
-      || result.rows.some(row => row.parentPid === shell.pid && (row.kind !== "valid" || row.startedAtMs >= parent.startedAtMs - REUSED_PARENT_MARGIN_MS))) {
+    if (state.kind !== "idle" || programName(state.basename) !== shell.name) {
       throw new ActionRefusalError("busy", "Lane shell is busy or changed.");
     }
   }

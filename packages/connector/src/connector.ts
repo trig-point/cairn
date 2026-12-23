@@ -30,7 +30,9 @@ import { ReviewCapacityHeartbeat, type ReviewCapacityPublisher } from "./uplink/
 import { ProviderUsageHeartbeat, type ProviderUsageOptions } from "./uplink/provider-usage.ts";
 import { observeLaneCalibration, type LaneCalibrationLaunch } from "./lane-benchmark/calibration.ts";
 import { AgentProfileRequester, type AgentProfileExchange } from "./agent-profile.ts";
-import { UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
+import { LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
+import type { ProcessTableRead } from "./process-table.ts";
+import { readWindowsProcessTable } from "./windows-process-end.ts";
 import { SpawnRelayRequester } from "./spawn-relay.ts";
 import { startOnlyFailure, type SpawnReadiness } from "./spawn-relay-client.ts";
 import type { SpawnRelayRequest, SpawnRelayReply } from "@cairn/contract/fleet";
@@ -151,6 +153,7 @@ import {
  * never answers costs a bounded wait rather than a socket nobody will ever release.
  */
 const DEFAULT_CLOSE_GRACE_MS = 2_000;
+const PANE_SHELL_TABLE_TIMEOUT_MS = 10_000;
 
 // Deliberately not unref'd: while the sidecar is down, the reconnect delay is the only thing
 // holding the connector process open, and a process that exits during an outage never reconnects.
@@ -580,8 +583,8 @@ export class FleetConnector {
   private judgeHistoryAckLink: OwnedSocket | undefined;
   private feedUnsubscribe: FeedUnsubscribe | undefined;
   private daemonGeneration: number | undefined;
-  /** The pane list read with the newest agent list; absent when it could not be read whole. */
   private readonly restartSweep: RestartSweep | undefined;
+  /** The pane list read with the newest agent list; absent when it could not be read whole. */
   private listedPanes: readonly ListedPane[] | undefined;
   private goneCounts: GoneCounts = { since: new Map() };
   private observeStarts: ReturnType<ActionExecutor["advertisedHelloActions"]>["observeManagedStarts"] | undefined;
@@ -1040,6 +1043,7 @@ export class FleetConnector {
       resume: async (target) => await this.resumeInPane(target),
       processInfo: async (paneId) =>
         (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
+      processTable: async () => await this.readPaneShellTable(),
       checkProfile: async (sessionId) => {
         if (agentProfileStateRoot !== undefined) await refuseClaudeProfileResume(agentProfileStateRoot, nodeId, sessionId);
       },
@@ -1055,6 +1059,13 @@ export class FleetConnector {
       now: this.options.actionClock ?? monotonicNowMs,
       log: (message, error) => this.onDiagnostic(message, error),
     });
+  }
+
+  private async readPaneShellTable(): Promise<ProcessTableRead> {
+    const port = this.options.processTable;
+    if (port === undefined) return { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 };
+    if (port.read !== undefined) return await port.read(PANE_SHELL_TABLE_TIMEOUT_MS);
+    return await readWindowsProcessTable(PANE_SHELL_TABLE_TIMEOUT_MS, port.maxBufferBytes, this.localReviewStop.signal);
   }
 
   public resumeReady(): boolean {
@@ -1091,10 +1102,10 @@ export class FleetConnector {
     const fence = target.duringUpgrade === true ? this.fence.readyFence : this.fence.highestAcknowledgedFence;
     if (fence === undefined) {
       if (target.duringUpgrade === true) throw new UnwrittenResumeFenceError();
-      throw new Error("Connector resume is unavailable.");
+      throw new LocalResumeRefusal("Connector resume is unavailable.", "not-connected", true);
     }
     const launch = this.actionExecutor?.resumeInPane(target, fence);
-    if (launch === undefined) throw new Error("Connector resume is unavailable.");
+    if (launch === undefined) throw new LocalResumeRefusal("Connector resume is unavailable.", "not-connected", true);
     return await launch;
   }
 

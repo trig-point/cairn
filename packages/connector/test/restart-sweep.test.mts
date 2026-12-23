@@ -15,6 +15,7 @@ import {
 } from "../src/agent-identities.ts";
 import { IdentityHintWriter } from "../src/agent-identity-runtime.ts";
 import { LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
+import type { ProcessTableRead } from "../src/process-table.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
 
@@ -55,13 +56,21 @@ const resumed = (session: string) => ({
   foreground_processes: [{ pid: 20, name: "claude", argv: ["claude", "--resume", session] }],
 });
 
+/** A Windows process table: the pane's shell, and whatever runs under it. */
+const table = (...children: number[]): ProcessTableRead => ({
+  kind: "ok", durationMs: 0,
+  rows: [10, ...children].map((pid) => ({
+    kind: "valid" as const, pid, parentPid: pid === 10 ? 1 : 10, startedAtMs: 1_000, state: "R", basename: "powershell.exe",
+  })),
+});
+
 type Rig = Awaited<ReturnType<typeof rig>>;
 
-async function rig(t: TestContext, records: readonly AgentIdentityRecord[], changes: Partial<RestartSweepOptions> = {},
+async function rig(context: TestContext, records: readonly AgentIdentityRecord[], changes: Partial<RestartSweepOptions> = {},
   config = "[session]\nresume_agents_on_restore = false\n",
   check: () => Promise<boolean> = () => Promise.resolve(true)) {
   const root = await mkdtemp(join(tmpdir(), "cairn-sweep-"));
-  t.after(async () => await rm(root, { recursive: true, force: true }));
+  context.after(async () => await rm(root, { recursive: true, force: true }));
   const path = join(root, "agent-identities.json");
   const configPath = join(root, "config.toml");
   await writeFile(configPath, config);
@@ -84,6 +93,7 @@ async function rig(t: TestContext, records: readonly AgentIdentityRecord[], chan
       return await state.answer();
     },
     processInfo: (paneId) => Promise.resolve(state.processes.get(paneId) ?? SHELL),
+    processTable: () => Promise.resolve(table()),
     checkProfile: () => Promise.resolve(),
     folderExists: () => Promise.resolve(true),
     allowBypass: true,
@@ -282,6 +292,9 @@ void test("a second Herdr restart during a start begins again in the newer termi
     return Promise.resolve();
   };
   made.sweep.listed({ generation: 2, panes: [pane(1, { terminalId: "newer-1" })], agents: [] });
+  // An attempt kept from the first connection would call the newer terminal's loss a closed pane.
+  await made.sweep.idle();
+  assert.deepEqual(made.reasons(), ["restarting"]);
   await second.promise;
   first.resolve();
   await made.sweep.settled();
@@ -388,11 +401,126 @@ void test("an upgrade that begins between two lists stops every later start", as
   assert.deepEqual(made.state.started, []);
 });
 
-void test("on Windows a pane is started in only while its shell alone is in front", async (t) => {
-  const front = (...pids: number[]) => ({ shell_pid: 10, foreground_processes: pids.map((pid) => ({ pid })) });
-  for (const [info, starts] of [[front(10), 1], [front(10, 11), 0], [front(11), 0], [undefined, 0]] as const) {
-    const made = await rig(t, [record(1)], { platform: "win32", processInfo: () => Promise.resolve(info) });
+const front = (...pids: number[]) => ({ shell_pid: 10, foreground_processes: pids.map((pid) => ({ pid })) });
+
+void test("on Windows a pane is started in only while its shell alone is in front and has no child", async (context) => {
+  const unread: ProcessTableRead = { kind: "failed", reason: "timeout", detail: "slow", durationMs: 0 };
+  for (const [info, read, starts, reads] of [
+    [front(10), table(), 1, 1], [front(10), table(11), 0, 1], [front(10), unread, 0, 1],
+    [front(10, 11), table(), 0, 0], [front(11), table(), 0, 0], [undefined, table(), 0, 0],
+  ] as const) {
+    let asked = 0;
+    const made = await rig(context, [record(1)], {
+      platform: "win32", processInfo: () => Promise.resolve(info),
+      processTable: () => { asked += 1; return Promise.resolve(read); },
+    });
     await made.list([pane(1)]);
-    assert.equal(made.state.started.length, starts);
+    assert.deepEqual([made.state.started.length, asked], [starts, reads]);
   }
+});
+
+void test("on Windows a busy pane reads the process table once per pause", async (context) => {
+  let asked = 0;
+  const made = await rig(context, [record(1)], {
+    platform: "win32", processInfo: () => Promise.resolve(front(10)),
+    processTable: () => { asked += 1; return Promise.resolve(table(11)); },
+  });
+  for (let count = 0; count < 3; count += 1) await made.list([pane(1)]);
+  assert.equal(asked, 1);
+  made.state.now += 2_000;
+  await made.list([pane(1)]);
+  assert.equal(asked, 2);
+  assert.deepEqual(made.reasons(), ["waiting"]);
+});
+
+void test("a refused agent that a person resumes by hand in its pane is no longer reported", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.answer = refusal("session-not-found");
+  await made.list([pane(1)]);
+  assert.deepEqual(made.reasons(), ["no saved conversation"]);
+  made.state.processes.set("w1:p1", resumed(sessionOf(1)));
+  await made.list([pane(1)], [agent(1)]);
+  assert.deepEqual(made.reasons(), []);
+});
+
+void test("closing a pane while Herdr runs loses nobody", async (context) => {
+  const kept = await rig(context, [record(1)]);
+  await kept.list([pane(1, { terminalId: "old-1", agent: "claude" })], [agent(1, "old-1")]);
+  await kept.list([]);
+  assert.deepEqual([kept.reasons(), kept.state.lines], [[], []]);
+  for (const back of [false, true]) {
+    const made = await rig(context, [record(1)]);
+    await made.list([pane(1)]);
+    if (back) {
+      made.state.processes.set("w1:p1", resumed(sessionOf(1)));
+      await made.list([pane(1)], [agent(1)]);
+    }
+    await made.list([]);
+    assert.deepEqual(made.reasons(), []);
+  }
+});
+
+void test("a refusing gate is logged once per reason and asked again after ten seconds", async (context) => {
+  let asked = 0;
+  let answer: "herdr-config-unverified" | "herdr-native-restore-unverified" = "herdr-config-unverified";
+  const made = await rig(context, [record(1)], {
+    gate: { generationChanged: () => undefined, verify: () => { asked += 1; return Promise.resolve(answer); } },
+  });
+  await made.list([pane(1)]);
+  made.state.now += 9_999;
+  await made.list([pane(1)]);
+  assert.equal(asked, 1);
+  made.state.now += 1;
+  await made.list([pane(1)]);
+  assert.equal(asked, 2);
+  answer = "herdr-native-restore-unverified";
+  made.state.now += 10_000;
+  await made.list([pane(1)]);
+  assert.deepEqual(made.state.lines, [
+    "restart sweep: nothing restarts: herdr-config-unverified",
+    "restart sweep: nothing restarts: herdr-native-restore-unverified",
+  ]);
+});
+
+void test("lists replaced while a pane is assessed start nothing", async (context) => {
+  const held = Promise.withResolvers<boolean>();
+  const reached = Promise.withResolvers<void>();
+  let asked = 0;
+  const made = await rig(context, [record(1)], {
+    folderExists: () => {
+      asked += 1;
+      if (asked > 1) return Promise.resolve(true);
+      reached.resolve();
+      return held.promise;
+    },
+  });
+  made.sweep.listed({ generation: 1, panes: [pane(1)], agents: [] });
+  await reached.promise;
+  made.sweep.listed({ generation: 2, panes: [pane(1, { terminalId: "newer-1" })], agents: [] });
+  held.resolve(true);
+  await made.sweep.settled();
+  assert.deepEqual(made.state.started.map((target) => target.terminalId), ["newer-1"]);
+});
+
+void test("a late refusal leaves the mark of a newer attempt in place", async (context) => {
+  const made = await rig(context, [record(1)]);
+  const first = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  made.state.answer = async () => {
+    reached.resolve();
+    await first.promise;
+    return await refusal("busy")();
+  };
+  made.sweep.listed({ generation: 1, panes: [pane(1)], agents: [] });
+  await reached.promise;
+  const second = Promise.withResolvers<void>();
+  made.state.answer = () => {
+    second.resolve();
+    return Promise.resolve();
+  };
+  made.sweep.listed({ generation: 2, panes: [pane(1, { terminalId: "newer-1" })], agents: [] });
+  await second.promise;
+  first.resolve();
+  await made.sweep.settled();
+  assert.equal(await made.tried(1), "newer-1");
 });

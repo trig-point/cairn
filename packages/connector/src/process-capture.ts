@@ -8,7 +8,7 @@
  */
 import { userInfo } from "node:os";
 import { posix } from "node:path";
-import type { ProcessTableRow } from "./process-table.ts";
+import type { ProcessTableRead, ProcessTableRow } from "./process-table.ts";
 
 export type CaptureAgentKind = import("@cairn/contract").SupportedAgentKind | "unknown";
 export type IdentityPlatform = "mac" | "windows" | "other";
@@ -239,6 +239,18 @@ function unobserved(
 }
 
 export const REUSED_PARENT_MARGIN_MS = 5 * 60_000;
+
+/** Herdr lists a Windows shell alone while its command runs, so only the table shows the command. */
+export function windowsShellState(read: ProcessTableRead, shellPid: number):
+  Readonly<{ kind: "unread" | "busy" }> | Readonly<{ kind: "idle"; basename: string }> {
+  if (read.kind !== "ok" || read.rows.some(row => row.pid === undefined || row.parentPid === undefined)) return { kind: "unread" };
+  const [parent, ...others] = read.rows.filter(row => row.pid === shellPid);
+  if (others.length > 0 || parent?.kind !== "valid"
+    || read.rows.some(row => row.parentPid === shellPid && (row.kind !== "valid" || row.startedAtMs >= parent.startedAtMs - REUSED_PARENT_MARGIN_MS))) {
+    return { kind: "busy" };
+  }
+  return { kind: "idle", basename: parent.basename };
+}
 
 type Walk = Readonly<{
   members: readonly number[];
