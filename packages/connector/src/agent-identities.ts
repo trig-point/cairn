@@ -104,6 +104,9 @@ export type IdentityHintUpdate = Readonly<{
 
 export type IdentityUpdate = IdentityHintUpdate | LaunchProcessUpdate | AttachmentUpdate;
 
+/** What one complete list changes, worked out from the records read under the store's lock. */
+export type IdentityDecision = (records: readonly AgentIdentityRecord[]) => readonly IdentityUpdate[];
+
 /** How the store's rename is retried on Windows; a test replaces the rename and the wait. */
 export type StoreReplaceOptions = Pick<ReplacingCommitOptions, "platform" | "wait"> & Readonly<{
   renameFile?: (fromPath: string, toPath: string) => void;
@@ -348,16 +351,19 @@ export async function recordSessionRotations(
 }
 
 /**
- * Applies updates from one or more complete lists, in order, in one write. A record that has gone or a store that has
+ * Applies updates and decisions in order, in one write. A record that has gone or a store that has
  * turned unreadable is skipped, and nothing is written when every record already says it.
  */
 export async function rewriteIdentityHints(
   identitiesPath: string,
-  updates: readonly IdentityUpdate[],
+  updates: readonly (IdentityUpdate | IdentityDecision)[],
 ): Promise<void> {
   await mutateAgentIdentities(identitiesPath, (records) => {
     let changed = false;
-    for (const update of updates) {
+    const decided = updates.flatMap((entry) => typeof entry === "function"
+      ? entry([...records].map(([cairnAgentId, stored]) => ({ cairnAgentId, ...stored })))
+      : [entry]);
+    for (const update of decided) {
       const current = records.get(update.cairnAgentId);
       const next = current === undefined ? undefined : updatedRecord(current, update);
       if (next === undefined || JSON.stringify(next) === JSON.stringify(current)) {

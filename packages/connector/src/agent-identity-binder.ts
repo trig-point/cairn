@@ -5,6 +5,7 @@ import type {
   AgentIdentityRecord,
   AgentIdentityStoreRead,
   AttachmentUpdate,
+  IdentityDecision,
   IdentityHintUpdate,
   LaunchProcessUpdate,
   ProcessIdentity,
@@ -304,8 +305,7 @@ function attachmentUpdates(
     const { cairnAgentId, lastBoundPaneId, attached } = record;
     const agent = bound.get(cairnAgentId);
     if (agent !== undefined) {
-      // A removal may still be waiting to be written, so an agent counted as gone is marked again.
-      if (agent.cwd && (agent.cwd !== attached?.cwd || view.goneSince.has(cairnAgentId))) updates.push({ cairnAgentId, attached: { cwd: agent.cwd } });
+      if (agent.cwd && agent.cwd !== attached?.cwd) updates.push({ cairnAgentId, attached: { cwd: agent.cwd } });
     } else if (attached === undefined) {
       continue;
     } else if (lastBoundPaneId !== undefined && boundPanes.has(lastBoundPaneId)) {
@@ -333,6 +333,19 @@ function hasLeft(record: AgentIdentityRecord, agents: readonly RawAgentSnapshot[
     && supportedAgentKindFor(agent.agent) === record.agentKind);
 }
 
+/** Muse records cannot bind rows or show Bypass until session binding lands. */
+function bindable(records: readonly AgentIdentityRecord[], herdrSession: string): readonly AgentIdentityRecord[] {
+  return records.filter((record) => record.herdrSession === herdrSession && record.agentKind !== "muse");
+}
+
+/** The hints and attached marks a list changes in these records. */
+function recordChanges(agents: readonly RawAgentSnapshot[], records: readonly AgentIdentityRecord[], view: AttachmentView | undefined) {
+  const stamps = stamp(agents, records);
+  // Without a pane list nothing can be told gone, so no count runs.
+  const attachment = view === undefined ? undefined : attachmentUpdates(agents, records, stamps, view);
+  return { hints: hintUpdates(agents, records, stamps), attachment };
+}
+
 /** Stamps every agent of a complete list; any other event passes through unchanged. */
 export function stampFeedEvent(
   event: RawFeedEvent,
@@ -346,6 +359,8 @@ export function stampFeedEvent(
   launchProcesses: readonly LaunchProcessUpdate[];
   sessionRotations: readonly SessionRotation[];
   attachments: readonly AttachmentUpdate[];
+  /** The hints and marks again, for the records as they are when written. Its gone counts are dropped. */
+  decide?: IdentityDecision;
   /** Absent when this event could not be judged, so the counts stay as they are. */
   goneSince?: GoneSince;
 }> {
@@ -364,14 +379,12 @@ export function stampFeedEvent(
       attachments: [],
     };
   }
-  // Muse records cannot bind rows or show Bypass until session binding lands.
-  const records = store.records.filter((record) => record.herdrSession === herdrSession && record.agentKind !== "muse");
+  const records = bindable(store.records, herdrSession);
   const stamps = stamp(event.agents, records);
   const labels = label(event.agents, records, stamps);
   const marks = bypassMarks(event.agents, records, readings);
   const recordsById = new Map(records.map((record) => [record.cairnAgentId, record]));
-  // Without a pane list nothing can be told gone, so no count runs.
-  const attachment = view === undefined ? undefined : attachmentUpdates(event.agents, records, stamps, view);
+  const { hints, attachment } = recordChanges(event.agents, records, view);
   return {
     event: {
       ...event,
@@ -390,7 +403,11 @@ export function stampFeedEvent(
         };
       }),
     },
-    hints: hintUpdates(event.agents, records, stamps),
+    hints,
+    decide: (current) => {
+      const changes = recordChanges(event.agents, bindable(current, herdrSession), view);
+      return [...changes.hints, ...changes.attachment?.updates ?? []];
+    },
     launchProcesses: launchProcessUpdates(event.agents, records, readings, herdrSession),
     sessionRotations: sessionRotations(event.agents, records, readings),
     attachments: attachment?.updates ?? [],

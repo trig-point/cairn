@@ -402,22 +402,28 @@ const running = (terminal = "term-1", pane = "w1:p1", session = CLAUDE_SESSION):
   ({ ...agent(terminal, pane, "claude", session), cwd: FOLDER });
 const paneOf = (paneId = "w1:p1", terminalId = "term-1") => ({ paneId, terminalId });
 
+const sessionless = { ...agent("term-1", "w1:p1", "claude", undefined), cwd: FOLDER };
+const movedTo = (cwd: string): Step => ({ list: [{ ...running(), cwd }] });
+
 type Step =
   | Readonly<{ list: readonly RawAgentSnapshot[]; panes?: readonly ReturnType<typeof paneOf>[] | null }>
   | Readonly<{ wait: number }>
   | Readonly<{ generation: number | undefined }>
   | Readonly<{ expect: readonly (string | undefined)[] }>
-  | "drop-next-write" | "hold-writes" | "release-writes" | "stop" | "status-event" | "break-store" | "mend-store";
+  | "drop-next-write" | "hold-writes" | "release-writes" | "stop" | "status-event" | "break-store" | "mend-store" | "launch-read";
 
 const SEEN: Step = { list: [running()] };
 const GONE: Step = { list: [] };
 const goneFor = (milliseconds: number): readonly Step[] => [GONE, { wait: milliseconds }, GONE];
+const REMOVAL_HELD: readonly Step[] = [SEEN, GONE, { wait: 60_000 }, "hold-writes", GONE];
 
 type Row = Readonly<{
   name: string;
   steps: readonly Step[];
   marks: readonly (string | undefined)[];
   stored?: readonly Record<string, unknown>[];
+  /** The launch process pid each record holds at the end. */
+  launched?: readonly (number | undefined)[];
 }>;
 
 const marked = { attached: { cwd: FOLDER }, lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" };
@@ -458,6 +464,17 @@ const ROWS: readonly Row[] = [
     steps: [SEEN, GONE, { wait: 60_000 }, "drop-next-write", GONE, GONE], marks: [undefined] },
   { name: "a return while the removal waits to be written keeps the mark",
     steps: [SEEN, GONE, { wait: 60_000 }, "hold-writes", GONE, SEEN, "release-writes"], marks: [FOLDER] },
+  { name: "a return that first shows no session, while the removal waits, keeps the mark",
+    steps: [...REMOVAL_HELD, { list: [sessionless] }, SEEN, "release-writes"], marks: [FOLDER] },
+  { name: "a return after a feed gap, while the removal waits, keeps the mark",
+    steps: [...REMOVAL_HELD, { generation: undefined }, { generation: 1 }, SEEN, "release-writes"], marks: [FOLDER] },
+  { name: "a return on a new Herdr instance, while the removal waits, keeps the mark",
+    steps: [...REMOVAL_HELD, { generation: 2 }, SEEN, "release-writes"], marks: [FOLDER] },
+  { name: "a list without a pane list takes nothing from a waiting return",
+    steps: [...REMOVAL_HELD, SEEN, { list: [running()], panes: null }, "release-writes"], marks: [FOLDER] },
+  { name: "a waiting launch process outlives two newer lists", stored: [{ launchTerminalId: "term-1" }],
+    steps: [SEEN, "hold-writes", movedTo("/work/one"), "launch-read", movedTo("/work/two"), movedTo("/work/three"), "release-writes"],
+    marks: ["/work/three"], launched: [4242] },
   { name: "every agent and pane vanishing for 50 seconds before the connector stops keeps every mark",
     stored: [marked, { ...marked, lastBoundTerminalId: "term-2", lastBoundPaneId: "w2:p1" }],
     steps: [{ list: [], panes: [] }, { wait: 50_000 }, { list: [], panes: [] }, "stop"], marks: [FOLDER, FOLDER] },
@@ -513,16 +530,21 @@ for (const row of ROWS) {
       return read.records.map((entry) => entry.attached?.cwd);
     };
     let mended = "";
+    const actions: Partial<Record<string, () => unknown>> = {
+      "launch-read": () => hintWriter.write([{ cairnAgentId: CLAUDE_ID, launchId: undefined, launchTerminalId: "term-1",
+        launchProcess: LAUNCH_PROCESS, tuple: record(CLAUDE_ID, "claude", CLAUDE_SESSION).tuple }]),
+      "break-store": async () => {
+        mended = await readFile(path, "utf8");
+        await writeFile(path, "{ broken");
+      },
+      "mend-store": async () => await writeFile(path, mended),
+    };
     for (const step of row.steps) {
       if (step === "stop") await connector.stop();
       else if (step === "status-event") {
         assert.ok(listener, "the feed subscribed");
         listener({ event: "pane.agent_status_changed", data: { pane_id: "w9:p1", workspace_id: "w9", agent_status: "working" } });
-      } else if (step === "break-store") {
-        mended = await readFile(path, "utf8");
-        await writeFile(path, "{ broken");
-      } else if (step === "mend-store") await writeFile(path, mended);
-      else if (typeof step === "object" && "expect" in step) assert.deepEqual(await marksNow(), step.expect);
+      } else if (typeof step === "object" && "expect" in step) assert.deepEqual(await marksNow(), step.expect);
       else if (step === "drop-next-write") drop = true;
       else if (step === "hold-writes") held = Promise.withResolvers<void>();
       else if (step === "release-writes") {
@@ -531,6 +553,7 @@ for (const row of ROWS) {
         held = undefined;
         await hintWriter.idle();
       }
+      else if (typeof step === "string") await actions[step]?.();
       else if ("wait" in step) now += step.wait;
       else if ("generation" in step) connector.daemonGenerationChanged(step.generation);
       else {
@@ -544,6 +567,7 @@ for (const row of ROWS) {
     const after = await readAgentIdentities(path);
     assert.ok(after.kind === "ok");
     assert.deepEqual(after.records.map((entry) => entry.attached?.cwd), row.marks);
+    assert.deepEqual(after.records.map((entry) => entry.launchProcess?.pid), row.launched ?? row.marks.map(() => undefined));
     assert.equal((await readFile(path, "utf8")).includes('"cwd": 7'), false);
   });
 }

@@ -8,6 +8,7 @@ import {
   recordSessionRotations,
   relaunchAgentIdentity,
   rewriteIdentityHints,
+  type IdentityDecision,
   type IdentityUpdate,
   type SessionRotation,
 } from "./agent-identities.ts";
@@ -20,8 +21,11 @@ import type { AgentIdentityPort } from "./actions/executor.ts";
 import type { UplinkTimer } from "./uplink/socket.ts";
 import type { codexAppServerFromConfig } from "./transcript/codex/app-server.ts";
 
-/** Persists store updates off the feed path, one write at a time. Waiting batches join, in order, so none is lost. */
-export class IdentityHintWriter<Update = IdentityUpdate> {
+/**
+ * Persists store updates off the feed path, one write at a time. Waiting batches join, in order, except
+ * that a newer list's decision replaces a waiting one.
+ */
+export class IdentityHintWriter<Update = IdentityUpdate | IdentityDecision> {
   readonly #rewrite: (updates: readonly Update[]) => Promise<void>;
   readonly #onDiagnostic: (message: string, error?: unknown) => void;
   #writing: Promise<void> | undefined;
@@ -35,8 +39,14 @@ export class IdentityHintWriter<Update = IdentityUpdate> {
     this.#onDiagnostic = onDiagnostic;
   }
 
+  public get busy(): boolean {
+    return this.#writing !== undefined;
+  }
+
   public write(updates: readonly Update[]): void {
-    this.#next = [...(this.#next ?? []), ...updates];
+    const replaces = updates.some((entry) => typeof entry === "function");
+    const kept = (this.#next ?? []).filter((entry) => !replaces || typeof entry !== "function");
+    this.#next = [...kept, ...updates];
     this.#writing ??= this.#drain().finally(() => {
       this.#writing = undefined;
     });
