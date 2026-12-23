@@ -78,6 +78,7 @@ interface EnvelopeInput {
   readonly finalDisposition?: FinalDisposition;
   readonly sidecarRunDir?: string | null;
   readonly sidecarErrors?: readonly SeatSettlementError[];
+  readonly stopReason?: string;
 }
 
 export interface PanelEnvelope extends Partial<FinalDisposition> {
@@ -94,6 +95,8 @@ export interface PanelEnvelope extends Partial<FinalDisposition> {
   readonly sidecarRunDir: string | null;
   readonly sidecarErrors: readonly SeatSettlementError[];
   readonly seats: readonly SeatResultPayload[];
+  /** Set only on a round that stopped early. */
+  readonly stopReason?: string;
 }
 
 function reviewVerdict(outcome: SeatOutcome): ReviewVerdict | null {
@@ -161,6 +164,7 @@ export function buildPanelEnvelope(results: readonly PanelSeatResult[], input: E
     sidecarRunDir: input.sidecarRunDir ?? null,
     sidecarErrors: input.sidecarErrors ?? [],
     ...input.finalDisposition,
+    ...(input.stopReason !== undefined && { stopReason: input.stopReason }),
     seats: results.map(serializeSeatResult),
   };
 }

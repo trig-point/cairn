@@ -65,7 +65,8 @@ void test("Windows seat transport refusal settles only the seat and admission fa
   await assert.rejects(gate(() => { throw refusal; }), error => error === refusal);
   assert.equal(panel.signal.aborted, false);
   await assert.rejects(gate(record => record(42)), error => error === failure);
-  assert.equal(panel.signal.reason, failure);
+  const reason = panel.signal.reason as Error;
+  assert.deepEqual([reason.message, reason.cause], ["Launch refused for seat gemini-4-neon", failure]);
 });
 
 void test("Windows panel names missing owner handoff and the deferred gateway route", windows, async context => {
