@@ -2,10 +2,10 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 
 ## 1. Registry rows and launches
 
-- [ ] 1.1 CAI-5152: registry rows carry role and crew, the fleet revocation document goes to v2, and the host's own node resolves to role host
+- [x] 1.1 CAI-5152: registry rows carry role and crew, the fleet revocation document goes to v2, and the host's own node resolves to role host
 - [ ] 1.2 CAI-5153: the operator's join approval carries the node's role and crew, and admission commits them with the credential
-- [ ] 1.3 CAI-5155: the plane saves every launch it dispatches, and a director or orchestrator node holds at most one launch at a time
-- [ ] 1.3a CAI-6319: the plane reconciles launches against registry changes and checks pane occupancy before release
+- [x] 1.3 CAI-5155: the plane saves every launch it dispatches, and a director or orchestrator node holds at most one launch at a time
+- [x] 1.3a CAI-6319: the plane reconciles launches against registry changes and checks pane occupancy before release
 - [ ] 1.3b CAI-6333: the stuck-starts panel shows the release reply and keeps the row while the launch slot is still held
 - [ ] 1.3c CAI-6346: a remote resume's Cairn agent ID is settled before the plane saves its launch
 - [ ] 1.4 CAI-5156: only the plane's restart, resume and move paths declare a launch's successor, through a saved transfer that recovers after a crash
@@ -30,11 +30,12 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 ## 4. Management nodes
 
 - [ ] 4.1 CAI-4926 (container, no PR): directors and orchestrators run on their own node, and the plane checks each node's role and crew
+- [ ] 4.2 CAI-4927: later, only if the operator wants it once 4.1 has shipped: fleet admission through a driver adds a rented cloud pod or a compute provider as a fleet member
 
 ## 5. Host rulings store
 
 - [x] 5.1a CAI-6612: cairn ruling and cairn director start without loading the whole CLI, so a rulings read fits a session hook on a slow machine
-- [ ] 5.1b CAI-5649: the hourly job that ends work-bound rulings reads a ticket of any Linear team, and one unreadable ticket no longer stops the rest
+- [x] 5.1b CAI-5649: the hourly job that ends work-bound rulings reads a ticket of any Linear team, and one unreadable ticket no longer stops the rest
 - [ ] 5.1 CAI-5942: every agent-config override.mts command, the sweep, config-audit and every unavailable caller switch to the host rulings store together
 - [ ] 5.2 CAI-5888 (container, no PR): operator rulings live in one store on the Cairn host, so a ruling made on any machine binds agents on every machine
 - [ ] 5.3 CAI-5810: a ruling can name a role (lane, orchestrator or director), so it reaches every orchestrator and no lane without a list of crew names
@@ -76,9 +77,10 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
     { "task": "2.5", "ticket": "CAI-4954", "noPr": null, "dependsOn": ["2.4"], "complexity": "judgment", "gate": "mutation" },
     { "task": "2.6", "ticket": "CAI-4953", "noPr": null, "dependsOn": ["2.1", "2.2", "2.3", "2.4"], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.1", "ticket": "CAI-6099", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "3.2", "ticket": "CAI-5205", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.2", "ticket": "CAI-5205", "noPr": null, "dependsOn": ["1.1", "3.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.3", "ticket": "CAI-5886", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "4.1", "ticket": "CAI-4926", "noPr": "OPS", "dependsOn": ["1.5", "2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "3.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.2", "ticket": "CAI-4927", "noPr": null, "dependsOn": ["4.1"], "complexity": "judgment", "gate": "none" },
     { "task": "5.1a", "ticket": "CAI-6612", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "5.1b", "ticket": "CAI-5649", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-5942", "noPr": null, "dependsOn": ["5.1a", "5.1b"], "complexity": "judgment", "gate": "none" },
