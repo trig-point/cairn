@@ -11,8 +11,10 @@ import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 let renderReply: typeof AskReply;
 let renderDirector: typeof DirectorRow;
+let pollMilliseconds: number;
 before(async () => {
-  const [page] = await loadWebSsrModules(["/src/app/pages/OperatorAsksPage.tsx"]);
+  const [page, asks] = await loadWebSsrModules(["/src/app/pages/OperatorAsksPage.tsx", "/src/app/operator-asks.tsx"]);
+  pollMilliseconds = (asks as { ASK_POLL_MILLISECONDS: number }).ASK_POLL_MILLISECONDS;
   ({ AskReply: renderReply, DirectorRow: renderDirector } = page as { AskReply: typeof AskReply; DirectorRow: typeof DirectorRow });
 });
 
@@ -288,6 +290,24 @@ void test("a start-up ask offers the agent's terminal in place of the reply form
     assert.equal(await link.getAttribute("href"), "/agents/on/mac/term_1?occurrence=occurrence-1&view=ask-terminal");
     assert.equal(await page.getByRole("textbox", { name: "Reply" }).count(), 0);
   });
+});
+
+void test("an open start-up ask is read again, an ordinary open ask is not", async () => {
+  const startup = { nodeId: "mac", agentId: "term_1", occurrenceId: "occurrence-1" };
+  const cases: ReadonlyArray<readonly [OperatorAsk, boolean]> = [[{ ...storedAsk, options: [], startup }, true], [storedAsk, false]];
+  for (const [ask, readAgain] of cases) {
+    const page = await openDashboardPage(browser, { width: 1280, height: 800 }, {
+      route: "/operator-asks/ask_HOVER", asks: 0, askDetails: [ask], prepare: context => context.clock.install(),
+    });
+    try {
+      await page.getByRole("heading", { name: ask.title }).waitFor();
+      await page.evaluate(() => window.storyAsks!.reads("hold"));
+      await page.clock.runFor(pollMilliseconds);
+      assert.equal(await page.evaluate(() => window.storyAsks!.unanswered() > 0), readAgain, String(readAgain));
+    } finally {
+      await closeDashboardPage(page);
+    }
+  }
 });
 
 const REFERENCES = "See #157, octo/other#9 and commit a1b2c3d4.";

@@ -5,13 +5,12 @@ import type { FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts
 import type { FeedConsumer } from "../feed/consumer.ts";
 import type { AgentFeedMessage, AttributedAgentStateMessage } from "../feed/types.ts";
 import type { StartupAsk, StartupAskPost } from "../operator-asks.ts";
-import { startupClassifiers } from "../spawn-relay.ts";
+import { STARTUP_SCREEN_LINES, startupClassifiers } from "../spawn-relay.ts";
 
 const RETRY_MS = 30_000;
-const SCREEN_LINES = 80;
 const SCREEN_READS = 5;
 
-const NOT_READY = "Not ready after 2 minutes";
+const NOT_READY = `Not ready after ${startingStuckThresholdSeconds / 60} minutes`;
 
 // The ask names the screen and never quotes it: a screen can hold a key.
 const SCREEN_WORDS: ReadonlyMap<string, string> = new Map([
@@ -35,7 +34,7 @@ type Row = { nodeId: string; message: State; cancel: (() => void) | undefined; d
 type Screen = Readonly<{ kind: "known"; words: string } | { kind: "unknown" | "ready" | "unread" }>;
 
 type Options = Readonly<{
-  feed: Pick<FeedConsumer, "subscribe" | "onRosterComplete" | "getRoster" | "absenceProvenFor">;
+  feed: Pick<FeedConsumer, "subscribe" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "lookupKillTarget">;
   asks: Readonly<{
     openStartupAsks: () => readonly StartupAsk[];
     /** A refusal comes back as words. */
@@ -122,7 +121,11 @@ export class StartupAsks {
   // The sidecar starts even when its ask database cannot be opened.
   private load(): boolean {
     try {
-      for (const ask of this.options.asks.openStartupAsks()) this.open.set(key(ask.nodeId, ask.agentId), ask);
+      for (const ask of this.options.asks.openStartupAsks()) {
+        this.open.set(key(ask.nodeId, ask.agentId), ask);
+        // A clock started while unloaded would post a second ask for this terminal.
+        this.drop(key(ask.nodeId, ask.agentId));
+      }
     } catch (error: unknown) {
       const cause = error instanceof Error ? error.message : String(error);
       this.options.onError(new Error(`Start-up asks not loaded: ${cause}`, { cause: error }));
@@ -223,7 +226,7 @@ export class StartupAsks {
 
   private async readStartupScreen(row: Row): Promise<Screen> {
     try {
-      const text = await this.options.readScreen(row.nodeId, row.message.paneId, SCREEN_LINES);
+      const text = await this.options.readScreen(row.nodeId, row.message.paneId, STARTUP_SCREEN_LINES);
       if (readComposer(text) === "ready") return { kind: "ready" };
       const code = startupClassifiers.find(classifier => classifier.matches(text))?.code;
       const words = code === undefined ? undefined : SCREEN_WORDS.get(code);
@@ -261,17 +264,32 @@ export class StartupAsks {
   }
 
   private rosterComplete(nodeId: string): void {
-    // A late load has missed what the feed said about these terminals, so it hears it again.
-    if (!this.loaded && this.load()) for (const entry of this.options.feed.getRoster()) this.received(entry);
+    if (!this.loaded) this.load();
     for (const row of this.rows.values()) {
       if (row.nodeId !== nodeId || !row.retry) continue;
       row.retry = false;
       void this.raise(row);
     }
+    this.settle(nodeId);
     if (!this.options.feed.absenceProvenFor(nodeId)) return;
-    const present = new Set(this.options.feed.getRoster({ completedOnly: true })
-      .filter(entry => entry.nodeId === nodeId).map(entry => entry.message.agentId));
-    this.endWhere((node, agentId) => node === nodeId && !present.has(agentId));
+    // A listed agent can have no roster row, so the feed's record says whether it is there.
+    this.endWhere((node, agentId) => node === nodeId && this.options.feed.lookupKillTarget(node, agentId) === undefined);
+  }
+
+  // An unchanged state is not published again, so each list retries what a failed write left behind.
+  private settle(nodeId: string): void {
+    let listed: ReadonlyMap<string, AgentFeedMessage> | undefined;
+    for (const ask of this.open.values()) {
+      // A machine that left sends no list of its own.
+      if (!this.options.inFleet(ask.nodeId)) {
+        this.end(key(ask.nodeId, ask.agentId));
+      } else if (ask.nodeId === nodeId) {
+        listed ??= new Map(this.options.feed.getRoster({ completedOnly: true })
+          .filter(entry => entry.nodeId === nodeId).map(entry => [entry.message.agentId, entry]));
+        const entry = listed.get(ask.agentId);
+        if (entry !== undefined) this.received(entry);
+      }
+    }
   }
 
   private endWhere(matches: (nodeId: string, agentId: string) => boolean): void {

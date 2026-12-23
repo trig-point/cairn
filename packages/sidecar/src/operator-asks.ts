@@ -80,6 +80,9 @@ function rebindAskOwner(db: DatabaseSync, ask: StoredAsk, owner: string): void {
   ask.reviewOwner = reviewOwner;
 }
 
+/** The crew an ask is filed under when its sender has none. */
+export const UNNAMED_CREW = "Director inbox";
+
 export function openAsks(path: string): DatabaseSync {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   closeSync(openSync(path, "a", 0o600));
@@ -483,7 +486,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     const crew = askSchema.shape.crew.safeParse(operation.crew);
     const ticket = askSchema.shape.ticket.safeParse(operation.ticket?.toUpperCase());
     const outcome = persistAsk(database, {
-      ...operation, crew: crew.success ? crew.data : "Director inbox", ticket: ticket.data,
+      ...operation, crew: crew.success ? crew.data : UNNAMED_CREW, ticket: ticket.data,
     }, {
       operator: false, machine, owner, link: `${OPERATOR_ASKS_PATH}/${operation.id}`, delivery, inboxPane: paneId, knowsMachine,
     }, sending);
@@ -560,7 +563,7 @@ function insertStartupAsk(db: DatabaseSync, { id, machine, owner, crew, title, b
     const label = askSchema.shape.crew.safeParse(crew);
     const ask = storedAskSchema.parse({ id, machine, owner: owner ?? "sidecar", title, body, startup,
       postHash: createHash("sha256").update(JSON.stringify(startup)).digest("hex"),
-      crew: label.success ? label.data : "Director inbox", options: [], status: "open", createdAt: now, updatedAt: now, answer: null });
+      crew: label.success ? label.data : UNNAMED_CREW, options: [], status: "open", createdAt: now, updatedAt: now, answer: null });
     saveAsk(db, ask, undefined, undefined);
     return undefined;
   });
