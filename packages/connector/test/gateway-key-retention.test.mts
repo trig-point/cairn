@@ -289,7 +289,8 @@ void test("unknown and accepted responses retain the raw key for a later pass", 
     const result = await settleWith(fixture.configuration.clock, new BalancerKeyAdmin({ ...fixture.configuration, rejectionProbes }).reconcile(["gateway"], "gateway", 41));
     assert.ok(probed, verdict);
     assert.deepEqual(fixture.read().keys, [raw], verdict);
-    assert.ok(result.kind === "ok" && result.value.codex?.cleanup?.[0]?.liveRejected === false);
+    assert.ok(result.kind === "ok");
+    assert.equal(result.value.codex?.cleanup?.[0]?.liveRejected, verdict === "accepted" ? false : undefined, verdict);
   }
 });
 
@@ -311,7 +312,9 @@ void test("a reappearing fingerprint voids confirmation and is deleted without a
   assert.deepEqual(fixture.read().keys[0]?.confirmed, ["claude"]);
   assert.equal(fixture.balancers.codexRows.length, 0, "a reappearing revoked key must be deleted");
   const retry = await new BalancerKeyAdmin(fixture.configuration).reconcile(["gateway"], "gateway", 43);
-  assert.ok(retry.kind === "ok" && retry.value.codex?.cleanup?.[0]?.liveRejected === false, "later absence cannot repair a void tombstone");
+  assert.ok(retry.kind === "ok");
+  assert.deepEqual(retry.value.codex?.cleanup, [{ nodeId: "departed", fingerprint, storeAbsent: true, reason: "raw-key-unavailable" }],
+    "later absence cannot repair a void tombstone");
 });
 
 void test("process death after the last rejection and before replacement leaves retry material durable", options, async (context) => {
@@ -376,13 +379,15 @@ void test("an interrupted final tombstone replacement retains the key and a rest
   assert.equal(fixture.read().keys[0]?.key, undefined);
 });
 
-void test("one unavailable container does not prevent the other balancer from deleting a retained key", options, async (context) => {
+void test("an unavailable container leaves its keys unchecked while the other balancer deletes a retained key", options, async (context) => {
   const fixture = await setup(context);
   fixture.seed();
   const name = gatewayKeyName("departed", fingerprint);
   fixture.balancers.codexRows.push({ name, key: KEY, active: true });
   fixture.balancers.containerInspect.claude = "null false null null";
-  await new BalancerKeyAdmin(fixture.configuration).reconcile(["gateway"], "gateway", 41);
+  const result = await new BalancerKeyAdmin(fixture.configuration).reconcile(["gateway"], "gateway", 41);
+  assert.ok(result.kind === "ok");
+  assert.deepEqual(result.value.claude?.cleanup, [{ nodeId: "departed", fingerprint, reason: "unavailable" }]);
   assert.equal(fixture.balancers.codexRows.length, 0);
   assert.deepEqual(fixture.calls, ["codex"]);
   assert.deepEqual(fixture.read().keys, [raw]);
@@ -653,7 +658,7 @@ void test("Gemini cleanup needs a retained owner and a live kept-key control", o
   const foreign = await new BalancerKeyAdmin({ ...fixture.settings, ports: { codex: 2455 } }).reconcile(["gateway"], "gateway", 42);
   assert.ok(foreign.kind === "ok");
   assert.deepEqual(foreign.value.gemini?.cleanup, [{ nodeId: "departed", fingerprint: fingerprintOf(kept.value),
-    storeAbsent: false, liveRejected: false, reason: "key-present" }]);
+    storeAbsent: false, reason: "key-present" }]);
 });
 
 void test("a Gemini revoke runs only the Docker helpers it needs", options, async context => {
