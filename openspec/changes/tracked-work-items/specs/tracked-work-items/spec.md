@@ -294,7 +294,7 @@ Cairn SHALL compute staleness from the source change time of the last observed p
 
 ### Requirement: A keel task can wait for an outside event
 
-A row of the keel block MAY carry `waitsFor`, the outside event the task waits for, as one line of 1 to 200 characters after trimming. Cairn SHALL read null as no wait and SHALL reject the whole keel for any other value. An open task with `waitsFor` SHALL NOT be ready until an accepted keel read no longer has the field; Cairn SHALL NOT decide by itself that the event happened. The field SHALL leave dependencies and waves unchanged, and SHALL NOT refuse a start. Such a task SHALL take no part of a wave split by free lanes, and SHALL NOT be reported as a task without a ticket.
+A row of the keel block MAY carry `waitsFor`, the outside event the task waits for, as one line of 1 to 200 characters after trimming. Cairn SHALL read null as no wait and SHALL reject the whole keel for any other value. An open task with `waitsFor` SHALL NOT be ready until an accepted keel read no longer has the field; Cairn SHALL NOT decide by itself that the event happened. The field SHALL leave dependencies and waves unchanged, and SHALL NOT refuse a start. Such a task SHALL get no part when free lanes split its wave, and SHALL NOT be reported as a task without a ticket.
 
 The page SHALL show the event on waiting and in-flight tasks and never on done ones, and `cairn tracked-work show` SHALL print it for each waiting task.
 
@@ -312,7 +312,7 @@ The page SHALL show the event on waiting and in-flight tasks and never on done o
 
 #### Scenario: Somebody clears the wait
 
-- **WHEN** `waitsFor` is removed from the row, the keel is read again and the prerequisites are finished
+- **WHEN** `waitsFor` is removed from the row, the keel is read again, and the prerequisites are finished
 - **THEN** the task is ready and the page no longer shows the event
 
 #### Scenario: Work started or finished before the wait was cleared

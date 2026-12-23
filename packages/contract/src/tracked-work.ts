@@ -255,7 +255,7 @@ const keelSnapshotSchema = zod.object({
     noPr: zod.enum(["OPS", "SPIKE"]).nullable(),
     dependsOn: zod.array(keelTaskNumber),
     complexity: ticketClassSchema.nullable(),
-    /** The outside event the task waits for; absent when it waits for none. */
+    /** The outside event the task waits for; absent when unset. */
     waitsFor: label(KEEL_WAITS_FOR_MAX).optional(),
   }).strict()),
 }).strict();

@@ -67,7 +67,7 @@ function Stage({ stage }: { stage: PageMember["stage"] | undefined }): React.JSX
   return stage === undefined || stage === "not-done" ? null : <span className="tw-stage" data-stage={stage}>{STAGE_WORDS[stage]}</span>;
 }
 
-/** The outside event a task waits for, on its own line; nothing when there is none. */
+/** The outside event a task waits for, on its own line; omitted when there is none. */
 function WaitsFor({ task }: { task: KeelTask }): React.JSX.Element | null {
   return task.waitsFor === undefined ? null : <span className="tw-muted tw-waits">{MAP_STYLE.waitsFor(task.waitsFor)}</span>;
 }

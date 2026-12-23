@@ -247,7 +247,7 @@ const keelSchema = zod.object({
     complexity: label(64).nullable(),
     dependsOn: zod.array(taskNumber),
     state: zod.enum(["done", "in-flight", "ready", "waiting"]),
-    /** The outside event a waiting or in-flight task waits for. Absent on a done task and when there is none. */
+    /** The outside event a waiting or in-flight task waits for; absent on a done task or when unset. */
     waitsFor: label(KEEL_WAITS_FOR_MAX).optional(),
     /** Null for a task with no ticket. Absent when membership is unread and the key could not be resolved. */
     ticket: keelTicketSchema.nullable().optional(),
