@@ -356,6 +356,23 @@ void test("CAI-5410: a source whose reads all failed before any confirmation is 
   });
 });
 
+const refusedLater = <Row extends Stored<"merge">>(row: Row): Row => ({ ...row, latest: { ...attempt(at(58), 2), outcome: "failed", failure: "no-access" } });
+
+void test("CAI-6641: refused reads beside good ones leave the source connected with nothing to count, however old their copy", () => {
+  const base = evidence([1, 2, 3]);
+  const [good, stale, never] = base.merges;
+  const old = readRow(mergeScope("CAI-1"), { repositoryRef: repository, state: "open" }, at(0));
+  const merges = [good!, { ...stale!, observation: refusedLater(old) }, { ...never!, observation: { ...refusedLater(old), confirmed: null, lastGood: null } }];
+  assert.deepEqual(statuses({ ...base, merges }).github, { state: "connected", oldestConfirmedAt: at(50), failedOrUnread: 0 });
+});
+
+void test("CAI-6641: a real failure beside a refused read still makes the source partial and counts once", () => {
+  const base = evidence([1, 2, 3]);
+  const [good, refused, broken] = base.merges;
+  const merges = [good!, { ...refused!, observation: refusedLater(refused!.observation) }, { ...broken!, observation: failedLater(broken!.observation, at(58)) }];
+  assert.deepEqual(statuses({ ...base, merges }).github, { state: "partial", oldestConfirmedAt: at(50), failedOrUnread: 1 });
+});
+
 void test("CAI-5410: failed or unread reads beside successes make a partial source that keeps the oldest shown confirmation", () => {
   const base = evidence([1, 2]);
   const [item] = base.items;

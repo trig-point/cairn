@@ -107,7 +107,7 @@ export type TrackedWorkPageRequest = zod.output<typeof trackedWorkPageRequestSch
  * One source's standing across the page's current reads. `oldestConfirmedAt` is the oldest confirmation among the
  * reads that are not final (a PR read as merged or closed unmerged is never read again); `failedOrUnread` counts
  * current reads whose latest attempt failed or never ran. A source with failures is stale when any such read is past
- * its limit. A confirmed absence is a confirmation, never a failure.
+ * its limit. A confirmed absence is a confirmation, never a failure. A read refused for access is not counted at all.
  */
 export const sourceStatusSchema = zod.discriminatedUnion("state", [
   zod.object({ state: zod.literal("connected"), oldestConfirmedAt: timestamp, failedOrUnread: zod.literal(0) }).strict(),
@@ -116,6 +116,9 @@ export const sourceStatusSchema = zod.discriminatedUnion("state", [
   zod.object({ state: zod.literal("not-read-yet"), oldestConfirmedAt: zod.null(), failedOrUnread: count }).strict(),
 ]);
 export type SourceStatus = zod.output<typeof sourceStatusSchema>;
+
+/** The failed-read reason stored for a GitHub read the host has no access for. */
+export const GITHUB_NO_ACCESS = "no-access";
 
 /** One status for each source the page relies on. */
 const sourceStatusesSchema = zod.object({ linear: sourceStatusSchema, github: sourceStatusSchema }).strict();
@@ -280,7 +283,7 @@ export const projectDetailSchema = zod.object({
   /** Only proven mappings, one per task; a keel task without one keeps its task number. */
   taskMapping: zod.array(zod.object({ task: taskNumber, issueRef: externalRefSchema }).strict()),
   pullRequests: zod.array(pullRequestSchema),
-  /** GitHub owners of linked PRs or the plan that the host may not read, sorted. Absent when there are none. */
+  /** GitHub owners of linked PRs or the plan that the host may not read, sorted; no other field counts those reads. Absent when there are none. */
   noAccess: zod.array(label(100)).optional(),
   /** The project has a Keel link that does not name an OpenSpec change. Absent otherwise. */
   keelLinkUnreadable: zod.literal(true).optional(),
@@ -464,7 +467,8 @@ function currentReads(evidence: SourceEvidence): CurrentRead[] {
     const keel: CurrentRead[] = item.keel === undefined ? [] : [{ role: "keel", observation: item.keel, ...limit(item.staleAfterMs?.keel) }];
     return [project, { role: "membership", observation: item.membership, ...limit(item.staleAfterMs?.membership) }, ...keel];
   });
-  return [...itemReads, ...reads.values()];
+  // A refused read is neither failed nor unread, and its old copy cannot make a source stale.
+  return [...itemReads, ...reads.values()].filter(({ observation }) => !("latest" in observation && observation.latest.failure === GITHUB_NO_ACCESS));
 }
 
 /** A read the footer counts as failed; `subject` is null for an item's project, membership and keel reads. */

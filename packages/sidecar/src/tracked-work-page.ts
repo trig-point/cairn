@@ -6,6 +6,7 @@ import { CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, scopeKey, type DerivePolicy, type 
 import {
   deriveSourceStatuses,
   failedSourceReads,
+  GITHUB_NO_ACCESS,
   KEEL_NOTE_FAILURE_MAX,
   MAX_RETAINED_CROSS_PROJECT_MEMBERS,
   type FreeLanes,
@@ -322,10 +323,9 @@ function selectedProject(derived: Derived, input: PageInput, tickets: KeelTicket
     keelCheck: keelCheck(derived, input, new Set(selection.resolvedTickets.keys()), tickets.namedElsewhere), failedReads: failedReadsOf(selection, derived, input) };
 }
 
-/** The project's failed reads, each named by its ticket, PR or change; a read refused for access is left to `noAccess`. */
+/** The project's failed reads, each named by its ticket, PR or change. Absent when there are none. */
 function failedReadsOf({ item, byRef }: Selection, derived: Derived, input: PageInput): Pick<ProjectDetail, "failedReads"> {
-  const reads = failedSourceReads(sourceEvidence([derived], input.policyFor, input.lostAttempts))
-    .filter(({ failure }) => failure !== GITHUB_NO_ACCESS);
+  const reads = failedSourceReads(sourceEvidence([derived], input.policyFor, input.lostAttempts));
   if (reads.length === 0) return {};
   const changeId = keelSourceOf(item, newestConfirmed(derived.evidence.project))?.changeId ?? null;
   return {
@@ -742,9 +742,6 @@ function noAccessField({ item, delivery, derived }: Selected): Pick<ProjectDetai
   }
   return owners.size === 0 ? {} : { noAccess: [...owners].sort(compareText) };
 }
-
-/** The failed-read reason stored for a PR whose GitHub owner has no readable access in Settings. */
-export const GITHUB_NO_ACCESS = "no-access";
 
 /** The failed-read reason the source statuses count for a read the store dropped as busy; it is never stored. */
 export const STORE_BUSY = "store-busy";
