@@ -200,6 +200,15 @@ void test("Windows Muse runs only after its own machine report shows every sourc
   assert.ok(pids.every(pid => pid && pid !== process.pid));
 });
 
+void test("a failed admission of the Muse configuration probe names that probe", windowsOnly, async context => {
+  const { qualify } = museProbe(context);
+  let calls = 0;
+  const gate = (() => calls++ === 0
+    ? Promise.resolve({ outcome: { status: "reviewed", text: "", usage: null }, canRemoveScratch: true, timedOut: false })
+    : Promise.reject(new Error("Not admitted"))) as SeatProcessGate;
+  await assert.rejects(qualify(gate), { message: "Muse config probe could not be admitted" });
+});
+
 void test("Windows Muse review seat needs admission and the approach seat is refused by name", windowsOnly, async () => {
   const review = await launchSignedInReviewSeat({ kind: "muse", repo: "fixture", head: "HEAD", baseRef: "main", prompt: "Review" });
   assert.deepEqual(review.outcome, { status: "unavailable", reason: "Windows CLI seats require review admission" });

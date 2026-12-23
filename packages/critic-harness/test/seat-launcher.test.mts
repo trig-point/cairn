@@ -21,7 +21,7 @@ import { deflateSync } from "node:zlib";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
-import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
+import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, removeEndedSeatScratch, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
 import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
@@ -1371,29 +1371,19 @@ void test("a Muse build is staged and version-checked against its own file", asy
   assert.throws(() => stageQualifiedMuse(source, staging("changed"), staged.digest), /changed during preparation/u);
 });
 
-void test("a seat folder left by an ended panel is removed before the next seat", async context => {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-ended-scratch-")));
-  const windows = process.platform === "win32";
-  const profile = process.env.USERPROFILE;
-  if (windows) process.env.USERPROFILE = root;
-  const scratchRoot = windows ? join(root, ".local", "state", "cairn", "review-scratch") : realpathSync.native("/tmp");
-  mkdirSync(scratchRoot, { recursive: true });
-  const made = (name: string) => mkdtempSync(join(scratchRoot, name));
-  const unnamed = made("cairn-cli-seat-"), ended = made("cairn-cli-seat-2147483646-"), live = made(`cairn-cli-seat-${process.pid}-`);
-  context.after(() => {
-    if (profile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = profile;
-    for (const path of [root, unnamed, ended, live]) rmSync(path, { recursive: true, force: true });
-  });
-  const outside = join(root, "outside"), repo = join(root, "repository");
-  mkdirSync(outside); mkdirSync(repo);
+void test("a seat folder left by an ended panel is removed and every other folder stays", context => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-ended-scratch-")));
+  context.after(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, "scratch"), outside = join(base, "outside");
+  removeEndedSeatScratch(root);
+  mkdirSync(root); mkdirSync(outside);
   writeFileSync(join(outside, "kept"), "");
+  const made = (name: string) => mkdtempSync(join(root, name));
+  const unnamed = made("cairn-cli-seat-"), ended = made("cairn-cli-seat-2147483646-"),
+    live = made(`cairn-cli-seat-${process.pid}-`), other = made("unrelated-");
   symlinkSync(outside, join(ended, "linked"), "junction");
-  const gate: SeatProcessGate = () => Promise.reject(new Error("Nothing launches"));
-  const preparation: SeatProcessGate = () => Promise.reject(new Error("Nothing prepares"));
-  const preparationGate = Object.assign(preparation,
-    { windowsPreparation: { deadline: Date.now() + readTestTimeout(), unverifiedDrain: () => {} } });
-  await launchSignedInReviewSeat({ kind: "codex", repo, head: "HEAD", baseRef: "main", prompt: "Review", processGate: gate, preparationGate });
-  assert.deepEqual([unnamed, ended, live].map(path => existsSync(path)), [false, false, true]);
+  removeEndedSeatScratch(root);
+  assert.deepEqual([unnamed, ended, live, other].map(path => existsSync(path)), [false, false, true, true]);
   assert.equal(existsSync(join(outside, "kept")), true, "a link out of the folder is not followed");
 });
 
