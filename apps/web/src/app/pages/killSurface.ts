@@ -53,7 +53,7 @@ export function killSurfaceForConfirmation(
   }
   const reading = startingKillState(record, agent.occurrenceId, feedIsLive, leaseState.kind === "yours");
   const killStatus = (record?.status === "confirming" || record?.status === "failed") && reading.notice !== null
-    ? { notice: reading.notice, busy: reading.busy }
+    ? { notice: reading.notice, busy: record.status === "confirming" }
     : null;
   const rendered = renderedKillState(record, feedIsLive);
   return {

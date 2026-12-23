@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
+import { EventEmitter, once } from "node:events";
+import { createServer as createHttpServer, type ServerResponse } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { once } from "node:events";
+import { text } from "node:stream/consumers";
 import { connect, createServer, type AddressInfo } from "node:net";
 import { deflateSync } from "node:zlib";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
-import { createServer as createHttpServer } from "node:http";
-import { text } from "node:stream/consumers";
 import { approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
-  refusePausedSeats, reviewSeatScratchRoot, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
+  refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
@@ -226,6 +226,7 @@ void test("a run records each seat that finished a review, also one whose result
   let moveHead = false;
   let answer = "";
   const server = createHttpServer((request, response) => {
+    if (request.method === "GET") return void response.writeHead(404).end();
     void text(request).then(body => {
       const { model } = JSON.parse(body) as { model: string };
       if (moveHead) commit();
@@ -1096,4 +1097,147 @@ void test("Muse contributor changes withdraw calibration until the setting is re
   assert.deepEqual((await ReviewAdmission.readCapacity(service, fixtureHost())).calibration, approval.measurement);
   rmSync(settings);
   assert.deepEqual((await ReviewAdmission.readCapacity(service, fixtureHost())).calibration, approval.measurement);
+});
+
+// A one-commit repository over an empty tree, so the panel has a clean head and base without running git.
+/** The curl that reads the list. With `lose`, its exit never reaches the panel. */
+function watchListProcess(context: TestContext, lose?: (child: EventEmitter) => void) {
+  const seen = { args: [] as string[] };
+  const registerOnce = Reflect.get(EventEmitter.prototype, "once");
+  context.mock.method(EventEmitter.prototype, "once", function (this: EventEmitter & { spawnargs?: string[] },
+    event: string | symbol, listener: (...args: unknown[]) => void) {
+    if (event !== "close" || !this.spawnargs?.some(arg => arg.endsWith("/v1/models"))) return registerOnce.call(this, event, listener);
+    seen.args = this.spawnargs;
+    if (!lose) return registerOnce.call(this, event, listener);
+    lose(this);
+    return this;
+  });
+  return seen;
+}
+
+type Listing = { status: number; body: unknown; held?: (response: ServerResponse, sidecars: string) => void };
+
+async function gatewayRound(context: TestContext, listing: Listing, include = "qwen3.8,glm-5.3",
+  aroundListLaunch = <Result,>(start: () => Result): Result => start()) {
+  const { scratch, prompt } = requestSandbox(context);
+  const repo = join(scratch, "repo");
+  emptyCommitCheckout(repo);
+  // A seat outside the gateway must never reach an installed Claude.
+  const bin = join(scratch, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  const requests: string[] = [];
+  const server = createHttpServer((request, response) => {
+    void text(request).then(body => {
+      const models = request.url === "/v1/models";
+      const listed = request.method === "GET" && /^Bearer \S/u.test(request.headers.authorization ?? "");
+      requests.push(models ? listed ? "list" : "bad list request" : (JSON.parse(body) as { model: string }).model);
+      response.writeHead(models ? listing.status : 400, { "content-type": "application/json" });
+      const answer = () => response.end(JSON.stringify(models ? listing.body : { error: "request-refused" }));
+      if (!models || !listing.held) return void answer();
+      response.once("release", answer);
+      listing.held(response, join(scratch, "sidecars", "gateway-round"));
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}/v1`;
+  const header = writeOwnerCredential(createCredentialDirectory(scratch), "gateway", new URL(`${base}/chat/completions`), "fixture-only");
+  const prior = { url: process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, header: process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE };
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = base;
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = header;
+  context.after(() => {
+    if (prior.url === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL; else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = prior.url;
+    if (prior.header === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE; else process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = prior.header;
+  });
+  const directory = await admissionFixture(context);
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
+  const output: string[] = [];
+  let listLaunches = 0;
+  const openAdmission = async () => {
+    const admission = await ReviewAdmission.open(directory, fixtureHost());
+    const launch = admission.launch.bind(admission);
+    admission.launch = (id, signal, action, role, seat) => {
+      if (role !== "preparation" || seat !== undefined) return launch(id, signal, action, role, seat);
+      listLaunches += 1;
+      return launch(id, signal, record => aroundListLaunch(() => action(record)), role, seat);
+    };
+    return admission;
+  };
+  await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", "gateway-round", "--repo", repo, "--base-remote", "fixture",
+    "--include", include,
+    "--sidecar-dir", join(scratch, "sidecars")], line => output.push(line), { openAdmission });
+  assert.equal(output.length, 1, stderr.join(""));
+  const envelope = JSON.parse(output[0]!) as PanelEnvelope;
+  const seats = new Map(envelope.seats.map(seat => [seat.id, [seat.outcome.status, "reason" in seat.outcome ? seat.outcome.reason : ""]]));
+  return { requests, seats, listLaunches, stderr: stderr.join("") };
+}
+
+const refused = (model: string) => ["config_error", `Gateway answered HTTP 400 for model ${model}: request-refused`];
+
+void test("a gateway seat whose model is not on the list is named and makes no call", posix, async context => {
+  const data = ["glm-5.3", "ember-1", "qwen3.8-2.4t-a95b"].map(id => ({ id, object: "model" }));
+  const listCurl = watchListProcess(context);
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data } }, "qwen3.8,kimi-k3.1-pro");
+  assert.deepEqual(round.seats.get("kimi-k3.1-pro-gw"), ["unavailable", "Gateway model list has no model kimi-k3.1-pro"]);
+  assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
+  assert.deepEqual(round.requests, ["list", "qwen3.8-2.4t-a95b"]);
+  assert.equal(round.listLaunches, 1);
+  assert.match(listCurl.args.join(" "), / --max-time 10 /u);
+});
+
+void test("a model list process whose end is unverified stops the round before any gateway seat", posix, async context => {
+  watchListProcess(context, child => {
+    child.emit("error", new Error("fixture"));
+    context.mock.timers.tick(3000);
+  });
+  // The clock is stepped only while the launch runs, so it sets and clears its timers on one clock.
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [] } }, undefined, start => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    try { return start(); }
+    finally { context.mock.timers.reset(); }
+  });
+  for (const id of ["qwen3.8-gw", "glm-gw"]) assert.deepEqual(round.seats.get(id), ["harness_error", "Seat could not complete"]);
+  assert.deepEqual(round.requests.filter(request => request !== "list"), []);
+});
+
+async function assertSeatsStart(context: TestContext, listing: { status: number; body: unknown }) {
+  const round = await gatewayRound(context, listing);
+  assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
+  assert.deepEqual(round.seats.get("glm-gw"), refused("glm-5.3"));
+  assert.deepEqual(round.requests.sort(), ["glm-5.3", "list", "qwen3.8-2.4t-a95b"]);
+  assert.match(round.stderr, /^Review gateway model list could not be read; gateway seats start unchecked$/mu);
+}
+
+void test("a refused model list lets the gateway seats start", posix, async context => {
+  await assertSeatsStart(context, { status: 503, body: { error: "models-unavailable" } });
+});
+
+void test("an unparsable model list lets the gateway seats start", posix, async context => {
+  await assertSeatsStart(context, { status: 200, body: { object: "list", data: [{}] } });
+});
+
+void test("an empty model list lets the gateway seats start", posix, async context => {
+  await assertSeatsStart(context, { status: 200, body: { object: "list", data: [] } });
+});
+
+void test("a seat outside the gateway starts while the model list is unanswered", posix, async context => {
+  let startedWhileHeld = false;
+  await gatewayRound(context, { status: 200, body: { object: "list", data: [] }, held(response, sidecars) {
+    const seat = join(sidecars, "sonnet.json");
+    const release = () => {
+      if (!existsSync(seat)) return;
+      watcher.close();
+      startedWhileHeld = !response.destroyed;
+      response.emit("release");
+    };
+    const watcher = watch(sidecars, release);
+    context.after(() => watcher.close());
+    release();
+  } }, "qwen3.8,sonnet");
+  assert.equal(startedWhileHeld, true);
 });
