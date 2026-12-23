@@ -2474,6 +2474,7 @@ function composedSpawnHandler(options: Readonly<{
     beginManagedLaunch: (nodeId, requestId, target) => options.consumer.beginManagedLaunch(nodeId, requestId, target),
     recordLaunch: (nodeId, paneId, launch) => {
       options.launchRecords.record(nodeId, paneId, launch);
+      options.reservations?.describeLaunch(nodeId, paneId, launch);
     },
     forgetLaunch: (nodeId, paneId) => {
       options.launchRecords.forget(nodeId, paneId);

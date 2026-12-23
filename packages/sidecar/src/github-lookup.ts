@@ -1,9 +1,9 @@
 /** What the lookups of one thing in a repository share: the order of refusals, the owner's key, the kept answers and the quota mapping. */
 import { normalizeRepositoryKey, type GitHubLookupRefusal } from "@cairn/contract";
+import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
 import type { GitHubMergeReader } from "./tracked-work-github.ts";
 import { record } from "./tracked-work-github.ts";
-import { GITHUB_NO_ACCESS } from "./tracked-work-page.ts";
 
 const QUOTA_FAILURES: ReadonlySet<string> = new Set(["points-budget", "request-budget", "rate-limited", "rate-limited-sent"]);
 

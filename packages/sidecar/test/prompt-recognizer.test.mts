@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { readdirSync } from "node:fs";
 import { test } from "node:test";
 import type { SupportedAgentKind } from "@cairn/contract";
-import { recognizeClaudeDraft, recognizeEmptyPrompt, recognizeTurnInProgress } from "../src/answer/index.ts";
+import { claudeFooterShowing, promptPermissionMode, recognizeClaudeDraft, recognizeEmptyPrompt, recognizeTurnInProgress } from "../src/answer/index.ts";
 import * as answer from "../src/answer/index.ts";
 import { readPromptFixture } from "./feed-question-harness.mts";
 
@@ -30,6 +30,9 @@ const FIXTURE_READINGS: readonly FixtureReading[] = [
   { fileName: "claude-mac-idle.txt", agentKind: "claude", emptyPrompt: true },
   { fileName: "claude-mac-idle-pr-footer.txt", agentKind: "claude", emptyPrompt: true },
   { fileName: "claude-windows-idle.txt", agentKind: "claude", emptyPrompt: true },
+  { fileName: "claude-2.1.355-mac-compact-next-idle-ansi.txt", agentKind: "claude", emptyPrompt: true },
+  { fileName: "claude-2.1.355-mac-compact-percent-idle-ansi.txt", agentKind: "claude", emptyPrompt: true },
+  { fileName: "claude-2.1.355-mac-compact-percent-turn-ansi.txt", agentKind: "claude", emptyPrompt: true },
   { fileName: "claude-2.1.319-mac-update-installed-plain.txt", agentKind: "claude", emptyPrompt: true },
   { fileName: "claude-2.1.319-windows-update-installed-plain.txt", agentKind: "claude", emptyPrompt: false },
   { fileName: "claude-effort-label-idle-plain.txt", agentKind: "claude", emptyPrompt: true },
@@ -276,4 +279,20 @@ void test("Claude's captured exit draft matches across the nonbreaking separator
   const screen = readPromptFixture("claude-2.1.330-mac-exit-draft-plain.txt");
   assert.equal(recognizeClaudeDraft(screen, "/exit"), true);
   assert.equal(recognizeClaudeDraft(screen, "/exit now"), false);
+});
+
+void test("only a listed right-aligned notice may stand under the Claude mode footer", () => {
+  const captured = readPromptFixture("claude-2.1.355-mac-compact-next-idle-ansi.txt").trimEnd();
+  const rows = captured.split("\n");
+  const under = (notice: string): string => [...rows.slice(0, -1), notice].join("\n");
+  for (const notice of ["auto-compact next", "1% until auto-compact", "\u2714 Update installed \u00b7 /restart to apply",
+    "\u2714 Update installed \u00b7 Restart to apply"]) {
+    const screen = under(`${" ".repeat(20)}${notice}`);
+    assert.deepEqual([promptPermissionMode(screen, "claude"), claudeFooterShowing(screen)], ["bypass", true], notice);
+    const typed = screen.replace("\u276f\u00a0", "\u276f\u00a0draft");
+    assert.deepEqual([recognizeEmptyPrompt(typed, "claude"), recognizeClaudeDraft(typed, "draft")], [false, true], notice);
+  }
+  for (const unknown of [`${" ".repeat(20)}Something new`, "auto-compact next", `${" ".repeat(20)}auto-compact next or so`]) {
+    assert.deepEqual([recognizeEmptyPrompt(under(unknown), "claude"), claudeFooterShowing(under(unknown))], [false, false], unknown);
+  }
 });

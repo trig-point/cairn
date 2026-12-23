@@ -8,7 +8,7 @@ import {
 import { admissionClock } from "./admission-probe.ts";
 import { readBody } from "./body-file.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
-import { loadLanePlaneEndpoint, openPlaneConnection, PlaneConnectionError } from "./setup-plane-client.ts";
+import { loadLanePlaneEndpoint, openPlaneConnection, PlaneConnectionError } from "@cairn/host-service/plane-client";
 
 export const DIRECTOR_USAGE = [
   "  cairn director post --kind <decision|blocked|named-result> --body-file <json> [--id <uuid>]",

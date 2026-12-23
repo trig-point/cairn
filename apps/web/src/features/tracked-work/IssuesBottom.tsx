@@ -262,7 +262,6 @@ export function PullRequests({ detail, notSetUp, paging }: IssuesSectionProps): 
   return (
     <div className="tw-section"><Panel>
       <SectionHeading title="Pull requests" count={detail.members === null || distinct === undefined ? undefined : `${distinct} PRs`} />
-      {detail.noAccess !== undefined && <p className="tw-muted">No access: {detail.noAccess.join(", ")}</p>}
       {detail.members === null ? <p className="tw-muted">{NOT_READ}</p> : associations === 0 ? <p className="tw-muted">No pull requests</p> : (
         <>
           {rows.length > 0 && (

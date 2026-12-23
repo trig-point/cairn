@@ -24,15 +24,15 @@ Waits SHALL be on observable events, never fixed sleeps, and one shared hang cei
 - **THEN** the run fails
 
 ### Requirement: Members survive a dropped connection
-An integration test with no browser SHALL cut member B's WebSocket while lanes run on members A and B, and send B a message after the reconnect, in two cases. When only the connection drops, B SHALL reconnect, the lane list SHALL be the same as before, and the message SHALL arrive exactly once. When the sidecar also restarts while B is down, both members SHALL reconnect, the lane list SHALL be intact, and the message SHALL arrive exactly once. Waits SHALL be on observable events, never fixed sleeps. A message sent during the gap is deferred to CAI-3553.
+An integration test with no browser SHALL cut member B's WebSocket while lanes run on members A and B, and send B one message during the gap and one after the reconnect, in two cases. When only the connection drops, B SHALL reconnect, the lane list SHALL be the same as before, and each message SHALL arrive exactly once; the gap message names the lane's run from before the drop and SHALL reach the same terminal and same session. When the sidecar also restarts while B is down, both members SHALL reconnect, the lane list SHALL be intact, and each message SHALL arrive exactly once; here the gap message names only the session, because a restarted sidecar does not know the old run. Waits SHALL be on observable events, never fixed sleeps. The gap message SHALL be sent and received by the sidecar while B is still down.
 
 #### Scenario: The connection drops without a restart
-- **WHEN** only B's connection drops and a message is sent to B after the reconnect
-- **THEN** B reconnects, the lane list is the same as before, and the message arrives once
+- **WHEN** only B's connection drops, one message that names the lane's old run is sent to B during the gap, and one is sent after the reconnect
+- **THEN** B reconnects, the lane list is the same as before, and each message arrives once in the same terminal and same session
 
-#### Scenario: A message sent after a restart reconnect
-- **WHEN** B's connection drops, the sidecar restarts, and a message is sent to B after the reconnect
-- **THEN** after reconnect the message arrives once, not zero times and not twice
+#### Scenario: Messages sent around a restart reconnect
+- **WHEN** B's connection drops, the sidecar restarts, one message that names only the session is sent to B during the gap, and one is sent after the reconnect
+- **THEN** after reconnect each message arrives once in the same terminal and same session, not zero times and not twice
 
 ### Requirement: The real machines run the journeys nightly
 The nightly SHALL, on the macOS test machine and the Windows test machine:

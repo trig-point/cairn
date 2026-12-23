@@ -55,9 +55,9 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
   Waits for its trigger: duplicate terminals show up in the Terminals list.
 - [ ] 3.12 CAI-6614 On a phone, a finger swipe in a terminal scrolls back through older output, on the agent page too
   Tests: a swipe down asks for older rows once and scrolls; a tap asks for none; a swipe on a plain terminal's page does the same; the wheel keeps its behavior.
-- [ ] 3.13 CAI-6636 Run on an ask's card waits for a shell that is still starting, instead of ending as "The shell was busy"
+- [x] 3.13 CAI-6636 Run on an ask's card waits for a shell that is still starting, instead of ending as "The shell was busy"
   Tests: a shell that turns busy once while it starts still gets the command, once; a shell that stays busy is refused as today.
-- [ ] 3.14 CAI-6640 On a phone, the key bar has Enter and sits directly above the open keyboard, on the agent page too
+- [x] 3.14 CAI-6640 On a phone, the key bar has Enter and sits directly above the open keyboard, on the agent page too
   Tests: Enter sends a return on both pages; the bar and the last line stay above the keyboard when the page shrinks with it and when it does not; the rail and header stay reachable on a wide touch screen.
 - [ ] 3.15 CAI-6651 Text typed or pasted just before the operator leaves a page is delivered or named as lost
   Waits for its trigger: one report by the operator, or one seen case, of text that never arrived. The sidecar skips input that still waits when the browser's connection closes, on the agent page too.
