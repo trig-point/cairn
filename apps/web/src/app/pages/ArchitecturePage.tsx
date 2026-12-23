@@ -49,7 +49,7 @@ export function ArchitecturePage(): React.JSX.Element {
     // Cairn's stand-in map still asks the host for Cairn's layout; the list ignores that reply.
     if (oldLink || unlisted) return <RepositoryMapView key={CAIRN_SOURCE_REPOSITORY} repository={CAIRN_SOURCE_REPOSITORY} row={undefined} access={access} onReply={ignoreReply} search={search} onNavigate={onNavigate} />;
     // Until the list says whether it has this repository, the host is not asked for its map.
-    if (missing && renamed.failed) return <p>GitHub could not be read.</p>;
+    if (missing && renamed.failed) return <p>Map unavailable.</p>;
     if (key === undefined || (row === undefined && (!list.isFetched || awaited))) return <p>Loading the map.</p>;
     return <RepositoryMapView key={key} repository={key} row={row} access={access} onReply={readList} search={search} onNavigate={onNavigate} />;
   };

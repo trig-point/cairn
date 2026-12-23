@@ -208,6 +208,19 @@ void test("a repeat that fails ends the asking and says the map is unavailable",
   }, true);
 });
 
+void test("a repeat that fails keeps the drawn map and says the latest check failed", async () => {
+  const rows = [listed("octo/fresh", { state: "onboarded" }, { state: "accepted" }, "2026-01-02T03:04:00Z")];
+  await onHost({ rows, maps: { "octo/fresh": { ...DRAWABLE, refreshing: true } } }, "/architecture?repo=octo/fresh", async (page) => {
+    await stepUntil(page, node(page, "widget"));
+    await page.route("**/api/architecture/map?*", (route) => route.abort());
+    const failed = page.waitForEvent("requestfailed");
+    await page.clock.runFor(REFRESH_RECHECK_MS);
+    await failed;
+    await stepUntil(page, page.getByText("Read Jan 1, 10:04 PM ET. Latest check failed", { exact: true }));
+    assert.equal(await node(page, "widget").count(), 1);
+  }, true);
+});
+
 void test("a map with an outdated link says so at that link", async () => {
   const good = { path: "src/good.ts", symbol: "stop(" };
   const model = { ...STORED, boxes: STORED.boxes.map((box) => ({ ...box, pointers: [...box.pointers, good] })) };
@@ -310,7 +323,7 @@ void test("a present name that the held list lacks has the list read again", asy
 
 void test("a lookup of an unlisted name that fails says so and does not call the name unlisted", async () => {
   await onHost({ rows: ROWS, maps: {}, failing: "octo/gone" }, "/architecture?repo=octo/gone", async (page) => {
-    await page.getByRole("main").getByText("GitHub could not be read.", { exact: true }).waitFor();
+    await page.getByRole("main").getByText("Map unavailable.", { exact: true }).waitFor();
     assert.equal(await page.getByText("Repository not listed.").count(), 0);
     assert.equal(await page.locator(".react-flow__node").count(), 0);
   });

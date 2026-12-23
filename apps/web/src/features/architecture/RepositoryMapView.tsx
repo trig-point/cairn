@@ -61,9 +61,9 @@ export function RepositoryMapView({ repository, row, access, onReply, search, on
   }
   return (
     <div className="grid gap-2">
-      {row === undefined || row.lastReadAt === null ? null : (
+      {row === undefined || row.lastReadAt === null ? (isError ? <p className="m-0 text-ink-2">Latest check failed</p> : null) : (
         <p className="m-0 text-ink-2">
-          Read {formatEastern(row.lastReadAt)}{row.map.state === "could-not-check" || row.map.state === "invalid" ? ". Latest check failed" : ""}
+          Read {formatEastern(row.lastReadAt)}{isError || row.map.state === "could-not-check" || row.map.state === "invalid" ? ". Latest check failed" : ""}
         </p>
       )}
       <ArchitectureMap model={data.model} fileHref={fileAtCommit(repository, data.commit)} outdated={data.outdated} {...drawn} />
