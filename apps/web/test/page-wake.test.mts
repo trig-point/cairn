@@ -147,7 +147,7 @@ void test("an open socket without a correlated reply closes at the deadline", (c
   recovery.page.setVisibility("hidden");
   recovery.page.setVisibility("visible");
   assert.deepEqual(socket.sent.map((payload): unknown => JSON.parse(payload)), [{
-    type: "usage.get", requestId: "wake-request-0", version: 1,
+    type: "usage.get", requestId: "wake-request-0", version: 2,
   }]);
   context.mock.timers.tick(5_999);
   assert.equal(socket.readyState, 1);

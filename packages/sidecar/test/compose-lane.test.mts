@@ -12,7 +12,7 @@ import { Readable } from "node:stream";
 import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage } from "@cairn/contract";
-import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
+import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, PROVIDER_USAGE_VERSION, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
@@ -357,7 +357,7 @@ void test("a host naming a gateway machine secures the model-gateway folder unde
 
 void test("operator and admitted machine WebSockets read the same usage states", (context) => withSharedPowerShell(async () => {
   const world = await startWorld(context, { usage: true });
-  const request = { type: "usage.get", requestId: "read-usage", version: 1 };
+  const request = { type: "usage.get", requestId: "read-usage", version: PROVIDER_USAGE_VERSION };
   for (const connection of [await openBrowser(world, await world.assertion(OPERATOR_EMAIL)), await openLane(world)]) {
     const replyToUsage = () => connection.messages.find((message) => "requestId" in message && message.requestId === request.requestId);
     connection.socket.send(JSON.stringify(request));
@@ -389,7 +389,7 @@ void test("privileged routes refuse a different Access user, a token and an expi
   const target = { nodeId: LANE_NODE_ID, sessionId: SESSION_ID, epoch: 1 };
   const agent = { nodeId: LANE_NODE_ID, agentId: "lane-target-terminal", occurrenceId: "fixture-occurrence", epoch: 1 };
   const requests = [
-    { type: "usage.get", version: 1 },
+    { type: "usage.get", version: PROVIDER_USAGE_VERSION },
     { type: "fleet.health.get", version: "1" },
     { type: "fleet.join.answer", joinRequestId: "a".repeat(32), decision: "approve" },
     { type: "operator.ask.request", operation: { action: "list", offset: 0 } },

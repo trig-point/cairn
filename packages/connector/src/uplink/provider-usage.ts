@@ -31,6 +31,7 @@ export type ProviderUsageOptions = Readonly<{
 type Permit = Readonly<{ nonce: string; sentAt: number }>;
 type Pending = {
   revision: number; permit: Permit; text: string; witness: ProviderUsageWitness; attemptedAfter: number; sent: boolean;
+  unknownAccounts: number | undefined;
 };
 type Grant = {
   generation: number; lifetime: AbortController; revision: number;
@@ -38,14 +39,14 @@ type Grant = {
 };
 type Provider = {
   name: UsageProvider; port: number; open: (signal: AbortSignal) => Promise<ProviderUsageWitness | undefined>;
-  generation: number; grant?: Grant | undefined; busy: boolean;
+  generation: number; grant?: Grant | undefined; busy: boolean; unknownAccounts: number;
 };
 
 function configuredProvider<Name extends UsageProvider>(name: Name, options: ProviderUsageOptions): Provider | undefined {
   const source = options.sources[name];
   const reader = options.readers[name];
   if (source === undefined || reader === undefined) return undefined;
-  return { name, port: source.port, open: (signal) => reader(source, signal), generation: 0, busy: false };
+  return { name, port: source.port, open: (signal) => reader(source, signal), generation: 0, busy: false, unknownAccounts: 0 };
 }
 
 function encodeReading(provider: UsageProvider, result: ProviderUsageUpdate | undefined): string | undefined {
@@ -64,11 +65,13 @@ export class ProviderUsageHeartbeat {
   private readonly timer: UplinkTimer;
   private readonly now: () => number;
   private readonly link: () => OwnedSocket | undefined;
+  private readonly onDiagnostic: (message: string) => void;
   private offered: Permit | undefined;
   private latestSent = 0;
 
-  constructor(options: ProviderUsageOptions, link: () => OwnedSocket | undefined) {
+  constructor(options: ProviderUsageOptions, link: () => OwnedSocket | undefined, onDiagnostic: (message: string) => void) {
     this.link = link;
+    this.onDiagnostic = onDiagnostic;
     this.providers = USAGE_PROVIDERS.flatMap((name) => configuredProvider(name, options) ?? []);
     this.probe = { version: PROVIDER_USAGE_VERSION, ports: Object.fromEntries(this.providers.map(({ name, port }) => [name, port])) };
     this.timer = options.timer ?? systemTimer;
@@ -141,7 +144,7 @@ export class ProviderUsageHeartbeat {
       }, pollIntervalMs);
       this.run(provider, () => this.poll(provider, grant, permit));
     } else if (pending !== undefined && Number(permit.nonce) > pending.attemptedAfter) {
-      this.run(provider, () => this.publish(grant, pending, this.now() + verificationBudgetMs));
+      this.run(provider, () => this.publish(provider, grant, pending, this.now() + verificationBudgetMs));
     }
   }
 
@@ -163,17 +166,25 @@ export class ProviderUsageHeartbeat {
     const envelope = { type: PROVIDER_USAGE_FRAME, provider: provider.name, generation: grant.generation,
       revision: ++grant.revision, pollNonce: permit.nonce } as const;
     const body = encodeReading(provider.name, result);
-    const text = (body === undefined ? undefined : encodeProviderUsageFrame({ ...envelope, body }))
-      ?? encodeProviderUsageFrame({
+    const accepted = body === undefined ? undefined : encodeProviderUsageFrame({ ...envelope, body });
+    const text = accepted ?? encodeProviderUsageFrame({
         ...envelope, body: JSON.stringify({ ...header, reason: body === undefined ? "invalid-inventory" : "too-large" }),
       });
     if (text === undefined || grant.lifetime.signal.aborted || !this.fresh(permit)) return;
-    const pending = { revision: envelope.revision, permit, text, witness, attemptedAfter: 0, sent: false };
+    const unknownAccounts = accepted !== undefined && result?.status === "available"
+      ? result.accounts.filter((account) => account.accountState === "unknown").length : undefined;
+    const pending = { revision: envelope.revision, permit, text, witness, attemptedAfter: 0, sent: false, unknownAccounts };
     grant.pending = pending;
-    await this.publish(grant, pending, deadline);
+    await this.publish(provider, grant, pending, deadline);
   }
 
-  private async publish(grant: Grant, pending: Pending, deadline: number): Promise<void> {
+  private reportUnknown(provider: Provider, count: number | undefined): void {
+    if (count === undefined || count === provider.unknownAccounts) return;
+    provider.unknownAccounts = count;
+    this.onDiagnostic(`${provider.name} accounts in an unknown state: ${count}`);
+  }
+
+  private async publish(provider: Provider, grant: Grant, pending: Pending, deadline: number): Promise<void> {
     pending.attemptedAfter = this.latestSent;
     const verified = await this.before(grant, deadline, (signal) => pending.witness.isCurrent(signal));
     if (grant.pending !== pending || grant.lifetime.signal.aborted || this.now() >= grant.due) return;
@@ -189,7 +200,9 @@ export class ProviderUsageHeartbeat {
       return;
     }
     if (link !== undefined && buffered !== undefined && buffered + frameBytes <= MAX_PROVIDER_USAGE_FRAME_BYTES) {
-      pending.sent = link.sendChecked(pending.text) || pending.sent;
+      const sent = link.sendChecked(pending.text);
+      if (sent) this.reportUnknown(provider, pending.unknownAccounts);
+      pending.sent = sent || pending.sent;
     }
     pending.attemptedAfter = this.latestSent;
   }
