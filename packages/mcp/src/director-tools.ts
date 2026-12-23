@@ -7,16 +7,17 @@ import {randomUUID} from "node:crypto";
 import {MAX_USAGE_REPLY_BYTES, trackedWorkDirectorRequestSchema, USAGE_REQUEST_DEADLINE_MS, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
-import {CALLER_PANE_REFUSALS, callerPane, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PlaneConnectionError, sendAndWait, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
+import {CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import type {ToolRegistrar} from "./tool-registrar.ts";
 
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = keyof typeof CALLER_PANE_REFUSALS | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply";
+type LocalCode = keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
+interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
 
 /** A server that starts with the lane role leaves these tools out. The host decides who may use them. */
 const ROLES = ["director"] as const;
@@ -27,6 +28,7 @@ const MAX_REPLY_BYTES = 256 * 1024;
 
 const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	...CALLER_PANE_REFUSALS,
+	"pane-proof-needed": "This tool's change cannot be undone, and Cairn cannot check a session's pane on a Mac host yet.",
 	"not-configured": "This machine has no working Cairn connection.",
 	refused: "The host refused the request.",
 	"host-unreachable": "Could not reach the host, so nothing changed.",
@@ -96,12 +98,22 @@ async function connectHost({environment, clock}: DirectorToolOptions, maxReplyBy
 	catch (error) { return connectFailure(error); }
 }
 
-async function askHost(operation: Operation, options: DirectorToolOptions) {
+/** Every tool that acts as its session goes through here, and says whether its change can be undone. */
+export async function askHost(operation: Operation, {undoable}: {readonly undoable: boolean}, options: SessionToolOptions) {
 	const caller = callerPane(options.environment);
 	if ("refusal" in caller) return failure(caller.refusal);
-	const link = await connectHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS);
+	// Claude's servers on a Mac host run behind one shared mcp-mux process, so their parents say nothing about the session.
+	const shared = options.environment.MCPMUX_ENGINE === "1";
+	if (shared && !undoable) return failure("pane-proof-needed");
+	const link = await connectHost(options, MAX_REPLY_BYTES, PANE_CHECK_MILLISECONDS + REPLY_MILLISECONDS);
 	if (typeof link === "string") return failure(link);
 	try {
+		// Last before the send, because the pane can change hands while the connection opens.
+		const refused = shared ? undefined : await options.checkPane(caller.paneId);
+		if (refused !== undefined) {
+			if ("cause" in refused) console.error("[cairn-mcp] pane not checked:", refused.cause);
+			return failure(refused.refusal);
+		}
 		return answer(await sendAndWait(link.connection, {type: "tracked-work.director.request", requestId: randomUUID(), paneId: caller.paneId, operation}, link.signal));
 	} catch (error) {
 		console.error("[cairn-mcp] no answer to a tracked work request:", error instanceof Error ? error.name : typeof error);
@@ -130,7 +142,8 @@ async function readUsage(options: DirectorToolOptions) {
 	} finally { link.connection.close("terminate"); }
 }
 
-export function registerDirectorTools(registrar: ToolRegistrar, options: DirectorToolOptions): void {
+export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
+	const options = {...given, checkPane: checkPane ?? createPaneCheck(given.environment)};
 	const [add, setOrchestrator] = trackedWorkDirectorRequestSchema.shape.operation.options;
 	registrar.registerTool("tracked_work_add_project", {
 		roles: ROLES,
@@ -138,14 +151,14 @@ export function registerDirectorTools(registrar: ToolRegistrar, options: Directo
 		description: `Adds a Linear project to the Tracked work board. ${FOR_WHOM} ` +
 			"url is the project's full Linear address. The answer gives the item ID. Adding a tracked project again changes nothing.",
 		inputSchema: add.omit({action: true}),
-	}, ({url}) => askHost({action: "add", url}, options));
+	}, ({url}) => askHost({action: "add", url}, {undoable: true}, options));
 	registrar.registerTool("tracked_work_set_orchestrator", {
 		roles: ROLES,
 		title: "Set a tracked project's orchestrator",
 		description: `Stores which orchestrator leads a project on the Tracked work board. ${FOR_WHOM} ` +
 			"itemId is the ID that tracked_work_add_project answers. name is the agent's exact name, or null to clear it.",
 		inputSchema: setOrchestrator.omit({action: true}),
-	}, ({itemId, name}) => askHost({action: "set-orchestrator", itemId, name}, options));
+	}, ({itemId, name}) => askHost({action: "set-orchestrator", itemId, name}, {undoable: true}, options));
 	registrar.registerTool("account_usage_read", {
 		roles: ROLES,
 		title: "Read every account's usage",

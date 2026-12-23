@@ -7,12 +7,13 @@ import {fileURLToPath} from "node:url";
 import {CORPUS_READER_MCP_CLIENT_NAME} from "@cairn/contract";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
+import type {PaneCheck} from "@cairn/host-service/plane-client";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 
-import {registerDirectorTools} from "../src/director-tools.ts";
+import {askHost, registerDirectorTools} from "../src/director-tools.ts";
 import {createToolRegistrar} from "../src/tool-registrar.ts";
 import {configHome, fakeSidecar, LOOPBACK_HOST, SIDECAR_AUTH_TOKEN} from "./support.mts";
 
@@ -31,7 +32,7 @@ const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join(".")
 type FakeOptions = Parameters<typeof fakeSidecar>[1];
 
 /** A machine with a lane credential for `port`, and a client on the two tools in this process. */
-async function machine(context: TestContext, port: number, environment: NodeJS.ProcessEnv = {HERDR_PANE_ID: PANE}) {
+async function machine(context: TestContext, port: number, environment: NodeJS.ProcessEnv = {HERDR_PANE_ID: PANE}, checkPane: PaneCheck = () => Promise.resolve(undefined)) {
 	const home = await configHome();
 	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
 	const config = buildMemberInstallConfig({nodeId: "member", uplinkUrl: `ws://${LOOPBACK_HOST}:${String(port)}/connector`, repositoryRoot: home.XDG_CONFIG_HOME,
@@ -44,7 +45,8 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	const server = new McpServer({name: "director-tools-test", version: "1"});
 	let time = 0;
 	const clock = {now: () => time, wait: (milliseconds: number) => { time += milliseconds; return Promise.resolve(); }};
-	registerDirectorTools(createToolRegistrar(server, environment), {environment: {XDG_CONFIG_HOME: configured.XDG_CONFIG_HOME, ...environment}, clock});
+	const options = {environment: {XDG_CONFIG_HOME: configured.XDG_CONFIG_HOME, ...environment}, clock, checkPane};
+	registerDirectorTools(createToolRegistrar(server, environment), options);
 	const client = new Client({name: "director-tools-test", version: "1"});
 	const [near, far] = InMemoryTransport.createLinkedPair();
 	await server.connect(far);
@@ -54,7 +56,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 		const {content, isError} = await client.callTool(request);
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
-	return {call, credentialPath};
+	return {call, credentialPath, options};
 }
 
 const host = async (context: TestContext, reply: Parameters<typeof fakeSidecar>[0], options?: FakeOptions) => {
@@ -135,6 +137,38 @@ void test("a call with a Claude background session's environment is refused by n
 		assert.equal((await call(ADD)).isError, false);
 	}
 	assert.equal(sidecar.connections.length, 2);
+});
+
+void test("a session that is not proved to be in its pane is refused by name once the connection is open, and no request is sent", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const sidecar = await host(context, () => result({kind: "added", itemId: "item-1", linear: "not-read-yet"}));
+	for (const refused of [{refusal: "not-in-pane"}, {refusal: "pane-unchecked", cause: "transport"}] as const) {
+		const seen: unknown[] = [];
+		const {call} = await machine(context, sidecar.port, undefined, paneId => {
+			seen.push([paneId, sidecar.connections.at(-1)?.frames.map(frame => frame.type)]);
+			return Promise.resolve(refused);
+		});
+		const answer = await call(ADD);
+		assert.equal(answer.isError, true);
+		assert.match(answer.text, new RegExp(`^\\[${refused.refusal}\\] [^\\n]+ resume it through Cairn\\.$`, "u"));
+		assert.deepEqual(seen, [[PANE, ["hello"]]]);
+		assert.deepEqual(sidecar.connections.at(-1)?.frames.map(frame => frame.type), ["hello"]);
+	}
+});
+
+void test("behind the shared process of a Mac host the pane is not checked, and a tool that cannot be undone never connects", async context => {
+	const sidecar = await host(context, () => result({kind: "added", itemId: "item-1", linear: "not-read-yet"}));
+	const checked: string[] = [];
+	const check: PaneCheck = paneId => { checked.push(paneId); return Promise.resolve(undefined); };
+	const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"}, check);
+	const refused = await askHost({action: "add", url: ADDRESS}, {undoable: false}, shared.options);
+	assert.match(refused.content[0]!.text, /^\[pane-proof-needed\] /u);
+	assert.equal(sidecar.connections.length, 0);
+	assert.equal((await shared.call(ADD)).isError, false);
+	assert.deepEqual(checked, []);
+	const own = await machine(context, sidecar.port, undefined, check);
+	assert.match((await askHost({action: "add", url: ADDRESS}, {undoable: false}, own.options)).content[0]!.text, /^Added/u);
+	assert.deepEqual(checked, [PANE]);
 });
 
 void test("the usage read sends no pane ID and returns a snapshot with an unread provider whole", async context => {
