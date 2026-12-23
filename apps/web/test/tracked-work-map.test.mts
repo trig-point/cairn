@@ -191,3 +191,10 @@ void test("CAI-6188: a ticket outside the project shows its key, owner and live 
   assert.deepEqual(shown({ where: "external", identifier: "EXT-3" }, "waiting"), ["2.1 EXT-3 · External", "Waiting", "Task 2.1, EXT-3, External, waiting", "2.1 EXT-3 External Waiting", "task"]);
   assert.deepEqual(shown(undefined, "waiting"), [`2.1 ${key}`, "Waiting", `Task 2.1, ${key}, waiting`, `2.1 ${key} Waiting`, "task"]);
 });
+
+void test("CAI-6174: a task with no ticket in the Not linked list shows its number, title and No ticket with nothing to open", () => {
+  const markup = mapMarkup({ criticalPath: [], tasks: [{ ...mapFixture.tasks[5]!, title: "Example export runbook" }] });
+  assert.match(visibleText(markup), /Not linked to other tasks 1 2\.3 Example export runbook No ticket Waiting/u);
+  assert.doesNotMatch(markup, /<button type="button"><code>/u);
+  assert.doesNotMatch(mapMarkup(mapFixture), /No ticket/u);
+});

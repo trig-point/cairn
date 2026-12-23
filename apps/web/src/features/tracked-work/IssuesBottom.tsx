@@ -75,6 +75,11 @@ function WaitsFor({ task }: { task: KeelTask }): React.JSX.Element | null {
   return task.waitsFor === undefined ? null : <span className="tw-muted tw-waits">{MAP_STYLE.waitsFor(task.waitsFor)}</span>;
 }
 
+/** Only for a task the page says has no ticket; one whose ticket is not read yet shows nothing. */
+function NoTicket({ task }: { task: KeelTask }): React.JSX.Element | null {
+  return task.ticket === null ? <span className="tw-muted">{MAP_STYLE.noTicket}</span> : null;
+}
+
 /** The task's ticket when it is outside this project; nothing otherwise. */
 function TaskTicket({ task, onOpenProjectTicket }: { task: KeelTask } & Pick<IssuesSectionProps, "onOpenProjectTicket">): React.JSX.Element | null {
   const ticket = ticketElsewhere(task);
@@ -92,6 +97,7 @@ function TaskGroups({ groups, onOpenTask, onOpenProjectTicket, lane, askOf, stag
             <TaskRef task={task} onOpenTask={onOpenTask} />
             <Title title={task.title} request={{ kind: "task", task: task.task }} onOpenTask={onOpenTask} />
             <TaskTicket task={task} onOpenProjectTicket={onOpenProjectTicket} />
+            <NoTicket task={task} />
             {lane && ticketElsewhere(task)?.where !== "tracked" && <span className="tw-muted">No lane</span>}
             <Stage stage={stages?.get(task.task)} />
             <AskChip askId={askOf?.(task)} />
@@ -242,6 +248,7 @@ export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }:
                 <TaskRef task={task} onOpenTask={onOpenTask} />
                 <Title title={task.title} request={{ kind: "task", task: task.task }} onOpenTask={onOpenTask} />
                 <TaskTicket task={task} onOpenProjectTicket={onOpenProjectTicket} />
+                <NoTicket task={task} />
                 {openPrerequisites(task) !== "" && <span className="tw-muted">waits for {openPrerequisites(task)}</span>}
                 <WaitsFor task={task} />
               </li>
