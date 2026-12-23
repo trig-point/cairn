@@ -215,6 +215,7 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
   let settled = 0;
   let gateFailed = false;
   let drained = true;
+  let completedReviews: number | undefined;
   const noteUnverifiedDrain = () => { drained = false; unverifiedDrain(); };
   const progress = setInterval(() => process.stderr.write(
     `Approach panel: ${settled}/${options.seats.length} seats settled, ${Math.floor((performance.now() - started) / 1000)}s elapsed\n`), 2_000).unref();
@@ -228,6 +229,7 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
     }
     const publishedDir = startRun(root, manifest);
     runDir = publishedDir;
+    completedReviews = undefined;
     const answers = await Promise.all(prepared.entries.map(async entry => {
       const gate: SeatProcessGate = (start, role = "seat") => {
         let admitted = false;
@@ -242,17 +244,20 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
       settled += 1;
       return answer;
     }));
+    // A seat exits 0 only when its answer carries the round's verdict.
+    const answered = answers.filter(answer => answer?.exitCode === 0).length;
+    completedReviews = answered === 0 && !drained ? undefined : answered;
     const seats = prepared.entries.map(({ seat }, index) => persistSeat(publishedDir, seat, answers[index]!, options.round));
     if (gateFailed) throw new Error("Approach seat admission failed");
     admission.endBurst(runId);
     const exitCode = signal.aborted || !drained ? 2 : 0;
-    finishReviewRunManifest(runDir, manifest, exitCode === 0 ? "completed" : "failed");
+    finishReviewRunManifest(runDir, manifest, exitCode === 0 ? "completed" : "failed", undefined, completedReviews);
     flushDirectory(runDir);
     flushDirectory(root);
     return { exitCode, stdout: JSON.stringify({ version: 1, mode: "approach", runId, ticket: options.ticket,
       round: options.round, manifestPath: join(runDir, "run.json"), seats }), stderr: "" };
   } catch (error) {
-    if (runDir) finishReviewRunManifest(runDir, manifest, "failed");
+    if (runDir) finishReviewRunManifest(runDir, manifest, "failed", undefined, completedReviews);
     throw error;
   } finally {
     clearInterval(progress);
