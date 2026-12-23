@@ -559,6 +559,26 @@ void test("CAI-5415: the page and the summary name each failed read by its ticke
   assert.equal("failedReads" in detail(page([{ item: item("a"), evidence: evidence([linked], [["CAI-2", []]]) }])), false);
 });
 
+void test("CAI-6641: refused PR reads name each owner once and list no failed read, and a real failure beside them stays", () => {
+  const prs = ["acme/app#1", "acme/app#2", "acme/web#3", "example-org/app#4", "example-org/app#5"];
+  const done = member("CAI-1", "done");
+  const base = evidence([done], [["CAI-1", prs]]);
+  const refused = prs.map((pr) => ({ subject: ref(pr, "github"), rows: [failed(row({ role: "merge", memberRef: done.issueRef, completion: done.completion!, linkGeneration: 1 }, "absent"), pr === "example-org/app#5" ? "rate-limited" : "no-access")] }));
+  const body = detail(page([{ item: item("a"), evidence: { ...base, merges: refused } }]));
+  assert.deepEqual(body.noAccess, ["acme", "example-org"]);
+  assert.deepEqual(body.failedReads, [{ read: "merge", subject: "example-org/app#5", failure: "rate-limited" }]);
+});
+
+void test("CAI-6641: a refused plan read names its owner and adds no failed read", () => {
+  const body = keelOf([member("CAI-1", "todo")], [failed(row(keelScope, KEEL_SNAPSHOT), "no-access")]);
+  assert.deepEqual([body.noAccess, body.failedReads], [["trig-point"], undefined]);
+  const done = member("CAI-2", "done");
+  const base = evidence([done], [["CAI-2", ["trig-point/cairn#7"]]]);
+  const merges = [{ subject: ref("trig-point/cairn#7", "github"), rows: [failed(row({ role: "merge", memberRef: done.issueRef, completion: done.completion!, linkGeneration: 1 }, "absent"), "no-access")] }];
+  const both = detail(page([{ item: keeled, evidence: { ...base, merges, keel: [failed(row(keelScope, KEEL_SNAPSHOT), "no-access")] } }]));
+  assert.deepEqual([both.noAccess, both.failedReads], [["trig-point"], undefined]);
+});
+
 void test("CAI-5415: failed reads hold only the selected project's failed reads, never its unread or stale reads or another project's, so the footer's count can differ", () => {
   const [linksFailed, linksUnread] = [member("CAI-1", "done"), member("CAI-2", "done")];
   const selected = { ...evidence([linksFailed, linksUnread]),

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { GITHUB_HOST } from "../packages/contract/src/config.ts";
 
 const repository = "trig-point/cairn";
@@ -66,13 +67,15 @@ function groupedNotes(notes: string): string {
 
 type TagRef = { ref: string; object: { type: string; sha: string } };
 
-function nextReleaseTag(latest: string, target: string, command: Command): { tag: string; pinned: boolean } {
-  const [, major, minor, patch] = stableTag.exec(latest)!;
+function nextReleaseTag(latest: string | undefined, target: string, command: Command): { tag: string; pinned: boolean } {
+  // The first release is numbered from the root package version.
+  const from = latest ?? "v" + (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
+  const [, major, minor, patch] = stableTag.exec(from)!;
   const prefix = `v${major}.${minor}.`;
   const pages = JSON.parse(command(["api", "--paginate", "--slurp", apiRoot + "/git/matching-refs/tags/" + prefix])) as TagRef[][];
   const refs = new Map(pages.flat().map(entry => [entry.ref, entry.object]));
   // Preserve tags pinned to earlier deploys, including tags with no release.
-  for (let nextPatch = BigInt(patch!) + 1n; ; nextPatch += 1n) {
+  for (let nextPatch = BigInt(patch!) + (latest === undefined ? 0n : 1n); ; nextPatch += 1n) {
     const tag = prefix + nextPatch;
     const object = refs.get("refs/tags/" + tag);
     if (object === undefined) return { tag, pinned: false };
@@ -82,8 +85,7 @@ function nextReleaseTag(latest: string, target: string, command: Command): { tag
 
 export function publishDeployRelease(target: string, rollback: string, command: Command): string {
   const releases = publicReleases(command);
-  const latest = releases[0];
-  if (!latest) throw new Error("No stable release found for the compare baseline");
+  const latest = releases[0]?.tag_name;
   const taggedCommit = (tag: string) => command(["api", "--jq", ".sha", apiRoot + "/commits/" + tag]).trim();
   const confirmLatest = (tag: string): string => {
     if (taggedCommit(tag) !== target || latestReleaseTag(command, repository) !== tag) {
@@ -93,18 +95,22 @@ export function publishDeployRelease(target: string, rollback: string, command: 
   };
   const existing = releases.find(release => release.target_commitish === target && taggedCommit(release.tag_name) === target);
   if (existing) return confirmLatest(existing.tag_name);
-  const base = taggedCommit(latest.tag_name);
-  if (base === target) return confirmLatest(latest.tag_name);
-  if (!/^[a-f0-9]{40}$/u.test(base) || command(["api", "--jq", ".status", apiRoot + "/compare/" + base + "..." + target]).trim() !== "ahead") {
-    throw new Error("Deploy target does not advance " + latest.tag_name);
+  const base = latest === undefined ? undefined : taggedCommit(latest);
+  if (latest !== undefined && base === target) return confirmLatest(latest);
+  if (base !== undefined && (!/^[a-f0-9]{40}$/u.test(base) || command(["api", "--jq", ".status", apiRoot + "/compare/" + base + "..." + target]).trim() !== "ahead")) {
+    throw new Error("Deploy target does not advance " + latest);
   }
-  const { tag, pinned } = nextReleaseTag(latest.tag_name, target, command);
+  const { tag, pinned } = nextReleaseTag(latest, target, command);
   const ref = "refs/tags/" + tag;
-  const generated = command(["api", "--method", "POST", "--jq", ".body", "-f", "tag_name=" + tag, "-f", "target_commitish=" + target,
-    "-f", "previous_tag_name=" + latest.tag_name, apiRoot + "/releases/generate-notes"]).trim();
-  if (!generated) throw new Error("GitHub returned empty release notes");
-  const body = ["- Live commit: " + target, "- Previous release commit: " + base, "- Kept rollback commit: " + rollback,
-    "- Compare: " + webRoot + "/compare/" + latest.tag_name + "..." + tag, "", "## Changes", "", groupedNotes(generated)].join("\n");
+  let history = ["- No earlier stable release, so there is nothing to compare with."];
+  // Without a previous tag GitHub picks one itself, possibly a Build pre-release, so the first release asks for no notes.
+  if (latest !== undefined) {
+    const generated = command(["api", "--method", "POST", "--jq", ".body", "-f", "tag_name=" + tag, "-f", "target_commitish=" + target,
+      "-f", "previous_tag_name=" + latest, apiRoot + "/releases/generate-notes"]).trim();
+    if (!generated) throw new Error("GitHub returned empty release notes");
+    history = ["- Previous release commit: " + base, "- Compare: " + webRoot + "/compare/" + latest + "..." + tag, "", "## Changes", "", groupedNotes(generated)];
+  }
+  const body = ["- Live commit: " + target, "- Kept rollback commit: " + rollback, ...history].join("\n");
   if (!pinned) command(["api", "--method", "POST", "-f", "ref=" + ref, "-f", "sha=" + target, apiRoot + "/git/refs"]);
   command(["release", "create", tag, "--repo", repository, "--target", target, "--verify-tag", "--latest", "--title", tag, "--notes-file", "-"], body);
   return confirmLatest(tag);

@@ -123,7 +123,7 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
   "packages/connector/src/actions/executor.ts :: sendGitHubLaneSetup :: this.requestDaemon :: pane.send_input":
     "GitHub command setup in the verified launch shell",
   // Test contract corrected because: CAI-6525 adds the one approved command typed into a plain terminal.
-  "packages/connector/src/actions/executor.ts :: executeTerminalRun :: this.requestDaemon :: pane.send_input":
+  "packages/connector/src/actions/executor.ts :: sendTerminalRunLine :: this.requestDaemon :: pane.send_input":
     "approved command into a plain terminal, guarded right before the write by an idle-shell read and the terminal ID check",
   "packages/connector/src/actions/executor.ts :: submitMarkedLaunch :: this.writeManagedStart :: pane.send_input":
     "marked launch into the reserved and checked empty shell",

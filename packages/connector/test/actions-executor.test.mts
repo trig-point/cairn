@@ -703,7 +703,7 @@ for (const scenario of ["clock unavailable", "terminal unread"] as const) {
       assert.equal(writes.length, 2, diagnostics.join("\n"));
       const sample = diagnostics.find(line => line.includes("phase=sample"));
       assert.match(sample ?? "", /observation="terminal-unread"/u);
-      assert.match(launcher, /^export CAIRN_AGENT_KIND='lane'; export CLAUDE_CODE_AUTO_COMPACT_WINDOW='650000'$/mu);
+      assert.match(launcher, /^export CAIRN_AGENT_KIND='lane'; unset CLAUDE_CODE_AUTO_COMPACT_WINDOW$/mu);
     }
   });
 }
@@ -877,7 +877,7 @@ async function proveWindowsGitHubStart(shell: string, context: TestContext, fold
   await Promise.all(["gh.exe", "git.exe"].map(tool => copyFile(process.execPath, join(directory, tool))));
   const overrides = ["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_ASKPASS", "SSH_ASKPASS",
     "SSH_ASKPASS_REQUIRE", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
-  const env: NodeJS.ProcessEnv = { ...await isolatedGitCredentials(root), ...Object.fromEntries(overrides.map(name => [name, "fixture"])) };
+  const env: NodeJS.ProcessEnv = { ...await isolatedGitCredentials(root), ...Object.fromEntries(overrides.map(name => [name, "fixture"])), CLAUDE_CODE_AUTO_COMPACT_WINDOW: "650000" };
   const world = windowsGitHubStart(directory, shell, undefined, undefined, folder ? root : undefined);
   const input = () => world.client.calls.find(call => call.method === "pane.send_input");
   await until(() => input() !== undefined || replies(world.link).length > 0);
@@ -892,7 +892,7 @@ async function proveWindowsGitHubStart(shell: string, context: TestContext, fold
     const result = await systemGitRunner(env, join(env.SystemRoot!, "System32", "cmd.exe"))(root, ["/d", "/c", "driver.cmd"], context.signal);
     assert.ok(result.ok);
     const lines = result.stdout.toString().trim().split(/\r?\n/u);
-    assert.deepEqual(folder ? lines : lines.slice(-1), [...(folder ? [process.version, process.version] : []), "lane 650000"]);
+    assert.deepEqual(folder ? lines : lines.slice(-1), [...(folder ? [process.version, process.version] : []), "lane"]);
   } else {
     const fixture = Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)
       .map(([key, value]) => `[Environment]::SetEnvironmentVariable(${quote(key)}, ${quote(value)}, 'Process')`).join("\n");
@@ -900,7 +900,7 @@ async function proveWindowsGitHubStart(shell: string, context: TestContext, fold
     const result = await runScript(undefined, "windows-github-fallback-test", `${fixture}\n${text}\nEmit @{ gh = (gh --version); git = (git --version); clean = (${cleared}); kind = $env:CAIRN_AGENT_KIND; window = $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW }`);
     const answer: Record<string, unknown> = "answer" in result && typeof result.answer === "object" && result.answer !== null
       ? { ...result.answer } : assert.fail(JSON.stringify(result));
-    const placement = { kind: "lane", window: "650000" };
+    const placement = { kind: "lane", window: null };
     if (folder) assert.deepEqual(answer, { gh: process.version, git: process.version, clean: true, ...placement });
     else assert.deepEqual({ kind: answer.kind, window: answer.window }, placement);
   }
@@ -2092,7 +2092,7 @@ async function provePinnedClaudeStart(context: TestContext, savedRepo?: string) 
     verify: () => Promise.resolve(identity),
     launch: async ({ flags, invoke, signal }) => {
       await invoke({ cwd, executable: process.execPath, sha256: identity.revision, flags, signal,
-        env: { PATH: `${laneBin};;${nativePath};${laneBin}` }, verify() {} });
+        env: { PATH: `${laneBin};;${nativePath};${laneBin}`, CLAUDE_CODE_AUTO_COMPACT_WINDOW: "650000" }, verify() {} });
     },
     launchInPane: invocation => {
       paths.push(invocation.env.PATH);
@@ -2112,7 +2112,7 @@ async function provePinnedClaudeStart(context: TestContext, savedRepo?: string) 
   await until(() => replies(world.link).length === 2);
   assert.equal(replies(world.link)[1]?.outcome, "ok", diagnostics.join("\n"));
   assert.deepEqual(paths, [`${laneBin};${nativePath}`]);
-  assert.deepEqual(placements, [["director", "520000"]]);
+  assert.deepEqual(placements, [["director", undefined]]);
   assert.equal(Reflect.get(Object(Reflect.get(Object(replies(world.link)[1]), "result")), "repository"), savedRepo);
 }
 
@@ -5126,20 +5126,35 @@ void test("terminal.run refuses a shell with no line by name and types nothing",
 });
 
 void test("terminal.run types nothing into another terminal or a shell that stays busy", async () => {
+  const budget = 2_000;
   const replaced = sendTry(new FakeDaemonClient(), { result: { type: "ok" } }, "term-b");
   const busy = new FakeDaemonClient();
   for (let index = 0; index < 500; index += 1) shellClient("sleep", 5150, busy);
-  // Idle at the wait's look and busy by the write.
+  // Idle at the wait's look, then busy from the look before the write on.
   const started = shellClient("sleep", 5150, shellClient("zsh"));
+  for (let index = 0; index < 500; index += 1) shellClient("sleep", 5150, started);
   started.enqueue("pane.get", { result: { pane: terminalPane } });
   started.enqueue("pane.send_input", { result: { type: "ok" } });
-  for (const [client, code] of [[replaced, "not-found"], [busy, "busy"], [started, "busy"]] as const) {
-    const world = actionWorld(client, { platform: "darwin", maxBudgetMilliseconds: 2_000 });
-    world.executor.receive(actionRequest("terminal.run", runPayload, code, 2_000), world.link);
+  for (const [client, code, waits] of [[replaced, "not-found", false], [busy, "busy", true], [started, "busy", true]] as const) {
+    const world = actionWorld(client, { platform: "darwin", maxBudgetMilliseconds: budget });
+    world.executor.receive(actionRequest("terminal.run", runPayload, code, budget), world.link);
     await runUntilReply(world);
     assert.deepEqual(refusalReason(world.link), { code });
     assert.equal(written(client, "pane.send_input"), 0, code);
+    // Another terminal is refused on the first step of the clock; a busy shell only when the time is nearly gone.
+    assert.ok(waits ? world.clock.nowMs > budget / 2 : world.clock.nowMs <= 50, `${code} at ${String(world.clock.nowMs)} ms`);
   }
+});
+
+void test("terminal.run waits for a shell that left the prompt before the write, and types the line once", async () => {
+  const client = shellClient("sleep", 5150, shellClient("zsh"));
+  client.enqueue("pane.send_input", { result: { type: "ok" } });
+  sendTry(client, { result: { type: "ok" } });
+  const world = actionWorld(client, { platform: "darwin" });
+  world.executor.receive(actionRequest("terminal.run", runPayload, "run"), world.link);
+  await runUntilReply(world);
+  assert.deepEqual(successfulResult(world.link), { sent: true });
+  assert.equal(written(client, "pane.send_input"), 1);
 });
 
 void test("terminal.run on Windows answers busy while the shell has a child", async () => {

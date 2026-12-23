@@ -543,6 +543,7 @@ const RECENT_READ_REPLY_RESERVE_MS = 250;
 
 const CLOSE_REPLY_RESERVE_MS = 250;
 const TERMINAL_RUN_REPLY_RESERVE_MS = 250;
+const shellNotAtPrompt = () => new ActionRefusalError("busy", "The terminal's shell is not at its prompt");
 // Herdr's one send refusal known to have typed nothing: the shell was not at its prompt yet.
 const TERMINAL_RUN_NOTHING_TYPED = "canonical mode with a 1024-byte limit";
 const GATEWAY_KEY_REPLY_RESERVE_MS = 1_000;
@@ -1680,39 +1681,48 @@ export class ActionExecutor {
   }
 
   private async executeTerminalRun(entry: PendingAction, payload: TerminalRunActionPayload): Promise<TerminalRunActionResult> {
-    const { paneId, expectedTerminalId, folder, command, nonce } = payload;
+    const { paneId, folder, command, nonce } = payload;
     const deadline = Deadline.at(entry.deadline.atMs - TERMINAL_RUN_REPLY_RESERVE_MS, this.clock);
-    const busy = () => new ActionRefusalError("busy", "The terminal's shell is not at its prompt");
     for (;;) {
       const lookedAt = this.clock();
       const found = await this.readTerminalRunShell(entry, paneId, deadline);
-      const lookMs = this.clock() - lookedAt;
       if (found !== "busy") {
         if (found.shell === undefined) return { sent: false, shell: found.name };
         const text = terminalRunLine(found.shell, folder, command, nonce);
-        try {
-          await this.requestDaemon(entry, "pane.send_input", { pane_id: paneId, text, keys: ["Enter"] }, "ok", deadline, {
-            beforeWrite: async () => {
-              const again = await this.readTerminalRunShell(entry, paneId, deadline);
-              if (again === "busy" || again.shell !== found.shell) throw busy();
-              // Last, since the Windows process table read above is slow.
-              await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
-            },
-          });
-          return { sent: true };
-        } catch (error: unknown) {
-          if (!(error instanceof HerdrDaemonResponseError)) throw error;
-          const { code, message } = error.daemonError;
-          // Herdr's text may quote the input, so none of it is kept.
-          if (code !== "pane_send_failed" || !message.includes(TERMINAL_RUN_NOTHING_TYPED)) {
-            throw new HerdrDaemonResponseError(code, "Herdr did not take the line");
-          }
-          entry.sent = false;
-        }
+        if (await this.sendTerminalRunLine(entry, payload, { shell: found.shell, text }, deadline)) return { sent: true };
       }
+      const tryMs = this.clock() - lookedAt;
       await this.waitForLaunchPoll(deadline);
-      // A look with less time than the last one took fails as unreadable, which would hide "busy".
-      if (deadline.remainingMs() <= lookMs) throw busy();
+      // A try with less time than the last one took fails as unreadable, which would hide "busy".
+      if (deadline.remainingMs() <= tryMs) throw shellNotAtPrompt();
+    }
+  }
+
+  /** False when nothing was typed and the shell may take the line on a later look. */
+  private async sendTerminalRunLine(entry: PendingAction, { paneId, expectedTerminalId }: TerminalRunActionPayload,
+    { shell, text }: Readonly<{ shell: TerminalRunShell; text: string }>, deadline: Deadline): Promise<boolean> {
+    // A shell still running its startup files can leave the prompt between the wait's look and this one.
+    const leftPrompt = shellNotAtPrompt();
+    try {
+      await this.requestDaemon(entry, "pane.send_input", { pane_id: paneId, text, keys: ["Enter"] }, "ok", deadline, {
+        beforeWrite: async () => {
+          const again = await this.readTerminalRunShell(entry, paneId, deadline);
+          if (again === "busy" || again.shell !== shell) throw leftPrompt;
+          // Last, since the Windows process table read above is slow.
+          await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
+        },
+      });
+      return true;
+    } catch (error: unknown) {
+      if (error === leftPrompt) return false;
+      if (!(error instanceof HerdrDaemonResponseError)) throw error;
+      const { code, message } = error.daemonError;
+      // Herdr's text may quote the input, so none of it is kept.
+      if (code !== "pane_send_failed" || !message.includes(TERMINAL_RUN_NOTHING_TYPED)) {
+        throw new HerdrDaemonResponseError(code, "Herdr did not take the line");
+      }
+      entry.sent = false;
+      return false;
     }
   }
 
@@ -3689,8 +3699,8 @@ export class ActionExecutor {
     return { kind: "role", agentRole };
   }
 
-  private startEnvironment(entry: PendingAction, payload: Readonly<{ kind: string; name: string }>): AgentStartEnvironment {
-    return agentStartEnvironment({ kind: payload.kind, name: payload.name, agentRole: entry.startRole });
+  private startEnvironment(entry: PendingAction, payload: Readonly<{ name: string }>): AgentStartEnvironment {
+    return agentStartEnvironment({ name: payload.name, agentRole: entry.startRole });
   }
 
   private async checkLocalResumePane(entry: PendingAction, local: LocalResume): Promise<void> {

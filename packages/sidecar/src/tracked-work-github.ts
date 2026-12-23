@@ -4,7 +4,8 @@ import { readKeel as parseKeel } from "@cairn/contract/keel";
 import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "./github-access.ts";
 import { MAP_POINTS_SHARE, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
-import { GITHUB_NO_ACCESS, PULL_REQUEST_REF } from "./tracked-work-page.ts";
+import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
+import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { refKey } from "./tracked-work-state.ts";
 
 /** Every bound not derived from a reply or the caller. One call costs one point at 10 and at 50 aliases, measured Dec 7 2026. */

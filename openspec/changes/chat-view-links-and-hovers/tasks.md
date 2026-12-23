@@ -83,7 +83,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Tests: the record gives no message; a message that only mentions the command stays.
 - [ ] 5.4 Show who started a lane as the sender of its brief (CAI-5979)
   Tests: the brief shows the starting orchestrator; an unproven sender stays "Unverified".
-- [ ] 5.5 Draw block characters in code without gaps (CAI-3497)
+- [x] 5.5 Draw block characters in code without gaps (CAI-3497) (merged: #344)
   A QR code in a code block cannot be scanned today. Tests: rows of half blocks touch each other in a browser; ordinary code keeps its line height.
 - [ ] 5.6 Cut the chat footer's status details to one short clause (CAI-2504)
   After the footer has moved into the package. Tests: each status in its short form.

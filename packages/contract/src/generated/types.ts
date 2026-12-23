@@ -2405,6 +2405,7 @@ export type AgentSpawnStuckListedMessage = {
     paneId?: string | undefined;
     createdAt?: string | undefined;
     liveAt?: string | undefined;
+    held?: boolean | undefined;
   }>;
 };
 

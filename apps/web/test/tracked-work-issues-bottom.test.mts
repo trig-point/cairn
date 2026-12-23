@@ -117,12 +117,12 @@ void test("CAI-5413: each PR row shows its merge state and review round, Not fou
   assert.match(text(sections.PullRequests, { detail: { ...tracker, pullRequests: [] } }), /^ Pull requests 0 PRs No pull requests $/u, "a confirmed empty list");
 });
 
-void test("CAI-5565: a PR row shows its title, and the section names an owner it has no access to", () => {
+void test("CAI-5565: a PR row shows its title, and the section leaves an owner without access to the project header", () => {
   const tracker = selected(trackedWorkSamplePage("tracker"));
   const [first, ...rest] = tracker.pullRequests;
   assert.ok(first);
   const shown = text(sections.PullRequests, { detail: { ...tracker, noAccess: ["acme"], pullRequests: [{ ...first, title: "Wire the merge phase" }, ...rest] } });
-  assert.match(shown, /^ Pull requests 2 PRs No access: acme /u);
+  assert.doesNotMatch(shown, /No access/u);
   assert.match(shown, /cairn #2650 Wire the merge phase CAI-5410/u);
 });
 

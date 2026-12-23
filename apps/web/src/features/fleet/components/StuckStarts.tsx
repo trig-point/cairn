@@ -30,14 +30,17 @@ function MachineStarts({ nodeId, request }: { nodeId: string; request: StuckStar
     setBusy(true);
     setError(undefined);
     setPreview(undefined);
-    if (command.type === "agent.spawn.stuck.list") setStarts(undefined);
     try {
       const reply = await request(command);
       if (command.type === "agent.spawn.stuck.list" && reply.type === "agent.spawn.stuck.listed") {
         setStarts(reply.starts);
       } else if (command.type === "agent.spawn.release" && reply.type === "agent.spawn.release.result"
         && command.confirmed && reply.outcome === "operator-release") {
-        setStarts((current) => current?.filter(({ startAttemptId }) => startAttemptId !== reply.startAttemptId));
+        // A message on the release reply means the launch slot was not freed.
+        setStarts((current) => current?.flatMap((start) => {
+          if (start.startAttemptId !== reply.startAttemptId) return [start];
+          return reply.message === undefined ? [] : [{ ...start, held: true }];
+        }));
       } else if (command.type === "agent.spawn.release" && reply.type === "agent.spawn.release.result"
         && !command.confirmed && reply.outcome === "confirm" && reply.confirmationToken) {
         setPreview({ startAttemptId: reply.startAttemptId, token: reply.confirmationToken, message: reply.message });
@@ -60,9 +63,10 @@ function MachineStarts({ nodeId, request }: { nodeId: string; request: StuckStar
       {error && <p role="alert">{error}</p>}
       {starts?.length === 0 && <p>No stuck starts</p>}
       {starts !== undefined && starts.length > 0 && <ul>
-        {starts.map(({ startAttemptId, name, paneId, createdAt }) => <li key={startAttemptId} className="py-1">
+        {starts.map(({ startAttemptId, name, paneId, createdAt, held }) => <li key={startAttemptId} className="py-1">
           {name} · {paneId ?? "Pane unknown"}{createdAt === undefined ? "" : ` · started ${ageLabel(Date.now() - Date.parse(createdAt))}`}
-          {preview?.startAttemptId === startAttemptId ? <>
+          {held === true ? <span className="ml-2" role="status">Launch slot is still held</span>
+          : preview?.startAttemptId === startAttemptId ? <>
             <span className="ml-2" role="status">{preview.message}</span>
             <button className={buttonClass} type="button" disabled={busy} onClick={() => void run({
               type: "agent.spawn.release", nodeId, startAttemptId, confirmed: true, confirmationToken: preview.token,

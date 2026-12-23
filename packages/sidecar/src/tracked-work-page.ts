@@ -6,6 +6,7 @@ import { CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, scopeKey, type DerivePolicy, type 
 import {
   deriveSourceStatuses,
   failedSourceReads,
+  GITHUB_NO_ACCESS,
   KEEL_NOTE_FAILURE_MAX,
   MAX_RETAINED_CROSS_PROJECT_MEMBERS,
   type FreeLanes,
@@ -489,7 +490,7 @@ function sharedDetail(selected: Selected) {
     keel: selected.keel,
     ...selected.keelNotMerged === undefined ? {} : { keelNotMerged: selected.keelNotMerged },
     notInKeel: selected.notInKeel,
-    ...noAccessField(selected.delivery),
+    ...noAccessField(selected),
     ...selected.keelLink,
     taskMapping: selected.taskMapping,
     asks: [...derived.asks] as ProjectDetail["asks"],
@@ -729,14 +730,15 @@ function mergeView(confirmed: StoredObservation<"merge">["confirmed"]): Pick<Pul
   return title === undefined ? { merge } : { merge, title };
 }
 
-/** Sorted owners with a refused read, as the page's optional field; absent when every owner is readable. */
-function noAccessField(delivery: readonly Delivery[]): Pick<ProjectDetail, "noAccess"> {
-  const owners = [...new Set(delivery.flatMap(({ noAccess = [] }) => noAccess))].sort(compareText);
-  return owners.length === 0 ? {} : { noAccess: owners };
+/** Sorted owners with a refused PR or plan read; absent when every owner is readable. */
+function noAccessField({ item, delivery, derived }: Selected): Pick<ProjectDetail, "noAccess"> {
+  const owners = new Set(delivery.flatMap(({ noAccess = [] }) => noAccess));
+  const keel = keelObservation(item, derived.evidence);
+  if (keel !== undefined && "latest" in keel && keel.latest.failure === GITHUB_NO_ACCESS) {
+    owners.add(keelSourceOf(item, newestConfirmed(derived.evidence.project))!.repository.split("/")[0]!.toLowerCase());
+  }
+  return owners.size === 0 ? {} : { noAccess: [...owners].sort(compareText) };
 }
-
-/** The failed-read reason stored for a PR whose GitHub owner has no readable access in Settings. */
-export const GITHUB_NO_ACCESS = "no-access";
 
 /** The failed-read reason the source statuses count for a read the store dropped as busy; it is never stored. */
 export const STORE_BUSY = "store-busy";

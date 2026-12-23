@@ -1047,7 +1047,7 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
         const failsDesignation = store === "designation";
         const path = failsDesignation ? `${world.statePath}.operator-asks` : `${world.statePath}.sender-identity.sqlite`;
         const update = failsDesignation ? "UPDATE director_designation SET record = ?" : "UPDATE agent_roles SET ref_json = ?";
-        const diagnostic = failsDesignation ? "Director designation failed to load for spawn parents" : "Sender identity store failed to read spawn parent roles";
+        const diagnostic = failsDesignation ? "Director designation failed to load for parents" : "Sender identity store failed to read parent roles";
         const database = new DatabaseSync(path);
         try {
           for (const [index, fail] of [true, true, false, true].entries()) {
@@ -1119,7 +1119,7 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
             ? "director"
             : parentName === leaderName ? "orchestrator" : "lane",
         );
-        assert.equal(world.diagnostics.filter(message => String(message).includes("Sender identity store failed to read spawn parent roles")).length,
+        assert.equal(world.diagnostics.filter(message => String(message).includes("Sender identity store failed to read parent roles")).length,
           options.roleSeed === "unreadable" ? 1 : 0);
         const create = receivedFrames.map(frameText => JSON.parse(frameText) as ConnectorActionRequestFrame)
           .find(frame => frame.type === "connector.action.request" && frame.action === "workspace.create");

@@ -2730,6 +2730,7 @@ export const agentSpawnStuckListedSchema = zod.object({
     "paneId": zod.string().min(1).optional(),
     "createdAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
     "liveAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
+    "held": zod.boolean().optional(),
   }).strip()),
 }).strip();
 const directoryListingValidator = zod.object({

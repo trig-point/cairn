@@ -85,7 +85,7 @@ Each task is one pull request, or a SPIKE or OPS item with no PR whose Done cond
 - [x] 5.11 The install harness stops creating a corpus repository per run and stops checking deploy keys (CAI-3914, #1860, 282b4019f)
   Files: `packages/journeys/support/install-run-repository.mts`, `install-macos.mts` (:130-155, the stale-run checks near :320-360), `install-windows.mts:187-200`, `install-macos-host-guest.mts`, the guests' answers files.
   tests: a run creates no GitHub repository; cleanup of a stale run record with no repository passes.
-- [ ] 5.12 One install run sets up the previous release and uninstalls it with the new build (CAI-3947)
+- [x] 5.12 One install run sets up the previous release and uninstalls it with the new build (CAI-3947)
   Files: `.github/workflows/install-runs.yml`, `packages/journeys/support/install-macos-host-guest.mts`, `install-windows.mts`.
   tests: after the run, no corpus sync or snapshot producer task remains, each recorded key is removed or named, and the three named checks pass.
 
@@ -121,10 +121,10 @@ Each task is one pull request, or a SPIKE or OPS item with no PR whose Done cond
 - [x] 7.6 The member snapshot producer, the member GitHub and snapshot setup steps, and the snapshot read mode are deleted (CAI-3948, #1869, 2397c47a9)
   Files: `packages/cli/src/member-install-snapshot-producer.ts`, `install-member.ts` and `member-install-materials.ts` (they set up the member's GitHub corpus access), `setup-member-github.ts`, `setup-member-snapshot.ts`, `setup-member.ts`, the shared files 5.1b kept for member setup, `packages/mcp/src/read-root.ts:47-59`, the snapshot loading in `packages/corpus-core`.
   tests: the member order has no `member-corpus-host`, `member-corpus-deploy-key` or `member-corpus-snapshot`; member setup registers no scheduled task.
-- [ ] 7.7 Member setup and uninstall remove the snapshot folders earlier builds left, name each one, and never touch the host's authoring folder (CAI-3949)
+- [x] 7.7 Member setup and uninstall remove the snapshot folders earlier builds left, name each one, and never touch the host's authoring folder (CAI-3949)
   Files: `packages/cli/src/setup-member.ts`, `uninstall-plan.ts`, a new `member-legacy-snapshots.ts` (or the 5.3 legacy module, if that keeps this PR to one change).
   tests: `snapshots/`, `leases/`, `repo/` and `current` (`current.json` on Windows) under the member's corpus root are removed and each is named; a host corpus folder beside them is unchanged byte for byte; a corpus root that is, contains or sits inside the authoring folder is refused by name with nothing removed; a missing corpus root does nothing and says so.
-- [ ] 7.8 The corpus-snapshot package is deleted (CAI-3950)
+- [x] 7.8 The corpus-snapshot package is deleted (CAI-3950)
   Files: `packages/corpus-snapshot/`, workspace and build references, the package's entries in `scripts/windows-hide-allowances.json` and `scripts/powershell-choke-point-allowances.json`, and the AGENTS.md lint scope sentences that name `packages/corpus-snapshot/`.
   Keep `packages/corpus-core/src/corpus-ssh.ts`: the retained publication collector imports it.
   tests: none, a pure package deletion; the 5.3 legacy tests and the 5.12 run guard what uninstall still needs.
@@ -135,16 +135,16 @@ Each task is one pull request, or a SPIKE or OPS item with no PR whose Done cond
 
 ## 8. One wrapper for outside commands, then the lint rule (item F)
 
-- [ ] 8.1 One wrapper runs outside commands with the two-value limit policy and writes the setup log; setup's tool installs use it (CAI-3951)
+- [x] 8.1 One wrapper runs outside commands with the two-value limit policy and writes the setup log; setup's tool installs use it (CAI-3951)
   Files: a new `packages/cli/src/outside-command.ts`, `setup-tool-process.ts`, `setup-tool-runtime.ts`, `setup-tool-install.ts`, `setup-tool-windows-process.ts`, `setup-runner.ts` (prints the log path on failure), `setup-types.ts`.
   tests: a local tool stopped at the hang ceiling names the tool, the limit and the elapsed time; a network call is retried until the step deadline and no longer; the log line holds tool, arguments, elapsed time, limit, exit code and stderr tail, with a token redacted; a failure prints the log's path.
-- [ ] 8.2 The remaining setup steps run outside commands through the wrapper (CAI-3952)
+- [x] 8.2 The remaining setup steps run outside commands through the wrapper (CAI-3952)
   Files: `packages/cli/src/setup-host-runtime.ts`, `setup-gateway-runtime.ts`, `setup-readiness-runtime.ts`, `setup-mcp.ts`, `setup/cloudflare-*.ts`, `setup-member-runtime.ts`, `install-host.ts`, `host-install-*.ts`.
   tests: a slow command finishes under the ceiling and is logged with its time; a hung one stops at the ceiling; each failure's cause is in the log.
-- [ ] 8.3 Uninstall runs outside commands through the wrapper (CAI-3953)
+- [x] 8.3 Uninstall runs outside commands through the wrapper (CAI-3953)
   Files: `packages/cli/src/uninstall-*.ts`.
   tests: a hung `launchctl` or `schtasks` call stops at the ceiling and names the task; uninstall's log holds every command it ran.
-- [ ] 8.4 A lint rule with counted allowances rejects new literal time limits and catch blocks that drop the cause in setup and uninstall code (CAI-3954)
+- [x] 8.4 A lint rule with counted allowances rejects new literal time limits and catch blocks that drop the cause in setup and uninstall code (CAI-3954)
   Files: a new rule under `eslint-rules/`, a new allowance file under `scripts/`, fixtures under `scripts/__eslint_rule_fixtures__/`, the repository ESLint config, a rule test beside `scripts/windows-hide-child-process-rule.test.mts`.
   tests: one rejected fixture (`timeout: 5_000` in a setup file) and one accepted fixture (a call through the wrapper), in memory; one real check that the repository config switches the rule on; a count above or below a file's recorded count fails.
 
@@ -162,10 +162,10 @@ Each task is one pull request, or a SPIKE or OPS item with no PR whose Done cond
 - [x] 10.1 Each build's archive and checksum are published at a public URL that needs no sign-in, with the source kept private (CAI-3921, #1846, 24fedaebb)
   Files: `.github/workflows/build-archive.yml` (:66-83), `scripts/build-archive.mts`.
   tests: one real fetch of the published archive and checksum with no credentials succeeds; the source repository's visibility is unchanged.
-- [ ] 10.2 The bootstrap downloads Cairn by URL, checks its checksum, and needs no GitHub CLI or sign-in (CAI-3925)
+- [x] 10.2 The bootstrap downloads Cairn by URL, checks its checksum, and needs no GitHub CLI or sign-in (CAI-3925)
   Files: `scripts/bootstrap-tools.mts:73-82`, `scripts/bootstrap-checkout.mts:117-160`, `install.sh`, `install.ps1`, `packages/cli/src/setup-prerequisites.ts:29`, `scripts/bootstrap-*.test.mts`.
   tests: a checksum mismatch stops before unpacking, naming both values; a machine without the GitHub CLI completes the bootstrap; the prerequisite list no longer names the GitHub CLI.
-- [ ] 10.3 The install harness fetches Cairn from the public URL on both systems (CAI-3955)
+- [x] 10.3 The install harness fetches Cairn from the public URL on both systems (CAI-3955)
   Files: `packages/journeys/support/install-windows.mts:224-236`, `install-macos-host-guest.mts` (the token copy near :380), `.github/workflows/install-runs.yml`.
   tests: a run carries no GitHub token into the guest.
 - [ ] 10.4 The install docs describe the four parts, the corpus on the host, backup as the user's job and the public download (CAI-3945)
@@ -175,7 +175,7 @@ Each task is one pull request, or a SPIKE or OPS item with no PR whose Done cond
 
 ## 11. The public docs, followed literally
 
-- [ ] 11.1 an agent follows the public install docs literally on clean test guests, one host and one member, and records every deviation (CAI-3956)
+- [x] 11.1 an agent follows the public install docs literally on clean test guests, one host and one member, and records every deviation (CAI-3956)
   Done when: the run's evidence bundle and a list of every place the docs and the product disagreed are recorded in AIDB, and each deviation has a merged docs fix or a ticket.
   tests: none, an operations run with no PR.
 
