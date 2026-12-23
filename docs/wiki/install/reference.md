@@ -228,6 +228,17 @@ Removing a kind needs `--overwrite`. For `claude` or `codex`, the installer leav
 balancer container as it is and names each one it left. A running container keeps running, and keeps
 its account volume.
 
+If a member has an agent kind installed that the gateway doesn't run, agents of that kind refuse
+to start before anything launches on the member. The member install prints
+`Gateway lacks <kind>; rerun the gateway install with <kind>.` and finishes for the kinds the
+gateway does run. To fix it, add the kind in the order above.
+
+If a member's flags don't match the host's choice, see
+[Model gateway flags](troubleshooting.md#model-gateway-flags).
+
+A route on disk doesn't prove a model answers. A spawn refuses when the gateway can't be
+reached, so spawn one agent of each kind to check.
+
 ### Gemini on the gateway
 
 Gemini on the gateway is for small apps and the review judge. Antigravity lanes keep their
@@ -243,17 +254,6 @@ without `gemini`. A gateway member then runs its own install again, after the ho
 Removing `gemini` deletes its container, its volume, your Google keys and Gemini access for every
 machine. If the removal stops partway, run the same install again to finish it. If it names
 something to remove by hand, remove that first, then run the same install again.
-
-If a member has an agent kind installed that the gateway doesn't run, agents of that kind refuse
-to start before anything launches on the member. The member install prints
-`Gateway lacks <kind>; rerun the gateway install with <kind>.` and finishes for the kinds the
-gateway does run. To fix it, add the kind in the order above.
-
-If a member's flags don't match the host's choice, see
-[Model gateway flags](troubleshooting.md#model-gateway-flags).
-
-A route on disk doesn't prove a model answers. A spawn refuses when the gateway can't be
-reached, so spawn one agent of each kind to check.
 
 ## Linux limitation
 
