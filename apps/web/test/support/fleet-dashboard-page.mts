@@ -107,6 +107,13 @@ export interface StoryAsks {
   readonly answered: () => number;
   /** Replaces the stored ask with the same id, for the next read of it. */
   readonly replace: (ask: OperatorAsk) => void;
+  /** Run, output and terminal frames the page sent; a test answers them with `receive`. */
+  readonly sent: Array<Record<string, unknown> & { type: string; requestId: string }>;
+  readonly receive: (frame: Record<string, unknown>) => Promise<void>;
+  /** How reads of one ask go from now on; "fail" also fails the reads held until now. */
+  readonly reads: (mode: "answer" | "hold" | "fail") => void;
+  /** Reads of one ask that were held or failed so far. */
+  readonly unanswered: () => number;
 }
 
 /** The page's definition and ticket sources, on a clock the test steps. */
@@ -386,11 +393,19 @@ export async function openDashboardPage(
       bridge.connect("test-host", realSize === "paged");
       return bridge.reader;
     });
+    const sent: StoryAsks["sent"] = [];
+    const terminals = asks === null ? undefined : await import(`${harnessOrigin}/src/features/transport/terminals.ts`) as
+      typeof import("../../src/features/transport/terminals.ts");
+    const terminalBridge = terminals?.createTerminalTransport(text => { sent.push(JSON.parse(text) as StoryAsks["sent"][number]); return true; });
+    terminalBridge?.connect();
     const operatorAsks = asks === null ? undefined : await import(`${harnessOrigin}/src/features/transport/operator-asks.ts`).then(module => {
       let feed: StoryAskFeed = asks;
       let stored = answers ?? [];
       let details = askDetails;
       let answered = 0;
+      let reads: "answer" | "hold" | "fail" = "answer";
+      let unanswered = 0;
+      const held: string[] = [];
       const unreadAnswers = () => stored.filter(answer => answer.readAt === null).length;
       const answerResult = (operation: AskOperation): AskResult | undefined => {
         if (operation.action === "list-answers") {
@@ -404,7 +419,19 @@ export async function openDashboardPage(
         return opened === undefined ? undefined : { kind: "answer", link: null, answer: opened };
       };
       const bridge = (module as typeof import("../../src/features/transport/operator-asks.ts")).createOperatorAskTransport(payload => {
-        const { requestId, operation } = JSON.parse(payload) as OperatorAskRequestMessage;
+        const frame = JSON.parse(payload) as OperatorAskRequestMessage;
+        if (frame.type !== "operator.ask.request") {
+          sent.push(frame);
+          return true;
+        }
+        const { requestId, operation } = frame;
+        if (operation.action === "answer") sent.push(frame);
+        if (operation.action === "get" && reads !== "answer") {
+          unanswered += 1;
+          if (reads === "fail") queueMicrotask(() => void harness.act(() => { fail(requestId); }));
+          else held.push(requestId);
+          return true;
+        }
         const served = feed;
         const answerReply = answerResult(operation);
         queueMicrotask(() => {
@@ -417,9 +444,19 @@ export async function openDashboardPage(
         });
         return true;
       });
+      const fail = (requestId: string) => { bridge.receive({ type: "error", requestId, code: "internal", message: "Ask store unreadable" }); };
       bridge.connect();
       window.storyAsks = { set: (next) => { feed = next; }, disconnect: () => { bridge.disconnect(); }, answered: () => answered,
-        replace: (ask) => { details = details.map(kept => kept.id === ask.id ? ask : kept); } };
+        replace: (ask) => { details = details.map(kept => kept.id === ask.id ? ask : kept); },
+        sent, unanswered: () => unanswered,
+        reads: (mode) => {
+          reads = mode;
+          if (mode === "fail") void harness.act(() => { for (const requestId of held.splice(0)) fail(requestId); });
+        },
+        receive: (reply) => harness.act(() => {
+          const message = reply as unknown as Parameters<typeof bridge.receive>[0];
+          if (!bridge.receive(message)) terminalBridge?.receive(message);
+        }) };
       return bridge.client;
     });
     const rail = await import(`${harnessOrigin}/src/features/fleet/state/railGroupsStore.ts`) as
@@ -489,8 +526,9 @@ export async function openDashboardPage(
       return (children: ReactNode) => harness.createElement(popover.GlossaryProvider, { source: client.source },
         harness.createElement(ticketLink.TicketFactsProvider, { source: recorded }, children));
     })();
+    const terminalViews = await import(`${harnessOrigin}/src/shared/fleet/terminals.ts`) as typeof import("../../src/shared/fleet/terminals.ts");
     await harness.act(async () => {
-      const story = harness.createElement(
+      const page = harness.createElement(
         chat.ChatTranscriptProvider,
         { value: chatTransport },
         harness.createElement(RailGroupsContext.Provider, { value: railGroups }, harness.createPageStory(route, "allLive", {
@@ -505,6 +543,9 @@ export async function openDashboardPage(
           ...(keyboardTransport === undefined ? {} : { sendTransport: keyboardTransport }),
         })),
       );
+      // Outside the page story, so that a test which wraps the story in a provider of its own is not hidden by this one.
+      const story = terminalBridge === undefined ? page
+        : harness.createElement(terminalViews.TerminalProvider, { value: terminalBridge.client }, page);
       harness.createRoot(container).render(hoverProviders === undefined ? story : hoverProviders(story));
       await Promise.resolve();
     });
