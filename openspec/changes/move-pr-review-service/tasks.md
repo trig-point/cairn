@@ -209,12 +209,20 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.56 `cairn review-panel` keeps its finished reviews when origin/main moves during the run, instead of throwing all of them away (CAI-6645, #342 merged, 199fb3a1f)
 - [ ] 10.57 A gateway review seat says why the gateway refused it, and a model the gateway does not offer is named before the round starts (CAI-6646)
 - [ ] 10.58 The old review launcher and `cairn review-panel` read the review gateway token from one file on a Mac, instead of two copies (CAI-6647)
-- [ ] 10.59 agent-config: the review recorder accepts what `cairn review-panel` writes, instead of refusing a round with a gateway seat or a Muse seat that is out of quota (CAI-6656)
+- [x] 10.59 agent-config: the review recorder accepts what `cairn review-panel` writes, instead of refusing a round with a gateway seat or a Muse seat that is out of quota (CAI-6656, agent-config #695 merged, b0d1d4b)
 - [ ] 10.60 Cairn's Codex review seat goes through the account pool when the machine has that route, instead of only the machine's own Codex login (CAI-6654)
   - Judgment. One approach round covers this and 10.61. The old launcher on the Macs stays until this is done.
 - [ ] 10.61 Cairn's Claude review seats (Sonnet and conventions) go through the account pool when the machine has that route, instead of only the machine's own Claude login (CAI-6658)
   - Judgment. On Dec 22 both seats failed on the M5, very likely because that login had reached its 5-hour limit.
 - [ ] 10.62 A Claude review seat that hits its account's limit says so, instead of "CLI seat reported a failure" (CAI-6659)
+- [x] 10.63 SPIKE (no PR): which accounts the review judge used for the rounds of work repositories, and what each request contained (CAI-6661)
+- [ ] 10.64 OPS (no PR): the host Mac judges the review rounds of work repositories itself, on the Claude login approved for that work (CAI-6662)
+  - Judge rounds of work repositories stay stopped until one judged round of a public repository shows which login is used, and until 10.65 and 10.66 are installed there.
+- [ ] 10.65 agent-config: a machine can be set to never use the paid Google judge, so a missing or broken judge setup refuses instead of sending findings to Google (CAI-6666)
+- [ ] 10.66 The subscription judge judges only on the Claude account its setting names, and the stored run says which account judged (CAI-6667)
+  - Judgment, with an approach round.
+- [ ] 10.67 A paid judge round survives a short drop of the machine's connection to the data host, instead of being lost and blocking that round's judge for up to an hour (CAI-6671)
+  - Waits for a trigger: judge rounds lost this way on three days of one week, or a merge that waited for one.
 
 Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 blocks CAI-6191). Blockers outside this keel: CAI-4171 blocks 10.1, and so do CAI-6190 and CAI-6182, both Done (CAI-6182 is in Web V1 fast follows). Task 10.4 (CAI-6211) is a container with no PR of its own; its children 10.5 to 10.7 are each one PR or OPS item, and 10.6 waits on 10.5 and 10.7 on 10.6 as their Linear blocks relations say. Task 10.3 (CAI-6221) blocks CAI-5066 in Linear, so 7.5 now waits on 10.3. Task 10.12 waits on 10.6 (CAI-6227 blocks CAI-6245 in Linear). Task 10.18 waits on 10.24 (CAI-6559 blocks CAI-6479 in Linear). Tasks 10.26 to 10.32 move the review judge from Gemini to the Claude and Codex subscriptions (operator decision, Dec 22, 2026). 10.32 waits on 10.26, 10.28 waits on 10.26, 10.27, 10.31 and 10.32, 10.29 on 10.28, and 10.30 on 10.29. 10.30 also needs the Codex usage numbers (CAI-4333, in Web V1 fast follows).
 
@@ -367,7 +375,12 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.59", "ticket": "CAI-6656", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.60", "ticket": "CAI-6654", "noPr": null, "dependsOn": ["10.41"], "complexity": "judgment", "gate": "none"},
     {"task": "10.61", "ticket": "CAI-6658", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
-    {"task": "10.62", "ticket": "CAI-6659", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
+    {"task": "10.62", "ticket": "CAI-6659", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.63", "ticket": "CAI-6661", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.64", "ticket": "CAI-6662", "noPr": "OPS", "dependsOn": ["10.65", "10.66"], "complexity": "standard", "gate": "none"},
+    {"task": "10.65", "ticket": "CAI-6666", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.66", "ticket": "CAI-6667", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "10.67", "ticket": "CAI-6671", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"}
   ]
 }
 ```

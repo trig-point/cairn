@@ -448,6 +448,8 @@ export const UPLINK_REFUSAL_CODES = [
   "session-live",
   // A resume of a conversation this machine does not hold for that folder.
   "session-not-found",
+  // A Codex resume into a new pane with no model given or saved, refused before Codex launches.
+  "resume-model-unknown",
   // A guarded prompt refused before typing: a menu or question is on the Claude screen,
   "prompt-menu-open",
   // no ready Claude composer could be recognised on it,
@@ -1296,6 +1298,9 @@ export type AgentStartActionResult = Readonly<{
   groupingStatus?: "grouped" | "standalone" | "ungrouped";
   groupingReason?: string;
   trustSeeded?: TrustSeedOutcome;
+  /** What a resume really launched with, the saved values included; absent when nothing was known. */
+  model?: string;
+  effort?: AgentEffortLevel;
   /** The lane's repository as lowercase `owner/repo`; absent from a connector that does not report it. */
   repository?: string;
   /** Present exactly when the payload carried a Cairn agent ID. */
@@ -3788,6 +3793,11 @@ function parseStartRepository(result: Readonly<Record<string, unknown>>): Pick<A
   return { repository };
 }
 
+function parseStartLaunch(result: Readonly<Record<string, unknown>>): Pick<AgentStartActionResult, "model" | "effort"> {
+  return { ...(result.model === undefined ? {} : { model: requiredString(result, "model") }),
+    ...(result.effort === undefined ? {} : { effort: requiredAgentEffort(result, "effort") }) };
+}
+
 function parseAgentStartResult(value: unknown): AgentStartActionResult {
   const result = asRecord(value, "Uplink agent.start result");
   const sessionId = result.sessionId;
@@ -3833,6 +3843,7 @@ function parseAgentStartResult(value: unknown): AgentStartActionResult {
     ...(groupingReason === undefined ? {} : { groupingReason }),
     ...(trustSeeded === undefined ? {} : { trustSeeded: trustSeeded as TrustSeedOutcome }),
     ...parseStartRepository(result),
+    ...parseStartLaunch(result),
     ...(identity === undefined ? {} : { identity: identity as AgentIdentityRecordOutcome }),
     ...(keptId === undefined ? {} : { cairnAgentId: keptId }),
     ...(identityReason === undefined ? {} : { identityReason: identityReason as AgentIdentityUnrecordedReason }),

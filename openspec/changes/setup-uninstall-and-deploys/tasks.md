@@ -18,7 +18,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 
 ## 2. Host updates finish and can go back
 
-- [ ] 2.1 CAI-6650 A finished host update publishes its GitHub release again
+- [x] 2.1 CAI-6650 A finished host update publishes its GitHub release again
   - Every update since the repository became public ends with this failed step.
 - [ ] 2.2 CAI-5676 The deploy watchdog goes back by running the old release's own install
   - Its script cannot work today: it needs a file that the update tool no longer writes. `launch-host-rollback.ps1` and `go-read-task.ps1` go away with it.

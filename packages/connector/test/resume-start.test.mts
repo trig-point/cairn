@@ -159,6 +159,7 @@ async function world(t: test.TestContext, options: Readonly<{
   lister?: "absent";
   gatewayMember?: "missing" | "configured";
   geminiGateway?: boolean;
+  admitted?: true;
   gatewayFailureDetail?: string;
   githubLane?: true;
   identities?: "absent";
@@ -289,6 +290,8 @@ async function world(t: test.TestContext, options: Readonly<{
     maxBudgetMilliseconds: 600_000,
     maxOutstandingActions: 8,
     isCurrentLink: (candidate) => candidate === link,
+    // Only the workspace create is admitted: an admitted agent.start would need a real pane shell.
+    ...(options.admitted === true ? { isAdmittedLink: () => frames.length === 0 } : {}),
     timer: () => () => undefined,
     ...(options.identities === "absent" ? {} : { identities }),
     ...(options.recordRoster === true ? { rosterMutation: {
@@ -1506,3 +1509,103 @@ for (const [title, row] of roleRows) {
       { kind: row.kind, settings: { permissionMode: "default", ...ROLE_MODEL, ...row.record }, diagnostics: row.diagnostic === undefined ? [] : [row.diagnostic] });
   });
 }
+
+const savedLaunch = { model: "gpt-saved", effort: "low", permissionMode: "default" } as const;
+
+async function resumeSaved(context: test.TestContext, saved: AgentIdentityRecord["launchSettings"],
+  extra: Readonly<Record<string, unknown>> = {}, pane: "created-for-resume" | "existing" = "created-for-resume") {
+  const harness = await world(context, { ...(pane === "existing" ? {} : { admitted: true }), trustWorkspace: true, platform: "linux" });
+  await recordAgentIdentity(harness.path, keptIdentity("codex", { ...previousPane,
+    ...(saved === undefined ? {} : { launchId: "launch-old", launchSettings: saved }) }), []);
+  if (pane === "created-for-resume") {
+    harness.receive({ label: "lane", workingDirectory: harness.directory, profile: null, resumeSessionId: THREAD }, "create-1", "workspace.create");
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+  }
+  const at = harness.frames.length;
+  harness.receive(resumePayload("codex", { workingDirectory: harness.directory, ...extra }));
+  await harness.replied(at + 1);
+  return { harness, reply: harness.reply(at), args: JSON.stringify(harness.daemon.starts[0]?.args ?? []) };
+}
+
+void test("a resume takes each missing model or effort from the saved record and keeps it saved", async (context) => {
+  for (const row of [
+    { given: {}, model: "gpt-saved", effort: "low" },
+    { given: { model: "gpt-typed" }, model: "gpt-typed", effort: "low" },
+    { given: { effort: "high" }, model: "gpt-saved", effort: "high" },
+  ]) {
+    const { harness, reply, args } = await resumeSaved(context, savedLaunch, row.given);
+    assert.equal(reply.outcome, "ok", harness.diagnostics.join("\n"));
+    assert.ok(args.includes(`"-m","${row.model}"`) && args.includes(`"model_reasoning_effort=${row.effort}"`), args);
+    assert.deepEqual([reply.result?.model, reply.result?.effort], [row.model, row.effort]);
+    const launch = (await harness.records())[0]?.launchSettings;
+    assert.deepEqual([launch?.model, launch?.effort], [row.model, row.effort]);
+  }
+});
+
+void test("a Codex resume in a new pane with no model is refused, and a pane that was already there is not", async (context) => {
+  const refused = await resumeSaved(context, undefined);
+  assert.equal(refused.reply.reason?.code, "resume-model-unknown", refused.harness.diagnostics.join("\n"));
+  assert.equal(refused.harness.daemon.starts.length, 0);
+  const at = refused.harness.frames.length;
+  refused.harness.receive(resumePayload("codex", { workingDirectory: refused.harness.directory }), "resume-again");
+  await refused.harness.replied(at + 1);
+  assert.equal(refused.harness.reply(at).outcome, "ok", refused.harness.diagnostics.join("\n"));
+  const given = await resumeSaved(context, undefined, { model: "gpt-typed" });
+  assert.equal(given.reply.outcome, "ok", given.harness.diagnostics.join("\n"));
+  const existing = await resumeSaved(context, undefined, {}, "existing");
+  assert.equal(existing.reply.outcome, "ok", existing.harness.diagnostics.join("\n"));
+});
+
+void test("a lane resume into a pane an earlier resume left behind is not refused", async (context) => {
+  const harness = await world(context, { admitted: true, gatewayMember: "configured", platform: "linux" });
+  harness.daemon.cwd = harness.directory;
+  harness.receive({ label: "lane", workingDirectory: harness.directory, profile: null, resumeSessionId: THREAD }, "create-1", "workspace.create");
+  await harness.replied();
+  await harness.resume(restoreTarget(harness.directory), 0);
+  assert.equal(harness.daemon.starts.length, 1);
+});
+
+void test("a member upgrade over a record saved without a terminal takes the running process's settings", async (context) => {
+  const harness = await world(context, { trustWorkspace: true, gatewayMember: "configured", platform: "linux" });
+  await recordAgentIdentity(harness.path, keptIdentity("claude", { launchSettings: savedLaunch }), []);
+  harness.daemon.cwd = harness.directory;
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, duringUpgrade: true, priorTerminalId: "previous",
+    legacySettings: { model: "gpt-running", effort: "high", permissionMode: "default" } }, 0);
+  const args = JSON.stringify(harness.daemon.starts[0]?.args);
+  assert.ok(args.includes('"--model","gpt-running"') && args.includes('"--effort","high"'), args);
+});
+
+void test("a Gemini resume names the model and effort that start when the model name carries an effort", async (context) => {
+  for (const row of [
+    { saved: undefined, given: { model: "gemini-4-neon-high" }, flags: ["gemini-4-neon-high"], launch: ["gemini-4-neon", "high"] },
+    { saved: "gemini-4-neon-high", given: { effort: "low" }, flags: ["gemini-4-neon-low"], launch: ["gemini-4-neon", "low"] },
+    { saved: undefined, given: { model: "gemini-4-neon", effort: "medium" }, flags: ["gemini-4-neon-medium"], launch: ["gemini-4-neon", "medium"] },
+    { saved: undefined, given: { model: "gemini-4-carbon-high" }, flags: ["gemini-4-carbon-high"], launch: ["gemini-4-carbon-high", undefined] },
+    { saved: "gemini-4-carbon-high", given: {}, flags: ["gemini-4-carbon-high"], launch: ["gemini-4-carbon-high", undefined] },
+    { saved: undefined, given: { model: "gemini-4-carbon-high", effort: "low" }, flags: ["gemini-4-carbon", "--effort", "low"], launch: ["gemini-4-carbon", "low"] },
+  ] as const) {
+    const harness = await world(context);
+    await recordAgentIdentity(harness.path, { cairnAgentId: KEPT_ID, herdrSession: "default", agentKind: "gemini",
+      tuple: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: SESSION },
+      ...(row.saved === undefined ? {} : { launchSettings: { model: row.saved, permissionMode: "default" } }) }, []);
+    harness.receive(resumePayload("gemini", row.given));
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+    const args = JSON.stringify(harness.daemon.starts[0]?.args);
+    assert.ok(args.includes(`${JSON.stringify(["--model", ...row.flags]).slice(1, -1)},`), args);
+    const launch = (await harness.records())[0]?.launchSettings;
+    for (const named of [harness.reply().result, launch]) assert.deepEqual([named?.model, named?.effort], row.launch);
+  }
+});
+
+void test("a member upgrade takes no saved effort from a record saved without a terminal", async (context) => {
+  const harness = await world(context, { trustWorkspace: true, gatewayMember: "configured", platform: "linux" });
+  await recordAgentIdentity(harness.path, keptIdentity("claude", { launchSettings: savedLaunch }), []);
+  harness.daemon.cwd = harness.directory;
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, duringUpgrade: true, priorTerminalId: "previous",
+    legacySettings: { model: "gpt-running", permissionMode: "default" } }, 0);
+  const args = JSON.stringify(harness.daemon.starts[0]?.args);
+  assert.ok(args.includes('"--model","gpt-running"') && !args.includes("--effort"), args);
+  assert.deepEqual((await harness.records())[0]?.launchSettings, { model: "gpt-running", permissionMode: "default" });
+});

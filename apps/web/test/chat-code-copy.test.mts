@@ -129,3 +129,66 @@ void test("every fenced block has a Copy button that writes exactly the block's 
     await page.close();
   }
 });
+
+// The full rows between the half rows make one unbroken bar, if and only if the rows touch.
+// Wide enough to overflow the window.
+const HALF_BLOCK_ROWS = ["▄", ..."██████", "▀"].map((glyph) => glyph.repeat(200));
+
+/** Ink pixels down one column through the second character of the block: their count, and the height they span. */
+async function inkColumn(page: Page): Promise<{ readonly ink: number; readonly span: number }> {
+  const pre = page.locator("[data-chat-code-block] pre");
+  const sampleX = await pre.evaluate((element) => {
+    const range = document.createRange();
+    range.setStart(element.querySelector("code")!.firstChild!, 1);
+    range.setEnd(element.querySelector("code")!.firstChild!, 2);
+    const glyph = range.getBoundingClientRect();
+    return (glyph.left + glyph.width / 2 - element.getBoundingClientRect().left) / element.getBoundingClientRect().width;
+  });
+  const png = (await pre.screenshot()).toString("base64");
+  return page.evaluate(async ({ image, across }) => {
+    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${image}`)).blob());
+    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+    context.drawImage(bitmap, 0, 0);
+    const column = context.getImageData(Math.floor(bitmap.width * across), 0, 1, bitmap.height).data;
+    const brightness = (row: number): number => column[row * 4]! + column[row * 4 + 1]! + column[row * 4 + 2]!;
+    const inked = Array.from({ length: bitmap.height }, (_, row) => row).filter((row) => Math.abs(brightness(row) - brightness(0)) > 200);
+    return { ink: inked.length, span: inked.length === 0 ? 0 : inked.at(-1)! - inked[0]! + 1 };
+  }, { image: png, across: sampleX });
+}
+
+void test("rows of half blocks in a code block touch each other and a wide drawing scrolls", async () => {
+  const drawing = HALF_BLOCK_ROWS.join("\n");
+  const page = await mountAgentMessage(["```", drawing, "```"].join("\n"), "works");
+  try {
+    const column = await inkColumn(page);
+    assert.ok(column.ink > 60, `the rows are drawn: ${JSON.stringify(column)}`);
+    assert.equal(column.ink, column.span, "no gap between the rows");
+    // A font with a taller block hides a loose line height from the pixels.
+    const { fontSize, lineHeight } = await page.locator("[data-chat-code-block] pre").evaluate((element) => ({ fontSize: getComputedStyle(element).fontSize, lineHeight: getComputedStyle(element).lineHeight }));
+    assert.equal(lineHeight, fontSize, "a drawing's rows are one font size apart");
+    const scrolls = await page.locator("[data-chat-code-block] pre").evaluate((element) => element.scrollWidth > element.clientWidth);
+    assert.equal(scrolls, true, "a wide drawing scrolls sideways");
+    await page.evaluate(() => window.copyHarness.clickCopy(0));
+    assert.deepEqual(await page.evaluate(() => window.copyHarness.written), [drawing]);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("a code block with progress bars but no block drawing keeps its line height", async () => {
+  const blocks = [
+    ["pnpm install", "[████████░░░░] 66%", "done"],
+    // One row short of a drawing: bare bars are still output.
+    Array.from({ length: 7 }, () => "████████░░░░"),
+  ];
+  const page = await mountAgentMessage(blocks.map((lines) => ["```", ...lines, "```"].join("\n")).join("\n\n"), "works");
+  try {
+    const styles = await page.evaluate(() => Array.from(document.querySelectorAll("[data-chat-code-block] pre"), (pre) => {
+      const { fontSize, lineHeight } = getComputedStyle(pre);
+      return { fontSize, lineHeight };
+    }));
+    assert.deepEqual(styles, blocks.map(() => ({ fontSize: "13px", lineHeight: "18.85px" })));
+  } finally {
+    await page.close();
+  }
+});
