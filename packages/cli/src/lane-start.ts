@@ -12,7 +12,7 @@ import { SPAWN_PERSON_GATE_REASONS, isAgentRole, isLaneTicketKey, parseSpawnRela
 import { LOCAL_RESUME_BUDGET_MS, loadSpawnRelayKey, parseLocalResume, requestLocalResume, requestSpawnRelay, readVerifiedAgentProfile, readWritableDispatchRoster, roleForAgentName, type WritableDispatchRoster } from "@cairn/connector";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
-import { agentKindAcceptsEffort, isGroupLeader, supportedAgentKindFor, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
+import { agentKindAcceptsEffort, isGroupLeader, supportedAgentKindFor, UNRECORDED_LAUNCH_VALUE, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import { describeConnectCause, CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract/connect-retry";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { planeWaitLine, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "./setup-plane-client.ts";
@@ -444,6 +444,12 @@ function warnRefusedStart(reply: Extract<SpawnRelayReply, { outcome: "refused" }
   return 1;
 }
 
+// The sidecar sends the unrecorded value when neither the request nor a saved record named one.
+function printLaunched({ model, effort }: Readonly<{ model?: string | undefined; effort?: string | undefined }>, print: (line: string) => void): void {
+  const named = (value: string | undefined) => value === undefined || value === UNRECORDED_LAUNCH_VALUE ? "machine default" : value;
+  if (model !== undefined) print(`model ${named(model)}, effort ${named(effort)}`);
+}
+
 function printReply(reply: SpawnRelayReply, name: string, grouping: string, print: (line: string) => void, warn: (line: string) => void,
   guarded: boolean): number {
   if (reply.outcome === "placement") return printPlacementReply(reply, warn);
@@ -452,6 +458,7 @@ function printReply(reply: SpawnRelayReply, name: string, grouping: string, prin
     print(`started ${name} on ${reply.nodeId} in ${reply.paneId}${grouping}${describeBrief(reply)}`);
     print(`Cairn agent ID ${reply.agentId}`);
     print(`workspace trust: ${reply.trustSeeded ?? "unreported"}`);
+    printLaunched(reply, print);
   } else {
     print(`agent may be starting${reply.nodeId === undefined ? "" : ` on ${reply.nodeId}`}${reply.paneId === undefined ? "" : ` in ${reply.paneId}`}`);
     if (reply.code !== undefined) warn(reasonLine(reply.code, reply.message));

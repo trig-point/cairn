@@ -12,7 +12,12 @@ export type TerminalRowKey =
   | "shift-right"
   | "ctrl-x"
   | "ctrl-s"
-  | "ctrl-c";
+  | "ctrl-c"
+  | "ctrl-d"
+  | "ctrl-u"
+  | "ctrl-l"
+  | "ctrl-r"
+  | "enter";
 
 export type TerminalRowKeyFace = Readonly<{ label: string; accessibleName: string; startsGroup: boolean }>;
 
@@ -30,6 +35,11 @@ export const TERMINAL_ROW_KEY_FACES: Readonly<Record<TerminalRowKey, TerminalRow
   "ctrl-x": { label: "^X", accessibleName: "Ctrl+X", startsGroup: true },
   "ctrl-s": { label: "^S", accessibleName: "Ctrl+S", startsGroup: false },
   "ctrl-c": { label: "^C", accessibleName: "Ctrl+C", startsGroup: true },
+  "ctrl-d": { label: "^D", accessibleName: "Ctrl+D", startsGroup: false },
+  "ctrl-u": { label: "^U", accessibleName: "Ctrl+U", startsGroup: true },
+  "ctrl-l": { label: "^L", accessibleName: "Ctrl+L", startsGroup: false },
+  "ctrl-r": { label: "^R", accessibleName: "Ctrl+R", startsGroup: false },
+  enter: { label: "⏎", accessibleName: "Enter", startsGroup: false },
 };
 
 export const COMMON_TERMINAL_KEYS: readonly TerminalRowKey[] = [
@@ -41,12 +51,17 @@ export const COMMON_TERMINAL_KEYS: readonly TerminalRowKey[] = [
   "down",
   "right",
   "ctrl-c",
+  "ctrl-d",
+  "ctrl-u",
+  "ctrl-l",
+  "ctrl-r",
+  "enter",
 ];
 
 // Dedicated harness keys keep these shortcuts reachable on a touch keyboard.
 export const HARNESS_TERMINAL_KEYS = {
-  claude: ["escape", "tab", "shift-tab", "ctrl", "left", "up", "down", "right", "ctrl-x", "ctrl-s", "ctrl-c"],
-  codex: ["escape", "tab", "shift-tab", "ctrl", "left", "up", "down", "right", "shift-left", "shift-right", "ctrl-c"],
+  claude: ["escape", "tab", "shift-tab", "ctrl", "left", "up", "down", "right", "ctrl-x", "ctrl-s", "ctrl-c", "ctrl-d", "ctrl-u", "ctrl-l", "ctrl-r", "enter"],
+  codex: ["escape", "tab", "shift-tab", "ctrl", "left", "up", "down", "right", "shift-left", "shift-right", "ctrl-c", "ctrl-d", "ctrl-u", "ctrl-l", "ctrl-r", "enter"],
 } as const satisfies Readonly<Record<string, readonly TerminalRowKey[]>>;
 
 /** The row for an agent's harness; a harness with no checked set, or none recorded, gets the common row. */
@@ -70,8 +85,8 @@ export type TerminalKeyModes = Readonly<{ applicationCursor: boolean; ctrl: bool
 
 /**
  * Unmodified arrows follow xterm's cursor key mode; Ctrl uses CSI 1;5. Ctrl leaves Esc, Tab and
- * Shift+Tab unchanged and sends nothing itself. Ctrl-X, Ctrl-S, Shift-Left and Shift-Right send
- * fixed bytes and ignore a latched Ctrl.
+ * Shift+Tab unchanged and sends nothing itself. Enter, the other Ctrl keys, Shift-Left and
+ * Shift-Right send fixed bytes and ignore a latched Ctrl.
  */
 export function terminalKeySequence(key: TerminalRowKey | "shift-up" | "shift-down", modes: TerminalKeyModes): string {
   switch (key) {
@@ -89,6 +104,16 @@ export function terminalKeySequence(key: TerminalRowKey | "shift-up" | "shift-do
       return "\u0018";
     case "ctrl-s":
       return "\u0013";
+    case "ctrl-d":
+      return "\u0004";
+    case "ctrl-u":
+      return "\u0015";
+    case "ctrl-l":
+      return "\u000c";
+    case "ctrl-r":
+      return "\u0012";
+    case "enter":
+      return "\r";
     case "shift-left":
       return `${ESCAPE}[1;2D`;
     case "shift-right":
