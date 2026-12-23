@@ -10,7 +10,6 @@ import { askOn } from "../src/features/tracked-work/issues/issuesModel.ts";
 import { ceiling, withBrowser } from "./layout-range-browser-helpers.mts";
 import { closeDashboardPage, openDashboardPage, storyFleet } from "./support/fleet-dashboard-page.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
-import type { RealSizeHost } from "./support/tracked-work-real-size.mts";
 
 let IssuesView: typeof IssuesViewComponent;
 let ProjectView: typeof ProjectViewComponent;
@@ -278,20 +277,16 @@ const urlSearch = (page: Page) => page.evaluate(() => (window.dashboardHistory!.
 const ticketDropped = (page: Page) => page.waitForFunction(() => !(window.dashboardHistory!.location as unknown as Location).search.includes("ticket"));
 const wide = { width: 1280, height: 800 };
 
-/** Runs in the page: the host fails its first slice read, and each later summary carries a new Completed revision, as after a completion. */
-function failFirstSlice(): void {
-  let host: RealSizeHost | undefined;
-  let summaries = 0;
-  Object.defineProperty(window, "realSizeHost", { get: () => host, set: (created: RealSizeHost) => {
-    host = created;
-    created.troubleNext("oversize");
-    const answer = created.answer;
-    created.answer = (message) => {
-      const reply = answer(message);
-      if (message.type !== "tracked-work.summary.get" || summaries++ === 0) return reply;
-      return JSON.parse(JSON.stringify(reply).replaceAll("completed-revision-001", "completed-revision-002")) as typeof reply;
-    };
-  } });
+/** Runs in the page: the host fails its next slice read, and each later summary carries a new Completed revision, as after a completion. */
+function failNextSlice(): void {
+  const host = window.realSizeHost!;
+  host.troubleNext("oversize");
+  const { answer } = host;
+  host.answer = (message) => {
+    const reply = answer(message);
+    if (message.type !== "tracked-work.summary.get") return reply;
+    return JSON.parse(JSON.stringify(reply).replaceAll("completed-revision-001", "completed-revision-002")) as typeof reply;
+  };
 }
 
 void test("CAI-6188: the key in a row or its panel opens the ticket in its own project once, and choosing projects by hand afterwards opens nothing", ceiling, async () => {
@@ -342,7 +337,10 @@ void test("CAI-6188: a ticket in the URL opens from the summary or through the C
     assert.deepEqual(completed, { slices: ["completed first", "completed t1_50"], title: "Ship 60:" });
     assert.deepEqual([absent.slices.length, absent.title], [Math.ceil(1162 / 50), undefined]);
     // CAI-1001 is in the first slice, which fails once, so the list that loads after the refresh holds it.
-    const failing = await openDashboardPage(browser, wide, { realSize: "paged", route: "/tracked-work?project=web-v1&ticket=CAI-1001", prepare: async (context) => { await context.addInitScript(failFirstSlice); } });
+    const failing = await openDashboardPage(browser, wide, { realSize: "paged", route: "/tracked-work?project=web-v1" });
+    await failing.locator(".tracked-issues").waitFor();
+    await failing.evaluate(failNextSlice);
+    await failing.evaluate(() => window.dashboardHistory!.push("/tracked-work?project=web-v1&ticket=CAI-1001"));
     await failing.locator(".tw-more").filter({ hasText: "Retry" }).waitFor();
     await failing.evaluate(() => window.dispatchEvent(new Event("online")));
     await failing.locator(".tw-more").filter({ hasText: /^More$/u }).waitFor();
