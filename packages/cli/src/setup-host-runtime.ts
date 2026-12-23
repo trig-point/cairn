@@ -104,6 +104,11 @@ function gatewayKindCheck(request: HostInstallRequest, record: InstallRecord): S
   return recorded.every((kind) => planned.includes(kind)) ? { state: "absent" } : conflict(GATEWAY_KINDS_DIFFER);
 }
 
+function checkHostRecord(request: HostInstallRequest, record: InstallRecord, problems: readonly string[]): SetupCheck | undefined {
+  if (problems.length > 0 || record.member !== undefined) return conflict("Host install record is invalid.");
+  return gatewayKindCheck(request, record);
+}
+
 async function checkInstalledHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, configText: string, manager: ServiceManager, signal: AbortSignal): Promise<SetupCheck> {
     const parsed = configSchema.safeParse(JSON.parse(configText));
     if (!parsed.success) return conflict();
@@ -112,8 +117,7 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
     if (plan === undefined || problems.length > 0) return conflict(problems.join("; ") || "Host configuration differs from the saved answers.");
   await verifyLegacyHostPlan({ ...context, ...context.host }, plan);
     const record = await readInstallRecord(paths.recordPath, problems);
-    if (problems.length > 0 || record.member !== undefined) return conflict("Host install record is invalid.");
-    const gateway = gatewayKindCheck(request, record);
+    const gateway = checkHostRecord(request, record, problems);
     if (gateway?.state === "conflicting") return gateway;
     const resolver = context.host?.resolveCli ?? (context.platform === "win32" ? createWindowsAgentCliResolver() : resolveAgentCliInLoginShell);
     const herdrLookup = await resolver("herdr");
