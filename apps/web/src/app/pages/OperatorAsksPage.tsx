@@ -46,6 +46,8 @@ function useAskDetail(askId: string, enabled = true) {
   return useQuery({ queryKey: [...askQueryKey(connection), "detail", askId], enabled: enabled && connection !== 0 && client !== undefined, retry: false,
     refetchInterval: query => {
       const ask = query.state.data?.ask;
+      // The sidecar moves and withdraws these, and tells no open page.
+      if (ask?.status === "open" && ask.startup !== undefined) return ASK_POLL_MILLISECONDS;
       if (ask?.run !== undefined && !runEnded(ask.run)) return 1_000;
       if (ask?.reviewReceipt === "pending") return 1_000;
       if (ask?.delivery === "sending" || ask?.directorDelivery?.delivery === "sending") return 1_000;
@@ -301,7 +303,9 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
         <OperatorText text={ask.body} githubRepo={ask.githubRepo} />
         <AskCommand ask={ask} changed={changed} panel />
         {ask.status !== "open" && <AskOutcome ask={ask} />}
-        {ask.status === "open" && <>
+        {ask.status === "open" && ask.startup !== undefined && <Link className="underline" to="/agents/on/$nodeId/$agentId"
+          params={{ nodeId: ask.startup.nodeId, agentId: ask.startup.agentId }} search={{ occurrence: ask.startup.occurrenceId, view: "ask-terminal" }}>Open terminal</Link>}
+        {ask.status === "open" && ask.startup === undefined && <>
           {changed && <Button variant="outline" onClick={() => { setReviewed(ask.updatedAt); answer.reset(); }}>Review updated ask</Button>}
           <AskReply ask={ask} prepared={ask.command && preparedAnswer(ask.command.nodeId, ask.run)} reply={reply} setReply={setReply} selectedOption={selectedOption}
             setSelectedOption={setSelectedOption} disabled={disabled}

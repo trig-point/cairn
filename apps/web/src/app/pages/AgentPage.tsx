@@ -826,7 +826,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
   const { nodeId, agentId } = useParams({
     from: "/_authenticated/agents/on/$nodeId/$agentId",
   });
-  const { occurrence, cairnAgent } = useSearch({
+  const { occurrence, cairnAgent, view } = useSearch({
     from: "/_authenticated/agents/on/$nodeId/$agentId",
   });
   const fleetQuery = useFleetSnapshot();
@@ -909,10 +909,10 @@ export function PreSessionAgentPage(): React.JSX.Element {
     void navigate({
       to: "/agents/$sessionId",
       params: { sessionId: pinnedSessionId },
-      search: agentRouteSearch({ sessionId: pinnedSessionId, machine: nodeId, occurrenceId: sessionOccurrence }),
+      search: agentRouteSearch({ sessionId: pinnedSessionId, machine: nodeId, occurrenceId: sessionOccurrence }, view),
       replace: true,
     });
-  }, [navigate, nodeId, sessionOccurrence, pinnedSessionId]);
+  }, [navigate, nodeId, sessionOccurrence, pinnedSessionId, view]);
 
   if (fleetQuery.isPending) {
     return <Shell center={<QueryState message="Loading the spawned occurrence." />} />;
