@@ -38,6 +38,8 @@ export type ReviewCodexRoute =
   | Readonly<{ route: CodexGatewayRoute; release: () => void }>
   | Readonly<{ refusal: string }>;
 
+export const CODEX_ROUTE_STOPPED = "The round stopped before the Codex gateway answered";
+
 /** For a local seat: the login route alone, opened only once the gateway accepts this machine's key. */
 export async function openReviewCodexRoute(
   connector: Parameters<typeof openReviewClaudeRoute>[0],
@@ -301,7 +303,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     if ("refusal" in target) return target;
     // Asked of the gateway itself: the seat's own listener answers 403 outside the seat's path. No model request is made.
     const verdict = await codexLbVerdict(target.upstreamPort, target.key, options.timeoutMs, options.signal);
-    if (options.signal?.aborted) return { refusal: "The round stopped before the Codex gateway answered" };
+    if (options.signal?.aborted) return { refusal: CODEX_ROUTE_STOPPED };
     if (verdict === "rejected") return { refusal: "The Codex gateway refused this machine's key" };
     if (verdict !== "accepted") return { refusal: "The Codex gateway gave no usable answer on its configured port" };
     return await this.openCodexReviewListener(target.upstreamPort);

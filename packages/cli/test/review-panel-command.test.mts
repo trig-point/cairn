@@ -803,8 +803,10 @@ socket.once("data", () => { socket.destroy(); });
     claude: { port: (gateway.address() as AddressInfo).port, caCertPath: caPath } };
   let catalogStatus = "200 OK";
   let catalogReads = 0;
+  let onCatalog: (() => void) | undefined;
   const balancer = createServer(socket => socket.on("error", () => undefined).once("data", () => {
     catalogReads += 1;
+    if (onCatalog) return onCatalog();
     socket.end(["HTTP/1.1 " + catalogStatus, "Content-Length: 0", "", ""].join("\r\n"));
   }));
   context.after(() => balancer.close());
@@ -915,6 +917,12 @@ socket.once("data", () => { socket.destroy(); });
   assert.deepEqual(claudeStates((await run("stopped-opening", stopOpening.signal)).seats),
     both("unavailable", "Round stopped: Review panel was cancelled"));
   onProbe = undefined;
+
+  const stopCatalog = new AbortController();
+  onCatalog = () => stopCatalog.abort();
+  assert.deepEqual((await run("stopped-catalog", stopCatalog.signal, codexOnly)).seats,
+    [["unavailable", "pool", "Round stopped: Review panel was cancelled"]]);
+  onCatalog = undefined;
 
   writeFileSync(join(bin, "signed-out"), "");
   const refused = await run("seat-refused");

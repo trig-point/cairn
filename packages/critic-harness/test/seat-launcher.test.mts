@@ -2546,6 +2546,19 @@ void test("launches a pinned seat and isolates credential and route failures", {
     assert.ok(stopped.status === "no_output", stopped.status);
     assert.deepEqual([stopped.reason, stopped.timedOut], ["Seat stopped", undefined]);
   });
+  await context.test("a seat whose own failed preparation stopped the round keeps its reason", async () => {
+    const round = new AbortController();
+    // Stops the round on its own failure, as the panel's preparation gate does.
+    const failing: SeatProcessGate = async <TResult,>(start: (record: (pid: number | undefined) => void) => TResult): Promise<Awaited<TResult>> => {
+      try { return await start(() => undefined); }
+      catch (error) { round.abort(new Error("Seat preparation failed", { cause: error })); throw error; }
+    };
+    const own = await launchReviewSeat({ ...options, baseRef: "no-such-base", input: { focus: "Review" }, preparationGate: failing,
+      signal: round.signal });
+    assert.equal(round.signal.aborted, true);
+    assert.ok(own.status === "config_error", own.status);
+    assert.notEqual(own.reason, "Seat stopped");
+  });
 });
 
 void test("returns read-only tool results and keeps the seat running after refusals", { skip: unsupportedCredentialPlatform }, async (context) => {
