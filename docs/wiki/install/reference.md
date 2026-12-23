@@ -399,7 +399,7 @@ Downgrade the members before the host. A newer connector may not connect to an o
 
 On a member, run the installer and name the older release. It moves back the services, the `cairn` command, and the registrations of the agents in your saved answers.
 
-1. Find the older release's SHA. Each installed release is a `cairn-<SHA>` folder in `.local/share/cairn/tools/releases` under your home folder on macOS, or `%LOCALAPPDATA%\Cairn\tools\releases` on Windows. Sort them by date: the newest is the release you are leaving, and the one before it is the older release.
+1. Take the SHA you noted from `cairn --version` before the update. If you did not note it, choose from the `cairn-<SHA>` folders in `.local/share/cairn/tools/releases` under your home folder on macOS, or `%LOCALAPPDATA%\Cairn\tools\releases` on Windows. A folder can also belong to an update that never finished, so choose a release you know worked.
 2. From your installer bundle folder, run one of these. Any newer bundle works, with no download while the older release's folder is on the machine. If you have no bundle, get one from the [downloads page](#bootstrap-downloads).
 
    macOS:
@@ -415,8 +415,8 @@ On a member, run the installer and name the older release. It moves back the ser
    ```
 
 3. Confirm your saved answers. If it stops because herdr would restart, which ends its panes, run the same command again with `--restart-herdr` added, once your agents can stop.
-4. If it stops with `Cannot validate installed config.`, copy the backup from before the update over `config.json`, then run the same command again. Both are in `.config/cairn` under your home folder. The backup is named `config.json.<UTC time>.<id>.member-backup`. If the update saved several, take its earliest.
-5. The installer ends with `Setup complete.` In a new terminal, `cairn --version` then shows the older release's SHA.
+4. If it stops with `Cannot validate installed config.`, copy the backup from before the update over `config.json`, then run the same command again. Both are in the `cairn` folder in `.config` under your home folder, or `XDG_CONFIG_HOME/cairn` if you set it. The backup is named `config.json.<UTC time>.<id>.member-backup`. If the update saved several, take its earliest.
+5. The installer prints `Setup complete.` In a new terminal, `cairn --version` then shows the older release's SHA.
 
 Config backups hold the same secrets as the config. Uninstall removes them.
 
