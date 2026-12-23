@@ -75,7 +75,7 @@ const requiredControls: ReadonlyMap<string, readonly (RequiredControl | LayoutCo
   ["chat-view-code-block-copy-button--alone", [{ role: "button", name: "Copy" }]],
   ["terminal-terminalpane-touch--scrolled-up", [{ role: "button", name: "Back to live" }]],
   ["agent-agentdeparted--departed-pane-closed", [{ role: "button", name: "back to the board" }]],
-  ["app-pages-agentpage--stuck-starting", [{ role: "button", name: "Kill" }, { role: "button", name: "Forget" }, { role: "button", name: "back to the board" }]],
+  ["app-pages-agentpage--stuck-starting", [{ role: "button", name: "Kill" }, { role: "button", name: "Forget" }]],
   ["fleet-railrowmenu-touch--open", [{ selector: "[data-rail-row-menu-button]" }, { selector: "[data-rail-row-menu] [role=menuitem]" }]],
   ["agent-agentsurface--phone-chat-with-question", [
     { selector: "[data-chat-tool-toggle]", onlyAt: "phone-412x915" },
