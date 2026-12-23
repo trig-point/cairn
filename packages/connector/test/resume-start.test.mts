@@ -197,7 +197,12 @@ async function world(t: test.TestContext, options: Readonly<{
 }> = {}) {
   let nowMs = 0;
   const directory = await mkdtemp(join(await realpath(tmpdir()), "cairn-resume-start-"));
-  t.after(async () => await rm(directory, { recursive: true, force: true }));
+  const stores: StartAttempts[] = [];
+  // Windows cannot remove a folder that holds an open SQLite file, so the stores close first.
+  t.after(async () => {
+    for (const store of stores) store.close();
+    await rm(directory, { recursive: true, force: true });
+  });
   const rosterPath = join(directory, "dispatch-roster.json");
   const path = resolveAgentIdentitiesPath(rosterPath);
   const log: string[] = [];
@@ -283,8 +288,10 @@ async function world(t: test.TestContext, options: Readonly<{
     windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true), writePrivateFile: () => Promise.resolve(true) },
   });
   const attempts = options.startAttempts === true ? new StartAttempts(join(directory, "starts"), NODE_ID) : undefined;
-  if (attempts !== undefined) daemon.workspaceId = "work";
-  t.after(() => attempts?.close());
+  if (attempts !== undefined) {
+    daemon.workspaceId = "work";
+    stores.push(attempts);
+  }
   const unrouted = attempts === undefined ? undefined : new UnroutedGemini({
     attempts, coverage: () => ({ served: true, baseUrl: "http://127.0.0.1:18470" }), daemonIdentity: () => "socketIdentity" in options ? options.socketIdentity : "daemon-a",
     read: async (method, params, type) => await daemon.request(NODE_ID, method, params, type),
