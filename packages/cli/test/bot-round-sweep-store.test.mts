@@ -90,17 +90,33 @@ void test('a failed repository read is asked once and fails every pull request o
   for (const number of [7, 8]) await assert.rejects(store.prior({...target, number}), /review_query: review history unavailable \(data-host-unavailable\)/);
   assert.equal(requests, 1);
 });
-void test('a busy refusal is tried once more and then fails with its reason', async () => {
-  const busy = [{kind: 'local-unavailable', reason: 'busy'}, answer({code: 'STORE_ERROR', message: 'Review history lock is busy'}, true)];
+void test('a busy refusal is retried after each wait and then fails with its reason', async () => {
+  const busy = [{kind: 'local-unavailable', reason: 'busy'}, answer({code: 'STORE_ERROR', message: 'Review history lock is busy'}, true),
+    answer({code: 'STORE_BUSY', message: 'Writer is held'}, true)];
   for (const refusal of busy) {
+    const waits: number[] = [];
+    const wait = async (milliseconds: number) => { waits.push(milliseconds); };
     const replies = [refusal, answer([])];
-    assert.deepEqual(await routeCall(paths, (async () => replies.shift()) as never)('review_query', {}), []);
+    assert.deepEqual(await routeCall(paths, (async () => replies.shift()) as never, wait)('review_query', {}), []);
+    assert.deepEqual(waits.splice(0), [500]);
     let requests = 0;
-    await assert.rejects(routeCall(paths, (async () => { requests++; return refusal; }) as never)('review_query', {}), /review_query: .*busy/);
-    assert.equal(requests, 2);
+    await assert.rejects(routeCall(paths, (async () => { requests++; return refusal; }) as never, wait)('review_query', {}), /review_query: .*(busy|BUSY)/);
+    assert.equal(requests, 3);
+    assert.deepEqual(waits, [500, 1000]);
   }
+});
+void test('a refusal that only mentions the word busy is not retried', async () => {
+  let requests = 0;
+  const call = routeCall(paths, (async () => { requests++; return answer({code: 'AMBIGUOUS_REPO', message: 'owner/busy is ambiguous'}, true); }) as never);
+  await assert.rejects(call('review_query', {}), /owner\/busy is ambiguous/);
+  assert.equal(requests, 1);
 });
 void test('a local refusal names what the connector knows', async () => {
   const call = routeCall(paths, (async () => ({kind: 'local-unavailable', reason: 'stopped'})) as never);
   await assert.rejects(call('review_query', {}), /review_query: review history local-unavailable \(stopped\)/);
+});
+void test('pages keep the shrunken size while each timestamp read starts at the full size', async () => {
+  const {stored, asked, store} = history([3, 2, 1], 1);
+  assert.deepEqual([...await store.prior(target)].sort(), stored.map(row => row.seat));
+  assert.deepEqual(asked.map(args => args.limit), [100, 50, 25, 12, 6, 3, 1, 100, 1, 100, 1, 100, 1]);
 });
