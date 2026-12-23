@@ -130,21 +130,12 @@ export class TurnCompletions {
     if (!samePersisted(before, persisted(agent))) machine.dirty.add(key);
   }
 
-  /**
-   * Applies one authoritative list and returns the keys whose turn finished; only a complete list forgets unlisted agents.
-   * Changes are committed to the checkpoint before this returns.
-   */
+  /** Returns the keys whose turn finished. Only a complete list forgets unlisted agents; changes are committed before this returns. */
   public list(nodeId: string, generation: number | undefined, rows: readonly TurnRow[], complete: boolean, context: ListContext = {}): ListedCompletions {
     const live = (context.subscribed ?? true) && !this.frozen;
     const machine = this.machineAt(nodeId, generation);
-    // Older checkpoints are keyed by session alone; the first row listing that session takes its record.
     const listed = new Set(rows.map(row => row.key));
-    for (const row of rows) for (const [savedKey, agent] of savedRows(machine, row, listed)) {
-      if (savedKey !== row.sessionKey) continue;
-      machine.agents.set(row.key, agent).delete(savedKey);
-      machine.deleted.add(savedKey);
-      machine.dirty.add(row.key);
-    }
+    takeOver(machine, rows, listed);
     const sequenceEvidence = rows.some(row => row.completionSeq !== undefined);
     // Age is checked on every list that compares restored rows, so neither an earlier list with no completion_seq nor
     // a sibling compared earlier can vouch for a row that waited past the limit.
@@ -319,6 +310,15 @@ function savedRows(machine: MachineTurns, { key, sessionKey }: TurnRow, listed: 
   if (own !== undefined) return own.restored ? [[key, own]] : [];
   const otherTerminal = `${JSON.stringify([sessionKey]).slice(0, -1)},`;
   return [...machine.agents].filter(([savedKey, agent]) => agent.restored && !listed.has(savedKey) && (savedKey === sessionKey || savedKey.startsWith(otherTerminal)));
+}
+
+/** Older checkpoints are keyed by session alone; the first row listing that session takes its record. */
+function takeOver(machine: MachineTurns, rows: readonly TurnRow[], listed: ReadonlySet<string>): void {
+  for (const row of rows) for (const [savedKey, agent] of savedRows(machine, row, listed)) if (savedKey === row.sessionKey) {
+    machine.agents.set(row.key, agent).delete(savedKey);
+    machine.deleted.add(savedKey);
+    machine.dirty.add(row.key);
+  }
 }
 
 /** Deletes agents a complete list omits; restored rows are deleted only when `pruneRestored` is true. */
