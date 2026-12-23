@@ -1,6 +1,7 @@
 import {
   fleetParentRefFromWire,
   resolveFleetParentRef,
+  waitingOnRun,
   walkFleetGroupingParent,
   type AgentStateMessage,
   type FleetGroupableAgent,
@@ -127,7 +128,7 @@ export function claimsFromRoster(roster: readonly AttributedAgentStateMessage[],
     const issue = issueOf(ticket.key);
     const lane = agentRef(nodeId, message);
     if (issue === undefined || !usable(lane)) return [];
-    return [{ lane, orchestrator: orchestratorOf(agents, agents[index]!), connectionId: issue.connectionId, ticketKey: ticket.key, live: true, startedAt: null, rowState: rowStateOf(message.state) }];
+    return [{ lane, orchestrator: orchestratorOf(agents, agents[index]!), connectionId: issue.connectionId, ticketKey: ticket.key, live: true, startedAt: null, rowState: rowStateOf(message) }];
   });
 }
 
@@ -151,7 +152,8 @@ function orchestratorOf(agents: readonly Candidate[], lane: Candidate): AgentRef
 }
 
 /** A lane asking a question needs the operator, even when it asks its orchestrator; blocked and starting stay unknown. */
-function rowStateOf(state: AgentStateMessage["state"]): RowState {
+function rowStateOf({ state, activeRun }: AgentStateMessage): RowState {
+  if (waitingOnRun(state === "waiting", activeRun) !== undefined) return "waiting-on-run";
   switch (state) {
     case "question": return "needs-you";
     case "running": return "working";

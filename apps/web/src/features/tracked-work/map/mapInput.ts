@@ -27,6 +27,7 @@ export function mapInputOf(detail: ProjectDetail, freeLanes?: FreeLanes): MapInp
         ...(splitting && task.part !== undefined ? { part: task.part } : {}),
         state: task.state,
         ...(task.warning === undefined ? {} : { warning: task.warning }),
+        ...(task.waitsFor === undefined ? {} : { waitsFor: task.waitsFor }),
         section: { id: String(task.section), label: title === undefined ? MAP_STYLE.untitledSection(task.section) : `${task.section}. ${title}` },
       };
     }),

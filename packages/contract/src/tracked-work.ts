@@ -43,6 +43,8 @@ export const KEEL_TASK_TEXT_MAX = 8000;
 /** A task's title is the start of its text up to this length, so the page sends each row's full text once. */
 export const KEEL_TASK_TITLE_CUT = 160;
 export const KEEL_SECTION_TITLE_MAX = 500;
+/** The longest text a keel task gives for the outside event it waits for. */
+export const KEEL_WAITS_FOR_MAX = 200;
 /** A Linear issue key, as a keel task names its ticket. */
 export const KEEL_TICKET_KEY = /^[A-Z][A-Z0-9]*-\d+$/u;
 /** A ticket key as typed, trimmed and uppercased once; undefined when it is not a Linear issue key. */
@@ -253,6 +255,8 @@ const keelSnapshotSchema = zod.object({
     noPr: zod.enum(["OPS", "SPIKE"]).nullable(),
     dependsOn: zod.array(keelTaskNumber),
     complexity: ticketClassSchema.nullable(),
+    /** The outside event the task waits for; absent when unset. */
+    waitsFor: label(KEEL_WAITS_FOR_MAX).optional(),
   }).strict()),
 }).strict();
 

@@ -4,7 +4,7 @@ import { agentKey, type AuthoritativeList, type FeedConsumer, type ListedLane, t
 import type { NoticeTarget, QueuedReport, ReportOutcome, ReportPrompts } from "./report-prompts.ts";
 
 type Options = Readonly<{
-  feed: Pick<FeedConsumer, "onAuthoritativeList" | "onRosterComplete" | "getRoster" | "absenceProvenFor">;
+  feed: Pick<FeedConsumer, "onAuthoritativeList" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "subscribe" | "locateOccurrence">;
   reports: Pick<ReportPrompts, "onReportAttempts" | "submitNotice">;
   now?: (() => Date) | undefined;
   timer?: FenceReadinessTimer | undefined;
@@ -16,6 +16,10 @@ export const REPEAT_NOTICE_MS = 10 * 60_000;
 export const SHELL_HOLD_MS = 10 * 60_000;
 /** The longest a notice waits for the parent's machine to report a complete roster. */
 export const PARENT_WAIT_MS = 5 * 60_000;
+/** How long a lane stays blocked before its parent hears of it: a prompt that is answered at once pages nobody. */
+const PROMPT_WAIT_MS = 3_000;
+/** The wait before a prompt notice that was surely not written is sent again. */
+const PROMPT_RETRY_MS = 30_000;
 /** Lists showing busy or unread before a shell hold gives up waiting for a clear answer. */
 const UNDECIDED_LISTS = 3;
 
@@ -52,6 +56,8 @@ type Hold = {
   cancel: () => void;
 };
 type Cap = { parent: string | undefined; pending: boolean; windowEnd: number | undefined; suppressed: number; latestAt: Date | undefined; cancel: (() => void) | undefined };
+/** One stretch of `blocked`; a receipt changes only the block that sent its notice. */
+type Block = { since: number; told: string | undefined; sentAt: number; refused: boolean };
 type LaneState = {
   readonly key: string;
   readonly nodeId: string;
@@ -63,6 +69,7 @@ type LaneState = {
   lastReport: { id: string; at: Date; before: Date | undefined } | undefined;
   hold: Hold | undefined;
   cap: Cap;
+  blocked: Block | undefined;
 };
 type Parent = { kind: "none" } | { kind: "wait" } | { kind: "found"; target: NoticeTarget };
 
@@ -70,6 +77,9 @@ type Parent = { kind: "none" } | { kind: "wait" } | { kind: "found"; target: Not
  * Tells an orchestrator when its lane finishes a turn that sent it no report. Turns come from the
  * feed's authoritative lists; reports count from the moment they are queued. A sidecar restart
  * mid-turn loses the queued-report mark, so that turn may get a notice despite its report.
+ *
+ * It also tells the parent when its lane waits at a prompt. A sidecar restart can repeat that notice.
+ * A prompt that replaces another one while the machine's view was lost sends no second notice.
  *
  * Everything here is runtime-only. The feed's turn checkpoint finds a turn that finished while the
  * sidecar was down, and its notice is timestamped when the first list after the restart showed it and does
@@ -105,6 +115,9 @@ export class LaneFinishedNotices {
     this.unsubscribe = [
       options.feed.onAuthoritativeList(list => this.listed(list)),
       options.feed.onRosterComplete(nodeId => this.rosterCompleted(nodeId)),
+      options.feed.subscribe(({ nodeId, message }) => {
+        if (message.type !== "agent.feed.status" && message.type !== "agent.gone") this.statusShown(nodeId, message.occurrenceId);
+      }),
       options.reports.onReportAttempts({ queued: report => this.queued(report), settled: (id, outcome, closing) => this.settled(id, outcome, closing) }),
     ];
   }
@@ -127,9 +140,34 @@ export class LaneFinishedNotices {
       if (turn.status === "working" || turn.status === "blocked") Object.assign(state.cap, { suppressed: 0, latestAt: undefined });
       if (state.hold?.waiting === "shell" && !turn.completed) this.observeShell(state, state.hold, turn);
       if (turn.completed && turn.lane.role === "lane") this.completed(state, turn, at);
+      this.observeBlock(state, turn, at.getTime());
     }
     // A partial successor list omits agents that are still running; only a list that proves absence prunes.
     if (complete) for (const state of [...this.lanes.values()]) if (state.nodeId === nodeId && !listed.has(state.agent)) this.drop(state);
+  }
+
+  private statusShown(nodeId: string, occurrenceId: string): void {
+    const located = this.options.feed.locateOccurrence(nodeId, occurrenceId);
+    const status = located?.agentStatus;
+    if (status !== "working" && status !== "idle" && status !== "done") return;
+    const state = this.lanes.get(key(nodeId, agentKey({ sessionId: located?.sessionId, occurrenceId })));
+    if (state !== undefined) state.blocked = undefined;
+  }
+
+  private observeBlock(state: LaneState, { status, lane }: ListedTurn, at: number): void {
+    if (status === "working" || status === "idle" || status === "done") state.blocked = undefined;
+    if (status !== "blocked" || lane.sessionId == null) return;
+    const block = state.blocked ??= { since: at, told: undefined, sentAt: at, refused: false };
+    if (at - block.since < PROMPT_WAIT_MS) return;
+    const parent = this.parentOf(lane);
+    if (parent.kind !== "found") return;
+    const told = targetKey(parent.target);
+    if (block.told === told && !(block.refused && at - block.sentAt >= PROMPT_RETRY_MS)) return;
+    // Recorded first: a refusal can settle inside the call.
+    Object.assign(block, { told, sentAt: at, refused: false });
+    this.options.reports.submitNotice(parent.target,
+      `Automated notice: lane ${this.nameOf(state)} on ${state.nodeId} was waiting at a prompt at ${easternStamp(new Date(block.since), this.now())}. Read its screen.`,
+      { written: () => undefined, settled: outcome => { if (outcome === "not-written" && block.told === told) block.refused = true; } });
   }
 
   private completed(state: LaneState, listed: ListedTurn, at: Date): void {
@@ -262,7 +300,8 @@ export class LaneFinishedNotices {
         cap.windowEnd = this.now().getTime() + REPEAT_NOTICE_MS;
         cap.cancel = this.timer(() => this.closeWindow(state, cap), REPEAT_NOTICE_MS);
       },
-      settled: written => {
+      settled: outcome => {
+        const written = outcome === "written";
         cap.pending = false;
         // A refused notice closes the window early only toward the same parent; otherwise the count waits for the next notice.
         if (!written && cap.suppressed > 0 && this.capHolds(state, cap) && this.capParent(state, cap) !== undefined) this.closeWindow(state, cap);
@@ -343,7 +382,7 @@ export class LaneFinishedNotices {
     const stateKey = key(nodeId, agent);
     let state = this.lanes.get(stateKey);
     if (state === undefined) {
-      state = { key: stateKey, nodeId, agent, lane: undefined, open: new Map(), marks: new Map(), lastReport: undefined, hold: undefined,
+      state = { key: stateKey, nodeId, agent, lane: undefined, open: new Map(), marks: new Map(), lastReport: undefined, hold: undefined, blocked: undefined,
         cap: { parent: undefined, pending: false, windowEnd: undefined, suppressed: 0, latestAt: undefined, cancel: undefined } };
       this.lanes.set(stateKey, state);
     }

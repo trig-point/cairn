@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { planKeelTasks, readKeel, readReclassifiedComment } from "../src/keel.ts";
-import { KEEL_TASK_TEXT_MAX, KEEL_TASK_TITLE_CUT } from "../src/tracked-work.ts";
+import { KEEL_TASK_TEXT_MAX, KEEL_TASK_TITLE_CUT, KEEL_WAITS_FOR_MAX } from "../src/tracked-work.ts";
 
 const entry = (task: string, fields: Record<string, unknown> = {}): Record<string, unknown> =>
   ({ task, ticket: null, noPr: null, dependsOn: [], complexity: null, gate: null, ...fields });
@@ -212,6 +212,25 @@ await test("an unknown task field names its own line, not its task's", () => {
   const block = prettyBlock.replace(/("dependsOn": \[\n\s+"1\.1"\n\s+\],)/u, '$1\n      "depends": [],');
   const { found, expected } = rejectAt(block, '"depends": [],');
   assert.deepEqual(found, { reason: "invalid-block", line: expected });
+});
+
+await test("CAI-6069: waitsFor is one trimmed line of up to 200 characters, null or a missing field is no wait, and anything else refuses the file", () => {
+  const read = (waitsFor?: unknown) => readKeel(fileOf(rows, [tasks[0], entry("1.2", { waitsFor })]), null);
+  assert.equal(KEEL_WAITS_FOR_MAX, 200);
+  for (const [given, kept] of [["  three green nights  ", "three green nights"], [` ${"x".repeat(200)} `, "x".repeat(200)]] as const) {
+    const result = read(given);
+    assert.ok(result.status === "read", given);
+    assert.deepEqual([result.tasks[1]!.waitsFor, result.plan.ready], [kept, ["1.1"]]);
+  }
+  for (const given of [null, undefined]) {
+    const result = read(given);
+    assert.ok(result.status === "read" && !("waitsFor" in result.tasks[1]!), String(given));
+  }
+  for (const given of ["x".repeat(201), "", "   ", "one\ntwo", "one\r", 3, ["one"], false]) {
+    const result = read(given);
+    assert.ok(result.status === "rejected", JSON.stringify(given));
+    assert.deepEqual([result.reason, result.task], ["invalid-block", "1.2"], JSON.stringify(given));
+  }
 });
 
 await test("CAI-5426: stored tasks plan the same as a fresh read, and a later membership re-plans them without the file", () => {

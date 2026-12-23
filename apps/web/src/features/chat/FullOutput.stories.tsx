@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useMemo } from "react";
 import { expect, userEvent, within } from "storybook/test";
 
-import { ChatPanel } from "./ChatView.tsx";
+import { ChatPanel } from "./AgentChat.tsx";
 import { FullOutputScopeProvider } from "./FullOutput.tsx";
 import type { FullOutputAvailability } from "./fullOutput.ts";
 import type { TranscriptItem } from "./merge.ts";
