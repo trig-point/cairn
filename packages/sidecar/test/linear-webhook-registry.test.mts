@@ -15,7 +15,7 @@ function registryOn(answer: { read: () => Promise<string | undefined> }, connect
   const retries: { delayMs: number; run: () => void }[] = [];
   let loads = 0;
   const registry = new LinearWebhookRegistry({
-    vault: { label: "Linear webhook", read: () => answer.read(), takeWriteLock: () => Promise.resolve(undefined), write: () => Promise.resolve() },
+    vault: { label: "Linear webhook", read: () => answer.read(), takeWriteLock: () => Promise.resolve({ release: () => {} }), write: (value) => { answer.read = () => Promise.resolve(value); return Promise.resolve(); } },
     retryMs: 60_000, diagnostics: (message) => messages.push(String(message)), onLoaded: () => { loads += 1; },
     schedule: (delayMs, run) => { retries.push({ delayMs, run }); return () => void retries.splice(0); },
   }, connections);
@@ -85,4 +85,22 @@ void test("a connection is paused only on Linear's own answer: a failed read or 
   late.resolve(off);
   await Promise.all([reading, forgotten]);
   assert.deepEqual(registry.paused(), [], "an answer that arrives after the connection was held changes nothing");
+});
+
+void test("a webhook being created is not read, and a save that finds the vault gone writes one line and keeps the rows it holds", async () => {
+  const [stored, added] = [row("config-ws"), row("other-ws")];
+  const answer: { read: () => Promise<string | undefined> } = holding([stored]);
+  const { registry, messages } = registryOn(answer, { connections: [{ connectionId: "config-work", workspace: "config-ws" }], organizations: new Map() });
+  registry.load();
+  await flush();
+  const asked: string[] = [];
+  const read = () => registry.read("config-work", { readWebhook: (webhookId) => { asked.push(webhookId); return Promise.resolve({ kind: "read", paused: false }); } }, new AbortController().signal);
+  await registry.creating(stored.webhookId, read);
+  assert.deepEqual([asked, registry.state("config-work")], [[], "unknown"]);
+  await read();
+  assert.deepEqual([asked, registry.state("config-work")], [[stored.webhookId], "on"]);
+  answer.read = () => Promise.resolve(undefined);
+  assert.equal(await registry.save((rows) => [...rows, added]), undefined);
+  assert.equal(await registry.save((rows) => rows), undefined);
+  assert.deepEqual([messages, JSON.parse((await answer.read())!)], [["The stored Linear webhooks were missing and are saved again."], [stored, added]]);
 });
