@@ -32,7 +32,7 @@ import { installHome, markInstallReceipt, receiptSite, newFolderRecords, recordI
 import { parseSetupAnswers, requireSetup, retainGatewayClientPorts, setupObject, SetupInputError, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
 import { createSetupHandoffs, desktopPasteFiles, HumanStepRequired } from "./setup-handoffs.ts";
 import { SetupCancelled, SetupStepFailed, setupCommandName } from "./setup-types.ts";
-import { followInstalledGemini, readSavedSetupAnswers, readSetupDocument, setupAnswersStep } from "./setup-answers.ts";
+import { followInstalledGemini, hasInstalledGateway, readSavedSetupAnswers, readSetupDocument, setupAnswersStep } from "./setup-answers.ts";
 import { decodeSetupJoin, hostSetupDestination, printedHostDestination, retainMemberRepository, setupJoinCommand, setupJoinPrinter } from "./setup-join.ts";
 import { askAddedGatewayAnswers, askMachineName, askSetupQuestions, askYesNo, setupSummary, type SetupPrompt, type SetupCloudflareQuestions } from "./setup-questions.ts";
 import type { ToolClock } from "./herdr-signing/mac-tools.ts";
@@ -142,9 +142,9 @@ async function selectAnswers(file: string | undefined, previous: SetupAnswers | 
   return { answers: initial === undefined && previous !== undefined ? previous
     : await askSetupQuestions(prompt, options.print, options.nodeId ?? hostname().split(".")[0]!, signal, joined, previous, initial, cloudflare, options.skipScheduledReviews === true), confirmed: false };
 }
-function printSetupConfirmationSummary(answers: SetupAnswers, previous: SetupAnswers | undefined, machineName: string | undefined, options: SetupCommandOptions): void {
+function printSetupConfirmationSummary(answers: SetupAnswers, previous: SetupAnswers | undefined, machineName: string | undefined, options: SetupCommandOptions, gatewayInstalled: boolean): void {
   for (const line of setupSummary(answers, machineName, options.skipScheduledReviews !== true)) options.print(line);
-  if (previous?.role === "host" && answers.role === "host" && previous.destination.modelGatewayMachine === null && answers.destination.modelGatewayMachine !== null) options.print("Adding a gateway can't be undone.");
+  if (!gatewayInstalled && previous?.role === "host" && answers.role === "host" && previous.destination.modelGatewayMachine === null && answers.destination.modelGatewayMachine !== null) options.print("Adding a gateway can't be undone.");
 }
 async function confirmSetupAnswers(values: SetupValues, previous: SetupAnswers | undefined, joined: SetupDestination | undefined, options: SetupCommandOptions, prompt: SetupPrompt, signal: AbortSignal, cloudflare: SetupCloudflareQuestions | undefined): Promise<{ answers: SetupAnswers; confirmed: boolean; machineName: string | undefined } | undefined> {
   const selected = await selectAnswers(values.answers, previous, joined, options, prompt, signal, cloudflare);
@@ -164,8 +164,8 @@ async function confirmSetupAnswers(values: SetupValues, previous: SetupAnswers |
   catch { options.print("Cannot read machine name."); }
   for (;;) {
     if (askName) machineName = await askMachineName(prompt, options.print, signal, answers.nodeId, machineName);
-    answers = await followInstalledGemini(applyGatewayPortFlags(answers, values), options.environment, values.answers !== undefined);
-    printSetupConfirmationSummary(answers, previous, savedName ?? machineName, options);
+    answers = applyGatewayPortFlags(await followInstalledGemini(answers, options.environment, values.answers !== undefined), values);
+    printSetupConfirmationSummary(answers, previous, savedName ?? machineName, options, await hasInstalledGateway(options.environment));
     if (values.answers !== undefined) break;
     confirmed = await askYesNo(prompt, `Continue with host ${answers.destination.hostNodeId}?`, false, signal);
     if (confirmed) break;

@@ -5,6 +5,8 @@ import type { FleetModelGateway } from "./admission-probe.ts";
 import { validModelGatewayRecord, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { SetupCheck } from "./setup-types.ts";
 
+export const GATEWAY_KINDS_DIFFER = "Gateway agent kinds differ from setup answers.";
+
 export interface SetupGatewaySelection {
   readonly nodeId: string;
   readonly balancers: readonly ModelBalancerId[];
@@ -58,7 +60,7 @@ export async function checkLocalSetupGateway(inputs: {
   if (!validModelGatewayRecord(inputs.record)) return { state: "unknown", reason: "Cannot read the gateway install record." };
   const record = inputs.record;
   if (record.balancers === undefined) return { state: "unknown", reason: "Gateway agent kinds are not recorded." };
-  if (!sameBalancers(inputs.selection.balancers, record.balancers)) return { state: "conflicting", reason: "Gateway agent kinds differ from setup answers." };
+  if (!sameBalancers(inputs.selection.balancers, record.balancers)) return { state: "conflicting", reason: GATEWAY_KINDS_DIFFER };
   return checkSelectedBalancers(inputs.selection, (balancer, signal) => inputs.inspect(record, balancer, signal), inputs.signal);
 }
 

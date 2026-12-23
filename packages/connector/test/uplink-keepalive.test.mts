@@ -600,7 +600,7 @@ void test("gateway heartbeat probes only after the current gateway acknowledgeme
     const socket = await peer.awaitConnection();
     assert.ok(await until(() => peer.received.some(frame => parseConnectorFrame(frame).type === "connector.hello")));
     const hello = peer.received.map(frame => parseConnectorFrame(frame)).find(frame => frame.type === "connector.hello");
-    assert.equal(hello?.geminiGateway, true);
+    assert.equal(hello?.type === "connector.hello" && hello.geminiKind, true);
     const ack = (modelGateway: NonNullable<ConnectorHelloAckFrame["modelGateway"]>) => socket.send(serializeFrame({
       type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0, modelGateway,
     }));

@@ -1847,9 +1847,9 @@ export class FleetConnector {
     return legacy === undefined ? {} : { launchModels: legacy };
   }
 
-  private advertisedGeminiHello(control: boolean): { geminiKind?: true; geminiGateway?: true } {
+  private advertisedGeminiHello(control: boolean): { geminiKind?: true } {
     if (!control) return {};
-    return { geminiKind: true, geminiGateway: true };
+    return { geminiKind: true };
   }
 
   private managedStartHello(control: boolean, supported: boolean) {
