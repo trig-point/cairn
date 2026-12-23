@@ -230,7 +230,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
 - [ ] 4.45 OPS (no PR): Gemini is turned on in the live gateway, and Claude and Codex keep running (CAI-6750)
 
-  Needs the operator's yes at that time. Starts after 4.39, 4.44 and 4.47, on a build that has all three. The Claude and Codex containers keep their IDs and start times. Rollback: take Gemini out of the gateway kinds.
+  Needs the operator's yes at that time. Starts after 4.39, 4.44 and 4.47, on a build that has all three. The question names the balancer's two network calls of its own at every start (design decision 7). The Claude and Codex containers keep their IDs and start times. Rollback: take Gemini out of the gateway kinds.
 
 - [ ] 4.46 When Cairn cannot read a balancer, the key status says that a removed machine's key was not checked (CAI-6755)
 
@@ -412,7 +412,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
   An optional service on the machine that has yo. agent-config drops its copy afterwards (CAI-6624).
 
-- [ ] 9.3 Later: a Codex lane can use a company endpoint through codex-lb (CAI-4155)
+- [ ] 9.3 Later: a Codex lane can use a company endpoint (CAI-4155)
 
   No lane reaches an endpoint of 9.4 yet: the connector's Gemini port lets only Gemini model paths through. The operator decides whether Codex lanes get a way to 9.4's endpoints or use codex-lb's own list, and how a lane chooses one. Other kinds of lanes are not planned.
 
@@ -422,7 +422,7 @@ Paid API keys for Claude and OpenAI wait for the operator's decision. The Gemini
 
 - [ ] 9.5 Settings lists these endpoints, and the operator renames, turns off and removes one there (CAI-6766)
 
-  Uses the operator action path from 7.2, which carries no key. For a new endpoint or a new key, Settings shows the 9.4 command; typing a key there waits for the secrets design. Shows an endpoint whose key was refused. The director gets the same through an MCP tool.
+  Uses the operator action path from 7.2, which carries no key. For a new endpoint or a new key, Settings shows the 9.4 command; typing a key there waits for the secrets design. Shows an endpoint whose key was refused: the balancer locks a key for 30 minutes after a 401, and a new key clears the lock. The director gets the same through an MCP tool.
 
 ## Tasks that left the plan
 

@@ -13,6 +13,7 @@ This is the full design. "Not scheduled" below names the parts that nobody build
 - For keyed routes other than Gemini, the gateway owner accepts encrypted key writes from Settings and authorizes each request for its lane or enrolled caller. Key replacement or removal closes connections using the previous generation.
 - Add CLIProxyAPI v8.1.23 as the third balancer for Gemini and Antigravity CLI (`agy`), following codex-lb's install pattern. It authenticates members with machine keys and keeps its production pool of upstream Gemini API keys in its own named Docker volume. Turning it on in the live gateway is a separate operator step.
 - Once the Gemini balancer is finished, use the Claude and Codex rows to list, add, remove and re-login accounts in TeamClaude and codex-lb. The balancers own their accounts. Muse keeps one active account. Gemini pool keys are managed through CLIProxyAPI's gateway-local management API.
+- Store other OpenAI-compatible endpoints in the Gemini balancer. A command on the gateway machine adds one with its key. Settings lists, renames, turns off and removes them.
 
 ## Capabilities
 
@@ -35,4 +36,4 @@ Paid API keys for Claude and OpenAI through a key store, request grants and a fo
 
 ## Out of scope
 
-Review-seat endpoint selection and balancer grants from #2511 groups 1 and 2 are outside this change. Other endpoints go into the Gemini balancer (design decision 7). Subscription review seats keep their current routes. Review seats and tools using the owner-managed keyed gateway need individual enrollment. A unified encrypted secrets store, including any future Settings key writes for Gemini and other endpoints, or per-request grants, needs a separate design.
+Review-seat endpoint selection and balancer grants from #2511 groups 1 and 2 are outside this change. Subscription review seats keep their current routes. Review seats and tools using the owner-managed keyed gateway need individual enrollment. A unified encrypted secrets store, including any future Settings key writes for Gemini and other endpoints, or per-request grants, needs a separate design.
