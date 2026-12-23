@@ -193,7 +193,7 @@ export const LANE_READ_WINDOW_MS = 10_000;
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
   options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void }> = {},
-): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove"> {
+): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
   const laneSpends: { finishedAt: number; cost: number }[] = [];
@@ -214,6 +214,9 @@ export function createTrackedWorkDispositions(
     } },
     "tracked-work.remove": { kind: "handler", handle({ requestId, itemId }, context) {
       context.send(remove(requestId, itemId, context));
+    } },
+    "tracked-work.orchestrator.set": { kind: "handler", handle({ requestId, itemId, name }, context) {
+      context.send(setOrchestrator(requestId, itemId, name, context));
     } },
   };
 
@@ -246,13 +249,13 @@ export function createTrackedWorkDispositions(
     return laneSpends.reduce((spent, { cost }) => spent + cost, 0);
   }
 
-  /** The roster as of this read; a read that throws leaves Lanes and Assignments not set up rather than failing the page. */
-  function readFleet(): FleetReading {
+  /** The roster as of this read, or undefined when there is none or the read throws, so nothing takes it for an empty fleet. */
+  function readFleet(): FleetReading | undefined {
     try {
-      return options.fleet?.() ?? NO_FLEET;
+      return options.fleet?.();
     } catch (error) {
       diagnostics(`Tracked work fleet read failed: ${error instanceof Error ? error.message : String(error)}`);
-      return NO_FLEET;
+      return undefined;
     }
   }
 
@@ -287,11 +290,12 @@ export function createTrackedWorkDispositions(
   function readPage(requestId: string, requestJson: string, context: RouterHandlerContext, summary: boolean): Reply {
     return read(requestId, decodeTrackedWorkPageRequest(requestJson), context, (store, request: TrackedWorkPageRequest) => {
       const items = store.listItems().map((item) => ({ item, evidence: loadItemEvidence(store, item) }));
-      const fleet = readFleet();
+      const reading = readFleet();
+      const fleet = reading ?? NO_FLEET;
       const issueOf = ticketIndex(items);
       const asks = readAsks(context, issueOf);
       const input = {
-        request, evaluatedAt: now(), items, policyFor: access!.policyFor, neglectWindowMs, freeLanes: readFreeLanes(),
+        request, evaluatedAt: now(), items, fleet: reading, policyFor: access!.policyFor, neglectWindowMs, freeLanes: readFreeLanes(),
         claims: claimsFromRoster(fleet.roster, fleet.stamping, issueOf), fleetReporting: fleet.stamping.size > 0, notReporting: [...fleet.notReporting.values()], mergeReader: access!.mergeReader === true,
         lostAttempts: store.lostAttempts(),
         ...asks === undefined ? {} : { asks },
@@ -372,6 +376,25 @@ export function createTrackedWorkDispositions(
     } catch (error) {
       diagnostics(`Tracked work removal failed: ${error instanceof Error ? error.message : String(error)}`);
       return refuse(requestId, "internal", "Removal failed");
+    }
+  }
+
+  /** Operator-only like register: agents read the name, and none may change who leads a project. */
+  function setOrchestrator(requestId: string, itemId: string, name: string | null, context: RouterHandlerContext): Reply {
+    if (!isLiveOperator(context)) return refuse(requestId, "unauthorized", "Tracked work orchestrator denied");
+    const store = access?.store();
+    if (store === undefined) return unavailable(requestId, access);
+    try {
+      const result = store.setOrchestratorName(itemId, name);
+      switch (result.kind) {
+        case "saved": return { type: "tracked-work.orchestrator.saved", requestId, itemId };
+        case "not-found": return refuse(requestId, "not-found", "No tracked project has this ID", "itemId");
+        case "invalid": return refuse(requestId, "validation-failed", "Not an agent name", "name");
+        case "busy": return refuse(requestId, "operation-capacity-exhausted", "Busy, nothing saved. Try again.");
+      }
+    } catch (error) {
+      diagnostics(`Tracked work orchestrator write failed: ${error instanceof Error ? error.message : String(error)}`);
+      return refuse(requestId, "internal", "Orchestrator not saved");
     }
   }
 

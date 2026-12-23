@@ -26,6 +26,7 @@ export {
   type SliceReply,
   type TrackedWorkAccess,
   type TrackedWorkFailure,
+  type OrchestratorSave,
   type TrackedWorkReader,
   type TrackedWorkReading,
   type TrackedWorkRegisterOutcome,

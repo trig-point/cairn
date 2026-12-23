@@ -105,7 +105,7 @@
   },
   "apps/web/src/features/transport/tracked-work.ts": {
     "count": 4,
-    "reason": "sendCurrent: catch without a binding; readSlice: catch without a binding; register: catch without a binding; remove: catch without a binding."
+    "reason": "sendCurrent: catch without a binding; trySend: catch without a binding; readSlice: catch without a binding; register: catch without a binding."
   },
   "apps/web/src/features/transport/usage.ts": {
     "count": 1,

@@ -1,5 +1,5 @@
 import type { ExternalRef } from "@cairn/contract/tracked-work";
-import type { NotReportingReason, ProjectDetail, ProjectStatus, RailEntry, SummaryDetail, TrackedWorkPage, TrackedWorkSection } from "@cairn/contract/tracked-work-page";
+import type { NamedOrchestrator, NotReportingReason, ProjectDetail, ProjectStatus, RailEntry, SummaryDetail, TrackedWorkPage, TrackedWorkSection } from "@cairn/contract/tracked-work-page";
 import { formatEasternDate } from "../../shared/easternTime.ts";
 import { refKey } from "./issuesBottomModel.ts";
 import type { TrackedWorkRegisterOutcome } from "../transport/index.ts";
@@ -71,7 +71,14 @@ const NOT_REPORTING_TEXT = {
 /** The line for a machine that gave no lanes, chosen by its reason code and never by parsing a sentence. */
 export const notReportingText = (reason: NotReportingReason): string => NOT_REPORTING_TEXT[reason];
 
-export function orchestratorText(orchestrator: RailEntry["orchestrator"]): string {
+/** Why the named orchestrator is not shown with a machine; a running one shows its machine instead. */
+export const ORCHESTRATOR_STATE_TEXT = {
+  ambiguous: "More than one running", unknown: "Status unknown", "not-running": "Not running",
+} as const satisfies Readonly<Record<Exclude<NamedOrchestrator["state"], "running">, string>>;
+
+/** The stored name comes first, so a project never shows the lanes' guess while the operator has named someone. */
+export function orchestratorText({ namedOrchestrator: named, orchestrator }: Pick<RailEntry, "namedOrchestrator" | "orchestrator">): string {
+  if (named !== undefined && named.state !== "running") return `${named.name} · ${ORCHESTRATOR_STATE_TEXT[named.state]}`;
   return orchestrator === null ? "No orchestrator" : `${orchestrator.name} · ${orchestrator.node}`;
 }
 
