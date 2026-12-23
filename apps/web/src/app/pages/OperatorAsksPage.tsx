@@ -9,6 +9,8 @@ import { ASK_POLL_MILLISECONDS, askQueryKey, useAskList, useAskSession } from ".
 import { OperatorText } from "./OperatorText.tsx";
 import { LiveAgents } from "../LiveAgents.tsx";
 import { applyFeeds, dropUnreachable, useFleetSnapshot } from "../../features/fleet/index.ts";
+import { AskCommand } from "./AskCommand.tsx";
+import { preparedAnswer, runEnded } from "./askCommandModel.ts";
 import type { OperatorAskClient } from "../../features/transport/index.ts";
 
 const lateReceiptPollWindowMs = 30_000;
@@ -44,6 +46,7 @@ function useAskDetail(askId: string, enabled = true) {
   return useQuery({ queryKey: [...askQueryKey(connection), "detail", askId], enabled: enabled && connection !== 0 && client !== undefined, retry: false,
     refetchInterval: query => {
       const ask = query.state.data?.ask;
+      if (ask?.run !== undefined && !runEnded(ask.run)) return 1_000;
       if (ask?.reviewReceipt === "pending") return 1_000;
       if (ask?.delivery === "sending" || ask?.directorDelivery?.delivery === "sending") return 1_000;
       if (ask === undefined || (ask.delivery !== "unconfirmed" && ask.directorDelivery?.delivery !== "unconfirmed")) {
@@ -113,6 +116,7 @@ function AskContent({ ask }: { ask: OperatorAsk }): React.JSX.Element {
   return <>
     <ReviewRoundDetails ask={ask} />
     <OperatorText text={ask.body} githubRepo={ask.githubRepo} />
+    <AskCommand ask={ask} />
     <p className="whitespace-pre-wrap break-words"><strong>Answer</strong><br />{ask.answer ?? "No answer"}</p>
     {ask.status === "answered" && <p role="status">
       {director !== undefined && <strong>Posting agent · </strong>}{deliveryStatus(ask.delivery)}
@@ -280,15 +284,15 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
   const ask = detail.data?.ask;
   if (ask !== undefined && reviewed === undefined) setReviewed(ask.updatedAt);
   const changed = ask !== undefined && reviewed !== ask.updatedAt;
-  const disabled = answer.isPending || detail.isFetching || changed;
+  const disabled = answer.isPending || changed;
   return <AskPage back={OPERATOR_ASKS_PATH} title={ask?.title ?? "Operator ask"}>
-    {connection === 0 ? <p role="status">Operator asks unavailable</p> : detail.isError ? <p role="alert">{detail.error.message}</p>
-      : ask === undefined ? <p role="status">Loading ask</p> : <>
+    {connection === 0 ? <p role="status">Operator asks unavailable</p> : ask === undefined ? detail.isError ? <p role="alert">{detail.error.message}</p> : <p role="status">Loading ask</p> : <>
         <AskMetadata ask={ask} />
-        {ask.status === "open" ? <><ReviewRoundDetails ask={ask} /><OperatorText text={ask.body} githubRepo={ask.githubRepo} /></> : <AskContent ask={ask} />}
+        {detail.isError && <p role="status">{detail.error.message}</p>}
+        {ask.status === "open" ? <><ReviewRoundDetails ask={ask} /><OperatorText text={ask.body} githubRepo={ask.githubRepo} /><AskCommand ask={ask} changed={changed} /></> : <AskContent ask={ask} />}
         {ask.status === "open" && <>
           {changed && <Button variant="outline" onClick={() => { setReviewed(ask.updatedAt); answer.reset(); }}>Review updated ask</Button>}
-          <AskReply ask={ask} reply={reply} setReply={setReply} selectedOption={selectedOption}
+          <AskReply ask={ask} prepared={ask.command && preparedAnswer(ask.command.nodeId, ask.run)} reply={reply} setReply={setReply} selectedOption={selectedOption}
             setSelectedOption={setSelectedOption} disabled={disabled}
             submit={(reply, option) => answer.submit({ action: "answer", id: ask.id, answer: reply, option, updatedAt: ask.updatedAt })} />
           {answer.isError && <p role="alert">{answer.error.message}</p>}
@@ -301,6 +305,8 @@ type AskOptionSelection = { choice: string; updatedAt: string };
 
 type AskReplyProps = {
   ask: Pick<OperatorAsk, "options" | "updatedAt" | "reviewRound">;
+  /** An answer the page offers beside the ask's own options; only the operator sends it. */
+  prepared?: string | undefined;
   reply: string;
   setReply: (value: string) => void;
   selectedOption: AskOptionSelection | undefined;
@@ -309,9 +315,10 @@ type AskReplyProps = {
   submit: (reply: string, clickedOption?: string) => void;
 };
 
-export function AskReply({ ask, reply, setReply, selectedOption, setSelectedOption, disabled, submit }: AskReplyProps): React.JSX.Element {
+export function AskReply({ ask, prepared, reply, setReply, selectedOption, setSelectedOption, disabled, submit }: AskReplyProps): React.JSX.Element {
   const review = ask.reviewRound !== undefined;
-  const option = !review && selectedOption?.updatedAt === ask.updatedAt && ask.options.includes(selectedOption.choice)
+  const choices = [...new Set([...ask.options, ...(prepared === undefined ? [] : [prepared])])];
+  const option = !review && selectedOption?.updatedAt === ask.updatedAt && choices.includes(selectedOption.choice)
     ? selectedOption.choice
     : undefined;
   const answer = [option, reply.trim()].filter(Boolean).join(": ");
@@ -319,7 +326,7 @@ export function AskReply({ ask, reply, setReply, selectedOption, setSelectedOpti
   const canSend = !disabled && answer.length > 0 && !tooLong;
   return <form className="flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); if (canSend) submit(answer); }}>
     <div className="flex flex-wrap gap-2">
-      {[...new Set(ask.options)].map(choice => <Button key={choice} type="button"
+      {choices.map(choice => <Button key={choice} type="button"
         variant={choice === (review ? APPROVE_REVIEW_ROUND : option) ? "default" : "outline"}
         className="h-auto max-w-full whitespace-normal wrap-anywhere" disabled={disabled} aria-pressed={review ? undefined : choice === option}
         onClick={() => {

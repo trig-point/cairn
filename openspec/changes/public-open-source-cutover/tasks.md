@@ -28,7 +28,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 2.14 On Windows, refuse a corpus file owned by Administrators when non-elevated
 - [x] 2.15 On Windows, launch System32 PowerShell explicitly instead of bare `powershell.exe`
 - [x] 2.16 On Windows with `HOME` unset, fix the gateway key folder test case
-- [ ] 2.17 On windows-latest, the corpus-core "sees an external edit" case passes whatever the clock tick
+- [x] 2.17 On windows-latest, the corpus-core "sees an external edit" case passes whatever the clock tick
 - [x] 2.18 On a slow `windows-latest` runner, the critic-harness review admission test stays within its PowerShell start allowance
   Landed in #255, merged as `71d28275b`.
 - [x] 2.19 Do not count a PowerShell start that ran out of its time limit

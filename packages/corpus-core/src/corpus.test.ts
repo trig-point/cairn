@@ -114,10 +114,10 @@ describe("corpus change cache", () => {
 	});
 	it("sees an external edit on the first read after the interval", async () => {
 		const first = await readCached();
-		await writeFixture("cached.md", "# External\n");
+		await writeFixture("cached.md", "# External edit\n");
 		expect((await readCached()).bodies).toBe(first.bodies);
 		clock = CORPUS_CHECK_INTERVAL_MS + 1;
-		expect((await readCached()).bodies.get(`${root}/cached.md`)).toBe("# External\n");
+		expect((await readCached()).bodies.get(`${root}/cached.md`)).toBe("# External edit\n");
 	});
 	it("retries and retains a forced parse when a file changes during its build", async () => {
 		vi.mocked(readFile).mockImplementationOnce(async () => {
