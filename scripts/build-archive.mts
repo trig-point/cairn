@@ -156,7 +156,22 @@ function symlinksUnder(directory: string): string[] {
   return found;
 }
 
-export function stampBuildCapabilities(stage: string, commit: string): void {
+/** `git rev-list --count` as a full clone gives it, which the fleet page compares across machines. */
+export function commitCount(checkout: string, commit: string, runGit = (args: readonly string[]) => run("git", args, checkout)): number {
+  const git = (...args: string[]) => runGit(args).trim();
+  const shallow = () => git("rev-parse", "--is-shallow-repository") !== "false";
+  try {
+    // The archive job's clone is shallow and counts 1; commits alone are enough to count.
+    if (shallow()) git("fetch", "--quiet", "--unshallow", "--filter=tree:0", "--no-tags", "origin", commit);
+    const count = Number(git("rev-list", "--count", commit, "--"));
+    if (!shallow() && Number.isSafeInteger(count) && count > 0) return count;
+  } catch (error) {
+    throw new Error(`Cannot count the commits of ${commit}: full history is unavailable`, { cause: error });
+  }
+  throw new Error(`Cannot count the commits of ${commit}: the clone is still shallow or the count is empty`);
+}
+
+export function stampBuildCapabilities(stage: string, commit: string, count: number): void {
   const manifest = run(process.execPath, ["--input-type=module", "-e", `
     import { supportsRevocationStateVersion } from "@cairn/contract/fleet-revocation";
     import { PROTOCOL_VERSION_MIN, PROTOCOL_VERSION_MAX } from "@cairn/contract/protocol";
@@ -170,8 +185,9 @@ export function stampBuildCapabilities(stage: string, commit: string): void {
       browserProtocol: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
       connectorProtocol: { min: CONNECTOR_PROTOCOL_VERSION_MIN, max: CONNECTOR_PROTOCOL_VERSION },
       trackedWorkStoreVersion: SCHEMA_VERSION,
+      commitCount: Number(process.argv[2]),
     }));
-  `, commit], stage);
+  `, commit, String(count)], stage);
   if (manifest.length === 0) throw new Error("Archive build capabilities could not be verified");
   writeFileSync(join(stage, BUILD_CAPABILITIES_FILE), manifest);
 }
@@ -181,6 +197,7 @@ export function buildArchive(checkout: string, commit: string, out: string): { a
   const name = archiveName(commit);
   const root = name.replace(/\.tar\.gz$/u, "");
   const stage = join(out, root);
+  const count = commitCount(checkout, commit);
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
   // A hoisted, injected deploy installs from the lockfile and copies workspace packages as real folders,
@@ -225,7 +242,7 @@ export function buildArchive(checkout: string, commit: string, out: string): { a
   // Verify the tree runs with only node on PATH (no pnpm, no checkout tools).
   const version = run(process.execPath, [join(stage, "packages", "cli", "dist", "bin.js"), "--version"], stage, { PATH: dirname(process.execPath) }).trim();
   if (version !== `cairn ${commit}`) throw new Error(`Archive CLI reported "${version}", expected "cairn ${commit}"`);
-  stampBuildCapabilities(stage, commit);
+  stampBuildCapabilities(stage, commit, count);
   run(process.execPath, ["--input-type=module", "-e", 'import { inspectAgentEnvironment } from "@cairn/agent-environment"; const { node } = inspectAgentEnvironment({ environment: process.env, repositoryRoot: process.cwd(), runningNodeVersion: process.versions.node }); if (node.status !== "matches") throw new Error(JSON.stringify(node));'], stage, { PATH: dirname(process.execPath) });
   const archive = join(out, name);
   run("tar", ["-czf", archive, "-C", out, root], out);
