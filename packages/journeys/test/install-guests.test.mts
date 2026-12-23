@@ -575,6 +575,7 @@ void test("Mac boot, task and report refuse a base, kill a guest with no IP, and
   assert.equal(await macBoot(host, "mac-base"), false);
   assert.match(lines.at(-1)!, /not a run clone/u);
   assert.equal(await macTaskIn(host, "mac-base", "task.md", Buffer.from("x")), false);
+  assert.equal(await macReportOut(macHost({ report: "done" }).host, "mac-base", "/r.md"), undefined);
   assert.equal(await macBoot(host, "mac-run"), false);
   assert.deepEqual(killed, [7]);
   assert.equal(lines.at(-1), "STOP: guest has no IP");
@@ -753,9 +754,9 @@ function memoryStore(held: Record<string, string>) {
   const store: CarryStore = { list: () => entries, read: (name) => files.get(name), replace: (name, content) => { replaced.push(name); files.set(name, content); } };
   return { store, files, replaced };
 }
-function carryOps(guestFiles: Record<string, string>, replies: Record<string, string> = {}) {
+function carryOps(guestFiles: Record<string, string>, replies: Record<string, string> = {}, state = "Running") {
   const inputs: { input: string; values: string[] }[] = [];
-  const ops: WindowsOps = { ...windowsFake({ state: "Running" }).ops,
+  const ops: WindowsOps = { ...windowsFake({ state }).ops,
     guestWithInput: (_vm, _secrets, _block, input, ...values) => {
       inputs.push({ input, values });
       return Promise.resolve({ value: replies[values[0]!] ?? createHash("sha256").update(Buffer.from(input, "base64")).digest("hex") });
@@ -777,7 +778,9 @@ void test("carry-in sends file contents on stdin only, and fails on a missing st
   const refusing = carryOps({}, { [entries[0]!.guest]: "NOPARENT", [entries[1]!.guest]: "0000" });
   assert.equal(await windowsCarryIn(refusing.ops, config, memoryStore({ "claude.json": "{}", "windows.json": "{}" }).store, say), false);
   assert.deepEqual(lines.slice(-2), ["STOP: claude.json not carried in: its folder is missing in the guest", "STOP: windows.json not carried in: it did not arrive intact"]);
-  assert.equal(await windowsCarryIn(windowsFake({ state: "Off" }).ops, config, memoryStore({}).store, say), false, "a stopped guest gets nothing");
+  const stopped = carryOps({}, {}, "Off"), full = memoryStore({ "claude.json": "{}", "windows.json": "{}" }).store;
+  assert.equal(await windowsCarryIn(stopped.ops, config, full, say), false);
+  assert.equal(stopped.inputs.length, 0, "a stopped guest gets nothing");
   assert.equal(await windowsCarryIn(ops, config, memoryStore({}).store, say, "clean-9"), false);
   assert.equal(lines.at(-1), "STOP: VM has no clean-9 checkpoint");
   assert.ok(!lines.join("\n").includes("{\"a\":1}"), "no contents reach the output");
@@ -808,7 +811,7 @@ void test("carry-out writes back only changed rotating files, keeps the stored c
 void test("runner-ready needs a listener and a 'Listening for Jobs' log from this boot, waits otherwise, and errors on unreadable state", async () => {
   const lines: string[] = [];
   const say = (line: string) => { lines.push(line); };
-  const states = ["0 False", "1 False", "1 True"];
+  const states = ["0 True", "1 False", "1 True"];
   const ready: WindowsOps = { ...windowsFake({ state: "Running" }).ops, guest: () => Promise.resolve({ value: states.shift() ?? "1 True" }) };
   assert.equal(await windowsRunnerReady(ready, config, say), true);
   assert.equal(lines.at(-1), "RUNNER_READY vm after 20s");

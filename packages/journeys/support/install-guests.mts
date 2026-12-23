@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Disposable install guests (CAI-3637): reset a guest to its clean base, prove the reset, and move task and report files.
 // Runs on the machine that hosts the guests (Tart on the Mac host, Hyper-V on the Windows host) and uses Node built-ins only,
-// so a bare copy of this file runs there without a Cairn checkout or run.mts.
+// so the built driver runs there without a Cairn checkout.
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, copyFileSync, createReadStream, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, type BigIntStats } from "node:fs";
