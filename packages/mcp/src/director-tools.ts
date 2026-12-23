@@ -177,8 +177,9 @@ export function registerDirectorTools(registrar: ToolRegistrar, options: Directo
 	registrar.registerTool("gateway_keys_read", {
 		roles: ROLES,
 		title: "Read which gateway balancers cannot manage keys",
-		description: "Returns as JSON each gateway balancer that has failed to manage its keys for some minutes, with the reason " +
-			"and the removed machines whose key is still there. An empty list means nothing is wrong.",
+		description: "Returns as JSON each gateway balancer whose key work has failed for two minutes, with the reason, " +
+			"the removed machines whose key is not confirmed gone, and the machines without a working key. " +
+			"An empty list means that no failure has lasted two minutes.",
 		annotations: {readOnlyHint: true},
 	}, () => readGatewayKeys(options));
 }

@@ -29,7 +29,7 @@ const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:1
 }} satisfies UsageSnapshot;
 const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join("."), snapshot});
 const KEYS = {name: "gateway_keys_read", arguments: {}};
-const FAILURES = [{nodeId: "gateway", balancer: "codex", reason: "container-mismatch", removedNodeIds: ["alpha"]}];
+const FAILURES = [{nodeId: "gateway", balancer: "codex", reason: "container-mismatch", removedNodeIds: ["alpha"], withoutKeyNodeIds: ["beta"]}];
 const healthReply = (gatewayKeyFailures?: typeof FAILURES) => ({type: ["fleet", "health", "snapshot"].join("."), version: "1",
 	readings: [{kind: "host", nodeId: "host", source: "host-reply", state: "live", ageMs: 0, expiresInMs: 15_000}],
 	...(gatewayKeyFailures === undefined ? {} : {gatewayKeyFailures})});

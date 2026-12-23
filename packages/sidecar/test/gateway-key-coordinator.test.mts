@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import type { GatewayKeyReport, GatewayKeysReconcileActionResult } from "@cairn/contract/fleet";
+import type { GatewayBalancerListing, GatewayKeyReport, GatewayKeysReconcileActionResult, ModelBalancerId } from "@cairn/contract/fleet";
 import {
   GatewayKeyCoordinator,
   type GatewayKeyAction,
@@ -9,6 +9,7 @@ import {
   type GatewayKeyDispatchResult,
   type GatewayKeyTimer,
 } from "../src/gateway-keys/coordinator.ts";
+import { dispatchGatewayKeyAction } from "../src/gateway-keys/dispatch.ts";
 
 const options = { timeout: 30_000 };
 const fingerprintOf = (key: string): string => createHash("sha256").update(key).digest("hex");
@@ -59,8 +60,11 @@ class ScriptedFleet {
   public issueFor?: (payload: unknown) => GatewayKeyDispatchResult<"gateway.key.issue"> | Promise<GatewayKeyDispatchResult<"gateway.key.issue">>;
   public storeReply: Promise<GatewayKeyDispatchResult<"gateway.key.store">> = Promise.resolve({ kind: "ok", result: { stored: true, fingerprint: fingerprintOf(KEY) } });
 
+  public listFailure?: Readonly<{ kind: "failed"; reason: string; refused?: true }>;
+
   public readonly dispatch: GatewayKeyDispatch = async (nodeId, action, payload) => {
     this.sent.push({ nodeId, action, payload });
+    if (action === "gateway.keys.reconcile" && this.listFailure !== undefined) return this.listFailure;
     if (action === "gateway.keys.reconcile") return await Promise.resolve({ kind: "ok", result: this.listing } as never);
     if (action === "gateway.key.issue") return await Promise.resolve((this.issueFor?.(payload) ?? this.issueReply) as never);
     return await this.storeReply as never;
@@ -82,7 +86,7 @@ class ScriptedFleet {
 
 type Rig = Readonly<{ keys: GatewayKeyCoordinator; fleet: ScriptedFleet; timer: SteppedTimer; diagnostics: string[]; admitted: string[] }>;
 
-function rig(balancers?: readonly ("claude" | "codex")[]): Rig {
+function rig(balancers?: readonly ("claude" | "codex" | "gemini")[]): Rig {
   const fleet = new ScriptedFleet();
   const timer = new SteppedTimer();
   const diagnostics: string[] = [];
@@ -142,8 +146,6 @@ void test("a key one balancer does not accept, or that is not the machine's, is 
 });
 
 const UNREADABLE = { available: false, failure: "store-unreadable" } as const;
-const listedKey = (nodeId: string) => ({ nodeId, fingerprint: fingerprintOf(OLD), accepted: true });
-
 /** Runs the next regular pass, one interval later. */
 async function nextPass(timer: SteppedTimer): Promise<void> {
   timer.fireNext();
@@ -152,7 +154,8 @@ async function nextPass(timer: SteppedTimer): Promise<void> {
 
 void test("a balancer that keeps failing is shown after two pass intervals, and a good pass clears it", options, async () => {
   const { keys, fleet, timer } = rig();
-  const healthy = fleet.listing;
+  const healthy = { expected: ["claude", "codex"] as const, ...fleet.listing };
+  fleet.listing = healthy;
   fleet.listing = { ...healthy, codex: { available: false, failure: "container-mismatch" } };
   for (let extra = 0; extra < 4; extra += 1) {
     keys.requestPass();
@@ -162,7 +165,7 @@ void test("a balancer that keeps failing is shown after two pass intervals, and 
   await nextPass(timer);
   assert.deepEqual(keys.failures(), [], "one interval");
   await nextPass(timer);
-  assert.deepEqual(keys.failures(), [{ nodeId: "gateway", balancer: "codex", reason: "container-mismatch", removedNodeIds: [] }]);
+  assert.deepEqual(keys.failures(), [{ nodeId: "gateway", balancer: "codex", reason: "container-mismatch", removedNodeIds: [], withoutKeyNodeIds: [] }]);
   fleet.listing = healthy;
   keys.requestPass();
   await turns();
@@ -170,45 +173,101 @@ void test("a balancer that keeps failing is shown after two pass intervals, and 
   keys.stop();
 });
 
-void test("a removed machine's key is named, also after the balancer stops listing, with no fingerprint", options, async () => {
-  const { keys, fleet, timer } = rig();
-  fleet.listing = { claude: { available: true, keys: [] }, codex: { available: true, keys: [listedKey("beta")] } };
-  keys.requestPass();
-  await turns();
-  await nextPass(timer);
-  await nextPass(timer);
-  const left = { nodeId: "gateway", balancer: "codex", reason: "key-left", removedNodeIds: ["beta"] };
-  assert.deepEqual(keys.failures(), [left]);
-  // An unreadable balancer reports every machine ever removed, so those names prove nothing.
-  const longGone = { nodeId: "gamma", fingerprint: fingerprintOf(KEY), storeAbsent: false, liveRejected: false, reason: "unavailable" } as const;
-  fleet.listing = { ...fleet.listing, codex: { ...UNREADABLE, cleanup: [longGone] } };
-  await nextPass(timer);
-  const failures = keys.failures();
-  assert.deepEqual(failures, [{ ...left, reason: "store-unreadable" }]);
-  assert.ok(!JSON.stringify(failures).includes(fingerprintOf(OLD).slice(0, 12)));
-  keys.stop();
+const LEGACY = ["claude", "codex"] as const;
+const EMPTY = { available: true, keys: [] } as const;
+const listing = (codex: GatewayBalancerListing = EMPTY): GatewayKeysReconcileActionResult =>
+  ({ expected: LEGACY, claude: EMPTY, codex });
+const failed = (balancer: ModelBalancerId, reason: string, removedNodeIds: string[] = [], withoutKeyNodeIds: string[] = []) =>
+  ({ nodeId: "gateway", balancer, reason, removedNodeIds, withoutKeyNodeIds });
+const removal = (nodeId: string, reason: "probe-unknown" | "raw-key-unavailable" | "unavailable", storeAbsent = true) =>
+  ({ nodeId, fingerprint: fingerprintOf(OLD), storeAbsent, liveRejected: false, reason });
+const listedKey = (nodeId: string) => ({ nodeId, fingerprint: fingerprintOf(OLD), accepted: true });
+const noKey = LEGACY.map((balancer) => failed(balancer, "key-not-given", [], ["alpha"]));
+
+/** Each step is followed by a pass, one interval after the step before it. */
+type Step = (rigged: Rig) => void;
+const lists = (result: GatewayKeysReconcileActionResult): Step => ({ fleet }) => { fleet.listing = result; };
+const waits: Step = () => undefined;
+const joins = (nodeId: string): Step => ({ keys }) => { keys.helloReceived(nodeId, missing); };
+const geminiDown = lists({ ...listing(), expected: [...LEGACY, "gemini"], gemini: { available: false, failure: "store-unreadable" } });
+const unexpected = lists({ claude: EMPTY, codex: EMPTY });
+
+const rows: readonly Readonly<{ name: string; balancers?: readonly ModelBalancerId[]; steps: readonly Step[]; shows: unknown }>[] = [
+  { name: "a refused issue while every listing succeeds", steps: [
+    (rigged) => { lists(listing())(rigged); rigged.fleet.issueReply = { kind: "failed", reason: "gateway-key-not-accepted", refused: true }; joins("alpha")(rigged); },
+    waits, waits], shows: noKey },
+  { name: "a store that fails on the machine", steps: [
+    (rigged) => { lists(listing())(rigged); rigged.fleet.storeReply = Promise.resolve({ kind: "failed", reason: "gateway-key-unwritable" }); joins("alpha")(rigged); },
+    waits, waits], shows: noKey },
+  { name: "a new machine that gets its key within the two minutes", steps: [
+    (rigged) => { lists(listing())(rigged); joins("alpha")(rigged); },
+    ({ keys, fleet }) => {
+      fleet.listing = { expected: LEGACY, claude: { available: true, keys: [listedKey("alpha")] }, codex: { available: true, keys: [listedKey("alpha")] } };
+      keys.reportReceived("alpha", present(OLD));
+    }, waits], shows: [] },
+  { name: "two machines joining one after the other", steps: [
+    (rigged) => { lists(listing())(rigged); joins("alpha")(rigged); },
+    (rigged) => {
+      rigged.admitted.push("beta");
+      rigged.fleet.listing = { expected: LEGACY, claude: { available: true, keys: [listedKey("alpha")] }, codex: { available: true, keys: [listedKey("alpha")] } };
+      rigged.keys.reportReceived("alpha", present(OLD));
+      joins("beta")(rigged);
+    }, waits], shows: [] },
+  { name: "a failed Gemini lookup after Gemini failed", balancers: LEGACY, steps: [geminiDown, unexpected, unexpected],
+    shows: [failed("gemini", "install-unreadable")] },
+  { name: "a failed Gemini lookup with Gemini never seen", balancers: LEGACY, steps: [unexpected, waits, waits],
+    shows: [failed("gemini", "install-unreadable")] },
+  { name: "a failed Gemini lookup on a gateway with only Gemini", balancers: ["gemini"], steps: [lists({}), waits, waits],
+    shows: [failed("gemini", "install-unreadable")] },
+  { name: "a removal the balancer has not confirmed", steps: [lists(listing({ ...EMPTY, cleanup: [removal("beta", "probe-unknown")] })), waits, waits],
+    shows: [failed("codex", "delete-unconfirmed", ["beta"])] },
+  { name: "an absent key that can no longer be tested", steps: [lists(listing({ ...EMPTY, cleanup: [removal("beta", "raw-key-unavailable")] })), waits, waits],
+    shows: [] },
+  { name: "a removed machine's key, still named when the balancer stops listing", steps: [
+    lists(listing({ available: true, keys: [listedKey("beta")] })), waits,
+    // An unreadable balancer reports every machine ever removed, so those names prove nothing.
+    lists(listing({ available: false, failure: "store-unreadable", cleanup: [removal("gamma", "unavailable", false)] }))],
+    shows: [failed("codex", "store-unreadable", ["beta"])] },
+  { name: "a refusal from the gateway machine", balancers: LEGACY, steps: [
+    ({ fleet }) => { fleet.listFailure = { kind: "failed", reason: "gateway-key-unwritable", refused: true }; }, waits, waits],
+    shows: LEGACY.map((balancer) => failed(balancer, "refused")) },
+  { name: "no answer from the gateway machine", balancers: LEGACY, steps: [
+    ({ fleet }) => { fleet.listFailure = { kind: "failed", reason: "offline" }; }, waits, waits],
+    shows: LEGACY.map((balancer) => failed(balancer, "no-answer")) },
+  { name: "no answer with no balancer known", steps: [
+    ({ fleet }) => { fleet.listFailure = { kind: "failed", reason: "offline" }; }, waits, waits], shows: undefined },
+];
+
+void test("a balancer shows each kind of key work that has stayed unconfirmed for two intervals", options, async () => {
+  for (const row of rows) {
+    const rigged = rig(row.balancers);
+    for (const [index, step] of row.steps.entries()) {
+      step(rigged);
+      if (index === 0) rigged.keys.requestPass();
+      else rigged.timer.fireNext();
+      await turns();
+    }
+    const shown = rigged.keys.failures();
+    assert.deepEqual(shown, row.shows, row.name);
+    assert.ok(!JSON.stringify(shown ?? []).includes(fingerprintOf(OLD).slice(0, 12)), row.name);
+    rigged.keys.stop();
+  }
 });
 
-void test("a gateway machine that does not answer fails every expected balancer, and an unknown one is not fine", options, async () => {
-  for (const balancers of [["claude", "codex"], undefined] as const) {
-    const timer = new SteppedTimer();
-    const keys = new GatewayKeyCoordinator({
-      gatewayNodeId: "gateway", balancers, dispatch: () => Promise.resolve({ kind: "failed", reason: "offline" }),
-      admittedNodeIds: () => ["gateway"], isReady: () => true, timer, onDiagnostic: () => undefined,
-    });
-    keys.requestPass();
-    await turns();
-    await nextPass(timer);
-    await nextPass(timer);
-    assert.deepEqual(keys.failures(), balancers?.map((balancer) => ({ nodeId: "gateway", balancer, reason: "no-answer", removedNodeIds: [] })));
-    keys.stop();
+void test("only a refusal the gateway machine sent is marked as refused", options, async () => {
+  for (const [cause, expected] of [["reply", true], ["socket-not-open", undefined]] as const) {
+    const authority = { dispatch: () => ({ kind: "dispatched", settled: Promise.resolve({ settlement: { outcome: "refused", cause, reason: cause } }) }) };
+    const answer = await dispatchGatewayKeyAction(authority as never, { actionCapabilitiesFor: () => ["gateway.keys.reconcile"] },
+      "gateway", "gateway.keys.reconcile", {});
+    assert.equal(answer.kind, "failed", cause);
+    assert.equal(answer.kind === "failed" ? answer.refused : null, expected, cause);
   }
 });
 
 void test("no list is given before a pass or after a skipped one, and a running failure keeps its start", options, async () => {
   const { keys, fleet, timer, admitted } = rig(["claude", "codex"]);
   assert.equal(keys.failures(), undefined, "before the first pass");
-  fleet.listing = { ...fleet.listing, codex: UNREADABLE };
+  fleet.listing = { expected: ["claude", "codex"], ...fleet.listing, codex: UNREADABLE };
   keys.requestPass();
   await turns();
   assert.deepEqual(keys.failures(), []);
@@ -219,7 +278,7 @@ void test("no list is given before a pass or after a skipped one, and a running 
   admitted.push("gateway");
   keys.requestPass();
   await turns();
-  assert.deepEqual(keys.failures(), [{ nodeId: "gateway", balancer: "codex", reason: "store-unreadable", removedNodeIds: [] }]);
+  assert.deepEqual(keys.failures(), [failed("codex", "store-unreadable")]);
   keys.stop();
 });
 

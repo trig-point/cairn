@@ -52,8 +52,9 @@ export type FleetHealthSnapshotMessage = {
   gatewayKeyFailures?: Array<{
     nodeId: string;
     balancer: "claude" | "codex" | "gemini";
-    reason: "no-answer" | "unavailable" | "container-unreachable" | "container-mismatch" | "store-unreadable" | "delete-unconfirmed" | "key-left";
+    reason: "no-answer" | "refused" | "unavailable" | "install-unreadable" | "container-unreachable" | "container-mismatch" | "store-unreadable" | "delete-unconfirmed" | "key-left" | "key-not-given";
     removedNodeIds: Array<string>;
+    withoutKeyNodeIds: Array<string>;
   }> | undefined;
   agentReportDiagnostics?: Array<{
     nodeId: string;

@@ -54,8 +54,9 @@ export const fleetHealthSnapshotSchema = zod.object({
   "gatewayKeyFailures": zod.array(zod.object({
     "nodeId": zod.string().min(1),
     "balancer": zod.enum(["claude", "codex", "gemini"]),
-    "reason": zod.enum(["no-answer", "unavailable", "container-unreachable", "container-mismatch", "store-unreadable", "delete-unconfirmed", "key-left"]),
+    "reason": zod.enum(["no-answer", "refused", "unavailable", "install-unreadable", "container-unreachable", "container-mismatch", "store-unreadable", "delete-unconfirmed", "key-left", "key-not-given"]),
     "removedNodeIds": zod.array(zod.string().min(1)),
+    "withoutKeyNodeIds": zod.array(zod.string().min(1)),
   }).strip()).optional(),
   "agentReportDiagnostics": zod.array(zod.object({
     "nodeId": zod.string().min(1),

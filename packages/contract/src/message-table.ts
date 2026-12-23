@@ -992,7 +992,7 @@ export const wireMessageTable = {
       readings: { kind: "array", items: fleetHealthReading, minItems: 1 },
       laneCredentials: { kind: "array", optional: true, items: laneCredentialReading },
       reviewCredentials: { kind: "array", optional: true, items: reviewCredentialReading },
-      // Empty means every balancer manages its keys; absent means nothing checked them.
+      // Empty means that no failure has lasted two minutes; absent means nothing was checked.
       gatewayKeyFailures: {
         kind: "array",
         optional: true,
@@ -1003,6 +1003,7 @@ export const wireMessageTable = {
             balancer: { kind: "enum", values: MODEL_BALANCER_IDS },
             reason: { kind: "enum", values: GATEWAY_KEY_FAILURE_REASONS },
             removedNodeIds: { kind: "array", items: nodeIdField },
+            withoutKeyNodeIds: { kind: "array", items: nodeIdField },
           },
         },
       },

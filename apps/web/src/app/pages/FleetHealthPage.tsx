@@ -22,10 +22,11 @@ const subscribeUnavailable = () => () => undefined;
 const healthRoute = "/_authenticated/fleet/health";
 type KeyFailure = NonNullable<FleetHealthSnapshotMessage["gatewayKeyFailures"]>[number];
 const keyFailureReasons: Record<KeyFailure["reason"], string> = {
-  "no-answer": "Gateway machine did not answer", unavailable: "Balancer unavailable",
+  "no-answer": "Gateway machine did not answer", refused: "Gateway machine refused the check", unavailable: "Balancer unavailable",
+  "install-unreadable": "Install record unreadable",
   "container-unreachable": "Container unreachable", "container-mismatch": "Unexpected container",
   "store-unreadable": "Key store unreadable", "delete-unconfirmed": "Key deletion unconfirmed",
-  "key-left": "Removed key not deleted",
+  "key-left": "Removed key not deleted", "key-not-given": "Key not accepted",
 };
 const linkClass = "text-accent underline underline-offset-4";
 const serviceLabels = new Map([
@@ -97,17 +98,21 @@ function ServiceHelp({ reading }: { reading: ServiceReading }): React.JSX.Elemen
 // A popover, not a hover tooltip, so that a tap and the keyboard reach the reason.
 function KeyFailureLine({ failure }: { failure: KeyFailure }): React.JSX.Element {
   const reason = keyFailureReasons[failure.reason];
+  const names = ([["Key left", failure.removedNodeIds], ["No key", failure.withoutKeyNodeIds]] as const)
+    .flatMap(([label, nodeIds]) => nodeIds.length === 0 ? [] : [`${label}: ${nodeIds.join(", ")}`]);
   return (
     <Popover>
-      <PopoverTrigger data-ui-button="" className="cursor-pointer break-words text-left text-step--1 text-caution underline decoration-dotted underline-offset-4" title={reason}>
-        {failure.removedNodeIds.length === 0 ? "Cannot manage keys" : `Key left: ${failure.removedNodeIds.join(", ")}`}
+      <PopoverTrigger data-ui-button="" className="cursor-pointer break-words pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] text-left text-step--1 text-caution underline decoration-dotted underline-offset-4" title={reason}>
+        {names.length === 0 ? "Cannot manage keys" : names.join(" · ")}
       </PopoverTrigger>
       <PopoverContent align="start" aria-label="Reason" className="w-auto p-2 text-step--1">{reason}</PopoverContent>
     </Popover>
   );
 }
 
-function ServiceRow({ reading, clock, keyFailure }: { reading: ServiceReading; clock: HealthClock; keyFailure?: KeyFailure | undefined }): React.JSX.Element {
+function ServiceRow({ reading, clock, keyFailure, keysUnchecked }: {
+  reading: ServiceReading; clock: HealthClock; keyFailure?: KeyFailure | undefined; keysUnchecked?: boolean;
+}): React.JSX.Element {
   const state = evidenceCurrent(reading, clock) ? reading.state : "stale";
   const label = serviceLabels.get(reading.kind);
   const status = state === "live" && reading.kind === "inference-gateway" ? "Reachable" : serviceStates[state];
@@ -120,6 +125,7 @@ function ServiceRow({ reading, clock, keyFailure }: { reading: ServiceReading; c
           {reading.nodeId}{reading.route === undefined ? "" : ` · ${reading.route}`}
         </p>
         {keyFailure !== undefined && <KeyFailureLine failure={keyFailure} />}
+        {keysUnchecked === true && <p className="m-0 text-step--1 text-caution">Keys not checked</p>}
         <p className="m-0 text-step--1 text-ink-2">{serviceSources.get(reading.source) ?? reading.source}</p>
       </div>
       <div>
@@ -277,7 +283,8 @@ function HealthSnapshot({ snapshot, clock, member, hash }: {
       <section aria-labelledby={servicesHeadingId} ref={servicesSection}>
         <h2 className="m-0 text-step-1 font-semibold" id={servicesHeadingId}>Services</h2>
         <ul className="m-0 list-none divide-y divide-border p-0">
-          {services.map(row => <ServiceRow key={`${row.kind}:${row.nodeId}:${row.route ?? ""}`} reading={row} clock={clock} keyFailure={keyFailureFor(row)} />)}
+          {services.map(row => <ServiceRow key={`${row.kind}:${row.nodeId}:${row.route ?? ""}`} reading={row} clock={clock} keyFailure={keyFailureFor(row)}
+            keysUnchecked={snapshot.gatewayKeyFailures === undefined && row.kind === "inference-gateway" && row.state !== "disabled"} />)}
           {unplaced.map(failure => (
             <li className="min-w-0 py-3" key={`keys:${failure.balancer}`}>
               <span className="font-medium">Inference gateway</span>
