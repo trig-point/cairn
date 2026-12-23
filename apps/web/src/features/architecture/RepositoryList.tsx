@@ -7,6 +7,7 @@ import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
 import { formatEastern } from "../../shared/easternTime.ts";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "../../shared/ui/dialog.tsx";
+import { ConfirmButton } from "../spawn/index.tsx";
 import { OnboardDialog } from "./OnboardDialog.tsx";
 import { useRecheck, useRepositoryList, withCairn, type HostAccess, type ListedRepository } from "./repositoryQueries.ts";
 
@@ -49,7 +50,13 @@ function AllowNewStart({ repository, accessToken, readAgain, focusList }: Omit<R
     mutationFn: () => releaseRepositoryOnboarding({ repository, accessToken }),
     networkMode: "always",
     onSettled: readAgain,
-    onSuccess: (answer) => { if (answer.kind === "answered" && answer.reply.released) { released.current = true; setOpen(false); } },
+    onSuccess: (answer) => {
+      if (answer.kind !== "answered" || !answer.reply.released) return;
+      released.current = true;
+      setOpen(false);
+      // Closed before the answer: the focus is back on this button, which goes away now.
+      if (document.activeElement === trigger.current) focusList();
+    },
   });
   const answer = release.data;
   const problem = answer?.kind === "refused" ? answer.line : answer?.kind === "lost" ? "No answer. Try again." : answer?.reply.released === false ? "No start to clear" : null;
@@ -66,7 +73,7 @@ function AllowNewStart({ repository, accessToken, readAgain, focusList }: Omit<R
         {problem === null ? null : <p className="m-0 text-caution" role="alert">{problem}</p>}
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={() => { setOpen(false); }}>Cancel</button>
-          <button type="button" disabled={release.isPending} onClick={(event) => { if (event.detail <= 1) release.mutate(); }}>Allow</button>
+          <ConfirmButton disabled={release.isPending} onConfirm={() => { release.mutate(); }}>Allow</ConfirmButton>
         </div>
       </DialogContent>
     </Dialog>

@@ -30,6 +30,7 @@ import {
 import { bypassAvailability, spawnSubmitStep, type BypassAvailability } from "../bypass.ts";
 import { availableAgentKinds, effortOptionsForKind, knownModelsForKind, usesGeminiModelEffort } from "../launchOptions.ts";
 import { launchRouteView, offeredLaunchRoute, type LaunchRouteView, type RouteLine } from "../launchRoute.ts";
+import { ConfirmButton } from "./ConfirmButton.tsx";
 import { WorkingDirectoryPicker } from "./WorkingDirectoryPicker.tsx";
 import { PastConversationsSelect } from "./PastConversationsSelect.tsx";
 import { RecentlyClosedLanes } from "./RecentlyClosedLanes.tsx";
@@ -229,7 +230,6 @@ export function ModelAndEffortFields({ kind, draft, machineFeed, disabled, onCha
   );
 }
 
-/** A second click of the gesture that opened the question lands on its button, so only a press of its own confirms. */
 export function BypassConfirmation({ draft, onConfirm, onCancel }: Readonly<{
   draft: Pick<SpawnDraft, "name" | "machine">;
   onConfirm: () => void;
@@ -247,9 +247,9 @@ export function BypassConfirmation({ draft, onConfirm, onCancel }: Readonly<{
         Start {draft.name} on {draft.machine} with no permission prompts?
       </p>
       <div className="flex gap-2">
-        <button data-walk="spawn-bypass-confirm-start" className="button-primary" type="button" onClick={(event) => { if (event.detail <= 1) onConfirm(); }}>
+        <ConfirmButton key={`${draft.name} ${draft.machine}`} data-walk="spawn-bypass-confirm-start" className="button-primary" onConfirm={onConfirm}>
           Start in bypass
-        </button>
+        </ConfirmButton>
         <button className="button-quiet" type="button" onClick={onCancel}>
           Cancel
         </button>

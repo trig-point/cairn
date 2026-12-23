@@ -10,6 +10,7 @@ import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import {
   askSentinel, atSearch, capture, changeFeeds, type Host, layoutSelect, levelCrumbs, mount, NO_COPY, node, OLD, panel, search, SENTINEL, serveHost, settled, WINDOW,
 } from "./support/architecture-page.mts";
+import { CONFIRM_AFTER_MS } from "../src/features/spawn/bypass.ts";
 import { BUNDLED_MAP_WAIT_MS, REFRESH_RECHECK_MS } from "../src/features/architecture/repositoryQueries.ts";
 
 let browser: Browser;
@@ -48,8 +49,8 @@ const ROWS: RepositoryRow[] = [
 
 const mapAsk = (repository: string) => `${REPOSITORY_MAP_PATH} ${repository}`;
 
-async function onHost(host: Host, path: string, check: (page: Page, asked: string[]) => Promise<void>, clock = false, feeds: MachineFeed[] = []): Promise<void> {
-  const context = await browser.newContext({ viewport: WINDOW });
+async function onHost(host: Host, path: string, check: (page: Page, asked: string[]) => Promise<void>, clock = false, feeds: MachineFeed[] = [], hasTouch = false): Promise<void> {
+  const context = await browser.newContext({ viewport: WINDOW, hasTouch });
   const page = await context.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   try {
@@ -316,9 +317,28 @@ async function fillOnboard(page: Page, machine: string): Promise<void> {
   await dialog(page).getByLabel("working directory").fill(FOLDER);
 }
 
+const startButton = (page: Page) => dialog(page).getByRole("button", { name: "Start lane" });
+const confirmButton = (page: Page) => dialog(page).getByRole("button", { name: "Start in bypass" });
+
+/** The question goes with the press that answers it; one that comes too early leaves it. */
+async function confirmStart(page: Page, press = () => confirmButton(page).click()): Promise<void> {
+  do await press(); while (await confirmButton(page).isVisible());
+}
+
 async function startInBypass(page: Page): Promise<void> {
-  await dialog(page).getByRole("button", { name: "Start lane" }).click();
-  await dialog(page).getByRole("button", { name: "Start in bypass" }).click();
+  await startButton(page).click();
+  await confirmStart(page);
+}
+
+/** Holds the page's requests to a path until the returned function is called. */
+async function holdAnswers(page: Page, path: string): Promise<() => void> {
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route(`**${path}`, async (route) => {
+    await held;
+    await route.fallback();
+  });
+  return answer;
 }
 
 void test("Onboard starts one lane, and the row follows it to its pull request and stays so after a reload", async () => {
@@ -377,7 +397,7 @@ void test("a start whose answer is lost says so, reads the list again and is not
     await page.clock.install();
     await dialog(page).getByRole("button", { name: "Start lane" }).click();
     const reread = page.waitForResponse((response) => response.url().includes(REPOSITORY_LIST_PATH));
-    await dialog(page).getByRole("button", { name: "Start in bypass" }).click();
+    await confirmStart(page);
     await dialog(page).getByText("No answer. The lane may have started.", { exact: true }).waitFor();
     await reread;
     await page.clock.runFor(REFRESH_RECHECK_MS * 3);
@@ -432,8 +452,7 @@ void test("Bypass starts on where the machine allows it, is confirmed once, and 
 
 void test("a start on its way keeps the dialog open, and one minute without an answer ends the wait", async () => {
   await onHost({ rows: [emptyRow({})], maps: {} }, "/architecture", async (page) => {
-    // Never answered.
-    await page.route(`**${REPOSITORY_ONBOARDING_PATH}`, () => {});
+    await holdAnswers(page, REPOSITORY_ONBOARDING_PATH);
     await fillOnboard(page, "alpha");
     await page.clock.install();
     await startInBypass(page);
@@ -450,18 +469,55 @@ void test("a start on its way keeps the dialog open, and one minute without an a
   }, false, FEEDS);
 });
 
-void test("a double-click on Start lane only asks, and a press of its own then starts one lane", async () => {
+async function gestureOnlyAsks(hasTouch: boolean): Promise<void> {
   const sent: unknown[] = [];
-  const host: Host = { rows: [emptyRow({})], maps: {}, onboarding: (path) => { sent.push(path); return { status: 202, json: { started: true } }; } };
-  await onHost(host, "/architecture", async (page) => {
+  await onHost({ rows: [emptyRow({})], maps: {}, onboarding: (path) => { sent.push(path); return { status: 202, json: { started: true } }; } }, "/architecture", async (page) => {
     await fillOnboard(page, "alpha");
-    await dialog(page).getByRole("button", { name: "Start lane" }).dblclick();
+    // One place on both buttons, so that the second press lands on the question's.
+    const before = (await startButton(page).boundingBox())!;
+    await startButton(page).click();
+    const after = (await confirmButton(page).boundingBox())!;
+    await dialog(page).getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+    const [left, top] = [Math.max(before.x, after.x) + 5, Math.max(before.y, after.y) + 5];
+    if (hasTouch) await Promise.all([page.touchscreen.tap(left, top), page.touchscreen.tap(left, top)]);
+    else await page.mouse.dblclick(left, top);
     await dialog(page).getByRole("alertdialog").waitFor();
     await askSentinel(page);
     assert.deepEqual(sent, []);
-    await dialog(page).getByRole("button", { name: "Start in bypass" }).click();
+    await confirmStart(page, () => hasTouch ? confirmButton(page).tap() : confirmButton(page).click());
     await dialog(page).waitFor({ state: "detached" });
     assert.deepEqual(sent, [REPOSITORY_ONBOARDING_PATH]);
+  }, false, FEEDS, hasTouch);
+}
+
+void test("a double-click on Start lane only asks, and a press of its own then starts one lane", () => gestureOnlyAsks(false));
+
+void test("a double tap on Start lane only asks, and a press of its own then starts one lane", () => gestureOnlyAsks(true));
+
+void test("the question about a start opens on Cancel, and Enter on Start in bypass starts one lane", async () => {
+  const sent: unknown[] = [];
+  await onHost({ rows: [emptyRow({})], maps: {}, onboarding: (path) => { sent.push(path); return { status: 202, json: { started: true } }; } }, "/architecture", async (page) => {
+    await fillOnboard(page, "alpha");
+    await startButton(page).press("Enter");
+    await confirmButton(page).waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Cancel");
+    await page.keyboard.press("Shift+Tab");
+    await confirmStart(page, () => page.keyboard.press("Enter"));
+    await dialog(page).waitFor({ state: "detached" });
+    assert.deepEqual(sent, [REPOSITORY_ONBOARDING_PATH]);
+  }, false, FEEDS);
+});
+
+void test("a window made narrow while a start is on its way still shows the refusal", async () => {
+  await onHost({ rows: [emptyRow({})], maps: {}, onboarding: () => ({ status: 409, json: { error: "Onboarding already started" } }) }, "/architecture", async (page) => {
+    const answer = await holdAnswers(page, REPOSITORY_ONBOARDING_PATH);
+    await fillOnboard(page, "alpha");
+    await startInBypass(page);
+    await page.setViewportSize({ width: 500, height: 900 });
+    await page.getByText("Open this page on a larger screen.").waitFor();
+    assert.equal(await page.getByText("Repository maps").isVisible(), false);
+    answer();
+    await dialog(page).getByText("Onboarding already started", { exact: true }).waitFor();
   }, false, FEEDS);
 });
 
@@ -533,14 +589,23 @@ void test("Allow a new start asks once, says when nothing was held, and then off
     },
   };
   await onHost(host, "/architecture", async (page) => {
-    await repositoryRow(page, EMPTY).getByRole("button", { name: `Allow a new start for ${EMPTY}` }).click();
+    await page.clock.install();
+    const opener = repositoryRow(page, EMPTY).getByRole("button", { name: `Allow a new start for ${EMPTY}` });
+    await opener.click();
     const confirmation = page.getByRole("dialog", { name: "Allow a new start?" });
     await confirmation.getByText("A lane that still runs is not stopped.", { exact: true }).waitFor();
     await capture(page, "allow-new-start");
-    // The rest of a double-click on the opening button.
-    await confirmation.getByRole("button", { name: "Allow" }).dispatchEvent("click", { detail: 2 });
+    await confirmation.getByRole("button", { name: "Cancel" }).click();
+    // The rest of a double tap: a press as soon as the question is there.
+    await opener.evaluate(async (button) => {
+      const allow = () => [...document.querySelectorAll("button")].find(({ textContent }) => textContent === "Allow");
+      (button as HTMLElement).click();
+      while (allow() === undefined) await new Promise(requestAnimationFrame);
+      allow()!.click();
+    });
     await askSentinel(page);
     assert.deepEqual(sent, []);
+    await page.clock.runFor(CONFIRM_AFTER_MS);
     await confirmation.getByRole("button", { name: "Allow" }).click();
     await confirmation.getByText("No start to clear", { exact: true }).waitFor();
     await confirmation.getByRole("button", { name: "Allow" }).click();
@@ -548,6 +613,19 @@ void test("Allow a new start asks once, says when nothing was held, and then off
     await confirmation.waitFor({ state: "detached" });
     await page.waitForFunction(() => document.activeElement?.tagName === "H1");
     assert.deepEqual(sent, Array(2).fill([REPOSITORY_ONBOARDING_RELEASE_PATH, { repository: EMPTY }]));
+    // Cancelled before the answer, the question gives the focus back to a button that then goes away.
+    host.rows = [emptyRow({ onboarding: { state: "onboarding", step: "Machine offline" } })];
+    await page.reload({ waitUntil: "load" });
+    await mount(page);
+    const answer = await holdAnswers(page, REPOSITORY_ONBOARDING_RELEASE_PATH);
+    await opener.click();
+    await page.clock.runFor(CONFIRM_AFTER_MS);
+    await confirmation.getByRole("button", { name: "Allow" }).click();
+    await confirmation.getByRole("button", { name: "Cancel" }).click();
+    await page.waitForFunction((name) => document.activeElement?.getAttribute("aria-label") === name, `Allow a new start for ${EMPTY}`);
+    answer();
+    await opener.waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), "H1");
   });
 });
 
