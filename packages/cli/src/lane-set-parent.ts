@@ -4,7 +4,7 @@ import { isValidAgentName, type LeaseClaimMessage, type ServerMessage } from "@c
 import { loadConfig } from "@cairn/contract/config";
 import { findNamedParent, readFleetRoster, type FleetAgent, type FleetRoster } from "./managed-lane-start.ts";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
-import { loadLanePlaneEndpoint, openPlaneConnectionWithRetry, type PlaneConnection, type PlaneEndpoint } from "./setup-plane-client.ts";
+import { loadLanePlaneEndpoint, openPlaneConnectionWithRetry, type PlaneConnection, type PlaneEndpoint } from "@cairn/host-service/plane-client";
 
 export const LANE_SET_PARENT_USAGE = "  cairn lane set-parent <agent> (--parent <name> | --clear) [--machine <node>]\n"
   + "  --parent names an orchestrator or the director on this machine or the agent's.\n"

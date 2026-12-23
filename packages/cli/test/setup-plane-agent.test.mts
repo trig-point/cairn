@@ -3,7 +3,7 @@ import test from "node:test";
 import type { ClientMessage, TranscriptPageMessage } from "@cairn/contract";
 import { isValidAgentName } from "@cairn/contract";
 import { checkPlaneAgent, planeAgentCheckName } from "../src/setup-plane-agent.ts";
-import { openPlaneConnection, type OpenPlaneConnection } from "../src/setup-plane-client.ts";
+import { openPlaneConnection, type OpenPlaneConnection } from "@cairn/host-service/plane-client";
 import { REMOTE_NODE, startFakePlane, type FakePlane, type FakePlaneOptions } from "./support/setup-plane.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 import { SteppedClock } from "./support/setup-clock.mts";

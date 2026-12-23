@@ -4,7 +4,7 @@ import {
   operatorRulingRequestSchema, type OperatorRulingRequestMessage, type OperatorRulingResultMessage,
 } from "@cairn/contract";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
-import { loadLanePlaneEndpoint, openPlaneConnection, PlaneConnectionError, type OpenPlaneConnection, type PlaneConnection } from "./setup-plane-client.ts";
+import { loadLanePlaneEndpoint, openPlaneConnection, PlaneConnectionError, type OpenPlaneConnection, type PlaneConnection } from "@cairn/host-service/plane-client";
 
 export const RULING_USAGE = [
   "  cairn ruling list --json [--include-ended] [--timeout-ms <n>]",
