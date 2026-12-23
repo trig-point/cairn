@@ -252,12 +252,21 @@ void test("a sighting write leaves a stored map as it was, and a map of unknown 
 void test("a chain of two moves ends at the last name, and a loop or a move to itself is no move", async context => {
   const directory = await mkdtemp(join(tmpdir(), "cairn-architecture-moves-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
-  const store = new ArchitectureStore(join(directory, "architecture.json"), message => assert.fail(message));
-  const names = ["first/repo", "second/repo", "third/repo", "loop/one", "loop/two", "self/repo"];
-  for (const name of names) store.record(name, "2026-12-01T00:00:00.000Z");
-  for (const [from, to] of [["first/repo", "second/repo"], ["second/repo", "third/repo"], ["loop/one", "loop/two"], ["loop/two", "loop/one"], ["self/repo", "self/repo"]]) store.saveMove(from!, to);
+  const path = join(directory, "architecture.json");
+  const entry = (movedTo?: string) => ({ firstSeenAt: EARLY, lastSeenAt: EARLY, movedTo });
+  // Loops reach the store only through a file written by hand.
+  await writeFile(path, JSON.stringify({ version: 1, repositories: {
+    "first/repo": entry(), "second/repo": entry(), "third/repo": entry(),
+    "loop/one": entry("loop/two"), "loop/two": entry("loop/one"), "self/repo": entry("self/repo"),
+  } }));
+  const store = new ArchitectureStore(path, message => assert.fail(message));
+  for (const [from, to] of [["first/repo", "second/repo"], ["second/repo", "third/repo"]]) store.saveMove(from!, to);
   const listed = await store.list();
   assert.ok(listed.kind === "read");
   assert.deepEqual(listed.repositories.map(each => each.repository), ["third/repo", "loop/one", "loop/two", "self/repo"]);
   assert.deepEqual([...listed.moved], [["first/repo", "third/repo"], ["second/repo", "third/repo"]]);
+  store.saveMove("third/repo", "first/repo");
+  const back = await store.list();
+  assert.ok(back.kind === "read");
+  assert.deepEqual([...back.moved], [["second/repo", "first/repo"], ["third/repo", "first/repo"]]);
 });

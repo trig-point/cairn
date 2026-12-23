@@ -648,3 +648,23 @@ void test("a repository of the old name that exists again is listed beside the m
   advance(MAP_STALE_MS);
   assert.deepEqual(await rows(maps), [[REPOSITORY, at(0)]]);
 });
+
+void test("a repository that moves back to its first name is one row again at once", async context => {
+  const { maps, remote, advance, at } = await setup(context);
+  remote.answers.set(REPOSITORY, { kind: "moved", repository: MOVED });
+  await rows(maps);
+  remote.answers.set(REPOSITORY, { kind: "could-not-check", reason: "rate-limited" });
+  remote.answers.set(MOVED, { kind: "moved", repository: REPOSITORY });
+  advance(MAP_STALE_MS);
+  assert.deepEqual(await rows(maps), [[REPOSITORY, at(0)]]);
+});
+
+void test("a second move of a name that was never sighted is followed", async context => {
+  const { maps, remote, advance, at } = await setup(context);
+  remote.answers.set(REPOSITORY, { kind: "moved", repository: MOVED });
+  await rows(maps);
+  remote.answers.set(REPOSITORY, { kind: "could-not-check", reason: "rate-limited" });
+  remote.answers.set(MOVED, { kind: "moved", repository: "third-owner/repo" });
+  advance(MAP_STALE_MS);
+  assert.deepEqual(await rows(maps), [["third-owner/repo", at(0)]]);
+});
