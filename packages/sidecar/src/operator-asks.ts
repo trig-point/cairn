@@ -556,8 +556,9 @@ async function verifyReviewPost(operation: Extract<AskOperation, { action: "post
 }
 
 // Only the sidecar creates, changes and withdraws start-up asks, so these have no caller to check.
+// Oldest first, so the watcher keeps the newer of two asks for one terminal.
 function readStartupAsks(db: DatabaseSync): StartupAsk[] {
-  return db.prepare("SELECT record FROM asks WHERE position < 0 AND json_extract(record, '$.startup') IS NOT NULL").all()
+  return db.prepare("SELECT record FROM asks WHERE position < 0 AND json_extract(record, '$.startup') IS NOT NULL ORDER BY position DESC").all()
     .map(row => { const ask = readAsk(row.record); return { id: ask.id, ...ask.startup! }; });
 }
 

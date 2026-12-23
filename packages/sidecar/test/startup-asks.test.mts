@@ -13,7 +13,7 @@ import type { RawAgentSnapshot } from "../src/feed/types.ts";
 import { operatorAskDisposition } from "../src/operator-asks.ts";
 import { StartupAsks } from "../src/router/startup-asks.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
-import { agentList, CLAUDE_APPROVAL_SCREEN, paneClosed, rawAgent, RecordingQuestionObserver, ScriptedFeedSource, ScriptedPaneReader } from "./feed-question-harness.mts";
+import { agentList, CLAUDE_APPROVAL_SCREEN, CLAUDE_EMPTY_PROMPT_SCREEN, paneClosed, rawAgent, RecordingQuestionObserver, ScriptedFeedSource, ScriptedPaneReader } from "./feed-question-harness.mts";
 import { SteppedClock } from "./spawn-stages-harness.mts";
 
 const orchestrator = rawAgent("orch", { role: "orchestrator" });
@@ -94,7 +94,7 @@ async function world(context: TestContext, { screen = TRUST_SCREEN, feedScreen =
   return {
     state: () => feed.getRoster().find(entry => entry.nodeId === "lanes")?.message.state,
     directory, down, writes, notices,
-    briefLost: (brief: "started-not-delivered" | "delivery-unconfirmed") => watcher.briefLost("lanes", feed.getRoster()
+    briefLost: (brief: "started-not-delivered" | "delivery-unconfirmed" | undefined) => watcher.briefLost("lanes", feed.getRoster()
       .find(entry => entry.nodeId === "lanes")!.message.occurrenceId, brief), lanes: () => lanes, clock, asks, errors, request, detail, reads: () => reads,
     show: (next: string | Error) => { shown = next; },
     list: (agent: RawAgentSnapshot | undefined, started = true) =>
@@ -102,6 +102,16 @@ async function world(context: TestContext, { screen = TRUST_SCREEN, feedScreen =
     occurrence: () => feed.getRoster().find(entry => entry.nodeId === "lanes")?.message.occurrenceId,
     /** What a connector that dials again does to every row with no session. */
     dial: () => feed.evictSessionlessRecords("lanes"),
+    /** The parent's machine dials again and has not listed yet, so the parent cannot be judged. */
+    /** The relay reads the raw record, which exists before the feed publishes a row for it. */
+    lostUnpublished: (list: () => void) => {
+      let id: string | undefined;
+      const stop = feed.observeRawRecords("lanes", ({ occurrenceId }) => { id = occurrenceId; });
+      list();
+      stop();
+      watcher.briefLost("lanes", id!, "started-not-delivered");
+    },
+    hideParent: () => { parents.close("feed lost"); parents.open(2); },
     restartSidecar: () => { watcher.close(); feed.close(); ({ lanes, parents, feed } = connect()); watcher = start(); },
     removeMachine: (nodeId: string) => { departed.add(nodeId); watcher.removeMachine(nodeId); },
     /** A complete list from the other machine. */
@@ -432,7 +442,8 @@ void test("a failed screen read is logged with its machine and cause", async con
   const live = await world(context, { screen: new Error("pane-read-unavailable") });
   live.list(stuck());
   await live.pass(120_000);
-  assert.deepEqual(live.errors, ["Start-up screen not read on lanes: pane-read-unavailable"]);
+  // The early read and the read at the ask's time.
+  assert.deepEqual(live.errors, Array(2).fill("Start-up screen not read on lanes: pane-read-unavailable"));
 });
 
 void test("no client can answer, change, withdraw or take over a start-up ask", async context => {
@@ -584,6 +595,7 @@ void test("a spinner, a clock, a known screen or a failed early read does not de
     ["a spinner and a clock", "\u280b Loading 12:01 40%", "\u2819 Loading 12:31 90%", "Not ready after 2 minutes"],
     ["a known screen", "Downloading", TRUST_SCREEN, "Asking to trust its folder"],
     ["a failed early read", new Error("pane-read-unavailable"), "Downloading", "Not ready after 2 minutes"],
+    ["the same letters in another colour", "\u001b[31mDownloading\u001b[0m", "\u001b[1;32mDownloading", "Not ready after 2 minutes"],
   ] as const) {
     const live = await world(context, { screen: early });
     live.list(stuck());
@@ -592,4 +604,127 @@ void test("a spinner, a clock, a known screen or a failed early read does not de
     await live.pass(30_000);
     assert.equal((await live.detail(live.open()[0]!.id)).body, body, name);
   }
+});
+
+const answered = stuck({ agent_status: "idle", interactive_ready: true });
+const NOTICE = [orchestrator.agent_session!.value, "Automated notice: lane agent-lane on lanes is ready and still needs its brief."];
+const session = (value: string) => ({ ...rawAgent("lane").agent_session!, value });
+
+void test("a brief lost on a prompt answered before any ask is one notice, whichever is reported first", async context => {
+  for (const [name, early] of [["report, then ready", true], ["ready, then report", false]] as const) {
+    const live = await world(context);
+    live.list(stuck());
+    if (early) live.briefLost("started-not-delivered");
+    await live.pass(60_000);
+    live.list(answered);
+    if (!early) live.briefLost("started-not-delivered");
+    live.list(answered);
+    live.listParent();
+    await live.pass(600_000);
+    assert.equal(live.open().length, 0, name);
+    assert.deepEqual(live.notices, [NOTICE], name);
+  }
+});
+
+void test("a second start in the same terminal gets no words and no notice from the first", async context => {
+  const live = await world(context);
+  live.list(asking());
+  await live.pass(0);
+  live.briefLost("started-not-delivered");
+  await live.pass(120_000);
+  const id = live.open()[0]!.id;
+  assert.equal((await live.detail(id)).body, "Asking to trust its folder. Brief not delivered");
+  live.list(asking({ agent_session: session("session-second") }));
+  await live.pass(0);
+  assert.equal((await live.detail(id)).body, "Asking to trust its folder");
+  live.list(answered);
+  assert.deepEqual(live.notices, []);
+});
+
+void test("the same start after a feed reconnect keeps its words and its notice", async context => {
+  // Accepted: a same-named start with no session, begun during a feed gap, would inherit them too.
+  const live = await world(context);
+  live.list(stuck());
+  live.briefLost("started-not-delivered");
+  live.dial();
+  live.list(stuck());
+  await live.pass(120_000);
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking to trust its folder. Brief not delivered");
+  live.list(answered);
+  assert.deepEqual(live.notices, [NOTICE]);
+});
+
+void test("a start the relay reports as delivered replaces what was kept for its terminal", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  live.briefLost("started-not-delivered");
+  live.dial();
+  live.list(stuck());
+  live.briefLost(undefined);
+  await live.pass(120_000);
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking to trust its folder");
+  live.list(answered);
+  assert.deepEqual(live.notices, []);
+});
+
+void test("a parent that cannot be judged yet gets the notice once, from the list that finds it", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  live.briefLost("started-not-delivered");
+  live.hideParent();
+  live.list(answered);
+  assert.deepEqual(live.notices, []);
+  live.listParent();
+  live.listParent();
+  assert.deepEqual(live.notices, [NOTICE]);
+});
+
+void test("a lane first seen ready because Herdr calls it done gets no notice", async context => {
+  const live = await world(context, { feedScreen: CLAUDE_EMPTY_PROMPT_SCREEN });
+  live.list(stuck());
+  live.briefLost("started-not-delivered");
+  live.list(stuck({ agent_status: "done", agent_session: session("session-first") }));
+  await live.pass(0);
+  assert.equal(live.state(), "waiting");
+  assert.deepEqual(live.notices, []);
+});
+
+void test("of two stored asks for one terminal, the newer is kept", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  const older = live.open()[0]!;
+  const newer = "1b7c9d10-2222-4333-8444-555566667777";
+  live.asks.postStartupAsk({ id: newer, machine: "lanes", owner: "owner", crew: "build", title: "agent-lane on lanes needs you",
+    body: "Screen not read", startup: { nodeId: older.nodeId, agentId: older.agentId, occurrenceId: older.occurrenceId } });
+  live.restartSidecar();
+  assert.deepEqual(live.open().map(ask => ask.id), [newer]);
+});
+
+void test("an outage of the store at 2 minutes does not push a moving screen past 5 minutes", async context => {
+  const live = await world(context, { screen: "Downloading the model" });
+  live.down.add("load");
+  live.restartSidecar();
+  live.list(stuck());
+  await live.pass(90_000);
+  live.show("Unpacking the model");
+  await live.pass(30_000);
+  live.down.clear();
+  live.listParent();
+  await live.pass(30_000);
+  assert.equal(live.open().length, 0);
+  await live.pass(149_999);
+  assert.equal(live.open().length, 0);
+  await live.pass(1);
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Not ready after 5 minutes");
+});
+
+void test("a report that arrives before the feed publishes its start is kept for it", async context => {
+  const live = await world(context);
+  live.lostUnpublished(() => live.list(asking({ agent_status: "unknown" })));
+  assert.equal(live.state(), undefined);
+  live.list(asking());
+  await live.pass(0);
+  await live.pass(120_000);
+  assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking to trust its folder. Brief not delivered");
 });

@@ -1309,7 +1309,7 @@ void test("a parent link that was not stored reaches the relay reply with its re
   assert.partialDeepStrictEqual(reply, { outcome: "started", groupingStatus: "ungrouped", groupingReason: "roster write failed" });
 });
 
-void test("the relay tells which way a brief was lost, and nothing for a brief that arrived", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+void test("the relay reports how each start's brief ended", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const { options } = harness();
   const told: unknown[] = [];
   const run = async (input: Options["input"]) => await new SpawnRelay({ ...options, input,
@@ -1321,5 +1321,5 @@ void test("the relay tells which way a brief was lost, and nothing for a brief t
     args[7]?.();
     return Promise.resolve({ type: "error", requestId: "request", code: "unauthorized", message: "no receipt" });
   } })).outcome, "delivery-unconfirmed");
-  assert.deepEqual(told, [["target", "new", "started-not-delivered"], ["target", "new", "delivery-unconfirmed"]]);
+  assert.deepEqual(told, [["target", "new", undefined], ["target", "new", "started-not-delivered"], ["target", "new", "delivery-unconfirmed"]]);
 });

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readComposer } from "@cairn/connector";
 import { fleetParentRefFromWire, isSetupCheckAgentName, isStartingAgentStuck, resolveFleetParentRef, startingStuckThresholdSeconds } from "@cairn/contract";
+import { stripAnsi } from "../answer/index.ts";
 import type { FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import type { FeedConsumer } from "../feed/consumer.ts";
 import type { AgentFeedMessage, AttributedAgentStateMessage } from "../feed/types.ts";
@@ -11,7 +12,7 @@ import type { ReportPrompts } from "./report-prompts.ts";
 
 const RETRY_MS = 30_000;
 const SCREEN_READS = 5;
-const BRIEFS_KEPT = 256;
+const EARLY_REPORTS_KEPT = 256;
 
 const BRIEF_WORDS: Readonly<Record<LostBrief, string>> = {
   "started-not-delivered": "Brief not delivered",
@@ -45,13 +46,18 @@ type Row = { nodeId: string; message: State; cancel: (() => void) | undefined; d
   /** For a row that needs a matched screen: no further read. */ settled: boolean;
   failedReads: number; retry: boolean;
   /** The screen's letters at the early read, until the ask's time first comes. */
-  early?: Promise<string | undefined> | undefined; extended: boolean };
-/** `untold` holds the screen words of an ask posted by this process whose text says nothing of the brief. */
-type OpenAsk = StartupAsk & Readonly<{ untold?: string | undefined }>;
+  early?: Promise<string | undefined> | undefined; extended: boolean;
+  /** The longest wait is over. */
+  overdue: boolean; stopClocks: () => void };
+/** `screen` and `said` are what an ask posted by this process was worded from. */
+type OpenAsk = StartupAsk & Readonly<{ screen?: string | undefined; said?: LostBrief | undefined }>;
+/** One start in one terminal, under each occurrence ID it has had. */
+type Start = { readonly nodeId: string; readonly ids: Set<string>; row: State; brief: LostBrief | undefined;
+  seenReady: boolean; worked: boolean; noticed: boolean };
 type Screen = Readonly<{ kind: "known"; words: string } | { kind: "unknown"; letters: string } | { kind: "ready" | "unread" }>;
 
 type Options = Readonly<{
-  feed: Pick<FeedConsumer, "subscribe" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "agentsOn">;
+  feed: Pick<FeedConsumer, "subscribe" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "agentsOn" | "locateOccurrence">;
   asks: Readonly<{
     openStartupAsks: () => readonly StartupAsk[];
     /** A refusal comes back as words. */
@@ -91,6 +97,11 @@ const askingAtStart = (message: State): boolean => needsMatchedScreen(message) &
 const ready = (message: State): boolean => message.inputReady === true || message.hasWorked === true
   || (message.sessionId != null && (message.state === "running" || message.state === "waiting"));
 
+// A reconnect gives a start a new occurrence ID. With no session, only its pane, kind and name can tie the two.
+const sameStart = (previous: State, next: State): boolean => previous.occurrenceId === next.occurrenceId
+  || previous.sessionId === next.sessionId && (next.sessionId != null || previous.paneId === next.paneId
+    && previous.agentKind === next.agentKind && (previous.agentName ?? previous.name) === (next.agentName ?? next.name));
+
 /** Only a host with a fleet uplink watches for stuck starts. */
 export const startupAsksFor = (fleet: boolean, options: Options): StartupAsks | undefined =>
   fleet ? new StartupAsks(options) : undefined;
@@ -103,8 +114,10 @@ export class StartupAsks {
   private readonly rows = new Map<string, Row>();
   /** The open asks by terminal. Only this class changes them, so a feed message reads no store. */
   private readonly open = new Map<string, OpenAsk>();
-  /** By machine and occurrence, in memory only: after a sidecar restart a brief's fate is unknown. */
-  private readonly briefs = new Map<string, LostBrief>();
+  /** By terminal, in memory only: after a sidecar restart a brief's fate is unknown. */
+  private readonly starts = new Map<string, Start>();
+  /** Reports on occurrences the feed has not published yet, by machine and occurrence. */
+  private readonly early = new Map<string, LostBrief | undefined>();
   private readonly timer: FenceReadinessTimer;
   private readonly subscriptions: readonly (() => void)[];
   private closed = false;
@@ -137,16 +150,23 @@ export class StartupAsks {
   public close(): void {
     this.closed = true;
     for (const unsubscribe of this.subscriptions) unsubscribe();
-    for (const row of this.rows.values()) row.cancel?.();
-    this.rows.clear();
+    for (const terminal of [...this.rows.keys()]) this.drop(terminal);
   }
 
-  /** The relay's word that a start's brief may not have arrived, before or after its ask. */
-  public briefLost(nodeId: string, occurrenceId: string, brief: LostBrief): void {
-    this.briefs.set(key(nodeId, occurrenceId), brief);
-    // A start that never gets a clock or an ask has nothing to drop its entry.
-    if (this.briefs.size > BRIEFS_KEPT) this.briefs.delete(this.briefs.keys().next().value!);
-    for (const ask of this.open.values()) if (ask.nodeId === nodeId && ask.occurrenceId === occurrenceId) this.tell(ask);
+  /** The relay's word on how a start's brief ended; undefined says it arrived. */
+  public briefLost(nodeId: string, occurrenceId: string, brief: LostBrief | undefined): void {
+    for (const [terminal, start] of this.starts) {
+      if (start.nodeId !== nodeId || !start.ids.has(occurrenceId)) continue;
+      // The relay reports each start once, so an earlier notice was another start's.
+      Object.assign(start, { brief, noticed: false });
+      const ask = this.open.get(terminal);
+      if (ask !== undefined) this.tell(ask);
+      this.remind(start);
+      return;
+    }
+    this.early.set(key(nodeId, occurrenceId), brief);
+    // A start the feed never publishes has nothing to drop its entry.
+    if (this.early.size > EARLY_REPORTS_KEPT) this.early.delete(this.early.keys().next().value!);
   }
 
   public removeMachine(nodeId: string): void {
@@ -188,18 +208,14 @@ export class StartupAsks {
     const { agentId, occurrenceId } = message;
     const terminal = key(nodeId, agentId);
     if (message.state === "running" || message.state === "waiting") this.worked.add(key(nodeId, occurrenceId));
+    const start = this.track(terminal, nodeId, message);
     if (ready(message)) {
-      const ask = this.open.get(terminal);
-      const unbriefed = ask !== undefined && this.briefs.get(key(nodeId, ask.occurrenceId)) === "started-not-delivered";
       this.end(terminal);
-      this.briefs.delete(key(nodeId, occurrenceId));
-      // An agent that already runs a turn got its work from somebody.
-      if (unbriefed && message.state !== "running" && message.hasWorked !== true) this.remind(nodeId, message);
+      this.remind(start);
       return;
     }
     let row = this.rows.get(terminal);
     if (row !== undefined && row.message.occurrenceId !== occurrenceId) {
-      this.carryBrief(nodeId, row.message.occurrenceId, occurrenceId);
       this.drop(terminal);
       row = undefined;
     }
@@ -216,15 +232,41 @@ export class StartupAsks {
       return;
     }
     if (!this.stuck(nodeId, message)) return;
-    row = { nodeId, message, cancel: undefined, due: false, raising: false, settled: false, failedReads: 0, retry: false, extended: false };
+    row = { nodeId, message, cancel: undefined, due: false, raising: false, settled: false, failedReads: 0, retry: false, extended: false,
+      overdue: false, stopClocks: () => undefined };
     this.rows.set(terminal, row);
-    // Armed before the ask's clock, so the early read is under way when that one runs.
-    const early = needsMatchedScreen(message) ? undefined : this.timer(() => {
+    if (!needsMatchedScreen(message)) row.stopClocks = this.startClocks(row);
+    this.arm(row, startingStuckThresholdSeconds * 1_000);
+  }
+
+  // Both count from the start of the wait, and the early read is armed before the ask's clock so that it is under way then.
+  private startClocks(row: Row): () => void {
+    const early = this.timer(() => {
       if (this.listed(row) && this.stuck(row.nodeId, row.message)) row.early = this.earlyLetters(row);
     }, EARLY_READ_SECONDS * 1_000);
-    this.arm(row, startingStuckThresholdSeconds * 1_000);
-    const due = row.cancel;
-    row.cancel = () => { early?.(); due?.(); };
+    const limit = this.timer(() => {
+      row.overdue = true;
+      if (row.extended) void this.raise(row);
+    }, MOVING_LIMIT_SECONDS * 1_000);
+    return () => { early(); limit(); };
+  }
+
+  private track(terminal: string, nodeId: string, message: State): Start {
+    let start = this.starts.get(terminal);
+    if (start === undefined || !sameStart(start.row, message)) {
+      start = { nodeId, ids: new Set(), row: message, brief: undefined, seenReady: false, worked: false, noticed: false };
+      this.starts.set(terminal, start);
+    }
+    start.ids.add(message.occurrenceId);
+    start.row = message;
+    const reported = key(nodeId, message.occurrenceId);
+    if (this.early.has(reported)) Object.assign(start, { brief: this.early.get(reported), noticed: false });
+    this.early.delete(reported);
+    start.seenReady ||= ready(message);
+    // Herdr calls a finished turn done; a prompt answered in an unfocused pane goes to idle.
+    start.worked ||= message.state === "running" || message.hasWorked === true
+      || this.options.feed.locateOccurrence(nodeId, message.occurrenceId)?.agentStatus === "done";
+    return start;
   }
 
   private arm(row: Row, delay: number): void {
@@ -232,9 +274,8 @@ export class StartupAsks {
     row.cancel = this.timer(() => { void this.raise(row); }, delay);
   }
 
-  // A failure is not reported: it only means no extension, and the read at the ask's time reports its own.
   private async earlyLetters(row: Row): Promise<string | undefined> {
-    const screen = await this.readStartupScreen(row, () => undefined);
+    const screen = await this.readStartupScreen(row);
     return screen.kind === "unknown" ? screen.letters : undefined;
   }
 
@@ -259,7 +300,7 @@ export class StartupAsks {
       return;
     }
     row.raising = true;
-    const screen = await this.readStartupScreen(row, this.options.onError);
+    const screen = await this.readStartupScreen(row);
     const early = await row.early;
     row.raising = false;
     if (this.closed || this.rows.get(terminal) !== row || !this.listed(row) || !this.stuck(row.nodeId, row.message)) return;
@@ -283,9 +324,10 @@ export class StartupAsks {
   /** The one extension. Only letters count, so a spinner, a clock or a percentage is no change. */
   private holdsBack(row: Row, screen: Screen, early: string | undefined): boolean {
     row.early = undefined;
-    if (row.extended || early === undefined || screen.kind !== "unknown" || screen.letters === early) return false;
+    if (row.extended || row.overdue || early === undefined || screen.kind !== "unknown" || screen.letters === early) return false;
     row.extended = true;
-    this.arm(row, (MOVING_LIMIT_SECONDS - startingStuckThresholdSeconds) * 1_000);
+    // The limit's clock raises it; until then a changed row must not.
+    row.due = false;
     return true;
   }
 
@@ -300,16 +342,16 @@ export class StartupAsks {
     row.cancel = this.timer(() => { row.retry = true; }, RETRY_MS * 2 ** (row.failedReads - 1));
   }
 
-  private async readStartupScreen(row: Row, report: (error: Error) => void): Promise<Screen> {
+  private async readStartupScreen(row: Row): Promise<Screen> {
     try {
       const text = await this.options.readScreen(row.nodeId, row.message.paneId, STARTUP_SCREEN_LINES);
       if (readComposer(text) === "ready") return { kind: "ready" };
       const code = startupClassifiers.find(classifier => classifier.matches(text))?.code;
       const words = code === undefined ? undefined : SCREEN_WORDS.get(code);
-      return words === undefined ? { kind: "unknown", letters: text.replace(/[^\p{L}]/gu, "") } : { kind: "known", words };
+      return words === undefined ? { kind: "unknown", letters: stripAnsi(text).replace(/[^\p{L}]/gu, "") } : { kind: "known", words };
     } catch (error: unknown) {
       const cause = error instanceof Error ? error.message : String(error);
-      report(new Error(`Start-up screen not read on ${row.nodeId}: ${cause}`, { cause: error }));
+      this.options.onError(new Error(`Start-up screen not read on ${row.nodeId}: ${cause}`, { cause: error }));
       return { kind: "unread" };
     }
   }
@@ -323,7 +365,7 @@ export class StartupAsks {
       const ownerNode = parent?.nodeId ?? this.options.directorNode() ?? nodeId;
       const named = `${message.agentName ?? message.name} on ${nodeId}`;
       const ask = { id: randomUUID(), nodeId, agentId: message.agentId, occurrenceId: message.occurrenceId };
-      const brief = this.briefs.get(key(nodeId, message.occurrenceId));
+      const brief = this.starts.get(key(nodeId, message.agentId))?.brief;
       const refusal = this.options.asks.postStartupAsk({
         id: ask.id,
         machine: nodeId,
@@ -333,7 +375,7 @@ export class StartupAsks {
         body: brief === undefined ? screen : `${screen}. ${BRIEF_WORDS[brief]}`,
         startup: { nodeId, agentId: ask.agentId, occurrenceId: ask.occurrenceId },
       });
-      if (refusal === undefined) this.open.set(key(nodeId, ask.agentId), { ...ask, untold: brief === undefined ? screen : undefined });
+      if (refusal === undefined) this.open.set(key(nodeId, ask.agentId), { ...ask, screen, said: brief });
       return refusal;
     } catch (error: unknown) {
       return error instanceof Error ? error.message : String(error);
@@ -349,7 +391,11 @@ export class StartupAsks {
       void this.raise(row);
     }
     this.settle(nodeId);
-    if (!this.options.feed.absenceProvenFor(nodeId)) return;
+    if (this.options.feed.absenceProvenFor(nodeId)) this.endAbsent(nodeId);
+    this.remindAll();
+  }
+
+  private endAbsent(nodeId: string): void {
     // A listed agent can have no roster row, so the feed's records say whether it is there.
     const listed = this.options.feed.agentsOn(nodeId);
     if (this.unread !== undefined) {
@@ -357,6 +403,14 @@ export class StartupAsks {
       this.unread.listed.set(nodeId, new Set([...listed.keys()].filter(agentId => earlier?.has(agentId) !== false)));
     }
     this.endWhere((node, agentId) => node === nodeId && !listed.has(agentId));
+  }
+
+  // Any machine's list can be the one that lets a parent be judged.
+  private remindAll(): void {
+    for (const [terminal, start] of this.starts) {
+      if (this.options.inFleet(start.nodeId)) this.remind(start);
+      else this.starts.delete(terminal);
+    }
   }
 
   // An unchanged state is not published again, so each list retries a move that a failed write left behind.
@@ -374,21 +428,20 @@ export class StartupAsks {
   }
 
   private endWhere(matches: (nodeId: string, agentId: string) => boolean): void {
+    for (const [terminal, start] of this.starts) if (matches(start.nodeId, start.row.agentId)) this.starts.delete(terminal);
     for (const [terminal, row] of this.rows) if (matches(row.nodeId, row.message.agentId)) this.drop(terminal);
     for (const [terminal, ask] of this.open) if (matches(ask.nodeId, ask.agentId)) this.end(terminal);
   }
 
   private drop(terminal: string): void {
-    this.rows.get(terminal)?.cancel?.();
+    const row = this.rows.get(terminal);
+    row?.cancel?.();
+    row?.stopClocks();
     this.rows.delete(terminal);
   }
 
   /** For a proven end: whatever starts in this terminal next is a new start. */
   private end(terminal: string): void {
-    const row = this.rows.get(terminal);
-    const open = this.open.get(terminal);
-    if (row !== undefined) this.briefs.delete(key(row.nodeId, row.message.occurrenceId));
-    if (open !== undefined) this.briefs.delete(key(open.nodeId, open.occurrenceId));
     this.drop(terminal);
     this.unread?.ended.add(terminal);
     const ask = this.open.get(terminal);
@@ -405,32 +458,30 @@ export class StartupAsks {
 
   private move(ask: OpenAsk, occurrenceId: string): void {
     if (this.stored("moved", () => this.options.asks.moveStartupAsk(ask.id, occurrenceId))) {
-      this.carryBrief(ask.nodeId, ask.occurrenceId, occurrenceId);
       this.open.set(key(ask.nodeId, ask.agentId), { ...ask, occurrenceId });
     }
   }
 
-  private carryBrief(nodeId: string, from: string, to: string): void {
-    const brief = this.briefs.get(key(nodeId, from));
-    if (brief === undefined) return;
-    this.briefs.delete(key(nodeId, from));
-    this.briefs.set(key(nodeId, to), brief);
-  }
-
-  /** Adds the brief's words to an ask posted before the relay ended. */
+  /** Keeps an ask's words about the brief in step with the start now in its terminal. */
   private tell(ask: OpenAsk): void {
-    const brief = this.briefs.get(key(ask.nodeId, ask.occurrenceId));
-    if (brief === undefined || ask.untold === undefined) return;
-    if (this.stored("reworded", () => this.options.asks.rewordStartupAsk(ask.id, `${ask.untold}. ${BRIEF_WORDS[brief]}`))) {
-      this.open.set(key(ask.nodeId, ask.agentId), { ...ask, untold: undefined });
+    const start = this.starts.get(key(ask.nodeId, ask.agentId));
+    if (ask.screen === undefined || start === undefined || !start.ids.has(ask.occurrenceId) || start.brief === ask.said) return;
+    const { brief } = start;
+    const body = brief === undefined ? ask.screen : `${ask.screen}. ${BRIEF_WORDS[brief]}`;
+    if (this.stored("reworded", () => this.options.asks.rewordStartupAsk(ask.id, body))) {
+      this.open.set(key(ask.nodeId, ask.agentId), { ...ask, said: brief });
     }
   }
 
-  private remind(nodeId: string, message: State): void {
-    const parent = LaneFinishedNotices.parentOf(this.options.feed, message);
-    if (parent.kind !== "found") return;
+  /** Owed once a lost brief's lane was seen ready and has not worked; a parent not yet judged leaves it owed. */
+  private remind(start: Start): void {
+    if (start.brief !== "started-not-delivered" || !start.seenReady || start.worked || start.noticed) return;
+    const parent = LaneFinishedNotices.parentOf(this.options.feed, start.row);
+    if (parent.kind === "wait") return;
+    start.noticed = true;
+    if (parent.kind === "none") return;
     this.options.reports.submitNotice(parent.target,
-      `Automated notice: lane ${message.agentName ?? message.name} on ${nodeId} is ready and still needs its brief.`);
+      `Automated notice: lane ${start.row.agentName ?? start.row.name} on ${start.nodeId} is ready and still needs its brief.`);
   }
 
   private stored(change: string, write: () => void): boolean {

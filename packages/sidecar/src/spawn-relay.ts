@@ -26,7 +26,7 @@ type Options = Readonly<{
   timeoutSignal?: (milliseconds: number) => AbortSignal;
   schedule?: (callback: () => void, milliseconds: number) => () => void;
   onDiagnostic?: (error: Error) => void;
-  onBriefLost?: (nodeId: string, occurrenceId: string, brief: LostBrief) => void;
+  onBriefLost?: (nodeId: string, occurrenceId: string, brief: LostBrief | undefined) => void;
   parentAllowed?: (nodeId: string, paneId: string) => boolean;
 }>;
 const STARTUP_READ_BUDGET_MS = 4_000;
@@ -290,8 +290,10 @@ export class SpawnRelay {
   }
 
   private tellBrief(nodeId: string, occurrenceId: string, reply: SpawnRelayReply): SpawnRelayReply {
-    if ("outcome" in reply && (reply.outcome === "started-not-delivered" || reply.outcome === "delivery-unconfirmed")) {
-      this.#options.onBriefLost?.(nodeId, occurrenceId, reply.outcome);
+    if ("outcome" in reply) {
+      const lost = reply.outcome === "started-not-delivered" || reply.outcome === "delivery-unconfirmed" ? reply.outcome : undefined;
+      // A delivered brief is reported too: it replaces what was kept for an earlier start in the terminal.
+      this.#options.onBriefLost?.(nodeId, occurrenceId, lost);
     }
     return reply;
   }
