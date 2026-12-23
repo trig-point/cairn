@@ -53,6 +53,7 @@ import {
   terminalKeysForHarness,
   type TerminalRowKey,
 } from "./keyRow.ts";
+import { NO_COMPOSED_INPUT, trackComposedInput, type ComposedInput } from "./composedInput.ts";
 import { createPaneScrollback, SCROLLBACK_LINES, type PaneScrollback } from "./scrollback.ts";
 import { pageUpScrollRows, wheelScrollRows } from "./reducer.ts";
 import type { PaneGrid } from "./watcher-text-fit.ts";
@@ -307,21 +308,6 @@ function releaseCtrlOnLeavingPane(
   };
 }
 
-/** Tells the Ctrl latch when the soft keyboard opens and closes a composition in xterm's textarea. */
-function trackCompositions(textarea: HTMLTextAreaElement | undefined, stickyCtrl: StickyCtrl): () => void {
-  if (textarea === undefined) {
-    return () => undefined;
-  }
-  const handleStart = (): void => stickyCtrl.compositionStarted();
-  const handleEnd = (): void => stickyCtrl.compositionEnded();
-  textarea.addEventListener("compositionstart", handleStart);
-  textarea.addEventListener("compositionend", handleEnd);
-  return () => {
-    textarea.removeEventListener("compositionstart", handleStart);
-    textarea.removeEventListener("compositionend", handleEnd);
-  };
-}
-
 function touchKeyRow(
   coarsePointer: boolean,
   harness: string | undefined,
@@ -334,21 +320,6 @@ function touchKeyRow(
 }
 
 /**
- * Sends the text a soft keyboard is still composing, then ends the composition. xterm finalizes at
- * once on a key event that is no composition key; the blur is what closes the keyboard's side.
- */
-function endComposition(textarea: HTMLTextAreaElement | undefined, stickyCtrl: StickyCtrl): void {
-  if (textarea === undefined) {
-    return;
-  }
-  textarea.dispatchEvent(new KeyboardEvent("keydown"));
-  if (stickyCtrl.isComposing() && textarea.ownerDocument.activeElement === textarea) {
-    textarea.blur();
-    textarea.focus();
-  }
-}
-
-/**
  * Ctrl toggles its hold; any other key lets Ctrl go and sends xterm's bytes for the terminal's
  * cursor mode. With no terminal there is no mode to read, so the key is refused.
  */
@@ -356,6 +327,7 @@ function pressRowKey(
   key: TerminalRowKey,
   terminal: xtermModule.Terminal | undefined,
   stickyCtrl: StickyCtrl,
+  composed: ComposedInput,
   send: (data: string) => void,
   refuse: () => void,
 ): void {
@@ -363,14 +335,14 @@ function pressRowKey(
     stickyCtrl.toggle();
     return;
   }
-  // The text typed before the key goes out before it; a Ctrl held since before it stays for the key.
-  endComposition(terminal?.textarea, stickyCtrl);
-  const ctrl = stickyCtrl.takeForRowKey();
-  if (terminal === undefined) {
-    refuse();
-    return;
-  }
-  send(terminalKeySequence(key, { applicationCursor: terminal.modes.applicationCursorKeysMode, ctrl }));
+  composed.sendBeforeKey((word) => send(stickyCtrl.applyToTyped(word)), () => {
+    const ctrl = stickyCtrl.takeForRowKey();
+    if (terminal === undefined) {
+      refuse();
+      return;
+    }
+    send(terminalKeySequence(key, { applicationCursor: terminal.modes.applicationCursorKeysMode, ctrl }));
+  });
 }
 
 function formatMachineFailure(failure: PaneMachineFailure): string {
@@ -491,7 +463,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   const stickyCtrl = stickyCtrlRef.current;
   const createdTerminalRef = useRef<xtermModule.Terminal | undefined>(undefined);
   const terminalHostElementRef = useRef<HTMLDivElement | null>(null);
-  const releaseCompositionTrackingRef = useRef<() => void>(() => undefined);
+  const composedInputRef = useRef<ComposedInput>(NO_COMPOSED_INPUT);
   // A new target agent or pane, or the row hiding, lets Ctrl go.
   useEffect(() => {
     stickyCtrl.release();
@@ -615,6 +587,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       key,
       createdTerminalRef.current,
       stickyCtrl,
+      composedInputRef.current,
       (data) => sendUserInput({ kind: "keys", data }),
       () => markNotSentRef.current(),
     );
@@ -1005,8 +978,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       userInputRef.current?.dispose();
       userInputRef.current = undefined;
       createdTerminalRef.current = undefined;
-      releaseCompositionTrackingRef.current();
-      releaseCompositionTrackingRef.current = () => undefined;
+      composedInputRef.current.dispose();
+      composedInputRef.current = NO_COMPOSED_INPUT;
       terminalClipboardRef.current?.dispose();
       terminalClipboardRef.current = undefined;
       previousAdapter.dispose();
@@ -1043,7 +1016,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     if (wireRef.current !== undefined) terminalAdapter.shrinkToFrames();
     terminalAdapterRef.current = terminalAdapter;
     createdTerminalRef.current = createdTerminal;
-    releaseCompositionTrackingRef.current = trackCompositions(createdTerminal?.textarea, stickyCtrl);
+    composedInputRef.current = trackComposedInput(createdTerminal?.textarea, stickyCtrl);
     terminalDataSubscriptionRef.current = terminalAdapter.onData(handleTerminalData);
     if (wireRef.current !== undefined) terminalHost.addEventListener("pointerdown", takeSize);
     const createdSerializer = terminalFactory.createdSerializer();

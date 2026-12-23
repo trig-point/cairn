@@ -1459,12 +1459,18 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
             <div className={classes.composerSlot}>{promptInput}</div>
           </div>
         </div>
-        {viewState.view === "terminal" && terminal.keyRow !== null && terminal.keyRow !== undefined
-          ? <div className={phone ? "sticky bottom-0 z-30 row-start-7" : "row-start-3"}>{terminal.keyRow}</div>
-          : null}
+        <KeyBarSlot keyRow={viewState.view === "terminal" ? terminal.keyRow : null} phone={phone} />
       </div>
     </div>
   );
+}
+
+/** Under the composer on the phone, where it stays in sight as the page scrolls; otherwise below the columns. */
+function KeyBarSlot({ keyRow, phone }: Readonly<{ keyRow: ReactNode; phone: boolean }>): React.JSX.Element | null {
+  if (keyRow === null || keyRow === undefined) {
+    return null;
+  }
+  return <div className={phone ? "sticky bottom-0 z-30 row-start-7" : "row-start-3"}>{keyRow}</div>;
 }
 
 interface SurfaceClasses {

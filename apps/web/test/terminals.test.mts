@@ -1050,7 +1050,9 @@ void test("the key bar stays above an open keyboard, on both pages and both Fold
 /** The text each send carried, in order, over either page's send path. */
 const textSent = (page: Page) => page.evaluate(() => window.terminalPage.sent.flatMap((message) => {
   if (message.type === "terminal.keys") return [message.data as string];
-  return message.type === "agent.keys" ? [(message.keys as unknown[]).find((part) => typeof part === "string" && /^(?:ls|pwd|\r)$/u.test(part)) as string] : [];
+  return message.type === "agent.keys"
+    ? [(message.keys as unknown[]).find((part) => typeof part === "string" && /^(?:ls|pwd|x|\r|\u0003|\u001b\[1;5D)$/u.test(part)) as string]
+    : [];
 }));
 
 /** Composes text the way a phone keyboard does, then taps keys of the bar while it is still open. */
@@ -1070,14 +1072,35 @@ async function assertKeyFollowsComposedText(path: string): Promise<void> {
   await field.focus();
   const keyboard = await page.context().newCDPSession(page);
   const compose = (text: string) => keyboard.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
-  const enter = page.locator('[data-terminal-key="enter"]');
+  const tap = (key: string) => page.locator(`[data-terminal-key="${key}"]`).tap();
   await compose("ls");
-  await enter.tap();
+  await tap("enter");
+  // An insert with no key events, as some keyboards send after a space or a suggestion.
+  await keyboard.send("Input.insertText", { text: "x" });
   await compose("pwd");
-  await enter.tap();
-  await enter.tap();
-  await page.waitForFunction(() => JSON.stringify(window.terminalPage.sent).split('"\\r"').length > 3);
-  assert.deepEqual(await textSent(page), ["ls", "\r", "pwd", "\r", "\r"], path);
+  await tap("enter");
+  await tap("enter");
+  await compose("ls");
+  await tap("ctrl");
+  await tap("left");
+  await tap("ctrl");
+  await compose("c");
+  await tap("enter");
+  const expected = ["ls", "\r", "x", "pwd", "\r", "\r", "ls", "\u001b[1;5D", "\u0003", "\r"];
+  await page.waitForFunction(() => JSON.stringify(window.terminalPage.sent).split('"\\r"').length > 4);
+  assert.deepEqual(await textSent(page), expected, path);
+  // A field that is not focused is not blurred, so its composition ends later, by itself.
+  await field.evaluate((textarea: HTMLTextAreaElement) => {
+    textarea.blur();
+    textarea.dispatchEvent(new CompositionEvent("compositionstart"));
+    textarea.value += "pwd";
+  });
+  await tap("enter");
+  await field.evaluate((textarea) => textarea.dispatchEvent(new CompositionEvent("compositionend")));
+  await tap("enter");
+  await page.waitForFunction(() => JSON.stringify(window.terminalPage.sent).split('"\\r"').length > 6);
+  assert.deepEqual(await textSent(page), [...expected, "pwd", "\r", "\r"], path);
+  await field.focus();
   assert.equal(await field.evaluate((textarea) => textarea === document.activeElement), true, path);
   await page.close();
 }

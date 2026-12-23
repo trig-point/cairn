@@ -85,6 +85,7 @@ export function usePaneHeightHold(
     baselineRef.current ??= { width: window.innerWidth, height: window.innerHeight };
     const baseline = baselineRef.current;
     let shownLine: number | undefined;
+    let clearedBox: string | undefined;
     // A page too short for all its parts overflows, and its sticky key bar then lies over the terminal.
     const clearKeyBar = (): void => {
       const page = pageRef.current;
@@ -109,7 +110,6 @@ export function usePaneHeightHold(
         shownLine = top;
         scroller.scrollTop = top;
       }
-      clearKeyBar();
     };
     const update = (): void => {
       const measuredOpen = softKeyboardOpen(baseline, window.innerWidth, visibleHeight());
@@ -121,6 +121,7 @@ export function usePaneHeightHold(
         endKeyboardHoldRef.current?.();
         endKeyboardHoldRef.current = null;
         shownLine = undefined;
+        clearedBox = undefined;
       }
       setPageHeight(keyboardOpen ? heightAboveKeyboard(pageRef.current) : undefined);
       if (!coarse) {
@@ -137,6 +138,12 @@ export function usePaneHeightHold(
         pane.style.height = `${String(pane.getBoundingClientRect().height)}px`;
       }
       showLineInUse();
+      // Only a changed box scrolls the page, never new output, so a reader who scrolled away stays there.
+      const box = `${String(pageRef.current?.clientHeight)}:${String(pageRef.current?.scrollHeight)}`;
+      if (keyboardOpen && box !== clearedBox) {
+        clearedBox = box;
+        clearKeyBar();
+      }
     };
     update();
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
