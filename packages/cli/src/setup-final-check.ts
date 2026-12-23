@@ -1,7 +1,7 @@
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
 import { createSetupFinalRuntime } from "./setup-final-runtime.ts";
-import { parseSetupPlaneReport, SETUP_PROBE_DIRECTORY, type SetupFinalRuntime, type SetupPlaneReport } from "./setup-final-types.ts";
+import { parseSetupPlaneReport, SETUP_PROBE_DIRECTORY, type SetupCheckMachines, type SetupFinalRuntime, type SetupPlaneReport } from "./setup-final-types.ts";
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { inspectNativeFile, planPrivateDirectory, protectPrivateDirectory } from "@cairn/host-service";
@@ -14,7 +14,7 @@ import { bindInstallProgress, installWait, type InstallProgress } from "./instal
 
 export interface SetupFinalOptions {
   print: (line: string) => void;
-  runtime?: (context: SetupContext<SetupAnswers>) => SetupFinalRuntime;
+  runtime?: (context: SetupContext<SetupCheckMachines>) => SetupFinalRuntime;
   /** The one machine to check; the whole fleet without it. */
   machine?: string;
   progress?: InstallProgress | false;
@@ -64,7 +64,7 @@ export function setupProbeDirectoryStep(access: ProbeFolderAccess = {}): SetupSt
   };
 }
 /** Starts and stops plane agents; prints failures and the saved report path. Resolves the report only if it passed and was saved. */
-export async function runSetupPlaneProbe(context: SetupContext<SetupAnswers>, options: SetupFinalOptions, signal: AbortSignal): Promise<SetupPlaneReport | undefined> {
+export async function runSetupPlaneProbe(context: SetupContext<SetupCheckMachines>, options: SetupFinalOptions, signal: AbortSignal): Promise<SetupPlaneReport | undefined> {
   const runtime = (options.runtime ?? createSetupFinalRuntime)(context);
   let report: SetupPlaneReport | undefined;
   let failure: string | undefined;
