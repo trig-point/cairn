@@ -67,7 +67,7 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
 - [x] 3.19 The tracked work page's Notes list is collapsed by default behind a toggle that shows the note count (CAI-5906) (merged: #2924)
 - [x] 3.20 A team with no configured review states reads its "In Review" issues as in review, and the page stops saying "Review state not set" (CAI-5907) (merged: #2926)
 - [x] 3.21 Define the started-ticket PR evidence roles and read check status from GitHub (CAI-6312) (merged: #13)
-- [ ] 3.22 Schedule started-ticket PR reads and include their status on the page and summary (CAI-6316)
+- [x] 3.22 Schedule started-ticket PR reads and include their status on the page and summary (CAI-6316) (merged: #20)
   An open pull request also clears the warning "No lane or PR" on its row (from CAI-6185).
 - [ ] 3.23 Show In CI and CI failed on the Tracked Work board (CAI-6286)
 - [x] 3.24 Show a task that belongs to another project with its key, project and state, and open it there (CAI-6188) (merged: #391)
@@ -168,6 +168,7 @@ The order between tasks is recorded only in the Keel block at the end of this fi
 - [ ] 7.4 Linear webhook, part 1: the receiver verifies deliveries against every stored webhook secret, and the page shows "Linear updates paused" when Linear disables one (CAI-5839)
 - [ ] 7.5 A tracked project stores its canonical Linear project ID beside the slug at registration, and every reader compares IDs of one kind (CAI-5558)
 - [ ] 7.6 The tracked work refresher reads a project as soon as a stored Linear webhook hint arrives, with one trailing read and the poll as the safety net (CAI-5546)
+  Every project read also reads its closed pull requests, so its build counts what the hints add to the status reads' part of the GitHub points.
 - [x] 7.7 The tracked work page marks a project or its links stale from when each read was last accepted and when the next is due, including when quota or a retry delays it (CAI-5528) (merged: #2865)
 - [x] 7.8 A tracked-work read lost to a busy store shows on the page as a failed attempt, instead of the older read staying current (CAI-5691) (merged: #2877)
 - [x] 7.9 Linear connections, part 2: the Settings route adds, replaces and removes a verified Linear connection, and the tracker picks up each change without a restart (CAI-5821) (merged: #2888)
