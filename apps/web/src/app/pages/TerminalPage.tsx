@@ -1,5 +1,5 @@
 import { useNavigate, useParams } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 
 import {
   applyFeeds,
@@ -17,7 +17,8 @@ import { createTerminalWire, TERMINAL_PANE, useTerminalPane } from "../../featur
 import { resolveSidecarWebSocketUrl } from "../../features/transport/index.ts";
 import { machineUnavailablePredicate } from "../../shared/chromeFormat.ts";
 import type { MachineFeed } from "../../shared/fleet/model.js";
-import { needsTerminalUpdate, useTerminalClient, useTerminalView, type Terminal, type TerminalView } from "../../shared/fleet/terminals.ts";
+import { needsTerminalUpdate, terminalName, useTerminalClient, useTerminalView, type Terminal, type TerminalView } from "../../shared/fleet/terminals.ts";
+import { useLayoutRange } from "../../shared/layoutRange.ts";
 import { useOptionalAuth } from "../auth.js";
 import { Shell } from "../layout/Shell.tsx";
 import { agentNavigator, fleetShellChrome } from "./AgentPage.tsx";
@@ -77,9 +78,10 @@ export function TerminalPage(): React.JSX.Element {
 /** A stream that stopped with an error: the page holds its socket until the terminal can be attached again. */
 function useStreamStop(id: string, view: TerminalView, row: Terminal | undefined, blocker: string | undefined) {
   const [stop, setStop] = useState<Readonly<{ reason: string | undefined; signedOut: boolean; away: boolean }> | undefined>(undefined);
+  const [inputProblem, setInputProblem] = useState<string | undefined>(undefined);
   const wire = useMemo(() => createTerminalWire(id, (code, reason) => {
     setStop({ reason, signedOut: code === "unauthorized", away: false });
-  }), [id]);
+  }, setInputProblem), [id]);
   // Only the list says that a terminal is gone, and it stays gone while the list is read again.
   const missing = view !== undefined && view.denied !== true && view.problem === undefined && row === undefined;
   const [gone, setGone] = useState(false);
@@ -91,7 +93,7 @@ function useStreamStop(id: string, view: TerminalView, row: Terminal | undefined
     if (blocker !== undefined && blocker !== "Loading" && !stop.away) setStop({ ...stop, reason: undefined, away: true });
     if (blocker === undefined && stop.away) setStop(undefined);
   }
-  return { wire, stop, gone, signedOut, restart: () => setStop(undefined) };
+  return { wire, inputProblem, stop, gone, signedOut, restart: () => setStop(undefined) };
 }
 
 function shownLine({ signedOut, gone, reason, current, paneError }: Readonly<{
@@ -107,6 +109,30 @@ function shownLine({ signedOut, gone, reason, current, paneError }: Readonly<{
   return current ?? reason ?? paneError ?? undefined;
 }
 
+/**
+ * On a phone, the part of the window that the on-screen keyboard leaves. Safari keeps the window's
+ * height and shrinks only the visual viewport; a pinch zoom is not a keyboard.
+ */
+function useVisibleArea(phone: boolean): CSSProperties | undefined {
+  const [area, setArea] = useState<Readonly<{ top: number; height: number }> | undefined>(undefined);
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!phone || viewport === null) return undefined;
+    const update = (): void => {
+      const covered = viewport.scale === 1 && viewport.height < window.innerHeight;
+      setArea(covered ? { top: viewport.offsetTop, height: viewport.height } : undefined);
+    };
+    update();
+    viewport.addEventListener("resize", update);
+    viewport.addEventListener("scroll", update);
+    return () => {
+      viewport.removeEventListener("resize", update);
+      viewport.removeEventListener("scroll", update);
+    };
+  }, [phone]);
+  return phone && area !== undefined ? { position: "fixed", insetInline: 0, zIndex: 30, ...area } : undefined;
+}
+
 function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
   const navigate = useNavigate();
   const auth = useOptionalAuth();
@@ -120,14 +146,14 @@ function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
 
   const row = view?.terminals.find((terminal) => terminal.id === id);
   const [name, setName] = useState<string | undefined>(undefined);
-  const shownName = row === undefined ? name : row.label === "" ? row.folder : row.label;
+  const shownName = row === undefined ? name : terminalName(row);
   if (shownName !== name) setName(shownName);
   const blocker = fleet === undefined
     ? "Loading"
     : attachBlocker(view, row, fleet.feeds.find((feed) => feed.machine === row?.nodeId));
   const [started, setStarted] = useState(false);
   if (blocker === undefined && !started) setStarted(true);
-  const { wire, stop, gone, signedOut, restart } = useStreamStop(id, view, row, blocker);
+  const { wire, inputProblem, stop, gone, signedOut, restart } = useStreamStop(id, view, row, blocker);
   const pane = useTerminalPane({
     ...TERMINAL_PANE,
     paneId: id,
@@ -143,12 +169,14 @@ function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
   });
   // A list being read again says nothing about a terminal already on screen.
   const current = started && blocker === "Loading" ? undefined : blocker;
-  const line = shownLine({ signedOut, gone, reason: stop?.reason, current, paneError: pane.protocolError });
+  const line = shownLine({ signedOut, gone, reason: stop?.reason, current, paneError: inputProblem ?? pane.protocolError });
   const paneRetry = pane.notConnected ? pane.retry : undefined;
   const retry = signedOut || gone || current !== undefined ? undefined : stop === undefined ? paneRetry : restart;
 
+  const visibleArea = useVisibleArea(useLayoutRange() === "phone");
+
   const center = (
-    <section className="flex h-full min-h-0 flex-col gap-2 p-2" aria-label="Terminal">
+    <section className="flex h-full min-h-0 flex-col gap-2 bg-bg p-2" style={visibleArea} aria-label="Terminal">
       <div className="flex items-center gap-2">
         <button type="button" className="button-quiet pointer-coarse:min-h-[44px] sm:hidden"
           onClick={() => void navigate({ to: "/" })}>Back</button>

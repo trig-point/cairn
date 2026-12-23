@@ -18,6 +18,8 @@ export interface TerminalClient {
   recent: PaneRecentTransportContextValue;
 }
 
+export const terminalName = (terminal: Terminal): string => terminal.label === "" ? terminal.folder : terminal.label;
+
 /** A machine that has listed no action yet has not said whether it takes terminals. */
 export function needsTerminalUpdate(feed: MachineFeed | undefined): boolean {
   return feed?.feed === "live" && (feed.actionCapabilities?.length ?? 0) > 0 && feed.terminals !== true;

@@ -129,7 +129,7 @@ export interface UseTerminalPaneOptions extends PaneConnectionConfig {
   /** True where the page draws the touch key row itself, as the phone does under its composer. */
   readonly keyRowApart?: boolean | undefined;
   readonly noticesApart?: boolean;
-  /** Set for a plain terminal, which is only watched and sized: nothing typed is sent. */
+  /** Set for a plain terminal, whose typed text goes out under its ID and whose size needs no lease. */
   readonly wire?: PaneWire;
 }
 
@@ -330,9 +330,8 @@ function touchKeyRow(
   harness: string | undefined,
   ctrlHeld: boolean,
   onKey: (key: TerminalRowKey) => void,
-  watchOnly: PaneWire | undefined,
 ): TerminalKeyRowProps | undefined {
-  return coarsePointer && watchOnly === undefined ? { keys: terminalKeysForHarness(harness), ctrlHeld, onKey } : undefined;
+  return coarsePointer ? { keys: terminalKeysForHarness(harness), ctrlHeld, onKey } : undefined;
 }
 
 /** The key row sits in the pane unless the page places it, as the phone does under its composer. */
@@ -577,6 +576,15 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       markNotSentRef.current();
       return;
     }
+    const wire = wireRef.current;
+    if (wire !== undefined) {
+      if (typed.data.length === 0) return;
+      // Only an attached screen takes text: nothing is typed into a shell the operator cannot see.
+      wire.type(typed.data, (message) => socketStatusRef.current === "authenticated"
+        && terminalControllerRef.current?.getState().connectionState === "attached" && socketSendRef.current(message));
+      takeSizeRef.current();
+      return;
+    }
     if (!deliverTerminalInput(typed, onSendKeysRef.current, onPasteRef.current)) {
       markNotSentRef.current();
     }
@@ -610,7 +618,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
 
   const handleTerminalPaste = useCallback((data: string): boolean => {
     stickyCtrl.release();
-    if (onPasteRef.current === undefined && onSendKeysRef.current === undefined) {
+    if (onPasteRef.current === undefined && onSendKeysRef.current === undefined && wireRef.current === undefined) {
       return false;
     }
     sendUserInput({ kind: "paste", data });
@@ -737,6 +745,16 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       setMachineState(currentState);
     }
   }, [resetWakeProbe, wakeProbe]);
+
+  // A page whose window kept the focus is told by nothing else that the operator is back at it. An
+  // unanswered size waits, and a "reverted" one is not sent again against the window that holds the shell.
+  const takeSize = useCallback((): void => {
+    const state = terminalControllerRef.current?.getState();
+    if (state?.ownFit === undefined || state.latestResizeSend !== undefined || state.resizeReverted === true) return;
+    if (wireRef.current?.differs(state.ownFit) === true) handleMachineEvent({ type: "viewed" });
+  }, [handleMachineEvent]);
+  const takeSizeRef = useRef(takeSize);
+  takeSizeRef.current = takeSize;
 
   const recoveredGeometry = machineState.resizeRecovery ? machineState.geometry : undefined;
   const watcherTarget = JSON.stringify([nodeId, sessionId, occurrenceId, paneId]);
@@ -1021,8 +1039,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     terminalAdapterRef.current = terminalAdapter;
     createdTerminalRef.current = createdTerminal;
     releaseCompositionTrackingRef.current = trackCompositions(createdTerminal?.textarea, stickyCtrl);
-    // Unheard, xterm's keys and its own answers to the screen's queries go nowhere.
-    if (wireRef.current === undefined) terminalDataSubscriptionRef.current = terminalAdapter.onData(handleTerminalData);
+    terminalDataSubscriptionRef.current = terminalAdapter.onData(handleTerminalData);
+    if (wireRef.current !== undefined) terminalHost.addEventListener("pointerdown", takeSize);
     const createdSerializer = terminalFactory.createdSerializer();
     if (createdTerminal !== undefined && createdSerializer !== undefined) {
       const scrollback = createPaneScrollback({
@@ -1081,6 +1099,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     handleTerminalPaste,
     handleTypedKey,
     stickyCtrl,
+    takeSize,
     terminalFontSizeController,
     writePaneFrame,
   ]);
@@ -1258,7 +1277,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   }, [handleMachineEvent, nodeId, occurrenceId, paneId, sessionId]);
 
   const currentFrameState = machineState.connectionState;
-  const keyRow = keyRowPlacement(keyRowApart === true, touchKeyRow(coarsePointer, harness, ctrlHeld, handleRowKey, options.wire));
+  const keyRow = keyRowPlacement(keyRowApart === true, touchKeyRow(coarsePointer, harness, ctrlHeld, handleRowKey));
   const paneContent = (
     <TerminalPaneContent
       frameState={currentFrameState}
