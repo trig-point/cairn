@@ -130,7 +130,7 @@ export class TurnCompletions {
 
   /**
    * Applies one authoritative list and returns the keys whose turn finished; only a complete list forgets unlisted agents,
-   * and listed rows are refreshed, never reset. Changes are committed to the checkpoint before this returns.
+   * a listed row can start its record again or be left for that list. Changes are committed to the checkpoint before this returns.
    */
   public list(nodeId: string, generation: number | undefined, rows: readonly TurnRow[], complete: boolean, context: ListContext = {}): ListedCompletions {
     const live = (context.subscribed ?? true) && !this.frozen;
@@ -148,7 +148,7 @@ export class TurnCompletions {
     // A list with no listener or sequence evidence, or a row with no deliverable notice, leaves restored rows for a later list.
     const compareRestored = live && sequenceEvidence;
     for (const row of rows) {
-      const finish = this.applyRow(machine, row, rows, compareRestored);
+      const finish = this.applyRow(machine, row, rows, compareRestored, complete);
       if (finish !== undefined) completed.add(row.key);
       if (finish === "recovered") recovered.add(row.key);
     }
@@ -179,11 +179,12 @@ export class TurnCompletions {
     return machine;
   }
 
-  private applyRow(machine: MachineTurns, row: TurnRow, rows: readonly TurnRow[], compareRestored: boolean): "live" | "recovered" | undefined {
+  private applyRow(machine: MachineTurns, row: TurnRow, rows: readonly TurnRow[], compareRestored: boolean, complete: boolean): "live" | "recovered" | undefined {
     const agent = machine.agents.get(row.key);
     // A resume in a new terminal has finished nothing yet. A second terminal on the same session is not one:
-    // the record starts again only once its own terminal stops listing the session.
+    // only a complete list proves the record's own terminal gone, so a partial one leaves the record as it was.
     const replaced = agent?.terminalId !== undefined && !rows.some(other => other.key === row.key && other.terminalId === agent.terminalId);
+    if (replaced && !complete) return undefined;
     if (agent === undefined || replaced) {
       machine.agents.set(row.key, { terminalId: row.terminalId, completionSeq: row.completionSeq, stateSeq: row.stateSeq, status: row.status, sawWorking: working(row.status),
         ranTurn: row.hasSession && row.status === "working", hasSession: row.hasSession, restored: false });

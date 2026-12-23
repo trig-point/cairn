@@ -217,6 +217,35 @@ void test("one of a session's two terminals goes while the other works on: its t
   }
 });
 
+void test("a turn ending while a partial list omits the session's other terminal sends one notice per terminal", () => {
+  const live = world();
+  try {
+    live.laneSource.emit(agentList([{ ...lane, ...busy }, { ...otherTerminal, ...busy }]));
+    live.consumer.evictSessionlessRecords(LANE_NODE);
+    live.laneSource.emit(agentList([{ ...otherTerminal, ...done(40) }]));
+    assert.equal(live.consumer.absenceProvenFor(LANE_NODE), false);
+    assert.deepEqual(live.texts(), []);
+    live.laneSource.emit(agentList([{ ...lane, ...busy }, { ...otherTerminal, ...done(40) }]));
+    assert.deepEqual(live.texts().toSorted(), [UNREPORTED, UNREPORTED.replace("agent-lane ", "agent-lane-two ")]);
+  } finally { live.close(); }
+});
+
+void test("an agent resumed in a new terminal whose first list is partial sends no notice until it finishes a turn", () => {
+  const live = world();
+  try {
+    live.list({ agent_status: "working", state_change_seq: 4 }, {}, undefined, [sibling]);
+    live.consumer.evictSessionlessRecords(LANE_NODE);
+    const resumed = { terminal_id: "term-after-restart" };
+    live.list({ agent_status: "idle", state_change_seq: 5 }, resumed);
+    assert.equal(live.consumer.absenceProvenFor(LANE_NODE), false);
+    live.list({ agent_status: "idle", state_change_seq: 5 }, resumed);
+    assert.deepEqual(live.texts(), []);
+    live.list({ agent_status: "working", state_change_seq: 6 }, resumed);
+    live.list({ agent_status: "done", completion_seq: 7, state_change_seq: 7 }, resumed);
+    assert.equal(live.texts().length, 1);
+  } finally { live.close(); }
+});
+
 void test("a reconnect to a Herdr 0.9.1 list without completion_seq reads the 0.9.1 fallback", () => {
   const live = world();
   try {
