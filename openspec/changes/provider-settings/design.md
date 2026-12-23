@@ -114,9 +114,13 @@ Before Migration M, every live Gemini probe runs in an isolated harness with its
 
 ### 7. Other OpenAI-compatible endpoints live in the Gemini balancer
 
-CAI-6618 showed on Dec 23, 2026 that the pinned CLIProxyAPI serves such an endpoint with the endpoint's own key, for callers of all three APIs that lanes use. So Cairn builds no key store or forwarder of its own for them.
+CAI-6618 ran CLIProxyAPI v8.1.23, the pinned version, on Dec 23, 2026: the program alone, not its container image, against stand-in endpoints. It served such an endpoint with the endpoint's own key, for callers of all three APIs that lanes use. So Cairn builds no key store or forwarder of its own for them.
 
-Each endpoint has a unique prefix, and the setting `force-model-prefix` under `routing` is on. Without both, two providers that offer the same model name take each other's requests, and a failed Gemini request falls through to an endpoint. Cairn changes the list only as a whole and with `If-Match`. The management API returns stored keys in plain text, so the gateway removes them before the list leaves the machine. A machine's client key reaches every endpoint; the balancer cannot limit it.
+An endpoint's key is entered and replaced only with the 9.4 command on the gateway machine, like a Gemini key. Settings lists, renames, turns off and removes endpoints; none of these requests carries a key. Entering a key in Settings waits for the separate secrets design, as in decisions 1 and 5.
+
+Each endpoint has a unique prefix, and the setting `force-model-prefix` under `routing` is on. Without both, two providers that offer the same model name take each other's requests, and a failed Gemini request falls through to an endpoint. Cairn changes the list only as a whole and with `If-Match`. The management API returns stored keys in plain text, so the gateway removes them before the list leaves the machine. A machine's client key reaches every endpoint; the balancer cannot limit it. Taking Gemini out of the gateway deletes the balancer's volume, and every endpoint with its key goes with it.
+
+The program also makes two network calls of its own at every start, to the npm registry and to a Google Cloud Run address, even with its panel off. That happens with Gemini alone too.
 
 ## Open decisions
 
