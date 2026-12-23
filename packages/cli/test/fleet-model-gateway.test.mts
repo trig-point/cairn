@@ -13,6 +13,7 @@ import { runSetupCommand } from "../src/setup-command.ts";
 import { createWindowsConfigWriteOperations, withSharedPowerShell } from "@cairn/host-service";
 import { nodeConfigWriteOperations, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import type { ModelBalancerId } from "@cairn/contract/config";
+import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { fleetGatewayCaPath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile } from "@cairn/sidecar/registry-install";
 import type WebSocket from "ws";
 import { parseSidecarFrame, CONNECTOR_PROTOCOL_VERSION } from "@cairn/contract/fleet";
@@ -220,37 +221,49 @@ void test("setup takes gemini from the installed config, and from an answers fil
 
 const realHostCheck = (host: HostSandbox, answers: ReturnType<typeof setupAnswers>) =>
   checkSetupHost(setupHostRequest(parseSetupAnswers(answers), undefined), { ...host.context, servicePrefix: HOST_INSTALL_SERVICE_PREFIX }, new AbortController().signal);
-/** Writes the record a gateway install with these kinds leaves; the balancers themselves do not run here. */
-async function recordGateway(host: HostSandbox, balancers: readonly ModelBalancerId[] | undefined): Promise<void> {
-  const record = await json<object>(host.recordPath);
-  const modelGateway = balancers === undefined ? undefined
-    : { balancers, publicCaPath: join(host.cairnState, "gateway-ca"), resources: [{ kind: "volume", name: "teamclaude-data", created: true }] };
-  await writeFile(host.recordPath, JSON.stringify({ ...record, modelGateway }));
+const container = (kind: ModelBalancerId, ports: readonly number[]) => ({ kind: "container", name: `own-${kind}-${ports.length}`,
+  image: MODEL_GATEWAY_IMAGES[kind][kind === "gemini" ? "repoDigest" : "reference"], volume: `own-${kind}-data`, ports, created: true });
+const gatewayRecord = (host: HostSandbox, balancers: readonly ModelBalancerId[], containers: readonly ModelBalancerId[]) => ({ balancers,
+  publicCaPath: join(host.cairnState, "gateway-ca"), resources: [{ kind: "volume", name: "teamclaude-data", created: true }, ...containers.map((kind) => container(kind, [8317]))] });
+/** Writes the record a gateway install leaves; the balancers themselves do not run here. */
+async function recordGateway(host: HostSandbox, modelGateway: object): Promise<void> {
+  await writeFile(host.recordPath, JSON.stringify({ ...await json<object>(host.recordPath), modelGateway }));
 }
 
 void test("the host check reads a gateway record that lacks a planned kind as not installed", async () => withSharedPowerShell(() => withHost(async (host) => {
   await stoppedInstall(host, ALL_KINDS);
+  const state = async (kinds: readonly ModelBalancerId[]) => await realHostCheck(host, setupAnswers(kinds, "host-node"));
+  assert.equal((await state(ALL_KINDS)).state, "absent", "the record the stopped install left");
   const rows = [
-    { name: "lacks gemini", recorded: TWO_KINDS, state: "absent" },
-    { name: "lacks codex", recorded: ["claude", "gemini"], state: "absent" },
-    { name: "has no gateway record", recorded: undefined, state: "absent" },
-    { name: "has every kind", recorded: ALL_KINDS, state: "done-and-ours" },
+    { name: "lacks gemini", named: TWO_KINDS, held: TWO_KINDS, state: "absent" },
+    { name: "lacks codex", named: ["claude", "gemini"], held: ["claude", "gemini"], state: "absent" },
+    { name: "names every kind and holds no gemini container", named: ALL_KINDS, held: TWO_KINDS, state: "absent" },
+    { name: "has every container", named: ALL_KINDS, held: ALL_KINDS, state: "done-and-ours" },
   ] as const;
   for (const row of rows) {
-    await recordGateway(host, row.recorded);
-    assert.equal((await realHostCheck(host, setupAnswers(ALL_KINDS, "host-node"))).state, row.state, row.name);
+    await recordGateway(host, gatewayRecord(host, row.named, row.held));
+    assert.equal((await state(ALL_KINDS)).state, row.state, row.name);
   }
+  const helperOnly = gatewayRecord(host, ALL_KINDS, ["codex", "gemini"]);
+  await recordGateway(host, { ...helperOnly, resources: [...helperOnly.resources, container("claude", [])] });
+  assert.equal((await state(ALL_KINDS)).state, "absent", "holds only the TeamClaude login helper");
+
+  // Codex swapped for gemini with --overwrite, stopped before the gateway record changed.
+  const swapped = ["claude", "gemini"] as const;
+  await stoppedInstall(host, swapped, true);
+  await recordGateway(host, gatewayRecord(host, TWO_KINDS, TWO_KINDS));
+  assert.deepEqual(await state(swapped), { state: "conflicting", reason: "Gateway agent kinds differ from setup answers." });
 })));
 
 void test("the host check does not rerun the install over a gateway record with a kind outside the plan", async () => withSharedPowerShell(() => withHost(async (host) => {
   await stoppedInstall(host, TWO_KINDS);
-  await recordGateway(host, ["claude", "gemini"]);
+  await recordGateway(host, gatewayRecord(host, ALL_KINDS, ALL_KINDS));
   assert.equal((await realHostCheck(host, setupAnswers(TWO_KINDS, "host-node"))).state, "done-and-ours");
 })));
 
 void test("setup install runs the host install again and fails while gemini is missing from the gateway", async () => withSharedPowerShell(() => withHost(async (host) => {
   await stoppedInstall(host, ALL_KINDS);
-  await recordGateway(host, TWO_KINDS);
+  await recordGateway(host, gatewayRecord(host, TWO_KINDS, TWO_KINDS));
   const lines: string[] = [];
   const replies = { ...typed, "Gateway machine": "host-node" };
   let runs = 0;

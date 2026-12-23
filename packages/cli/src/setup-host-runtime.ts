@@ -3,6 +3,7 @@ import { join, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { lookup } from "node:dns/promises";
 import { setTimeout as sleep } from "node:timers/promises";
+import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { configSchema, DEFAULT_MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { createWindowsTaskServiceManager, resolveAgentCliInLoginShell, createWindowsAgentCliResolver, measureNativeFileReads, serviceName, type NativeFileMeasurements, type ServiceManager } from "@cairn/host-service";
@@ -16,7 +17,7 @@ import { requiredHostServices } from "./host-install-services.ts";
 import { checkHostReadiness } from "./host-install-readiness.ts";
 import { runModelGatewayLoginCommand } from "./commands.ts";
 import { checkSetupGateway, setupGatewayTools, type SetupDockerContext } from "./setup-gateway-runtime.ts";
-import { gatewaySignInCompletionCheck } from "./setup-gateway.ts";
+import { GATEWAY_KINDS_DIFFER, gatewaySignInCompletionCheck } from "./setup-gateway.ts";
 import { prepareHostInstallConfig, runInstall } from "./install.ts";
 import { herdrResumeLines } from "./install-herdr-lanes.ts";
 import type { HostInstallContext, HostInstallRequest } from "./install-types.ts";
@@ -87,12 +88,20 @@ export async function checkSetupHost(request: HostInstallRequest, context: HostI
   } catch (error) { return legacyConflict(error) ? conflict(LEGACY_CORPUS_CHANGED) : { state: "unknown", reason: publicSetupFailureReason(error, "Cannot verify the host install.") }; }
 }
 
-// A kind outside the plan leaves this false: setup removes nothing by itself. A record from before kinds were kept runs the default ones.
-function gatewayLacksKind(request: HostInstallRequest, record: InstallRecord): boolean {
-  if (request.modelGatewayMachine !== request.nodeId) return false;
+// The record names every planned kind before its containers exist. The TeamClaude login helper shares the server's image and publishes no port.
+function holdsContainer(record: InstallRecord, kind: ModelBalancerId): boolean {
+  const repository = MODEL_GATEWAY_IMAGES[kind].repoDigest.split("@")[0];
+  return record.modelGateway?.resources.some((resource) => resource.kind === "container" && resource.ports.length > 0
+    && resource.image.split(/[:@]/u)[0] === repository) === true;
+}
+
+/** A missing kind reruns the install, unless the record also runs a kind outside the plan: setup removes nothing by itself. */
+function gatewayKindCheck(request: HostInstallRequest, record: InstallRecord): SetupCheck | undefined {
+  if (request.modelGatewayMachine !== request.nodeId) return undefined;
   const planned: readonly ModelBalancerId[] = request.modelGatewayKinds ?? [];
+  if (planned.every((kind) => holdsContainer(record, kind))) return undefined;
   const recorded = record.modelGateway === undefined ? [] : record.modelGateway.balancers ?? DEFAULT_MODEL_BALANCER_IDS;
-  return planned.some((kind) => !recorded.includes(kind)) && recorded.every((kind) => planned.includes(kind));
+  return recorded.every((kind) => planned.includes(kind)) ? { state: "absent" } : conflict(GATEWAY_KINDS_DIFFER);
 }
 
 async function checkInstalledHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, configText: string, manager: ServiceManager, signal: AbortSignal): Promise<SetupCheck> {
@@ -104,6 +113,8 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
   await verifyLegacyHostPlan({ ...context, ...context.host }, plan);
     const record = await readInstallRecord(paths.recordPath, problems);
     if (problems.length > 0 || record.member !== undefined) return conflict("Host install record is invalid.");
+    const gateway = gatewayKindCheck(request, record);
+    if (gateway?.state === "conflicting") return gateway;
     const resolver = context.host?.resolveCli ?? (context.platform === "win32" ? createWindowsAgentCliResolver() : resolveAgentCliInLoginShell);
     const herdrLookup = await resolver("herdr");
     const tunnelLookup = await resolver("cloudflared");
@@ -122,7 +133,7 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
     if (checked.state !== "done-and-ours") return checked;
     if (!isDeepStrictEqual(JSON.parse(configText), JSON.parse(plan.configText)) || currentTunnel !== plan.tunnelText
       || plan.priorPublisherText === undefined || !isDeepStrictEqual(JSON.parse(plan.priorPublisherText), JSON.parse(plan.publisherText))
-      || gatewayLacksKind(request, record)) return { state: "absent" };
+      || gateway !== undefined) return { state: "absent" };
     const ready = await (context.host?.readiness ?? checkHostReadiness)({ config: parsed.data, agentKinds: record.agentKinds ?? [], manager,
       // The relay name exists only after connect creates its DNS record.
       services: services.map((service) => service.spec), logDirectory: paths.logDirectory, print: () => undefined, relayMustResolve: request.tunnelId !== undefined });
