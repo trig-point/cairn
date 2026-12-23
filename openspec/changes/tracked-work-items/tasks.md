@@ -79,6 +79,8 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
   Seen on Dec 22: a project listed 226 failed reads of one owner without access. Tests: many refused reads of one owner give one line and no failed read; a real failure beside them stays listed; the plan of that owner adds no line of its own.
 - [ ] 3.28 Show a lane that waits for its own running job as "Waiting on run", not as idle (CAI-6644)
   Seen on Dec 22: two lanes at work read as idle. Builds on the Fleet rail's rule for "waiting on run"; no second rule. Tests: a lane with a live run is not idle and counts as at work; the same lane after the run is idle; a question to the operator wins over both.
+- [ ] 3.29 Settings shows that GitHub rejected a saved key (CAI-6668)
+  Settings already says when a key has expired. A key that is revoked still reads "Can read repositories" until it is saved again. Start it when that happens on a host, or with the next change to GitHub keys in Settings. Tests: a rejected key changes its row in Settings; a new key clears it; an owner without a key keeps its line.
 
 Tasks 1.2, 1.3 and 2.2 can land after the tasks that read their observations. Until a reader lands, its required read stays unread, so the item shows Not read yet or In review for that step, never a later state.
 
@@ -137,9 +139,13 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
 - [ ] 6.25 Cairn's plans record what a task waits for in `waitsFor` instead of stand-in rows and prose (CAI-6657)
   First a proof on a throwaway branch: the running host and the installed project pass accept such a row, leave it out and still offer a ready neighbour. Only stand-in blockers leave Linear.
 - [ ] 6.26 The director adds a Linear project to the board and sets its orchestrator with two MCP tools (CAI-6660)
-  Only the operator and the director named on the Operator asks page may do it, and the board records who did. Removing a project stays with the operator alone. Needs an approach review first: it changes who may write.
+  Only the operator and the director named on the Operator asks page may do it, and the board records who did. Removing a project stays with the operator alone. The approach review approved three pull requests: 6.28, 6.29, then this one with the tools.
 - [ ] 6.27 agent-config: the keel and flotilla skills leave a task with `waitsFor` out of the ready set they hand on (CAI-6665)
   Skill text in four places. It lands before 6.25.
+- [ ] 6.28 The connection a cairn command uses to reach the host moves to a shared place, for the MCP server (CAI-6669)
+  A move without a change of behaviour. The commands and the tools then use one implementation.
+- [ ] 6.29 The host accepts a new project and an orchestrator's name from the named director, and records who made the change (CAI-6670)
+  Tests: an orchestrator, a lane and an unknown pane are refused and nothing is stored; removal is refused for the director; a repeated add changes nothing.
   6.11 to 6.21, 6.24 and 6.27 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
@@ -216,6 +222,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "3.26", "ticket": "CAI-6069", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.27", "ticket": "CAI-6641", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.28", "ticket": "CAI-6644", "noPr": null, "dependsOn": ["6.4"], "complexity": "standard", "gate": "none" },
+    { "task": "3.29", "ticket": "CAI-6668", "noPr": null, "dependsOn": ["3.27"], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-5280", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "4.2", "ticket": "CAI-5281", "noPr": null, "dependsOn": ["2.1", "6.4", "6.22"], "complexity": "judgment", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-5284", "noPr": null, "dependsOn": ["2.2"], "complexity": "mechanical", "gate": "none" },
@@ -226,7 +233,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.2", "ticket": "CAI-5431", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "6.3", "ticket": "CAI-5427", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.4", "ticket": "CAI-5428", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
-    { "task": "6.5", "ticket": "CAI-5429", "noPr": null, "dependsOn": ["6.3", "6.4"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "6.5", "ticket": "CAI-5429", "noPr": null, "dependsOn": ["6.3", "6.4", "3.26", "3.28"], "complexity": "judgment", "gate": "mutation" },
     { "task": "6.6", "ticket": "CAI-5432", "noPr": null, "dependsOn": ["6.2", "6.3"], "complexity": "judgment", "gate": "mutation" },
     { "task": "6.7", "ticket": "CAI-5436", "noPr": "OPS", "dependsOn": ["6.6"], "complexity": "standard", "gate": "none" },
     { "task": "6.8", "ticket": "CAI-5709", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
@@ -247,8 +254,10 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.23", "ticket": "CAI-4714", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.24", "ticket": "CAI-6655", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.25", "ticket": "CAI-6657", "noPr": null, "dependsOn": ["3.26", "6.24", "6.27"], "complexity": "standard", "gate": "none" },
-    { "task": "6.26", "ticket": "CAI-6660", "noPr": null, "dependsOn": ["6.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.26", "ticket": "CAI-6660", "noPr": null, "dependsOn": ["6.28", "6.29"], "complexity": "judgment", "gate": "none" },
     { "task": "6.27", "ticket": "CAI-6665", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
+    { "task": "6.28", "ticket": "CAI-6669", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.29", "ticket": "CAI-6670", "noPr": null, "dependsOn": ["6.4"], "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
