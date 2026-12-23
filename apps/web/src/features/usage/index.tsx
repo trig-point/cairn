@@ -65,7 +65,7 @@ export function ProviderAccounts({ provider, listLabel }: {
 }): React.JSX.Element {
   return (
     <>
-      {provider.status === "unconfigured" && <p role="status" className="m-0 text-ink-2">Not configured</p>}
+      {provider.status === "unconfigured" && <p role="status" className="m-0 text-ink-2">Usage not configured</p>}
       {provider.status === "unavailable" && (
         <div role="status" className="text-ink-2">
           {provider.reason === "stale" ? "Usage stale"
@@ -111,7 +111,7 @@ export function useUsageReading(usage: UsageReader | undefined): UsageReading {
 
 export function usageStatusText(reading: Exclude<UsageReading, { kind: "ready" }>, fleetLive: boolean): string {
   return reading.kind === "unavailable" ? "Usage unavailable"
-    : reading.kind === "denied" ? "Access denied"
+    : reading.kind === "denied" ? "Usage access denied"
       : reading.kind === "disconnected" && !fleetLive ? "Disconnected"
         : "Loading usage";
 }

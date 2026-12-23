@@ -52,7 +52,7 @@ void test("the Claude row in Settings lists its accounts with their states", () 
     codex: { status: "unconfigured" },
   } }));
   assert.match(rows[0] ?? "", /aria-label="Claude accounts".*>Work<\/h3><\/div>.*>Home<\/h3><p[^>]*>Access refused</su);
-  assert.doesNotMatch(rows.slice(2).join(""), /accounts|Not configured/u, "Muse and Antigravity have no list");
+  assert.doesNotMatch(rows.slice(2).join(""), /accounts|Usage not configured/u, "Muse and Antigravity have no list");
 });
 
 void test("a Settings row for an unread provider shows its reason and not an empty list", () => {
@@ -61,14 +61,14 @@ void test("a Settings row for an unread provider shows its reason and not an emp
     codex: { status: "unconfigured" },
   } }));
   assert.match(rows[0] ?? "", /Waiting for usage/u);
-  assert.match(rows[1] ?? "", /Not configured/u);
+  assert.match(rows[1] ?? "", />Usage not configured</u);
   assert.doesNotMatch(rows.join(""), /No accounts|<ul/u);
 });
 
 void test("Settings keeps the CLI and API choice and says once that usage is missing", () => {
   for (const [kind, line] of [
     ["loading", "Loading usage"], ["disconnected", "Loading usage"],
-    ["denied", "Access denied"], ["unavailable", "Usage unavailable"],
+    ["denied", "Usage access denied"], ["unavailable", "Usage unavailable"],
   ] as const) {
     const markup = settingsMarkup({ kind });
     assert.equal(markup.split(`>${line}<`).length - 1, 1, kind);
