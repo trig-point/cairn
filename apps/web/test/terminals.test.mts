@@ -808,6 +808,7 @@ void test("a paste whose clipboard read is refused says Not pasted", async () =>
   });
   await page.keyboard.press("Control+Shift+V");
   await note(page, "Not pasted").waitFor();
+  assert.deepEqual(await typedOf(page), []);
   await page.close();
 });
 
@@ -908,6 +909,7 @@ void test("a touch screen wider than a phone fits above the keyboard, and fills 
     window.visualViewport?.dispatchEvent(new Event("resize"));
   });
   await page.waitForFunction((full) => document.querySelector('[aria-label="Terminal"]')?.getBoundingClientRect().height === full, before);
+  assert.equal(await height(), before);
   await page.close();
 });
 

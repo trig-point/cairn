@@ -1079,7 +1079,7 @@ function PromptInput({
 
 /** Says which plain terminal ends with an agent that runs inside one. */
 function ClosedTerminal({ machine, paneId }: Readonly<{ machine: string; paneId: string | undefined }>): React.JSX.Element | null {
-  // A terminal that is still opening has no pane yet, and neither has some agents.
+  // A terminal that is still opening has no pane yet, and neither do some agents.
   const inside = useTerminalView()?.terminals.find((terminal) =>
     paneId !== undefined && terminal.nodeId === machine && terminal.paneId === paneId);
   return inside === undefined ? null
