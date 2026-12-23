@@ -1,28 +1,18 @@
-import type { LinearTicket, LinearTicketRefusal } from "@cairn/contract";
-import { Ticket } from "lucide-react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { createContext, useContext, useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 
-import { CompactHoverBox, DetailedHoverBox, type HoverKind, type HoverView } from "./HoverBox.tsx";
+import { commitSubject } from "./commitHover.tsx";
+import { CompactHoverBox, DetailedHoverBox, type HoverView } from "./HoverBox.tsx";
 import { POPOVER_MOTION_CLASSES, useHoverPopover, usePopoverContainer } from "./hoverPopover.ts";
-import type { TicketAnswer, TicketFactsSource } from "./ticketFactsSource.ts";
-
-const TICKET: HoverKind = { noun: "Ticket", Icon: Ticket, detailedHeight: "h-[max(204px,calc(204px*var(--ui-zoom,1)))]" };
+import { ageText } from "./ageText.ts";
+import type { HoverAnswer, HoverSubject } from "./hoverSubject.ts";
+import { pullRequestSubject } from "./pullRequestHover.tsx";
+import type { Reference } from "./references.ts";
+import type { TicketFactsSource } from "./ticketFactsSource.ts";
+import { ticketSubject } from "./ticketHover.tsx";
 
 const LOADING = "Looking it up";
 const OFFLINE = "The lookup failed";
-const REFUSALS: Readonly<Record<LinearTicketRefusal, string>> = {
-  unavailable: "Ticket lookup is not available",
-  "not-ready": "Linear connections are still loading",
-  "not-connected": "This workspace is not connected",
-  "shared-team": "Two workspaces share this team",
-  "not-found": "Linear does not have this ticket",
-  quota: "The Linear limit is used up",
-  failed: "Linear did not answer",
-};
-// These say the ticket is not there to read, so facts read earlier are no longer shown.
-const DROPS_FACTS: ReadonlySet<LinearTicketRefusal> = new Set(["not-connected", "shared-team", "not-found"]);
-
 /** Whether a tap with this pointer opens the box instead of following the link. */
 const tapOpensBox = (pointerType: string): boolean => pointerType === "touch" || pointerType === "pen";
 
@@ -37,24 +27,14 @@ export function useTicketFactsSource(): TicketFactsSource | null {
   return useContext(TicketFactsContext);
 }
 
-/** A whole number of the largest unit that fits. */
-function ageText(milliseconds: number): string {
-  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
-  if (seconds < 60) return `${seconds} sec`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} min`;
-  if (seconds < 86_400) return `${Math.floor(seconds / 3600)} h`;
-  const days = Math.floor(seconds / 86_400);
-  return `${days} ${days === 1 ? "day" : "days"}`;
-}
-
-type Read = Readonly<{ ticket: LinearTicket; readAt: string }>;
+type Read = Extract<HoverAnswer, { outcome: "read" }>;
 /** The last facts read, and why the latest lookup gave none. */
 type Lookup = Readonly<{ read?: Read | undefined; problem?: string | undefined; offline?: boolean }>;
 
-function lookupAfter(answer: TicketAnswer, before: Lookup): Lookup {
-  if (answer.outcome === "read") return { read: { ticket: answer.ticket, readAt: answer.readAt } };
+function lookupAfter(answer: HoverAnswer, before: Lookup): Lookup {
+  if (answer.outcome === "read") return { read: answer };
   if (answer.outcome === "offline") return { read: before.read, problem: OFFLINE, offline: true };
-  return { read: DROPS_FACTS.has(answer.reason) ? undefined : before.read, problem: REFUSALS[answer.reason] };
+  return { read: answer.dropsFacts ? undefined : before.read, problem: answer.problem };
 }
 
 function viewOf({ read, problem, offline }: Lookup, now: number): HoverView {
@@ -62,23 +42,23 @@ function viewOf({ read, problem, offline }: Lookup, now: number): HoverView {
     if (problem === undefined) return { state: "loading", notice: LOADING };
     return { state: offline === true ? "offline" : "refused", notice: problem };
   }
-  const { ticket } = read;
-  const updated = `${ageText(now - Date.parse(ticket.updatedAt))} ago`;
   return {
     state: problem === undefined ? "fresh" : "stale",
-    facts: {
-      title: ticket.title,
-      status: ticket.status.name,
-      rows: [...(ticket.project === null ? [] : [["Project", ticket.project] as const]), ["Updated", updated]],
-      line: [...(ticket.project === null ? [] : [ticket.project]), `updated ${updated}`].join(" · "),
-      age: ageText(now - Date.parse(read.readAt)),
-    },
+    facts: { ...read.content(now), age: ageText(now - Date.parse(read.readAt)) },
   };
 }
 
-export interface TicketLinkProps {
+function subjectOf(source: TicketFactsSource, reference: Reference): HoverSubject {
+  switch (reference.kind) {
+    case "ticket": return ticketSubject(source, reference.key);
+    case "pull-request": return pullRequestSubject(source, reference);
+    case "commit": return commitSubject(source, reference);
+  }
+}
+
+export interface ReferenceLinkProps {
   readonly source: TicketFactsSource;
-  readonly ticketKey: string;
+  readonly reference: Reference;
   readonly href: string;
   /** What the plain link would carry. */
   readonly attributes: ComponentProps<"a">;
@@ -86,10 +66,12 @@ export interface TicketLinkProps {
 }
 
 /**
- * A ticket link that shows the ticket's facts. A moving mouse or keyboard focus that rests on it opens the detailed box,
+ * A ticket, pull request or commit link that shows its facts. A moving mouse or keyboard focus that rests on it opens the detailed box,
  * a tap opens the compact one, and Enter or a click follows the link.
  */
-export function TicketLink({ source, ticketKey, href, attributes, children }: TicketLinkProps): React.JSX.Element {
+export function ReferenceLink({ source, reference, href, attributes, children }: ReferenceLinkProps): React.JSX.Element {
+  const subject = subjectOf(source, reference);
+  const { kind } = subject;
   const [lookup, setLookup] = useState<Lookup>({});
   const [compact, setCompact] = useState(false);
   const reading = useRef(false);
@@ -101,7 +83,7 @@ export function TicketLink({ source, ticketKey, href, attributes, children }: Ti
     reading.current = true;
     // Facts stay, and an earlier failure or refusal gives way while the host is asked again.
     setLookup(({ read }) => ({ read }));
-    void source.read(ticketKey).then((answer) => {
+    void subject.read().then((answer) => {
       reading.current = false;
       setLookup((before) => lookupAfter(answer, before));
     });
@@ -123,7 +105,7 @@ export function TicketLink({ source, ticketKey, href, attributes, children }: Ti
 
   // Read once per render, so an open box's ages are those of its last change.
   const view = viewOf(lookup, source.clock.now());
-  const boxProps = { kind: TICKET, reference: lookup.read?.ticket.key ?? ticketKey, view };
+  const boxProps = { kind, reference: lookup.read?.reference ?? subject.reference, view };
 
   return (
     <PopoverPrimitive.Root open={open}>
@@ -132,7 +114,7 @@ export function TicketLink({ source, ticketKey, href, attributes, children }: Ti
           {...attributes}
           aria-expanded={open}
           aria-haspopup="dialog"
-          data-ticket-link={ticketKey}
+          {...{ [`data-${kind.slug}-link`]: subject.reference }}
           onBlur={cancelPendingOpen}
           onClick={click}
           onFocus={(event) => {
@@ -153,10 +135,10 @@ export function TicketLink({ source, ticketKey, href, attributes, children }: Ti
         <PopoverPrimitive.Content
           {...contentProps}
           align="center"
-          aria-label={`${TICKET.noun} ${ticketKey}`}
+          aria-label={`${kind.noun} ${subject.reference}`}
           className={POPOVER_MOTION_CLASSES}
           collisionPadding={8}
-          data-ticket-popover
+          {...{ [`data-${kind.slug}-popover`]: true }}
           ref={content}
           role="dialog"
           sideOffset={4}
