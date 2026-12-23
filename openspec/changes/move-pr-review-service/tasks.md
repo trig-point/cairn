@@ -180,9 +180,10 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.38 The Muse review seat keeps starting after a Muse update, instead of being missing from every Cairn review panel (CAI-6606, #318 merged, 31cc91356)
   - Judgment. Muse deletes the one build that Cairn accepts at its next update. The first panel with all nine chosen seats waits on this.
 - [ ] 10.39 agent-config: a review seat on a Mac cannot read Cairn's machine credential or the sign-in files, instead of being denied only the Linear keys (CAI-6615)
+  - Waits for its trigger: an agent reviews a pull request that the operator did not tell it to review. The approach is approved.
   - Judgment. Native Windows is CAI-6605, in Public open-source cutover.
 - [ ] 10.40 agent-config: the review launcher refuses a pull request on a public repository that our own accounts did not open (CAI-6621)
-  - Waits for its trigger: the first pull request from somebody else on trig-point/cairn, or the public announcement of Cairn, whichever comes first. The pull request (agent-config #680) stays open until then.
+  - Waits for its trigger, the same as 10.39. agent-config #680 has a finished version, closed unmerged with its branch kept.
   - Standard. 10.39 decides whether the refusal stays.
 - [ ] 10.41 agent-config: a Mac starts `cairn review-panel` with its gateway credential, so the gateway seats run instead of being unavailable (CAI-3073)
   - Judgment. The first full panel on the M5 after the fleet update shows what is missing.
