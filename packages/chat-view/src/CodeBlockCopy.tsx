@@ -46,7 +46,7 @@ export function CodeBlockWithCopy(props: PreProps): React.JSX.Element {
 
   return (
     <div className="my-2 flex max-w-full border border-border bg-bg-sunk" data-chat-code-block>
-      <pre ref={pre} {...attributes} className={drawing ? "text-step--1 leading-none" : undefined} />
+      <pre ref={pre} {...attributes} className={drawing ? "text-step--1 leading-none" : props.className} />
       <div className="flex shrink-0 items-start gap-1 p-1">
         <span className={copyState === "failed" ? "py-0.5 text-step--1 text-needs-human" : "sr-only"} role="status">
           {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : ""}
