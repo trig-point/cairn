@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { buildGo, classifyReading, decide, factsScript, gateProblems, isMainModule, LAUNCHER_HERDR, LAUNCHER_SOCKET, pickAsset, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, retireScript, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
+import { buildGo, classifyReading, cleanOldStages, stageCleanupScript, decide, factsScript, gateProblems, isMainModule, LAUNCHER_HERDR, LAUNCHER_SOCKET, pickAsset, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, retireScript, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
 import { parseGo, sha256 } from "./host-deploy-runner.mts";
 import { releasePublication } from "./deploy-release.mts";
 import { readSpawnEvidence, type SpawnEvidenceReceipt } from "./spawn-evidence.mts";
@@ -680,4 +680,71 @@ void test("a Queued or Unknown task keeps the watchdog armed and the poll waitin
     assert.equal(pollNext({ reached: "published" }, { claimed: true, taskState, receipt: null }, 10_000, 10_000).done, false, taskState);
   }
   assert.equal(classifyReading("armed", { claimed: false, taskState: "Disabled" }), "confirmed");
+});
+
+const keptStages = ["cairn-stage-a226ca4a-ci-20261223", "cairn-stage-1642a099-20261208"];
+
+void test("the stage cleanup script deletes only real, fitting, unkept directories and reports each one that stayed", () => {
+  const script = stageCleanupScript(keptStages, "C:\\it's");
+  for (const part of [
+    `$keep=@('${keptStages[0]!}','${keptStages[1]!}')`,
+    "Get-ChildItem -LiteralPath 'C:\\it''s' -Directory -Force",
+    "$folder.Name -cnotmatch '^cairn-stage-([0-9a-f]{8})-[A-Za-z0-9-]{1,32}$' -or $keep -contains $folder.Name -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)){ continue }",
+    "try { [IO.Directory]::Delete($folder.FullName,$true); $removed++ } catch { $stayed+=",
+    "Emit ([pscustomobject]@{removed=$removed;stayed=@($stayed)})",
+  ]) assert.ok(script.includes(part), part);
+});
+
+const cleanupCase = (context: { after: (cleanup: () => void) => void }, stage = keptStages[0], previousStage: string | undefined = keptStages[1]) => {
+  const folder = mkdtempSync(join(tmpdir(), "deploy-clean-state-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  const statePath = join(folder, "state.json");
+  const liveRecord = JSON.stringify({ expected: target, deploy: { stage: `C:/work/${String(stage)}`, previousStage: previousStage === undefined ? undefined : `C:/work/${previousStage}`, mode: "live" } });
+  writeFileSync(statePath, liveRecord);
+  return { mode: "run" as const, outcome: "DONE", liveRecord, statePath };
+};
+
+void test("a finished update keeps the two stages its live record names and reports what the host did", (context) => {
+  const input = cleanupCase(context);
+  const events: string[] = [];
+  const report = (answer: Record<string, unknown>) => cleanOldStages(input, (script) => {
+    assert.ok(script.includes(`$keep=@('${keptStages[0]!}','${keptStages[1]!}')`), script);
+    events.push("call");
+    return answer;
+  }, () => events.push("announce"));
+  assert.deepEqual([
+    report({ removed: 3, stayed: [] }),
+    report({ removed: 1, stayed: [{ name: "cairn-stage-bbbbbbbb-x", reason: "in use" }] }),
+    report({ removed: 0, stayed: [] }),
+  ], [
+    "Old staging folders deleted: 3, stayed: 0",
+    "Old staging folders deleted: 1, stayed: 1\n  stayed: cairn-stage-bbbbbbbb-x: in use",
+    "No old staging folders to delete",
+  ]);
+  assert.deepEqual(events.slice(0, 2), ["announce", "call"]);
+});
+
+void test("only a DONE run with a live record asks the host to delete stage folders", (context) => {
+  const input = cleanupCase(context);
+  const others = ["REFUSED", "FAILED", "ROLLED-BACK", "RESUME-UNCONFIRMED", "ROLLBACK-UNSAFE", "EXTERNAL-OUTAGE", undefined].map((outcome) => ({ ...input, outcome }));
+  for (const skipped of [...others, { ...input, mode: "dry" as const }, { ...input, liveRecord: undefined }]) {
+    assert.equal(cleanOldStages(skipped, () => assert.fail("unexpected host call"), () => assert.fail("unexpected line")), undefined, String(skipped.outcome));
+  }
+});
+
+void test("a stage cleanup that cannot be trusted deletes nothing, and a failed call is reported instead of thrown", (context) => {
+  const refused = (input: ReturnType<typeof cleanupCase>) => cleanOldStages(input, () => assert.fail("unexpected host call"), () => assert.fail("unexpected line"));
+  const unnamed = "Kept all staging folders: the live record does not name both stages to keep";
+  assert.equal(refused(cleanupCase(context, keptStages[0], "kit")), unnamed);
+  const missing = cleanupCase(context);
+  missing.liveRecord = JSON.stringify({ expected: target, deploy: { stage: `C:/work/${keptStages[0]!}` } });
+  writeFileSync(missing.statePath, missing.liveRecord);
+  assert.equal(refused(missing), unnamed);
+  const changed = cleanupCase(context);
+  writeFileSync(changed.statePath, "{}");
+  assert.equal(refused(changed), "Kept all staging folders: the watchdog state changed");
+  assert.equal(cleanOldStages(cleanupCase(context), () => { throw new Error("ssh timed out"); }, () => {}),
+    "Old staging folder cleanup not confirmed: ssh timed out");
+  assert.equal(cleanOldStages(cleanupCase(context), () => ({}), () => {}),
+    "Old staging folder cleanup not confirmed: the host answer has no counts");
 });

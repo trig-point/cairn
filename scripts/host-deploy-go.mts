@@ -20,7 +20,7 @@ import { REPOSITORY, archiveName } from "./archive-names.mts";
 import { KEEP_HOURS, KEEP_NEWEST } from "./build-archive.mts";
 import { isWorkflowBuild } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePublication } from "./deploy-release.mts";
-import { agentProblems, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
+import { agentProblems, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, STAGE, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
 
@@ -39,6 +39,8 @@ const GO_VALID_MS = 10 * 60_000;
 const START_WINDOW_MS = 90_000;
 /** The runner's task limit is 15 minutes; one more covers the poll, and both sit inside the watchdog's 20. */
 const POLL_DEADLINE_MS = 16 * 60_000;
+/** Room for a host with some twenty staging folders; a run cut short is finished by the next update. */
+const STAGE_CLEANUP_TIMEOUT_MS = 5 * 60_000;
 const PUBLICATION_READ_ATTEMPTS = 3;
 const PUBLICATION_READ_TIMEOUT_MS = 8_000;
 const PUBLICATION_READ_INTERVAL_MS = 1_000;
@@ -466,6 +468,41 @@ if((Test-Path -LiteralPath $go) -and (Get-FileHash -LiteralPath $go -Algorithm S
 ${hostReading(digest)}`;
 }
 
+/** Links are skipped, and Directory.Delete does not follow one found inside a folder it deletes. */
+export function stageCleanupScript(keep: string[], root = STAGE_ROOT_WIN): string {
+  return String.raw`$keep=@(${keep.map(literal).join(",")})
+$removed=0; $stayed=@()
+foreach($folder in @(Get-ChildItem -LiteralPath ${literal(root)} -Directory -Force)){
+  if($folder.Name -cnotmatch ${literal(STAGE.source)} -or $keep -contains $folder.Name -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)){ continue }
+  try { [IO.Directory]::Delete($folder.FullName,$true); $removed++ } catch { $stayed+=[pscustomobject]@{name=$folder.Name;reason=$_.Exception.GetBaseException().Message} }
+}
+Emit ([pscustomobject]@{removed=$removed;stayed=@($stayed)})`;
+}
+
+/** Returns the line to show, or nothing when this run may not clean. Never throws: the update is already DONE. */
+export function cleanOldStages(
+  { mode, outcome, liveRecord, statePath }: { mode: Go["mode"]; outcome: string | undefined; liveRecord: string | undefined; statePath: string },
+  runOnHost: (script: string, timeout: number) => Record<string, unknown>,
+  announce: (line: string) => void,
+): string | undefined {
+  if (mode !== "run" || outcome !== "DONE" || liveRecord === undefined) return undefined;
+  try {
+    // A later update may already have staged a folder that this record does not name.
+    if (readFileSync(statePath, "utf8") !== liveRecord) return "Kept all staging folders: the watchdog state changed";
+    const { deploy } = JSON.parse(liveRecord) as WatchdogState;
+    const keep = [deploy?.stage, deploy?.previousStage].map((path) => basename(String(path).replaceAll("\\", "/")));
+    if (!keep.every((name) => STAGE.test(name))) return "Kept all staging folders: the live record does not name both stages to keep";
+    announce("Deleting old staging folders on the host");
+    const { removed, stayed } = runOnHost(stageCleanupScript(keep), STAGE_CLEANUP_TIMEOUT_MS) as { removed: number; stayed: { name: string; reason: string }[] };
+    if (!Number.isInteger(removed) || !Array.isArray(stayed)) throw new Error("the host answer has no counts");
+    if (removed === 0 && stayed.length === 0) return "No old staging folders to delete";
+    const left = stayed.map(({ name, reason }) => `\n  stayed: ${name}: ${reason}`).join("");
+    return `Old staging folders deleted: ${String(removed)}, stayed: ${String(stayed.length)}${left}`;
+  } catch (error) {
+    return `Old staging folder cleanup not confirmed: ${errorMessage(error)}`;
+  }
+}
+
 /** Appends one journal line and syncs it before the change it names is made. */
 function journal(folder: string, entry: Record<string, unknown>): void {
   const path = join(folder, "journal.jsonl");
@@ -821,6 +858,12 @@ async function main(): Promise<number> {
         });
     });
     if (publication) journal(folder, { step: "release-publication", ...publication });
+    const cleanup = cleanOldStages({ mode, outcome, liveRecord, statePath },
+      (cleanupScript, timeout) => hostJson(alias, "host-deploy-stage-cleanup", cleanupScript, timeout), console.error);
+    if (cleanup !== undefined) {
+      console.error(cleanup);
+      journal(folder, { step: "stage-cleanup", result: cleanup });
+    }
     console.log(JSON.stringify({ outcome: outcome ?? step, reading, m5Problems: checked.problems, receipt, watchdog: plan.watchdog, journal: folder, publication }));
     if (reading === "unread" && STEPS.indexOf(step) >= STEPS.indexOf("armed")) console.error(`The host could not be read after the go: check that ${RUNNER_ROOT_LABEL}\\go.json is moved aside before the next run.`);
     if (plan.watchdog === "keep") console.error("FAILED or unknown after the go: the watchdog stays armed and will alert and roll back. Do not rerun.");
