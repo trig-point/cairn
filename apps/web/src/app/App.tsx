@@ -73,8 +73,9 @@ import {
   unconnectedRecentReader,
   type PaneRecentTransportContextValue,
 } from "../features/recent-history/index.ts";
-import { ChatTranscriptProvider, resetChatTranscriptCaches } from "../features/chat/index.ts";
+import { ChatTranscriptProvider, resetChatTranscriptCaches, SentImageDialog } from "../features/chat/index.ts";
 import { GlossaryProvider } from "@cairn/chat-view/GlossaryPopover";
+import { SentImagesProvider } from "@cairn/chat-view/sentImages";
 import { TicketFactsProvider } from "@cairn/chat-view/TicketLink";
 import { FleetSourceProvider } from "../shared/fleet/source.js";
 import { ComposerDraftReleaser } from "../features/agent/index.ts";
@@ -84,6 +85,7 @@ import { ChatTranscriptPrefetch } from "./components/ChatTranscriptPrefetch.tsx"
 import { ExpiredSignInBanner } from "./components/RouteStates.tsx";
 import { AgentRolesContext, type AgentRolesClient } from "../shared/fleet/agent-roles.ts";
 import { createSignInExpiryGuard } from "../features/transport/hello.ts";
+import { createSentImageSource } from "../features/transport/sent-images.ts";
 import { createTicketFactsSource } from "../features/transport/ticket-facts.ts";
 import { JoinDialog } from "./components/JoinDialog.tsx";
 import {
@@ -225,6 +227,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
   } = useLiveFleetSource(auth, railGroups);
   const ticketToken = auth.accessSession ? undefined : auth.token;
   const ticketFacts = useMemo(() => createTicketFactsSource(ticketToken), [ticketToken]);
+  const sentImages = useMemo(() => createSentImageSource(ticketToken), [ticketToken]);
   const resetFleetSource = useCallback((): void => {
     source.reset();
   }, [source]);
@@ -241,6 +244,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
       <ChatTranscriptProvider value={chatTranscript}>
       <GlossaryProvider source={glossary}>
       <TicketFactsProvider source={ticketFacts}>
+      <SentImagesProvider source={sentImages} viewer={SentImageDialog}>
       <AppContent
         auth={auth}
         corpusHostNodeId={sidecarNodeId}
@@ -302,6 +306,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         closeSocket={close}
         resetFleetSource={resetFleetSource}
       />
+      </SentImagesProvider>
       </TicketFactsProvider>
       </GlossaryProvider>
       </ChatTranscriptProvider>

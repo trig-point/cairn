@@ -9,6 +9,7 @@ import type { ChatClock, ChatFooterStatus, ChatReadFailure, ChatSentPrompt, Chat
 import { FullOutputSlotContext } from "./FullOutputView.tsx";
 import { useGlossarySource } from "./GlossaryPopover.tsx";
 import { describePromptSender } from "./sender.ts";
+import { PromptContent } from "./sentImages.tsx";
 import { useTicketFactsSource } from "./TicketLink.tsx";
 
 export interface ChatSegmentView {
@@ -308,7 +309,7 @@ function PromptRow({
           <span className={labelTone} data-chat-sender-label>{sender.label}</span>
           <time className="font-mono text-ink-2">{time}</time>
         </div>
-        <p className="m-0 whitespace-pre-wrap break-words text-step-0 text-ink">{item.text}</p>
+        <PromptContent item={item} />
         <ClipNote item={item} />
         {item.abandoned ? <span className="text-step--1 text-ink-2">abandoned</span> : null}
       </div>

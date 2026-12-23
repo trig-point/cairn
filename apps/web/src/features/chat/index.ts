@@ -13,6 +13,7 @@ export {
 export { chatAvailability, fullOutputAvailability } from "./availability.ts";
 export { chatTranscriptCacheFor, chatTranscriptListing, resetChatTranscriptCaches } from "./transcriptCache.ts";
 export { chatSentPrompts } from "./echo.ts";
+export { SentImageDialog } from "./SentImageDialog.tsx";
 export { chatInputState } from "./liveStatus.ts";
 export {
   browserChatTextSizeStore,
