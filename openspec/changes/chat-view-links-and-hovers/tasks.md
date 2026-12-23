@@ -78,14 +78,15 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
 - [x] 5.1 Deliver a prompt that was sent while its machine was offline (CAI-3553) (merged: #350)
   The prompt names the lane's run from before the reconnect, and the lookup refuses the new one. The host follows the old run to the new one when both have the same terminal and same session. Tests: a prompt sent during the gap arrives once after the reconnect; a session in a new terminal, another session in the same terminal and a session in two panes still refuse it, and so does a lane restarted after the reconnect.
 - [ ] 5.2 Keep the reader's place when an older page of messages loads (CAI-2215)
-  The cause is not proven; a long history in a real browser comes first. Tests: the message being read stays where it was; one scroll to the top loads one page.
-- [ ] 5.3 Hide a typed /compact like the other slash command records (CAI-2216)
+  The cause is proven in a real browser: a poll answered before the request for older messages goes out makes the panel forget the place. The fix is in the panel. That a second page loaded by itself, as first reported, was not reproduced. Tests: the message being read stays where it was; one scroll to the top loads one page.
+- [x] 5.3 Hide a typed /compact like the other slash command records (CAI-2216)
+  No change was needed: Claude Code 2.1.357 records the command with the tag that the chat hides.
   Tests: the record gives no message; a message that only mentions the command stays.
 - [ ] 5.4 Show who started a lane as the sender of its brief (CAI-5979)
   Tests: the brief shows the starting orchestrator; an unproven sender stays "Unverified".
 - [x] 5.5 Draw block characters in code without gaps (CAI-3497) (merged: #344)
   A QR code in a code block cannot be scanned today. Tests: rows of half blocks touch each other in a browser; ordinary code keeps its line height.
-- [ ] 5.6 Cut the chat footer's status details to one short clause (CAI-2504)
+- [x] 5.6 Cut the chat footer's status details to one short clause (CAI-2504)
   After the footer has moved into the package. Tests: each status in its short form.
 - [ ] 5.7 Send a code block's command to the pane's terminal with a button (CAI-6016)
   Only in Chat View, not on asks and answers. Tests: the command arrives whole and unsent changes nothing; the button is absent elsewhere.
@@ -101,6 +102,8 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Waits for the operator: part of it was built and taken out again on Oct 26 (docs/archive/markdown-file-read.md).
 - [ ] 5.13 Keep the keyboard focus on an agent's name when that agent is cleared (CAI-6674)
   Its box closes then, and the focus drops to the top of the page. Start it with the next change to the link or its box. Tests: the focus is on the name after its address changed.
+- [ ] 5.14 Let the reader go on when an older page holds only hidden tool calls (CAI-6722)
+  The log stays at the top then, so nothing asks for the next page. Start it when the operator meets it, or a check on a long chat shows it. Tests: a second request at the top loads the next page.
 
 ## Keel
 
@@ -140,7 +143,8 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.10", "ticket": "CAI-3253", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.11", "ticket": "CAI-3443", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.12", "ticket": "CAI-2444", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "5.13", "ticket": "CAI-6674", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" }
+    { "task": "5.13", "ticket": "CAI-6674", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
+    { "task": "5.14", "ticket": "CAI-6722", "noPr": null, "dependsOn": ["5.2"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

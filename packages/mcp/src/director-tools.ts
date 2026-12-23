@@ -7,14 +7,14 @@ import {randomUUID} from "node:crypto";
 import {MAX_USAGE_REPLY_BYTES, trackedWorkDirectorRequestSchema, USAGE_REQUEST_DEADLINE_MS, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
-import {loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PlaneConnectionError, sendAndWait, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
+import {callerPane, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PlaneConnectionError, sendAndWait, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import type {ToolRegistrar} from "./tool-registrar.ts";
 
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "no-pane-id" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply";
+type LocalCode = "no-pane-id" | "background-session" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 
@@ -26,7 +26,8 @@ const REPLY_MILLISECONDS = 10_000;
 const MAX_REPLY_BYTES = 256 * 1024;
 
 const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
-	"no-pane-id": "This session has no Herdr pane ID, so nothing was sent.",
+	"no-pane-id": "This session has no Herdr pane ID; start or resume it through Cairn.",
+	"background-session": "This session has a Claude background session's environment, so its pane is not certain; start or resume it through Cairn.",
 	"not-configured": "This machine has no working Cairn connection.",
 	refused: "The host refused the request.",
 	"host-unreachable": "Could not reach the host, so nothing changed.",
@@ -97,12 +98,12 @@ async function connectHost({environment, clock}: DirectorToolOptions, maxReplyBy
 }
 
 async function askHost(operation: Operation, options: DirectorToolOptions) {
-	const paneId = options.environment.HERDR_PANE_ID?.trim();
-	if (paneId === undefined || paneId === "") return failure("no-pane-id");
+	const caller = callerPane(options.environment);
+	if ("refusal" in caller) return failure(caller.refusal);
 	const link = await connectHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS);
 	if (typeof link === "string") return failure(link);
 	try {
-		return answer(await sendAndWait(link.connection, {type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation}, link.signal));
+		return answer(await sendAndWait(link.connection, {type: "tracked-work.director.request", requestId: randomUUID(), paneId: caller.paneId, operation}, link.signal));
 	} catch (error) {
 		console.error("[cairn-mcp] no answer to a tracked work request:", error instanceof Error ? error.name : typeof error);
 		return failure("unconfirmed");
