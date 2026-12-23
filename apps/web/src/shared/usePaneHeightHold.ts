@@ -145,12 +145,16 @@ export function usePaneHeightHold(
         return;
       }
       region.setAttribute("data-soft-keyboard", keyboardOpen ? "open" : "closed");
-      if (!keyboardOpen && !holdWhile) {
+      const held = keyboardOpen || holdWhile;
+      if (!held) {
         pane.style.height = `${String(region.clientHeight)}px`;
-        return;
-      }
-      if (pane.style.height === "") {
+      } else if (pane.style.height === "") {
         pane.style.height = `${String(pane.getBoundingClientRect().height)}px`;
+      }
+      // A keyboard that closes leaves a reader's button raised until it is placed again.
+      placeBackToLive();
+      if (!held) {
+        return;
       }
       showLineInUse();
       // Only a changed box scrolls the page, never new output, so a reader who scrolled away stays there.

@@ -92,7 +92,9 @@ export function watchSwipeScroll(
       if (box !== null) box.scrollTop -= shares.box;
       if (page !== null) page.scrollTop -= shares.page;
       // Asks for older rows once the screen is at its top; only what nothing else took scrolls them later.
-      if (distance !== shares.screen) onIntent((shares.history + shares.unspent) / rowHeight);
+      const asked = (shares.history + shares.unspent) / rowHeight;
+      // Zero means a request for older rows, so a swipe towards live that moves no line reports nothing.
+      if (distance !== shares.screen && (older || asked !== 0)) onIntent(asked);
       partLine += shares.history / rowHeight;
       const whole = Math.trunc(partLine);
       partLine -= whole;

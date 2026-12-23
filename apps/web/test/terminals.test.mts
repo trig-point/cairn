@@ -1162,11 +1162,11 @@ async function swipe(page: Page, by: number): Promise<void> {
   const box = await page.getByLabel("Terminal output").boundingBox();
   assert.ok(box !== null);
   const finger = await page.context().newCDPSession(page);
-  const x = box.x + box.width / 2;
+  const middle = box.x + box.width / 2;
   const top = box.y + box.height / 4;
-  await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: top }] });
+  await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: middle, y: top }] });
   for (let step = 1; by !== 0 && step <= 4; step += 1) {
-    await finger.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: top + by * step / 4 }] });
+    await finger.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: middle, y: top + by * step / 4 }] });
   }
   await finger.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await finger.detach();
@@ -1197,6 +1197,16 @@ async function assertSwipeReadsOlderRows(path: string): Promise<void> {
   await page.waitForFunction((count) => window.terminalPage.sent.filter((message) => message.type.includes(".recent")).length > count, before);
   assert.equal(await reads(), before + 1, path);
   await page.getByText(/^older-\d+/u).first().waitFor();
+  const back = page.getByRole("button", { name: "Back to live" });
+  // How far the button's foot stands above the pane's foot: its own margin, unless it is raised.
+  const footGap = () => page.evaluate(() => {
+    const button = document.querySelector("[data-terminal-back-to-live]")!.getBoundingClientRect();
+    const pane = document.querySelector("[data-soft-keyboard] > * > *")!.getBoundingClientRect();
+    return Math.round(pane.bottom - button.bottom);
+  });
+  await back.waitFor();
+  const restingGap = await footGap();
+  const fullSize = page.viewportSize()!;
   assert.equal(await focused(), false, `${path}: a swipe opens no keyboard`);
   assert.deepEqual(await textSent(page), [], path);
   await swipe(page, 0);
@@ -1204,7 +1214,6 @@ async function assertSwipeReadsOlderRows(path: string): Promise<void> {
   assert.equal(await reads(), before + 1, `${path}: a tap reads nothing`);
   // With the keyboard open over a screen whose cursor stands high, the way back stays in sight.
   await page.setViewportSize({ width: 390, height: 424 });
-  const back = page.getByRole("button", { name: "Back to live" });
   const inSight = () => page.waitForFunction(() => {
     const button = document.querySelector("[data-terminal-back-to-live]")?.getBoundingClientRect();
     const box = document.querySelector("[data-soft-keyboard] > *")?.getBoundingClientRect();
@@ -1215,12 +1224,24 @@ async function assertSwipeReadsOlderRows(path: string): Promise<void> {
   const boxTop = () => page.locator("[data-soft-keyboard] > *").first().evaluate((box) => box.scrollTop);
   await page.locator("[data-soft-keyboard] > *").first().evaluate((box) => { box.scrollTop = 0; });
   await inSight();
+  // The keyboard closes under a reader, with no output and no scroll to place the button again.
+  await page.setViewportSize(fullSize);
+  await page.waitForFunction((gap) => {
+    const button = document.querySelector("[data-terminal-back-to-live]")!.getBoundingClientRect();
+    const pane = document.querySelector("[data-soft-keyboard] > * > *")!.getBoundingClientRect();
+    return Math.abs(pane.bottom - button.bottom - gap) <= 1;
+  }, restingGap);
+  await page.setViewportSize({ width: 390, height: 424 });
+  await inSight();
+  // The output ends by turning mouse reporting on, which xterm marks once it has parsed all of it.
+  const mouseReporting = page.locator(".xterm.enable-mouse-events");
+  assert.equal(await mouseReporting.count(), 0);
   await emit(page, path === "/terminals/one"
     ? { type: "pane.output", operatorTerminalId: "one", epoch: 1, sequence: 2, full: false, epochReason: "resubscribe",
-      geometry: { width: 80, height: 24 }, data: Buffer.from("\r\n".repeat(30) + "later-line").toString("base64") }
+      geometry: { width: 80, height: 24 }, data: Buffer.from("\r\n".repeat(30) + "later-line\u001b[?1000h").toString("base64") }
     : { type: "pane.output", paneId: shownPane, epoch: 1, sequence: 1, full: false, epochReason: "resubscribe",
-      geometry: shownGeometry, data: Buffer.from("\r\n".repeat(30) + "later-line").toString("base64") });
-  await page.locator(".xterm-rows").getByText(/older-/u).first().waitFor();
+      geometry: shownGeometry, data: Buffer.from("\r\n".repeat(30) + "later-line\u001b[?1000h").toString("base64") });
+  await mouseReporting.waitFor();
   // A keyboard that changes height runs the hold again, which must leave a reader where they are.
   await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
   assert.equal(await boxTop(), 0, `${path}: the box moved under a reader`);
@@ -1232,6 +1253,13 @@ async function assertSwipeReadsOlderRows(path: string): Promise<void> {
     const box = document.querySelector("[data-soft-keyboard] > *")?.getBoundingClientRect();
     return line !== undefined && box !== undefined && line.bottom <= box.bottom + 1 && line.top >= box.top - 1;
   });
+  // Towards live with the screen at its foot, the held box takes the whole swipe.
+  await page.getByLabel("Terminal output").evaluate((screen) => { screen.scrollTop = screen.scrollHeight; });
+  await page.locator("[data-soft-keyboard] > *").first().evaluate((box) => { box.scrollTop = 0; });
+  const atLive = await reads();
+  await swipe(page, -100);
+  await page.waitForFunction(() => (document.querySelector("[data-soft-keyboard] > *")?.scrollTop ?? 0) > 0);
+  assert.equal(await reads(), atLive, `${path}: a swipe towards live reads nothing`);
   await page.close();
 }
 
