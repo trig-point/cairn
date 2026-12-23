@@ -14,7 +14,7 @@ If checking or unpacking fails, see [Download and unpack problems](troubleshooti
 ```bash
 bundle=$(ls -t cairn-bootstrap-*.tar.gz | head -n 1)
 sum=$(ls "$bundle.sha256" "$bundle.sha256.txt" 2>/dev/null | head -n 1)
-shasum -a 256 -c "${sum:?Missing checksum file $bundle.sha256}" &&
+shasum -a 256 -c "${sum:-$bundle.sha256}" &&
   tar -xzf "$bundle" &&
   cd "${bundle%.tar.gz}"
 ```
