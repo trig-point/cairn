@@ -381,9 +381,8 @@ export async function buildConnector(
   const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
   const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
   const installed = installedAgentKinds(environment);
-  const geminiGateway = connectorConfig.modelGateway?.gemini !== undefined;
-  const serviceProbeOptions = { ...installedAgentLookup(installed, environment), geminiGateway, onDiagnostic };
-  const probeOptions = { ...serviceProbeOptions, ...agentCli, geminiGateway, onDiagnostic };
+  const serviceProbeOptions = { ...installedAgentLookup(installed, environment), onDiagnostic };
+  const probeOptions = { ...serviceProbeOptions, ...agentCli, onDiagnostic };
   const launchModelProbe = new LaunchModelProbe({ runCodex: runCodex ?? codexCatalogRunner(serviceProbeOptions), agy: probeOptions, onDiagnostic });
   const agentCliPresence = new AgentCliPresenceProbe({ ...probeOptions,
     ...(installed === undefined ? {} : { installedAgentKinds: installed }) });
@@ -722,7 +721,7 @@ export async function buildConnector(
     managedRoutes: () => launchRoutesWith(launchRouteTable, modelGateway, true),
     harness: harnessReport,
     laneCalibrationStateRoot: connectorConfig.paths.stateRoot,
-    launchRoute: fleetGateway.launchRoute((kind, paneId, waitMs, workingDirectory, managed) => launchArgsWith(
+    launchRoute: fleetGateway.launchRoute((kind, paneId, waitMs, workingDirectory, managed, requireGateway) => launchArgsWith(
       launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,
       resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
       workingDirectory,
@@ -732,7 +731,7 @@ export async function buildConnector(
         if (typeof pane?.cwd !== "string" || pane.cwd.length === 0) throw new Error("Pane directory unavailable");
         return pane.cwd;
       },
-      undefined, managed,
+      undefined, managed, requireGateway,
     )),
     onFleetModelGateway: (fleet) => fleetGateway.acknowledged(fleet),
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
@@ -770,7 +769,7 @@ export async function buildConnector(
       codexServer: sharedCodexAppServer,
       startMuseServer: () => createMuseServeClient(homedir(), onDiagnostic),
       startGeminiServer: (request) => createGeminiAcpClient(request.gatewayRoute === undefined ? homedir() : request.resolvedDirectory,
-        onDiagnostic, environment, geminiGateway, request.gatewayRoute),
+        onDiagnostic, environment, request.gatewayRoute),
     }),
     releaseBuild: readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic),
     daemonClient,
@@ -818,7 +817,7 @@ export async function buildConnector(
       startCodexThreadServer: (configArgs, invocation, diagnostic = onDiagnostic) =>
         createCodexAppServer(connectorConfig.transcript, diagnostic, undefined, configArgs, invocation, environment),
       startMuseSessionServer: (cwd) => createMuseServeClient(cwd, onDiagnostic),
-      startGeminiSessionServer: (cwd, route) => createGeminiAcpClient(cwd, onDiagnostic, environment, geminiGateway, route),
+      startGeminiSessionServer: (cwd, route) => createGeminiAcpClient(cwd, onDiagnostic, environment, route),
       timer: {
         setTimeout: (callback, delayMilliseconds) => setTimeout(callback, delayMilliseconds),
         clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),

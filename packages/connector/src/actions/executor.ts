@@ -25,7 +25,7 @@ import { LOCAL_RESUME_BUDGET_MS, UnwrittenResumeFenceError, type LocalResume, ty
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
-import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv } from "../launch-readback.ts";
+import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher } from "../managed-pane-launch.ts";
 import { randomUUID } from "node:crypto";
@@ -444,7 +444,7 @@ export type AgentIdentityPort = Readonly<{
     cwd: string;
     remainingMs: () => number;
     signal: AbortSignal;
-    gatewayRoute?: GeminiGatewayLaunchRoute;
+    gatewayRoute: GeminiGatewayLaunchRoute | undefined;
   }>): Promise<OpenMuseSession>;
   /** Bounded by its own cap rather than an action's deadline; logs and never throws. */
   archiveCodexThread(request: Readonly<{ threadId: string; signal: AbortSignal }>): Promise<void>;
@@ -1051,7 +1051,8 @@ export class ActionExecutor {
     if (reason.code === "stale-fence" && unwritten === true) throw new UnwrittenResumeFenceError();
     if (reason.code === "codex-version-mismatch") throw new Error(codexVersionRefusalLine(reason.requiredVersion, reason.found));
     if (target.kind === "gemini" && reason.code === "launch-precondition-failed" && reason.cause !== undefined
-      && (reason.cause.startsWith("Gemini gateway ") || reason.cause.startsWith("the gemini launch route is unusable: "))) {
+      && (reason.cause.startsWith("Gemini gateway ") || reason.cause.startsWith("the gemini launch route is unusable: ")
+        || GEMINI_CONVERSATION_REFUSALS.has(reason.cause))) {
       throw new Error(reason.cause);
     }
     if (reason.code === "gateway-unreachable") {
@@ -2017,6 +2018,10 @@ export class ActionExecutor {
       return { status: "unobserved", sampledAt, reason: `table-${table.reason}`, diagnostic: [] };
     }
     const processInfo = paneProcessInfoFrom(requireRecord(infoOutcome.value.process_info, "pane.process_info process_info"));
+    const { conversationId } = request.payload;
+    const conversation = conversationId === undefined ? undefined
+      : this.geminiConversation(request.payload.paneId, conversationId);
+    const geminiConversation = conversation === "unrecorded" ? "unreadable" as const : conversation;
     const capture = wireCapture(captureProcessTree({
       processInfo,
       verifiedGeminiPid: await this.captureMarkedGeminiPid(entry, request.payload.paneId, request.payload.agentKind, processInfo),
@@ -2027,12 +2032,12 @@ export class ActionExecutor {
       capturedAtMs,
       startResolutionMs: START_TIME_RESOLUTION_MS[processTable.platform],
     }), sampledAt);
-    if (request.payload.agentKind !== "gemini" || capture.status !== "observed" || capture.agent.kind !== "identified") {
-      return capture;
-    }
+    if (request.payload.agentKind !== "gemini" || capture.status !== "observed") return capture;
+    const answered = geminiConversation === undefined ? capture : { ...capture, geminiConversation };
     const { agent } = capture;
+    if (agent.kind !== "identified") return answered;
     const permissionMode = geminiProcessPermissionMode(processInfo, agent.pid);
-    return permissionMode === undefined ? capture : { ...capture, agent: { ...agent, permissionMode } };
+    return permissionMode === undefined ? answered : { ...answered, agent: { ...agent, permissionMode } };
   }
 
   private async captureMarkedGeminiPid(entry: PendingAction, paneId: string, kind: string | undefined,
@@ -3524,8 +3529,9 @@ export class ActionExecutor {
     // Ahead of every step that can leave a file, an identity or Git config behind.
     await this.checkExpectedRepository(entry, request.payload);
     const kind = request.payload.kind;
-    const resolveRoute = () => this.resolveStartRoute(entry, request.payload, local !== undefined);
-    const gemini = await this.checkStartRoute(entry, request.payload, local !== undefined, resolveRoute);
+    const asksGateway = this.asksGeminiGateway(request.payload);
+    const resolveRoute = () => this.resolveStartRoute(entry, request.payload, local !== undefined, asksGateway);
+    const gemini = await this.checkStartRoute(entry, request.payload, local !== undefined, asksGateway, resolveRoute);
     const permissionFlags = this.agentPermissionFlags(request);
     const settingsFlags = gemini?.childEnv === undefined ? geminiSettingsFlags(kind, this.agentProfileStateRoot)
       : { accepted: true, flags: [] } as const;
@@ -3592,29 +3598,88 @@ export class ActionExecutor {
   }
 
   private async checkStartRoute(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
-    restoring: boolean, resolveRoute: () => LaunchRouteOutcome | Promise<LaunchRouteOutcome>) {
-    if (payload.kind === "gemini" && this.unroutedGemini?.tracks(payload.paneId)) await this.requireRoutedGemini(entry, payload.paneId);
-    const gemini = payload.kind === "gemini" ? await this.geminiStartRoute(payload, restoring, resolveRoute) : undefined;
+    restoring: boolean, asksGateway: boolean, resolveRoute: () => LaunchRouteOutcome | Promise<LaunchRouteOutcome>) {
+    if (payload.kind === "gemini" && !asksGateway) await this.releaseGatewayTerminal(entry, payload.paneId);
+    // The route answers first, so a gateway conversation is refused by its cause, not the pane guard.
+    const gemini = payload.kind === "gemini" ? await this.geminiStartRoute(payload, restoring, asksGateway, resolveRoute) : undefined;
+    if (gemini !== undefined && this.unroutedGemini?.tracks(payload.paneId)) await this.requireRoutedGemini(entry, payload.paneId);
     if (gemini?.childEnv === undefined) await this.checkAgentPresence(entry, payload.kind);
     return gemini;
   }
 
   private resolveStartRoute(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
-    restoring: boolean): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
+    restoring: boolean, asksGateway: boolean): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
     const { kind, paneId, workingDirectory, expectedRoute } = payload;
     return this.launchRoute?.(kind, paneId, entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS,
       workingDirectory, expectedRoute !== undefined || restoring,
-      kind === "gemini" ? expectedRoute?.label === "Gemini gateway" : restoring)
+      kind === "gemini" ? asksGateway : restoring)
       ?? { accepted: true, flags: [] } satisfies StandardLaunchRoute;
   }
 
+  private asksGeminiGateway(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]): boolean {
+    if (payload.kind !== "gemini") return false;
+    const requested = payload.expectedRoute?.label === "Gemini gateway";
+    if (payload.resumeSessionId === undefined) return requested;
+    const conversation = this.geminiConversation(payload.paneId, payload.resumeSessionId);
+    if (conversation === "unreadable") throw geminiLaunchRefused("Conversation records cannot be read.");
+    if (conversation === "unrecorded") throw geminiLaunchRefused("Gateway conversation was not recorded.");
+    if (conversation === "gateway" && payload.expectedRoute !== undefined && !requested) {
+      throw geminiLaunchRefused("Conversation runs on the gateway.");
+    }
+    return requested || conversation === "gateway";
+  }
+
+  private geminiConversation(paneId: string, sessionId: string): "gateway" | "own-login" | "unrecorded" | "unreadable" {
+    try {
+      return this.startAttempts?.geminiConversationRoute(sessionId, paneId) ?? "own-login";
+    } catch (error: unknown) {
+      this.onDiagnostic("Gemini conversation records could not be read.", error);
+      return "unreadable";
+    }
+  }
+
+  private async readGeminiPane(entry: PendingAction, paneId: string): Promise<{ target: LaunchProofTarget; agent: unknown }> {
+    const reply = await this.requestDaemon(entry, "pane.get", { pane_id: paneId }, "pane_info", undefined, { readOnly: true });
+    const pane = asOptionalRecord(reply.pane);
+    if (typeof pane?.workspace_id !== "string" || typeof pane.terminal_id !== "string") throw new Error("Unreadable pane");
+    return { target: { paneId, workspaceId: pane.workspace_id, terminalId: pane.terminal_id }, agent: pane.agent };
+  }
+
+  /** An own-login start takes a former gateway terminal back, only once the agy in it has ended. */
+  private async releaseGatewayTerminal(entry: PendingAction, paneId: string): Promise<void> {
+    const attempts = this.startAttempts;
+    if (attempts === undefined || !this.gatewayRecords(() => attempts.hasGeminiGatewayLane(paneId))) return;
+    const { target, agent } = await this.readGeminiPane(entry, paneId);
+    if (agent === "agy" || !await this.agyHasEnded(entry, paneId)) return;
+    this.gatewayRecords(() => { attempts.releaseGeminiTerminal(target); });
+  }
+
+  /** A suspended agy leaves the shell in front, so the shell's children are read as well. */
+  private async agyHasEnded(entry: PendingAction, paneId: string): Promise<boolean> {
+    const info = asOptionalRecord((await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId },
+      "pane_process_info", undefined, { readOnly: true })).process_info);
+    if (foregroundShellVerdict(info) !== "qualified" || this.processTable === undefined) return false;
+    const table = await this.readTable(entry, this.processTable);
+    return table.kind === "ok" && table.rows.some(row => row.pid === info?.shell_pid)
+      && !table.rows.some(row => row.parentPid === info?.shell_pid && (row.kind !== "valid" || programName(row.basename) === "agy"));
+  }
+
+  private gatewayRecords<Result>(operation: () => Result): Result {
+    try {
+      return operation();
+    } catch (error: unknown) {
+      this.onDiagnostic("Gemini conversation records could not be read.", error);
+      throw geminiLaunchRefused("Conversation records cannot be read.");
+    }
+  }
+
   private async geminiStartRoute(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"], restoring: boolean,
-    resolveRoute: () => LaunchRouteOutcome | Promise<LaunchRouteOutcome>): Promise<Extract<LaunchRouteOutcome, { accepted: true }>> {
+    asksGateway: boolean, resolveRoute: () => LaunchRouteOutcome | Promise<LaunchRouteOutcome>): Promise<Extract<LaunchRouteOutcome, { accepted: true }>> {
     const route = await resolveRoute();
     if (!route.accepted) throw launchRouteRefusal(route, restoring);
     if (route.childEnv !== undefined) {
       if (payload.attempt === undefined && !restoring) throw geminiLaunchRefused(GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE);
-    } else if (payload.expectedRoute?.label === "Gemini gateway") throw geminiLaunchRefused("Gateway route missing.");
+    } else if (asksGateway) throw geminiLaunchRefused("Gateway route missing.");
     assertManagedRoute(route.managedRoute, payload.expectedRoute);
     return route;
   }
@@ -4371,7 +4436,7 @@ export class ActionExecutor {
     }
     const read = result.rows.filter(row => row.pid === shell.pid);
     const [parent] = read;
-    if (read.length !== 1 || parent?.kind !== "valid" || windowsShellBasename(parent.basename) !== shell.name
+    if (read.length !== 1 || parent?.kind !== "valid" || programName(parent.basename) !== shell.name
       || result.rows.some(row => row.parentPid === shell.pid && (row.kind !== "valid" || row.startedAtMs >= parent.startedAtMs - REUSED_PARENT_MARGIN_MS))) {
       throw new ActionRefusalError("busy", "Lane shell is busy or changed.");
     }
@@ -4968,12 +5033,13 @@ export class ActionExecutor {
     this.assertRunnable(entry);
     const startedAtMs = this.clock();
     try {
-      return await open({
+      const request = {
         cwd: workingDirectory,
         remainingMs: () => entry.deadline.remainingMs(),
         signal: entry.abort.signal,
-        ...(gatewayRoute === undefined ? {} : { gatewayRoute }),
-      });
+        gatewayRoute,
+      };
+      return await open(request);
     } finally {
       entry.executionDurationMs += Math.max(0, this.clock() - startedAtMs);
     }
@@ -5057,7 +5123,7 @@ export class ActionExecutor {
         resolvedDirectory: workingDirectory,
         signal: entry.abort.signal,
         remainingMs: () => entry.deadline.remainingMs(),
-        ...(gatewayRoute === undefined ? {} : { gatewayRoute }),
+        gatewayRoute,
         ...(kind === "claude" && this.localResumes.has(request.requestId) ? { movedClaude: true as const } : {}),
       });
     } catch (error: unknown) {
@@ -6559,6 +6625,10 @@ function resumeReadinessTimeoutMs(remainingMs: number): number {
   return Math.min(300_000, timeoutMs);
 }
 
+const GEMINI_CONVERSATION_REFUSALS: ReadonlySet<StartRefusalCause> = new Set([
+  "Conversation runs on the gateway.", "Gateway conversation was not recorded.", "Conversation records cannot be read.",
+]);
+
 function geminiLaunchRefused(reason: StartRefusalCause): ActionRefusalError {
   return new ActionRefusalError("launch-precondition-failed", reason, reason);
 }
@@ -6933,17 +7003,13 @@ function idlePaneCliShell(platform: NodeJS.Platform, info: Record<string, unknow
 
 type WindowsPaneShell = Readonly<{ pid: number; name: string; kind: "ps" | "cmd" }>;
 
-function windowsShellBasename(name: string): string {
-  return win32.basename(name).replace(/\.exe$/iu, "").toLowerCase();
-}
-
 function windowsPaneShell(info: Record<string, unknown> | undefined): WindowsPaneShell | undefined {
   const pid = info?.shell_pid;
   const foreground = info?.foreground_processes;
   if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 || !Array.isArray(foreground) || foreground.length !== 1) return;
   const first = asOptionalRecord(foreground[0]);
   if (first?.pid !== pid || typeof first.name !== "string") return;
-  const name = windowsShellBasename(first.name);
+  const name = programName(first.name);
   if (name === "cmd") return { pid, name, kind: "cmd" };
   if (name === "powershell" || name === "pwsh") return { pid, name, kind: "ps" };
   return undefined;
