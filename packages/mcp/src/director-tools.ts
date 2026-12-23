@@ -18,7 +18,7 @@ type LocalCode = "no-pane-id" | "not-configured" | "refused" | "host-unreachable
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 
-/** Every session except a lane sees these tools. The host decides who may use them. */
+/** A server that starts with the lane role leaves these tools out. The host decides who may use them. */
 const ROLES = ["director"] as const;
 const FOR_WHOM = "Only the director named on the Operator asks page can use this tool.";
 /** What the request keeps after a restarting host used up the connect retry's budget. */
