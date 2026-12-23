@@ -73,7 +73,8 @@ import {
   unconnectedRecentReader,
   type PaneRecentTransportContextValue,
 } from "../features/recent-history/index.ts";
-import { ChatTranscriptProvider, resetChatTranscriptCaches, SentImageDialog } from "../features/chat/index.ts";
+import { ChatTranscriptProvider, resetChatTranscriptCaches } from "../features/chat/index.ts";
+import { SentImageDialog } from "../features/chat/index.tsx";
 import { GlossaryProvider } from "@cairn/chat-view/GlossaryPopover";
 import { SentImagesProvider } from "@cairn/chat-view/sentImages";
 import { TicketFactsProvider } from "@cairn/chat-view/TicketLink";
