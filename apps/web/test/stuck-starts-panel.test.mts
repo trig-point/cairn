@@ -26,7 +26,7 @@ async function mountPanel(browser: Browser, releaseMessages: readonly (string | 
     const harness = await import(`${harnessOrigin}/stuck-starts-browser-harness.js`) as unknown as MountHarnessModule;
     const queued = [...releaseMessages];
     let listed = false;
-    const request: StuckStartsClient = async (command) => {
+    const answer = (command: Parameters<StuckStartsClient>[0]): Awaited<ReturnType<StuckStartsClient>> => {
       const reply = { requestId: "request", nodeId: command.nodeId };
       if (command.type === "agent.spawn.stuck.list") {
         const starts = listed ? [] : [{ startAttemptId: "attempt", name: "director" }];
@@ -38,6 +38,7 @@ async function mountPanel(browser: Browser, releaseMessages: readonly (string | 
       const message = queued.shift();
       return { ...result, outcome: "operator-release", ...(message == null ? {} : { message }) };
     };
+    const request: StuckStartsClient = (command) => Promise.resolve(answer(command));
     const container = document.createElement("div");
     document.body.append(container);
     harness.act(() => harness.createRoot(container).render(harness.createElement(harness.StuckStartsProvider, { value: request },
