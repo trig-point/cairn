@@ -207,14 +207,16 @@ typed again. Until the line is out, every write to that terminal but the run's o
 refused. The sidecar reads one result at a time, every second, every 5 seconds after the first minute.
 A machine that is away does not end a run; a terminal that is gone does. No time limit ends one: a run
 whose marker never comes stays `sending` or `running` until its terminal is closed. An ask's detail
-carries the latest run's state and exit code, and for the operator a note. A run changes neither the
-ask's `updatedAt` nor its status.
+carries the latest run's state and exit code, and for the operator a note and the ID of the run's
+terminal record (`terminalId`). A run changes neither the ask's `updatedAt` nor its status. A line
+refused `not-found` ends the run `not-started` at once, noted "Still open: close this terminal in
+Herdr". A close that succeeds changes the note to "Terminal closed".
 
 Opening and typing need the operator who clicked. After that the run is the permission, and only for
 `terminal.run.read` on its own terminal and, once the exit code is stored or the run is
 `not-started`, `terminal.close`. It does not end with the page or the sign-in. A terminal that opens
 after its run was given up is closed. A close answered `not-found` is not repeated, and the run says
-"Close this terminal in Herdr".
+"Still open: close this terminal in Herdr".
 
 A run's output, at most 4 KB, is kept in a database file of its own (`<state>.operator-ask-output`,
 0600) that no backup copies. Only a live operator reads it, with `operator.ask.output` (`askId`); no

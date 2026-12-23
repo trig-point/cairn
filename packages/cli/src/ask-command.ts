@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 import {
-  REVIEW_ROUND_DEADLINE_MS, operatorAskRequestSchema, type AskOperation, type AskResult,
+  REVIEW_ROUND_DEADLINE_MS, operatorAskRequestSchema, type AskOperation, type AskResult, type ErrorMessage,
 } from "@cairn/contract";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS } from "@cairn/contract/connect-retry";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
@@ -17,6 +17,11 @@ export const ASK_USAGE = [
   "  Answers go to --pane or HERDR_PANE_ID. With neither, the ask is alert-only.",
   "  --ticket names the Linear ticket the ask is about, so Tracked work shows it.",
   "  Review asks take --review-round <owner/repo>#<pr>:<round> and three --review-answer flags in gate order.",
+  "  --command-file <path> --machine <node> --folder <path> adds one command that the operator can run once.",
+  "  A push with the operator's login names the primary checkout, not a lane's worktree: a worktree still sends its Git traffic to the relay.",
+  "  A file that the command runs can change after the post.",
+  "  On Windows, exit loses the exit code. Programs that the command starts end with the terminal.",
+  "  From Git Bash, set MSYS_NO_PATHCONV=1 for a folder on a Mac.",
   "  cairn ask update <id> --body-file <path>",
   "  cairn ask withdraw <id>",
   "  cairn ask get <id> [--delivery]",
@@ -56,6 +61,20 @@ function ticketField(raw: string | undefined): Pick<Extract<AskOperation, { acti
   return { ticket };
 }
 
+type CommandFlags = { "command-file"?: string | undefined; machine?: string | undefined; folder?: string | undefined };
+
+async function commandField(flags: CommandFlags, review: boolean): Promise<Pick<Extract<AskOperation, { action: "post" }>, "command">> {
+  const { "command-file": file, machine, folder } = flags;
+  if (file === undefined && machine === undefined && folder === undefined) return {};
+  if (!file || !machine || !folder) throw new Error("--command-file, --machine and --folder go together");
+  if (review) throw new Error("A review ask cannot hold a command");
+  const text = (await readBody(file, "Command file")).replace(/\r?\n$/u, "");
+  if (text.includes("\r")) throw new Error("Save the command file with LF line endings");
+  if (text.includes("\n")) throw new Error("The command file must hold one line");
+  if (text.trim() === "") throw new Error("The command file is empty");
+  return { command: { nodeId: machine, folder, text } };
+}
+
 async function readOperation(args: readonly string[]): Promise<LaneOperation | undefined> {
   const [action, ...rest] = args;
   if (action === "get" || action === "withdraw") {
@@ -67,13 +86,14 @@ async function readOperation(args: readonly string[]): Promise<LaneOperation | u
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
     "review-round": { type: "string" }, "review-answer": { type: "string", multiple: true },
     "body-file": { type: "string" }, crew: { type: "string" }, title: { type: "string" }, option: { type: "string", multiple: true }, id: { type: "string" }, pane: { type: "string" },
-    ticket: { type: "string" },
+    ticket: { type: "string" }, "command-file": { type: "string" }, machine: { type: "string" }, folder: { type: "string" },
   } });
   const { "body-file": bodyFile, crew, title, option, id, "review-round": scope, "review-answer": reviewAnswers } = values;
   if (!bodyFile) return undefined;
   if (action === "update") {
     if (scope !== undefined || reviewAnswers !== undefined) throw new Error("Review options require ask post");
     if (values.ticket !== undefined) throw new Error("--ticket requires ask post");
+    if ((values["command-file"] ?? values.machine ?? values.folder) !== undefined) throw new Error("--command-file requires ask post");
     const [askId] = positionals;
     if (positionals.length !== 1 || !askId || crew !== undefined || title !== undefined || option !== undefined || id !== undefined || values.pane !== undefined) return undefined;
     return { action, id: normalizeAskId(askId), body: await readBody(bodyFile) };
@@ -83,7 +103,7 @@ async function readOperation(args: readonly string[]): Promise<LaneOperation | u
   if (positionals.length !== 0 || !crew || !title) return undefined;
   const pane = (values.pane ?? process.env.HERDR_PANE_ID)?.trim();
   return { action, id: normalizeAskId(id ?? randomUUID()), crew, title, options: option ?? [], body: await readBody(bodyFile),
-    pane: values.pane === undefined && pane === "" ? undefined : pane, ...ticket, ...review };
+    pane: values.pane === undefined && pane === "" ? undefined : pane, ...ticket, ...review, ...await commandField(values, scope !== undefined) };
 }
 
 async function readAnswerOperation(args: readonly string[]): Promise<LaneOperation | undefined> {
@@ -105,10 +125,10 @@ function replyLine(action: AskOperation["action"], reply: Extract<AskResult, { k
     return reply.link;
   }
   if (reply.kind === "detail") {
-    const { status, answer, delivery, deliveryPane, deliveryAgent, deliveryReason, machine, createdAt, updatedAt } = reply.ask;
+    const { status, answer, run, delivery, deliveryPane, deliveryAgent, deliveryReason, machine, createdAt, updatedAt } = reply.ask;
     return JSON.stringify(deliveryOnly
       ? { status, delivery: delivery ?? null, target: { machine, pane: deliveryPane ?? null, agent: deliveryAgent ?? null }, createdAt, updatedAt, deliveryReason }
-      : { status, answer });
+      : { status, answer, ...(run === undefined ? {} : { run: { state: run.state, exitCode: run.exitCode } }) });
   }
   const { crew, title, question, body, readAt } = reply.answer;
   return JSON.stringify({ crew, title, question, body, readAt });
@@ -145,6 +165,20 @@ async function runReceiptRead(args: readonly string[]): Promise<number> {
   return result.status === "found" ? ASK_RECEIPT_EXIT.found : result.status === "none" ? ASK_RECEIPT_EXIT.none : ASK_RECEIPT_EXIT.cannotRead;
 }
 
+const UPGRADE_FOR_COMMAND = "Upgrade the plane host";
+
+/** A host older than the field refuses it by name. */
+const refusesCommand = ({ code, fieldPath, message }: ErrorMessage): boolean =>
+  code === "validation-failed" && fieldPath === "operation" && message.includes('"command"');
+
+function checkStoredCommand(operation: AskOperation, reply: Extract<AskResult, { kind: "detail" | "answer" }>): void {
+  if (operation.action !== "post" || operation.command === undefined) return;
+  const stored = reply.kind === "detail" ? reply.ask.command : undefined;
+  if (stored === undefined) throw new Error(UPGRADE_FOR_COMMAND);
+  const { nodeId, folder, text } = operation.command;
+  if (stored.nodeId !== nodeId || stored.folder !== folder || stored.text !== text) throw new Error(`The host stored a different command in ask ${operation.id}`);
+}
+
 async function checkReceiptDirectory(operation: AskOperation): Promise<void> {
   if (operation.action !== "update" && (operation.action !== "post" || operation.pane === undefined)) return;
   const problem = await probeReceiptDirectory(process.env);
@@ -170,6 +204,12 @@ async function recordReceipt(action: AskOperation["action"], reply: Extract<AskR
 function printInvalidAsk(command: "ask" | "answer", usage: string, operation: AskOperation | undefined, invalidField: (field: string) => boolean): void {
   if (operation?.action === "post" && invalidField("id")) {
     console.error("Invalid --id: expected a UUID");
+  } else if (invalidField("text")) {
+    console.error("Remove tabs and invisible characters from the command");
+  } else if (invalidField("nodeId")) {
+    console.error("Invalid --machine: expected a node ID");
+  } else if (invalidField("folder")) {
+    console.error("Invalid --folder");
   } else if (invalidField("body")) {
     console.error(`${command === "ask" ? "Ask" : "Answer"} body must contain 1 to 20,000 characters of text`);
   } else {
@@ -225,7 +265,7 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
                 message.code === "validation-failed" && message.message === "Posting pane required") {
               throw new Error("Upgrade the plane host to post alert-only asks");
             }
-            throw new Error(message.message);
+            throw new Error(refusesCommand(message) ? UPGRADE_FOR_COMMAND : message.message);
           }
           if (message.type === "operator.ask.result" && (message.result.kind === "detail" || message.result.kind === "answer")) return message.result;
           return undefined;
@@ -242,6 +282,8 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
         return reply;
       } finally { connection.close("terminate"); }
     });
+    retryId = undefined;
+    checkStoredCommand(request.data.operation, reply);
     console.log(replyLine(request.data.operation.action, reply, deliveryOnly));
     exitCode = 0;
     await recordReceipt(request.data.operation.action, reply);

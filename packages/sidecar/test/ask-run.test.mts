@@ -209,13 +209,13 @@ void test("CAI-6526: a line proven unsent ends the run as not started and closes
   const cases: [name: string, line: Reply, note: string, signOut?: boolean][] = [
     ["a shell without a line", fish, "No command line for fish"],
     ["busy", refused("busy"), "The shell was busy"],
-    ["closed while the shell was starting", refused("not-found"), "Terminal closed"],
     ["an old Cairn", { outcome: "unsupported", cause: "reply", reason: {}, message: "Update Cairn on member-a" }, "Update Cairn on member-a"],
     ["an old Cairn, signed out", { outcome: "unsupported", cause: "reply", reason: {}, message: "Update Cairn on member-a" }, "Update Cairn on member-a", true],
     ["a shell without a line, signed out", fish, "No command line for fish", true],
     ["busy, signed out", refused("busy"), "The shell was busy", true],
     ["not sent because the sign-in ended", { outcome: "refused", cause: "operator-session-required", reason: "operator-session-required" }, "Page closed or signed out", true],
     ["not sent for another reason", { outcome: "refused", cause: "not-connected", reason: "not-connected" }, "Machine unavailable"],
+    ["not sent for another reason, signed out", { outcome: "refused", cause: "not-connected", reason: "not-connected" }, "Machine unavailable", true],
   ];
   for (const [name, line, note, signOut] of cases) {
     const answered = Promise.withResolvers<Reply>();
@@ -225,10 +225,55 @@ void test("CAI-6526: a line proven unsent ends the run as not started and closes
     answered.resolve(line);
     await settle();
     state.signedIn.value = true;
-    assert.deepEqual(await sidecar.state(posted.id, sidecar.operatorCaller), { id: runId, state: "not-started", note }, name);
+    const { terminalId, ...seen } = (await sidecar.state(posted.id, sidecar.operatorCaller))!;
+    assert.deepEqual([seen, typeof terminalId], [{ id: runId, state: "not-started", note }, "string"], name);
     assert.equal(state.count("terminal.close"), 1, name);
     assert.equal((await sidecar.state(posted.id))!.note, undefined, "a lane gets the state only");
   }
+});
+
+void test("CAI-6597: a run refused while its shell starts is called closed only when its terminal is gone", async (context) => {
+  const stillOpen = "Still open: close this terminal in Herdr";
+  const moved = ok({ terminals: [], panes: [{ paneId: "p1", state: "gone", movedTo: { paneId: "p9", workspaceId: "w9" } }] });
+  const cases: [name: string, lists: Reply[], closing: Reply, note: string][] = [
+    ["gone", [gone], closedOk, "Terminal closed"],
+    ["moved to another workspace", [moved], refused("not-found"), stillOpen],
+    ["moved, and its close is not answered", [moved], lost, stillOpen],
+    ["gone, but the list failed", [lost], ok({ alreadyGone: true }), "Terminal closed"],
+  ];
+  for (const [name, lists, closing, note] of cases) {
+    const answered = Promise.withResolvers<Reply>();
+    const state = await clicked(context, answered.promise);
+    const { sidecar, posted, runId } = state;
+    state.answer("terminal.list", ...lists);
+    state.answer("terminal.close", closing);
+    answered.resolve(refused("not-found"));
+    await settle();
+    assert.deepEqual(await sidecar.state(posted.id, sidecar.operatorCaller),
+      { id: runId, state: "not-started", note, terminalId: sidecar.asks.openDatabase()!.prepare("SELECT terminal_id AS id FROM ask_runs").get()!.id }, name);
+  }
+});
+
+void test("CAI-6597: a refused line is saved as not started before anything waits", async (context) => {
+  const answered = Promise.withResolvers<Reply>();
+  const state = await clicked(context, answered.promise);
+  const unanswered = new Promise<Reply>(() => undefined);
+  state.answer("terminal.list", unanswered);
+  state.answer("terminal.close", unanswered);
+  answered.resolve(refused("not-found"));
+  await settle();
+  state.sidecar.stop();
+  const sidecar = state.start();
+  sidecar.runs.resume();
+  await sidecar.tick();
+  assert.deepEqual([(await sidecar.state(state.posted.id))!.state, state.count("terminal.run.read"), state.count("terminal.run")], ["not-started", 0, 1]);
+});
+
+void test("CAI-6597: a run names its terminal record to an operator only", async (context) => {
+  const state = await clicked(context);
+  const { sidecar, posted, runId, recordId } = state;
+  assert.deepEqual(await sidecar.state(posted.id, sidecar.operatorCaller), { id: runId, state: "running", terminalId: recordId() });
+  assert.deepEqual(await sidecar.state(posted.id), { id: runId, state: "running" });
 });
 
 void test("CAI-6526: a line that may have been typed is watched, never typed again, and typing stays refused", async (context) => {
@@ -372,7 +417,7 @@ void test("CAI-6526: a replaced pane and a refused close say to close the termin
   stuck.answer("terminal.close", refused("not-found"));
   stuck.answer("terminal.list", ok({ terminals: [], panes: [{ paneId: "p1", state: "replaced" }] }));
   await stuck.sidecar.tick();
-  const note = "Close this terminal in Herdr";
+  const note = "Still open: close this terminal in Herdr";
   for (const [name, state, expected] of [["replaced", replaced, "ended"], ["refused close", stuck, "exited"]] as const) {
     const run = (await state.sidecar.state(state.posted.id, state.sidecar.operatorCaller))!;
     assert.deepEqual([run.state, run.note, state.sidecar.delays()], [expected, note, []], name);
@@ -381,21 +426,32 @@ void test("CAI-6526: a replaced pane and a refused close say to close the termin
 
 void test("CAI-6526: an answer or a withdrawal during a run leaves it to end and close", async (context) => {
   const lane = { operatorAuthenticated: false, laneNodeId: NODE, laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
-  for (const name of ["answer", "withdraw"] as const) {
+  for (const [name, stage] of [["answer", "opening"], ["answer", "sending"], ["withdraw", "opening"], ["withdraw", "sending"]] as const) {
+    const open = Promise.withResolvers<Reply>();
     const line = Promise.withResolvers<Reply>();
-    const state = await clicked(context, line.promise);
-    const { sidecar, posted } = state;
+    const state = world(context);
+    const sidecar = state.start();
+    state.answer("terminal.open", open.promise);
+    state.answer("terminal.run", line.promise);
+    const posted = await sidecar.post();
+    await sidecar.run(posted, randomUUID());
+    await settle();
+    if (stage === "sending") {
+      open.resolve(ok(pane));
+      await settle();
+    }
     const reply = name === "answer"
       ? await sidecar.ask({ action: "answer", id: posted.id, updatedAt: posted.updatedAt, answer: "Yes" })
       : await sidecar.ask({ action: "withdraw", id: posted.id }, lane);
     assert.equal(reply.result?.ask?.status, name === "answer" ? "answered" : "withdrawn");
+    open.resolve(ok(pane));
     line.resolve(sentLine);
     await settle();
     state.answer("terminal.run.read", exitedWith(0));
     state.answer("terminal.close", closedOk);
     state.answer("terminal.list", gone);
     await sidecar.tick();
-    assert.deepEqual([(await sidecar.state(posted.id))!.state, state.count("terminal.close")], ["exited", 1], name);
+    assert.deepEqual([(await sidecar.state(posted.id))!.state, state.count("terminal.run"), state.count("terminal.close")], ["exited", 1, 1], `${name} while ${stage}`);
   }
 });
 
@@ -506,6 +562,14 @@ void test("CAI-6546: output is kept only while its ask is open", async (context)
   }
 });
 
+void test("CAI-6597: a restart keeps the output of an ask that is still open", async (context) => {
+  const state = await exited(context);
+  state.sidecar.stop();
+  const sidecar = state.start();
+  sidecar.runs.resume();
+  assert.equal((await sidecar.output(state.posted.id)).result?.output, "SECRET-OUTPUT");
+});
+
 void test("CAI-6546: a start removes output that a crash left behind a settled ask", async (context) => {
   const state = await exited(context);
   const { posted } = state;
@@ -525,7 +589,8 @@ void test("CAI-6526: a command runs again only for a click that names the run it
   assert.equal((await sidecar.run(posted, runId)).result!.run!.id, runId, "the same click again");
   await finishRun(state);
   for (const [name, click] of [["a second page's late click", randomUUID()], ["a late retry of a joined click", joined], ["the same click after the end", runId]] as const) {
-    assert.deepEqual((await sidecar.run(posted, click)).result!.run, { id: runId, state: "exited", exitCode: 0 }, name);
+    const { terminalId, ...seen } = (await sidecar.run(posted, click)).result!.run!;
+    assert.deepEqual([seen, typeof terminalId], [{ id: runId, state: "exited", exitCode: 0 }, "string"], name);
   }
   assert.equal(state.count("terminal.open"), 1);
   state.answer("terminal.open", ok({ ...pane, paneId: "p2", terminalId: "t2" }));

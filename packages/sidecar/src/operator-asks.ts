@@ -183,9 +183,12 @@ function listAnswers(db: DatabaseSync, offset: number): OperatorAskResultMessage
     answers: rows.map(row => answerSummarySchema.parse(readAnswer(row.record))) };
 }
 
-/** Lanes get the state and the exit code; the note is for the operator. */
-const askRunFor = (run: AskRun | undefined, operator: boolean) =>
-  run === undefined ? undefined : runView(operator ? run : { ...run, note: undefined });
+/** Lanes get the state and the exit code; the note and the terminal are for the operator. */
+const askRunFor = (run: AskRun | undefined, operator: boolean) => {
+  if (run === undefined) return undefined;
+  const view = runView(run);
+  return operator ? view : { id: view.id, state: view.state, ...(view.exitCode === undefined ? {} : { exitCode: view.exitCode }) };
+};
 
 const isAnswerOperation = (operation: AskOperation): operation is AnswerOperation =>
   operation.action === "post-answer" || operation.action === "get-answer" || operation.action === "open-answer" || operation.action === "list-answers";

@@ -34,8 +34,11 @@ const SLOW_MS = 5_000;
 const SLOW_AFTER_MS = 60_000;
 /** A run goes on without its page, so it acts under no page's owner ID. */
 const RUNNER = "ask-run";
-const CLOSE_BY_HAND = "Close this terminal in Herdr";
+const STILL_OPEN = "Still open: close this terminal in Herdr";
+const CLOSED = "Terminal closed";
 const SIGNED_OUT = "Page closed or signed out";
+/** The refusals that a closed page or an ended sign-in causes. */
+const OPERATOR_REFUSALS: ReadonlySet<unknown> = new Set(["not-authorized", "operator-session-required"]);
 
 const unrefTimer: FenceReadinessTimer = (callback, delayMs) => {
   const timeout = setTimeout(callback, delayMs);
@@ -159,8 +162,9 @@ export function createAskRuns(options: AskRunOptions) {
       return db !== undefined && terminalRun(db, row.id)?.close === "due"
         && current?.paneId === row.paneId && current.terminalId === row.terminalId;
     });
-    if (!("code" in result)) change(run, { close: "done" });
-    else if (result.code === "not-found") change(run, { close: "done", note: CLOSE_BY_HAND });
+    // A close that succeeds proves the terminal gone, whatever an earlier list failed to say.
+    if (!("code" in result)) change(run, { close: "done", ...(run.note === STILL_OPEN ? { note: CLOSED } : {}) });
+    else if (result.code === "not-found") change(run, { close: "done", note: STILL_OPEN });
     else later(run.terminalId, SLOW_MS);
   }
 
@@ -209,7 +213,7 @@ export function createAskRuns(options: AskRunOptions) {
       const after = rowOf(run.terminalId);
       if (after === undefined) return end(run);
       // A list that changed nothing: another terminal holds the pane, as after a Herdr restart.
-      if (listed && after.paneId === row.paneId && after.terminalId === row.terminalId) return end(run, CLOSE_BY_HAND);
+      if (listed && after.paneId === row.paneId && after.terminalId === row.terminalId) return end(run, STILL_OPEN);
     }
     watch(run.terminalId);
   }
@@ -226,8 +230,8 @@ export function createAskRuns(options: AskRunOptions) {
   }
 
   async function launch(run: AskRun, command: Command, requestId: string, context: RouterHandlerContext): Promise<void> {
-    /** For a send this sidecar refused itself: the one refusal the page or the sign-in can cause. */
-    const refusedHere = (fallback: string) => live(context) ? fallback : SIGNED_OUT;
+    /** For a send this sidecar refused itself. */
+    const refusedHere = (reason: unknown, fallback: string) => OPERATOR_REFUSALS.has(reason) && !live(context) ? SIGNED_OUT : fallback;
     const opened = await terminal.open({ id: run.terminalId, nodeId: run.nodeId, workingDirectory: command.folder, requestId }, context);
     if ("code" in opened) return notStarted(run, opened.message);
     const { paneId, terminalId } = opened;
@@ -242,7 +246,7 @@ export function createAskRuns(options: AskRunOptions) {
         const current = rowOf(run.terminalId);
         return live(context) && current?.paneId === paneId && current.terminalId === terminalId;
       } });
-    if (outcome.kind === "refused") return notStarted(sending, refusedHere("Machine unavailable"));
+    if (outcome.kind === "refused") return notStarted(sending, refusedHere(outcome.reason, "Machine unavailable"));
     const { settlement } = await outcome.settled;
     if (settlement.outcome === "ok") {
       if (!settlement.result.sent) return notStarted(sending, `No command line for ${settlement.result.shell}`);
@@ -251,9 +255,10 @@ export function createAskRuns(options: AskRunOptions) {
       // A refusal proves the line unsent; "unknown" does not, and is watched.
       const reason = reasonOf(settlement);
       if (reason === "busy") return notStarted(sending, "The shell was busy");
-      if (reason === "not-found") return notStarted(sending, "Terminal closed");
+      // A moved pane is refused the same way; the close that follows settles whether it is still open.
+      if (reason === "not-found") return notStarted(sending, STILL_OPEN);
       const note = notSentText(settlement);
-      return notStarted(sending, settlement.cause === "reply" ? note : refusedHere(note));
+      return notStarted(sending, settlement.cause === "reply" ? note : refusedHere(reason, note));
     }
     watch(run.terminalId);
   }
