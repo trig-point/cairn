@@ -19,7 +19,6 @@ import { AgentProfileRoutes, profileStoreSeparation } from "./agent-profile.ts";
 import { createJoinAdmitter } from "./connector-uplink/join-admission.ts";
 import { createSelfRevokeHandler } from "./connector-uplink/self-revoke.ts";
 import { ExactReloadConfigError, verifyReloadConfigDigest } from "./connector-uplink/registry-reload-report.ts";
-import { GeminiGatewayCapabilities } from "./connector-uplink/gemini-gateway-capabilities.ts";
 import { FleetDefaultsSource } from "./fleet-defaults.ts";
 import { configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
 import { randomUUID } from "node:crypto";
@@ -971,10 +970,6 @@ async function composeStartedSidecar(
             const feed = composedConsumer.current;
             feed?.restateStatuses(feed.availability().keys());
           }
-        },
-        geminiGatewayRegistry: {
-          admitted: () => admissionGate.availability() === "available" ? machineRegistry.snapshot.admitted : undefined,
-          store: GeminiGatewayCapabilities.open(statePath, diagnostics),
         },
         joinDestination: hostJoinDestination(config),
         incarnation: sidecarIncarnation,

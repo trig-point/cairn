@@ -1,8 +1,7 @@
 import { type GitHubTokenRequestFrame, type GitHubTokenResult, type LaneAttemptsRequestFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import type { SignInPairReply, SignInPairRequest } from "@cairn/contract/fleet";
 import { isQuizWrite, isTopicNaming, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, singleUseObservationBase, singleUseObservationId } from "@cairn/contract/fleet";
-import type { AdmittedCredential, RegistrySnapshot } from "@cairn/contract/fleet-revocation";
-import type { GeminiGatewayCapabilities, GeminiGatewayDeclaration } from "./gemini-gateway-capabilities.ts";
+import type { RegistrySnapshot } from "@cairn/contract/fleet-revocation";
 import { directLoopbackRequest } from "../lane-count-http.ts";
 import { gatewayHealthBinding, startOnlyFailure } from "@cairn/connector";
 import { isReviewHistoryControl, isReviewHistoryPart, ReviewHistorySender } from "@cairn/contract/fleet";
@@ -246,10 +245,6 @@ export type ConnectorUplinkServerOptions = Readonly<{
   /** The TeamClaude public CA a machine reported on its hello; only the gateway machine's is kept. */
   onGatewayCa?: (nodeId: string, bundle: string) => void;
   saveMachineName?: (nodeId: string, generation: number, name: string, isDefault: boolean) => Promise<void>;
-  geminiGatewayRegistry?: Readonly<{
-    admitted: () => readonly AdmittedCredential[] | undefined;
-    store: GeminiGatewayCapabilities;
-  }>;
   /** The fleet's gateway choice for every hello acknowledgment, read at each one. */
   modelGatewayFor?: () => ConnectorHelloAckFrame["modelGateway"];
   /** This host's corpus.canonicalNodeId, named on every hello acknowledgment so members learn it. */
@@ -370,9 +365,6 @@ export type UplinkLegSocket = Readonly<{
  */
 type GatewayRouteEvidence = { reachable: boolean; observedAt: number };
 type GatewayChoice = Extract<ConnectorHelloAckFrame["modelGateway"], { mode: "gateway" }>;
-type GeminiGatewayCapability = Readonly<{ nodeId: string } & (
-  { state: "unknown" } | { state: "capable" | "not-capable"; declaredAt: string }
-)>;
 
 type AdmittedLeg = {
   knowledgeRecord: boolean;
@@ -394,7 +386,6 @@ type AdmittedLeg = {
   helloAccepted: boolean;
   protocolVersion: number;
   geminiKind?: true | undefined;
-  geminiGateway?: GeminiGatewayDeclaration;
   directorRole?: true | undefined;
   startLaunchProof?: true | undefined;
   capabilities: readonly UplinkActionName[];
@@ -858,7 +849,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private readonly onGatewayKeyReport: ConnectorUplinkServerOptions["onGatewayKeyReport"];
   private readonly onGatewayCa: ConnectorUplinkServerOptions["onGatewayCa"];
   private readonly saveMachineName: ConnectorUplinkServerOptions["saveMachineName"];
-  private readonly geminiGatewayRegistry: ConnectorUplinkServerOptions["geminiGatewayRegistry"];
   private readonly modelGatewayFor: ConnectorUplinkServerOptions["modelGatewayFor"];
   private readonly reviewHistory: ReviewHistoryRouter;
   private readonly reviewSeats: ReviewSeatRouter<AdmittedLeg>;
@@ -933,7 +923,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.onGatewayKeyReport = options.onGatewayKeyReport;
     this.onGatewayCa = options.onGatewayCa;
     this.saveMachineName = options.saveMachineName;
-    this.geminiGatewayRegistry = options.geminiGatewayRegistry;
     this.modelGatewayFor = options.modelGatewayFor;
     this.canonicalCorpusNodeId = options.canonicalCorpusNodeId;
     this.reviewSeats = new ReviewSeatRouter(options.reviewDataHostNodeId, options.reviewSeatWorkerNodeId, nodeId => {
@@ -1199,16 +1188,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
 
   public controlNodeIds(): Iterable<string> { return this.connections.keys(); }
 
-  public geminiGatewayCapabilities(): readonly GeminiGatewayCapability[] | undefined {
-    const registry = this.geminiGatewayRegistry;
-    return registry?.admitted()?.map(({ nodeId, credentialGeneration }) => {
-      const live = this.currentControlLeg(nodeId, credentialGeneration)?.geminiGateway;
-      const declaration = registry.store.read(nodeId, credentialGeneration, live);
-      return declaration === undefined ? { nodeId, state: "unknown" }
-        : { nodeId, state: declaration.supported ? "capable" : "not-capable", declaredAt: declaration.declaredAt };
-    });
-  }
-
   /** Undefined while no connector is attached or it has never reported its routes. */
   public launchRoutesFor(nodeId: string): LaunchRoutes | undefined {
     return this.connections.get(nodeId)?.leg?.launchRoutes;
@@ -1444,12 +1423,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     }
     this.closeLanes(() => true, CLOSE_NORMAL, "uplink server closing");
     this.connections.clear();
-    const [quiet, saved] = await Promise.all([
-      quietWithin(this.transport, this.closeDeadlineMs, this.onDiagnostic),
-      settledWithin(() => this.geminiGatewayRegistry?.store.settled() ?? Promise.resolve(), this.closeDeadlineMs),
-    ]);
-    this.geminiGatewayRegistry?.store.stop();
-    if (!saved) this.onDiagnostic("Gemini gateway capability writes did not settle before shutdown.");
+    const quiet = await quietWithin(this.transport, this.closeDeadlineMs, this.onDiagnostic);
     if (quiet) {
       return;
     }
@@ -1614,7 +1588,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     }
     leg.protocolVersion = frame.protocolVersion;
     leg.geminiKind = frame.geminiKind;
-    leg.geminiGateway = { supported: frame.geminiGateway === true, declaredAt: new Date().toISOString() };
     leg.directorRole = frame.directorRole;
     leg.startLaunchProof = frame.startLaunchProof;
     if (frame.directWriteReceipts === true) leg.directWriteReceipts = true;
@@ -1683,11 +1656,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     if (name === undefined) return;
     void this.saveMachineName?.(leg.nodeId, leg.credentialGeneration, name, isDefault)
       .catch(error => this.onDiagnostic(`Cannot save machine name for ${leg.nodeId}.`, error));
-  }
-
-  private recordGeminiGateway(leg: AdmittedLeg): void {
-    const declaration = leg.geminiGateway;
-    if (declaration !== undefined) this.geminiGatewayRegistry?.store.record(leg.nodeId, leg.credentialGeneration, declaration);
   }
 
   private sendHelloAck(leg: AdmittedLeg): void {
@@ -2603,7 +2571,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
 
   private registerControlConnection(leg: AdmittedLeg): void {
     const nodeId = leg.nodeId;
-    this.recordGeminiGateway(leg);
     this.corpusPublication?.controlLegPromoted(nodeId, leg);
     leg.laneCalibration = new LaneCalibrationReadings(this.legIdleDeadlineMs);
     const replaced = this.connections.get(nodeId);
