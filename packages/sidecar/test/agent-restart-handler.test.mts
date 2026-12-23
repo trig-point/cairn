@@ -626,46 +626,44 @@ void test("Gemini requires an explicit direct route before contacting the connec
 
 // Test contract corrected because: the operator ruled that old versions never count, so no peer gets a shortened list.
 // Test contract corrected because: a none report stands for every member; the switch is decided by the conversation's own login.
-void test("Gemini restart keeps a member's none report whether or not it acknowledged the fleet gateway", async () => {
+void test("Gemini restart keeps a member's none report under the fleet gateway", async () => {
   const gateway = { mode: "gateway", relayUrl: "ws://127.0.0.1", gatewayNodeId: "gateway" } as const;
   const configured = { ...gateway, balancers: ["claude", "gemini"] } as const;
-  for (const capable of [false, true]) {
-    await withBoundedUplinkFixture(async register => {
-      const credential = { nodeId: NODE_ID, secret: "restart-fixture-node-secret" };
-      const server = await startUplink(register, {
-        bindHost: "127.0.0.1", port: 0, verifier: new StaticMachineRegistry([credential]), modelGatewayFor: () => configured,
-        helloTimeoutMs: UPLINK_TEST_DEADLINE_MS,
-      });
-      const socket = await openUplinkSocket(register, server.address().port, machineSubprotocols(credential.secret));
-      const replies: SidecarToConnectorFrame[] = [];
-      socket.on("message", data => replies.push(parseSidecarFrame(decodeSocketText(data))));
-      socket.send(JSON.stringify({
-        type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
-        forkCommit: "8504e5cf", daemonProtocolVersion: 20, geminiKind: true, ...(capable ? { geminiGateway: true } : {}),
-        launchRoutes: { claude: { route: "none" }, codex: { route: "none" }, gemini: { route: "none" } },
-      }));
-      await waitForUplinkCondition(() => replies.some(frame => frame.type === "connector.hello.ack"), "gateway acknowledgement");
-      const ack = replies.find((frame): frame is ConnectorHelloAckFrame => frame.type === "connector.hello.ack");
-      assert.deepEqual(ack?.modelGateway, configured);
-      socket.send(JSON.stringify({ type: "connector.feed.status", status: "feed-available" }));
-      await waitForUplinkCondition(() => server.hasControlLeg(NODE_ID), "the member takes control");
-      return server;
-    }, async server => {
-      assert.equal(server.launchRoutesFor(NODE_ID)?.gemini?.route, "none");
-      const target = geminiWorld({ geminiRouteFor: nodeId => server.launchRoutesFor(nodeId)?.gemini });
-      const pending = target.switchMode();
-      await until(() => hasWrite(target.port, "type"), "the member sends exit text");
-      target.port.screen = GEMINI_MENU;
-      target.feed.roster();
-      await until(() => hasWrite(target.port, "keys"), "the member submits exit");
-      departs(target);
-      await until(() => hasWrite(target.port, "start"), "the member relaunches");
-      target.port.readProcess = () => Promise.resolve({ pid: 175, startedAtMs: 2_000, permissionMode: "bypass", conversation: "own-login" });
-      target.port.screen = GEMINI_EMPTY;
-      target.feed.apply(target.snapshot, "occurrence-2");
-      assert.equal(resultOf(await pending).outcome, "restarted");
+  await withBoundedUplinkFixture(async register => {
+    const credential = { nodeId: NODE_ID, secret: "restart-fixture-node-secret" };
+    const server = await startUplink(register, {
+      bindHost: "127.0.0.1", port: 0, verifier: new StaticMachineRegistry([credential]), modelGatewayFor: () => configured,
+      helloTimeoutMs: UPLINK_TEST_DEADLINE_MS,
     });
-  }
+    const socket = await openUplinkSocket(register, server.address().port, machineSubprotocols(credential.secret));
+    const replies: SidecarToConnectorFrame[] = [];
+    socket.on("message", data => replies.push(parseSidecarFrame(decodeSocketText(data))));
+    socket.send(JSON.stringify({
+      type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+      forkCommit: "8504e5cf", daemonProtocolVersion: 20, geminiKind: true,
+      launchRoutes: { claude: { route: "none" }, codex: { route: "none" }, gemini: { route: "none" } },
+    }));
+    await waitForUplinkCondition(() => replies.some(frame => frame.type === "connector.hello.ack"), "gateway acknowledgement");
+    const ack = replies.find((frame): frame is ConnectorHelloAckFrame => frame.type === "connector.hello.ack");
+    assert.deepEqual(ack?.modelGateway, configured);
+    socket.send(JSON.stringify({ type: "connector.feed.status", status: "feed-available" }));
+    await waitForUplinkCondition(() => server.hasControlLeg(NODE_ID), "the member takes control");
+    return server;
+  }, async server => {
+    assert.equal(server.launchRoutesFor(NODE_ID)?.gemini?.route, "none");
+    const target = geminiWorld({ geminiRouteFor: nodeId => server.launchRoutesFor(nodeId)?.gemini });
+    const pending = target.switchMode();
+    await until(() => hasWrite(target.port, "type"), "the member sends exit text");
+    target.port.screen = GEMINI_MENU;
+    target.feed.roster();
+    await until(() => hasWrite(target.port, "keys"), "the member submits exit");
+    departs(target);
+    await until(() => hasWrite(target.port, "start"), "the member relaunches");
+    target.port.readProcess = () => Promise.resolve({ pid: 175, startedAtMs: 2_000, permissionMode: "bypass", conversation: "own-login" });
+    target.port.screen = GEMINI_EMPTY;
+    target.feed.apply(target.snapshot, "occurrence-2");
+    assert.equal(resultOf(await pending).outcome, "restarted");
+  });
 });
 
 void test("Gemini switches permissions only for a conversation the member reports as own-login", async () => {

@@ -44,8 +44,12 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/fleet-model-gateway.test.mts": {
-    "count": 27,
-    "reason": "the setup cases run the setup command, which checks the real Windows file rights of its lock and saved answers"
+    "count": 59,
+    "reason": "the setup and host check cases run the setup command and the real host check, which check the real Windows file rights of the lock, saved answers and config"
+  },
+  "packages/cli/test/model-gateway-install.test.mts": {
+    "count": 7,
+    "reason": "one case runs cairn setup and the real host check against a CLIProxyAPI that cannot start, which checks real Windows file rights"
   },
   "packages/cli/test/host-admission-completion.test.mts": {
     "count": 48,

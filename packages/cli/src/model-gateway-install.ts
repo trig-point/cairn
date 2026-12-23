@@ -428,6 +428,36 @@ function recordedGemini(record: InstallRecord, plan: ModelGatewayPlan) {
   };
 }
 
+export function recordHoldsGemini(record: InstallRecord, stateDirectory: string, override: ModelGatewayPlanOverride | undefined): boolean {
+  const plan = buildPlan(stateDirectory, override, ["gemini"]);
+  if (plan === undefined) return false;
+  const named = recordedGemini(record, plan);
+  return named.container !== undefined || named.volume !== undefined;
+}
+
+/** `done-and-ours` only when the record names every kind's container and Docker shows it; health is the gateway check's. */
+export async function inspectGatewayContainers(inputs: Readonly<{ adapter: ModelGatewayDockerAdapter; stateDirectory: string; record: InstallRecord;
+  kinds: readonly ModelBalancerId[]; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride | undefined; clock?: AdmissionClock | undefined }>): Promise<import("./setup-types.ts").SetupCheck> {
+  const plan = buildPlan(inputs.stateDirectory, inputs.planOverride, inputs.kinds);
+  if (plan === undefined) return { state: "unknown", reason: "Model gateway settings are invalid." };
+  const containers = selectedContainers(plan);
+  if (!containers.every((container) => findResource(inputs.record, "container", container.name) !== undefined)) return { state: "absent" };
+  const clock = inputs.clock ?? admissionClock;
+  try {
+    return await withinGatewayReadiness(clock, clock.now() + 5_000, async (signal) => {
+      for (const container of containers) {
+        const observed = await inspectContainer(inputs.adapter, container, signal);
+        if ("reason" in observed) return { state: "unknown" as const, reason: observed.reason };
+        if (!observed.exists) return { state: "absent" as const };
+      }
+      return { state: "done-and-ours" as const };
+    }, false, inputs.signal);
+  } catch (error) {
+    inputs.signal.throwIfAborted();
+    return { state: "unknown", reason: publicSetupFailureReason(error, "Docker did not answer about the gateway containers.") };
+  }
+}
+
 /** `byHand` is set only when no rerun can get past what stopped the removal. */
 type RemovalStop = Readonly<{ what: string; byHand?: Readonly<{ look: string; remove: readonly string[] }> }>;
 
