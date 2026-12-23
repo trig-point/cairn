@@ -975,20 +975,24 @@ void test("a blocked lane's new parent is told", () => {
   } finally { live.close(); }
 });
 
-void test("a lane still blocked after its machine's connection was lost or replaced counts as newly blocked, and its parent hears once more", () => {
-  const changes = [
-    ["a gap in the feed", (live: World) => { live.laneSource.close("feed lost"); live.laneSource.open(2); }],
-    ["a handover to a newer connection", (live: World) => { live.laneSource.replaceConnection("newer-leg"); }],
-  ] as const;
-  for (const [change, happen] of changes) {
+void test("a prompt still open after its machine reconnects sends no second notice", () => {
+  const live = world();
+  try {
+    live.list(blockedAt(0)); live.list(blockedAt(3));
+    live.laneSource.close("feed lost"); live.laneSource.open(2);
+    live.list(blockedAt(10)); live.list(blockedAt(20));
+    assert.equal(live.sent.length, 1);
+  } finally { live.close(); }
+});
+
+void test("a lane seen idle or done between two prompts is told about the second one", () => {
+  for (const status of ["idle", "done"] as const) {
     const live = world();
     try {
       live.list(blockedAt(0)); live.list(blockedAt(3));
-      happen(live);
-      live.list(blockedAt(10)); live.list(blockedAt(12));
-      assert.equal(live.sent.length, 1, `${change}: the usual 3 seconds still apply`);
-      live.list(blockedAt(13)); live.list(blockedAt(20));
-      assert.equal(live.sent.length, 2, change);
+      live.list({ agent_status: status, state_change_seq: 2, at: second(4) });
+      live.list(blockedAt(5)); live.list(blockedAt(8));
+      assert.equal(live.texts().filter(sent => sent === PROMPT).length, 2, status);
     } finally { live.close(); }
   }
 });

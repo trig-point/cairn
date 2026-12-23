@@ -4,7 +4,7 @@ import { agentKey, type AuthoritativeList, type FeedConsumer, type ListedLane, t
 import type { NoticeTarget, QueuedReport, ReportOutcome, ReportPrompts } from "./report-prompts.ts";
 
 type Options = Readonly<{
-  feed: Pick<FeedConsumer, "onAuthoritativeList" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "subscribe" | "locateOccurrence" | "laneCountInventory">;
+  feed: Pick<FeedConsumer, "onAuthoritativeList" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "subscribe" | "locateOccurrence">;
   reports: Pick<ReportPrompts, "onReportAttempts" | "submitNotice">;
   now?: (() => Date) | undefined;
   timer?: FenceReadinessTimer | undefined;
@@ -57,7 +57,7 @@ type Hold = {
 };
 type Cap = { parent: string | undefined; pending: boolean; windowEnd: number | undefined; suppressed: number; latestAt: Date | undefined; cancel: (() => void) | undefined };
 /** One stretch of `blocked`; a receipt changes only the block that sent its notice. */
-type Block = { connection: string | null | undefined; since: number; told: string | undefined; sentAt: number; refused: boolean };
+type Block = { since: number; told: string | undefined; sentAt: number; refused: boolean };
 type LaneState = {
   readonly key: string;
   readonly nodeId: string;
@@ -78,8 +78,8 @@ type Parent = { kind: "none" } | { kind: "wait" } | { kind: "found"; target: Not
  * feed's authoritative lists; reports count from the moment they are queued. A sidecar restart
  * mid-turn loses the queued-report mark, so that turn may get a notice despite its report.
  *
- * It also tells the parent when its lane waits at a prompt. A sidecar restart or a lost or replaced
- * connection can repeat that notice, because what happened meanwhile is unknown and silence is worse.
+ * It also tells the parent when its lane waits at a prompt. A sidecar restart can repeat that notice.
+ * A prompt that replaces another one while the machine's view was lost sends no second notice.
  *
  * Everything here is runtime-only. The feed's turn checkpoint finds a turn that finished while the
  * sidecar was down, and its notice is timestamped when the first list after the restart showed it and does
@@ -157,10 +157,7 @@ export class LaneFinishedNotices {
   private observeBlock(state: LaneState, { status, lane }: ListedTurn, at: number): void {
     if (status === "working" || status === "idle" || status === "done") state.blocked = undefined;
     if (status !== "blocked" || lane.sessionId == null) return;
-    // A lost or replaced connection may have hidden an answered prompt and a new one.
-    const connection = this.options.feed.laneCountInventory().find(machine => machine.nodeId === state.nodeId)?.sessionId;
-    if (state.blocked?.connection !== connection) state.blocked = undefined;
-    const block = state.blocked ??= { connection, since: at, told: undefined, sentAt: at, refused: false };
+    const block = state.blocked ??= { since: at, told: undefined, sentAt: at, refused: false };
     if (at - block.since < PROMPT_WAIT_MS) return;
     const parent = this.parentOf(lane);
     if (parent.kind !== "found") return;
