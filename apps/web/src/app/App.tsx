@@ -82,6 +82,7 @@ import type { FleetSource } from "../shared/fleet/source.js";
 import { BuildRevisionProvider } from "./BuildRevisionProvider.tsx";
 import { ChatTranscriptPrefetch } from "./components/ChatTranscriptPrefetch.tsx";
 import { ExpiredSignInBanner } from "./components/RouteStates.tsx";
+import { AgentRolesContext, type AgentRolesClient } from "../shared/fleet/agent-roles.ts";
 import { createSignInExpiryGuard } from "../features/transport/hello.ts";
 import { createTicketFactsSource } from "../features/transport/ticket-facts.ts";
 import { JoinDialog } from "./components/JoinDialog.tsx";
@@ -165,6 +166,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     trackedWork,
     operatorAsks,
     stuckStarts,
+    agentRoles,
     terminals,
     saveMachineName,
     fleetHealth,
@@ -250,6 +252,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         operatorAsks={operatorAsks}
         railGroups={railGroups}
         stuckStarts={stuckStarts}
+        agentRoles={agentRoles}
         terminals={terminals}
         saveMachineName={saveMachineName}
         fleetHealth={fleetHealth}
@@ -316,6 +319,7 @@ function AppContent({
   operatorAsks,
   railGroups,
   stuckStarts,
+  agentRoles,
   terminals,
   saveMachineName,
   fleetHealth,
@@ -375,6 +379,7 @@ function AppContent({
   operatorAsks?: OperatorAskClient;
   railGroups?: RailGroupsStore;
   stuckStarts?: StuckStartsClient | undefined;
+  agentRoles?: AgentRolesClient;
   terminals?: TerminalClient;
   saveMachineName?: SaveMachineName | undefined;
   fleetHealth?: FleetHealthReader;
@@ -579,6 +584,7 @@ function AppContent({
                               <ChatTranscriptPrefetch />
                               <OperatorAskProvider client={operatorAsks}>
                                 <TerminalProvider value={terminals}>
+                                <AgentRolesContext.Provider value={agentRoles}>
                                 <StuckStartsProvider value={stuckStarts}>
                                   <RailGroupsContext.Provider value={railGroups}>
                                     <MachineNameSaveContext.Provider value={saveMachineName}>
@@ -586,6 +592,7 @@ function AppContent({
                                     </MachineNameSaveContext.Provider>
                                   </RailGroupsContext.Provider>
                                 </StuckStartsProvider>
+                                </AgentRolesContext.Provider>
                                 </TerminalProvider>
                               </OperatorAskProvider>
                             </FleetSourceProvider>

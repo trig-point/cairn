@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from "playwright";
 
 import type { ProjectDetail, TrackedWorkPage, TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
-import type { AskOperation, AskResult, FleetHealthSnapshotMessage, FleetRailGroupsRequestMessage, FleetRailGroupsSnapshotMessage, OperatorAnswer, OperatorAsk, OperatorAskRequestMessage, SessionKeysMessage } from "@cairn/contract";
+import type { AgentRolesRequestMessage, ServerMessage, AskOperation, AskResult,FleetHealthSnapshotMessage, FleetRailGroupsRequestMessage, FleetRailGroupsSnapshotMessage, OperatorAnswer, OperatorAsk, OperatorAskRequestMessage, SessionKeysMessage } from "@cairn/contract";
 import type { ChatTranscriptTransport, TranscriptReadOutcome } from "../../src/features/chat/index.ts";
 import { dashboardStorySnapshot } from "../../src/features/fleet/dashboard/dashboardStoryFleet.ts";
 import type { AgentRow, FleetSnapshot } from "../../src/shared/fleet/model.ts";
@@ -87,6 +87,8 @@ declare global {
     storyAsks?: StoryAsks;
     /** Present when the page was opened with `hovers`. */
     storyHovers?: StoryHovers;
+    /** Present when the page was opened with `roles`. */
+    storyRoles?: StoryRoles;
     /** The real-size host behind tracked work, when the page was opened with `realSize`. */
     realSizeHost?: import("./tracked-work-real-size.mts").RealSizeHost;
     /** While true, the tracked work host keeps a removal's reply until `releaseRemoval` runs. */
@@ -114,6 +116,12 @@ export interface StoryAsks {
   readonly reads: (mode: "answer" | "hold" | "fail") => void;
   /** Reads of one ask that were held or failed so far. */
   readonly unanswered: () => number;
+}
+
+/** The page's role requests, which a test answers as the sidecar would. */
+export interface StoryRoles {
+  readonly sent: AgentRolesRequestMessage[];
+  readonly receive: (frame: ServerMessage) => Promise<void>;
 }
 
 /** The page's definition and ticket sources, on a clock the test steps. */
@@ -156,6 +164,8 @@ export interface DashboardPageOptions {
   readonly listedAsks?: readonly OperatorAsk[];
   /** Mounts the definition and ticket sources the app mounts around every page. */
   readonly hovers?: boolean;
+  /** Mounts the real role transport, connected, with its requests on `window.storyRoles`. */
+  readonly roles?: boolean;
   /** Leases held before the page opens; needs `wire`. The operator's own owner id is `story-operator`. */
   readonly heldLeases?: readonly StoryHeldLease[];
 }
@@ -189,7 +199,7 @@ export async function openDashboardPage(
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${origin}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ harnessOrigin, route, snapshot, restart, wire, protocolFloor, heldLeases, health, trackedWorkHost, trackedWorkDetail, realSize, asks, answers, askDetails, listedAsks, railGroupsUnavailable, transcript, hoverModules }) => {
+  await page.evaluate(async ({ harnessOrigin, route, snapshot, restart, wire, protocolFloor, heldLeases, health, trackedWorkHost, trackedWorkDetail, realSize, asks, answers, askDetails, listedAsks, railGroupsUnavailable, transcript, hoverModules, roles }) => {
     const harness = await import(`${harnessOrigin}/session-replacement-browser-harness.js`) as unknown as PageHarness;
     const fleet = await import(`${harnessOrigin}/src/features/fleet/dashboard/dashboardStoryFleet.ts`) as
       typeof import("../../src/features/fleet/dashboard/dashboardStoryFleet.ts");
@@ -527,6 +537,15 @@ export async function openDashboardPage(
         harness.createElement(ticketLink.TicketFactsProvider, { source: recorded }, children));
     })();
     const terminalViews = await import(`${harnessOrigin}/src/shared/fleet/terminals.ts`) as typeof import("../../src/shared/fleet/terminals.ts");
+    const agentRoles = !roles ? undefined : await (async () => {
+      const transport = await import(`${harnessOrigin}/src/features/transport/agent-roles.ts`) as typeof import("../../src/features/transport/agent-roles.ts");
+      const shared = await import(`${harnessOrigin}/src/shared/fleet/agent-roles.ts`) as typeof import("../../src/shared/fleet/agent-roles.ts");
+      const sentRoles: StoryRoles["sent"] = [];
+      const bridge = transport.createAgentRolesTransport((text) => { sentRoles.push(JSON.parse(text) as StoryRoles["sent"][number]); return true; });
+      window.storyRoles = { sent: sentRoles, receive: (frame) => harness.act(() => { bridge.receive(frame); }) };
+      bridge.connect();
+      return (children: ReactNode) => harness.createElement(shared.AgentRolesContext.Provider, { value: bridge.client }, children);
+    })();
     await harness.act(async () => {
       const page = harness.createElement(
         chat.ChatTranscriptProvider,
@@ -546,10 +565,11 @@ export async function openDashboardPage(
       // Outside the page story, so that a test which wraps the story in a provider of its own is not hidden by this one.
       const story = terminalBridge === undefined ? page
         : harness.createElement(terminalViews.TerminalProvider, { value: terminalBridge.client }, page);
-      harness.createRoot(container).render(hoverProviders === undefined ? story : hoverProviders(story));
+      const hovered = hoverProviders === undefined ? story : hoverProviders(story);
+      harness.createRoot(container).render(agentRoles === undefined ? hovered : agentRoles(hovered));
       await Promise.resolve();
     });
-  }, { harnessOrigin: origin, route: options.route ?? "/", snapshot: options.snapshot ?? null, restart: options.restart ?? null, wire: options.wire ?? false, protocolFloor: PROTOCOL_VERSION_MIN, heldLeases: options.heldLeases ?? [], health: options.health === true, trackedWorkHost: options.trackedWork === true, trackedWorkDetail: options.trackedWorkDetail ?? null, realSize: options.realSize ?? null, asks: options.asks ?? null, answers: options.answers ?? null, askDetails: options.askDetails ?? [], listedAsks: options.listedAsks ?? [], railGroupsUnavailable: options.railGroupsUnavailable === true, transcript: options.transcript ?? null, hoverModules: options.hovers === true ? HOVER_MODULES : null });
+  }, { harnessOrigin: origin, route: options.route ?? "/", snapshot: options.snapshot ?? null, restart: options.restart ?? null, wire: options.wire ?? false, protocolFloor: PROTOCOL_VERSION_MIN, heldLeases: options.heldLeases ?? [], health: options.health === true, trackedWorkHost: options.trackedWork === true, trackedWorkDetail: options.trackedWorkDetail ?? null, realSize: options.realSize ?? null, asks: options.asks ?? null, answers: options.answers ?? null, askDetails: options.askDetails ?? [], listedAsks: options.listedAsks ?? [], railGroupsUnavailable: options.railGroupsUnavailable === true, transcript: options.transcript ?? null, hoverModules: options.hovers === true ? HOVER_MODULES : null, roles: options.roles === true });
   await page.locator("[data-layout-range]").first().waitFor();
   return page;
 }
