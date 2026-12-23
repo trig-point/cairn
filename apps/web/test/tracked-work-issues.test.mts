@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { before } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { Page } from "playwright";
 import type { ProjectDetail, TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
 import type { FleetAgent, IssuesView as IssuesViewComponent, orchestratorMenu as orchestratorMenuFunction, orchestratorNames as orchestratorNamesFunction, ProjectView as ProjectViewComponent, TaskOpenRequest } from "../src/features/tracked-work/index.ts";
@@ -247,6 +248,59 @@ void test("CAI-5428: choosing a name on the page sends it, disables the menu unt
       await page.evaluate(() => window.releaseReply?.());
       await page.locator("[data-orchestrator-state]").getByText("Not running").waitFor();
       assert.deepEqual([await menu.isDisabled(), await menu.inputValue()], [false, "web-orch"], project);
+      await closeDashboardPage(page);
+    }
+  });
+});
+
+const urlSearch = (page: Page) => page.evaluate(() => (window.dashboardHistory!.location as unknown as Location).search);
+/** The router drops a used ticket in a later step than the one that opens the panel. */
+const ticketDropped = (page: Page) => page.waitForFunction(() => !(window.dashboardHistory!.location as unknown as Location).search.includes("ticket"));
+const wide = { width: 1280, height: 800 };
+
+void test("CAI-6188: the key in a row opens the ticket in its own project once, and choosing projects by hand afterwards opens nothing", ceiling, async () => {
+  const sample = selected(trackedWorkSamplePage("antigravity"));
+  const base = selected(webV1WorstCasePage).keel!.tasks[0]!;
+  const ticket = { where: "tracked", identifier: "CAI-5301", itemId: "review-service", projectName: "Review", category: "started", workflowStateName: "In Progress", url: "https://tracker.example/CAI-5301" } as const;
+  const keel: NonNullable<ProjectDetail["keel"]> = { sections: [{ section: base.section, title: "Build" }], criticalPath: [], tasks: [{ ...base, task: "1.1", title: "Shared work", state: "in-flight", dependsOn: [], ticket }] };
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: { ...sample, keel } });
+    for (const summary of [/^Other open issues/u, /^In flight/u, /Build/u]) await page.locator("summary").filter({ hasText: summary }).click();
+    await page.getByRole("button", { name: "Shared work" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: /CAI-5301/u }).click();
+    await page.getByRole("dialog", { name: "Review rounds on every fleet machine" }).waitFor();
+    await ticketDropped(page);
+    assert.match(await urlSearch(page), /project=review-service/u);
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+    for (const project of ["antigravity", "review-service"]) {
+      await page.locator(`[data-project="${project}"].tracked-work-rail__project`).click();
+      await page.locator(`.tracked-issues[data-project="${project}"]`).waitFor();
+    }
+    assert.equal(await page.getByRole("dialog").count(), 0);
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-6188: a ticket in the URL opens from the summary or through the Completed slices, stays while membership is unread, and goes when the ticket or project is absent", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const paged = async (ticket: string) => {
+      const page = await openDashboardPage(browser, wide, { realSize: "paged", route: `/tracked-work?project=web-v1&ticket=${ticket}` });
+      await ticketDropped(page);
+      const reads = await page.evaluate(() => window.realSizeHost?.asked ?? []);
+      const titles = await page.getByRole("dialog").getByRole("heading", { level: 2 }).allInnerTexts();
+      await closeDashboardPage(page);
+      return { slices: reads.filter((read) => read.startsWith("completed")), title: titles[0]?.slice(0, 8) };
+    };
+    const [open, completed, absent] = await Promise.all([paged("CAI-1000"), paged("CAI-1060"), paged("CAI-9")]);
+    assert.deepEqual(open, { slices: [], title: "Ship 0: " });
+    assert.deepEqual(completed, { slices: ["completed first", "completed t1_50"], title: "Ship 60:" });
+    assert.deepEqual([absent.slices.length, absent.title], [Math.ceil(1162 / 50), undefined]);
+    for (const [project, words, kept] of [["muse", "Not read yet", true], ["ghost", "Project not found", false]] as const) {
+      const page = await openDashboardPage(browser, wide, { trackedWork: true, route: `/tracked-work?project=${project}&ticket=CAI-5412` });
+      await page.getByText(words).first().waitFor();
+      if (!kept) await ticketDropped(page);
+      assert.deepEqual([(await urlSearch(page)).includes("ticket=CAI-5412"), await page.getByRole("dialog").count()], [kept, 0], project);
       await closeDashboardPage(page);
     }
   });

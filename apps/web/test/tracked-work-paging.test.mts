@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ProjectDetail, SummaryDetail, TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
 
 import { answersSelection, completedPage, listQueryOptions, loadList, TRACKED_WORK_LIST_KEY, type ListControl, type Paging, type PullRequestRow } from "../src/features/tracked-work/pagedLists.ts";
+import { requestFromSearch, ticketLookup, validateTrackedWorkSearch } from "../src/features/tracked-work/search.ts";
 import type { SliceReader, SliceReply } from "../src/features/transport/tracked-work.ts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
@@ -136,4 +137,23 @@ void test("the PR panel reads each list state as its own words, with the count f
   assert.match(words(listOf({ open: true, loaded: true })), /No pull requests$/u);
   assert.match(words(listOf({ open: true, loaded: true, rows: [row], more: true })), /More$/u);
   assert.doesNotMatch(words(listOf({ open: true, loaded: true, rows: [row] })), /More$/u);
+});
+
+void test("CAI-6188: the URL keeps a ticket key only beside a project, and the request to the host never carries it", () => {
+  const kept = (search: Record<string, unknown>) => validateTrackedWorkSearch(search).ticket;
+  assert.deepEqual([kept({ project: "tracker", ticket: " acme-7 " }), kept({ ticket: "ACME-7" }), kept({ project: "tracker", ticket: "not a key" }), kept({ project: "tracker", ticket: 7 })],
+    ["ACME-7", undefined, undefined, undefined]);
+  assert.deepEqual(requestFromSearch({ project: "tracker", ticket: "ACME-7" }), { directors, project: "tracker" });
+});
+
+void test("CAI-6188: an arriving ticket opens as its task or itself, waits while membership or a slice is unread or failed, and is absent only after the last slice", () => {
+  const held = tracker.members?.[0] ?? assert.fail("the sample has members");
+  const { issueRef, identifier } = held;
+  const list = { ...listOf({ open: true, loaded: true }), rows: [] };
+  const look = (detail: ProjectDetail, ticket: string, completedList?: ListControl<unknown>) => ticketLookup(detail, ticket, completedList);
+  assert.deepEqual(look(tracker, identifier, list), { kind: "open", request: { kind: "ticket", issueRef } });
+  assert.deepEqual(look({ ...tracker, taskMapping: [{ task: "1.1", issueRef }] }, identifier), { kind: "open", request: { kind: "task", task: "1.1" } });
+  assert.equal(look({ ...tracker, members: null }, identifier).kind, "wait");
+  const steps = [undefined, list, { ...list, open: false, loaded: false }, { ...list, more: true }, { ...list, fetching: true }, { ...list, failed: true }, { ...list, ready: false }];
+  assert.deepEqual(steps.map((step) => look(tracker, "ACME-7", step).kind), ["absent", "absent", "show", "more", "wait", "wait", "wait"]);
 });
