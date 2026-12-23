@@ -1825,7 +1825,7 @@ async function composeStartedSidecar(
       saveRepositoryLayout: async (repository, layout) => await repositoryMaps?.setLayout(repository, layout) ?? "unavailable",
       onboardingStarts,
       linearTickets: { lookUp: trackedWork.lookUpTicket, diagnostics },
-      sentImages: { read: imageId => sentImages.read(imageId), diagnostics },
+      sentImages: { read: async imageId => await sentImages?.read(imageId), diagnostics },
       githubPullRequests: { lookUp: lookUpPullRequest, diagnostics },
       githubCommits: { lookUp: lookUpCommit, diagnostics },
       onConnection: (connection) => router.onConnection(connection),
@@ -1853,10 +1853,12 @@ async function composeStartedSidecar(
     fleetDefaultsSource?.close();
     consumer.close();
     turnCheckpoint.close();
-    await sentImages.close();
     throw error;
   }
 
+  // Only once the start has succeeded, since a refused start closes no store. In the background, so a slow access list on
+  // Windows does not delay the host.
+  void sentImages?.open();
   void hostPushChecks.refresh();
   const recoverLaunches = composeLaunchRecovery(reservations, consumer, machineRegistry, launchGeneration, checkStartPane, () => acceptingUsage);
   const recoverLaneReservations = () => { void recoverReservations().then(recoverLaunches).catch(diagnostics); };
@@ -1923,7 +1925,7 @@ async function composeStartedSidecar(
           fleetDefaultsSource?.close();
           consumer.close();
           turnCheckpoint.close();
-          await sentImages.close();
+          await sentImages?.close();
           // Last, so the lock outlives every other shutdown step: a second sidecar starting the
           // instant this one released would otherwise meet a half-closed uplink.
           await closeRevocationStore();
@@ -1936,16 +1938,13 @@ async function composeStartedSidecar(
 
 function composedSentImages(
   config: CairnConfig, statePath: string, index: SenderIdentityStore, takesPrompts: boolean, diagnostics: (message: unknown) => void,
-): SentImageStore {
-  const sentImages = new SentImageStore({
+): SentImageStore | undefined {
+  return takesPrompts ? new SentImageStore({
     directory: `${statePath}.sent-images`,
     index,
     notKeptOn: config.sidecar.sentImages?.notKeptOn,
     onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : String(error)}`),
-  });
-  // In the background, so a slow access list on Windows does not delay startup or the first image.
-  if (takesPrompts) void sentImages.open();
-  return sentImages;
+  }) : undefined;
 }
 
 /**
