@@ -8,7 +8,7 @@ export const StuckStartsProvider = StuckStartsContext.Provider;
 
 type Starts = AgentSpawnStuckListedMessage["starts"];
 type HeldStart = { start: Starts[number]; message: string };
-type Preview =Pick<AgentSpawnReleaseResultMessage, "startAttemptId" | "message"> & { token: string };
+type Preview = Pick<AgentSpawnReleaseResultMessage, "startAttemptId" | "message"> & { token: string };
 
 export function StuckStarts({ machines }: { machines: readonly { machine: string }[] }): React.JSX.Element | null {
   const request = useContext(StuckStartsContext);
@@ -66,7 +66,7 @@ function MachineStarts({ nodeId, request }: { nodeId: string; request: StuckStar
       .filter(({ startAttemptId }) => !starts?.some((listed) => listed.startAttemptId === startAttemptId)),
   ];
 
-  const buttonClass ="ml-2 text-accent underline disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11";
+  const buttonClass = "ml-2 text-accent underline disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11";
   return (
     <section className="py-1" aria-label={`Stuck starts on ${nodeId}`}>
       <span>{nodeId}</span>
