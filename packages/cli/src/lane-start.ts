@@ -693,9 +693,11 @@ async function runLocalResume(args: readonly string[], options: LaneStartOptions
       const key = await loadSpawnRelayKey(connector.uplink.credentialPath, stateRoot);
       const timeout = AbortSignal.timeout(LOCAL_RESUME_BUDGET_MS + 5_000);
       const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout]);
-      try { await requestLocalResume(resolveSpawnRelaySocketPath(stateRoot), key, resume, signal); }
+      let notice: Awaited<ReturnType<typeof requestLocalResume>>;
+      try { notice = await requestLocalResume(resolveSpawnRelaySocketPath(stateRoot), key, resume, signal); }
       finally { key.fill(0); }
       options.print("Session resumed.");
+      if (notice === "launch-settings-unavailable") options.print("No mode, model or effort was recorded for it.");
       return 0;
     });
   } catch (error: unknown) {

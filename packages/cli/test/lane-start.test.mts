@@ -129,6 +129,12 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.deepEqual(resumes.at(-1), { type: "session.resume", kind: "codex", name: "worker", cwd: root,
         paneId: "w1:p1", terminalId: "terminal", sessionId: resumeSessionId });
     });
+    await context.test("a resume with no recorded settings says so", async () => {
+      hooks.resumeNotice = "launch-settings-unavailable";
+      const result = await runCli(["resume", "worker", "--kind", "codex", "--pane", "w1:p1", "--terminal", "terminal", "--cwd", root, "--session", resumeSessionId], []);
+      hooks.resumeNotice = undefined;
+      assert.deepEqual([result.exit, result.stdout.trim().split("\n")], [0, ["Session resumed.", "No mode, model or effort was recorded for it."]], result.stderr);
+    });
     const usualReply = hooks.reply;
     hooks.reply = { ...facts, outcome: "started", model: "gpt-saved", effort: UNRECORDED_LAUNCH_VALUE };
     assert.equal(await runLaneStartCommand([...args, "--parent", "crew-orch", "--bypass"], options), 0);

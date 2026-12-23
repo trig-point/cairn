@@ -158,6 +158,7 @@ async function world(t: test.TestContext, options: Readonly<{
   find?: FindAnswer;
   lister?: "absent";
   gatewayMember?: "missing" | "configured";
+  ownLogins?: true;
   geminiGateway?: boolean;
   admitted?: true;
   gatewayFailureDetail?: string;
@@ -259,6 +260,7 @@ async function world(t: test.TestContext, options: Readonly<{
   if (options.gatewayMember !== undefined) follower.acknowledged({ mode: "gateway", gatewayNodeId: "gateway-node", relayUrl,
     ...(options.geminiGateway === true ? { balancers: ["gemini"] } : {}) });
   if (route !== undefined) await writeFile(claudeCaCertPath, "");
+  if (options.ownLogins === true) follower.acknowledged({ mode: "own-logins" });
   const gateway = route === undefined ? undefined : new GatewayLaunchRoute({
     ports: { codex: route.codex.port, claude: route.claude.port }, claudeCaCertPath, routeDirectory: directory,
     clientKeyPath: route.clientKeyPath, readKey: () => ({ kind: "read", key: "sample", identity: "fixture" }),
@@ -268,6 +270,7 @@ async function world(t: test.TestContext, options: Readonly<{
   const settings = new ClaudeSettingsFiles({ routeDirectory: directory });
   const executor = new ActionExecutor({
     agentProfileStateRoot: directory,
+    ownSignIn: () => follower.usesOwnSignIn(),
     launchRoute: follower.launchRoute((kind, paneId, wait, cwd, managed) => gateway === undefined ? { accepted: true, flags: [] }
       : launchArgsWith(launchTable, {
         route: gateway,
@@ -1608,4 +1611,44 @@ void test("a member upgrade takes no saved effort from a record saved without a 
   const args = JSON.stringify(harness.daemon.starts[0]?.args);
   assert.ok(args.includes('"--model","gpt-running"') && !args.includes("--effort"), args);
   assert.deepEqual((await harness.records())[0]?.launchSettings, { model: "gpt-running", permissionMode: "default" });
+});
+
+const paneSettings = { model: "opus", effort: "high", permissionMode: "bypass" } as const;
+
+/** `cairn lane resume` of a Claude conversation whose record holds these settings, in a pane at its shell. */
+async function resumeInItsPane(context: test.TestContext, machine: Parameters<typeof world>[1], saved: AgentIdentityRecord["launchSettings"]) {
+  const harness = await world(context, { trustWorkspace: true, platform: "linux", ...machine });
+  harness.daemon.cwd = harness.directory;
+  await recordAgentIdentity(harness.path, keptIdentity("claude", { ...previousPane,
+    ...(saved === undefined ? {} : { launchId: "launch-old", launchSettings: saved, ...(saved.permissionMode === "bypass" ? { permissionMode: "bypass" } : {}) }) }), []);
+  const resumed = harness.resume({ type: "session.resume", kind: "claude", name: "resume-claude", cwd: harness.directory,
+    paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: SESSION }, 0);
+  return { harness, resumed };
+}
+
+void test("a resume in a pane starts in the recorded mode, model and effort and keeps them recorded", async (context) => {
+  for (const [machine, login] of [[{ gatewayMember: "configured" }, "gateway"], [{ ownLogins: true }, "own logins"]] as const) {
+    const { harness, resumed } = await resumeInItsPane(context, { ...machine, allowBypass: true }, paneSettings);
+    assert.equal(await resumed, undefined, `${login}: ${harness.diagnostics.join("\n")}`);
+    const args = JSON.stringify(harness.daemon.starts[0]?.args ?? []);
+    for (const flag of ['"--dangerously-skip-permissions"', '"--model","opus"', '"--effort","high"']) assert.ok(args.includes(flag), `${login}: ${args}`);
+    assert.partialDeepStrictEqual((await harness.records())[0], { permissionMode: "bypass", launchSettings: paneSettings }, login);
+  }
+});
+
+void test("a resume in a pane is refused, and starts nothing, where its recorded mode or login cannot be had", async (context) => {
+  for (const [machine, refusal] of [
+    [{ gatewayMember: "configured" }, /bypass-not-allowed/u],
+    [{ allowBypass: true }, /gateway/u],
+  ] as const) {
+    const { harness, resumed } = await resumeInItsPane(context, machine, paneSettings);
+    await assert.rejects(resumed, refusal);
+    assert.equal(harness.daemon.starts.length, 0);
+  }
+});
+
+void test("a resume in a pane with no saved settings starts as before and says none were recorded", async (context) => {
+  const { harness, resumed } = await resumeInItsPane(context, { gatewayMember: "configured" }, undefined);
+  assert.equal(await resumed, "launch-settings-unavailable", harness.diagnostics.join("\n"));
+  assert.equal(harness.daemon.starts.length, 1);
 });

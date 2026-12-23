@@ -411,6 +411,8 @@ export type ActionExecutorOptions = Readonly<{
       seedTrust: (cwd: string, environment: NodeJS.ProcessEnv) => Promise<void>;
     }>): Promise<void>;
   }> | undefined;
+  /** True only on a machine known to run agents on its own logins. */
+  ownSignIn?: (() => boolean) | undefined;
   /** The machine config's `connector.allowBypass`; absent is false, so a bypass start is refused. */
   allowBypass?: boolean;
 }>;
@@ -736,6 +738,8 @@ type LocalResumeAttempt = {
   priorLaunch?: AgentIdentityRecord;
   settings?: SavedLaunchSettings;
   permissionNotice?: "permission-defaulted" | "bypass-denied";
+  /** The conversation has a record, but no settings can be taken from it. */
+  unrecorded?: true;
   reply: (result: ConnectorActionReplyFrame) => void;
   settledUnwritten?: Promise<boolean>;
   identityUnconfirmed?: true;
@@ -783,6 +787,7 @@ export class ActionExecutor {
   private readonly codexLaunches = new Map<string, { link: ActionControlLink; generation: number; terminalId: string; cwd: string; launch: CodexProfileLaunch; used: boolean }>();
   private pendingManagedCreates = 0;
   private readonly launchRoute: ActionExecutorOptions["launchRoute"];
+  private readonly ownSignIn: ActionExecutorOptions["ownSignIn"];
   private readonly identities: ActionExecutorOptions["identities"];
   private readonly startProcessReader: ActionExecutorOptions["startProcessReader"];
   private readonly hasGeminiChildEnvironment: typeof hasGeminiChildEnvironment;
@@ -865,6 +870,7 @@ export class ActionExecutor {
     this.corpusWriteResults = options.corpusWriteResults ?? new InMemoryRoutedWriteResults(options.corpusOperationCapacity);
     this.corpusMcpFlags = options.corpusMcpFlags;
     this.launchRoute = options.launchRoute;
+    this.ownSignIn = options.ownSignIn;
     this.agentCliPresence = options.agentCliPresence;
     this.probeAgentCliPresence = options.probeAgentCliPresence;
     this.probeAgentSignedOut = options.probeAgentSignedOut;
@@ -1030,6 +1036,8 @@ export class ActionExecutor {
     let unwritten: boolean | undefined;
     try {
       if (target.duringUpgrade === true) await this.readUpgradeLaunch(local);
+      // Read before the request is built: the permission check and the launch flags come from it.
+      else await this.readRecordedLaunch(local);
       this.receive({
         type: "connector.action.request", requestId, nodeId: this.nodeId, fence, daemonGeneration: generation,
         budgetMs: Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS), action: "agent.start",
@@ -1042,10 +1050,7 @@ export class ActionExecutor {
     } finally {
       this.localResumes.delete(requestId);
     }
-    if (reply.outcome === "ok" && "sessionId" in reply.result && reply.result.sessionId === target.sessionId) {
-      if (local.permissionNotice !== undefined) return local.permissionNotice;
-      return target.duringUpgrade === true && local.settings === undefined ? "launch-settings-unavailable" : undefined;
-    }
+    if (reply.outcome === "ok" && "sessionId" in reply.result && reply.result.sessionId === target.sessionId) return resumeNotice(local);
     if (reply.outcome === "unknown" || reply.outcome === "ok") throw new Error("Session resume is unconfirmed.");
     const { reason } = reply;
     if (reason.code === "stale-fence" && unwritten === true) throw new UnwrittenResumeFenceError();
@@ -3524,8 +3529,9 @@ export class ActionExecutor {
     // Ahead of every step that can leave a file, an identity or Git config behind.
     await this.checkExpectedRepository(entry, request.payload);
     const kind = request.payload.kind;
-    const resolveRoute = () => this.resolveStartRoute(entry, request.payload, local !== undefined);
-    const gemini = await this.checkStartRoute(entry, request.payload, local !== undefined, resolveRoute);
+    const needsGateway = this.resumeNeedsGateway(local, kind);
+    const resolveRoute = () => this.resolveStartRoute(entry, request.payload, needsGateway);
+    const gemini = await this.checkStartRoute(entry, request.payload, needsGateway, resolveRoute);
     const permissionFlags = this.agentPermissionFlags(request);
     const settingsFlags = gemini?.childEnv === undefined ? geminiSettingsFlags(kind, this.agentProfileStateRoot)
       : { accepted: true, flags: [] } as const;
@@ -3557,12 +3563,12 @@ export class ActionExecutor {
     }
     // Last of the checks, because a route may leave a file behind that only a launch should keep.
     const route = gemini ?? await resolveRoute();
-    if (!route.accepted) throw launchRouteRefusal(route, local !== undefined);
+    if (!route.accepted) throw launchRouteRefusal(route, needsGateway);
     const launch: LaunchProgress = { recorded: false, written: false };
     let mayHaveStarted = false;
     let releaseProfile: (() => void) | undefined;
     try {
-      if (local !== undefined && route.managedRoute === undefined) {
+      if (needsGateway && route.managedRoute === undefined) {
         throw new ActionRefusalError("gateway-unreachable", GATEWAY_CONFIGURATION_CAUSE, GATEWAY_CONFIGURATION_CAUSE);
       }
       assertManagedRoute(route.managedRoute, request.payload.expectedRoute);
@@ -3589,6 +3595,12 @@ export class ActionExecutor {
     if (expectedRepository === undefined) return;
     await this.githubWorktreeStep(() => requireExpectedRepository(workingDirectory, this.githubLaneCommands,
       expectedRepository, entry.abort.signal));
+  }
+
+  /** A resume in a pane takes the gateway, except on a machine known to use its own logins; an upgrade always does. */
+  private resumeNeedsGateway(local: LocalResume | undefined, kind: string): boolean {
+    if (local === undefined) return false;
+    return local.duringUpgrade === true || kind === "gemini" || this.ownSignIn?.() !== true;
   }
 
   private async checkStartRoute(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
@@ -3651,6 +3663,15 @@ export class ActionExecutor {
   private releaseUnwrittenProfile(release: (() => void) | undefined): void {
     try { release?.(); }
     catch (error) { this.onDiagnostic("Could not release an unwritten Codex profile claim", error); }
+  }
+
+  private async readRecordedLaunch(local: LocalResumeAttempt): Promise<void> {
+    const stored = await this.identities?.read();
+    if (stored?.kind === "unreadable") this.onDiagnostic(`Launch settings unreadable for ${local.target.name}: ${stored.reason}`);
+    const matches = stored?.kind === "ok" ? sessionRecords(stored.records, local.target) : [];
+    const settings = matches.length === 1 ? matches[0]?.launchSettings : undefined;
+    if (settings !== undefined) local.settings = settings;
+    else if (matches.length > 0) local.unrecorded = true;
   }
 
   private async readUpgradeLaunch(local: LocalResumeAttempt): Promise<void> {
@@ -6447,6 +6468,12 @@ function managedSessionId(payload: Extract<ConnectorActionRequestFrame, { action
     && listedSession?.agent === herdrAgentKindFor(kind)
     && listedSession.source === herdrSessionSourceFor(kind) && listedSession.kind === "id"
     && typeof listedSession.value === "string" && listedSession.value.trim().length > 0 ? listedSession.value : null;
+}
+
+function resumeNotice(local: LocalResumeAttempt): LocalResumeNotice | undefined {
+  if (local.permissionNotice !== undefined) return local.permissionNotice;
+  const unavailable = local.unrecorded === true || (local.target.duringUpgrade === true && local.settings === undefined);
+  return unavailable ? "launch-settings-unavailable" : undefined;
 }
 
 function sessionRecords(records: readonly AgentIdentityRecord[], target: ResumeTarget): AgentIdentityRecord[] {
