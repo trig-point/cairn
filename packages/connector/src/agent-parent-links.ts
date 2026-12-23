@@ -116,16 +116,18 @@ export class AgentParentLinks {
     }, assertRunnable);
   }
 
-  /** Forgets every key of a matched assignment, so one whose identity is not known here goes too. */
+  /**
+   * With a Cairn ID, forgets only its ID and session keys: another ID may be an agent that cleared this session.
+   * Without one the identity store was unreadable, so every key of a matched assignment goes.
+   */
   public async remove(holder: ParentLinkHolder): Promise<void> {
-    const keys = this.identityKeys({ ...holder, nodeId: this.options.nodeId, cairnAgentIdStatus: "bound" })
-      .concat(this.identityKeys({ ...holder, nodeId: this.options.nodeId, cairnAgentIdStatus: undefined }));
+    const keys = this.identityKeys({ ...holder, nodeId: this.options.nodeId, cairnAgentIdStatus: "bound" });
     const saved = this.read();
     if (!keys.some((key) => key in saved)) return;
     await this.write((entries) => {
       // set() gives all keys of one assignment the same revision, which no other assignment has.
-      const revisions = new Set(keys.map((key) => entries[key]?.revision));
-      for (const [key, entry] of Object.entries(entries)) if (revisions.has(entry.revision)) delete entries[key];
+      const revisions = new Set(holder.cairnAgentId === undefined ? keys.map((key) => entries[key]?.revision) : []);
+      for (const [key, entry] of Object.entries(entries)) if (keys.includes(key) || revisions.has(entry.revision)) delete entries[key];
     }, () => undefined);
   }
 

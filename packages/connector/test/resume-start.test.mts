@@ -1956,6 +1956,22 @@ void test("a standalone resume removes both keys of the assignment when the iden
   assert.deepEqual(listedParents(harness).map((parent) => parent === "old-orch"), [false, false]);
 });
 
+const ROTATED_SESSION = "3b7a1c90-5d24-4e8f-9a61-0c2d4e6f8a13";
+for (const [label, extra, parent] of [
+  ["standalone", { parentAgentId: null }, null],
+  ["under a named parent", { parentName: "parent-orch", parentNode: "mac" }, "parent-orch"],
+] as const) void test(`a resume ${label} of a session its agent cleared leaves that agent's assigned parent`, async (context) => {
+  const harness = await assignedWorld(context, "unrecorded");
+  await recordAgentIdentity(harness.path, keptIdentity("claude", { ...previousPane, tuple: tupleOf("claude", ROTATED_SESSION) }), []);
+  harness.receive(resumePayload("claude", extra));
+  await harness.replied();
+  const cleared = { ...conversation("claude"), ...bound, agent_session: tupleOf("claude", ROTATED_SESSION), terminal_id: "term-other", pane_id: "w9:p1", name: "cleared-claude" };
+  const event = parentLinksAt(harness.directory).apply({ event: "agent.list", agents: [cleared] });
+  assert.ok(event.event === "agent.list");
+  assert.equal(event.agents[0]?.parent_link?.label, "old-orch", JSON.stringify(harness.reply()));
+  assert.equal(listedParents(harness)[0], parent);
+});
+
 // A permission-mode restart sends no parent name over an assigned parent, with its ID or without one.
 for (const [label, extra] of [["with the parent's ID", { parentAgentId: MINTED_ID }], ["with no parent field", {}]] as const) {
   void test(`a permission-mode restart ${label} keeps the parent assigned in Cairn Web`, async (context) => {
