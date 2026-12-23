@@ -127,6 +127,8 @@ export class UnroutedGemini {
       const target = { paneId, terminalId, workspaceId: pane.workspace_id };
       const lane = this.lane(target, reported);
       const hasAgy = pane.agent === "agy" || isAgy(foreground);
+      // A released shell can still report the old gateway conversation, which holds nothing back.
+      if (!hasAgy && this.options.attempts.releasedGeminiTerminal(target)) return { status: "clear" };
       if (lane === undefined && !hasAgy) return { status: "clear" };
       if (lane === null && !hasAgy && reported === undefined) return { status: "clear" };
       if (lane === null || deadline.expired()) return { status: UNREAD, terminalId };
@@ -242,7 +244,7 @@ function verifiedConversation(attempts: StartAttempts, lane: GeminiGatewayLane, 
 
 function isOtherAgent(agent: unknown): boolean { return typeof agent === "string" && agent !== "agy"; }
 
-export function isAgy(info: unknown): boolean { return programName(harnessArgv(info)?.[0] ?? "") === "agy"; }
+function isAgy(info: unknown): boolean { return programName(harnessArgv(info)?.[0] ?? "") === "agy"; }
 
 function conversationOf(argv: readonly string[], reported: string | undefined): string | undefined {
   const flags = argv.flatMap((arg, index) => arg === "--conversation" ? [argv[index + 1]]

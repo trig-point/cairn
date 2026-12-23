@@ -10,7 +10,7 @@ import { readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type
 import { listTerminals, terminalEnvironment, terminalLabel, terminalToClose } from "../terminals.ts";
 import { AGY_PATH_KEY } from "@cairn/host-service";
 import { GeminiGatewayAcpRefusal, hasGeminiChildEnvironment } from "../gemini-launch-env.ts";
-import { isAgy, type UnroutedGemini } from "./unrouted-gemini.ts";
+import type { UnroutedGemini } from "./unrouted-gemini.ts";
 import { managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
   type MarkedAgentKind, type ManagedRoute, type ManagedStartSettlement } from "@cairn/contract/fleet";
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
@@ -1046,7 +1046,8 @@ export class ActionExecutor {
     if (reason.code === "stale-fence" && unwritten === true) throw new UnwrittenResumeFenceError();
     if (reason.code === "codex-version-mismatch") throw new Error(codexVersionRefusalLine(reason.requiredVersion, reason.found));
     if (target.kind === "gemini" && reason.code === "launch-precondition-failed" && reason.cause !== undefined
-      && (reason.cause.startsWith("Gemini gateway ") || reason.cause.startsWith("the gemini launch route is unusable: "))) {
+      && (reason.cause.startsWith("Gemini gateway ") || reason.cause.startsWith("the gemini launch route is unusable: ")
+        || GEMINI_CONVERSATION_REFUSALS.has(reason.cause))) {
       throw new Error(reason.cause);
     }
     if (reason.code === "gateway-unreachable") {
@@ -3601,7 +3602,8 @@ export class ActionExecutor {
     if (payload.kind !== "gemini") return false;
     const requested = payload.expectedRoute?.label === "Gemini gateway";
     if (payload.resumeSessionId === undefined) return requested;
-    const conversation = await this.geminiConversation(entry, payload.paneId, payload.resumeSessionId);
+    const conversation = await this.geminiConversation(entry, payload.paneId, payload.resumeSessionId,
+      this.localResumes.get(entry.request.requestId)?.target.priorTerminalId);
     if (conversation === "unreadable") throw geminiLaunchRefused("Conversation records cannot be read.");
     if (conversation === "unrecorded") throw geminiLaunchRefused("Gateway conversation was not recorded.");
     if (conversation === "gateway" && payload.expectedRoute !== undefined && !requested) {
@@ -3610,36 +3612,54 @@ export class ActionExecutor {
     return requested || conversation === "gateway";
   }
 
-  private async geminiConversation(entry: PendingAction, paneId: string,
-    sessionId: string): Promise<"gateway" | "own-login" | "unrecorded" | "unreadable"> {
+  private async geminiConversation(entry: PendingAction, paneId: string, sessionId: string,
+    priorTerminalId?: string): Promise<"gateway" | "own-login" | "unrecorded" | "unreadable"> {
     const attempts = this.startAttempts;
     if (attempts === undefined) return "own-login";
     try {
       if (attempts.geminiGatewayConversation(sessionId)) return "gateway";
       if (!attempts.hasGeminiGatewayLane(paneId)) return "own-login";
-      return attempts.unboundGeminiGatewayStart(await this.readPaneTarget(entry, paneId)) ? "unrecorded" : "own-login";
+      const { target } = await this.readGeminiPane(entry, paneId);
+      // An upgrade restores the agent into a new terminal, so the start is recorded under the prior one.
+      const terminals = [target.terminalId, ...(priorTerminalId === undefined ? [] : [priorTerminalId])];
+      return terminals.some(terminalId => attempts.unboundGeminiGatewayStart({ ...target, terminalId })) ? "unrecorded" : "own-login";
     } catch (error: unknown) {
       this.onDiagnostic("Gemini conversation records could not be read.", error);
       return "unreadable";
     }
   }
 
-  private async readPaneTarget(entry: PendingAction, paneId: string): Promise<LaunchProofTarget> {
-    const reply = await this.requestDaemon(entry, "pane.get", { pane_id: paneId }, "pane_info");
+  private async readGeminiPane(entry: PendingAction, paneId: string): Promise<{ target: LaunchProofTarget; agent: unknown }> {
+    const reply = await this.requestDaemon(entry, "pane.get", { pane_id: paneId }, "pane_info", undefined, { readOnly: true });
     const pane = asOptionalRecord(reply.pane);
     if (typeof pane?.workspace_id !== "string" || typeof pane.terminal_id !== "string") throw new Error("Unreadable pane");
-    return { paneId, workspaceId: pane.workspace_id, terminalId: pane.terminal_id };
+    return { target: { paneId, workspaceId: pane.workspace_id, terminalId: pane.terminal_id }, agent: pane.agent };
   }
 
-  /** An own-login start takes a former gateway terminal back, but never while an agy still runs in it. */
+  /** An own-login start takes a former gateway terminal back, only once the agy in it has ended. */
   private async releaseGatewayTerminal(entry: PendingAction, paneId: string): Promise<void> {
+    const attempts = this.startAttempts;
+    if (attempts === undefined || !this.gatewayRecords(() => attempts.hasGeminiGatewayLane(paneId))) return;
+    const { target, agent } = await this.readGeminiPane(entry, paneId);
+    if (agent === "agy" || !await this.agyHasEnded(entry, paneId)) return;
+    this.gatewayRecords(() => { attempts.releaseGeminiTerminal(target); });
+  }
+
+  /** A suspended agy leaves the shell in front, so the shell's children are read as well. */
+  private async agyHasEnded(entry: PendingAction, paneId: string): Promise<boolean> {
+    const info = asOptionalRecord((await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId },
+      "pane_process_info", undefined, { readOnly: true })).process_info);
+    if (!isShellAlone(info) || this.processTable === undefined) return false;
+    const table = await this.readTable(entry, this.processTable);
+    return table.kind === "ok" && table.rows.some(row => row.pid === info?.shell_pid)
+      && !table.rows.some(row => row.parentPid === info?.shell_pid && (row.kind !== "valid" || programName(row.basename) === "agy"));
+  }
+
+  private gatewayRecords<Result>(operation: () => Result): Result {
     try {
-      if (this.startAttempts?.hasGeminiGatewayLane(paneId) !== true) return;
-      const info = await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info");
-      if (isAgy(info.process_info)) return;
-      this.startAttempts.releaseGeminiTerminal(await this.readPaneTarget(entry, paneId));
+      return operation();
     } catch (error: unknown) {
-      this.onDiagnostic("Gateway terminal could not be released.", error);
+      this.onDiagnostic("Gemini conversation records could not be read.", error);
       throw geminiLaunchRefused("Conversation records cannot be read.");
     }
   }
@@ -6552,6 +6572,10 @@ function resumeReadinessTimeoutMs(remainingMs: number): number {
   }
   return Math.min(300_000, timeoutMs);
 }
+
+const GEMINI_CONVERSATION_REFUSALS: ReadonlySet<StartRefusalCause> = new Set([
+  "Conversation runs on the gateway.", "Gateway conversation was not recorded.", "Conversation records cannot be read.",
+]);
 
 function geminiLaunchRefused(reason: StartRefusalCause): ActionRefusalError {
   return new ActionRefusalError("launch-precondition-failed", reason, reason);

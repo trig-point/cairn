@@ -482,6 +482,16 @@ export class StartAttempts {
     return row?.unbound === 1;
   }
 
+  /** True once an own-login start has taken this terminal back from its latest gateway lane. */
+  public releasedGeminiTerminal(target: LaunchProofTarget): boolean {
+    return this.existingDatabase()?.prepare(`
+      SELECT json_extract(result, '$.terminalReleased') AS released
+      FROM start_attempts JOIN start_receipts USING (id)
+      WHERE workspace = ? AND pane = ? AND terminal = ? AND json_type(result, '$.launch.childEnv') = 'object'
+      ORDER BY start_attempts.rowid DESC LIMIT 1
+    `).get(target.workspaceId, target.paneId, target.terminalId)?.released === 1;
+  }
+
   /** An own-login start takes the terminal back; the gateway conversations stay recorded by ID. */
   public releaseGeminiTerminal(target: LaunchProofTarget): void {
     this.existingDatabase()?.prepare(`

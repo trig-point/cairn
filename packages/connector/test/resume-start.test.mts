@@ -67,6 +67,7 @@ function listedSession(kind: "claude" | "codex", value: string, terminalId = "te
 class ResumeDaemon {
   workspaceId: string | undefined;
   agyArgv: readonly string[] | undefined;
+  shellChildren: readonly string[] = [];
   readonly prompts: unknown[] = [];
 
   private processInfo() {
@@ -106,6 +107,8 @@ class ResumeDaemon {
       options?.onAdmitted?.(0);
       return Promise.resolve({ type: "agent_list", agents: this.listed });
     }
+    // As the real client does: every request it sends is admitted, a read too.
+    if (method === "pane.get" || method === "pane.process_info") options?.onAdmitted?.(0);
     if (method === "pane.get") {
       const reported = this.sessionReports.at(-1);
       return Promise.resolve({
@@ -169,7 +172,7 @@ class ResumeDaemon {
   }
 }
 
-type FindAnswer = boolean | SessionListRefusal;
+type FindAnswer = boolean | SessionListRefusal | HerdrDaemonClientError;
 
 async function world(t: test.TestContext, options: Readonly<{
   find?: FindAnswer;
@@ -267,7 +270,7 @@ async function world(t: test.TestContext, options: Readonly<{
       nowMs += options.consumedBeforeStartMs ?? 0;
       finds.push({ kind: request.kind, sessionId: request.sessionId, resolvedDirectory: request.resolvedDirectory, aliases: request.aliases });
       const answer = options.find ?? true;
-      return answer instanceof SessionListRefusal ? Promise.reject(answer) : Promise.resolve(answer);
+      return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
     },
   };
   const frames: string[] = [];
@@ -302,7 +305,8 @@ async function world(t: test.TestContext, options: Readonly<{
   const settings = new ClaudeSettingsFiles({ routeDirectory: directory });
   const executor = new ActionExecutor({
     agentProfileStateRoot: directory,
-    ...(attempts === undefined ? {} : { startAttempts: attempts, unroutedGemini: unrouted, supportsStartRefusalCause: () => true }),
+    ...(attempts === undefined ? {} : { startAttempts: attempts, unroutedGemini: unrouted, supportsStartRefusalCause: () => true,
+      processTable: shellProcessTable(daemon) }),
     launchRoute: follower.launchRoute((kind, paneId, wait, cwd, managed, requireGateway) => gateway === undefined ? { accepted: true, flags: [],
         ...(kind === "gemini" ? { managedRoute: { label: "Own login", revision: "fixture", native: "gemini" as const } } : {}) }
       : launchArgsWith(launchTable, {
@@ -362,6 +366,14 @@ async function world(t: test.TestContext, options: Readonly<{
   const replied = async (count = 1): Promise<void> => await until(() => frames.length >= count, `${String(count)} replies`);
   return { directory, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, executor,
     claudeHome, attempts, unrouted, resume: executor.resumeInPane.bind(executor), fenceOutstanding: executor.fenceOutstandingSet };
+}
+
+function shellProcessTable(daemon: ResumeDaemon) {
+  const shell = { kind: "valid" as const, pid: 4242, parentPid: 1, startedAtMs: 1, state: "S", basename: "bash" };
+  return { platform: "posix" as const, identityPlatform: "mac" as const, maxBufferBytes: 1_000_000,
+    read: () => Promise.resolve({ kind: "ok" as const, durationMs: 0, rows: [shell, ...daemon.shellChildren.map((basename, index) =>
+      ({ ...shell, pid: 6000 + index, parentPid: 4242, state: "T", basename }))] }),
+    readStatuses: () => assert.fail("no status read") };
 }
 
 function startPayload(kind: "claude" | "codex" | "muse" | "gemini", extra: Readonly<Record<string, unknown>> = {}) {
@@ -929,12 +941,13 @@ void test("a Gemini restore of an unrecorded conversation launches on a member w
   assert.equal(harness.daemon.starts.length, 1);
 });
 
-function recordStart(attempts: StartAttempts | undefined, conversation: string | undefined, gateway = true, paneId = "w1:p1"): void {
+function recordStart(attempts: StartAttempts | undefined, conversation: string | undefined, gateway = true, paneId = "w1:p1",
+  terminalId = `term-${paneId}`): void {
   assert.ok(attempts);
   const id = `start-${paneId}-${String(gateway)}`;
   attempts.consumeCreate(id, 0);
-  attempts.bind(id, 0, { workspaceId: "work", paneId, terminalId: `term-${paneId}` });
-  assert.equal(attempts.consumeStart(id, 0, paneId, `term-${paneId}`, {
+  attempts.bind(id, 0, { workspaceId: "work", paneId, terminalId });
+  assert.equal(attempts.consumeStart(id, 0, paneId, terminalId, {
     result: { sessionId: conversation ?? null }, daemonIdentity: "daemon-a", launch: gateway ? { childEnv: { set: {}, unset: [] } } : {},
   } as unknown as Parameters<StartAttempts["consumeStart"]>[4]), true);
 }
@@ -1009,6 +1022,44 @@ for (const socket of ["daemon-a", undefined]) void test(`an own-login start take
   await harness.replied(3);
   assert.equal(harness.reply(2).outcome, "ok", JSON.stringify(harness.reply(2)));
   assert.equal(harness.daemon.prompts.length, 1);
+});
+
+void test("reading a gateway pane leaves a later expiry a plain refusal", async context => {
+  const harness = await world(context, { startAttempts: true, find: new HerdrDaemonClientError("deadline-exceeded", "late") });
+  recordStart(harness.attempts, THREAD);
+  harness.receive(resumePayload("gemini"));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "refused", JSON.stringify(harness.reply()));
+});
+
+void test("a suspended agy keeps its gateway terminal", async context => {
+  const harness = await world(context, { startAttempts: true });
+  recordStart(harness.attempts, THREAD);
+  harness.daemon.shellChildren = ["agy"];
+  harness.receive(resumePayload("gemini"));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "refused", JSON.stringify(harness.reply()));
+  assert.equal(harness.attempts!.hasGeminiGatewayLane("w1:p1"), true);
+  assert.deepEqual(harness.daemon.starts, []);
+});
+
+void test("a released shell that still reports the gateway conversation takes another own-login start", async context => {
+  const harness = await world(context, { startAttempts: true });
+  recordStart(harness.attempts, THREAD);
+  harness.daemon.sessionReports.push({ agent: "agy", source: "herdr:antigravity_cli", agent_session_id: THREAD });
+  harness.receive(resumePayload("gemini"));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  assert.equal(harness.attempts!.geminiGatewayConversation(THREAD), true);
+});
+
+void test("an upgrade restore looks for an unrecorded gateway start under the prior terminal", async context => {
+  const harness = await world(context, { startAttempts: true });
+  recordStart(harness.attempts, undefined, true, "w1:p1", "term-prior");
+  harness.daemon.cwd = harness.directory;
+  await assert.rejects(harness.resume({ ...restoreTarget(harness.directory), kind: "gemini", sessionId: SESSION,
+    duringUpgrade: true, priorTerminalId: "term-prior" }, 0), { message: "Gateway conversation was not recorded." });
+  assert.deepEqual(harness.daemon.starts, []);
 });
 
 for (const kind of ["claude", "codex"] as const) void test(`a raw ${kind} resume on a gateway member refuses missing gateway settings`, async context => {
