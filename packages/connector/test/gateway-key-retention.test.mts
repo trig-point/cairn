@@ -12,7 +12,7 @@ import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mt
 import { withFixturePrivacyHelper } from "../../../test-support/fixture-privacy.mts";
 import fc from "fast-check";
 import { MODEL_BALANCER_IDS } from "@cairn/contract/config";
-import { gatewayKeyName, GATEWAY_KEY_PLACEHOLDER_PREFIX, MODEL_GATEWAY_IMAGES, parseConnectorFrame } from "@cairn/contract/fleet";
+import { gatewayKeyName, GATEWAY_KEY_PLACEHOLDER_PREFIX, MODEL_GATEWAY_IMAGES, parseConnectorFrame, type EarlierGatewayPin } from "@cairn/contract/fleet";
 import { durableReplaceFile, withNativeFileHelper, withServiceCommandPolicy } from "@cairn/host-service";
 import { currentWindowsScriptSignal } from "@cairn/host-service/windows-powershell";
 import { systemKeyVerdictProbes } from "../src/model-gateway/acceptance.ts";
@@ -949,4 +949,24 @@ void test("transport debugging leaves legacy key actions available and names cor
   assert.equal(corrupt.value.gemini, undefined);
   assert.equal(corrupt.value.expected, undefined);
   assert.match(diagnostics.join(" "), /install record unavailable or invalid/u);
+});
+
+void test("a Gemini gateway on an earlier pin is managed with that pin's image until the pin loses key work", options, async context => {
+  const { settings, record } = await geminiFixture(context);
+  const repository = MODEL_GATEWAY_IMAGES.gemini.repoDigest.split("@")[0]!;
+  const pin = { reference: `${repository}:v1.0.0`, repoDigest: `${repository}@sha256:${"e".repeat(64)}`, keys: true };
+  const list = MODEL_GATEWAY_IMAGES.gemini.earlier as EarlierGatewayPin[];
+  list.push(pin);
+  context.after(() => { list.length = 0; });
+  writeFileSync(record, readFileSync(record, "utf8").replace(MODEL_GATEWAY_IMAGES.gemini.repoDigest, pin.repoDigest));
+  const images: string[] = [];
+  const docker: DockerRunner = async (...args) => {
+    images.push(...args[0].filter(argument => argument.startsWith(repository)));
+    return await settings.docker(...args);
+  };
+  const create = () => new BalancerKeyAdmin({ ...settings, ports: {}, findGemini: installedGeminiKeys(docker, record, "cairn-probe-gemini") });
+  assert.equal((await create().issue("alpha")).kind, "ok");
+  assert.deepEqual([...new Set(images)], [pin.repoDigest]);
+  list.splice(0, 1, { ...pin, keys: false });
+  assert.equal((await create().issue("bravo")).kind, "refused");
 });

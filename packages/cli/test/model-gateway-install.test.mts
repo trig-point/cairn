@@ -208,13 +208,15 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     const named = argumentsList.at(-1)!;
     const built = this.builtImages.get(named);
     if (built !== undefined) return { exitCode: 0, stdout: built };
-    const image = [TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, GEMINI_IMAGE].find((pin) => named === pin || named === fixtureImageId(pin));
+    const known = Object.values(MODEL_GATEWAY_IMAGES).flatMap((pin) => [pin, ...pin.earlier]);
+    const image = known.flatMap((pin) => [pin.reference, pin.repoDigest]).find((pin) => named === pin || named === fixtureImageId(pin));
     const digests = this.imageDigestInspections.get(image ?? named)
-      ?? { exitCode: 0, stdout: JSON.stringify([Object.values(MODEL_GATEWAY_IMAGES).find((pin) => pin.reference === image || pin.repoDigest === image)?.repoDigest]) };
+      ?? { exitCode: 0, stdout: JSON.stringify([known.find((pin) => pin.reference === image || pin.repoDigest === image)?.repoDigest]) };
     if (digests instanceof Error) throw digests;
     if (argumentsList.includes("{{json .RepoDigests}}")) return digests;
-    const defaults = image === TEAMCLAUDE_IMAGE ? '["docker-entrypoint.sh","teamclaude"]|["server","--headless"]'
-      : image === CODEX_LB_IMAGE ? '["/app/scripts/docker-entrypoint.sh"]|null' : image === GEMINI_IMAGE ? 'null|["./CLIProxyAPI"]' : undefined;
+    const repository = image?.split(/[:@]/u)[0];
+    const defaults = repository === TEAMCLAUDE_IMAGE.split(":")[0] ? '["docker-entrypoint.sh","teamclaude"]|["server","--headless"]'
+      : repository === CODEX_LB_IMAGE.split(":")[0] ? '["/app/scripts/docker-entrypoint.sh"]|null' : repository === GEMINI_IMAGE.split("@")[0] ? 'null|["./CLIProxyAPI"]' : undefined;
     return defaults === undefined ? { exitCode: 1, stdout: "" } : { exitCode: 0, stdout: `${defaults}|${digests.stdout}` };
   }
 
@@ -419,14 +421,16 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
       if (hostIp === undefined || hostPort === undefined || containerPort === undefined) continue;
       ports[`${containerPort}/tcp`] = [{ HostIp: hostIp, HostPort: hostPort }];
     }
-    const imageIndex = argumentsList.findIndex((argument) => argument === TEAMCLAUDE_IMAGE || argument === CODEX_LB_IMAGE || argument === GEMINI_IMAGE);
+    const known = Object.values(MODEL_GATEWAY_IMAGES).flatMap((pin) => [pin, ...pin.earlier].flatMap((entry) => [entry.reference, entry.repoDigest]));
+    const imageIndex = argumentsList.findIndex((argument) => known.includes(argument));
     const image = argumentsList[imageIndex] ?? "";
+    const repository = image.split(/[:@]/u)[0];
     const explicitCommand = imageIndex < 0 ? [] : argumentsList.slice(imageIndex + 1);
     const command = explicitCommand.length > 0 ? explicitCommand
-      : image === CODEX_LB_IMAGE ? null : ["server", "--headless"];
+      : repository === CODEX_LB_IMAGE.split(":")[0] ? null : ["server", "--headless"];
     const effectiveEntrypoint = entrypointIndex < 0
-      ? image === TEAMCLAUDE_IMAGE ? ["docker-entrypoint.sh", "teamclaude"]
-        : image === CODEX_LB_IMAGE ? ["/app/scripts/docker-entrypoint.sh"] : null
+      ? repository === TEAMCLAUDE_IMAGE.split(":")[0] ? ["docker-entrypoint.sh", "teamclaude"]
+        : repository === CODEX_LB_IMAGE.split(":")[0] ? ["/app/scripts/docker-entrypoint.sh"] : null
       : entrypoint;
     this.volumes.add(volumeName ?? "");
     const effectivePorts: NonNullable<FakeContainer["effectivePorts"]> = { ...ports };
@@ -3592,3 +3596,78 @@ void test("a pool read that fails before a Gemini key write is a plain failure w
     assert.equal(state.writes, writes);
   });
 });
+
+/** A pin an earlier release named, on the list for one test. The real list is empty until a release changes a pin. */
+function earlierPin(t: TestContext, kind: "claude" | "codex") {
+  const repository = MODEL_GATEWAY_IMAGES[kind].reference.split(":")[0]!;
+  const pin = { reference: `${repository}:1.0.0`, repoDigest: `${repository}@sha256:${"e".repeat(64)}`, keys: true };
+  const list = MODEL_GATEWAY_IMAGES[kind].earlier as (typeof pin)[];
+  list.push(pin);
+  t.after(() => { list.length = 0; });
+  return pin;
+}
+
+void test("a gateway record under an earlier pin loads, with and without a confirmed Codex sign-in", (t) => {
+  const pin = earlierPin(t, "codex");
+  const containerId = fakeContainerId("codex-lb");
+  const record = { publicCaPath: "/state/ca.pem", resources: [{ kind: "container", name: "codex-lb", image: pin.reference,
+    volume: "codex-lb-data", ports: [2455, 1455], containerId, created: true }] };
+  assert.equal(validModelGatewayRecord(record), true);
+  assert.equal(validModelGatewayRecord({ ...record, codexOnboarding: { confirmed: true, containerId } }), true);
+});
+
+/** TeamClaude as an earlier release left it, and a record that names that release's pin. */
+function earlierTeamClaude(t: TestContext, directory: string) {
+  const pin = earlierPin(t, "claude");
+  const adapter = new FakeDockerAdapter();
+  const server = { ...expectedContainer("teamclaude", TEAMCLAUDE_IMAGE, "teamclaude-data", "/data", [{ hostPort: 3456, containerPort: 3456 }]), image: pin.reference };
+  adapter.containers.set("teamclaude", server);
+  adapter.volumes.add("teamclaude-data");
+  const record: InstallRecord = { ...emptyRecord(), agentKinds: ["claude"], modelGateway: { balancers: ["claude"], publicCaPath: teamClaudeCaPath(directory),
+    resources: [{ kind: "volume", name: "teamclaude-data", created: true },
+      { kind: "container", name: "teamclaude", image: pin.reference, volume: "teamclaude-data", ports: [3456], containerId: server.containerId, created: true }] } };
+  return { pin, adapter, server, record };
+}
+
+for (const [label, state] of [["running", {}], ["stopped", { running: false }], ["on the old restart policy", { restart: "unless-stopped" }]] as const) {
+  void test(`an install leaves a TeamClaude ${label} on an earlier pin alone with the registry unreachable`, async (t) => withTemporaryDirectory(async (directory) => {
+    const { pin, adapter, server, record } = earlierTeamClaude(t, directory);
+    Object.assign(server, state);
+    adapter.missingImages.add(TEAMCLAUDE_IMAGE);
+    adapter.pullFailure = new Error("registry unreachable");
+    const output: string[] = [];
+    assert.equal(await install(adapter, directory, record, output), undefined);
+    assert.deepEqual(adapter.calls.filter((call) => !readsOnly(call)).map((call) => call.argumentsList), []);
+    assert.ok(output.includes("TeamClaude runs 1.0.0; this Cairn has 1.1.32."), output.join("\n"));
+    assert.equal(output.some((line) => line.startsWith("Ready: none. Not checked: Claude.")), true);
+    const saved = record.modelGateway!.resources.find((entry) => entry.kind === "container");
+    assert.equal(saved?.kind === "container" && saved.image, pin.reference);
+  }));
+}
+
+void test("a missing TeamClaude is created, login container and all, from the earlier pin in its record", async (t) => withTemporaryDirectory(async (directory) => {
+  const { pin, adapter, record } = earlierTeamClaude(t, directory);
+  adapter.containers.clear();
+  adapter.caFileExists = true;
+  assert.equal(await install(adapter, directory, record, []), undefined);
+  const created = adapter.calls.filter((call) => call.argumentsList[0] === "run" && !call.argumentsList.includes("--rm"));
+  assert.deepEqual(created.map((call) => [call.argumentsList.includes(pin.reference), call.argumentsList.includes(TEAMCLAUDE_IMAGE)]), [[true, false], [true, false]]);
+  assert.equal(adapter.calls.some((call) => call.argumentsList[0] === "pull"), false);
+  const saved = record.modelGateway!.resources.find((entry) => entry.kind === "container");
+  assert.equal(saved?.kind === "container" && saved.image, pin.reference);
+}));
+
+void test("an earlier pin's local tag that points to another image is refused", async (t) => withTemporaryDirectory(async (directory) => {
+  const { pin, adapter, record } = earlierTeamClaude(t, directory);
+  adapter.imageDigestInspections.set(pin.reference, { exitCode: 0, stdout: JSON.stringify([MODEL_GATEWAY_IMAGES.claude.repoDigest]) });
+  assert.match(await install(adapter, directory, record, []) ?? "", /does not have its pinned digest/u);
+  assert.deepEqual(adapter.calls.filter((call) => !readsOnly(call)), []);
+}));
+
+void test("setup reads the accounts of a TeamClaude on an earlier pin", async (t) => withTemporaryDirectory(async (directory) => {
+  const { adapter, record } = earlierTeamClaude(t, directory);
+  await mkdir(dirname(teamClaudeCaPath(directory)), { recursive: true });
+  await writeFile(teamClaudeCaPath(directory), PUBLIC_CA_FIXTURE);
+  const reading = await inspectGatewayBalancer({ adapter, stateDirectory: directory, record, balancer: "claude", signal: new AbortController().signal });
+  assert.equal(reading.state, "done-and-ours", JSON.stringify(reading));
+}));

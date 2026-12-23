@@ -1,4 +1,4 @@
-import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
 import type { CliproxyDocker } from "./cliproxy-management.ts";
 
 type CliproxyInstallRecord = Readonly<{
@@ -8,7 +8,7 @@ type ContainerRecord = Readonly<{
   kind: "container"; name: string; image: string; volume: string; containerId?: string; created: boolean;
 }>;
 
-type InstalledGemini = Readonly<{ id: string; name: string; volume: string; running: boolean }>;
+type InstalledGemini = Readonly<{ id: string; name: string; volume: string; image: string; running: boolean }>;
 type GeminiInspection =
   | Readonly<{ status: "verified"; target: InstalledGemini }>
   | Readonly<{ status: "install-record-unavailable" | "unreachable" | "container-identity-mismatch" }>;
@@ -23,7 +23,7 @@ export async function inspectInstalledGemini(record: CliproxyInstallRecord | und
   signal: AbortSignal, name: string = MODEL_GATEWAY_CONTAINER_NAMES.gemini): Promise<GeminiInspection> {
   const resource = record?.resources.find((entry): entry is ContainerRecord => entry.kind === "container" && entry.name === name);
   if (resource?.containerId === undefined || !validContainerId(resource.containerId) || !resource.created
-    || !validName(resource.volume) || resource.image !== MODEL_GATEWAY_IMAGES.gemini.repoDigest) return { status: "install-record-unavailable" };
+    || !validName(resource.volume) || findGatewayPin("gemini", resource.image)?.repoDigest !== resource.image) return { status: "install-record-unavailable" };
   if (signal.aborted) return { status: "unreachable" };
   const result = await adapter.run(["container", "inspect", "--format",
     '{{.Id}}|{{.Name}}|{{index .Config.Labels "cairn.created"}}|{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}|{{range .Mounts}}{{.Type}}:{{.Name}}:{{.Destination}}:{{.RW}}{{end}}|{{.State.Running}}',
@@ -32,7 +32,7 @@ export async function inspectInstalledGemini(record: CliproxyInstallRecord | und
   const output = result.stdout.trim();
   const identity = `${resource.containerId}|/${name}|1|["ALL"]|["no-new-privileges"]|volume:${resource.volume}:/data:true|`;
   if (output !== identity + "true" && output !== identity + "false") return { status: "container-identity-mismatch" };
-  return { status: "verified", target: { id: resource.containerId, name, volume: resource.volume, running: output.endsWith("|true") } };
+  return { status: "verified", target: { id: resource.containerId, name, volume: resource.volume, image: resource.image, running: output.endsWith("|true") } };
 }
 
 function validName(value: string): boolean {

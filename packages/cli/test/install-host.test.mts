@@ -17,6 +17,7 @@ import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseInstallArguments } from "../src/cli-main.ts";
 import type { ReadinessInputs } from "../src/host-install-readiness.ts";
+import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { runInstall, type InstallContext } from "./support/isolated-install-commands.mts";
 import { requireIsolatedInstallHome } from "./support/installation-home-guard.mts";
 import { printHostChecklist, runHostInstall, type HostInstallRequest } from "../src/install-host.ts";
@@ -767,6 +768,22 @@ void test("tunnel routing is persisted, identical reruns change no byte or job, 
     // The identical rerun below covers the folder too: it changes no byte, and the receipt names it once.
     assert.ok((await stat(join(fixture.context.environment.HOME!, ".cairn", "setup-check"))).isDirectory());
     await installed(fixture, await tunnel(fixture));
+    // A balancer an earlier release installed: the rerun, which has no gateway flags, only names it.
+    const repository = MODEL_GATEWAY_IMAGES.claude.reference.split(":")[0]!;
+    const pin = { reference: `${repository}:1.0.0`, repoDigest: `${repository}@sha256:${"e".repeat(64)}`, keys: true };
+    const earlier = MODEL_GATEWAY_IMAGES.claude.earlier as (typeof pin)[];
+    earlier.push(pin);
+    const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+    await writeFile(fixture.paths.recordPath, JSON.stringify({ ...record, modelGateway: { publicCaPath: join(fixture.paths.cairnState, "model-gateway", "teamclaude-ca.pem"),
+      resources: [{ kind: "container", name: "teamclaude", image: pin.reference, volume: "teamclaude-data", ports: [3456], created: true }] } }));
+    const gatewayLines = () => fixture.output.filter((line) => line.startsWith("TeamClaude"));
+    try {
+      for (const [answers, expected] of [[false, []], [true, ["TeamClaude runs 1.0.0; this Cairn has 1.1.32."]]] as const) {
+        const run = () => answers ? Promise.resolve({ exitCode: 0, stdout: `${pin.reference}\n` }) : Promise.reject(new Error("unreachable"));
+        await installed({ ...fixture, context: { ...fixture.context, docker: { ...fixture.context.docker, run } } }, rerun);
+        assert.deepEqual(gatewayLines(), expected);
+      }
+    } finally { earlier.length = 0; }
     const before = await treeBytes(fixture.root);
     fixture.launchctl.calls.length = 0;
     const taskCount = fixture.scheduler?.operations.length;

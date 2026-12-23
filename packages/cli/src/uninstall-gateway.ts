@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import type { ModelGatewayContainerRecord, ModelGatewayInstallRecord, ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { dockerAvailable, teamClaudeCaPath } from "./model-gateway-install.ts";
@@ -132,7 +132,7 @@ export async function previewGateway(gateway: ModelGatewayInstallRecord | undefi
 
 function createdImages(gateway: ModelGatewayInstallRecord): string[] {
   return [...new Set(gateway.resources.flatMap((resource) => resource.kind === "container" && resource.created
-    && resource.image !== MODEL_GATEWAY_IMAGES.gemini.repoDigest ? [resource.image] : []))];
+    && findGatewayPin("gemini", resource.image) === undefined ? [resource.image] : []))];
 }
 
 function reportUnavailableDocker(gateway: ModelGatewayInstallRecord, probe: DockerCommandResult | undefined, adapter: ModelGatewayDockerAdapter,

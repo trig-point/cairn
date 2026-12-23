@@ -10,35 +10,47 @@ import type { ModelBalancerId } from "../model-balancer-ids.ts";
 /** Container names reserved for each model gateway balancer. */
 export const MODEL_GATEWAY_CONTAINER_NAMES = { claude: "teamclaude", codex: "codex-lb", gemini: "cliproxyapi" } as const;
 
-/** Registry tags and manifest digests for the model gateway balancers. */
-export const MODEL_GATEWAY_IMAGES = {
+type GatewayImage = Readonly<{ reference: string; repoDigest: string }>;
+/** A pin an earlier release named; `keys` says whether Cairn may still work on the keys of a balancer that runs it. */
+export type EarlierGatewayPin = GatewayImage & Readonly<{ keys: boolean }>;
+
+/** Registry tags and manifest digests for the model gateway balancers. A release that changes a pin moves the old one to `earlier`. */
+export const MODEL_GATEWAY_IMAGES: Readonly<Record<ModelBalancerId, GatewayImage & Readonly<{ earlier: readonly EarlierGatewayPin[] }>>> = {
   claude: {
     reference: "ghcr.io/karpeleslab/teamclaude:1.1.32",
     repoDigest: "ghcr.io/karpeleslab/teamclaude@sha256:9d25c4a069d5f8828796023949c5782e823dc04b1ebda368067fabab3fc2702b",
+    earlier: [],
   },
   codex: {
     reference: "ghcr.io/soju06/codex-lb:1.25.0-beta.9",
     repoDigest: "ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832",
+    earlier: [],
   },
   gemini: {
     reference: "eceasy/cli-proxy-api:v8.1.23",
     repoDigest: "eceasy/cli-proxy-api@sha256:e62a131cd2921c90d8fee43d75a7100ae3256446fe1ab38b54e0591159fe0cff",
+    earlier: [],
   },
-} as const;
+};
+
+/**
+ * The pin, current or earlier, that a reported or recorded image names. Docker records a run of a pin by tag, repo@digest or
+ * tag@digest. A local tag can point anywhere, so a caller that reads a live container also checks the pin's digest.
+ */
+export function findGatewayPin(kind: ModelBalancerId, image: unknown): EarlierGatewayPin | undefined {
+  const { earlier, ...current } = MODEL_GATEWAY_IMAGES[kind];
+  return [{ ...current, keys: true }, ...earlier].find(({ reference, repoDigest }) =>
+    [reference, repoDigest, `${reference}${repoDigest.slice(repoDigest.indexOf("@"))}`].some((form) => form === image));
+}
 
 /** What Docker reported about a balancer's container and its image. */
 export type ReportedGatewayImage = Readonly<{ reference: unknown; imageId: unknown; repoDigests: readonly unknown[] }>;
 
-/**
- * Whether a balancer's container runs an image Cairn may manage: the one its owner named by ID, or
- * the pin. Docker records a run of the pin by tag, repo@digest or tag@digest, and a local tag can
- * point anywhere, so the pin also needs its digest in the image's digests.
- */
+/** Whether Cairn may work on a balancer's keys: it runs the image its owner named by ID, or a pin still allowed for keys. */
 export function isAcceptedGatewayImage(kind: ModelBalancerId, reported: ReportedGatewayImage, namedImageId?: string): boolean {
   if (namedImageId !== undefined && reported.imageId === namedImageId) return true;
-  const { reference, repoDigest } = MODEL_GATEWAY_IMAGES[kind];
-  const taggedDigest = `${reference}${repoDigest.slice(repoDigest.indexOf("@"))}`;
-  return [reference, repoDigest, taggedDigest].some((form) => form === reported.reference) && reported.repoDigests.includes(repoDigest);
+  const pin = findGatewayPin(kind, reported.reference);
+  return pin !== undefined && pin.keys && reported.repoDigests.includes(pin.repoDigest);
 }
 
 /** Models the Gemini gateway serves. The member listener refuses any other, and each upstream key is written with all of them. */

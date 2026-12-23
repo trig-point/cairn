@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
-import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
 import type { openInstalledCliproxyClientKeys } from "@cairn/host-service/cliproxy-install";
 import type { CliproxyDocker } from "@cairn/host-service/cliproxy-management";
 import type { DockerRunner } from "./docker-exec.ts";
@@ -32,7 +32,8 @@ export function installedGeminiKeys(docker: DockerRunner, recordPath: string | (
     const target = resources.find(resource => resource.kind === "container" && resource.name === name);
     if (!selected && target === undefined) return undefined;
     const port = target && "ports" in target && Array.isArray(target.ports) ? target.ports[0] as unknown : undefined;
-    if (target?.kind !== "container" || target.created !== true || target.image !== MODEL_GATEWAY_IMAGES.gemini.repoDigest ||
+    const pin = target?.kind === "container" ? findGatewayPin("gemini", target.image) : undefined;
+    if (target?.kind !== "container" || target.created !== true || pin?.keys !== true || pin.repoDigest !== target.image ||
       typeof target.containerId !== "string" || !/^[a-f0-9]{64}$/u.test(target.containerId) ||
       typeof target.volume !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u.test(target.volume) ||
       typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535 ||

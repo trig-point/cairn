@@ -57,7 +57,7 @@ import { checkAddedGatewayResources } from "./host-gateway-add-check.ts";
 import { chooseGatewayKinds } from "./gateway-kind-selection.ts";
 import { recordAntigravityRegistration } from "./install-antigravity.ts";
 import { NO_AGENT_CLI, recordInstalledAgentKinds } from "./installed-agent-commands.ts";
-import { installModelGateway } from "./model-gateway-install.ts";
+import { earlierGatewayPinLines, installModelGateway } from "./model-gateway-install.ts";
 import { hostGatewayRerunCommand, hostTunnelRerunCommand } from "./install-command.ts";
 import { applyThenClearTunnelStrays, TunnelStrayRefusal } from "./tunnel-strays.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
@@ -697,7 +697,11 @@ function saveHostFleetMode(config: CairnConfig, mode: InstallRecord["fleetModelG
 
 async function installGatewayAfterHostReadiness(request: HostInstallRequest, context: HostInstallContext, readiness: InstallOutcome,
   paths: HostPaths, record: InstallRecord, config: CairnConfig): Promise<InstallOutcome> {
-  if (readiness.status !== "written" || request.modelGateway !== true) return readiness;
+  if (readiness.status !== "written") return readiness;
+  if (request.modelGateway !== true) {
+    for (const line of await earlierGatewayPinLines(context.docker, record, context.clock ?? admissionClock)) context.print?.(line);
+    return readiness;
+  }
   // Flag validation pairs --model-gateway with --model-gateway-machine, which needs --relay-hostname.
   if (request.relayHostname === undefined) return { status: "refused", reason: "--model-gateway on a host needs --relay-hostname", ...notificationRetryOutcome(record, paths.recordPath) };
   installStep(context, "installing model gateway");
