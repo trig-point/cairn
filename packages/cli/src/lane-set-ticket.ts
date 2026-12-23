@@ -7,7 +7,7 @@ import { LANE_EXIT, LaneRefusal, messageOf, OFFLINE_CODES, runOnLane, type LaneC
 import { checkLane } from "./managed-lane-start.ts";
 
 export const LANE_SET_TICKET_USAGE = "  cairn lane set-ticket <lane> <KEY> [--machine <node>]\n"
-  + "  Shows a running lane on the approved ticket it goes on with. Only its parent orchestrator, the director or the operator may.\n"
+  + "  Shows a running lane on the approved ticket it continues with. Only its parent orchestrator, the director or the operator may.\n"
   + "  Reopening the lane without a ticket may lose the change.\n"
   + "  --machine picks the lane's machine when its name is on several.\n"
   + "  Exit: 0 changed, 4 not confirmed, 5 machine offline, 1 refused, 2 usage.";

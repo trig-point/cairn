@@ -80,15 +80,15 @@ function findLane(command: LaneCommand, roster: FleetRoster, request: LaneReques
 }
 
 /**
- * A guard against acting on another crew's lane by mistake, not an access control: the plane accepts the
- * message from any machine credential. The caller is the agent in this pane; none there is the operator.
+ * A guard against acting on another crew's lane by mistake, not access control: the plane accepts the
+ * message from any machine credential. The caller is the agent in this pane, or the operator if none is there.
  */
 function checkCaller(command: LaneCommand, roster: FleetRoster, lane: FleetAgent, localNode: string, pane: string | undefined): FleetAgent | undefined {
   if (pane === undefined || pane === "") return undefined;
   if (roster.feed(localNode) !== "available") throw new LaneRefusal("this machine's feed is unavailable; retry");
   const caller = roster.agents.find(agent => agent.nodeId === localNode && agent.paneId === pane);
   if (caller === undefined || caller.role === "director") return caller;
-  // Unreadable parent links can leave a stale reference, so it is not trusted for this check.
+  // Unreadable parent links can leave a stale reference, so they are not trusted for this check.
   if (lane.parentLinksUnavailable === true) throw new LaneRefusal(`${lane.name}'s parent links are unavailable; retry`);
   const parent = parentOf(roster.agents, lane);
   if (parent !== undefined && parent.nodeId === caller.nodeId && parent.agentId === caller.agentId) return caller;
