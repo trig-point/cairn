@@ -49,6 +49,13 @@ export type FleetHealthSnapshotMessage = {
     ageMs: number;
     expiresInMs: number;
   }> | undefined;
+  gatewayKeyFailures?: Array<{
+    nodeId: string;
+    balancer: "claude" | "codex" | "gemini";
+    reason: "no-answer" | "refused" | "unavailable" | "install-unreadable" | "container-unreachable" | "container-mismatch" | "store-unreadable" | "delete-unconfirmed" | "key-left" | "key-not-given";
+    removedNodeIds: Array<string>;
+    withoutKeyNodeIds: Array<string>;
+  }> | undefined;
   agentReportDiagnostics?: Array<{
     nodeId: string;
     agentKind: "claude" | "codex" | "muse" | "gemini";

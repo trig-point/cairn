@@ -4,7 +4,7 @@
  */
 import {randomUUID} from "node:crypto";
 
-import {MAX_USAGE_REPLY_BYTES, trackedWorkDirectorRequestSchema, USAGE_REQUEST_DEADLINE_MS, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {MAX_USAGE_REPLY_BYTES, trackedWorkDirectorRequestSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, PROVIDER_USAGE_VERSION} from "@cairn/contract/fleet";
 import {CALLER_PANE_REFUSALS, callerPane, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PlaneConnectionError, sendAndWait, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
@@ -14,7 +14,7 @@ import type {ToolRegistrar} from "./tool-registrar.ts";
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = keyof typeof CALLER_PANE_REFUSALS | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 
@@ -33,9 +33,10 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"host-too-old": "Update Cairn on the host to use this tool.",
 	unconfirmed: "The host did not confirm, so the change may have been made; the same call is safe to send again.",
 	"usage-version-mismatch": "The host and this machine differ on account usage; update the older Cairn.",
-	"no-answer": "The host did not answer the usage request.",
+	"no-answer": "The host did not answer the request.",
 	"usage-unreadable": "The host could not read the usage.",
-	"invalid-reply": "The host's usage answer could not be read.",
+	"invalid-reply": "The host's answer could not be read.",
+	"health-unreadable": "The host could not read Fleet Health.",
 	"pane-not-found": "The host does not see this session's pane.",
 	"not-the-director": "This session is not the named director.",
 	"no-director-named": "No director is named on the Operator asks page.",
@@ -119,16 +120,35 @@ function usageAnswer(reply: ServerMessage) {
 	return snapshot === undefined ? failure("invalid-reply") : line(JSON.stringify(snapshot));
 }
 
-async function readUsage(options: DirectorToolOptions) {
-	const link = await connectHost(options, MAX_USAGE_REPLY_BYTES, USAGE_REQUEST_DEADLINE_MS);
+/** One read over its own connection, closed afterwards. It sends no pane ID. */
+async function readHost(options: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number,
+	request: ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage) => ReturnType<typeof line>) {
+	const link = await connectHost(options, maxReplyBytes, replyMilliseconds);
 	if (typeof link === "string") return failure(link);
 	try {
-		return usageAnswer(await sendAndWait(link.connection, {type: "usage.get", requestId: randomUUID(), version: PROVIDER_USAGE_VERSION}, link.signal));
+		return answerWith(await sendAndWait(link.connection, request, link.signal));
 	} catch (error) {
-		console.error("[cairn-mcp] no answer to a usage request:", error instanceof Error ? error.name : typeof error);
+		console.error("[cairn-mcp] no answer to a read request:", request.type, error instanceof Error ? error.name : typeof error);
 		return failure("no-answer");
 	} finally { link.connection.close("terminate"); }
 }
+
+const readUsage = (options: DirectorToolOptions) => readHost(options, MAX_USAGE_REPLY_BYTES, USAGE_REQUEST_DEADLINE_MS,
+	{type: "usage.get", requestId: randomUUID(), version: PROVIDER_USAGE_VERSION}, usageAnswer);
+
+const NOT_CHECKED = "The host reports no gateway key check: it has no gateway, has not checked yet, or runs an older Cairn.";
+
+function gatewayKeysAnswer(reply: ServerMessage) {
+	if (reply.type === "error") {
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+		return failure(reply.code === "internal" ? "health-unreadable" : "refused");
+	}
+	if (reply.type !== "fleet.health.snapshot") return failure("invalid-reply");
+	return line(reply.gatewayKeyFailures === undefined ? NOT_CHECKED : JSON.stringify(reply.gatewayKeyFailures));
+}
+
+const readGatewayKeys = (options: DirectorToolOptions) => readHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS,
+	{type: "fleet.health.get", requestId: randomUUID(), version: "1"}, gatewayKeysAnswer);
 
 export function registerDirectorTools(registrar: ToolRegistrar, options: DirectorToolOptions): void {
 	const [add, setOrchestrator] = trackedWorkDirectorRequestSchema.shape.operation.options;
@@ -153,4 +173,12 @@ export function registerDirectorTools(registrar: ToolRegistrar, options: Directo
 			"for Claude and Codex, each account's label and its 5-hour and weekly windows, or why a provider was not read.",
 		annotations: {readOnlyHint: true},
 	}, () => readUsage(options));
+	registrar.registerTool("gateway_keys_read", {
+		roles: ROLES,
+		title: "Read which gateway balancers cannot manage keys",
+		description: "Returns as JSON each gateway balancer whose key work has failed for two minutes, with the reason, " +
+			"the removed machines whose key is not confirmed gone, and the machines without a working key. " +
+			"An empty list means that no failure has lasted two minutes.",
+		annotations: {readOnlyHint: true},
+	}, () => readGatewayKeys(options));
 }
