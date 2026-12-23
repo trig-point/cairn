@@ -240,88 +240,89 @@ void test("on Herdr 0.9.1 working or blocked then done with a higher state seque
   } finally { live.close(); }
 });
 
-void test("a lane's turns send one notice until a message is delivered to it, and none after its report", () => {
-  const live = world({ reopens: false });
-  let value = 1;
-  const turns = (count: number): number => {
-    for (let index = 0; index < count; index += 1) { live.list(busy); live.list(turn(value += 1)); }
-    return live.sent.length;
-  };
-  try {
-    live.list(turn(1));
-    const counts = [turns(3)];
-    live.message("not-written"); counts.push(turns(2));
-    live.message("possibly-written"); counts.push(turns(2));
-    live.message(); live.list(busy); live.settle(live.report(), "written"); counts.push(turns(3));
-    assert.deepEqual(counts, [1, 1, 2, 2]);
-  } finally { live.close(); }
-});
+const moved = { parent_name: "agent-orch-2" };
+const inShell: Partial<RawAgentSnapshot> = { claude_session_status: "shell" };
 
-void test("a message written after the report was queued stays owed, whichever side of the finish it settles", () => {
-  for (const [settled, counts] of [["before the finish", [1, 1]], ["after the finish", [0, 1]]] as const) {
-    const live = world({ reopens: false });
+void test("the parent is told of an unreported lane once, in every order of turns, reports, messages and notices", () => {
+  type Script = Readonly<{
+    live: World;
+    /** One more turn of the lane, finished. */
+    ends: (extra?: Partial<RawAgentSnapshot>) => void;
+    notice: (index: number, outcome: ReportOutcome) => void;
+    /** Records how many notices went out so far. */
+    count: () => void;
+  }>;
+  const cases: [string, (script: Script) => void, number[]][] = [
+    ["a message after a finish that waited on a pending notice", ({ live, ends, notice, count }) => {
+      ends(); ends(); live.message(); notice(0, "written"); count();
+    }, [1]],
+    ["a refused notice with a newer finish waiting", ({ ends, notice, count }) => {
+      ends(); ends(); count(); notice(0, "not-written"); count();
+    }, [1, 2]],
+    ["a notice possibly written", ({ ends, notice, count }) => {
+      ends(); notice(0, "possibly-written"); count(); ends(); count();
+    }, [1, 2]],
+    ["another parent, then the first one again", ({ live, ends, notice, count }) => {
+      live.parentSource.emit(agentList([orchestrator, rawAgent("orch-2", { role: "orchestrator" })]));
+      ends(); notice(0, "written"); ends(moved); count(); notice(1, "written"); ends(); count();
+    }, [2, 3]],
+    ["a parent change after a reported turn", ({ live, ends, count }) => {
+      live.parentSource.emit(agentList([orchestrator, rawAgent("orch-2", { role: "orchestrator" })]));
+      live.settle(live.report(), "written"); ends(); live.list({}, { ...turn(2), ...moved }); count();
+    }, [0]],
+    ["a report pending at a finish with a shell fails", ({ live, ends, count }) => {
+      const report = live.report(); ends(inShell); live.settle(report, "not-written"); count(); live.clock.advance(SHELL_HOLD_MS); count();
+    }, [0, 1]],
+    ["a report of an earlier turn pending, then written", ({ live, ends, count }) => {
+      const report = live.report(); ends(); ends(); count(); live.settle(report, "written"); ends(); count();
+    }, [0, 0]],
+    ["a report of an earlier turn pending, then refused while a newer finish waits on a shell", ({ live, ends, count }) => {
+      const report = live.report(); ends(); ends(inShell); live.settle(report, "not-written"); count(); live.clock.advance(SHELL_HOLD_MS); count();
+    }, [0, 1]],
+    ["a refused notice, then another turn", ({ ends, notice, count }) => {
+      ends(); notice(0, "not-written"); count(); ends(); count();
+    }, [1, 2]],
+    ["an older report fails after a later message", ({ live, ends, count }) => {
+      const report = live.report(); ends(); live.message(); live.settle(report, "not-written"); count();
+    }, [0]],
+    ["a message queued before a report and written after it", ({ live, ends, count }) => {
+      const message = live.message("pending"); const report = live.report();
+      live.settle(message, "written"); live.settle(report, "written"); ends(); count();
+    }, [1]],
+    ["a message written after the finish that followed its report", ({ live, ends, count }) => {
+      const message = live.message("pending"); live.settle(live.report(), "written"); ends(); live.settle(message, "written"); count(); ends(); count();
+    }, [0, 1]],
+    ["one notice for each message", ({ live, ends, notice, count }) => {
+      ends(); notice(0, "written"); ends(); count();
+      live.message("not-written"); ends(); count();
+      live.message("possibly-written"); ends(); count(); notice(1, "written");
+      live.message(); live.settle(live.report(), "written"); ends(); ends(); count();
+    }, [1, 1, 2, 2]],
+  ];
+  for (const [name, run, expected] of cases) {
+    const live = world({ settleNotices: false, reopens: false });
+    let value = 1;
+    const counts: number[] = [];
     try {
-      live.list(turn(1)); live.list(busy);
-      const message = live.message("pending");
-      const report = live.report();
-      if (settled === "before the finish") live.settle(message, "written");
-      live.settle(report, "written");
-      live.list(turn(2));
-      if (settled === "after the finish") live.settle(message, "written");
-      const first = live.sent.length;
-      live.list(busy); live.list(turn(3));
-      assert.deepEqual([first, live.sent.length], counts, settled);
+      live.list(turn(value));
+      run({ live,
+        ends: extra => { live.list(busy, extra); live.list(turn(value += 1), extra); },
+        notice: (index, outcome) => { live.sent[index]?.receipts?.settled(outcome); },
+        count: () => counts.push(live.sent.length) });
+      assert.deepEqual(counts, expected, name);
     } finally { live.close(); }
   }
-});
-
-void test("a notice still pending or refused in the queue is not sent again until another unreported turn", () => {
-  const live = world({ settleNotices: false, reopens: false });
-  try {
-    live.list(turn(1)); live.list(busy); live.list(turn(2));
-    const counts = [live.sent.length];
-    live.sent[0]?.receipts?.settled("not-written"); counts.push(live.sent.length);
-    live.list(busy); live.list(turn(3)); counts.push(live.sent.length);
-    live.sent[1]?.receipts?.settled("written");
-    live.list(busy); live.list(turn(4)); counts.push(live.sent.length);
-    assert.deepEqual(counts, [1, 1, 2, 2]);
-  } finally { live.close(); }
-});
-
-void test("a report that fails while a newer finish is held wakes the parent once", () => {
-  const live = world({ reopens: false });
-  try {
-    live.list(turn(1)); live.list(busy);
-    const report = live.report();
-    live.list(turn(2)); live.list(busy);
-    live.list({ ...turn(3), claude_session_status: "shell" });
-    live.settle(report, "not-written");
-    const early = live.sent.length;
-    live.clock.advance(SHELL_HOLD_MS);
-    assert.deepEqual([early, live.sent.length], [0, 1]);
-  } finally { live.close(); }
-});
-
-void test("a report that fails after a later message wakes nobody for the old turn", () => {
-  const live = world({ reopens: false });
-  try {
-    live.list(turn(1)); live.list(busy);
-    const report = live.report();
-    live.list(turn(2));
-    live.message();
-    live.settle(report, "not-written");
-    assert.deepEqual(live.texts(), []);
-  } finally { live.close(); }
 });
 
 void test("a report queued during the turn silences it, and the next unreported turn names the report's time", () => {
   const live = world();
   try {
     live.list(turn(1)); live.list(busy);
-    live.report();
+    const sent = live.report();
     live.clock.advance(60_000);
     live.list(turn(2));
     assert.deepEqual(live.texts(), []);
+    live.settle(sent, "written");
     live.message();
     live.list(busy); live.list(turn(3, "2026-12-10T12:30:00.000Z"));
     assert.deepEqual(live.texts(), ["Automated notice: lane agent-lane on lane-machine finished another turn at 7:30 AM ET; its last report arrived at 7:20 AM ET."]);
@@ -476,7 +477,7 @@ void test("a partial successor list omitting the lane keeps its last report for 
   const live = world();
   try {
     live.list(turn(1)); live.list(busy);
-    live.report();
+    live.settle(live.report(), "written");
     live.list(turn(2)); live.list(busy);
     live.message();
     live.consumer.evictSessionlessRecords(LANE_NODE);
