@@ -69,3 +69,70 @@ void test('403 and 429 rate limits latch for exhausted remaining or retry-after'
     await assert.rejects(client.request('repos/owner/repo'), /stopped/);
   }
 });
+
+const login = 'macroscopeapp';
+const times = {created: '2026-10-12T10:00:00Z', merged: '2026-10-12T12:00:00Z'};
+const more = {hasNextPage: false};
+function list(...nodes: unknown[]) { return {pageInfo: more, nodes}; }
+function graphqlPull(reactors = 0, filesHaveMore = false) {
+  const author = {__typename: 'Bot', login};
+  const inline = (id: string, replyTo: string | null, state = 'SUBMITTED') => ({fullDatabaseId: id, state, author, body: 'finding', path: 'a.ts', line: 2, originalLine: 2, createdAt: times.created, originalCommit: {oid: 'head'}, commit: {oid: 'head'}, replyTo: replyTo ? {fullDatabaseId: replyTo} : null, reactionGroups: [{reactors: {totalCount: reactors}}]});
+  return {mergedAt: times.merged, headRefOid: 'head', files: {pageInfo: {hasNextPage: filesHaveMore}, nodes: [{path: 'a.ts'}]},
+    comments: list({author: null, createdAt: times.created, body: 'note'}), reviews: list({author, submittedAt: times.created, body: 'review', commit: {oid: 'head'}}),
+    reviewThreads: list({comments: list(inline('7', null))}, {comments: list(inline('5', null), inline('9', '5'), inline('11', '5', 'PENDING'))}), commits: list({commit: {oid: 'head', committedDate: times.created}}),
+    head: {nodes: [{commit: {oid: 'head', checkSuites: list({app: {slug: login}, checkRuns: list({conclusion: 'SUCCESS', startedAt: times.created, completedAt: times.merged})})}}]}};
+}
+function restAnswer(endpoint: string): unknown {
+  const user = {login: `${login}[bot]`};
+  if (endpoint.includes('/check-runs')) return {total_count: 1, check_runs: [{app: {slug: login}, conclusion: 'success', head_sha: 'head', started_at: times.created, completed_at: times.merged}]};
+  if (endpoint.includes('/reviews')) return [{user, body: 'review', submitted_at: times.created, commit_id: 'head'}];
+  if (endpoint.includes('/issues/')) return [{user: {login: 'ghost'}, body: 'note', created_at: times.created}];
+  if (endpoint.includes('/files')) return [{filename: 'a.ts'}];
+  if (endpoint.includes('/commits')) return [{sha: 'head', commit: {committer: {date: times.created}}}];
+  if (endpoint.includes('/comments')) return [5, 7, 9].map(id => ({id, user, body: 'finding', path: 'a.ts', line: 2, original_line: 2, created_at: times.created, original_commit_id: 'head', commit_id: 'head', ...(id === 9 ? {in_reply_to_id: 5} : {})}));
+  return {number: 7, merged_at: times.merged, head: {sha: 'head'}};
+}
+const entry = {repo: 'owner/repo', number: 7};
+void test('a batch gives the same evidence as the seven calls', async () => {
+  const client = fixture({request: async endpoint => endpoint === 'graphql' ? {data: {p0: {pullRequest: graphqlPull()}}} : restAnswer(endpoint)});
+  const [batched] = await client.batch([entry]);
+  const single = await client.detail(entry);
+  assert.deepEqual(batched, single);
+});
+void test('a further page or a reaction leaves the pull request to detail()', async () => {
+  const client = fixture({request: async () => ({data: {p0: {pullRequest: graphqlPull(0, true)}, p1: {pullRequest: graphqlPull(1)}}})});
+  assert.deepEqual(await client.batch([entry, {...entry, number: 8}]), [null, null]);
+});
+void test('a last commit that is not the head leaves the pull request to detail()', async () => {
+  const client = fixture({request: async () => ({data: {p0: {pullRequest: {...graphqlPull(), headRefOid: 'moved'}}}})});
+  assert.deepEqual(await client.batch([entry]), [null]);
+});
+void test('a refused pull request fails alone when gh exits non-zero', async () => {
+  const answer = {data: {p0: {pullRequest: graphqlPull()}, p1: {pullRequest: graphqlPull()}, p2: {pullRequest: null}}, errors: [{type: 'FORBIDDEN', message: 'Resource not accessible', path: ['p1', 'pullRequest']}]};
+  const client = new GithubClient({stateDir: mkdtempSync(join(tmpdir(), 'sweep-github-')), runGh: async () => { throw Object.assign(new Error('gh exited 1'), {stdout: response(answer)}); }});
+  const [read, refused, missing] = await client.batch([entry, {...entry, number: 8}, {...entry, number: 9}]);
+  assert.ok(read && !(read instanceof Error));
+  assert.ok(refused instanceof Error && missing instanceof Error);
+  assert.match(refused.message, /Resource not accessible/);
+  assert.match(missing.message, /missing/);
+});
+void test('a GraphQL rate limit stops every later request', async () => {
+  const client = fixture({request: async () => ({errors: [{type: 'RATE_LIMITED', message: 'Quota used up'}]})});
+  await assert.rejects(client.batch([entry]), /^Error: STOP: GitHub rate limit/);
+  await assert.rejects(client.request('repos/owner/repo'), /^Error: STOP:.*stopped/);
+  const secondary = fixture({request: async () => ({errors: [{message: 'You have exceeded a secondary rate limit'}]})});
+  await assert.rejects(secondary.batch([entry]), /^Error: STOP: GitHub rate limit/);
+});
+void test('a 403 or 429 naming a rate limit stops, an ordinary 403 does not', async () => {
+  for (const status of [403, 429]) {
+    const limited = new GithubClient({stateDir: mkdtempSync(join(tmpdir(), 'sweep-github-')), request: async () => response({message: 'You have exceeded a secondary rate limit'}, '', status)});
+    await assert.rejects(limited.request('repos/owner/repo'), /^Error: STOP: GitHub rate limit/);
+  }
+  const refused = new GithubClient({stateDir: mkdtempSync(join(tmpdir(), 'sweep-github-')), request: async () => response({message: 'Resource not accessible'}, '', 403)});
+  await assert.rejects(refused.request('repos/owner/repo'), /Unexpected GitHub status 403/);
+  await assert.rejects(refused.request('repos/owner/repo'), /Unexpected GitHub status 403/);
+});
+void test('inventory carries each merge time', async () => {
+  const client = fixture({request: async () => ({total_count: 1, items: [{number: 7, pull_request: {merged_at: times.merged}}]})});
+  assert.deepEqual(await client.inventory('owner/repo', '2026-10-12T00:00:00Z'), [{...entry, mergedAt: times.merged}]);
+});
