@@ -8,6 +8,7 @@ import {
   recordSessionRotations,
   relaunchAgentIdentity,
   rewriteIdentityHints,
+  type IdentityDecision,
   type IdentityUpdate,
   type SessionRotation,
 } from "./agent-identities.ts";
@@ -21,7 +22,7 @@ import type { UplinkTimer } from "./uplink/socket.ts";
 import type { codexAppServerFromConfig } from "./transcript/codex/app-server.ts";
 
 /** Persists store updates off the feed path, one write at a time. Waiting batches join, in order, so none is lost. */
-export class IdentityHintWriter<Update = IdentityUpdate> {
+export class IdentityHintWriter<Update = IdentityUpdate | IdentityDecision> {
   readonly #rewrite: (updates: readonly Update[]) => Promise<void>;
   readonly #onDiagnostic: (message: string, error?: unknown) => void;
   #writing: Promise<void> | undefined;
@@ -33,6 +34,10 @@ export class IdentityHintWriter<Update = IdentityUpdate> {
   ) {
     this.#rewrite = rewrite;
     this.#onDiagnostic = onDiagnostic;
+  }
+
+  public get busy(): boolean {
+    return this.#writing !== undefined;
   }
 
   public write(updates: readonly Update[]): void {

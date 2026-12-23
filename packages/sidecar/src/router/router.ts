@@ -95,6 +95,7 @@ export type MessageRouterOptions = Readonly<{
   readUsageSnapshot?: () => UsageSnapshot;
   readFleetHealth?: () => Promise<FleetHealthSnapshotMessage["readings"]>;
   readReviewCredentials?: () => NonNullable<FleetHealthSnapshotMessage["reviewCredentials"]>;
+  readGatewayKeyFailures?: () => FleetHealthSnapshotMessage["gatewayKeyFailures"];
   readLaneCredentials?: () => NonNullable<FleetHealthSnapshotMessage["laneCredentials"]>;
   monotonicNow?: (() => number) | undefined;
 }>;
@@ -533,9 +534,11 @@ export class MessageRouter {
         const readings = await this.options.readFleetHealth();
         const laneCredentials = this.options.readLaneCredentials?.();
         const reviewCredentials = this.options.readReviewCredentials?.();
+        const gatewayKeyFailures = this.options.readGatewayKeyFailures?.();
         reply = { type: "fleet.health.snapshot", requestId: parseResult.data.requestId, version: "1", readings,
           ...(laneCredentials === undefined ? {} : { laneCredentials }),
-          ...(reviewCredentials === undefined ? {} : { reviewCredentials }) };
+          ...(reviewCredentials === undefined ? {} : { reviewCredentials }),
+          ...(gatewayKeyFailures === undefined ? {} : { gatewayKeyFailures }) };
       } catch {
         reply = { type: "error", requestId, code: "internal", message: "Fleet Health unavailable" };
       }

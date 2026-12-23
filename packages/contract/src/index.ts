@@ -104,6 +104,10 @@ export {
   groupFleetAgents,
   isReadyWithoutSession,
   isRunningWithoutSession,
+  isStartingAgentStuck,
+  isSetupCheckAgentName,
+  setupCheckAgentNamePrefix,
+  startingStuckThresholdSeconds,
   realAgentName,
 } from "./fleet/agent-grouping.ts";
 export { sameLaunchSeat, type LaunchSeat } from "./fleet/launch-seat.ts";

@@ -42,13 +42,14 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
 - [ ] 5.6 The operator's personal skills, programs and rules move into the host profile (CAI-6625)
 - [x] 5.7 A fix list for a lane goes out through one command that adds the approved lines (CAI-6629) (merged: agent-config #683)
 - [x] 5.8 The hourly sync installs Codex's hooks, skills and helpers on every machine, or reports red (CAI-5842)
-- [ ] 5.9 A failed hourly sync on Windows or WSL tells the director and shows as failed, instead of result 0 and an ask to the operator (CAI-6648)
+- [x] 5.9 A failed hourly sync on Windows or WSL tells the director and shows as failed, instead of result 0 and an ask to the operator (CAI-6648) (merged: agent-config #713)
 - [x] 5.10 Claude hooks on native Windows start node directly, so one hook start costs 2 processes instead of about 15 (CAI-5420) (merged: agent-config #709)
 - [x] 5.11 Native Windows no longer registers two Claude hooks that do nothing there: the Herdr state feed and kill-guard's session start (CAI-6710) (merged: agent-config #706)
 - [x] 5.12 A hook that sends two telemetry events reads the key file and the repository once, not twice (CAI-6711) (merged: agent-config #707)
 - [x] 5.13 A guard in Codex answers and ends before its telemetry is sent, so a refusal is not lost when time runs out (CAI-6709) (merged: agent-config #708). A guard that fails now blocks the command (CAI-4231, listed under 2.4)
 - [x] 5.14 The Claude status line on native Windows starts node directly (CAI-6712) (merged: agent-config #710)
-- [ ] 5.15 The local telemetry log stays under a size limit instead of growing without end (CAI-6716)
+- [x] 5.15 The local telemetry log stays under a size limit instead of growing without end (CAI-6716) (merged: agent-config #712)
+- [x] 5.16 The reminder to write a handoff ends once the session has written it, also on the machine that holds the corpus (CAI-6687) (merged: agent-config #715)
 
 ## Keel
 
@@ -86,7 +87,8 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
     { "task": "5.12", "ticket": "CAI-6711", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.13", "ticket": "CAI-6709", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.14", "ticket": "CAI-6712", "noPr": null, "dependsOn": ["5.10"], "complexity": "standard", "gate": "none" },
-    { "task": "5.15", "ticket": "CAI-6716", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" }
+    { "task": "5.15", "ticket": "CAI-6716", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
+    { "task": "5.16", "ticket": "CAI-6687", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" }
   ]
 }
 ```

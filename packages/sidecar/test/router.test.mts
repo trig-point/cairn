@@ -2765,6 +2765,7 @@ void test("Fleet Health separates failed corpus and member feed readings on the 
   let failHealth = false;
   const router = new MessageRouter({ dispositions: controller.createDispositionTable(), nodeIdDefault: "test-host",
     readFleetHealth: () => failHealth ? Promise.reject(new Error("private diagnostic")) : readFleetHealth(),
+    readGatewayKeyFailures: () => [{ nodeId: "test-host", balancer: "codex", reason: "key-left", removedNodeIds: ["test-member"], withoutKeyNodeIds: [] }],
     readReviewCredentials: () => fleetReviewCredentials(["test-member"], () => ({
       receivedAt: 100, readings: [{ seat: "sonnet", platform: "process-containment-unavailable",
         login: "unknown", version: "unknown", policy: "unknown", ageMs: 0 }],
@@ -2795,6 +2796,7 @@ void test("Fleet Health separates failed corpus and member feed readings on the 
     const reply = parseServerMessage(JSON.parse(operator.sentFrames[0]!));
     assert.equal(reply.type, "fleet.health.snapshot");
     assert.equal(reply.requestId, "health-request");
+    assert.deepEqual(reply.gatewayKeyFailures, [{ nodeId: "test-host", balancer: "codex", reason: "key-left", removedNodeIds: ["test-member"], withoutKeyNodeIds: [] }]);
     assert.deepEqual(reply.reviewCredentials, [{ nodeId: "test-member", seat: "sonnet",
       platform: "process-containment-unavailable", login: "unknown", version: "unknown", policy: "unknown",
       ageMs: 10, expiresInMs: 89_990, providerAcceptance: "unverified", requiredAuthMode: "claude-first-party" }]);

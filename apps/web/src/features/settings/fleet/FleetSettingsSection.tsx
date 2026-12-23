@@ -2,6 +2,7 @@ import { createContext, useContext, useRef, useState } from "react";
 
 import { PinnedMarker } from "../../../shared/components/PinnedMarker.tsx";
 import { DriftMarker } from "../../../shared/components/DriftMarker.tsx";
+import { DOWNLOAD_MISSING, UpdateCairn } from "../../../shared/components/UpdateCairn.tsx";
 import type { SaveMachineName } from "../../../shared/fleet/model.ts";
 import type { HarnessView } from "../../../shared/fleet/harness.ts";
 import {
@@ -360,9 +361,11 @@ function MachineScope({ view, machine }: MachineScopeProps): React.JSX.Element {
             : <span className="text-step--1 text-ink-2">{pinnedCountLabel(machine.pins.length)}</span>}
           {labels.map((label) => <StateLabel key={label} text={label} />)}
           {machine.harness.drifted ? <DriftMarker summary={machine.harness.summary} /> : null}
+          {machine.update === null ? null : <UpdateCairn commands={machine.update} />}
         </div>
         <ResetMachine machine={machine} view={view} />
       </div>
+      {machine.update === null ? null : <p className="m-0 text-step--1 text-ink-3">{DOWNLOAD_MISSING}</p>}
       {rows.length === 0
         ? <p className="m-0 text-step--1 text-ink-3">No settings</p>
         : (

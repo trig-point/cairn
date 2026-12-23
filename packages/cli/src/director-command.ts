@@ -8,7 +8,7 @@ import {
 import { admissionClock } from "./admission-probe.ts";
 import { readBody } from "./body-file.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
-import { loadLanePlaneEndpoint, openPlaneConnection, PlaneConnectionError } from "@cairn/host-service/plane-client";
+import { CALLER_PANE_REFUSALS, callerPane, loadLanePlaneEndpoint, openPlaneConnection, PlaneConnectionError } from "@cairn/host-service/plane-client";
 
 export const DIRECTOR_USAGE = [
   "  cairn director post --kind <decision|blocked|named-result> --body-file <json> [--id <uuid>]",
@@ -17,7 +17,8 @@ export const DIRECTOR_USAGE = [
   "  cairn director escalate <id>",
   "  cairn director status --body-file <json>",
   "  cairn director status --read",
-  "  Set HERDR_PANE_ID. Retry an unconfirmed post with its --id.",
+  "  Run it in the session's own Herdr pane; a Claude background session is refused.",
+  "  Retry an unconfirmed post with its --id.",
   "  Exit 2 invalid, 3 not configured, 4 host unreachable, 5 refused, 6 not found.",
 ].join("\n");
 
@@ -156,9 +157,9 @@ export async function runDirectorCommand(args: readonly string[], io: DirectorIo
       if (error instanceof DirectorError) throw error;
       throw new DirectorError("invalid", "See cairn director --help");
     });
-    const paneId = io.environment.HERDR_PANE_ID?.trim();
-    if (!paneId) throw new DirectorError("invalid", "Set HERDR_PANE_ID");
-    const parsed = directorInboxRequestSchema.safeParse({ type: "director.inbox.request", requestId: randomUUID(), paneId, operation });
+    const caller = callerPane(io.environment);
+    if ("refusal" in caller) throw new DirectorError("invalid", CALLER_PANE_REFUSALS[caller.refusal], caller.refusal);
+    const parsed = directorInboxRequestSchema.safeParse({ type: "director.inbox.request", requestId: randomUUID(), paneId: caller.paneId, operation });
     if (!parsed.success) throw new DirectorError("invalid", "Check the pane ID and entry UUID");
     if (operation.action === "post") id = operation.id;
     output = { ok: true, result: await contactHost(parsed.data, io) };

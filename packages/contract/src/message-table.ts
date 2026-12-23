@@ -14,6 +14,8 @@ import { TERMINAL_ID_PATTERN } from "./fleet/terminal-id.ts";
 // reason the epoch began, plus the frame-too-large resync reason.
 import { AGENT_EFFORT_LEVELS, UNRECORDED_LAUNCH_VALUE } from "./agent-effort.ts";
 import { SUPPORTED_AGENT_KINDS, type SupportedAgentKind } from "./agent-kinds.ts";
+import { MODEL_BALANCER_IDS } from "./model-balancer-ids.ts";
+import { GATEWAY_KEY_FAILURE_REASONS } from "./fleet/gateway-keys.ts";
 import { AGENT_REPORT_MODEL_PATTERN, MAX_AGENT_REPORT_DIAGNOSTIC_COUNT, RECORD_UNKNOWN_REASONS } from "./agent-report-values.ts";
 import { AGENT_PERMISSION_MODES, LAUNCH_ROUTE_LABEL_PATTERN, RESUME_SESSION_ID_PATTERN } from "./fleet/launch-route.ts";
 import { AGENT_RESTART_OUTCOMES, DROPPED_FLAG_PATTERN } from "./agent-restart.ts";
@@ -1004,6 +1006,21 @@ export const wireMessageTable = {
       readings: { kind: "array", items: fleetHealthReading, minItems: 1 },
       laneCredentials: { kind: "array", optional: true, items: laneCredentialReading },
       reviewCredentials: { kind: "array", optional: true, items: reviewCredentialReading },
+      // Empty means that no failure has lasted two minutes; absent means nothing was checked.
+      gatewayKeyFailures: {
+        kind: "array",
+        optional: true,
+        items: {
+          kind: "object",
+          fields: {
+            nodeId: nodeIdField,
+            balancer: { kind: "enum", values: MODEL_BALANCER_IDS },
+            reason: { kind: "enum", values: GATEWAY_KEY_FAILURE_REASONS },
+            removedNodeIds: { kind: "array", items: nodeIdField },
+            withoutKeyNodeIds: { kind: "array", items: nodeIdField },
+          },
+        },
+      },
       agentReportDiagnostics: {
         kind: "array",
         optional: true,
@@ -1310,6 +1327,10 @@ export const wireMessageTable = {
             reviewAnswers: reviewAnswersField, command: askCommandField, githubRepo: postedRepositoryField,
             run: { kind: "object", optional: true, fields: askRunFields },
             reviewReceipt: { kind: "enum", optional: true, values: ["pending", "saved", "unavailable", "already-approved"] },
+            /** An agent stuck while starting; the sidecar owns the ask and the operator answers in the terminal. */
+            startup: { kind: "object", optional: true, fields: {
+              nodeId: nonEmptyStringField, agentId: nonEmptyStringField, occurrenceId: nonEmptyStringField,
+            } },
             ...askDeliveryFields,
             directorDelivery: { kind: "object", optional: true, fields: {
               ...askDeliveryFields, machine: { ...nonEmptyStringField, optional: true },
