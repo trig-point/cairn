@@ -14,7 +14,7 @@ import { windowsPaneShell } from "./actions/executor.ts";
 export type RestartReason =
   | "restarting" | "waiting" | "no pane" | "folder gone" | "another folder" | "another session"
   | "held by two panes" | "no name or settings recorded" | "bypass not allowed" | "no login route"
-  | "pinned profile" | "started but not seen" | "not supported yet";
+  | "pinned profile" | "started but not seen" | "not supported yet" | "no saved conversation" | "start refused";
 
 /** One agent that was running and is not back. */
 export type RestartEntry = Readonly<{ cairnAgentId: string; paneId: string | undefined; reason: RestartReason }>;
@@ -44,11 +44,18 @@ const STARTS_AT_ONCE = 4;
 const FIRST_PAUSE_MS = 2_000;
 const LONGEST_PAUSE_MS = 60_000;
 
-const FINAL_REFUSALS: ReadonlyMap<UplinkRefusalCode, RestartReason> = new Map([
+/** Refusals that pass by themselves: Herdr slow or busy, the host or gateway not up, a moved fence or pane. */
+const PASSING_REFUSALS: ReadonlySet<UplinkRefusalCode> = new Set([
+  "busy", "not-connected", "stale-fence", "stale-daemon-generation", "stale-leg", "budget-expired", "cancelled",
+  "transport-failed", "daemon-refused", "gateway-unreachable", "source-held", "not-authorized", "internal",
+]);
+const FINAL_REASONS: ReadonlyMap<UplinkRefusalCode, RestartReason> = new Map([
   ["bypass-not-allowed", "bypass not allowed"],
   ["profile-unverified", "pinned profile"],
   ["claude-signed-out", "no login route"],
   ["claude-never-opened", "no login route"],
+  ["session-not-found", "no saved conversation"],
+  ["session-live", "another session"],
 ]);
 
 /** What this connection of Herdr has done about one record, in the terminal it was done in. */
@@ -284,11 +291,14 @@ export class RestartSweep {
   }
 
   private async refused(cairnAgentId: string, terminalId: string, error: unknown): Promise<Attempt> {
-    this.options.log("restart sweep: start not confirmed", error);
+    // A pause already running has logged its cause.
+    if (!this.pauses.has(cairnAgentId)) this.options.log("restart sweep: start not confirmed", error);
     // Anything that may have reached the pane is looked at, never started again.
     if (!(error instanceof LocalResumeRefusal) || !error.unwritten) return { terminalId, phase: "started" };
-    const final = error.routeMissing ? "no login route" : FINAL_REFUSALS.get(error.code);
-    if (final !== undefined) return { terminalId, phase: "refused", reason: final };
+    if (error.routeMissing || !PASSING_REFUSALS.has(error.code)) {
+      const reason = error.routeMissing ? "no login route" : FINAL_REASONS.get(error.code) ?? "start refused";
+      return { terminalId, phase: "refused", reason };
+    }
     await this.markTried(cairnAgentId, undefined);
     return this.pause(cairnAgentId, terminalId);
   }

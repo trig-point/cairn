@@ -308,3 +308,19 @@ void test("nothing runs while Herdr may still restore agents itself", async (t) 
   await upgrading.list([pane(1)]);
   assert.deepEqual(upgrading.state.started, []);
 });
+
+void test("a refusal that will not pass by itself is named once and not tried again", async (t) => {
+  for (const [code, reason] of [
+    ["session-not-found", "no saved conversation"],
+    ["session-live", "another session"],
+    ["name-taken", "start refused"],
+  ] as const) {
+    const made = await rig(t, [record(1)]);
+    made.state.answer = refusal(code);
+    await made.list([pane(1)]);
+    made.state.now += 600_000;
+    await made.list([pane(1)]);
+    assert.deepEqual(made.reasons(), [reason]);
+    assert.equal(made.state.started.length, 1);
+  }
+});
