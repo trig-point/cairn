@@ -91,13 +91,15 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5, 4.6
 - [x] 4.8e Start one onboarding lane from the host, with the fixed brief
   Landed in #306, merged as `5ac741c05`.
   An operator-only route starts a managed lane that carries the claim from 4.8f and the expected repository from 4.8c, and delivers the brief that the pilot ended with. Tests: one start delivers the brief once; a second one is refused; each refusal starts nothing.
-- [ ] 4.8 Onboard a repository from the page
+- [x] 4.8 Onboard a repository from the page (merged: #356)
   Onboard on a repository without a map starts a lane that drafts the map and opens a pull request in that repository; the list shows the onboarding step and the pull request link until it merges, and says so and offers Onboard again if it closes unmerged. Starts lanes and writes to other repositories, so the approach gate runs before the lane starts. Tests: Onboard starts one lane and marks the repository onboarding; the pull request link appears once the lane opens it; a closed unmerged pull request offers Onboard again; a second Onboard while one runs is refused. The approach was approved on Dec 22 with requirements: the start uses managed placement, the machine checks that the folder holds the chosen repository before anything starts, the host keeps a claim so that no second lane starts, and the pull request on GitHub shows the progress. After 4.8b the host work gets its own rows here, one pull request each: the status and the pull request lookup, the repository check at the start, and the start with its brief. This row is then the page.
 - [x] 4.9 Add a layout setting per repository
   Landed in #249, merged as `5b4eca33e`. Force is ELK's stress layout with its overlap pass, not the fCoSE that the research named: it needs no new library.
   Each repository has one layout setting, Layered or Force, default Layered, applied to each section of its programs and parts levels, or to the whole level when it is one screen; switching keeps the same boxes, groups and connections. Tests: the setting is kept per repository; Force lays out the same boxes and connections.
 - [ ] 4.10 The director onboards a repository with an MCP tool
   The same fields as the page's dialog, and the check that Tracked work task 6.26 builds (CAI-6660). Low need: placed, not started. Tests: the director starts one lane; a second start while one runs is refused; an orchestrator and a lane are refused and nothing starts.
+- [ ] 4.11 The repository list asks nothing while it is hidden, and keeps the keyboard focus after a late release
+  Follow-up of 4.8. Start it with the next change to `RepositoryList.tsx`, or when the timing case of "Allow a new start" turns red without a cause. Tests: a narrowed window sends no list request while the clock moves on; the focus lands on the list's heading when the button goes away late.
 
 ## Keel
 
@@ -136,7 +138,8 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5, 4.6
     { "task": "4.8e", "ticket": "CAI-6565", "noPr": null, "dependsOn": ["4.8c", "4.8d", "4.8f"], "complexity": "judgment", "gate": "none" },
     { "task": "4.8", "ticket": "CAI-6419", "noPr": null, "dependsOn": ["4.7", "4.8b", "4.8e"], "complexity": "judgment", "gate": "none" },
     { "task": "4.9", "ticket": "CAI-6420", "noPr": null, "dependsOn": ["4.7"], "complexity": "standard", "gate": "none" },
-    { "task": "4.10", "ticket": "CAI-6664", "noPr": null, "dependsOn": ["4.8"], "complexity": "standard", "gate": "none" }
+    { "task": "4.10", "ticket": "CAI-6664", "noPr": null, "dependsOn": ["4.8"], "complexity": "standard", "gate": "none" },
+    { "task": "4.11", "ticket": "CAI-6679", "noPr": null, "dependsOn": ["4.8"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
