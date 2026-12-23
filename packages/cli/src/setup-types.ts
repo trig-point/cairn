@@ -35,6 +35,8 @@ export function setupCommandName(platform: NodeJS.Platform, bootstrap?: boolean,
   return bootstrap ? (platform === "win32" ? "install.ps1" : "install.sh") : direct;
 }
 export class HostLauncherUpdateFailed extends SetupStepFailed {}
+/** The install is in place but agents were left out, so the step's read-back cannot clear it. */
+export class HerdrResumeIncomplete extends SetupStepFailed {}
 
 // These types already carry public diagnostics; arbitrary exceptions may contain credentials.
 export function publicSetupFailureReason(error: unknown, fallback: string): string {

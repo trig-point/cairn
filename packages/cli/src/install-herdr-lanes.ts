@@ -38,6 +38,13 @@ export function herdrResumeLines(issues: readonly HerdrResumeIssue[] | undefined
   });
 }
 
+/** The agents the person has to resume by hand; a defaulted resume is already running. */
+export function herdrManualResume(issues: readonly HerdrResumeIssue[] | undefined): string | undefined {
+  const count = (issues ?? []).filter(issue => issue.status === "unconfirmed").length;
+  if (count === 0) return;
+  return count === 1 ? "1 agent needs a manual resume." : `${String(count)} agents need a manual resume.`;
+}
+
 /** The one refusal, shared by host and member, that a plan stopping or replacing Herdr gets without consent. */
 function herdrConsentOutcome(cause: HerdrChangeCause, changedFields?: readonly string[]): HerdrConsentRefusal {
   return { status: "refused", reasonCode: herdrConsentCode(cause), reason: herdrConsentReason(cause, changedFields) };

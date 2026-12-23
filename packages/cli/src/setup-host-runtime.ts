@@ -17,13 +17,13 @@ import { runModelGatewayLoginCommand } from "./commands.ts";
 import { checkSetupGateway, setupGatewayTools, type SetupDockerContext } from "./setup-gateway-runtime.ts";
 import { gatewaySignInCompletionCheck } from "./setup-gateway.ts";
 import { prepareHostInstallConfig, runInstall } from "./install.ts";
-import { herdrResumeLines } from "./install-herdr-lanes.ts";
+import { herdrManualResume, herdrResumeLines } from "./install-herdr-lanes.ts";
 import type { HostInstallContext, HostInstallRequest } from "./install-types.ts";
 import type { InstallRecord } from "./host-install-record.ts";
 import { setupHostnames, type SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupCheck } from "./setup-runner.ts";
 import type { SetupHostRuntime, HostReachabilityCheck } from "./setup-host-types.ts";
-import { publicSetupFailureReason, setupCommandName, setupInstallFailure } from "./setup-types.ts";
+import { HerdrResumeIncomplete, publicSetupFailureReason, setupCommandName, setupInstallFailure } from "./setup-types.ts";
 import { bindInstallProgress, installWait, timeInstallOperation } from "./install-progress.ts";
 import { createSetupCommandRunner, createSetupCliResolver } from "./setup-command-runner.ts";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
@@ -261,6 +261,8 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
       herdrResumeLines(outcome.herdrResume).forEach(printInstall);
       if (local && written) proof = gatewaySignInCompletionCheck({ exitCode: 0, lines: completions });
       signal.throwIfAborted();
+      const manual = herdrManualResume(outcome.herdrResume);
+      if (manual !== undefined) throw new HerdrResumeIncomplete(written ? manual : `${outcome.status === "refused" ? outcome.reason : "Host install failed."} ${manual}`);
       if (!written) throw setupInstallFailure(outcome, setupCommandName(context.platform, context.deferLauncher));
   };
   return {

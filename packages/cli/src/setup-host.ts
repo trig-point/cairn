@@ -3,6 +3,8 @@ import { posix, win32 } from "node:path";
 import type { HostInstallRequest } from "./install-types.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
+import { SETUP_RESTART_STEP_CEILING_MS } from "./setup-restart-ceiling.ts";
+import { HERDR_RESTORE_CEILING_MILLISECONDS } from "./member-herdr-restore.ts";
 import { createSetupHostRuntime, HOST_NAME_WAIT_MILLISECONDS } from "./setup-host-runtime.ts";
 import { SetupStepFailed, setupCommandName } from "./setup-types.ts";
 import type { SetupRuntimeChoice } from "./setup-gateway-runtime.ts";
@@ -83,13 +85,14 @@ function hostStepParts(options: SetupHostStepOptions) {
     ...setupHostRequest(context.answers, options.withoutCloudflare === true ? undefined : await options.hostInstallArguments(signal)),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}),
   });
-  return { runtime, terminal, applies, request, timing: options.timing };
+  return { runtime, terminal, applies, request, timing: options.timing,
+    ceiling: options.restartHerdr === true ? { actionCeilingMs: () => SETUP_RESTART_STEP_CEILING_MS } : {} };
 }
 
 function hostInstallStep(id: string, parts: ReturnType<typeof hostStepParts>): SetupStep<SetupAnswers> {
-  const { runtime, terminal, applies, request, timing } = parts;
+  const { runtime, terminal, applies, request, timing, ceiling } = parts;
   return {
-    id, applies,
+    id, applies, ...ceiling,
     check: async (context, signal) => {
       const phases = timing === undefined ? undefined : installPhases(`setup ${id}:`, timing);
       return runtime(context).check(await request(context, signal), signal, phases);
@@ -141,7 +144,7 @@ export function setupHostSteps(options: SetupHostStepOptions & { printJoin: (ans
   // Reachability alone cannot prove repair publication and host installation finished.
   const repairFailures = new WeakMap<SetupContext<SetupAnswers>, Error>();
   return [hostInstallStep("host-install", parts), hostInstallStep("host-connect", parts), {
-    id: "host-reachability", applies, actionCeilingMs: () => HOST_NAME_WAIT_MILLISECONDS + 300_000,
+    id: "host-reachability", applies, actionCeilingMs: () => HOST_NAME_WAIT_MILLISECONDS + 300_000 + (options.restartHerdr === true ? HERDR_RESTORE_CEILING_MILLISECONDS : 0),
     check: async (context, signal) => {
       const failure = repairFailures.get(context);
       if (failure !== undefined) throw failure;
@@ -172,7 +175,7 @@ export function setupHostSteps(options: SetupHostStepOptions & { printJoin: (ans
       await handoffs.human("Wait for the host tunnel to connect.", () => host.reachable(context.answers, selected, signal));
     },
   }, {
-    id: "host-gateway", applies: (context) => applies(context) && context.answers.destination.modelGatewayMachine !== null,
+    id: "host-gateway", ...parts.ceiling, applies: (context) => applies(context) && context.answers.destination.modelGatewayMachine !== null,
     check: async (context, signal) => {
       const host = runtime(context);
       const selected = await request(context, signal);

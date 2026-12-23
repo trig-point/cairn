@@ -525,15 +525,25 @@ await test("member approval timeout tells the operator which command to rerun", 
   }
 });
 
-await test("member setup prints coded Herdr resume issues", options, async () => {
+await test("member setup prints coded Herdr resume issues and fails with the number left out", options, async () => {
   const input = runtimeFixture();
   const lines: string[] = [];
   input.runtime.install = () => Promise.resolve({ status: "written", configPath: "config.json", role: "member", nodeId: answers.nodeId,
     herdrResume: [{ status: "unconfirmed", paneId: "w1:p1", name: "worker", reason: "Restored shell unconfirmed" }] });
   const install = setupMemberSteps({ print: line => lines.push(line), interactive: false, restartHerdr: true,
     runtime: () => input.runtime }).find(step => step.id === "member-install")!;
-  await install.action(input.context, handoffs(), signal());
+  await assert.rejects(install.action(input.context, handoffs(), signal()), { name: "Error", message: "1 agent needs a manual resume." });
   assert.deepEqual(lines, ["herdr-resume-unconfirmed (w1:p1): worker: Restored shell unconfirmed"]);
+  assert.equal(install.actionCeilingMs?.(input.context), 900_000);
+});
+
+await test("gateway sign-in step fails when its install left agents out", options, async () => {
+  const input = runtimeFixture();
+  const gateway = createSetupGatewaySignIn<SetupAnswers>({ print: () => undefined, interactive: true, applies: () => true,
+    check: () => Promise.resolve({ state: "absent" } as const),
+    install: () => Promise.resolve({ status: "written", configPath: "config.json", role: "member", nodeId: answers.nodeId,
+      herdrResume: [{ status: "unconfirmed", paneId: "w1:p1", name: "worker", reason: "Restored shell unconfirmed" }] }) });
+  await assert.rejects(gateway.step.action(input.context, handoffs(), signal()), { message: "1 agent needs a manual resume." });
 });
 
 await test("gateway sign-in refusal names the command that accepts restart consent", options, async () => {

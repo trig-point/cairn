@@ -52,8 +52,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/install-herdr-consent.test.mts": {
-    "count": 14,
-    "reason": "measured when this guard was added; not reduced yet"
+    "count": 19,
+    "reason": "14 measured when this guard was added; the CAI-6477 slow-restore case adds a real spawn relay"
   },
   "packages/cli/test/install-host-release-link.test.mts": {
     "count": 7,

@@ -12,7 +12,7 @@ import { printBrowserAddress, type DashboardBrowser } from "./dashboard-browser.
 import { installPhases } from "./install-progress.ts";
 import { outsideCommandDeadlineFailure, outsideCommandLogReason, withOutsideCommandLog, withOutsideCommandStep } from "./outside-command.ts";
 
-import { HostLauncherUpdateFailed, SetupCancelled, publicSetupFailureReason, type SetupCheck } from "./setup-types.ts";
+import { HostLauncherUpdateFailed, HerdrResumeIncomplete, SetupCancelled, publicSetupFailureReason, type SetupCheck } from "./setup-types.ts";
 export type { SetupCheck } from "./setup-types.ts";
 export interface SetupContext<Answers = unknown> {
   readonly answers: Answers;
@@ -161,7 +161,7 @@ async function runSteps<Answers>(steps: readonly SetupStep<Answers>[], context: 
     observation = undefined;
     if (controller.signal.aborted) return { exitCode: 130, stepId: step.id, check: reading, reason: "Setup cancelled." };
     if (pending.size > 0) { const reason = publicSetupFailureReason(failure, "Step is still running."); return { exitCode: 1, stepId: step.id, check: { state: "unknown", reason }, reason }; }
-    if (failure instanceof HostLauncherUpdateFailed) {
+    if (failure instanceof HostLauncherUpdateFailed || failure instanceof HerdrResumeIncomplete) {
       const reason = publicSetupFailureReason(failure, "Cannot update the Cairn launcher.");
       return { exitCode: 1, stepId: step.id, check: { state: "unknown", reason }, reason };
     }

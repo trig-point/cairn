@@ -589,6 +589,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       site, variables: plannedHerdrUserVariables(plans, context.platform), registry: context.userEnvironment, print: context.print ?? (() => undefined) }));
     await markInstallReceipt(site, "end");
     step = "readiness";
+    await restoreHerdr?.restored();
     let readiness = await finishHostReadiness(request, context, paths, manager, config, plans, record, configPlan.tunnelText);
     readiness = await linked.settle(readiness, (link) => servedRevisionProblem(config, link, context.servedRevision),
       (reason) => ({ status: "refused", reason, ...notificationRetryOutcome(record, paths.recordPath) }));

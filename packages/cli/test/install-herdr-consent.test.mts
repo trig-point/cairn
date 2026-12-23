@@ -14,7 +14,7 @@ import { privateTempDirectory } from "../../../test-support/private-directory.mt
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import type { InstallContext } from "./support/isolated-install-commands.mts";
 import { prepareHostFixture, treeBytes } from "./host-install-fixture.mts";
-import { memberFixture, memberRequest } from "./member-install-fixture.mts";
+import { memberFixture, memberRequest, SteppedAdmissionClock } from "./member-install-fixture.mts";
 import { windowsMember } from "./support/windows-member-fixture.mts";
 import type { InstallOutcome } from "../src/install-shared-types.ts";
 import type { HostInstallRequest } from "../src/install-host.ts";
@@ -287,9 +287,10 @@ void test("a managed host resumes after readiness and prints manual recovery onl
     assert.equal(attempts.length, 1);
     const failure = installCommandResult(failed);
     assert.equal(failure.exitCode, 1);
-    assert.deepEqual(failure.stderr.trimEnd().split("\n").slice(-2), [
+    assert.deepEqual(failure.stderr.trimEnd().split("\n").slice(-3), [
       "herdr-resume-unconfirmed (w1:p1): worker: Host services did not start",
       "herdr-resume-unconfirmed (w1:p2): other: Host services did not start",
+      "2 agents need a manual resume.",
     ]);
     const cwdArgument = /^[\w@%+=:,./\\-]+$/u.test(agent.cwd) ? agent.cwd : `'${agent.cwd.replaceAll("'", "''")}'`;
     assert.deepEqual(fixture.output.filter(line => line.startsWith("cairn lane resume ")), [
@@ -475,4 +476,72 @@ void test("a disabled, stopped member Herdr with no pending restart is started, 
   written(await runMemberInstall({ role: "member", overwrite: false }, windows.context));
   assert.deepEqual(windows.scheduler.operations.slice(calls), ["start cairn.herdr"]);
   assert.equal(windows.scheduler.disabled.has("cairn.herdr") || windows.scheduler.stopped.has("cairn.herdr"), false);
+}));
+
+async function resumeRelay(connector: NonNullable<ReturnType<typeof parseExistingConfig>["connector"]>, resumed: (name: string) => void) {
+  await mkdir(connector.paths.stateRoot, { mode: 0o700, recursive: true });
+  const key = await loadSpawnRelayKey(connector.uplink.credentialPath, connector.paths.stateRoot);
+  const listener = await startSpawnRelayListener({ socketPath: resolveSpawnRelaySocketPath(connector.paths.stateRoot), key,
+    relay: () => assert.fail("Unexpected spawn"), privateWindowsPipe: {}, resumeReady: () => true,
+    resumeInPane: target => { resumed(target.name); return Promise.resolve(); } });
+  return async () => { await listener.close(); key.fill(0); };
+}
+
+/** A flagged host upgrade with two attached agents, whose restarted Herdr answers nothing for `restoreMilliseconds` on the test clock. */
+async function upgradeSlowRestore(fixture: HostFixture, restoreMilliseconds: number) {
+  await installGatewayHost(fixture);
+  const paths = resolveHostInstallPaths(fixture.context.environment, request.nodeId);
+  const connector = parseExistingConfig(await readFile(paths.configPath, "utf8"), paths.configPath).connector!;
+  await mkdir(paths.herdr, { recursive: true });
+  const agents = ["worker", "other"].map((name, index) => ({ name, agent: "claude", pane_id: `w1:p${String(index + 1)}`, workspace_id: "w1",
+    terminal_id: `before-${name}`, cwd: paths.home, agent_status: "idle",
+    agent_session: { ...claudeSession, value: `${String(index + 1).repeat(8)}-1111-4111-8111-111111111111` } }));
+  const clock = new SteppedAdmissionClock();
+  let bootedAt: number | undefined;
+  let readinessAt: number | undefined;
+  const resumed: string[] = [];
+  fixture.launchctl.control.afterBootstrap = name => { if (name === fixture.herdr) bootedAt = clock.now(); return Promise.resolve(); };
+  // A Herdr that never answers is left before the relay, so only a finite restore starts one.
+  const relay = Number.isFinite(restoreMilliseconds) ? await resumeRelay(connector, target => resumed.push(target)) : undefined;
+  try {
+    await editRecord(fixture.recordPath, record => { record.pendingRestarts.push(fixture.herdr); });
+    const outcome = await runInstall({ ...rerun, restartHerdr: true }, { ...fixture.context, host: { ...fixture.context.host, clock,
+      readiness: () => { readinessAt = clock.now(); return Promise.resolve({ ready: true }); },
+      herdrRead: (method, paneId) => {
+        if (bootedAt !== undefined && clock.now() - bootedAt < restoreMilliseconds) return Promise.reject(new Error("agent.list timed out"));
+        if (method === "agent.list") return Promise.resolve({ type: "agent_list", agents: bootedAt === undefined ? agents : [] });
+        if (method === "pane.list") return Promise.resolve({ type: "pane_list", panes: agents });
+        if (method === "pane.process_info") return Promise.resolve({});
+        const agent = agents.find(candidate => candidate.pane_id === paneId)!;
+        return Promise.resolve({ pane: { ...agent, agent: null, terminal_id: `after-${agent.name}` } });
+      } } });
+    assert.ok(bootedAt !== undefined && readinessAt !== undefined);
+    return { outcome, agents, resumed, readinessWait: readinessAt - bootedAt };
+  } finally { await relay?.(); }
+}
+
+void test("CAI-6477: a host Herdr that answers agent.list only after 30 seconds resumes every agent", () => hostSandbox(async fixture => {
+  const { outcome, resumed, readinessWait } = await upgradeSlowRestore(fixture, 30_000);
+  written(outcome);
+  assert.deepEqual(resumed.sort(), ["other", "worker"]);
+  assert.ok(readinessWait >= 30_000, "host readiness starts after the restore");
+  assert.equal(installCommandResult(outcome).exitCode, 0);
+}));
+
+void test("CAI-6477: a host Herdr that never answers exits non-zero and prints a resume line for each pane", () => hostSandbox(async fixture => {
+  const { outcome, agents, resumed, readinessWait } = await upgradeSlowRestore(fixture, Number.POSITIVE_INFINITY);
+  written(outcome);
+  assert.deepEqual(resumed, []);
+  assert.equal(readinessWait, 300_000);
+  const command = installCommandResult(outcome);
+  assert.equal(command.exitCode, 5);
+  assert.deepEqual(command.stderr.trimEnd().split("\n"), [
+    ...agents.map(agent => `herdr-resume-unconfirmed (${agent.pane_id}): ${agent.name}: Herdr did not finish restoring in 300 s (agent.list timed out)`),
+    "2 agents need a manual resume.",
+  ]);
+  for (const agent of agents) {
+    assert.ok(fixture.output.includes(`herdr pane get ${agent.pane_id}`));
+    const line = fixture.output.find(printed => printed.startsWith(`cairn lane resume ${agent.name} `));
+    assert.match(line ?? "", new RegExp(`--kind claude --pane ${agent.pane_id} --terminal '<terminal ID>' --cwd .+ --session ${agent.agent_session.value}$`, "u"));
+  }
 }));
