@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { providerModeChangeSchema, requestProviderModes, type ProviderModeChange } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
+import type { UsageReader } from "../../transport/index.ts";
+import { ProviderAccounts, usageStatusText, useUsageReading } from "../../usage/index.tsx";
 import { RELOAD_BEFORE_SAVING, SAVE_UNCONFIRMED, saveOutcome } from "../saveOutcome.ts";
 
 const queryKey = ["settings", "providers"] as const;
@@ -12,7 +14,12 @@ const providerNames: Record<ProviderModeChange["provider"], string> = {
 };
 const saveOutcomes = { refused: "Provider settings not saved", unconfirmed: "Provider settings save unconfirmed" };
 
-export function ProviderSettingsSection({ accessToken }: { readonly accessToken: string | undefined }): React.JSX.Element {
+export function ProviderSettingsSection({ accessToken, usage, fleetLive }: {
+  readonly accessToken: string | undefined;
+  readonly usage: UsageReader | undefined;
+  readonly fleetLive: boolean;
+}): React.JSX.Element {
+  const reading = useUsageReading(usage);
   const queryClient = useQueryClient();
   const modes = useQuery({
     queryKey,
@@ -46,6 +53,8 @@ export function ProviderSettingsSection({ accessToken }: { readonly accessToken:
             const mode = savedModes[provider];
             const selectId = `provider-mode-${provider}`;
             const noteId = `${selectId}-note`;
+            const accounts = reading.kind === "ready" && (provider === "claude" || provider === "codex")
+              ? reading.providers[provider] : undefined;
             return (
               <li key={provider} className="grid gap-2 border-t border-border py-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -66,11 +75,13 @@ export function ProviderSettingsSection({ accessToken }: { readonly accessToken:
                   </select>
                 </div>
                 {mode === "api" ? <p id={noteId} className="m-0 text-step--1 text-ink-2">Key entry comes in a later update.</p> : null}
+                {accounts === undefined ? null : <ProviderAccounts provider={accounts} listLabel={`${providerNames[provider]} accounts`} />}
               </li>
             );
           })}
         </ul>
       )}
+      {reading.kind === "ready" ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{usageStatusText(reading, fleetLive)}</p>}
       {error === undefined ? null : <p role="alert" className="m-0 text-caution">{error}</p>}
       {unconfirmed ? (
         <>

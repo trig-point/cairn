@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { loginShellAgent } from "../../../test-support/agent-cli.mts";
-import { SESSION_PANE_ID } from "../src/corpus-launch.ts";
+import { SESSION_ENVIRONMENT } from "../src/corpus-launch.ts";
 import { readMcp, runAgentMcp } from "../src/uninstall-mcp.ts";
 import { type UninstallContext } from "../src/uninstall-plan.ts";
 import { withUninstallCommandContext } from "../src/uninstall-command.ts";
@@ -30,7 +30,7 @@ function directEntry(fixture: Fixture, rules: typeof win32 | undefined = undefin
 
 function muxEntry(fixture: Fixture) {
   const direct = directEntry(fixture);
-  return { type: "stdio", command: "/usr/bin/env", args: ["-i", `HOME=${fixture.paths.home}`, `HERDR_PANE_ID=${SESSION_PANE_ID}`, join(fixture.root, "mux", "mcp-mux"), "--isolated", direct.command, ...direct.args], env: {} };
+  return { type: "stdio", command: "/usr/bin/env", args: ["-i", `HOME=${fixture.paths.home}`, ...Object.entries(SESSION_ENVIRONMENT).map(([name, value]) => `${name}=${value}`), join(fixture.root, "mux", "mcp-mux"), "--isolated", direct.command, ...direct.args], env: {} };
 }
 
 async function registerClaude(fixture: Fixture, entry: object | undefined) {
