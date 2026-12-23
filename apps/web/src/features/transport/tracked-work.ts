@@ -313,7 +313,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     sendCurrent();
   }
 
-  /** False when the message was not sent, a send racing a socket close included. */
+  /** False when the message was not sent, including a send racing a socket close. */
   function trySend(message: TrackedWorkRemoveMessage | TrackedWorkOrchestratorSetMessage): boolean {
     try {
       return connection === "connected" && send(JSON.stringify(message));

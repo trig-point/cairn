@@ -186,7 +186,7 @@
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--spacing-1) var(--spacing-2);
+  gap: var(--spacing-1) var(--spacing-3);
 }
 
 .tracked-work-project__orchestrator select {
