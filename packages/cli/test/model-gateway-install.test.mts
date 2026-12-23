@@ -486,7 +486,8 @@ function installModelGateway(inputs: Parameters<typeof installModelGatewayProduc
     ...(inputs.confirmCodexLogin === undefined ? {} : { confirmCodexLogin: confirm(inputs.confirmCodexLogin)! }),
     ...(inputs.confirmExistingCodexLogin === undefined ? {} : { confirmExistingCodexLogin: confirm(inputs.confirmExistingCodexLogin)! }),
   }).then((problem) => {
-    assert.equal(output.filter((line) => line === "Gateway sign-in complete.").length, problem === undefined ? 1 : 0);
+    // A run that left a kind alone ends with the line that names it instead.
+    assert.equal(output.filter((line) => line === "Gateway sign-in complete." || line.startsWith("Ready: ")).length, problem === undefined ? 1 : 0);
     return problem;
   }, (error: unknown) => {
     assert.equal(output.includes("Gateway sign-in complete."), false);
@@ -2634,15 +2635,20 @@ void test("one rerun adopts a container whose create reply was lost and leaves a
 void test("adding Gemini leaves the Claude and Codex containers as they were", async () => {
   await withTemporaryDirectory(async (directory) => {
     const { adapter, docker } = fakeGemini("darwin");
+    const output: string[] = [];
     const options = { adapter, record: emptyRecord(), platform: "darwin", stateDirectory: directory, rerunCommand: "unused",
-      persist: async () => {}, print: () => {}, confirmTeamClaudeCompany: () => Promise.resolve(false),
+      persist: async () => {}, print: (line: string) => { output.push(line); }, confirmTeamClaudeCompany: () => Promise.resolve(false),
       confirmCodexLogin: () => Promise.resolve(true), confirmExistingCodexLogin: () => Promise.resolve(true),
       dashboardSessionTransport: () => Promise.resolve({ bootstrapRequired: false, localPasswordConfigured: true }) } as const;
     assert.equal(await installModelGatewayProduction({ ...options, balancers: ["claude", "codex"] }), undefined);
     const ids = () => ["teamclaude", "codex-lb"].map((name) => docker.containers.get(name)?.containerId);
     const before = ids();
+    assert.equal(output.at(-1), "Gateway sign-in complete.");
+    // The account is gone after Cairn confirmed it, and the add does not look.
+    docker.codexPresence = { exitCode: 0, stdout: "0\n" };
     docker.calls.length = 0;
     assert.equal(await installModelGatewayProduction({ ...options, balancers: ["claude", "codex", "gemini"] }), undefined);
+    assert.equal(output.at(-1), "Ready: Gemini. Not checked: Claude, Codex. Check with: cairn model-gateway login");
     assert.deepEqual(ids(), before);
     assert.equal(docker.calls.some(({ argumentsList: args }) => args.includes("rm") && before.includes(args.at(-1))
       || args[0] === "run" && ["teamclaude", "codex-lb"].includes(args[args.indexOf("--name") + 1]!)), false);
@@ -2745,7 +2751,7 @@ void test("a first install works on each kind until its setup is finished, and t
   assert.equal(await run(), undefined);
   assert.deepEqual(asked(), ["asked for Codex"]);
   assert.ok(output.includes("Left Docker container teamclaude unchanged."));
-  assert.equal(output.at(-1), "Gateway sign-in complete.");
+  assert.equal(output.at(-1), "Ready: Codex, Gemini. Not checked: Claude. Check with: cairn model-gateway login");
   assert.equal(Object.hasOwn(record.modelGateway, "unfinished"), false);
   for (const [unfinished, valid] of [[["codex"], true], [[], false], [["other"], false]] as const) {
     assert.equal(validModelGatewayRecord({ resources: [], publicCaPath: record.modelGateway.publicCaPath, unfinished }), valid, unfinished.join());
@@ -2810,7 +2816,8 @@ for (const how of ["the sign-in command", "a member's install"] as const) {
     state.interrupt = false;
     assert.equal(await run(), true, output.join("\n"));
     assert.equal((await saved())?.unfinished, undefined);
-    assert.equal(output.at(-1), "Gateway sign-in complete.");
+    // The member's retry is an install, which leaves the finished kinds alone; the sign-in command works on all of them.
+    assert.equal(output.at(-1), how === "the sign-in command" ? "Gateway sign-in complete." : "Ready: Gemini. Not checked: Claude, Codex. Check with: unused");
   }));
 }
 

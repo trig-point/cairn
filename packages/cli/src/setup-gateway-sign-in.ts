@@ -1,5 +1,5 @@
 import type { InstallOutcome } from "./install-types.ts";
-import { GATEWAY_SIGN_IN_COMPLETE } from "./model-gateway-record.ts";
+import { GATEWAY_SIGN_IN_COMPLETE, isGatewayPartlyCheckedLine } from "./model-gateway-record.ts";
 import { herdrResumeLines } from "./install-herdr-lanes.ts";
 import type { SetupCheck, SetupContext, SetupStep } from "./setup-runner.ts";
 import { SETUP_RESTART_STEP_CEILING_MS } from "./setup-restart-ceiling.ts";
@@ -24,7 +24,7 @@ export function createSetupGatewaySignIn<Answers>(options: {
     const restore = options.suspendQuestions?.();
     try {
       const install = () => options.install(context, signal, line => {
-        if (line === GATEWAY_SIGN_IN_COMPLETE) observed = true;
+        if (line === GATEWAY_SIGN_IN_COMPLETE || isGatewayPartlyCheckedLine(line)) observed = true;
         options.print(line);
       }, handoffs);
       // The install asks the person to start and finish each sign-in.
@@ -41,7 +41,7 @@ export function createSetupGatewaySignIn<Answers>(options: {
     check: async (context, signal) => {
       const installed = await options.check(context, signal);
       if (installed.state !== "done-and-ours") return installed;
-      // Only this run's installer completion line proves the gateway checked its accounts.
+      // Without this run's final line from the installer, the account check above proves nothing about it.
       return { state: completed ? "done-and-ours" : "absent" };
     },
     action: async (context, handoffs, signal) => {

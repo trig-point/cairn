@@ -66,6 +66,18 @@ await test("an install that leaves the Codex sign-in owed makes setup ask for it
   assert.deepEqual([await runtime.gateway!.check(request, signal), logins], [done, 2]);
 });
 
+await test("the host's setup reads the accounts itself after an install that left kinds unchecked", options, async (testContext) => {
+  const root = await mkdtemp(join(tmpdir(), "setup-gateway-partial-")); testContext.after(() => rm(root, { recursive: true, force: true }));
+  const context = { docker: ABSENT_DOCKER, answers, environment: { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") }, platform: "darwin" as const, repositoryRoot: root };
+  const request = setupHostRequest(answers, cloud);
+  for (const accounts of [done, { state: "absent" } as const]) {
+    const runtime = createSetupHostRuntime(context, () => undefined, { gatewayCheck: () => Promise.resolve(accounts),
+      install: (_request, installation) => { installation.print?.("Ready: Gemini. Not checked: Claude. Check with: cairn model-gateway login"); return Promise.resolve({ status: "written", configPath: "/fixture", role: "host", nodeId: "host" }); } });
+    await runtime.install(request, () => undefined, signal);
+    assert.deepEqual(await runtime.gateway!.check(request, signal), accounts);
+  }
+});
+
 await test("real runtime retains only completion lines, requires proof before readiness, and recovers an interrupted record", options, async (testContext) => {
   const root = await mkdtemp(join(tmpdir(), "setup-gateway-proof-")); testContext.after(() => rm(root, { recursive: true, force: true }));
   const context = { docker: ABSENT_DOCKER, answers, environment: { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") }, platform: "darwin" as const, repositoryRoot: root };
