@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
 import { PassThrough } from "node:stream";
@@ -2515,7 +2515,7 @@ void test("Gemini retries install after a failed container record write or start
 });
 
 void test("setup install does not report a gateway installed while CLIProxyAPI cannot start", async () => withSharedPowerShell(async () => {
-  const root = await privateTempDirectory(join(tmpdir(), "cairn-gemini-setup-"));
+  const root = await privateTempDirectory(join(await realpath(tmpdir()), "cairn-gemini-setup-"));
   try {
     const repositoryRoot = join(root, "repository");
     await mkdir(repositoryRoot);

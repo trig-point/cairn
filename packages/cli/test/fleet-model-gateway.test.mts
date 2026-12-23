@@ -2,7 +2,7 @@ import { privateTempDirectory } from "../../../test-support/private-directory.mt
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -52,7 +52,7 @@ function dockerSpy(answer: DockerAnswer = () => ({ exitCode: 1, stdout: "" })): 
 
 type HostSandbox = Readonly<{ context: InstallContext; configPath: string; recordPath: string; cairnState: string; docker: DockerSpy; launchctlCalls: string[][]; taskOperations?: string[] }>;
 async function withHost(body: (host: HostSandbox) => Promise<void>): Promise<void> {
-  const root = await privateTempDirectory(join(tmpdir(), "cairn-fleet-gateway-"));
+  const root = await privateTempDirectory(join(await realpath(tmpdir()), "cairn-fleet-gateway-"));
   try {
     const repositoryRoot = join(root, "repository");
     await mkdir(repositoryRoot);
