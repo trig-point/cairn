@@ -848,7 +848,8 @@ function composerHeightStyle(height: number): CSSProperties {
 /** The current time, read again once a notice from `at` has been shown long enough. */
 function useNoticeClock(at: string | undefined): number {
   const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
+  // Before the paint, so a notice that ended while another agent was open does not flash.
+  useLayoutEffect(() => {
     if (at === undefined) {
       return undefined;
     }
@@ -1193,7 +1194,7 @@ function KillDidNotTakeReport({
   }
 
   return (
-    <p className="text-caution" role="alert" title={`${agent.name} is still running after ${evidence.boundedWaitSeconds}s`}>
+    <p className="text-caution" data-outcome="" role="alert" title={`${agent.name} is still running after ${evidence.boundedWaitSeconds}s`}>
       Kill did not take
     </p>
   );
@@ -1278,7 +1279,7 @@ function SurfaceNotices(props: AgentSurfaceProps & {
     <div className={`${props.phone ? PHONE_NOTICES : WIDE_NOTICES} invisible flex min-w-0 items-center gap-x-3 whitespace-nowrap text-step--1 has-[>:not(:empty)]:visible [&>*]:m-0 [&>:empty]:hidden`}
       aria-label="Agent notices" role="region" data-agent-notices="" ref={props.targetRef} tabIndex={props.phone ? 0 : undefined}>
       <InputReadingNotice agent={agent} />
-      <span data-send-outcome-line="" role="status" className="text-caution" title={sendOutcome === null ? undefined : [sendOutcome.text, sendOutcome.detail].filter((part) => part !== null).join(": ")}>
+      <span data-send-outcome-line="" data-outcome="" role="status" className="text-caution" title={sendOutcome === null ? undefined : [sendOutcome.text, sendOutcome.detail].filter((part) => part !== null).join(": ")}>
         {sendOutcome?.text}
       </span>
       <TerminalConnectionNotice terminal={terminal} />
@@ -1296,7 +1297,7 @@ function SurfaceNotices(props: AgentSurfaceProps & {
       <KeyboardNotice terminal={terminal} />
       {killNotice === null ? null : <span className="text-caution" role="status" title={killNotice}>Kill unavailable</span>}
       {killStatus === null ? null : (
-        <span className="text-caution" data-kill-status="" role="status" title={killStatus.notice}>
+        <span className="text-caution" data-kill-status="" data-outcome="" role="status" title={killStatus.notice}>
           {killStatus.busy ? "Taking over to kill" : "Kill failed"}
         </span>
       )}
@@ -1524,8 +1525,11 @@ interface SurfaceClasses {
 }
 
 const PHONE_NOTICES = "h-7 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:thin] pointer-coarse:h-[44px] [&>*]:shrink-0";
-// The rest of the header's line: a long notice is cut, and its tooltip has the full text.
-const WIDE_NOTICES = "flex-1 basis-0 overflow-hidden px-1 [&>*]:min-h-0! [&>*]:min-w-0 [&>*]:truncate";
+// The rest of the header's line, with room for "Send failed" kept free: a long notice is cut, and its tooltip has the full text.
+// The result of an action of the operator (data-outcome) comes first and is cut last, then Retry, then the rest.
+const WIDE_NOTICES = "min-w-[4.5rem] flex-1 basis-0 overflow-hidden px-1 [&>*]:min-h-0! [&>*]:min-w-0 [&>*]:shrink-[999] [&>*]:truncate"
+  + " [&>[data-outcome]]:order-first [&>[data-outcome]]:max-w-full [&>[data-outcome]]:shrink-0!"
+  + " [&>[data-terminal-not-connected]]:min-w-14! [&>[data-terminal-not-connected]]:shrink!";
 
 const WIDE_SURFACE_CLASSES: SurfaceClasses = {
   outer: "h-full min-h-0 overflow-hidden bg-bg px-6 pt-4 pb-6 text-ink has-[[data-terminal-key-row]]:pb-0",

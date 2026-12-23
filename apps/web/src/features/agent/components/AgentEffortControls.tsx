@@ -54,7 +54,7 @@ export function AgentEffortControls({ send, disabled, noticeTarget }: {
         ↑
       </Button>
       {noticeTarget === null || notice === null ? null : createPortal(
-        <span role="status" data-effort-delivery="" title={noticeText}>{noticeText}</span>,
+        <span role="status" data-effort-delivery="" data-outcome="" title={noticeText}>{noticeText}</span>,
         noticeTarget,
       )}
     </div>

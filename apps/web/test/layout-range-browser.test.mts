@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { Browser, Page } from "playwright";
 import type { ComponentType, createElement as CreateElement } from "react";
 
 import type { AgentSurfaceProps } from "../src/features/agent/components/AgentSurface.tsx";
@@ -95,36 +96,78 @@ void test("the shell menu omits Architecture below 640 pixels", ceiling, async (
   });
 });
 
+type NoticeState = "none" | "seen" | "failed" | "crowded";
+interface HeaderReading { readonly boxes: string; readonly notice: string }
+
+/** The agent page alone at the inner screen's size, in a column as wide as asked, on a clock that the test steps. */
+async function openAgentPage(browser: Browser, collapsed: boolean): Promise<{
+  page: Page;
+  read: () => Promise<HeaderReading>;
+  show: (state: NoticeState, columnWidth?: number) => Promise<HeaderReading>;
+}> {
+  const page = await browser.newPage({ viewport: { width: 984, height: 1092 } });
+  await page.clock.install();
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.addInitScript((value) => localStorage.setItem("cairn.agent.headerCollapsed", value), String(collapsed));
+  await page.goto(sharedWebTestServerUrl() + "/", { waitUntil: "load" });
+  const read = (): Promise<HeaderReading> => page.evaluate(() => {
+    const boxes = ["[data-agent-top-bar]", "[data-agent-frame-slot] [data-chat-view]"].map((selector) => {
+      const { top, height } = document.querySelector(selector)!.getBoundingClientRect();
+      return `${top} ${height}`;
+    });
+    return { boxes: boxes.join(", "), notice: document.querySelector("[data-agent-controls] [data-agent-notices]")!.textContent ?? "" };
+  });
+  const show = async (state: NoticeState, columnWidth = 984): Promise<HeaderReading> => {
+    await page.evaluate(async ({ origin, nextState, width }) => {
+      const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as PageStoryHarnessModule & { readonly createElement: typeof CreateElement };
+      const { AgentSurface } = await import(`${origin}/src/features/agent/components/AgentSurface.tsx`) as { AgentSurface: ComponentType<AgentSurfaceProps> };
+      const stories = await import(`${origin}/src/features/agent/components/AgentSurface.stories.tsx`) as Record<"ChatEchoPendingSeenInPane" | "StaleDroppedFeed", { args: AgentSurfaceProps }>;
+      await import(`${origin}/src/styles.css`);
+      const { args } = stories.ChatEchoPendingSeenInPane;
+      const sends = nextState === "none" ? [] : [{ ...args.sends![0]!, status: nextState === "seen" ? "seen" as const : "failed" as const, ...(nextState === "seen" ? { seenAt: new Date().toISOString() } : {}) }];
+      const crowd = nextState !== "crowded" ? {} : {
+        machineFeed: stories.StaleDroppedFeed.args.machineFeed,
+        terminal: { ...args.terminal, notConnected: true, onRetry: () => undefined, resetReason: "overflow", scrollbackLabel: "Older lines are not loaded" },
+      };
+      const host = document.createElement("div");
+      host.style.cssText = `height: 100vh; width: ${width}px`;
+      document.body.replaceChildren(host);
+      await act(() => createRoot(host).render(createElement(AgentSurface, { ...args, ...crowd, sends })));
+    }, { origin: sharedWebTestServerUrl(), nextState: state, width: columnWidth });
+    return read();
+  };
+  return { page, read, show };
+}
+
+void test("a failed send stays whole among other notices, Retry too where it fits, and a narrow header keeps its height", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    for (const collapsed of [false, true]) {
+      const { page, show } = await openAgentPage(browser, collapsed);
+      for (const columnWidth of [664, 500, 400, 330]) {
+        const quiet = await show("none", columnWidth);
+        const crowded = await show("crowded", columnWidth);
+        assert.equal(crowded.boxes, quiet.boxes, `${String(columnWidth)} px wide`);
+        const cut = await page.evaluate(() => {
+          const row = document.querySelector("[data-agent-notices]")!.getBoundingClientRect();
+          const failed = document.querySelector("[data-send-outcome-line]")!;
+          const retry = document.querySelector("[data-terminal-not-connected] button")!;
+          return {
+            failed: failed.scrollWidth > failed.clientWidth + 1 || failed.getBoundingClientRect().right > row.right,
+            retry: retry.getBoundingClientRect().right > Math.min(row.right, retry.parentElement!.getBoundingClientRect().right),
+          };
+        });
+        assert.equal(cut.failed, false, `Send failed is cut, ${String(columnWidth)} px wide`);
+        assert.ok(columnWidth < 500 || !cut.retry, `Retry is cut, ${String(columnWidth)} px wide`);
+      }
+      await page.close();
+    }
+  });
+});
+
 void test("on the inner screen notices show beside Kill without resizing the page, and Sent goes away while a failure stays", ceiling, async () => {
   await withBrowser(async (browser) => {
     for (const collapsed of [false, true]) {
-      const page = await browser.newPage({ viewport: { width: 984, height: 1092 } });
-      await page.clock.install();
-      await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
-      await page.addInitScript((value) => localStorage.setItem("cairn.agent.headerCollapsed", value), String(collapsed));
-      await page.goto(sharedWebTestServerUrl() + "/", { waitUntil: "load" });
-      const show = async (status: "none" | "seen" | "failed"): Promise<{ boxes: string; notice: string }> => {
-        await page.evaluate(async ({ origin, nextStatus }) => {
-          const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as PageStoryHarnessModule & { readonly createElement: typeof CreateElement };
-          const { AgentSurface } = await import(`${origin}/src/features/agent/components/AgentSurface.tsx`) as { AgentSurface: ComponentType<AgentSurfaceProps> };
-          const stories = await import(`${origin}/src/features/agent/components/AgentSurface.stories.tsx`) as { ChatEchoPendingSeenInPane: { args: AgentSurfaceProps } };
-          await import(`${origin}/src/styles.css`);
-          const { args } = stories.ChatEchoPendingSeenInPane;
-          const sends = nextStatus === "none" ? [] : [{ ...args.sends![0]!, status: nextStatus, ...(nextStatus === "seen" ? { seenAt: new Date().toISOString() } : {}) }];
-          const host = document.createElement("div");
-          host.style.cssText = "height: 100vh";
-          document.body.replaceChildren(host);
-          await act(() => createRoot(host).render(createElement(AgentSurface, { ...args, sends })));
-        }, { origin: sharedWebTestServerUrl(), nextStatus: status });
-        return read();
-      };
-      const read = (): Promise<{ boxes: string; notice: string }> => page.evaluate(() => {
-        const boxes = ["[data-agent-top-bar]", "[data-agent-frame-slot] [data-chat-view]"].map((selector) => {
-          const { top, height } = document.querySelector(selector)!.getBoundingClientRect();
-          return `${top} ${height}`;
-        });
-        return { boxes: boxes.join(", "), notice: document.querySelector("[data-agent-controls] [data-agent-notices]")!.textContent ?? "" };
-      });
+      const { page, read, show } = await openAgentPage(browser, collapsed);
       const quiet = await show("none");
       assert.equal(quiet.notice, "");
       assert.deepEqual(await show("seen"), { ...quiet, notice: "Sent" });

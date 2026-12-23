@@ -121,7 +121,7 @@ export function QuestionBox({
   readonly noticeTarget: HTMLElement | null;
 }): React.JSX.Element {
   const notice = form.notice === null ? null : (
-    <span className="text-step--1 text-caution" role="status" title={form.noticeDetail ?? form.notice}>{form.notice}</span>
+    <span className="text-step--1 text-caution" data-outcome="" role="status" title={form.noticeDetail === undefined ? form.notice : `${form.notice}: ${form.noticeDetail}`}>{form.notice}</span>
   );
   return (
     <section

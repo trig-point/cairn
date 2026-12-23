@@ -9,8 +9,10 @@ page explains the words and what each one means for what you are reading.
 
 One state machine runs the connection for each pane, in
 `apps/web/src/features/terminal/state-machine.ts`. The page doesn't name the states. It shows a
-short line in the **Agent notices** strip, the row just above the terminal, and nothing at all
-while the pane is attached. Every stream notice on this page appears in that strip.
+short line in the **Agent notices** strip, and nothing at all
+while the pane is attached. The strip is to the right of **Kill** in the header, or beside the arrow
+while the header is collapsed. On a phone it is the row just above the terminal. Every stream notice
+on this page appears in that strip.
 
 ```mermaid
 stateDiagram-v2
