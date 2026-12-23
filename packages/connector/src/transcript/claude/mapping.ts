@@ -23,15 +23,18 @@ import {
   describeDrops,
   evictIdleSessions,
   firstIndexAtOrAfter,
+  inputSummaryOf,
   isRecord,
   itemIdFor,
   itemRoom,
   kindName,
   makeCursorCodec,
+  outputSliceOf,
   pageAfter,
   pageBefore,
   RecordChain,
   recordedAtOf,
+  rereadIndexedRecord,
   SessionLocks,
   stringField,
   touchLruSession,
@@ -546,34 +549,24 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     source: OutputSource,
     request: TranscriptItemReadRequest,
   ): Promise<TranscriptItemOutput> {
-    const end = state.index.recordEndAt(source.recordOffset);
-    let page;
-    try {
-      page = end === undefined ? undefined : await readClaudeSessionBackwards({
+    const raw = await rereadIndexedRecord(
+      state.index,
+      source.recordOffset,
+      (end) => readClaudeSessionBackwards({
         claudeHome: this.options.claudeHome,
         sessionId,
         cursor: { sessionId, device: state.device, inode: state.inode, offset: end, direction: "before" },
         limit: 1,
         ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }),
-      });
-    } catch (error: unknown) {
-      if (error instanceof ClaudeFileReaderError && (error.code === "cursor-stale" || error.code === "not-found")) {
-        throw new TranscriptReadRefusal("output-unavailable", "the Claude session file changed under the item");
-      }
-      throw refusalFor(error);
-    }
-    const record = page?.records[0];
-    // Refuses a record rewritten in place while the index survives. A session file replaced between
-    // two chunk reads is outside the threat model, as in the file reader's swap model.
-    if (record === undefined || record.startOffset !== source.recordOffset || !state.index.isIndexedRecord(record.startOffset, record.raw)) {
-      throw new TranscriptReadRefusal("output-unavailable", "the Claude session file changed under the item");
-    }
-    const text = toolResultTextFor(record.raw, source.toolKey);
+      }),
+      CLAUDE_VENDOR_LABEL,
+      refusalFor,
+    );
+    const text = toolResultTextFor(raw, source.toolKey);
     if (text === undefined) {
       throw new Error("an indexed tool result record no longer holds its result");
     }
-    const full = Buffer.from(text, "utf8");
-    return { bytes: full.subarray(request.offset, request.offset + request.maxBytes), totalBytes: full.length };
+    return outputSliceOf(text, request.offset, request.maxBytes);
   }
 
   /** The kinds this reader dropped from a session it holds, for its diagnostic line and its tests. */
@@ -938,7 +931,7 @@ function assistantBody(record: Record<string, unknown>, clipBytes: number, drops
         kind: "tool",
         toolKey: block.id,
         toolName: typeof block.name === "string" && block.name.length > 0 ? boundedLine(block.name) : "unknown",
-        inputSummary: inputSummaryOf(block.input),
+        inputSummary: inputSummaryOf(block.input, INPUT_SUMMARY_FIELDS),
       });
     } else {
       drops.push(kindName("assistant-block:", block.type));
@@ -1002,12 +995,4 @@ function toolResultText(content: unknown): string {
     }
     return isRecord(part) && part.type === "image" ? ["[image]"] : [];
   }).join("\n");
-}
-
-function inputSummaryOf(input: unknown): string {
-  if (!isRecord(input)) {
-    return "";
-  }
-  const field = INPUT_SUMMARY_FIELDS.find((name) => typeof input[name] === "string");
-  return boundedLine(field === undefined ? JSON.stringify(input) : (input[field] as string));
 }
