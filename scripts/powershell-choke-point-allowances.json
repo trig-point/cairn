@@ -2495,6 +2495,9 @@
     "packages/connector/src/process-table.ts#parsePosixProcessTable": {
       "reason": "parsePosixProcessTable starts PowerShell inside and hands callers data only"
     },
+    "packages/host-service/src/pane-check.ts#createPaneCheck": {
+      "reason": "createPaneCheck starts PowerShell inside and hands callers data only"
+    },
     "packages/host-service/src/profile-storage-privacy.ts#createProfileStoragePrivacy": {
       "reason": "createProfileStoragePrivacy starts PowerShell inside and hands callers data only"
     },
@@ -3146,6 +3149,10 @@
     "packages/host-service/src/agent-cli-lookup.ts": {
       "count": 11,
       "reason": "a PowerShell string in createWindowsAgentCliResolver (3); a PowerShell string in windowsAgentPowerShell; createWindowsAgentCliResolver in createAgentCliResolver; runScript in createWindowsAgentCliResolver; runToolProcess in createWindowsAgentCliResolver (2); windowsAgentPowerShell in runResolvedAgentCli (2); withPowerShellScript in runResolvedAgentCli"
+    },
+    "packages/host-service/src/pane-check.ts": {
+      "count": 1,
+      "reason": "runScript in readWindowsParents"
     },
     "packages/host-service/src/private-directory.ts": {
       "count": 3,
