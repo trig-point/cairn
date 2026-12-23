@@ -36,11 +36,14 @@ void test("CAI-5714: a running, waiting or question lane proves a row state; blo
 
 void test("CAI-6644: a lane with a live run waits on it and reads idle after the run, and a question wins over the run", () => {
   const activeRun = { label: "web tests", startedAt: "2026-12-06T14:00:00.000Z" };
-  const rowStates = (lane: Parameters<typeof agent>[0]) =>
-    claimsFromRoster([agent(lane)], m5, ticketIndex([project(issue("CAI-1"))])).map(({ rowState }) => rowState);
-  assert.deepEqual(rowStates({ id: "lane", ticket: "CAI-1", state: "waiting", activeRun }), ["waiting-on-run"]);
-  assert.deepEqual(rowStates({ id: "lane", ticket: "CAI-1", state: "waiting" }), ["idle"]);
-  assert.deepEqual(rowStates({ id: "lane", ticket: "CAI-1", state: "question", activeRun }), ["needs-you"]);
+  const rowStates = (state: "waiting" | "question", run?: typeof activeRun) => {
+    const entry = agent({ id: "lane", ticket: "CAI-1", state });
+    const roster = [{ ...entry, message: { ...entry.message, ...(run === undefined ? {} : { activeRun: run }) } }];
+    return claimsFromRoster(roster, new Set([DEFAULT_NODE]), ticketIndex([project(issue("CAI-1"))])).map(({ rowState }) => rowState);
+  };
+  assert.deepEqual(rowStates("waiting", activeRun), ["waiting-on-run"]);
+  assert.deepEqual(rowStates("waiting"), ["idle"]);
+  assert.deepEqual(rowStates("question", activeRun), ["needs-you"]);
 });
 
 void test("CAI-5714: the ticket index asks share names one issue per key across projects, in any case, and nothing for an unknown or ambiguous key", () => {
