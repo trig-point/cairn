@@ -151,8 +151,10 @@ function launchDatabasePath(inputs: CorpusLaunchInputs, configPath: string): str
   return inputPath(inputs.installationBase, requireCorpusDataPath(inputs.config, "databasePath", configPath));
 }
 
-/** Claude fills this in from the session's environment at each start, or leaves it empty outside a pane. */
-export const SESSION_PANE_ID = "${HERDR_PANE_ID:-}";
+/** Claude fills these in from the session's environment at each start, and leaves an unset one empty. */
+export const SESSION_ENVIRONMENT = {
+  HERDR_PANE_ID: "${HERDR_PANE_ID:-}", CLAUDE_JOB_DIR: "${CLAUDE_JOB_DIR:-}", CAIRN_AGENT_KIND: "${CAIRN_AGENT_KIND:-}",
+} as const;
 
 export async function deriveCorpusLaunch(inputs: CorpusLaunchInputs): Promise<OwnedCorpusDefinition> {
   const suppliedNamespaces: unknown = inputs.knownNamespaces;
@@ -203,8 +205,8 @@ export async function deriveCorpusLaunch(inputs: CorpusLaunchInputs): Promise<Ow
     }
   }
   const { PATH, ...otherEnvironment } = environment;
-  // Left out of the revision above: it differs in each session, and one install keeps one namespace.
-  const completedEnvironment = { ...account, PATH: PATH!, HERDR_PANE_ID: SESSION_PANE_ID, TMPDIR: namespace, TMP: namespace, TEMP: namespace, ...otherEnvironment };
+  // Left out of the revision above: they differ in each session, and one install keeps one namespace.
+  const completedEnvironment = { ...account, PATH: PATH!, ...SESSION_ENVIRONMENT, TMPDIR: namespace, TMP: namespace, TEMP: namespace, ...otherEnvironment };
   if ((await (inputs.probeNodeVersion ?? probeNodeVersion)(nodePath, completedEnvironment)).trim() !== process.version) throw new CorpusLaunchError("Corpus Node version differs from the CLI");
   const prefix = ["-i", ...Object.entries(completedEnvironment).map(([key, value]) => `${key}=${value}`), muxPath];
   const registration = { command: "/usr/bin/env", args: [...prefix, "--isolated", nodePath, serverPath], env: {} };

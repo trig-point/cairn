@@ -119,6 +119,24 @@ void test("a call that cannot start says why and never connects", async context 
 	assert.equal(sidecar.connections.length, 0);
 });
 
+void test("a call with a Claude background session's environment is refused by name and never connects, and a blank CLAUDE_JOB_DIR is not one", async context => {
+	const sidecar = await host(context, () => result({kind: "added", itemId: "item-1", linear: "not-read-yet"}));
+	const job = {CLAUDE_JOB_DIR: "/jobs/example"};
+	// CLAUDE_PID is also set in a session that was started from a background session's shell.
+	for (const environment of [{...job, HERDR_PANE_ID: PANE}, {...job, HERDR_PANE_ID: PANE, CLAUDE_PID: "4242"}, job]) {
+		const {call} = await machine(context, sidecar.port, environment);
+		const answer = await call(ADD);
+		assert.equal(answer.isError, true);
+		assert.match(answer.text, /^\[background-session\] [^\n]+ through Cairn\.$/u);
+	}
+	assert.equal(sidecar.connections.length, 0);
+	for (const blank of ["", " "]) {
+		const {call} = await machine(context, sidecar.port, {CLAUDE_JOB_DIR: blank, HERDR_PANE_ID: PANE});
+		assert.equal((await call(ADD)).isError, false);
+	}
+	assert.equal(sidecar.connections.length, 2);
+});
+
 void test("the usage read sends no pane ID and returns a snapshot with an unread provider whole", async context => {
 	const sidecar = await host(context, () => usageReply(JSON.stringify(SNAPSHOT)));
 	const {call} = await machine(context, sidecar.port, {});
