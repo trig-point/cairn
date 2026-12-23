@@ -1680,7 +1680,7 @@ export class ActionExecutor {
   }
 
   private async executeTerminalRun(entry: PendingAction, payload: TerminalRunActionPayload): Promise<TerminalRunActionResult> {
-    const { paneId, expectedTerminalId, folder, command, nonce } = payload;
+    const { paneId, folder, command, nonce } = payload;
     const deadline = Deadline.at(entry.deadline.atMs - TERMINAL_RUN_REPLY_RESERVE_MS, this.clock);
     const busy = () => new ActionRefusalError("busy", "The terminal's shell is not at its prompt");
     for (;;) {
