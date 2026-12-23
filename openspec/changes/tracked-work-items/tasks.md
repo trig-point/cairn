@@ -73,11 +73,11 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
 - [ ] 3.23 Show In CI and CI failed on the Tracked Work board (CAI-6286)
 - [ ] 3.24 Show a task that belongs to another project with its key, project and state, and open it there (CAI-6188)
 - [ ] 3.25 Show a task without a ticket with its title on the map (CAI-6174)
-- [ ] 3.26 Say on a task that it waits for an outside event (CAI-6069)
+- [x] 3.26 Say on a task that it waits for an outside event (CAI-6069) (merged: #363)
   A row gets an optional `waitsFor`: the event in words, one line of at most 200 characters. An open task with it is not ready until somebody removes the field; the block version stays 1. The approved requirements are on the ticket. Until 6.25 such a task keeps a blocker in Linear.
 - [x] 3.27 Show one line for a GitHub owner the host may not read, not one failed read for each pull request (CAI-6641) (merged: #339)
   Seen on Dec 22: a project listed 226 failed reads of one owner without access. Tests: many refused reads of one owner give one line and no failed read; a real failure beside them stays listed; the plan of that owner adds no line of its own.
-- [ ] 3.28 Show a lane that waits for its own running job as "Waiting on run", not as idle (CAI-6644)
+- [x] 3.28 Show a lane that waits for its own running job as "Waiting on run", not as idle (CAI-6644) (merged: #379)
   Seen on Dec 22: two lanes at work read as idle. Builds on the Fleet rail's rule for "waiting on run"; no second rule. Tests: a lane with a live run is not idle and counts as at work; the same lane after the run is idle; a question to the operator wins over both.
 - [ ] 3.29 Settings shows that GitHub rejected a saved key (CAI-6668)
   Settings already says when a key has expired. A key that is revoked still reads "Can read repositories" until it is saved again. Start it when that happens on a host, or with the next change to GitHub keys in Settings. Tests: a rejected key changes its row in Settings; a new key clears it; an owner without a key keeps its line.
@@ -144,7 +144,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Skill text in four places. It lands before 6.25.
 - [x] 6.28 The connection a cairn command uses to reach the host moves to a shared place, for the MCP server (CAI-6669) (merged: #369)
   A move without a change of behaviour. The commands and the tools then use one implementation.
-- [ ] 6.29 The host accepts a new project and an orchestrator's name from the named director, and records who made the change (CAI-6670)
+- [x] 6.29 The host accepts a new project and an orchestrator's name from the named director, and records who made the change (CAI-6670) (merged: #393)
   Tests: an orchestrator, a lane and an unknown pane are refused and nothing is stored; removal is refused for the director; a repeated add changes nothing.
 - [ ] 6.30 A lane that goes on with a second ticket shows on that ticket, not on the finished one it was started for (CAI-6677)
   A new command changes the ticket on the lane's record, beside the one that changes its parent. Today the ticket is written once for each launch, so the board shows the lane idle on a Done ticket and no lane on the open one. An approach review comes before the build. Tests: the new ticket shows and the old one no longer claims the lane; a ticket that is not approved, or a lane of another orchestrator, is refused with nothing changed; a restart of the host keeps the new ticket.

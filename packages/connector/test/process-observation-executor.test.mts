@@ -110,6 +110,7 @@ function world(options: Readonly<{
   wallClock?: () => Date;
   windows?: boolean;
   onReply?: (reply: ConnectorActionReplyFrame) => void;
+  startAttempts?: StartAttempts;
 }> = {}) {
   const client = new HeldDaemonClient();
   const clock = new StepClock();
@@ -144,6 +145,7 @@ function world(options: Readonly<{
     },
   };
   const executor = new ActionExecutor({
+    ...(options.startAttempts === undefined ? {} : { startAttempts: options.startAttempts }),
     nodeId: NODE_ID,
     client,
     maxBudgetMilliseconds: 10_000,
@@ -270,6 +272,33 @@ void test("Gemini process capture reports bypass from argv", async () => {
   const reply = replies[0];
   assert.ok(reply?.action === "pane.processes" && reply.outcome === "ok" && reply.result.status === "observed");
   assert.deepEqual(reply.result.agent, { kind: "identified", pid: 11, provider: "antigravity", permissionMode: "bypass" });
+});
+
+void test("a permission switch is told which login began the Gemini conversation it asks about", async context => {
+  const conversationId = "22222222-2222-4222-8222-222222222222";
+  const root = await mkdtemp(join(tmpdir(), "cairn-conversation-route-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  const capture = async (options: Parameters<typeof world>[0], asked: string | undefined) => {
+    const { executor, link, replies, tableReads, client } = world({ windows: true, ...options });
+    executor.receive(request("pane.processes", { paneId: "w1:p1", agentKind: "gemini", maxProcesses: 16,
+      ...(asked === undefined ? {} : { conversationId: asked }) }, 1_000), link);
+    client.calls[0]?.resolve({ process_info: { shell_pid: 10, foreground_processes: [] } });
+    tableReads[0]?.resolve(tableOk([row(10, 1, "pwsh.exe")]));
+    await turns(20);
+    const reply = replies[0];
+    assert.ok(reply?.action === "pane.processes" && reply.outcome === "ok" && reply.result.status === "observed");
+    return reply.result.geminiConversation;
+  };
+  assert.equal(await capture({}, conversationId), "own-login");
+  assert.equal(await capture({}, undefined), undefined);
+  attempts.consumeCreate("start", 7);
+  attempts.bind("start", 7, { workspaceId: "w1", paneId: "w9:p9", terminalId: "term-9" });
+  attempts.consumeStart("start", 7, "w9:p9", "term-9", { result: { sessionId: conversationId },
+    launch: { childEnv: { set: {}, unset: [] } } } as unknown as Parameters<StartAttempts["consumeStart"]>[4]);
+  assert.equal(await capture({ startAttempts: attempts }, conversationId), "gateway");
+  context.mock.method(attempts, "geminiGatewayConversation", () => { throw new Error("database disk image is malformed"); });
+  assert.equal(await capture({ startAttempts: attempts }, conversationId), "unreadable");
 });
 
 void test("marked Gemini capture survives reconnect while recovery requires the launch leg", {

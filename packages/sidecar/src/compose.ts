@@ -1436,7 +1436,7 @@ async function composeStartedSidecar(
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
-    geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId, fleetModelGateway.modelGatewayFor())?.gemini,
+    geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId)?.gemini,
     holdManagedRestart: (nodeId, occurrenceId) => consumer.holdManagedRestart(nodeId, occurrenceId),
     launchRecordFor: (...agent) => launchRecords.lookupDurable?.(...agent),
     ...composeRestartLaunches(reservations, launchTarget),

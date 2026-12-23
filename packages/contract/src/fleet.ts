@@ -159,6 +159,7 @@ export {
   PROCESS_OBSERVATION_ACTIONS,
   PROCESS_TABLE_FAILURES,
   type CapturedPaneProcess,
+  type GeminiConversationRoute,
   type PaneProcessesActionResult,
   type ProcessStatusActionResult,
   type TranscriptClip,
