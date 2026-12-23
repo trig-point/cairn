@@ -97,7 +97,7 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5, 4.6
   Landed in #249, merged as `5b4eca33e`. Force is ELK's stress layout with its overlap pass, not the fCoSE that the research named: it needs no new library.
   Each repository has one layout setting, Layered or Force, default Layered, applied to each section of its programs and parts levels, or to the whole level when it is one screen; switching keeps the same boxes, groups and connections. Tests: the setting is kept per repository; Force lays out the same boxes and connections.
 - [ ] 4.10 The director onboards a repository with an MCP tool
-  It waits for CAI-6718 and CAI-6720: starting a lane cannot be taken back, so the host must first be sure which session asks.
+  It waits for CAI-6720 and CAI-6734: starting a lane cannot be taken back, so the host must first be sure which session asks.
   The same fields as the page's dialog, and the check that Tracked work task 6.26 built (CAI-6660). It waits for Tracked work task 6.31 (CAI-6703), so that only the sessions that need the tool list it. Low need: placed, not started. Tests: the director starts one lane; a second start while one runs is refused; an orchestrator and a lane are refused and nothing starts.
 - [ ] 4.11 The repository list asks nothing while it is hidden, and keeps the keyboard focus after a late release
   Follow-up of 4.8. Start it with the next change to `RepositoryList.tsx`, or when the timing case of "Allow a new start" turns red without a cause. Tests: a narrowed window sends no list request while the clock moves on; the focus lands on the list's heading when the button goes away late.
