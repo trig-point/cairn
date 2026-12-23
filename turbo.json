@@ -16,6 +16,7 @@
     "build": {
       "dependsOn": ["^build"],
       "outputs": ["dist/**"],
+      "env": ["CAIRN_DOWNLOADS_HOST", "GITHUB_REPOSITORY"],
       "cache": true
     },
     "test": {
