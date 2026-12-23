@@ -354,13 +354,14 @@ async function renewalsOfAnUnansweredRestart(page: Page): Promise<number[]> {
     const target = { nodeId: "mac", agentId: "term-a", occurrenceId: "occurrence-a" };
     restartStore.begin(target, "default", "claude", "lane", key);
     restartStore.markSending(target, "restart-1");
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     await harness.act(async () => {
+      const driver = harness.createElement(restarts.RestartProvider, {
+        value: { store: restartStore, sendRestart: () => true, restartAvailable: () => true },
+        children: null,
+      });
+      const timed = harness.createElement(leases.LeaseKeepaliveRuntimeProvider, { value: runtime, children: driver });
       harness.createRoot(document.createElement("div")).render(
-        harness.createElement(leases.LeaseProvider, { value: transport },
-          harness.createElement(leases.LeaseKeepaliveRuntimeProvider, { value: runtime },
-            harness.createElement(restarts.RestartProvider,
-              { value: { store: restartStore, sendRestart: () => true, restartAvailable: () => true } }, null))));
+        harness.createElement(leases.LeaseProvider, { value: transport, children: timed }));
       await Promise.resolve();
     });
     while (now < 1_800_000 && timers.length > 0) {
