@@ -24,7 +24,7 @@ import { LOCAL_RESUME_BUDGET_MS, UnwrittenResumeFenceError, type LocalResume, ty
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
-import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv } from "../launch-readback.ts";
+import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher } from "../managed-pane-launch.ts";
 import { randomUUID } from "node:crypto";
@@ -4388,7 +4388,7 @@ export class ActionExecutor {
     }
     const read = result.rows.filter(row => row.pid === shell.pid);
     const [parent] = read;
-    if (read.length !== 1 || parent?.kind !== "valid" || windowsShellBasename(parent.basename) !== shell.name
+    if (read.length !== 1 || parent?.kind !== "valid" || programName(parent.basename) !== shell.name
       || result.rows.some(row => row.parentPid === shell.pid && (row.kind !== "valid" || row.startedAtMs >= parent.startedAtMs - REUSED_PARENT_MARGIN_MS))) {
       throw new ActionRefusalError("busy", "Lane shell is busy or changed.");
     }
@@ -6927,17 +6927,13 @@ function idlePaneCliShell(platform: NodeJS.Platform, info: Record<string, unknow
 
 type WindowsPaneShell = Readonly<{ pid: number; name: string; kind: "ps" | "cmd" }>;
 
-function windowsShellBasename(name: string): string {
-  return win32.basename(name).replace(/\.exe$/iu, "").toLowerCase();
-}
-
 function windowsPaneShell(info: Record<string, unknown> | undefined): WindowsPaneShell | undefined {
   const pid = info?.shell_pid;
   const foreground = info?.foreground_processes;
   if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 || !Array.isArray(foreground) || foreground.length !== 1) return;
   const first = asOptionalRecord(foreground[0]);
   if (first?.pid !== pid || typeof first.name !== "string") return;
-  const name = windowsShellBasename(first.name);
+  const name = programName(first.name);
   if (name === "cmd") return { pid, name, kind: "cmd" };
   if (name === "powershell" || name === "pwsh") return { pid, name, kind: "ps" };
   return undefined;

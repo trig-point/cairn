@@ -60,6 +60,11 @@ export function harnessArgv(processInfo: unknown): readonly string[] | undefined
   return argv;
 }
 
+/** A program's name from a path or bare name on any platform: no folder, no `.exe`, lower case. */
+export function programName(path: string): string {
+  return win32.basename(path).replace(/\.exe$/iu, "").toLowerCase();
+}
+
 /** The harness's pid; undefined while the shell itself leads the foreground group. */
 export function agentProcessId(processInfo: unknown): number | undefined {
   const pid = groupLeader(processInfo)?.pid;

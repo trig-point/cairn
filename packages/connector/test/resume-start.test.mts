@@ -106,6 +106,7 @@ class ResumeDaemon {
         pane: {
           pane_id: String(params.pane_id),
           ...(this.workspaceId === undefined ? {} : { workspace_id: this.workspaceId }),
+          ...(this.agyArgv === undefined ? {} : { agent: "agy" }),
           cwd: this.cwd,
           terminal_id: this.terminalId ?? `term-${String(params.pane_id)}`,
           ...(reported === undefined
@@ -124,7 +125,7 @@ class ResumeDaemon {
       return { type: "agent_prompted", agent: { agent: "agy" } };
     }
     if (method === "pane.process_info") return { type: "pane_process_info", process_info: {
-      shell_pid: 4242, foreground_process_group_id: 4242, foreground_processes: this.agyArgv === undefined
+      shell_pid: 4242, foreground_process_group_id: this.agyArgv === undefined ? 4242 : 5151, foreground_processes: this.agyArgv === undefined
         ? [{ pid: 4242, name: "bash" }] : [{ pid: 5151, argv: this.agyArgv }],
     } };
     if (method === "workspace.create") {
@@ -981,15 +982,21 @@ void test("a Gemini resume with no start store runs on the own login", async con
 for (const socket of ["daemon-a", undefined]) void test(`an own-login start takes a former gateway terminal, reads ready and takes a prompt (socket ${String(socket)})`, async context => {
   const harness = await world(context, { startAttempts: true, socketIdentity: socket });
   recordStart(harness.attempts, THREAD);
-  harness.receive(resumePayload("gemini"));
+  harness.daemon.agyArgv = ["C:\\Users\\fixture\\AppData\\Local\\agy\\bin\\AGY.EXE"];
+  harness.receive(resumePayload("gemini"), "resume-running");
   await harness.replied();
-  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  assert.equal(harness.reply().outcome, "refused", JSON.stringify(harness.reply()));
+  assert.equal(harness.attempts!.hasGeminiGatewayLane("w1:p1"), true, "a running agy keeps the terminal");
+  harness.daemon.agyArgv = undefined;
+  harness.receive(resumePayload("gemini"));
+  await harness.replied(2);
+  assert.equal(harness.reply(1).outcome, "ok", JSON.stringify(harness.reply(1)));
   harness.daemon.agyArgv = ["/usr/local/bin/agy", "--conversation", SESSION];
   const listed = [{ pane_id: "w1:p1", workspace_id: "work", terminal_id: "term-w1:p1", agent: "agy", interactive_ready: true }];
   assert.equal(harness.unrouted!.observe(listed as unknown as Parameters<UnroutedGemini["observe"]>[0], 0)[0]?.interactive_ready, true);
   harness.receive({ paneId: "w1:p1", text: "hello" }, "prompt-1", "agent.prompt" as "agent.start");
-  await harness.replied(2);
-  assert.equal(harness.reply(1).outcome, "ok", JSON.stringify(harness.reply(1)));
+  await harness.replied(3);
+  assert.equal(harness.reply(2).outcome, "ok", JSON.stringify(harness.reply(2)));
   assert.equal(harness.daemon.prompts.length, 1);
 });
 
