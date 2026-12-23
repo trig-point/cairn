@@ -1947,8 +1947,9 @@ for (const [label, extra, parent, grouping] of [
   assert.notEqual(listedParents(harness)[1], "old-orch");
 });
 
-void test("a standalone resume removes both keys of the assignment when the conversation's Cairn identity is not recorded", async (context) => {
+void test("a standalone resume removes both keys of the assignment when the identity store cannot be read", async (context) => {
   const harness = await assignedWorld(context, "unrecorded");
+  await writeFile(harness.path, "not json");
   harness.receive(resumePayload("claude", { parentAgentId: null }));
   await harness.replied();
   assert.equal(harness.reply().result?.groupingStatus, "standalone", JSON.stringify(harness.reply()));
