@@ -1,48 +1,24 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
-import type { LinearTeamKeysResponse, SupportedAgentKind, TranscriptReadMessage } from "@cairn/contract";
+import type { LinearTeamKeysResponse } from "@cairn/contract";
 
-import type { InputUnknownReason } from "../../shared/fleet/model.ts";
-import { formatCount } from "../../shared/viewerFormat.ts";
-
-import { useChatRefreshInterval } from "../settings/index.ts";
-import { useOptionalSendTransport } from "../send/index.ts";
-import {
-  atHistoryItemCap,
-  browserChatClock,
-  CHAT_HISTORY_ITEM_CAP,
-  type ChatClock,
-  type ChatReadFailure,
-  type ChatSessionController,
-  type ChatSessionState,
-} from "./controller.ts";
-import { AgentMarkdown } from "@cairn/chat-view/AgentMarkdown";
-import { useGlossarySource } from "@cairn/chat-view/GlossaryPopover";
-import { useTicketFactsSource } from "@cairn/chat-view/TicketLink";
+import { AgentMarkdown } from "./AgentMarkdown.tsx";
 import { ChatFooter } from "./ChatFooter.tsx";
-import { chatTextSizeStyle, DEFAULT_CHAT_TEXT_SIZE, useChatTextSize, type ChatTextSize } from "./chatTextSize.ts";
-import type { ChatSentPrompt } from "./echo.ts";
-import { FullOutput, FullOutputScopeProvider, type FullOutputScope } from "./FullOutput.tsx";
-import type { FullOutputAvailability } from "./fullOutput.ts";
-import {
-  workingFooter,
-  type ChatFooterView,
-  type ChatInputState,
-  type WorkingBaseline,
-} from "./liveStatus.ts";
-import type { TranscriptItem } from "./merge.ts";
+import { chatTextSizeStyle, DEFAULT_CHAT_TEXT_SIZE, type ChatTextSize } from "./chatTextSize.ts";
+import type { ChatClock, ChatFooterStatus, ChatReadFailure, ChatSentPrompt, ChatSessionState, TranscriptItem } from "./chatTypes.ts";
+import { FullOutputSlotContext } from "./FullOutputView.tsx";
+import { useGlossarySource } from "./GlossaryPopover.tsx";
 import { describePromptSender } from "./sender.ts";
-import { useChatTranscriptCache } from "./transcriptCache.ts";
-import { useChatTranscriptTransport } from "./transport.ts";
+import { useTicketFactsSource } from "./TicketLink.tsx";
 
-interface ChatSegmentView {
+export interface ChatSegmentView {
   /** Unique per segment: a session that returns after another is a new segment. */
   readonly segmentKey?: string | undefined;
   readonly sessionId: string;
   readonly state: ChatSessionState;
 }
 
-export interface ChatPanelProps {
+export interface ChatPanelViewProps {
   readonly machine: string;
   readonly agentName: string;
   /** Null when the pane lists no provider session, as a Codex pane before its first turn does. */
@@ -62,10 +38,9 @@ export interface ChatPanelProps {
   /** Turns the toggle on; a hidden-calls marker offers it. */
   readonly onShowToolCalls?: (() => void) | undefined;
   /** The pinned footer's live status; none leaves the slot empty. */
-  readonly footer?: ChatFooterView | undefined;
-  /** Why an unknown input state is unknown, and whose prompt it is, for the footer's words. */
-  readonly inputUnknownReason?: InputUnknownReason | undefined;
-  readonly agentKind?: SupportedAgentKind | undefined;
+  readonly footer?: ChatFooterStatus | undefined;
+  /** Why no older history is loaded, when the first segment holds as many items as it may. */
+  readonly cappedNotice?: string | undefined;
   /** Sent prompts no recorded message has replaced yet, oldest first. */
   readonly echoes?: readonly ChatSentPrompt[] | undefined;
   /** The pane's session was replaced and its successor is not listed yet; reading is paused. */
@@ -243,6 +218,7 @@ function ToolRow({
   startOpen: boolean;
 }): React.JSX.Element {
   const [open, setOpen] = useState(startOpen);
+  const FullOutput = useContext(FullOutputSlotContext);
   const bodyId = useId();
   return (
     <article
@@ -288,7 +264,7 @@ function ToolRow({
             </div>
           )}
           <ClipNote item={item} />
-          <FullOutput item={item} sessionId={sessionId} />
+          {FullOutput === null ? null : <FullOutput item={item} sessionId={sessionId} />}
         </div>
         {item.abandoned ? <span className="text-step--1 text-ink-3">abandoned</span> : null}
       </div>
@@ -548,7 +524,9 @@ const ChatThread = memo(function ChatThread({
   toolRowsOpen,
   githubRepo,
   teamKeys,
+  cappedNotice,
 }: {
+  cappedNotice: string | undefined;
   segments: readonly ChatSegmentView[];
   agentName: string;
   machine: string;
@@ -637,7 +615,7 @@ const ChatThread = memo(function ChatThread({
       && !firstSegment.state.reachedStart
       && !firstSegment.state.loadingOlder
       && firstSegment.state.status === "ready"
-      && !atHistoryItemCap(firstSegment.state);
+      && cappedNotice === undefined;
     if (log.scrollTop <= SCROLL_EDGE_PX && canLoadOlder && onLoadOlder !== undefined) {
       anchorRef.current = firstVisibleAnchor(log);
       onLoadOlder();
@@ -668,11 +646,7 @@ const ChatThread = memo(function ChatThread({
   const firstItem = firstSegment?.state.items[0];
   const startLabel = firstSegment?.state.reachedStart === true
     ? `Session starts here${firstItem?.recordedAt == null ? "" : ` · ${new Date(firstItem.recordedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`}`
-    : firstSegment !== undefined && atHistoryItemCap(firstSegment.state)
-      ? `Only the latest ${formatCount(CHAT_HISTORY_ITEM_CAP)} messages are shown. Older history is not loaded.`
-      : loadingOlder
-        ? "Loading older messages"
-        : "Scroll up for older messages";
+    : cappedNotice ?? (loadingOlder ? "Loading older messages" : "Scroll up for older messages");
 
   return (
     <div className="relative min-h-0 flex-1 pointer-coarse:min-h-[44px]">
@@ -743,7 +717,8 @@ const ChatThread = memo(function ChatThread({
 });
 
 type ChatBodyProps = Pick<
-  ChatPanelProps,
+  ChatPanelViewProps,
+  | "cappedNotice"
   | "agentName"
   | "githubRepo"
   | "machine"
@@ -764,6 +739,7 @@ type ChatBodyProps = Pick<
 
 function ChatBody({
   agentName,
+  cappedNotice,
   echoes,
   githubRepo,
   teamKeys,
@@ -841,6 +817,7 @@ function ChatBody({
       )}
       <ChatThread
         agentName={agentName}
+        cappedNotice={cappedNotice}
         echoes={echoes}
         githubRepo={!sessionChanging && current?.sessionId === sessionId ? githubRepo : undefined}
         machine={machine}
@@ -859,7 +836,7 @@ function ChatBody({
 const CHAT_FRAMED_CLASS = "flex h-full min-h-0 flex-col border border-border-strong bg-surface text-ink";
 const CHAT_BARE_CLASS = "flex h-full min-h-0 flex-col bg-bg text-ink";
 
-export function ChatPanel({
+export function ChatPanelView({
   machine,
   agentName,
   sessionId,
@@ -873,9 +850,8 @@ export function ChatPanel({
   onShowTerminal,
   toolCalls = true,
   onShowToolCalls,
-  footer = "none",
-  inputUnknownReason,
-  agentKind,
+  footer = { view: "none" },
+  cappedNotice,
   echoes = [],
   sessionChanging = false,
   textSize = DEFAULT_CHAT_TEXT_SIZE,
@@ -883,7 +859,7 @@ export function ChatPanel({
   bare = false,
   githubRepo,
   teamKeys,
-}: ChatPanelProps): React.JSX.Element {
+}: ChatPanelViewProps): React.JSX.Element {
   const current = segments.at(-1);
   const header = bare ? (
     sessionChanging ? (
@@ -919,6 +895,7 @@ export function ChatPanel({
       {header}
       <ChatBody
         agentName={agentName}
+        cappedNotice={cappedNotice}
         echoes={echoes}
         githubRepo={githubRepo}
         machine={machine}
@@ -934,13 +911,7 @@ export function ChatPanel({
         toolCalls={toolCalls}
         toolRowsOpen={toolRowsOpen}
       />
-      <ChatFooter
-        agentKind={agentKind}
-        agentName={agentName}
-        inputUnknownReason={inputUnknownReason}
-        onShowTerminal={onShowTerminal}
-        view={footer}
-      />
+      <ChatFooter agentName={agentName} onShowTerminal={onShowTerminal} status={footer} />
     </section>
   );
 }
@@ -975,253 +946,5 @@ export function ChatUnavailable({
         )}
       </ChatNotice>
     </section>
-  );
-}
-
-interface ManagedSegment {
-  readonly segmentKey: string;
-  readonly sessionId: string;
-  readonly controller: ChatSessionController;
-  readonly unsubscribe: () => void;
-  /** Hands the transcript back to the cache, which keeps it for the next visit. */
-  readonly release: () => void;
-}
-
-function releaseSegment(segment: ManagedSegment): void {
-  segment.unsubscribe();
-  segment.controller.setActive(false);
-  segment.release();
-}
-
-export interface AgentChatProps {
-  readonly nodeId: string;
-  readonly paneId: string;
-  readonly agentName: string;
-  readonly sessionId: string | null;
-  readonly vendor: TranscriptReadMessage["vendor"];
-  /** True while the Chat side is shown: only then does the chat poll. */
-  readonly active: boolean;
-  readonly onShowTerminal?: (() => void) | undefined;
-  /** The switcher's Tool calls toggle, on unless the switcher says otherwise. */
-  readonly toolCalls?: boolean | undefined;
-  readonly onShowToolCalls?: (() => void) | undefined;
-  /** What the feed says the agent is doing, for the pinned footer; idle unless the page says. */
-  readonly inputState?: ChatInputState | undefined;
-  readonly inputUnknownReason?: InputUnknownReason | undefined;
-  readonly agentKind?: SupportedAgentKind | undefined;
-  /** The composer's prompts, oldest first; sends predating the first chat visit are not echoed. */
-  readonly sentPrompts?: readonly ChatSentPrompt[] | undefined;
-  /** Whether the machine serves a clipped call's full output; unavailable unless the page says. */
-  readonly fullOutput?: FullOutputAvailability | undefined;
-  /**
-   * The page saw this session replaced and its successor is not listed yet: the transcript read so
-   * far stays shown, its reader stops polling, and the next session prop starts a new segment.
-   */
-  readonly sessionChanging?: boolean | undefined;
-  readonly clock?: ChatClock | undefined;
-  /** Leaves out the Conversation header and the frame, as the agent page does in every range. */
-  readonly bare?: boolean | undefined;
-  readonly githubRepo?: string | undefined;
-  readonly teamKeys?: LinearTeamKeysResponse | undefined;
-}
-
-/**
- * The footer's view. Working is measured from the thread as the chat first read it while the
- * feed said working, so a page still loading, or an older page, is never taken for the reply.
- */
-function footerFor(
-  inputState: ChatInputState,
-  baselineRef: { current: WorkingBaseline | null },
-  threadRead: boolean,
-  items: readonly TranscriptItem[],
-  toolCalls: boolean,
-): ChatFooterView {
-  const footer = workingFooter(inputState, baselineRef.current, threadRead, items, toolCalls);
-  baselineRef.current = footer.baseline;
-  return footer.view;
-}
-
-/** The list from the last render while every entry matches, so memoized children see no change. */
-function useUnchangedList<Entry>(list: readonly Entry[], same: (previous: Entry, next: Entry) => boolean): readonly Entry[] {
-  const previousRef = useRef(list);
-  const previous = previousRef.current;
-  const unchanged = previous.length === list.length && list.every((entry, index) => same(previous[index] as Entry, entry));
-  if (!unchanged) {
-    previousRef.current = list;
-  }
-  return previousRef.current;
-}
-
-function sameSegmentView(previous: ChatSegmentView, next: ChatSegmentView): boolean {
-  return previous.segmentKey === next.segmentKey && previous.sessionId === next.sessionId && previous.state === next.state;
-}
-
-function sameEcho(previous: ChatSentPrompt, next: ChatSentPrompt): boolean {
-  return previous.sendId === next.sendId && previous.text === next.text && previous.sentAt === next.sentAt
-    && previous.statusLabel === next.statusLabel;
-}
-
-/** A callback whose identity changes only when it appears or goes, and that always calls the latest one. */
-function useLatestCallback(callback: (() => void) | undefined): (() => void) | undefined {
-  const latestRef = useRef(callback);
-  useLayoutEffect(() => {
-    latestRef.current = callback;
-  });
-  const present = callback !== undefined;
-  return useMemo(() => (present ? () => latestRef.current?.() : undefined), [present]);
-}
-
-/**
- * The chat of one pane. Each provider session the pane lists gets its own reader; a change of
- * session keeps the earlier one above a divider and moves the polling to the new one.
- */
-export function AgentChat({
-  nodeId,
-  paneId,
-  agentName,
-  sessionId,
-  vendor,
-  active,
-  onShowTerminal,
-  toolCalls = true,
-  onShowToolCalls,
-  inputState = "idle",
-  inputUnknownReason,
-  agentKind,
-  sentPrompts = [],
-  fullOutput,
-  sessionChanging = false,
-  clock = browserChatClock,
-  bare = false,
-  githubRepo,
-  teamKeys,
-}: AgentChatProps): React.JSX.Element {
-  const transport = useChatTranscriptTransport();
-  const sendTransport = useOptionalSendTransport();
-  const { interval } = useChatRefreshInterval();
-  const cache = useChatTranscriptCache(transport, clock, interval);
-  const textSize = useChatTextSize();
-  const segmentsRef = useRef<ManagedSegment[]>([]);
-  const segmentSerialRef = useRef(0);
-  const intervalRef = useRef(interval);
-  const activeRef = useRef(active);
-  const sessionChangingRef = useRef(sessionChanging);
-  const [, setVersion] = useState(0);
-  const baselineRef = useRef<WorkingBaseline | null>(null);
-  intervalRef.current = interval;
-  activeRef.current = active;
-  sessionChangingRef.current = sessionChanging;
-
-  useLayoutEffect(() => {
-    return () => {
-      for (const segment of segmentsRef.current) releaseSegment(segment);
-      segmentsRef.current = [];
-    };
-  }, [nodeId, vendor, cache]);
-
-  // A layout effect, so a transcript already cached is on screen in the first paint.
-  useLayoutEffect(() => {
-    if (sessionId === null) {
-      segmentsRef.current.at(-1)?.controller.setActive(false);
-      return;
-    }
-    if (segmentsRef.current.at(-1)?.sessionId === sessionId) {
-      return;
-    }
-    const replaced = segmentsRef.current.at(-1);
-    replaced?.controller.setActive(false);
-    if (replaced !== undefined) {
-      // A new provider session is a new transcript; the replaced one leaves the cache.
-      cache.remove({ nodeId, vendor, sessionId: replaced.sessionId });
-    }
-    // The first segment stays live so it can still page older; a later one it replaces is done.
-    if (replaced !== undefined && segmentsRef.current.length > 1) {
-      releaseSegment(replaced);
-    }
-    segmentSerialRef.current += 1;
-    const held = cache.hold({ nodeId, vendor, sessionId });
-    const controller = held.controller;
-    controller.setIntervalMs(intervalRef.current);
-    const unsubscribe = controller.subscribe(() => setVersion((version) => version + 1));
-    segmentsRef.current = [
-      ...segmentsRef.current,
-      { segmentKey: `segment-${String(segmentSerialRef.current)}`, sessionId, controller, unsubscribe, release: held.release },
-    ];
-    controller.setActive(activeRef.current && !sessionChangingRef.current);
-    setVersion((version) => version + 1);
-  }, [cache, nodeId, sessionId, vendor]);
-
-  useLayoutEffect(() => {
-    segmentsRef.current.at(-1)?.controller.setActive(active && sessionId !== null && !sessionChanging);
-  }, [active, sessionChanging, sessionId]);
-
-  useEffect(() => {
-    for (const segment of segmentsRef.current) {
-      segment.controller.setIntervalMs(interval);
-    }
-  }, [interval]);
-
-  const segments = segmentsRef.current;
-  // A pane with no session yet shows no conversation, unless it is a replaced session's successor:
-  // then the transcript already read stays shown through the gap.
-  const segmentStates = useUnchangedList(sessionId === null && !sessionChanging ? [] : segments.map((segment) => ({
-    segmentKey: segment.segmentKey,
-    sessionId: segment.sessionId,
-    state: segment.controller.getState(),
-  })), sameSegmentView);
-  const items = segmentStates.flatMap((segment) => segment.state.items);
-  const threadRead = sessionId === null || segmentStates.at(-1)?.state.status === "ready";
-  const footer = footerFor(inputState, baselineRef, threadRead, items, toolCalls);
-  const echoes = useUnchangedList(
-    cache.echoes.pending({ nodeId, vendor, paneId }, sentPrompts, items, sessionId),
-    sameEcho,
-  );
-  // A receipt can arrive before its echo renders.
-  useEffect(() => {
-    for (const requestId of cache.echoes.received({ nodeId, vendor, paneId })) {
-      sendTransport?.store.confirmReceipt(requestId);
-    }
-  });
-  // The page builds its availability afresh on each render; the scope changes only with its value.
-  const fullOutputKind = fullOutput?.kind ?? "unavailable";
-  const fullOutputReason = fullOutput?.kind === "unavailable" ? fullOutput.reason : `the connector on ${nodeId} does not serve full output`;
-  const fullOutputScope = useMemo((): FullOutputScope => ({
-    nodeId,
-    vendor,
-    currentSessionId: sessionId,
-    availability: fullOutputKind === "available" ? { kind: "available" } : { kind: "unavailable", reason: fullOutputReason },
-  }), [fullOutputKind, fullOutputReason, nodeId, sessionId, vendor]);
-  const loadMissing = useCallback((segmentIndex: number) => segmentsRef.current[segmentIndex]?.controller.loadMissing(), []);
-  const loadOlder = useCallback(() => segmentsRef.current[0]?.controller.loadOlder(), []);
-  const retry = useCallback(() => segmentsRef.current.at(-1)?.controller.retry(), []);
-  const showTerminal = useLatestCallback(onShowTerminal);
-  const showToolCalls = useLatestCallback(onShowToolCalls);
-  return (
-    <FullOutputScopeProvider value={fullOutputScope}>
-      <ChatPanel
-        agentName={agentName}
-        agentKind={agentKind}
-        bare={bare}
-        echoes={echoes}
-        footer={footer}
-        githubRepo={githubRepo}
-        inputUnknownReason={inputUnknownReason}
-        intervalMs={interval}
-        machine={nodeId}
-        nowMs={clock.now()}
-        clock={clock}
-        onLoadMissing={loadMissing}
-        onLoadOlder={loadOlder}
-        onRetry={retry}
-        onShowTerminal={showTerminal}
-        onShowToolCalls={showToolCalls}
-        segments={segmentStates}
-        sessionChanging={sessionChanging}
-        sessionId={sessionId}
-        teamKeys={teamKeys}
-        textSize={textSize}
-        toolCalls={toolCalls}
-      />
-    </FullOutputScopeProvider>
   );
 }

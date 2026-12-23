@@ -1,6 +1,6 @@
 import type { AgentStateMessage } from "@cairn/contract";
 
-import type { PlaneConnection } from "./setup-plane-client.ts";
+import type { PlaneConnection } from "@cairn/host-service/plane-client";
 
 /** Six of the feed's 5 s screen re-reads of a waiting pane (CAI-3252). */
 export const INPUT_READING_WAIT_MILLISECONDS = 30_000;

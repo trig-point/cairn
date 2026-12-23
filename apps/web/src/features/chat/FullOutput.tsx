@@ -1,9 +1,11 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 
+import type { TranscriptItem } from "@cairn/chat-view/chatTypes";
+import { FullOutputSlotContext, FullOutputView } from "@cairn/chat-view/FullOutputView";
+
 import type { TranscriptItemReadRequest } from "./transport.ts";
 import { useChatTranscriptTransport } from "./transport.ts";
 import { createFullOutputReader, type FullOutputAvailability, type FullOutputReader, type FullOutputState } from "./fullOutput.ts";
-import type { TranscriptItem } from "./merge.ts";
 
 /** Where a chat's clipped calls are read from: the machine, the agent's vendor, and the pane's current session. */
 export interface FullOutputScope {
@@ -16,7 +18,11 @@ export interface FullOutputScope {
 const FullOutputScopeContext = createContext<FullOutputScope | null>(null);
 
 export function FullOutputScopeProvider({ value, children }: { value: FullOutputScope; children: ReactNode }): React.JSX.Element {
-  return <FullOutputScopeContext.Provider value={value}>{children}</FullOutputScopeContext.Provider>;
+  return (
+    <FullOutputScopeContext.Provider value={value}>
+      <FullOutputSlotContext.Provider value={FullOutput}>{children}</FullOutputSlotContext.Provider>
+    </FullOutputScopeContext.Provider>
+  );
 }
 
 type ToolItem = Extract<TranscriptItem, { kind: "tool" }>;
@@ -25,7 +31,7 @@ type ToolItem = Extract<TranscriptItem, { kind: "tool" }>;
  * "Show full output" under a clipped tool row. Nothing is read until the operator asks; the whole
  * shows in its own scrolling box, and every other outcome says why it is unavailable.
  */
-export function FullOutput({ item, sessionId }: { item: ToolItem; sessionId: string }): React.JSX.Element | null {
+function FullOutput({ item, sessionId }: { item: ToolItem; sessionId: string }): React.JSX.Element | null {
   const scope = useContext(FullOutputScopeContext);
   const transport = useChatTranscriptTransport();
   const readerRef = useRef<FullOutputReader | null>(null);
@@ -62,61 +68,4 @@ export function FullOutput({ item, sessionId }: { item: ToolItem; sessionId: str
   };
 
   return <FullOutputView onAsk={ask} onToggle={() => setOpen((shown) => !shown)} open={open} state={state} toolName={item.toolName} />;
-}
-
-/** The control's look for each state, apart from the reader. */
-function FullOutputView({
-  state,
-  toolName,
-  open = true,
-  onAsk,
-  onToggle,
-}: {
-  state: FullOutputState;
-  toolName: string;
-  open?: boolean;
-  onAsk?: (() => void) | undefined;
-  onToggle?: (() => void) | undefined;
-}): React.JSX.Element {
-  const control = "self-start border border-border-strong px-2 py-0.5 text-step--1 text-ink";
-  switch (state.kind) {
-    case "idle":
-      return (
-        <button className={control} data-chat-full-output="idle" onClick={onAsk} type="button">
-          Show full output
-        </button>
-      );
-    case "reading":
-      return (
-        <span className="text-step--1 text-ink-2" data-chat-full-output="reading" role="status">
-          Reading full output
-          {state.totalBytes === null ? "" : ` · ${state.bytesRead.toLocaleString()} of ${state.totalBytes.toLocaleString()} bytes`}
-        </span>
-      );
-    case "unavailable":
-      return (
-        <p className="m-0 text-step--1 text-caution" data-chat-full-output="unavailable" role="status">
-          Full output unavailable: {state.reason}.
-        </p>
-      );
-    case "whole":
-      return (
-        <div className="flex flex-col gap-1" data-chat-full-output="whole">
-          <button aria-expanded={open} className={control} onClick={onToggle} type="button">
-            {open ? "Hide full output" : "Show full output"} · {state.totalBytes.toLocaleString()} bytes
-          </button>
-          {open ? (
-            <div
-              aria-label={`full output of ${toolName}`}
-              className="m-0 max-h-96 overflow-auto whitespace-pre-wrap break-words border border-border bg-bg-sunk px-3 py-2 font-mono text-step--1 text-ink"
-              data-chat-full-output-text
-              role="region"
-              tabIndex={0}
-            >
-              {state.text}
-            </div>
-          ) : null}
-        </div>
-      );
-  }
 }

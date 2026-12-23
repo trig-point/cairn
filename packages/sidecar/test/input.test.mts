@@ -586,6 +586,22 @@ void test("a slash prompt the daemon accepts without an echo is delivered and pe
   assert.equal(observer.reads.length, 0);
 });
 
+void test("a submitted prompt is seen above a captured box with the compaction notice on its own row", async () => {
+  const composer = await readFile(new URL("./fixtures/prompt/claude-2.1.355-mac-compact-percent-idle-ansi.txt", import.meta.url), "utf8");
+  const clock = createFakeMonotonicClock();
+  const registry = createRegistry();
+  const observer = new FakeObserver();
+  observer.responses.push(composer, `hello world\n${composer}`);
+  const handler = createHandlerWithRegistry(registry, new FakeLocator(), new FakePort(), observer, {
+    now: clock.now, timer: clock.timer, deliveryTimeoutMs: 10, pollIntervalMs: 3,
+  });
+  const epoch = claimLease(registry, "owner-a");
+
+  const response = await clock.run(handler.handleClientMessage(createPromptMessage({ epoch, prompt: "hello world" }), "owner-a"));
+
+  assert.equal(response.type, "prompt.accepted");
+});
+
 void test("accepts a prompt observed through ANSI styling and terminal wrapping", async () => {
   const registry = createRegistry();
   const locator = new FakeLocator();

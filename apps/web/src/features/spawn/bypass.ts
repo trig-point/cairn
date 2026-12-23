@@ -22,6 +22,9 @@ export function bypassAvailability(machineFeed: MachineFeed | undefined): Bypass
   };
 }
 
+/** How long a question is on the screen before a press answers it: the usual limit of a double-click. */
+export const CONFIRM_AFTER_MS = 500;
+
 /** A bypass spawn is sent only after one confirmation; an unchecked one goes straight out. */
 export function spawnSubmitStep(draft: SpawnDraft, confirmed: boolean): "confirm" | "send" {
   return draft.bypass === true && !confirmed ? "confirm" : "send";

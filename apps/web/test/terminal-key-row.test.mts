@@ -29,6 +29,11 @@ const NORMAL_MODE: Readonly<Record<TerminalRowKey, string>> = {
   "ctrl-x": "\u0018",
   "ctrl-s": "\u0013",
   "ctrl-c": "\u0003",
+  "ctrl-d": "\u0004",
+  "ctrl-u": "\u0015",
+  "ctrl-l": "\u000c",
+  "ctrl-r": "\u0012",
+  enter: "\r",
 };
 
 void test("each key sends the bytes xterm sends in normal cursor mode", () => {
@@ -150,14 +155,14 @@ void test("the Ctrl latch: held from its tap until the next input, which it modi
 
 void test("the harness key table holds exactly the checked Claude and Codex sets", () => {
   const requiredSets: Readonly<Record<string, readonly string[]>> = {
-    claude: ["escape", "tab", "shift-tab", "ctrl", "left", "up", "down", "right", "ctrl-x", "ctrl-s", "ctrl-c"],
-    codex: ["escape", "tab", "shift-tab", "ctrl", "left", "up", "down", "right", "shift-left", "shift-right", "ctrl-c"],
+    claude: ["escape", "tab", "shift-tab", "ctrl", "left", "up", "down", "right", "ctrl-x", "ctrl-s", "ctrl-c", "ctrl-d", "ctrl-u", "ctrl-l", "ctrl-r", "enter"],
+    codex: ["escape", "tab", "shift-tab", "ctrl", "left", "up", "down", "right", "shift-left", "shift-right", "ctrl-c", "ctrl-d", "ctrl-u", "ctrl-l", "ctrl-r", "enter"],
   };
   assert.deepEqual(Object.keys(HARNESS_TERMINAL_KEYS).sort(), Object.keys(requiredSets).sort());
   for (const [harness, keys] of Object.entries(requiredSets)) {
     assert.deepEqual([...HARNESS_TERMINAL_KEYS[harness as keyof typeof HARNESS_TERMINAL_KEYS]], keys, harness);
   }
-  assert.deepEqual([...COMMON_TERMINAL_KEYS], ["escape", "tab", "ctrl", "left", "up", "down", "right", "ctrl-c"]);
+  assert.deepEqual([...COMMON_TERMINAL_KEYS], ["escape", "tab", "ctrl", "left", "up", "down", "right", "ctrl-c", "ctrl-d", "ctrl-u", "ctrl-l", "ctrl-r", "enter"]);
 });
 
 void test("a harness without a checked set, or none recorded, gets the common row", () => {

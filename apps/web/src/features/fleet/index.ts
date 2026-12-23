@@ -28,7 +28,7 @@ export { StatusCounts } from "./overview/StatusCounts.tsx";
 export { machineAgentCounts, overviewCardAnchor } from "./overview/overviewModel.ts";
 export { FleetCount } from "./components/FleetCount.tsx";
 export { newGroupMenuItem, useNewGroupClosesWithPage } from "./newGroupMenuItem.ts";
-export type { RailRowMenuItem } from "./components/RailRowMenu.tsx";
+export type { RailRowMenuItem, RailRowSubmenu } from "./components/RailRowMenu.tsx";
 export {
   isReadyWithoutSession,
   isStartingAgentStuck,

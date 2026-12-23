@@ -4,7 +4,8 @@ import { machineNameSchema } from "@cairn/contract/fleet";
 import { readProtectedText } from "./admission-files.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installProgressClock, installWait, type ProgressContext } from "./install-progress.ts";
-import { hostPlaneCredentialPath, hostPlaneEndpoint, openPlaneConnection } from "./setup-plane-client.ts";
+import { hostPlaneCredentialPath, hostPlaneEndpoint } from "./setup-plane-client.ts";
+import { openPlaneConnection } from "@cairn/host-service/plane-client";
 
 export const MACHINE_RENAME_USAGE = "  cairn machine rename <name>\n  cairn machine rename --node <node id> <name>";
 const HOST_RENAME_TIMEOUT_MS = 10_000;
