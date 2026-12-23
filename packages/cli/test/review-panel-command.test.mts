@@ -226,6 +226,7 @@ void test("a run records each seat that finished a review, also one whose result
   let moveHead = false;
   let answer = "";
   const server = createHttpServer((request, response) => {
+    if (request.method === "GET") return void response.writeHead(404).end();
     void text(request).then(body => {
       const { model } = JSON.parse(body) as { model: string };
       if (moveHead) commit();
