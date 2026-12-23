@@ -26,8 +26,8 @@ function withEnvVars(text: string): string | undefined {
 
 /**
  * Adds `env_vars` to the table `codex mcp add` just wrote, because that command has no option for it.
- * Every other byte stays, and a linked file is edited where it lives. Answers why it could not be
- * done, without a parser's message: the file can hold keys, and that message quotes it.
+ * Every other byte stays, and a linked file is edited where it lives. Returns why it
+ * failed, without a parser's message: the file can hold keys, and that message quotes it.
  */
 export async function passPaneToCodexServer(file: string): Promise<string | undefined> {
   try {
