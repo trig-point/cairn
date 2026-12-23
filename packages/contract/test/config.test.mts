@@ -1254,6 +1254,21 @@ void test("only the gateway machine names a Docker endpoint, and only an authent
   ]) assert.equal(configSchema.safeParse(withModelGateway(block)).success, false, JSON.stringify(block));
 });
 
+void test("the gateway's codex-lb image is one full image ID, on a machine in any gateway mode", () => {
+  const imageId = `sha256:${"a1".repeat(32)}`;
+  const withImage = (codexGatewayImage: unknown, modelGateway?: unknown) => {
+    const input = validConfigInput();
+    return configSchema.safeParse({ ...input, connector: { ...input.connector, ...(modelGateway === undefined ? {} : { modelGateway }), codexGatewayImage } });
+  };
+  for (const modelGateway of [undefined, VALID_MODEL_GATEWAY, { ...VALID_MODEL_GATEWAY, mode: "gateway" }]) {
+    assert.equal(withImage(imageId, modelGateway).data?.connector?.codexGatewayImage, imageId, JSON.stringify(modelGateway));
+  }
+  for (const refused of ["", "codex-lb:main-5b4b395", "sha256:5b4b395ef897", imageId.slice("sha256:".length), imageId.toUpperCase(),
+    `${imageId}0`, `codex-lb@${imageId}`, `${imageId}\n`, null, [imageId]]) {
+    assert.deepEqual(withImage(refused).error?.issues.map(({ path }) => path), [["connector", "codexGatewayImage"]], JSON.stringify(refused));
+  }
+});
+
 void test("yo adapter accepts either key and enforces role, relay URL and port constraints", () => {
   for (const [key, block] of [["yoAdapter", undefined], ["yoAdapter", reviewProvider], ["yoAdapter", reviewClient], ["reviewGateway", reviewProvider], ["reviewGateway", reviewClient]] as const) {
     const { connector } = configSchema.parse(withReviewGateway(block, key));

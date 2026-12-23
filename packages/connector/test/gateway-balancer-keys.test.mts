@@ -121,6 +121,45 @@ void test("each accepted reference form still needs the pinned digest in the ima
   }
 });
 
+void test("codex-lb's keys are issued and cleaned up on the named image or the pin, and never on an unknown image", options, async () => {
+  const LOCAL_IMAGE = `sha256:${"c".repeat(64)}`;
+  const OTHER_IMAGE = `sha256:${"d".repeat(64)}`;
+  for (const [label, codexImage, local, accepted] of [
+    ["the named image", LOCAL_IMAGE, true, true],
+    ["the pin while another image is named", OTHER_IMAGE, false, true],
+    ["an image that is not the named one", OTHER_IMAGE, true, false],
+    ["a local image with none named", undefined, true, false],
+  ] as const) {
+    const balancers = new FakeBalancers(NAMES);
+    const containerId = balancers.containerId("codex");
+    if (local) {
+      balancers.containerInspect.codex = [containerId, true, "codex-lb:main-5b4b395", LOCAL_IMAGE].map((field) => JSON.stringify(field)).join(" ") + "\n";
+      balancers.imageInspect.codex = "[]\n";
+    }
+    const revokedKey = "fixture-key:admin:revoked-0001";
+    balancers.codexRows.push({ name: gatewayKeyName("revoked", fingerprintOf(revokedKey)), key: revokedKey, active: true });
+    balancers.codexAuth = true;
+    const keys = new BalancerKeyAdmin({ docker: balancers.docker, ports: PORTS, clock: new SteppedClock(), containers: NAMES, probes: balancers.probes,
+      ...(codexImage === undefined ? {} : { codexImage }) });
+    const outcome = await keys.issue("gateway");
+    const cleanup = await keys.reconcile(["gateway"], "gateway");
+    assert.equal(outcome.kind === "ok" && balancers.codexAccepts(outcome.value), accepted, `${label}: issue`);
+    assert.equal(balancers.codexAccepts(revokedKey), !accepted, `${label}: cleanup`);
+    if (!accepted) for (const refusal of [outcome, cleanup]) assert.deepEqual(refusal, { kind: "refused", code: "gateway-container-mismatch" }, label);
+    const executed = balancers.calls.filter((call) => call.argv[0] === "exec" && !call.argv.includes("--user"));
+    assert.equal(executed.length > 0, accepted, label);
+    assert.ok(executed.every((call) => call.argv.includes(containerId) && !call.argv.includes(NAMES.codex)), `${label}: only the verified container ID`);
+    if (codexImage === LOCAL_IMAGE) assert.ok(!balancers.calls.some((call) => call.argv[0] === "image" && call.argv.includes(LOCAL_IMAGE)), `${label}: one inspect`);
+  }
+});
+
+void test("the named codex-lb image is never accepted for TeamClaude", options, async () => {
+  const balancers = withClaudeReference(new FakeBalancers(NAMES), "teamclaude:local");
+  const keys = new BalancerKeyAdmin({ docker: balancers.docker, ports: PORTS, clock: new SteppedClock(), containers: NAMES, probes: balancers.probes, codexImage: teamClaudeImageInspect.Id });
+  assert.deepEqual(await keys.issue("alpha"), { kind: "refused", code: "gateway-container-mismatch" });
+  assert.equal(balancers.calls.filter((call) => call.argv[0] === "exec").length, 0);
+});
+
 void test("a stopped container mints nothing", options, async () => {
   const balancers = new FakeBalancers(NAMES);
   balancers.containerInspect.claude = balancers.containerInspect.claude.replace(" true ", " false ");

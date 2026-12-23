@@ -71,6 +71,7 @@ export {
   MODEL_GATEWAY_CONTAINER_NAMES,
   MODEL_GATEWAY_IMAGES,
   gatewayKeyName,
+  isAcceptedGatewayImage,
   isGatewayKeyFingerprint,
   isGatewayKeyNodeId,
   managedGatewayKeyOwner,
