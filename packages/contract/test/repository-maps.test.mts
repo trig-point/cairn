@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { GITHUB_WEB_ORIGIN } from "../src/config-values.ts";
-import { normalizeRepositoryKey, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, requestRepositoryList, requestRepositoryMap, repositoryListResponseSchema, repositoryMapResponseSchema, REPOSITORY_LAYOUT_PATH, saveRepositoryLayout } from "../src/index.ts";
+import { normalizeRepositoryKey, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, requestRepositoryList, requestRepositoryMap, repositoryListResponseSchema, repositoryMapResponseSchema, REPOSITORY_LAYOUT_PATH, saveRepositoryLayout, startRepositoryOnboarding, releaseRepositoryOnboarding, REPOSITORY_ONBOARDING_PATH, REPOSITORY_ONBOARDING_RELEASE_PATH } from "../src/index.ts";
 
 void test("mixed-case slugs and https and ssh addresses give one repository key", () => {
   const host = new URL(GITHUB_WEB_ORIGIN).host;
@@ -141,4 +141,32 @@ void test("a layout save is a same-origin POST with the token, and a refused one
   assert.deepEqual(sent, [[REPOSITORY_LAYOUT_PATH, "POST", "Bearer token", "application/json", "same-origin", JSON.stringify({ repository: "owner/repo", layout: "force" })]]);
   answer = Response.json({ error: "Unknown repository" }, { status: 404 });
   await assert.rejects(saveRepositoryLayout({ repository: "owner/repo", layout: "force", accessToken: undefined }), /failed \(404\)/u);
+});
+
+void test("an onboarding request gives the host's answer, its refusal in its own line, or says that no answer arrived", async (context) => {
+  const sent: unknown[] = [];
+  let answer: () => Response | Promise<Response> = () => Response.json({ started: true }, { status: 202 });
+  const original = fetch;
+  context.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = (async (path: string, init: RequestInit & { headers: Headers }) => {
+    sent.push([path, init.method, init.headers.get("authorization"), init.mode, init.body]);
+    return answer();
+  }) as typeof fetch;
+  const start = { repository: "owner/repo", machine: "node", folder: "/work", kind: "claude" } as const;
+  const ask = () => startRepositoryOnboarding({ start, accessToken: "token" });
+  assert.deepEqual(await ask(), { kind: "answered", reply: { started: true } });
+  answer = () => Response.json({ released: false });
+  assert.deepEqual(await releaseRepositoryOnboarding({ repository: "owner/repo", accessToken: undefined }), { kind: "answered", reply: { released: false } });
+  assert.deepEqual(sent, [
+    [REPOSITORY_ONBOARDING_PATH, "POST", "Bearer token", "same-origin", JSON.stringify(start)],
+    [REPOSITORY_ONBOARDING_RELEASE_PATH, "POST", null, "same-origin", JSON.stringify({ repository: "owner/repo" })],
+  ]);
+  for (const status of [403, 404, 409, 503]) {
+    answer = () => Response.json({ code: "any", error: "The host's line" }, { status });
+    assert.deepEqual(await ask(), { kind: "refused", line: "The host's line" }, String(status));
+  }
+  for (const lost of [() => Promise.reject(new TypeError("Failed to fetch")), () => new Response("<html>", { status: 502 }), () => Response.json({}, { status: 503 }), () => Response.json({}, { status: 202 })]) {
+    answer = lost;
+    assert.equal((await ask()).kind, "lost");
+  }
 });

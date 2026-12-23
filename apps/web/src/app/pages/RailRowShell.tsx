@@ -7,6 +7,7 @@ import { AgentNameHeading } from "../../features/rename/index.tsx";
 import { RenameField } from "../../features/rename/components/RenameField.tsx";
 import { ParentPicker } from "../../features/parent/index.tsx";
 import { parentAssignmentItem } from "../../features/parent/index.ts";
+import { useRoleMenu } from "./roleMenu.ts";
 import { realAgentName, type AgentRow, type MachineFeed } from "../../shared/fleet/model.js";
 
 function rowCanRename(row: AgentRow, machineFeed: MachineFeed | undefined): boolean {
@@ -105,6 +106,7 @@ function RailRowShell({
     name: row.name,
   }), [row.agentKind, row.id, row.machine, row.name, row.occurrenceId, row.sessionId]);
   const restart = useAgentRestart(restartSubject);
+  const role = useRoleMenu(row);
   // A lease claim raises the machine's fence, which withdraws its write capabilities until the
   // connector acknowledges; an open field must outlast that blink or it loses what was typed.
   if (editing) {
@@ -138,11 +140,14 @@ function RailRowShell({
           disabled: !canRename,
           ...(canRename ? {} : { title: "Not available for this agent" }),
         }, parentAssignmentItem(row, machineFeed?.actionCapabilities, () => setAssigning(true)), ...groupItems]}
-        submenu={{ label: "Permissions", item: switchItem }}
+        submenus={[role.submenu, { label: "Permissions", items: [switchItem] }]}
       >
         {rowElement}
       </RailRowMenu>
       <RestartNote restart={restart} />
+      {role.notice === null ? null : (
+        <button type="button" className="fleet-rail__restart-note" onClick={role.dismiss}>{role.notice}</button>
+      )}
       {assigning ? <ParentPicker row={row} onClose={() => setAssigning(false)} /> : null}
     </>
   );

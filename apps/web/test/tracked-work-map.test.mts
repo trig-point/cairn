@@ -146,3 +146,14 @@ void test("CAI-5779: a part view draws its own tasks with muted neighbors, and a
   const markup = renderToStaticMarkup(createElement(MapView, { input: unlinked, notInKeel: 0, onOpenTask: () => undefined, freeLanes: { kind: "known", count: 1 } }));
   assert.match(visibleText(markup), /4\.9 Waiting Wave 3B/u);
 });
+
+void test("CAI-6069: a wait goes from the page task to its Map card and to the unlinked tray", () => {
+  const waitsFor = "three green nights";
+  const [first] = detail.keel!.tasks;
+  assert.equal(mapInputOf({ ...detail, keel: { ...detail.keel!, tasks: [{ ...first!, waitsFor }] } })?.tasks[0]?.waitsFor, waitsFor);
+  const input = { ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.state === "waiting" ? { ...task, waitsFor } : task)) };
+  const card = mapKeel(input, { kind: "wave", wave: 3 }).nodes.find((node) => node.id === "task:2.2");
+  assert.deepEqual(card?.chips?.at(-1), { text: "Waits for: three green nights", tone: "neutral", title: "Waits for: three green nights" });
+  assert.match(card?.ariaLabel ?? "", /waiting, Waits for: three green nights, wave 3$/u);
+  assert.match(visibleText(mapMarkup(input)), /2\.3 Waiting Waits for: three green nights/u);
+});

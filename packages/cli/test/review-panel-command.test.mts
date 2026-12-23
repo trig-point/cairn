@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { approachVerdict, classifyCompletedReview, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
-  refusePausedSeats, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
+  refusePausedSeats, reviewSeatScratchRoot, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
@@ -179,6 +179,28 @@ void test("approach publishes artifacts before recording success", posix, async 
   const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost(undefined, () => "replacement-owner")) };
   assert.equal(await runReviewPanelCommand(command, output, execution), 2);
   assert.equal(createHash("sha256").update(readFileSync(artifact)).digest("hex"), digest);
+});
+
+void test("a start that admission refuses has still removed an ended panel's seat folder", async context => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "cairn-ended-panel-")));
+  const profile = process.env.USERPROFILE;
+  if (process.platform === "win32") process.env.USERPROFILE = base;
+  const root = reviewSeatScratchRoot();
+  mkdirSync(root, { recursive: true });
+  const ended = mkdtempSync(join(root, "cairn-cli-seat-2147483646-"));
+  context.after(() => {
+    if (profile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = profile;
+    for (const path of [ended, base]) rmSync(path, { recursive: true, force: true });
+  });
+  const prompt = join(base, "prompt.md");
+  writeFileSync(prompt, "Check the committed change.");
+  const messages: string[] = [];
+  context.mock.method(process.stderr, "write", (line: string) => { messages.push(line); return true; });
+  const args = ["--prompt-file", prompt, "--request-id", "fixture-round", "--include", "codex-gpt-6.2-sol"];
+  assert.equal(await runReviewPanelCommand(args, () => {},
+    { openAdmission: () => Promise.reject(new Error("Review ownership unknown")) }), 2);
+  assert.deepEqual(messages, ["cairn review-panel: Review ownership unknown\n"]);
+  assert.equal(existsSync(ended), false);
 });
 
 void test("rejects an API stage outside the credential budget and invalid seat IDs", () => {

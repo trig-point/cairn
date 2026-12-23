@@ -18,6 +18,8 @@ export type MapTask = Readonly<{
   state: MapTaskState;
   /** Present only on an in-flight task that looks stalled. */
   warning?: MapTaskWarning;
+  /** The outside event the task waits for; never on a done task. */
+  waitsFor?: string;
   section: MapSection;
 }>;
 
@@ -131,10 +133,12 @@ function taskShape(drawn: readonly MapTask[], links: readonly Link[], tasks: Rea
   const nodes = visible.map((task): DiagramNode => ({
     id: nodeId(task.task),
     label: task.ticket === null ? task.task : `${task.task} ${task.ticket}`,
-    ariaLabel: `Task ${task.task}${task.ticket === null ? "" : `, ${task.ticket}`}, ${state(task).label.toLowerCase()}${task.warning === undefined ? "" : `, ${MAP_STYLE.stalled.label.toLowerCase()}: ${MAP_STYLE.stalledReason(task.warning)}`}, ${MAP_STYLE.waveLabel(task.wave, task.part).toLowerCase()}`,
+    ariaLabel: `Task ${task.task}${task.ticket === null ? "" : `, ${task.ticket}`}, ${state(task).label.toLowerCase()}${task.warning === undefined ? "" : `, ${MAP_STYLE.stalled.label.toLowerCase()}: ${MAP_STYLE.stalledReason(task.warning)}`}${task.waitsFor === undefined ? "" : `, ${MAP_STYLE.waitsFor(task.waitsFor)}`}, ${MAP_STYLE.waveLabel(task.wave, task.part).toLowerCase()}`,
     column: task.wave,
     kind: "card",
-    chips: [{ text: state(task).label, tone: state(task).tone }, ...(task.warning === undefined ? [] : [{ text: MAP_STYLE.stalled.label, tone: MAP_STYLE.stalled.tone, title: MAP_STYLE.stalledReason(task.warning) }]), ...(task.part === undefined ? [] : [{ text: MAP_STYLE.waveLabel(task.wave, task.part), tone: "neutral" as const }])],
+    chips: [{ text: state(task).label, tone: state(task).tone }, ...(task.warning === undefined ? [] : [{ text: MAP_STYLE.stalled.label, tone: MAP_STYLE.stalled.tone, title: MAP_STYLE.stalledReason(task.warning) }]), ...(task.part === undefined ? [] : [{ text: MAP_STYLE.waveLabel(task.wave, task.part), tone: "neutral" as const }]),
+      // Last, because the map cuts the last chip to the card's width; the full text is its title.
+      ...(task.waitsFor === undefined ? [] : [{ text: MAP_STYLE.waitsFor(task.waitsFor), tone: "neutral" as const, title: MAP_STYLE.waitsFor(task.waitsFor) }])],
     ...(neighbors.has(task.task) ? { muted: true } : {}),
   }));
   const edges = shown.map((link): DiagramEdge => ({
