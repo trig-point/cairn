@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { resolveConfigFilePath } from "@cairn/contract/config";
+import { buildMemberInstallConfig } from "@cairn/contract/install-config";
+import { createPaneCheck, windowsParents } from "../src/pane-check.ts";
+import { HOST_SERVICE_TEST_HANG_CEILING_MS as timeout } from "./support/hang-ceiling.mts";
+
+const PANE = "w1:p7";
+type Answer = Readonly<{ result: Record<string, unknown> }> | Readonly<{ error: Record<string, unknown> }> | "silent";
+const pane = (processInfo: Record<string, unknown>): Answer => ({ result: { type: "pane_process_info", process_info: { pane_id: PANE, ...processInfo } } });
+
+/** A Herdr socket that answers each ping and then `answer`, and the environment of a machine configured for it. */
+async function herdr(context: TestContext, answer: Answer) {
+  const root = await mkdtemp(join(tmpdir(), "cairn-pane-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const path = process.platform === "win32" ? `//./pipe/cairn-pane-${randomUUID()}` : join(root, "herdr.sock");
+  const asked: unknown[] = [];
+  const server = createServer(socket => {
+    socket.on("error", () => undefined);
+    socket.setEncoding("utf8").once("data", (frame: string) => {
+      const { id, method, params } = JSON.parse(frame) as { id: string; method: string; params: unknown };
+      if (method === "ping") { socket.end(`${JSON.stringify({ id, result: { type: "pong", protocol: 22 } })}\n`); return; }
+      asked.push([method, params]);
+      if (answer === "silent") server.emit("silent", socket);
+      else socket.end(`${JSON.stringify({ id, ...answer })}\n`);
+    });
+  });
+  server.listen(path);
+  await once(server, "listening");
+  context.after(() => { server.close(); });
+  const environment = { HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  const config = buildMemberInstallConfig({ nodeId: "member", uplinkUrl: "ws://127.0.0.1:1/connector", repositoryRoot: root,
+    environment, nodeProgram: process.execPath, connectorLabel: "fixture" });
+  config.daemon.stateFeedUrl = `unix:///${encodeURIComponent(path.slice(1))}`;
+  const configPath = resolveConfigFilePath(environment);
+  await mkdir(dirname(configPath), { recursive: true });
+  await writeFile(configPath, JSON.stringify(config));
+  return { environment, server, asked };
+}
+
+void test("a pane is accepted only when Herdr names the same pane and its shell is this process or a parent", { timeout }, async context => {
+  const lost = { refusal: "not-in-pane" };
+  for (const [name, answer, expected] of [
+    ["the shell is this process", pane({ shell_pid: process.pid }), undefined],
+    ["the shell is a parent", pane({ shell_pid: process.ppid }), undefined],
+    ["an old ID that Herdr answers with the new one", pane({ pane_id: "w2:p1", shell_pid: process.ppid }), lost],
+    ["no such pane", { error: { code: "pane_not_found", message: "no pane" } }, lost],
+    ["no shell in the answer", pane({}), { refusal: "pane-unchecked", cause: "no-shell" }],
+    ["another error", { error: { code: "internal", message: "detail" } }, { refusal: "pane-unchecked", cause: "daemon-error" }],
+  ] as const) {
+    const { environment, asked } = await herdr(context, answer);
+    assert.deepEqual(await createPaneCheck(environment)(PANE), expected, name);
+    assert.deepEqual(asked, [["pane.process_info", { pane_id: PANE }]], name);
+  }
+});
+
+void test("a shell that is not among the parents is refused, by the other name while a parent is unread, and a full read is kept", { timeout }, async context => {
+  const { environment } = await herdr(context, pane({ shell_pid: 20 }));
+  const reads = [{ pids: new Set([40, 30]), cut: new Error("unread") }, { pids: new Set([40, 30]) }, { pids: new Set([40, 30, 20]) }];
+  const check = createPaneCheck(environment, { read: () => Promise.resolve(reads.shift()!) });
+  assert.deepEqual(await check(PANE), { refusal: "pane-unchecked", cause: "Error" });
+  assert.deepEqual(await check(PANE), { refusal: "not-in-pane" });
+  assert.deepEqual(await check(PANE), { refusal: "not-in-pane" });
+  assert.equal(reads.length, 1);
+});
+
+void test("a Herdr that is not there or never answers leaves the pane unchecked, and the limit closes the socket", { timeout }, async context => {
+  const gone = await herdr(context, pane({ shell_pid: process.pid }));
+  gone.server.close();
+  await once(gone.server, "close");
+  assert.deepEqual(await createPaneCheck(gone.environment)(PANE), { refusal: "pane-unchecked", cause: "transport" });
+
+  const silent = await herdr(context, "silent");
+  const limit = new AbortController();
+  const held = once(silent.server, "silent") as Promise<[Socket]>;
+  const checked = createPaneCheck(silent.environment, { limit: () => limit.signal })(PANE);
+  const [socket] = await held;
+  const closed = once(socket, "close");
+  limit.abort();
+  assert.deepEqual(await checked, { refusal: "pane-unchecked", cause: "transport" });
+  await closed;
+});
+
+void test("on Windows the parents end at a process that started after its child, and a missing start time is named", () => {
+  const [early, later, latest] = ["2026-01-05T10:00:00.0000000Z", "2026-01-05T10:00:01.0000000Z", "2026-01-05T10:00:02.0000000Z"];
+  const rows = (shellStarted: string) => [
+    { pid: 40, parent: 30, started: latest }, { pid: 30, parent: 20, started: later }, { pid: 20, parent: 10, started: shellStarted },
+  ];
+  assert.deepEqual(windowsParents(rows(early), 40), { pids: new Set([40, 30, 20]) });
+  assert.deepEqual(windowsParents(rows(latest), 40), { pids: new Set([40, 30]) });
+  for (const [unread, pids] of [[rows(""), [40, 30]], [[], [40]]] as const) {
+    const read = windowsParents(unread, 40);
+    assert.deepEqual(read.pids, new Set(pids));
+    assert.ok(read.cut instanceof Error);
+  }
+});
