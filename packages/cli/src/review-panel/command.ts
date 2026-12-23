@@ -13,7 +13,7 @@ import {
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
-import { buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
+import { countCompleteReviews, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
@@ -471,7 +471,9 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory } = execution;
   const { manifest, runDir, sidecarDir } = prepareRun(options, runId, isolated);
   let recorded = manifest;
-  const finalize = (terminal: ReviewRunTerminalStatus) => finishReviewRunManifest(runDir, recorded, terminal);
+  // Zero until a seat starts, unknown while seats run, then their real outcomes.
+  let completedReviews: number | undefined = 0;
+  const finalize = (terminal: ReviewRunTerminalStatus) => finishReviewRunManifest(runDir, recorded, terminal, undefined, completedReviews);
   const started = performance.now();
   const signal = AbortSignal.any([budget, abort.signal]);
   const windows = process.platform === "win32";
@@ -521,6 +523,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
         catch { process.stderr.write("Review startup remains reserved\n"); }
       }
     };
+    completedReviews = undefined;
     const finished = await Promise.allSettled(options.seats.map(async seat => {
       const processGate = panelSeatGate(admission, runId, signal, abort, seat.id, () => seatStartedOrFailed(seat.id));
       const seatPreparation = admitPreparation(seat.id);
@@ -557,6 +560,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       if (result.status === "rejected") throw result.reason;
       return result.value;
     });
+    completedReviews = countCompleteReviews(results);
     await confirmPinnedCheckout(options, context, sidecarDir);
     const envelope = buildPanelEnvelope(results, {
       ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,

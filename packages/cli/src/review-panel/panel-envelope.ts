@@ -102,6 +102,10 @@ function reviewVerdict(outcome: SeatOutcome): ReviewVerdict | null {
   return verdict === "SHIP" || verdict === "HOLD" ? verdict : null;
 }
 
+export function countCompleteReviews(results: readonly Readonly<{ outcome: SeatOutcome }>[]): number {
+  return results.filter(({ outcome }) => reviewVerdict(outcome) !== null).length;
+}
+
 function serializeSeatResult(result: PanelSeatResult): SeatResultPayload {
   const { seat, outcome, route } = result;
   const endpoint = route?.baseUrl === undefined ? null : URL.parse(route.baseUrl);

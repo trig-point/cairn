@@ -12,7 +12,7 @@ import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
-import { buildPanelEnvelope, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
+import { buildPanelEnvelope, countCompleteReviews, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "../src/review-panel/run-state.ts";
 
@@ -174,6 +174,7 @@ void test("approach publishes artifacts before recording success", posix, async 
   const manifest = readReviewRunManifest(runDir);
   assert.equal(manifest.kind, "ok");
   assert.equal(manifest.manifest.status, "completed");
+  assert.equal(manifest.manifest.completedReviews, 0);
   const artifact = join(runDir, "muse-wonder.md");
   const digest = createHash("sha256").update(readFileSync(artifact)).digest("hex");
   const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost(undefined, () => "replacement-owner")) };
@@ -265,6 +266,21 @@ void test("counts a substantive review and excludes a verdict-only reply", () =>
   assert.equal(classifyCompletedReview("The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP", null).status, "reviewed");
 });
 
+void test("only a seat that returned a complete review with a verdict counts", () => {
+  const review = "The guard preserves the installed receipt on an invalid deployment.";
+  const outcomes = [
+    classifyCompletedReview(`${review}\nVERDICT: SHIP`, null),
+    classifyCompletedReview(`${review}\nVERDICT: HOLD`, null),
+    classifyCompletedReview(review, null),
+    classifyCompletedReview("VERDICT: SHIP", null),
+    { status: "config_error", reason: "build the committed view", usage: null },
+    { status: "no_output", reason: "Review budget expired", usage: null },
+    { status: "unavailable", reason: "CLI subscription login unavailable" },
+    { status: "harness_error", reason: "Seat could not complete" },
+  ] as const;
+  assert.equal(countCompleteReviews(outcomes.map(outcome => ({ outcome }))), 2);
+});
+
 void test("writes a complete failed census under private run and sidecar parents", posix, async (context) => {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-review-command-"));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -307,6 +323,7 @@ void test("writes a complete failed census under private run and sidecar parents
   const manifest = readReviewRunManifest(join(root, runId!));
   assert.equal(manifest.kind, "ok");
   assert.equal(manifest.manifest.status, "failed");
+  assert.equal(manifest.manifest.completedReviews, 0);
   assert.deepEqual(manifest.manifest.selectedSeatIds, envelope.selectedSeatIds);
   assert.equal(envelope.sidecarRunDir, join(sidecarRoot, runId!));
   for (const seat of envelope.seats) {
