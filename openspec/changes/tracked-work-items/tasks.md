@@ -117,6 +117,7 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Closed on Dec 11, 2026, and reopened smaller on Dec 22, when the operator asked to say which orchestrator works on a project: no director field and no filter. The stored name wins over the guess from running lanes, and only the operator changes it. Tests: a stored name wins; without one the guess stays; a lane cannot write it; an older store opens; a named orchestrator that is not running says so.
   The approach was approved on Dec 22 with requirements: one answer for the page, the summary and the notices; the states running, ambiguous, unknown and not running; a notice for an orchestrator that is not running goes to the director and says why; the other orchestrator of a lane shows on its ticket.
 - [ ] 6.5 A tracked project's status is a roll-up of its tickets' rows and lanes, and no screen, CLI line or mirror shows a project as In review (CAI-5429)
+  Parked. It waits until the first Linear mirror is about to be set up, or the operator says the counts on the board do not tell enough. 6.25 puts that into `waitsFor`; until then 6.25 stands in for it. The mirror's result in 3.1 waits for this task, because a mirror set up today would write In review.
 - [ ] 6.6 agent-config: lane-start refuses a ticket that is not in its project's keel, except the fixed admit cases, and the keel skill gets the re-keel rule (CAI-5432)
 - [ ] 6.7 OPS (no PR): after the protocol 55 deploy, one real managed lane start shows its ticket, connection and start time on the fleet feed (CAI-5436)
 - [x] 6.8 docs/wiki has one table mapping each tracked work row state and delivery stage to the rule that sets it, its Linear status, and what an orchestrator does (CAI-5709) (merged: #2795)
@@ -211,7 +212,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "2.4", "ticket": "CAI-5723", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "2.5", "ticket": "CAI-5794", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.2", "ticket": "CAI-5279", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "3.1", "ticket": "CAI-5282", "noPr": null, "dependsOn": ["3.2", "2.3"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.1", "ticket": "CAI-5282", "noPr": null, "dependsOn": ["3.2", "2.3", "6.5"], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.4", "ticket": "CAI-5729", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "3.5", "ticket": "CAI-5714", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.6", "ticket": "CAI-5715", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
@@ -250,7 +251,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.2", "ticket": "CAI-5431", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "6.3", "ticket": "CAI-5427", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.4", "ticket": "CAI-5428", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
-    { "task": "6.5", "ticket": "CAI-5429", "noPr": null, "dependsOn": ["6.3", "6.4", "3.26", "3.28"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "6.5", "ticket": "CAI-5429", "noPr": null, "dependsOn": ["6.3", "6.4", "3.26", "3.28", "6.25"], "complexity": "judgment", "gate": "mutation" },
     { "task": "6.6", "ticket": "CAI-5432", "noPr": null, "dependsOn": ["6.2", "6.3"], "complexity": "judgment", "gate": "mutation" },
     { "task": "6.7", "ticket": "CAI-5436", "noPr": "OPS", "dependsOn": ["6.6"], "complexity": "standard", "gate": "none" },
     { "task": "6.8", "ticket": "CAI-5709", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
