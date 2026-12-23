@@ -1,4 +1,6 @@
 /** Draws Claude's empty input box and shows typed keys in it. Cairn calls an agent waiting only when it sees that box. */
+export const standInAgentPath = import.meta.filename;
+
 let draft = "";
 
 function paint(): void {
@@ -7,19 +9,21 @@ function paint(): void {
     + `\u001b[2;${String(3 + draft.length)}H`);
 }
 
-process.stdin.setRawMode(true);
-process.stdin.on("data", (chunk: Buffer) => {
-  for (const character of chunk.toString("utf8")) {
-    if (character === "\u0003") {
-      process.exit(0);
+if (import.meta.main) {
+  process.stdin.setRawMode(true);
+  process.stdin.on("data", (chunk: Buffer) => {
+    for (const character of chunk.toString("utf8")) {
+      if (character === "\u0003") {
+        process.exit(0);
+      }
+      if (character === "\u0015") {
+        draft = "";
+      } else if (character >= " ") {
+        draft += character;
+      }
     }
-    if (character === "\u0015") {
-      draft = "";
-    } else if (character >= " ") {
-      draft += character;
-    }
-  }
+    paint();
+  });
+  process.stdout.on("resize", paint);
   paint();
-});
-process.stdout.on("resize", paint);
-paint();
+}

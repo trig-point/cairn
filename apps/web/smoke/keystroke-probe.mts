@@ -22,7 +22,7 @@ import {
 } from "./keystroke-probe/model.mts";
 import { PlaneClient, type AgentTarget, type PlaneConnection } from "./keystroke-probe/plane-client.mts";
 import { startSocketTap, type SocketTap } from "./keystroke-probe/socket-tap.mts";
-import { startThrowawayHerdr } from "./keystroke-probe/throwaway-herdr.mts";
+import { startThrowawayHerdr, stopChild } from "./keystroke-probe/throwaway-herdr.mts";
 
 const repositoryRoot = resolve(import.meta.dirname, "../../..");
 // Letters rare in ANSI controls and absent from Claude's prompt chrome, so a frame holding one is its echo.
@@ -118,8 +118,8 @@ export function parseProbeArguments(argumentsList: readonly string[]): ProbeOpti
   if (target !== "local" && target !== "url") {
     throw new Error("--target must be local or url");
   }
-  if (target === "url" && url === undefined) {
-    throw new Error("--target url needs --url");
+  if ((target === "url") !== (url !== undefined)) {
+    throw new Error("--target url needs --url; --target local takes none");
   }
   if (outputDirectory === undefined) {
     throw new Error("--out is required");
@@ -177,9 +177,11 @@ async function waitForHealthz(url: string, sidecar: ChildProcessWithoutNullStrea
       throw new Error(`sidecar exited with ${String(sidecar.exitCode)} before healthz`);
     }
     try {
-      if ((await fetch(url)).ok) {
+      const { ok, status } = await fetch(url);
+      if (ok) {
         return;
       }
+      lastError = `status ${String(status)}`;
     } catch (error: unknown) {
       lastError = error instanceof Error ? error.message : String(error);
     }
@@ -188,18 +190,29 @@ async function waitForHealthz(url: string, sidecar: ChildProcessWithoutNullStrea
   throw new Error(`sidecar healthz not ready within 60 seconds: ${lastError}`);
 }
 
-function stopProcess(childProcess: ChildProcessWithoutNullStreams): Promise<void> {
-  if (childProcess.exitCode !== null || childProcess.signalCode !== null) {
-    return Promise.resolve();
-  }
-  return new Promise((resolveExit) => {
-    childProcess.once("exit", () => resolveExit());
-    childProcess.kill("SIGTERM");
-  });
+type ShowStep = (step: string) => void;
+
+/** Names the current step on stderr, and repeats it with the elapsed time while it lasts. */
+function startProgress(): Readonly<{ show: ShowStep; stop: () => void }> {
+  const startedAt = performance.now();
+  let current = "Starting";
+  const write = (): void => {
+    process.stderr.write(`${current}, ${String(Math.round((performance.now() - startedAt) / 1000))}s elapsed\n`);
+  };
+  const ticker = setInterval(write, 5_000);
+  return {
+    show: (step) => {
+      current = step;
+      write();
+      ticker.refresh();
+    },
+    stop: () => clearInterval(ticker),
+  };
 }
 
 /** A sidecar and connector on loopback with the installed input and attach settings, wired to a throwaway Herdr through taps. */
-async function startLocalPlane(logDirectory: string): Promise<LocalPlane> {
+async function startLocalPlane(logDirectory: string, show: ShowStep): Promise<LocalPlane> {
+  show("Starting a throwaway Herdr");
   const herdr = await startThrowawayHerdr();
   const { scratch } = herdr;
   const apiTapPath = join(scratch, "api-tap");
@@ -211,15 +224,20 @@ async function startLocalPlane(logDirectory: string): Promise<LocalPlane> {
       childProcess.kill("SIGKILL");
     }
   };
-  process.once("exit", abandon);
+  // Runs before Herdr's own exit handler, which removes the folder these processes write to.
+  process.prependOnceListener("exit", abandon);
   const stop = async (): Promise<void> => {
-    process.off("exit", abandon);
-    await Promise.all(processes.map((childProcess) => stopProcess(childProcess)));
-    await Promise.all(taps.map((tap) => tap.close()));
-    await herdr.stop();
+    try {
+      await Promise.all(processes.map((childProcess) => stopChild(childProcess)));
+      await Promise.all(taps.map((tap) => tap.close()));
+    } finally {
+      await herdr.stop();
+      process.off("exit", abandon);
+    }
   };
   try {
-    taps.push(await startSocketTap(apiTapPath, herdr.apiSocket, "api"), await startSocketTap(frameTapPath, herdr.clientSocket, "frames"));
+    taps.push(await startSocketTap(apiTapPath, herdr.apiSocket, "api"));
+    taps.push(await startSocketTap(frameTapPath, herdr.clientSocket, "frames"));
     const sidecarPort = await reservePort();
     const connectorPort = await reservePort();
     const origin = `http://${loopbackHost}:${String(await reservePort())}`;
@@ -239,6 +257,7 @@ async function startLocalPlane(logDirectory: string): Promise<LocalPlane> {
         credentialPath,
         stateRoot: join(scratch, "connector-state"),
         clientSocketUrl: `unix://${frameTapPath}`,
+        // Owned by packages/contract/src/install-config.ts, which does not export them.
         forkCommit: "cca4af8dfad1",
         protocolVersion: 22,
       },
@@ -263,11 +282,13 @@ async function startLocalPlane(logDirectory: string): Promise<LocalPlane> {
     await writeFile(credentialPath, JSON.stringify({ nodeId, secret: token }), { encoding: "utf8", mode: 0o600 });
 
     const environment = { ...herdr.environment, XDG_CONFIG_HOME: configHome };
+    show("Starting a sidecar");
     const sidecar = spawn(process.execPath, [resolve(repositoryRoot, "packages/sidecar/dist/bin.js")], { cwd: repositoryRoot, env: environment, stdio: "pipe", windowsHide: true });
     processes.push(sidecar);
     sidecar.stdout.pipe(createWriteStream(join(logDirectory, "sidecar.log")));
     sidecar.stderr.pipe(createWriteStream(join(logDirectory, "sidecar.err.log")));
     await waitForHealthz(`http://${loopbackHost}:${String(sidecarPort)}/healthz`, sidecar);
+    show("Starting a connector");
     const connector = spawn(process.execPath, [resolve(repositoryRoot, "packages/connector/dist/bin.js")], { cwd: repositoryRoot, env: environment, stdio: "pipe", windowsHide: true });
     processes.push(connector);
     connector.stdout.pipe(createWriteStream(join(logDirectory, "connector.log")));
@@ -343,9 +364,12 @@ function trialsFor(events: readonly ProbeEvent[], paneId: string, firstTrial: nu
 export async function runProbe(options: ProbeOptions): Promise<string> {
   await mkdir(options.outputDirectory, { recursive: true });
   const loadAtStart = loadavg();
-  const plane = options.target === "local" ? await startLocalPlane(options.outputDirectory) : undefined;
+  const progress = startProgress();
   const client = new PlaneClient();
+  let plane: LocalPlane | undefined;
   try {
+    plane = options.target === "local" ? await startLocalPlane(options.outputDirectory, progress.show) : undefined;
+    progress.show("Waiting for the agent at its prompt");
     await client.open(plane?.connection ?? urlConnection(options.url ?? ""));
     const target = await client.waitForAgent(plane?.agentName ?? options.agent ?? "", 30_000);
     const epoch = await client.claimLease(target);
@@ -356,9 +380,11 @@ export async function runProbe(options: ProbeOptions): Promise<string> {
     let nextTrial = 0;
     const plan: { route: InputRoute; mode: "spaced" | "burst"; firstTrial: number; count: number }[] = [];
     for (const route of options.routes) {
+      progress.show(`Typing ${String(options.trials)} single keys, ${route} route`);
       plan.push({ route, mode: "spaced", firstTrial: nextTrial, count: options.trials });
       await typeSpaced(client, target, epoch, route, options.trials, nextTrial);
       nextTrial += options.trials;
+      progress.show(`Typing ${String(options.burst)} keys in a burst, ${route} route`);
       plan.push({ route, mode: "burst", firstTrial: nextTrial, count: options.burst });
       await typeBurst(client, target, epoch, route, options.burst, options.burstIntervalMs, nextTrial);
       nextTrial += options.burst;
@@ -391,6 +417,7 @@ export async function runProbe(options: ProbeOptions): Promise<string> {
   } finally {
     client.close();
     await plane?.stop();
+    progress.stop();
   }
 }
 
@@ -403,6 +430,7 @@ async function main(): Promise<void> {
   // Without a handler a signal ends the process with no exit event, so nothing it started would be stopped.
   process.once("SIGINT", () => process.exit(130));
   process.once("SIGTERM", () => process.exit(143));
+  process.once("SIGHUP", () => process.exit(129));
   console.log(await runProbe(options));
 }
 

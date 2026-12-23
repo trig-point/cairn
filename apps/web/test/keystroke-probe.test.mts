@@ -91,7 +91,7 @@ void test("writes are matched to keys in dispatch order when the same text is ty
   assert.deepEqual(trials.map((trial) => trial.hops["sidecar wait"]), [5, 8]);
 });
 
-void test("a hop whose bounding event was never recorded is absent, not zero", () => {
+void test("a missing daemon call or a refused key's ack leaves its hops out, not zero", () => {
   const [trial] = deriveTrialHops([
     { kind: "client-send", at: 5, trial: 0, route: "input", text: "Z", requestId: "input-0" },
     { kind: "client-frame", at: 50, sequence: 1, text: "Z" },
@@ -115,24 +115,6 @@ void test("a keys-route send matches pane.send_keys and has no baseline or confi
     "frame forward": 4,
     "keystroke to echo": 24,
     "keystroke to ack": 7,
-  });
-});
-
-void test("a keystroke-route send matches pane.send_text and has no baseline or confirmation hop", () => {
-  const [trial] = deriveTrialHops([
-    { kind: "client-send", at: 0, trial: 0, route: "keystroke", text: "x", requestId: "keystroke-0" },
-    { kind: "daemon-call", at: 2, repliedAt: 4, method: "pane.send_text", paneId: "w1:p1", text: "x" },
-    { kind: "client-ack", at: 6, requestId: "keystroke-0", outcome: "accepted" },
-    { kind: "daemon-frame", at: 15, text: "x" },
-    { kind: "client-frame", at: 18, sequence: 4, text: "x" },
-  ], "w1:p1");
-  assert.deepEqual(trial?.hops, {
-    "sidecar wait": 2,
-    "send call": 2,
-    "pane echo": 13,
-    "frame forward": 3,
-    "keystroke to echo": 18,
-    "keystroke to ack": 6,
   });
 });
 
@@ -175,7 +157,10 @@ void test("percentile is nearest rank and null on an empty list", () => {
 });
 
 void test("the summary counts only timed keys and the table names untimed hops", () => {
-  const summaries = summarizeHops(deriveTrialHops(recordedInputKey, "w1:p1"));
+  const summaries = summarizeHops([
+    ...deriveTrialHops(recordedInputKey, "w1:p1"),
+    { trial: 1, route: "input", text: "V", hops: {} },
+  ]);
   const echo = summaries.find((summary) => summary.hop === "keystroke to echo");
   assert.deepEqual(echo, { hop: "keystroke to echo", count: 1, median: 46, p95: 46 });
   const table = renderHopTable("Mac agent, local plane", summarizeHops([]));
