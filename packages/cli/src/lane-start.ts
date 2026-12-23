@@ -15,7 +15,7 @@ import { emitCommandRun } from "./command-telemetry.ts";
 import { agentKindAcceptsEffort, isGroupLeader, supportedAgentKindFor, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import { describeConnectCause, CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract/connect-retry";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
-import { planeWaitLine, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "./setup-plane-client.ts";
+import { planeWaitLine, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "@cairn/host-service/plane-client";
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
 import { checkLane, LANE_APPROVAL_CHECKER_MISSING, LaneCheckReason, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName, readLocalFleetAgents, type FleetAgent } from "./managed-lane-start.ts";
 import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, readLanePlacement, replayedLane, requestLanePlacement, type PlacementRequest } from "./lane-placement.ts";
