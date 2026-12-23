@@ -124,7 +124,7 @@ export async function previewGateway(gateway: ModelGatewayInstallRecord | undefi
   const lines = gateway.resources.map((resource) => left.includes(resource.name) ? leftVolumeLine(adapter, resource.name)
     : foreign.has(resource.name) ? foreignContainerLine(resource.name) : resource.created
     ? `Would remove Docker ${resource.kind} ${resource.name}.`
-    : `Left Docker ${resource.kind} ${resource.name}: it existed before the install. Remove it with: docker ${resource.kind} rm ${resource.kind === "container" ? "--force " : ""}${resource.name}`);
+    : `Left Docker ${resource.kind} ${resource.name}: it existed before the install. Remove it with: ${adapter.commandPrefix ?? "docker"} ${resource.kind} rm ${resource.kind === "container" ? "--force " : ""}${resource.name}`);
   for (const image of createdImages(gateway)) lines.push(`Would remove Docker image ${image}.`);
   if (ours.length > 0) lines.push(BALANCER_SIGN_OUT);
   return lines;

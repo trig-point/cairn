@@ -11,7 +11,7 @@ import { runInNewContext } from "node:vm";
 import { inspectGatewayBalancer as inspectBalancer, teamClaudeCaPath, dockerAvailable, createModelGatewayDockerAdapter, runDockerProgram, runDockerProgramWithInput, checkModelGatewayResources as checkResources, installModelGateway as installResources, CAIRN_CREATED_LABEL, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
 import { runModelGatewayLoginCommand } from "../src/commands.ts";
 import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-browser.ts";
-import { validModelGatewayRecord, type ModelGatewayResourceRecord } from "../src/model-gateway-record.ts";
+import { isGatewayPartlyCheckedLine, validModelGatewayRecord, type ModelGatewayResourceRecord } from "../src/model-gateway-record.ts";
 import type { InstallRecord, InstallOutcome } from "../src/install-shared-types.ts";
 import { SteppedAdmissionClock, memberFixture, memberRequest } from "./member-install-fixture.mts";
 import { recordingPrivateDirectories } from "./support/windows-member-fixture.mts";
@@ -40,7 +40,7 @@ import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/con
 import { readInstallRecord, writeInstallRecord } from "../src/host-install-record.ts";
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
 import { setupMemberSteps } from "../src/setup-member.ts";
-import { checkSetupMember } from "../src/setup-member-runtime.ts";
+import { checkSetupMember, createSetupMemberRuntime } from "../src/setup-member-runtime.ts";
 import { runSetupSteps } from "../src/setup-runner.ts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { companyUrl } from "../src/teamclaude-company-account.ts";
@@ -497,7 +497,8 @@ function installModelGateway(inputs: Parameters<typeof installModelGatewayProduc
     ...(inputs.confirmCodexLogin === undefined ? {} : { confirmCodexLogin: confirm(inputs.confirmCodexLogin)! }),
     ...(inputs.confirmExistingCodexLogin === undefined ? {} : { confirmExistingCodexLogin: confirm(inputs.confirmExistingCodexLogin)! }),
   }).then((problem) => {
-    assert.equal(output.filter((line) => line === "Gateway sign-in complete.").length, problem === undefined ? 1 : 0);
+    // A run that left a kind alone ends with the line that names it instead.
+    assert.equal(output.filter((line) => line === "Gateway sign-in complete." || isGatewayPartlyCheckedLine(line)).length, problem === undefined ? 1 : 0);
     return problem;
   }, (error: unknown) => {
     assert.equal(output.includes("Gateway sign-in complete."), false);
@@ -1867,6 +1868,44 @@ for (const [kind, dashboardFailure] of [["claude", false], ["codex", false], ["c
   });
 }
 
+void test("a member's setup reads the accounts itself after an install that left kinds unchecked", async () => {
+  for (const accounts of ["there", "missing", "unreadable"] as const) {
+    const fixture = await memberFixture();
+    try {
+      const { adapter, docker, state } = fakeGemini(fixture.context.platform === "win32" ? "win32" : "darwin");
+      const supplied = { ...fixture.context, docker: adapter };
+      const admit = (balancers: readonly ("claude" | "gemini")[]) => {
+        fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: { mode: "gateway", gatewayNodeId: "member-node", relayUrl: "wss://localhost", balancers } };
+      };
+      const request = { ...memberRequest, modelGateway: true };
+      admit(["claude"]);
+      assert.equal((await runMemberInstall(request, supplied)).status, "written");
+      admit(["claude", "gemini"]);
+      docker.accountFileExists = accounts !== "missing";
+      const answers: SetupAnswers = { version: 1, role: "member", nodeId: "member-node", agents: ["claude"], gatewayKinds: [],
+        destination: { hostNodeId: "host", uplinkUrl: memberRequest.uplinkUrl!, reviewResearchHost: "research-node",
+          corpusRepository: `git@${BACKUP_GITHUB_SSH_HOST}:tester/corpus.git`, modelGatewayMachine: "member-node" } };
+      const context = { ...fixture.context, answers };
+      const real = createSetupMemberRuntime({ ...context, docker: adapter }, false);
+      const lines: string[] = [];
+      let installs = 0;
+      const step = setupMemberSteps({ print: (line) => { lines.push(line); }, interactive: true, runtime: () => ({ ...real,
+        check: (_request, signal) => checkSetupMember(request, supplied, signal),
+        install: async (_request, _signal, print) => {
+          installs += 1;
+          const outcome = await runMemberInstall(request, { ...supplied, print, warn: print });
+          if (accounts === "unreadable") state.readsFailFrom = 0;
+          return outcome;
+        },
+      }) }).find((candidate) => candidate.id === "gateway-sign-in")!;
+      const result = await runSetupSteps([step], context, { mode: "answers", isTTY: false, print: () => undefined });
+      assert.ok(lines.some((line) => line.startsWith("Ready: Gemini. Not checked: Claude.")), lines.join("\n"));
+      assert.deepEqual([installs, result.exitCode === 0], [1, accounts === "there"], result.reason);
+      if (accounts === "unreadable") assert.equal(result.reason?.startsWith(`CLIProxyAPI management helper failed. Check with: ${memberGatewayRerunCommand("member-node")}`), true, result.reason);
+    } finally { await fixture.close(); }
+  }
+});
+
 /** A gateway-machine member installed once, then its config given a saved Docker endpoint before the rerun. */
 async function withSavedDockerHost(body: (rerun: () => Promise<InstallOutcome>, supplied: Parameters<typeof runMemberInstall>[1], configPath: string) => Promise<void>): Promise<void> {
   const fixture = await memberFixture();
@@ -2696,15 +2735,20 @@ void test("one rerun adopts a container whose create reply was lost and leaves a
 void test("adding Gemini leaves the Claude and Codex containers as they were", async () => {
   await withTemporaryDirectory(async (directory) => {
     const { adapter, docker } = fakeGemini("darwin");
+    const output: string[] = [];
     const options = { adapter, record: emptyRecord(), platform: "darwin", stateDirectory: directory, rerunCommand: "unused",
-      persist: async () => {}, print: () => {}, confirmTeamClaudeCompany: () => Promise.resolve(false),
+      persist: async () => {}, print: (line: string) => { output.push(line); }, confirmTeamClaudeCompany: () => Promise.resolve(false),
       confirmCodexLogin: () => Promise.resolve(true), confirmExistingCodexLogin: () => Promise.resolve(true),
       dashboardSessionTransport: () => Promise.resolve({ bootstrapRequired: false, localPasswordConfigured: true }) } as const;
     assert.equal(await installModelGatewayProduction({ ...options, balancers: ["claude", "codex"] }), undefined);
     const ids = () => ["teamclaude", "codex-lb"].map((name) => docker.containers.get(name)?.containerId);
     const before = ids();
+    assert.equal(output.at(-1), "Gateway sign-in complete.");
+    // The account is gone after Cairn confirmed it, and the add does not look.
+    docker.codexPresence = { exitCode: 0, stdout: "0\n" };
     docker.calls.length = 0;
     assert.equal(await installModelGatewayProduction({ ...options, balancers: ["claude", "codex", "gemini"] }), undefined);
+    assert.equal(output.at(-1), "Ready: Gemini. Not checked: Claude, Codex. Check with: cairn model-gateway login");
     assert.deepEqual(ids(), before);
     assert.equal(docker.calls.some(({ argumentsList: args }) => args.includes("rm") && before.includes(args.at(-1))
       || args[0] === "run" && ["teamclaude", "codex-lb"].includes(args[args.indexOf("--name") + 1]!)), false);
@@ -2807,7 +2851,7 @@ void test("a first install works on each kind until its setup is finished, and t
   assert.equal(await run(), undefined);
   assert.deepEqual(asked(), ["asked for Codex"]);
   assert.ok(output.includes("Left Docker container teamclaude unchanged."));
-  assert.equal(output.at(-1), "Gateway sign-in complete.");
+  assert.equal(output.at(-1), "Ready: Codex, Gemini. Not checked: Claude. Check with: cairn model-gateway login");
   assert.equal(Object.hasOwn(record.modelGateway, "unfinished"), false);
   for (const [unfinished, valid] of [[["codex"], true], [[], false], [["other"], false]] as const) {
     assert.equal(validModelGatewayRecord({ resources: [], publicCaPath: record.modelGateway.publicCaPath, unfinished }), valid, unfinished.join());
@@ -2872,7 +2916,8 @@ for (const how of ["the sign-in command", "a member's install"] as const) {
     state.interrupt = false;
     assert.equal(await run(), true, output.join("\n"));
     assert.equal((await saved())?.unfinished, undefined);
-    assert.equal(output.at(-1), "Gateway sign-in complete.");
+    // The member's retry is an install, which leaves the finished kinds alone; the sign-in command works on all of them.
+    assert.equal(output.at(-1), how === "the sign-in command" ? "Gateway sign-in complete." : "Ready: Gemini. Not checked: Claude, Codex. Check with: unused");
   }));
 }
 
@@ -3030,14 +3075,10 @@ async function geminiGateway(directory: string, balancers: readonly ("claude" | 
 
 void test("setup's check reads the Gemini container itself", async () => withTemporaryDirectory(async (directory) => {
   const { adapter, docker, state, saved } = await geminiGateway(directory);
-  const lines: string[] = [];
-  const inspect = async () => inspectGatewayBalancer({ adapter, stateDirectory: directory, record: await saved(), balancer: "gemini", signal: new AbortController().signal,
-    print: (line) => { lines.push(line); } });
+  const inspect = async () => inspectGatewayBalancer({ adapter, stateDirectory: directory, record: await saved(), balancer: "gemini", signal: new AbortController().signal });
   assert.deepEqual(await inspect(), { state: "done-and-ours" });
-  assert.deepEqual(lines, []);
   state.readsFailFrom = 0;
-  assert.deepEqual(await inspect(), { state: "absent" });
-  assert.deepEqual(lines, ["CLIProxyAPI management helper failed."]);
+  assert.deepEqual(await inspect(), { state: "unknown", reason: "CLIProxyAPI management helper failed. Check with: cairn model-gateway login" });
   state.readsFailFrom = Infinity;
   const recordPath = join(directory, "install-record.json");
   const finished = await saved();
