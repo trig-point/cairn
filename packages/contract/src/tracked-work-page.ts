@@ -510,8 +510,10 @@ function currentReads(evidence: SourceEvidence): CurrentRead[] {
     return [project, { role: "membership", observation: item.membership, ...limit(item.staleAfterMs?.membership) }, ...keel];
   });
   // A refused read is neither failed nor unread, and its old copy cannot make a source stale.
-  return [...itemReads, ...reads.values()].filter(({ observation }) => !("latest" in observation && observation.latest.failure === GITHUB_NO_ACCESS));
+  return [...itemReads, ...reads.values()].filter(({ observation }) => !isRefused(observation));
 }
+
+const isRefused = (observation: Observation<EvidenceRole>): boolean => "latest" in observation && observation.latest.failure === GITHUB_NO_ACCESS;
 
 /** A read the footer counts as failed; `subject` is null for an item's project, membership and keel reads. */
 export type FailedSourceRead = Readonly<{ role: PageRole; subject: ExternalRef | null; failure: string | null }>;
@@ -547,7 +549,7 @@ function statusOf(reads: readonly CurrentRead[], freshness: SourceFreshness, prS
     failed: isFailedRead(read), final: isFinalMerge(read),
     staleAfterMs: read.staleAfterMs === undefined ? freshness.staleAfterMs[read.role] : read.staleAfterMs,
   }));
-  const statusReads = prStatuses.flatMap((observation) => "latest" in observation
+  const statusReads = prStatuses.flatMap((observation) => "latest" in observation && !isRefused(observation)
     ? [{ observation, failed: observation.latest.outcome === "failed", final: observation.confirmed?.snapshot?.state === "merged", staleAfterMs: null }]
     : []);
   for (const { observation, failed: readFailed, final, staleAfterMs } of [...pageReads, ...statusReads]) {

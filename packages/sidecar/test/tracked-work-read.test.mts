@@ -404,7 +404,7 @@ function summaryOf(reply: Reply): TrackedWorkSummary {
   return decoded.ok ? decoded.value : assert.fail(decoded.detail);
 }
 
-function writeStartedPrs(store: TrackedWorkStore, issueRef: ExternalRef, repo: string, statuses: readonly (SourceSnapshot<"pr-status">["checks"] | "no-access")[], aging = false) {
+function writeStartedPrs(store: TrackedWorkStore, issueRef: ExternalRef, repo: string, statuses: readonly (SourceSnapshot<"pr-status">["checks"] | "no-access" | "timeout")[], aging = false) {
   const readAt = aging ? "2026-12-06T09:49:59.000Z" : "2026-12-06T09:59:00.000Z";
   const links = statuses.map((_checks, index) => ({ prRef: { connectionId: "github", externalId: `${repo}#${index + 1}` } }));
   const linked = store.beginRefresh(issueRef, { role: "open-links" }, readAt);
@@ -414,7 +414,7 @@ function writeStartedPrs(store: TrackedWorkStore, issueRef: ExternalRef, repo: s
     const begun = store.beginRefresh(prRef, { role: "pr-status" }, readAt);
     assert.equal(begun.kind, "begun");
     const checks = statuses[index]!;
-    assert.equal(store.commitRefresh(begun.ticket, checks === "no-access" ? { outcome: "failed", failure: checks, readAt }
+    assert.equal(store.commitRefresh(begun.ticket, checks === "no-access" || checks === "timeout" ? { outcome: "failed", failure: checks, readAt }
       : { outcome: "read", snapshot: { repositoryRef: { connectionId: "github", externalId: repo }, headOid: "a".repeat(40),
         state: "open", draft: index === 2, checks }, readAt, sourceChangedAt: null }).kind, "accepted");
   });
@@ -447,7 +447,10 @@ void test("started PR rows carry current checks and age out while completed deli
   assert.deepEqual(detail.noAccess, ["trig-point"]);
   assert.equal(detail.failedReads, undefined);
   const request = JSON.stringify({ directors: { scope: "all" }, project: registered.itemId });
-  assert.equal(summaryOf(call("tracked-work.summary.get", request)).sources.github.state, "partial");
+  const githubState = () => summaryOf(call("tracked-work.summary.get", request)).sources.github.state;
+  assert.equal(githubState(), "connected", "an owner without access is named once and is no failed read");
+  writeStartedPrs(store, open, "trig-point/cairn", ["pending", "failed", "none", "timeout"]);
+  assert.equal(githubState(), "partial");
   seed(store, [{ ...active, started: false }, done], new Map([[done.id, ["trig-point/cairn#19"]]]));
   assert.equal(page().members?.[0]?.pullRequests, undefined);
   seed(store, [active, done], new Map([[done.id, ["trig-point/cairn#19"]]]));

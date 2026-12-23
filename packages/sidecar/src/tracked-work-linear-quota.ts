@@ -33,7 +33,7 @@ export class LinearQuota {
 
   /**
    * The refusal, or the spend this send now holds. Over the points budget means already past it, as a read's own cap does.
-   * `keepReserve` also refuses a send that would leave less than one follow-up read's reserve, for writes that must never crowd out reads.
+   * `keepReserve` also refuses a send that would leave less than one follow-up read's reserve, for sends that must never crowd out the scheduled reads.
    */
   admit(keepReserve = false): Admission {
     const short = keepReserve ? this.#short(1) : null;
