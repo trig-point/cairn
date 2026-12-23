@@ -42,7 +42,7 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
 - [ ] 5.6 The operator's personal skills, programs and rules move into the host profile (CAI-6625)
 - [x] 5.7 A fix list for a lane goes out through one command that adds the approved lines (CAI-6629) (merged: agent-config #683)
 - [x] 5.8 The hourly sync installs Codex's hooks, skills and helpers on every machine, or reports red (CAI-5842)
-- [ ] 5.9 A failed hourly sync on Windows shows as failed in Task Scheduler, instead of result 0 (CAI-6648)
+- [ ] 5.9 A failed hourly sync on Windows or WSL tells the director and shows as failed, instead of result 0 and an ask to the operator (CAI-6648)
 
 ## Keel
 
