@@ -1,3 +1,4 @@
+import { normalizeRepositoryKey } from "@cairn/contract";
 import { GITHUB_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { readKeel as parseKeel } from "@cairn/contract/keel";
 import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
@@ -145,6 +146,24 @@ export class GitHubMergeReader {
   /** The owner's key for one `sendCall`, or why there is none. */
   keyFor(owner: string): Promise<Resolved> {
     return this.#resolveAccess(owner.toLowerCase());
+  }
+
+  /**
+   * A repository's present name, asked with each other ready owner's key until one answers. GitHub follows a move only
+   * for a key that may see the repository, and nothing but the name is read with those keys.
+   */
+  async readNameThroughOtherOwners(repository: string, signal: AbortSignal): Promise<string | undefined> {
+    const [owner, name] = repository.toLowerCase().split("/") as [string, string];
+    for (const candidate of await this.#readyOwners()) {
+      if (signal.aborted) break;
+      if (candidate.toLowerCase() === owner) continue;
+      const reply = await this.sendCall(candidate, { query: NAME_QUERY, variables: { owner, name } }, signal, "map");
+      if ("failure" in reply || reply.errors.length > 0) continue;
+      const found = normalizeRepositoryKey(String(record(reply.data.repository)?.nameWithOwner));
+      // The same name means it has not moved; the owner's key only cannot see it.
+      if (found !== undefined) return found === `${owner}/${name}` ? undefined : found;
+    }
+    return undefined;
   }
 
   /** Reads one project's tasks.md at its repository's default branch, queued behind every other read. */
@@ -531,6 +550,11 @@ function queryFor(count: number, role: PrRole): string {
     ${aliases.join("\n    ")}
   }`;
 }
+
+const NAME_QUERY = `query RepositoryName($owner: String!, $name: String!) {
+    rateLimit { cost limit remaining resetAt }
+    repository(owner: $owner, name: $name) { nameWithOwner }
+  }`;
 
 const KEEL_QUERY = `query KeelRead($owner: String!, $name: String!, $expression: String!) {
     rateLimit { cost limit remaining resetAt }

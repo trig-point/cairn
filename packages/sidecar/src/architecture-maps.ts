@@ -26,7 +26,9 @@ type CouldNotRead = Readonly<{ kind: "could-not-check"; reason: string }>;
 /** The newest open and newest finished pull request on the map's branch. `merged` or `closed` says how the finished one ended. */
 export type PullRequestLookup =
   | Readonly<{ kind: "read"; open: string | undefined; merged: string | undefined; closed: string | undefined }>
-  | CouldNotRead;
+  | Readonly<{ kind: "moved"; repository: string }>
+  /** `unseen` says GitHub answered the owner's key with no repository. */
+  | (CouldNotRead & Readonly<{ unseen?: true }>);
 
 /** What the lookups of one host run have learned about a repository. */
 type Looked = {
@@ -43,6 +45,8 @@ type Looked = {
 export type RepositoryMapSource = Readonly<{
   /** One answer for each repository, in order; all of them belong to `owner`. */
   pulls(owner: string, repositories: readonly string[], signal: AbortSignal): Promise<readonly PullRequestLookup[]>;
+  /** The present name of a repository its owner's key cannot see, from another owner's key. */
+  movedName(repository: string, signal: AbortSignal): Promise<string | undefined>;
   head(repository: string, signal: AbortSignal): Promise<Readonly<{ kind: "commit"; commit: string }> | CouldNotRead>;
   files(repository: string, commit: string, paths: readonly string[], signal: AbortSignal): Promise<Readonly<{ kind: "read"; files: ReadonlyMap<string, string> }> | CouldNotRead>;
 }>;
@@ -182,6 +186,8 @@ export class RepositoryMaps {
     const now = this.#now().getTime();
     const due: string[] = [];
     let reading = false;
+    // An old name is still asked about, so that its move is dropped once a repository of that name exists.
+    for (const repository of listing.moved.keys()) if (isLookupDue(this.#looked.get(repository), now)) due.push(repository);
     const repositories = listing.repositories.map(({ repository, lastSeenAt }) => {
       const { row } = this.#load(repository, maps.get(repository));
       const looked = this.#looked.get(repository);
@@ -196,7 +202,7 @@ export class RepositoryMaps {
     });
     const { source } = this.#options;
     if (source !== undefined && this.#lookup === undefined && due.length > 0 && !this.#stop.signal.aborted) {
-      this.#lookup = this.#lookUp(source, due)
+      this.#lookup = this.#lookUp(source, due, new Set(listing.moved.keys()))
         .catch((error: unknown) => this.#options.diagnostics(`Repository pull request lookup failed: ${String(error)}`))
         .finally(() => { this.#lookup = undefined; });
     }
@@ -204,8 +210,8 @@ export class RepositoryMaps {
   }
 
   /** Answers from the stored copy and leaves any refresh running in the background. */
-  public async open(repository: string): Promise<OpenedMap> {
-    const known = await this.#known(repository);
+  public async open(asked: string): Promise<OpenedMap> {
+    const { repository, known } = await this.#known(asked);
     const maps = await this.#options.store.maps();
     const layouts = await this.#options.store.layouts();
     if (known === undefined || maps === undefined || layouts === undefined) return { kind: "unreadable" };
@@ -216,8 +222,8 @@ export class RepositoryMaps {
     return { kind: "map", response: { ...view.copy, refreshing: this.#running.has(repository), layout: layouts.get(repository) ?? "layered" } };
   }
 
-  public async setLayout(repository: string, layout: RepositoryLayout): Promise<"saved" | "unknown" | "unreadable" | "unwritten"> {
-    const known = await this.#known(repository);
+  public async setLayout(asked: string, layout: RepositoryLayout): Promise<"saved" | "unknown" | "unreadable" | "unwritten"> {
+    const { repository, known } = await this.#known(asked);
     if (known === undefined) return "unreadable";
     if (!known) return "unknown";
     return await this.#options.store.saveLayout(repository, layout) ? "saved" : "unwritten";
@@ -233,11 +239,12 @@ export class RepositoryMaps {
     await this.settled();
   }
 
-  /** The bundled repository is known even without a sighting. Undefined when the store cannot be read. */
-  async #known(repository: string): Promise<boolean | undefined> {
+  /** The present name of an asked one. The bundled repository is known even without a sighting; `known` is undefined when the store cannot be read. */
+  async #known(asked: string): Promise<Readonly<{ repository: string; known: boolean | undefined }>> {
     const listing = await this.#options.store.list();
-    if (listing.kind !== "read") return undefined;
-    return repository === this.#bundled() || listing.repositories.some(row => row.repository === repository);
+    if (listing.kind !== "read") return { repository: asked, known: undefined };
+    const repository = listing.moved.get(asked) ?? asked;
+    return { repository, known: repository === this.#bundled() || listing.repositories.some(row => row.repository === repository) };
   }
 
   #bundled(): string | undefined {
@@ -278,7 +285,7 @@ export class RepositoryMaps {
     if (stored?.failure === undefined || isDue(stored, this.#now().getTime())) this.#startRefresh(repository);
   }
 
-  async #lookUp(source: RepositoryMapSource, due: readonly string[]): Promise<void> {
+  async #lookUp(source: RepositoryMapSource, due: readonly string[], moved: ReadonlySet<string>): Promise<void> {
     const signal = this.#stop.signal;
     for (const [owner, repositories] of Map.groupBy(due, repository => repository.split("/")[0]!)) {
       for (let start = 0; start < repositories.length && !signal.aborted; start += MAP_PULLS_PER_CALL) {
@@ -286,20 +293,52 @@ export class RepositoryMaps {
         if (maps === undefined) return;
         // A map may have been accepted since the lookup began.
         const batch = repositories.slice(start, start + MAP_PULLS_PER_CALL)
-          .filter(repository => !this.#hasMap(repository, maps.get(repository)));
+          .filter(repository => moved.has(repository) || !this.#hasMap(repository, maps.get(repository)));
         if (batch.length === 0) continue;
         const answers = await source.pulls(owner, batch, signal)
           .catch((error: unknown) => batch.map(() => ({ kind: "could-not-check" as const, reason: String(error) })));
-        if (signal.aborted) return;
-        const stored = await this.#options.store.maps();
-        for (const [index, repository] of batch.entries()) this.#learn(repository, answers[index]!, stored?.get(repository));
+        await this.#learnBatch(source, batch, answers, moved);
       }
     }
   }
 
-  #learn(repository: string, answer: PullRequestLookup, stored: StoredMap | undefined): void {
+  async #learnBatch(source: RepositoryMapSource, batch: readonly string[], answers: readonly PullRequestLookup[], moved: ReadonlySet<string>): Promise<void> {
+    for (const [index, repository] of batch.entries()) {
+      const wasMoved = moved.has(repository);
+      const answer = wasMoved ? answers[index]! : await this.#followed(source, repository, answers[index]!);
+      const stored = await this.#options.store.maps();
+      if (this.#stop.signal.aborted) return;
+      this.#learn(repository, answer, stored?.get(repository), wasMoved);
+    }
+  }
+
+  /** An answer for a repository its owner's key cannot see, as a move when another key can name it. */
+  async #followed(source: RepositoryMapSource, repository: string, answer: PullRequestLookup): Promise<PullRequestLookup> {
+    if (answer.kind !== "could-not-check" || !answer.unseen) return answer;
+    try {
+      const name = await source.movedName(repository, this.#stop.signal);
+      return name === undefined ? answer : { kind: "moved", repository: name };
+    } catch (error: unknown) {
+      this.#report(repository, String(error));
+      return answer;
+    }
+  }
+
+  #learn(repository: string, answer: PullRequestLookup, stored: StoredMap | undefined, wasMoved: boolean): void {
     const before = this.#looked.get(repository);
     const checkedAt = this.#now().getTime();
+    if (answer.kind === "moved") {
+      this.#options.store.saveMove(repository, answer.repository);
+      this.#looked.set(repository, { checkedAt, failures: 0 });
+      return;
+    }
+    // The owner's own key read it under this very name, so it exists again.
+    if (answer.kind === "read" && wasMoved) this.#options.store.saveMove(repository, undefined);
+    if (answer.kind !== "read" && wasMoved) {
+      // Expected of an old name, and never a reason to forget the move.
+      this.#looked.set(repository, { checkedAt, failures: 0 });
+      return;
+    }
     if (answer.kind !== "read") {
       // Once per run of failures: it repeats while the page is open.
       if (!before?.failures) this.#report(repository, answer.reason);
