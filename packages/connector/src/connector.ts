@@ -345,7 +345,7 @@ export type FleetConnectorOptions = Readonly<{
   /** The machine config's `connector.allowBypass`; absent refuses every bypass start. */
   allowBypass?: boolean;
   /** The machine config's `connector.restartResume`; absent, no agent is started after a Herdr restart. */
-  restartResume?: HerdrConfigBinding;
+  restartResume?: HerdrConfigBinding | undefined;
   processTable?: ActionExecutorOptions["processTable"];
   maxObservationActions?: number;
   corpusMcpFlags?: ActionExecutorOptions["corpusMcpFlags"];
@@ -783,7 +783,7 @@ export class FleetConnector {
           onDiagnostic: (message, error) => this.onDiagnostic(message, error),
         });
     this.actionExecutor = actionExecutor;
-    this.restartSweep = this.createRestartSweep(actionExecutor);
+    this.restartSweep = this.createRestartSweep();
     this.reviewSeats = new ReviewSeatClient(options.reviewSeatWorker);
     this.reviewHistory = new ReviewHistoryClient(options.reviewHistory, options.credential.nodeId,
       link => this.judgeHistoryAckLink === link && this.reviewHistoryLink() === link && link.outcome.kind === "held" && link.socket.isOpen());
@@ -1026,9 +1026,9 @@ export class FleetConnector {
 
   private placementAck: { link: OwnedSocket | undefined; version: number | undefined } | undefined;
 
-  private createRestartSweep(executor: ActionExecutor | undefined): RestartSweep | undefined {
+  private createRestartSweep(): RestartSweep | undefined {
     const { restartResume: binding, agentIdentities: identities, daemonClient, agentProfileStateRoot } = this.options;
-    if (binding === undefined || identities === undefined || daemonClient === undefined || executor === undefined) return undefined;
+    if (binding === undefined || identities === undefined || daemonClient === undefined) return undefined;
     const nodeId = this.options.credential.nodeId;
     return new RestartSweep({
       gate: new HerdrRestoreGate(() => binding),
@@ -1050,7 +1050,7 @@ export class FleetConnector {
           this.onDiagnostic("restart sweep: folder unread", error);
           return true;
         }),
-      allowBypass: executor.bypassSetting() === "allowed",
+      allowBypass: this.options.allowBypass === true,
       platform: process.platform,
       now: this.options.actionClock ?? monotonicNowMs,
       log: (message, error) => this.onDiagnostic(message, error),

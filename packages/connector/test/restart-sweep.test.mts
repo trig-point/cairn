@@ -69,10 +69,10 @@ async function rig(t: TestContext, records: readonly AgentIdentityRecord[], chan
     async (updates) => await rewriteIdentityHints(path, updates), () => undefined);
   const state = {
     now: 0, ready: true, lines: [] as string[], started: [] as LocalResume[], processes: new Map<string, unknown>(),
-    answer: async (_target: LocalResume): Promise<unknown> => undefined,
+    answer: (): Promise<unknown> => Promise.resolve(undefined),
   };
   const sweep = new RestartSweep({
-    gate: new HerdrRestoreGate(() => ({ executable: join(root, "herdr"), configPath, installConfigDirectory: root }), async () => true),
+    gate: new HerdrRestoreGate(() => ({ executable: join(root, "herdr"), configPath, installConfigDirectory: root }), () => Promise.resolve(true)),
     herdrSession: "default",
     read: async () => await readAgentIdentities(path),
     write: (decision) => writer.write([decision]),
@@ -80,11 +80,11 @@ async function rig(t: TestContext, records: readonly AgentIdentityRecord[], chan
     ready: () => state.ready,
     resume: async (target) => {
       state.started.push(target);
-      return await state.answer(target);
+      return await state.answer();
     },
-    processInfo: async (paneId) => state.processes.get(paneId) ?? SHELL,
-    checkProfile: async () => undefined,
-    folderExists: async () => true,
+    processInfo: (paneId) => Promise.resolve(state.processes.get(paneId) ?? SHELL),
+    checkProfile: () => Promise.resolve(),
+    folderExists: () => Promise.resolve(true),
     allowBypass: true,
     platform: "darwin",
     now: () => state.now,
@@ -105,7 +105,7 @@ async function rig(t: TestContext, records: readonly AgentIdentityRecord[], chan
 }
 
 const refusal = (code: LocalResumeRefusal["code"], unwritten = true, routeMissing = false) =>
-  async () => { throw new LocalResumeRefusal("refused", code, unwritten, routeMissing); };
+  () => Promise.reject(new LocalResumeRefusal("refused", code, unwritten, routeMissing));
 
 type Row = Readonly<{
   name: string;
@@ -115,6 +115,12 @@ type Row = Readonly<{
   options?: Partial<RestartSweepOptions>;
   reason: string;
 }>;
+
+function without(field: "lastName" | "launchSettings"): AgentIdentityRecord {
+  const made = { ...record(1) };
+  delete (made as Record<string, unknown>)[field];
+  return made;
+}
 
 const two = record(2, { lastBoundTerminalId: "old-2" });
 const ROWS: readonly Row[] = [
@@ -128,17 +134,17 @@ const ROWS: readonly Row[] = [
   { name: "the pane lists another session", panes: [pane(1, { session: tupleOf(9) })], reason: "another session" },
   { name: "the mark noted another session", records: [record(1, { attached: { cwd: FOLDER, otherSession: true } })], reason: "another session" },
   { name: "another record knows the terminal", records: [record(1), { ...two, launchTerminalId: "new-1" }], panes: [pane(1)], reason: "another session" },
-  { name: "the folder is gone", options: { folderExists: async () => false }, reason: "folder gone" },
+  { name: "the folder is gone", options: { folderExists: () => Promise.resolve(false) }, reason: "folder gone" },
   { name: "the pane is elsewhere", panes: [pane(1, { cwd: "/work/two" })], reason: "another folder" },
   { name: "the pane folder did not read", panes: [{ paneId: "w1:p1", terminalId: "new-1" }], reason: "waiting" },
-  { name: "no name", records: [record(1, { lastName: undefined })], reason: "no name or settings recorded" },
-  { name: "no settings", records: [record(1, { launchSettings: undefined })], reason: "no name or settings recorded" },
+  { name: "no name", records: [without("lastName")], reason: "no name or settings recorded" },
+  { name: "no settings", records: [without("launchSettings")], reason: "no name or settings recorded" },
   {
     name: "bypass off", records: [record(1, { permissionMode: "bypass", launchSettings: { permissionMode: "bypass" } })],
     options: { allowBypass: false }, reason: "bypass not allowed",
   },
-  { name: "a pinned profile", options: { checkProfile: async () => { throw new Error("pinned"); } }, reason: "pinned profile" },
-  { name: "the shell is busy", options: { processInfo: async () => resumed(sessionOf(9)) }, reason: "waiting" },
+  { name: "a pinned profile", options: { checkProfile: () => Promise.reject(new Error("pinned")) }, reason: "pinned profile" },
+  { name: "the shell is busy", options: { processInfo: () => Promise.resolve(resumed(sessionOf(9))) }, reason: "waiting" },
   { name: "the connector may not write", options: { ready: () => false }, reason: "waiting" },
 ];
 
@@ -241,7 +247,7 @@ void test("a final refusal is named and not tried again", async (t) => {
 
 void test("a start with an uncertain end is looked at and never made again", async (t) => {
   for (const answer of [
-    async () => { throw new Error("Session resume is unconfirmed."); },
+    () => Promise.reject(new Error("Session resume is unconfirmed.")),
     refusal("busy", false),
   ]) {
     const made = await rig(t, [record(1)]);
@@ -269,7 +275,7 @@ void test("a second Herdr restart during a start begins again in the newer termi
   };
   made.sweep.listed({ generation: 1, panes: [pane(1)], agents: [] });
   await reached.promise;
-  made.state.answer = async () => undefined;
+  made.state.answer = () => Promise.resolve();
   made.sweep.listed({ generation: 2, panes: [pane(1, { terminalId: "newer-1" })], agents: [] });
   await made.sweep.idle();
   first.resolve();
@@ -322,5 +328,24 @@ void test("a refusal that will not pass by itself is named once and not tried ag
     await made.list([pane(1)]);
     assert.deepEqual(made.reasons(), [reason]);
     assert.equal(made.state.started.length, 1);
+  }
+});
+
+void test("a pane whose processes cannot be read holds back no other pane and is logged once", async (t) => {
+  const made = await rig(t, [record(1), record(2)], {
+    processInfo: (paneId) => paneId === "w1:p1" ? Promise.reject(new Error("pane closed")) : Promise.resolve(SHELL),
+  });
+  await made.list([pane(1), pane(2)]);
+  await made.list([pane(1), pane(2)], [agent(2)]);
+  assert.deepEqual(made.state.started.map((target) => target.paneId), ["w1:p2"]);
+  assert.equal(made.state.lines.filter((line) => line.endsWith("processes unread")).length, 1);
+});
+
+void test("on Windows a pane is started in only while its shell alone is in front", async (t) => {
+  const front = (...pids: number[]) => ({ shell_pid: 10, foreground_processes: pids.map((pid) => ({ pid })) });
+  for (const [info, starts] of [[front(10), 1], [front(10, 11), 0], [front(11), 0], [undefined, 0]] as const) {
+    const made = await rig(t, [record(1)], { platform: "win32", processInfo: () => Promise.resolve(info) });
+    await made.list([pane(1)]);
+    assert.equal(made.state.started.length, starts);
   }
 });

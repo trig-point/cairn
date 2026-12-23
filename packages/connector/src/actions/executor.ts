@@ -7114,7 +7114,7 @@ function idlePaneCliShell(platform: NodeJS.Platform, info: Record<string, unknow
 
 type WindowsPaneShell = Readonly<{ pid: number; name: string; kind: "ps" | "cmd" }>;
 
-export function windowsPaneShell(info: Record<string, unknown> | undefined): WindowsPaneShell | undefined {
+function windowsPaneShell(info: Record<string, unknown> | undefined): WindowsPaneShell | undefined {
   const pid = info?.shell_pid;
   const foreground = info?.foreground_processes;
   if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 || !Array.isArray(foreground) || foreground.length !== 1) return;

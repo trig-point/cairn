@@ -630,7 +630,7 @@ export async function buildConnector(
       readinessWaitMs: CORPUS_RELAY_READINESS_WAIT_MS,
     },
     allowBypass: connectorConfig.allowBypass,
-    ...(connectorConfig.restartResume === undefined ? {} : { restartResume: connectorConfig.restartResume }),
+    restartResume: connectorConfig.restartResume,
     reviewRoundCheckpoint: configuredReviewRoundCheckpoint(connectorConfig.paths.reviewRoundTokenDirectory, environment),
     reviewRoundWrite: configuredReviewRoundWriter(connectorConfig.paths.reviewRoundTokenDirectory, environment),
     fleetSettings: {

@@ -9,9 +9,8 @@ import { foregroundShellVerdict } from "./environment-probe.ts";
 import { harnessArgv } from "./launch-readback.ts";
 import { LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
 import type { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
-import { windowsPaneShell } from "./actions/executor.ts";
 
-export type RestartReason =
+type RestartReason =
   | "restarting" | "waiting" | "no pane" | "folder gone" | "another folder" | "another session"
   | "held by two panes" | "no name or settings recorded" | "bypass not allowed" | "no login route"
   | "pinned profile" | "started but not seen" | "not supported yet" | "no saved conversation" | "start refused";
@@ -84,6 +83,7 @@ export class RestartSweep {
   private readonly pauses = new Map<string, number>();
   private readonly current = new Map<string, RestartEntry>();
   private readonly starts = new Set<Promise<void>>();
+  private readonly logged = new Set<string>();
 
   public constructor(options: RestartSweepOptions) {
     this.options = options;
@@ -100,6 +100,7 @@ export class RestartSweep {
     this.attempts.clear();
     this.pauses.clear();
     this.current.clear();
+    this.logged.clear();
   }
 
   public stop(): void {
@@ -226,9 +227,21 @@ export class RestartSweep {
   /** An entry left from before the restart can list the session, so the process has to name it too. */
   private async isBack(record: AgentIdentityRecord, pane: ListedPane, lists: RestartLists): Promise<boolean> {
     if (!lists.agents.some((agent) => agent.terminal_id === pane.terminalId)) return false;
-    const argv = harnessArgv(await this.options.processInfo(pane.paneId)) ?? [];
-    const flag = argv.indexOf("--resume");
-    return flag >= 0 && argv[flag + 1] === record.tuple.value;
+    try {
+      const argv = harnessArgv(await this.options.processInfo(pane.paneId)) ?? [];
+      const flag = argv.indexOf("--resume");
+      return flag >= 0 && argv[flag + 1] === record.tuple.value;
+    } catch (error) {
+      this.logOnce(`restart sweep: pane ${pane.paneId}: processes unread`, error);
+      return false;
+    }
+  }
+
+  /** A list arrives every few seconds; one cause is printed once per connection. */
+  private logOnce(message: string, error: unknown): void {
+    if (this.logged.has(message)) return;
+    this.logged.add(message);
+    this.options.log(message, error);
   }
 
   private async assess(record: AgentIdentityRecord, records: readonly AgentIdentityRecord[],
@@ -250,7 +263,7 @@ export class RestartSweep {
     if (record.launchSettings.permissionMode === "bypass" && !this.options.allowBypass) return reason("bypass not allowed");
     try { await this.options.checkProfile(record.tuple.value); }
     catch (error) {
-      this.options.log("restart sweep: pinned Claude profile", error);
+      this.logOnce(`restart sweep: pane ${pane.paneId}: pinned Claude profile`, error);
       return reason("pinned profile");
     }
     if (!await this.isPlainShell(pane.paneId)) return reason("waiting");
@@ -260,10 +273,10 @@ export class RestartSweep {
   private async isPlainShell(paneId: string): Promise<boolean> {
     try {
       const info = await this.options.processInfo(paneId);
-      if (this.options.platform !== "win32") return foregroundShellVerdict(info) === "qualified";
-      return windowsPaneShell(info as Record<string, unknown>) !== undefined;
+      // On Windows the shell's name is not read: it is plain while it alone is in front.
+      return this.options.platform === "win32" ? onlyShellInFront(info) : foregroundShellVerdict(info) === "qualified";
     } catch (error) {
-      this.options.log("restart sweep: pane processes unread", error);
+      this.logOnce(`restart sweep: pane ${paneId}: processes unread`, error);
       return false;
     }
   }
@@ -322,6 +335,11 @@ export class RestartSweep {
     const record = store.kind === "ok" ? store.records.find((candidate) => candidate.cairnAgentId === cairnAgentId) : undefined;
     return record?.attached !== undefined && record.attached.tried === tried;
   }
+}
+
+function onlyShellInFront(info: unknown): boolean {
+  const { shell_pid: shell, foreground_processes: front } = (info ?? {}) as { shell_pid?: unknown; foreground_processes?: unknown };
+  return typeof shell === "number" && Array.isArray(front) && front.length === 1 && (front[0] as { pid?: unknown } | null)?.pid === shell;
 }
 
 /** Why another pane, agent or record stands between this record and its own pane. */

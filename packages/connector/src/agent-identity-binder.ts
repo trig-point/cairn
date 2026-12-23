@@ -273,7 +273,7 @@ function hintUpdates(
   return updates;
 }
 
-export type ListedPane = Readonly<{ paneId: string; terminalId: string }>;
+type ListedPane = Readonly<{ paneId: string; terminalId: string }>;
 
 /** When each marked record's agent was first seen gone, by record ID. Never stored. */
 export type GoneSince = ReadonlyMap<string, number>;
@@ -355,7 +355,8 @@ function otherSessionNote(record: AgentIdentityRecord, attached: NonNullable<Age
   const { cairnAgentId } = record;
   const otherSession = !rotating.has(cairnAgentId) && listsAnotherSession(record, agents);
   if (otherSession === undefined || otherSession === (attached.otherSession === true)) return [];
-  const { otherSession: noted, ...mark } = attached;
+  const mark = { ...attached };
+  delete (mark as { otherSession?: true }).otherSession;
   return [{ cairnAgentId, attached: otherSession ? { ...mark, otherSession } : mark }];
 }
 
