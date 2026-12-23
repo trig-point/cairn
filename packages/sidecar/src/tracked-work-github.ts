@@ -160,7 +160,8 @@ export class GitHubMergeReader {
       const reply = await this.sendCall(candidate, { query: NAME_QUERY, variables: { owner, name } }, signal, "map");
       if ("failure" in reply || reply.errors.length > 0) continue;
       const found = normalizeRepositoryKey(String(record(reply.data.repository)?.nameWithOwner));
-      if (found !== undefined && found !== `${owner}/${name}`) return found;
+      // The same name means it has not moved; the owner's key only cannot see it.
+      if (found !== undefined) return found === `${owner}/${name}` ? undefined : found;
     }
     return undefined;
   }

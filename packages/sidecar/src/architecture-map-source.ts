@@ -18,7 +18,10 @@ const PULLS = (states: string) => `pullRequests(headRefName: $branch, states: ${
 
 const couldNot = (reason: string): CouldNotRead => ({ kind: "could-not-check", reason });
 
-/** Reads pull requests on the map's branch, and a repository's files at one commit, from GitHub with that repository owner's key only. */
+/**
+ * Reads pull requests on the map's branch, and a repository's files at one commit, from GitHub with that repository
+ * owner's key. Other owners' keys are asked only for the new name of a repository that key cannot see.
+ */
 export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall" | "readNameThroughOtherOwners">): RepositoryMapSource {
   /** Any error fails the call: a partial reply would make a file look missing. */
   async function ask(repository: string, parameters: string, selection: string, variables: Fields, signal: AbortSignal) {

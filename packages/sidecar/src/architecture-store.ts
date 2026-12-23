@@ -45,14 +45,10 @@ function presentName(document: ArchitectureDocument, repository: string): string
   }
 }
 
-/** False when nothing changed, an unknown name included. */
-function setMove(repositories: Record<string, Sighting>, name: string, movedTo: string | undefined): boolean {
-  const held = repositories[name];
-  if (held === undefined || held.movedTo === movedTo) return false;
-  const next: { -readonly [Field in keyof Sighting]: Sighting[Field] } = { ...held, movedTo };
+function withMove(sighting: Sighting, movedTo: string | undefined): Sighting {
+  const next: { -readonly [Field in keyof Sighting]: Sighting[Field] } = { ...sighting, movedTo };
   if (movedTo === undefined) delete next.movedTo;
-  repositories[name] = next;
-  return true;
+  return next;
 }
 
 /** What is kept of one repository's map. The accepted model is unchecked here: its reader runs the current check. */
@@ -122,18 +118,19 @@ export class ArchitectureStore {
     return { kind: "read", repositories: [...used].map(([repository, at]) => ({ repository, lastSeenAt: new Date(at).toISOString() })), moved };
   }
 
-  /** Remembers a repository's new name; `undefined` drops the move of its own entry. */
-  // A new name can have no entry, so older names that led to this one are pointed onward. The new name is the
-  // present one, so its own move goes in the same write and learned moves cannot loop.
+  /** Remembers a repository's new name with its own entry; `undefined` drops the move. */
+  // The new name gets an entry, so it can move again and stays listed if this move is dropped. It is the present
+  // name, so its own move goes in the same write and learned moves cannot loop.
   public saveMove(repository: string, movedTo: string | undefined): void {
     this.#update(document => {
-      const repositories = { ...document.repositories };
-      let changed = false;
-      for (const [name, held] of Object.entries(document.repositories)) {
-        if (name === repository || movedTo !== undefined && held.movedTo === repository) changed = setMove(repositories, name, movedTo) || changed;
+      const held = document.repositories[repository];
+      if (held === undefined || held.movedTo === movedTo) return undefined;
+      const repositories = { ...document.repositories, [repository]: withMove(held, movedTo) };
+      if (movedTo !== undefined) {
+        const target = repositories[movedTo] ?? { firstSeenAt: held.firstSeenAt, lastSeenAt: held.lastSeenAt };
+        repositories[movedTo] = withMove(target, undefined);
       }
-      if (movedTo !== undefined && movedTo !== repository) changed = setMove(repositories, movedTo, undefined) || changed;
-      return changed ? { ...document, repositories } : undefined;
+      return { ...document, repositories };
     });
   }
 

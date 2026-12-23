@@ -646,7 +646,7 @@ void test("a repository of the old name that exists again is listed beside the m
   assert.deepEqual(await rows(maps), [[MOVED, at(0)]]);
   remote.answers.delete(REPOSITORY);
   advance(MAP_STALE_MS);
-  assert.deepEqual(await rows(maps), [[REPOSITORY, at(0)]]);
+  assert.deepEqual(await rows(maps), [[REPOSITORY, at(0)], [MOVED, at(0)]]);
 });
 
 void test("a repository that moves back to its first name is one row again at once", async context => {

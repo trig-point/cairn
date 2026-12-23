@@ -305,7 +305,6 @@ export class RepositoryMaps {
   async #learnBatch(source: RepositoryMapSource, batch: readonly string[], answers: readonly PullRequestLookup[], moved: ReadonlySet<string>): Promise<void> {
     for (const [index, repository] of batch.entries()) {
       const wasMoved = moved.has(repository);
-      // A known move is not asked about again with other owners' keys.
       const answer = wasMoved ? answers[index]! : await this.#followed(source, repository, answers[index]!);
       const stored = await this.#options.store.maps();
       if (this.#stop.signal.aborted) return;

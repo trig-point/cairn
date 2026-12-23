@@ -244,3 +244,18 @@ void test("the other owners' keys are asked for the name alone, once each, until
     assert.match(call.query, /repository\(owner: \$owner, name: \$name\) \{ nameWithOwner \}\s*\}$/u);
   }
 });
+
+void test("another key that still reads the asked name ends the walk with no move", async () => {
+  const asked: (string | null)[] = [];
+  const source = githubMapSource(new GitHubMergeReader({
+    access: owner => Promise.resolve({ kind: "ready", token: `token-${owner}`, generation: "1" }),
+    readyOwners: () => Promise.resolve(["sees", "later"]),
+    refreshIntervalMs: 3_600_000,
+    fetchRequest: (_input, init) => {
+      asked.push(new Headers(init!.headers).get("authorization"));
+      return Promise.resolve(Response.json({ data: { repository: { nameWithOwner: "Owner/Repo" } } }));
+    },
+  }));
+  assert.equal(await source.movedName(REPOSITORY, new AbortController().signal), undefined);
+  assert.deepEqual(asked, ["Bearer token-sees"]);
+});
