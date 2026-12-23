@@ -11,6 +11,7 @@ import {
   isReviewHistoryPart, reviewHistoryDeliveryFailure, type LocalReviewJudgeRequest, type ReviewHistoryOperation,
   type ReviewHistoryResult,
 } from "@cairn/contract/fleet";
+import { judgeCostFields, paidFailureCost } from "@cairn/contract/judge-history";
 import { LocalJudgeRefusal, LocalReviewJudge, type JudgeHistoryWindow } from "./local-review-judge.ts";
 import { runPaidJudgeRound, subscriptionJudgeTier } from "./paid-judge.ts";
 import { supportsReviewSeatProtocol, REVIEW_SEAT_REPLY, REVIEW_SEAT_REQUEST, ReviewSeatRequestError, reviewSeatRefusal,
@@ -1248,6 +1249,13 @@ export class FleetConnector {
         throw new LocalJudgeRefusal("credential-unavailable", "A judge request needs the owner's credential handoff or the subscription tag");
       }
       if (!skip && !paid && scorer === undefined) throw new LocalJudgeRefusal("not-enrolled", "No subscription judge runs on this machine");
+      if (!skip && paid && this.options.subscriptionJudge?.account !== undefined) {
+        return {
+          ok: false as const, status: "failed" as const, judgeRunId: null, code: "transport_failed",
+          message: "This machine judges only on the account its setting names, so it runs no paid round",
+          ...judgeCostFields(paidFailureCost("transport_failed", undefined)),
+        };
+      }
       const route = paid && request.credentialRef !== undefined ? this.verifyPaidJudge(request.credentialRef) : undefined;
       let cancellationFailed = false;
       const callHistory = async (operation: ReviewHistoryOperation, phaseSignal?: AbortSignal) => {
