@@ -8,7 +8,7 @@ import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
-  resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, windowsGatewayReason,
+  readGatewayModels, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, windowsGatewayReason,
   type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
@@ -479,6 +479,18 @@ export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId:
   return windows ? settleWindowsGate(gate, "Review seat transport failed") : gate;
 }
 
+async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], route: SeatProviderRoute | undefined,
+  signal: AbortSignal, gate: SeatProcessGate, stop: () => void): Promise<ReadonlySet<string> | undefined> {
+  if (!reviewable || !route || !seats.some(seat => seat.kind === "gateway")) return undefined;
+  let drained = true;
+  const listed = await readGatewayModels(route, signal, gate, () => { drained = false; stop(); });
+  // No gateway seat starts after a list process whose end is unknown.
+  if (!drained) throw new Error("Gateway model list exit unverified");
+  if (!(listed instanceof Error)) return listed;
+  process.stderr.write("Review gateway model list could not be read; gateway seats start unchecked\n");
+  return undefined;
+}
+
 async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
@@ -532,6 +544,9 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const billed = await billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null);
     const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
+    // Only gateway seats await the list, so a slow gateway delays no other seat.
+    const listing = listedGatewayModels(context !== null && !windows, options.seats, routes.gateway, signal,
+      preparationGate ?? admitPreparation(), () => { unverifiedDrain(); abort.abort(); });
     progress();
     const logins = openSeatLogins(login, context ? options.seats : [], signal);
     const pending = new Set(options.seats.map(seat => seat.id));
@@ -551,12 +566,15 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       let result: PanelLaunchResult;
       let unverified = false;
       try {
+        const gatewayModels = seat.kind === "gateway" ? await listing : undefined;
         const seatLogin = await logins.for(seat);
         const remaining = Math.floor(options.timeoutMs - (performance.now() - started));
         result = context === null
           ? { timedOut: false, outcome: { status: "config_error", reason: "Review checkout or base could not be verified", usage: null } }
           : remaining < 1
             ? { timedOut: true, outcome: { status: "no_output", reason: "Review budget expired", usage: null } }
+          : gatewayModels && !gatewayModels.has(seat.model)
+            ? { timedOut: false, outcome: { status: "unavailable", reason: `Gateway model list has no model ${seat.model}` } }
             : await launchSeat(seat, { ...context, timeoutMs: remaining, processGate, ...preparation, ...(seatTools.tools && { tools: seatTools.tools }) },
             options, routes, profile, evidenceDirectory, rules.text, seatLogin);
         if (result.unverifiedDrain) {
