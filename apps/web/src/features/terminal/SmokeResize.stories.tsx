@@ -25,6 +25,7 @@ function SmokeResizePane(): React.JSX.Element {
     <div style={{ height: "80vh", width: "100%" }}>
       <div data-testid="smoke-state">{pane.connectionState}</div>
       {pane.paneContent}
+      {pane.keyRow}
     </div>
   );
 }

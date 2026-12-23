@@ -94,7 +94,6 @@ import {
 } from "../../shared/fleet/selection.js";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
 import { pinnedOccurrenceView } from "../../features/spawn/index.ts";
-import { useLayoutRange } from "../../shared/layoutRange.ts";
 import { formatTransportNotice } from "../../shared/fleet/transport.js";
 import { isReadyWithoutSession, isRunningWithoutSession } from "../../features/fleet/startingAge.js";
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
@@ -837,7 +836,6 @@ export function PreSessionAgentPage(): React.JSX.Element {
   useNewGroupClosesWithPage();
   const railWidthControls = useRailWidthControls();
   const pinnedOccurrence = occurrence ?? "";
-  const phoneRange = useLayoutRange() === "phone";
   const leaseKey = occurrenceLeaseKey(nodeId, pinnedOccurrence, agentId);
   const occurrenceSendRecords = useSendRecords(
     pinnedOccurrence.length === 0 ? null : leaseKey,
@@ -897,7 +895,6 @@ export function PreSessionAgentPage(): React.JSX.Element {
     onSendKeys: handleSendKeys,
     ...(leaseState === undefined ? {} : { leaseState }),
     harness: agent?.harness,
-    keyRowApart: phoneRange,
     noticesApart: true,
   });
 
@@ -1015,7 +1012,6 @@ export function AgentPage(): React.JSX.Element {
   const routeSearch = useSearch({ from: "/_authenticated/agents/$sessionId" });
   const routeSelection = selectionFromRoute(sessionId, routeSearch);
   const overviewViewRequested = isOverviewView(location.searchStr);
-  const phoneRange = useLayoutRange() === "phone";
   const fleetQuery = useFleetSnapshot();
   const auth = useOptionalAuth();
   const paneSnapshot = fleetQuery.data === undefined
@@ -1086,7 +1082,6 @@ export function AgentPage(): React.JSX.Element {
     onPaste: handlePaste,
     ...(paneLeaseState === undefined ? {} : { leaseState: paneLeaseState }),
     harness: paneAgent?.harness,
-    keyRowApart: phoneRange,
     noticesApart: true,
   });
   const sendRecordAgent = actionRow(fleetQuery.data, actionSelection);

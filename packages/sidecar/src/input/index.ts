@@ -687,6 +687,11 @@ function terminalCharacterKey(character: string): string | undefined {
     case "\x1b": return "escape";
     case " ": return "space";
     case "+": return "plus";
+    // Herdr delivers nothing for these as raw characters, and refuses form feed.
+    case "\x04": return "ctrl+d";
+    case "\x0c": return "ctrl+l";
+    case "\x12": return "ctrl+r";
+    case "\x15": return "ctrl+u";
     default: return /^\p{White_Space}$/u.test(character) ? undefined : character;
   }
 }

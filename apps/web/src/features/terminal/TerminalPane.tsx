@@ -45,7 +45,6 @@ import {
 import {
   TerminalKeyRow,
   TerminalPaneContent,
-  type TerminalKeyRowProps,
 } from "./view.ts";
 import type { PaneWire } from "./wire.ts";
 import { createStickyCtrl, type StickyCtrl } from "./stickyCtrl.ts";
@@ -54,6 +53,7 @@ import {
   terminalKeysForHarness,
   type TerminalRowKey,
 } from "./keyRow.ts";
+import { NO_COMPOSED_INPUT, trackComposedInput, type ComposedInput } from "./composedInput.ts";
 import { createPaneScrollback, SCROLLBACK_LINES, type PaneScrollback } from "./scrollback.ts";
 import { pageUpScrollRows, wheelScrollRows } from "./reducer.ts";
 import type { PaneGrid } from "./watcher-text-fit.ts";
@@ -126,8 +126,6 @@ export interface UseTerminalPaneOptions extends PaneConnectionConfig {
   readonly leaseState?: PaneLeaseReading;
   /** The agent's harness, which picks the touch key row's set; absent or unchecked gets the common row. */
   readonly harness?: string | undefined;
-  /** True where the page draws the touch key row itself, as the phone does under its composer. */
-  readonly keyRowApart?: boolean | undefined;
   readonly noticesApart?: boolean;
   /** Set for a plain terminal, whose typed text goes out under its ID and whose size needs no lease. */
   readonly wire?: PaneWire;
@@ -140,7 +138,7 @@ export interface UseTerminalPaneResult {
   readonly epochReason: PaneFrameEpochReason | undefined;
   readonly scrollbackLabel: string | undefined;
   readonly paneContent: React.JSX.Element;
-  /** With `keyRowApart`, the touch key row for the page to place; otherwise null. */
+  /** The touch key row for the page to place; null without a touch screen. */
   readonly keyRow: React.JSX.Element | null;
   readonly protocolError: string | null;
   /** The stream has failed long enough to show the failure; `retry` reopens it at once. */
@@ -269,7 +267,7 @@ function watchScrollIntent(host: HTMLElement, rows: () => number, onIntent: (lin
   };
 }
 
-// The phone draws the key row under the composer, outside the pane's root, but it is still the pane's.
+// Pages draw the key row outside the pane's root, but it is still the pane's.
 function insidePane(paneRoot: Element | null | undefined, target: EventTarget | null): boolean {
   if (target instanceof Element && target.closest("[data-terminal-key-row]") !== null) {
     return true;
@@ -310,39 +308,15 @@ function releaseCtrlOnLeavingPane(
   };
 }
 
-/** Tells the Ctrl latch when the soft keyboard opens and closes a composition in xterm's textarea. */
-function trackCompositions(textarea: HTMLTextAreaElement | undefined, stickyCtrl: StickyCtrl): () => void {
-  if (textarea === undefined) {
-    return () => undefined;
-  }
-  const handleStart = (): void => stickyCtrl.compositionStarted();
-  const handleEnd = (): void => stickyCtrl.compositionEnded();
-  textarea.addEventListener("compositionstart", handleStart);
-  textarea.addEventListener("compositionend", handleEnd);
-  return () => {
-    textarea.removeEventListener("compositionstart", handleStart);
-    textarea.removeEventListener("compositionend", handleEnd);
-  };
-}
-
 function touchKeyRow(
   coarsePointer: boolean,
   harness: string | undefined,
   ctrlHeld: boolean,
   onKey: (key: TerminalRowKey) => void,
-): TerminalKeyRowProps | undefined {
-  return coarsePointer ? { keys: terminalKeysForHarness(harness), ctrlHeld, onKey } : undefined;
-}
-
-/** The key row sits in the pane unless the page places it, as the phone does under its composer. */
-function keyRowPlacement(
-  apart: boolean,
-  keyRow: TerminalKeyRowProps | undefined,
-): { readonly inPane: TerminalKeyRowProps | undefined; readonly separate: React.JSX.Element | null } {
-  if (!apart) {
-    return { inPane: keyRow, separate: null };
-  }
-  return { inPane: undefined, separate: keyRow === undefined ? null : <TerminalKeyRow {...keyRow} scrolls /> };
+): React.JSX.Element | null {
+  return coarsePointer
+    ? <TerminalKeyRow keys={terminalKeysForHarness(harness)} ctrlHeld={ctrlHeld} onKey={onKey} />
+    : null;
 }
 
 /**
@@ -353,6 +327,7 @@ function pressRowKey(
   key: TerminalRowKey,
   terminal: xtermModule.Terminal | undefined,
   stickyCtrl: StickyCtrl,
+  composed: ComposedInput,
   send: (data: string) => void,
   refuse: () => void,
 ): void {
@@ -360,12 +335,14 @@ function pressRowKey(
     stickyCtrl.toggle();
     return;
   }
-  const ctrl = stickyCtrl.takeForRowKey();
-  if (terminal === undefined) {
-    refuse();
-    return;
-  }
-  send(terminalKeySequence(key, { applicationCursor: terminal.modes.applicationCursorKeysMode, ctrl }));
+  composed.sendBeforeKey((word) => send(stickyCtrl.applyToTyped(word)), () => {
+    const ctrl = stickyCtrl.takeForRowKey();
+    if (terminal === undefined) {
+      refuse();
+      return;
+    }
+    send(terminalKeySequence(key, { applicationCursor: terminal.modes.applicationCursorKeysMode, ctrl }));
+  });
 }
 
 function formatMachineFailure(failure: PaneMachineFailure): string {
@@ -476,7 +453,6 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     nativeRows,
     nativeColumns,
     harness,
-    keyRowApart,
   } = options;
   const wireRef = useRef(options.wire);
   wireRef.current = options.wire;
@@ -487,7 +463,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   const stickyCtrl = stickyCtrlRef.current;
   const createdTerminalRef = useRef<xtermModule.Terminal | undefined>(undefined);
   const terminalHostElementRef = useRef<HTMLDivElement | null>(null);
-  const releaseCompositionTrackingRef = useRef<() => void>(() => undefined);
+  const composedInputRef = useRef<ComposedInput>(NO_COMPOSED_INPUT);
   // A new target agent or pane, or the row hiding, lets Ctrl go.
   useEffect(() => {
     stickyCtrl.release();
@@ -611,6 +587,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       key,
       createdTerminalRef.current,
       stickyCtrl,
+      composedInputRef.current,
       (data) => sendUserInput({ kind: "keys", data }),
       () => markNotSentRef.current(),
     );
@@ -1001,8 +978,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       userInputRef.current?.dispose();
       userInputRef.current = undefined;
       createdTerminalRef.current = undefined;
-      releaseCompositionTrackingRef.current();
-      releaseCompositionTrackingRef.current = () => undefined;
+      composedInputRef.current.dispose();
+      composedInputRef.current = NO_COMPOSED_INPUT;
       terminalClipboardRef.current?.dispose();
       terminalClipboardRef.current = undefined;
       previousAdapter.dispose();
@@ -1039,7 +1016,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     if (wireRef.current !== undefined) terminalAdapter.shrinkToFrames();
     terminalAdapterRef.current = terminalAdapter;
     createdTerminalRef.current = createdTerminal;
-    releaseCompositionTrackingRef.current = trackCompositions(createdTerminal?.textarea, stickyCtrl);
+    composedInputRef.current = trackComposedInput(createdTerminal?.textarea, stickyCtrl);
     terminalDataSubscriptionRef.current = terminalAdapter.onData(handleTerminalData);
     if (wireRef.current !== undefined) terminalHost.addEventListener("pointerdown", takeSize);
     const createdSerializer = terminalFactory.createdSerializer();
@@ -1070,8 +1047,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
         host: terminalHost,
         terminal: createdTerminal,
         clipboard: browserClipboard,
-        // Frames are redrawn screens, so xterm never sees the pane turn bracketed paste on; the
-        // agents these pages show, Claude Code and Codex, both do.
+        // Frames are redrawn screens, so xterm never sees the pane turn bracketed paste on; both
+        // pages bracket every paste.
         bracketed: () => true,
         keepBlank: wireRef.current !== undefined,
         onPaste: handleTerminalPaste,
@@ -1280,7 +1257,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   }, [handleMachineEvent, nodeId, occurrenceId, paneId, sessionId]);
 
   const currentFrameState = machineState.connectionState;
-  const keyRow = keyRowPlacement(keyRowApart === true, touchKeyRow(coarsePointer, harness, ctrlHeld, handleRowKey));
+  const keyRow = touchKeyRow(coarsePointer, harness, ctrlHeld, handleRowKey);
   const paneContent = (
     <TerminalPaneContent
       frameState={currentFrameState}
@@ -1291,7 +1268,6 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       scrollbackLabel={scrollbackLabel}
       noticesApart={options.noticesApart}
       fittedPane={watcherPane}
-      keyRow={keyRow.inPane}
     />
   );
 
@@ -1302,7 +1278,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     epochReason: machineState.epochReason,
     scrollbackLabel,
     paneContent,
-    keyRow: keyRow.separate,
+    keyRow,
     protocolError: waitingForConnector
       ? connectorWaitOverdue ? CONNECTOR_WAIT_OVERDUE_NOTICE : CONNECTOR_WAIT_NOTICE
       : protocolError,
