@@ -37,8 +37,8 @@ after(async () => {
   await browser.close();
 });
 
-async function mountAgentMessage(text: string, clipboard: "works" | "refuses"): Promise<Page> {
-  const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
+async function mountAgentMessage(text: string, clipboard: "works" | "refuses", width = 1000, deviceScaleFactor = 1): Promise<Page> {
+  const page = await browser.newPage({ viewport: { width, height: 800 }, deviceScaleFactor });
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
   await page.evaluate(async ({ origin, messageText, clipboardMode }) => {
@@ -158,22 +158,20 @@ async function inkColumn(page: Page): Promise<{ readonly ink: number; readonly s
 
 void test("rows of half blocks in a code block touch each other at every zoom and on a phone", async () => {
   const drawing = HALF_BLOCK_ROWS.join("\n");
-  const page = await mountAgentMessage(["```", drawing, "```"].join("\n"), "works");
-  try {
-    const session = await page.context().newCDPSession(page);
-    // 667 CSS pixels at scale 1.5 is what a 1000 pixel window shows at 150 percent zoom.
-    for (const [width, deviceScaleFactor] of [[1000, 1], [667, 1.5], [390, 3]] as const) {
-      await session.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor, mobile: false });
+  // 667 CSS pixels at scale 1.5 is what a 1000 pixel window shows at 150 percent zoom.
+  for (const [width, deviceScaleFactor] of [[1000, 1], [667, 1.5], [390, 3]] as const) {
+    const page = await mountAgentMessage(["```", drawing, "```"].join("\n"), "works", width, deviceScaleFactor);
+    try {
       const column = await inkColumn(page);
       assert.ok(column.ink > 20 * deviceScaleFactor, `three rows are drawn at width ${width}: ${JSON.stringify(column)}`);
       assert.equal(column.ink, column.span, `no gap between the rows at width ${width}`);
+      const scrolls = await page.locator("[data-chat-code-block] pre").evaluate((element) => element.scrollWidth > element.clientWidth);
+      assert.equal(scrolls, true, `a wide drawing scrolls sideways at width ${width}`);
+      await page.evaluate(() => window.copyHarness.clickCopy(0));
+      assert.deepEqual(await page.evaluate(() => window.copyHarness.written), [drawing]);
+    } finally {
+      await page.close();
     }
-    const scrolls = await page.locator("[data-chat-code-block] pre").evaluate((element) => element.scrollWidth > element.clientWidth);
-    assert.equal(scrolls, true, "a wide drawing scrolls sideways on a phone");
-    await page.evaluate(() => window.copyHarness.clickCopy(0));
-    assert.deepEqual(await page.evaluate(() => window.copyHarness.written), [drawing]);
-  } finally {
-    await page.close();
   }
 });
 
