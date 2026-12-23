@@ -68,6 +68,13 @@ class ResumeDaemon {
   workspaceId: string | undefined;
   agyArgv: readonly string[] | undefined;
   readonly prompts: unknown[] = [];
+
+  private processInfo() {
+    const [pid, only] = this.agyArgv === undefined ? [4242, { name: "bash" }] as const : [5151, { argv: this.agyArgv }] as const;
+    return { type: "pane_process_info", process_info: {
+      shell_pid: 4242, foreground_process_group_id: pid, foreground_processes: [{ pid, ...only }],
+    } };
+  }
   public readonly log: string[];
   public readonly starts: Readonly<Record<string, unknown>>[] = [];
   public listed: readonly ListedAgent[] = [];
@@ -124,10 +131,7 @@ class ResumeDaemon {
       this.prompts.push(params);
       return { type: "agent_prompted", agent: { agent: "agy" } };
     }
-    if (method === "pane.process_info") return { type: "pane_process_info", process_info: {
-      shell_pid: 4242, foreground_process_group_id: this.agyArgv === undefined ? 4242 : 5151, foreground_processes: this.agyArgv === undefined
-        ? [{ pid: 4242, name: "bash" }] : [{ pid: 5151, argv: this.agyArgv }],
-    } };
+    if (method === "pane.process_info") return this.processInfo();
     if (method === "workspace.create") {
       this.workspaceEnvironment = params.env;
       return { workspace: { workspace_id: "work" }, root_pane: { pane_id: "w1:p1", terminal_id: "term-w1:p1" } };
@@ -982,7 +986,7 @@ void test("a Gemini resume with no start store runs on the own login", async con
 for (const socket of ["daemon-a", undefined]) void test(`an own-login start takes a former gateway terminal, reads ready and takes a prompt (socket ${String(socket)})`, async context => {
   const harness = await world(context, { startAttempts: true, socketIdentity: socket });
   recordStart(harness.attempts, THREAD);
-  harness.daemon.agyArgv = ["C:\\Users\\fixture\\AppData\\Local\\agy\\bin\\AGY.EXE"];
+  harness.daemon.agyArgv = ["C:\\fixture\\agy\\bin\\AGY.EXE"];
   harness.receive(resumePayload("gemini"), "resume-running");
   await harness.replied();
   assert.equal(harness.reply().outcome, "refused", JSON.stringify(harness.reply()));
