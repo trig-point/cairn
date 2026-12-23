@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import { renameSync } from "node:fs";
 import { readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { once } from "node:events";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { loadConfig, resolveConfigFilePath, resolveDispatchRosterPath, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
@@ -20,17 +17,18 @@ import { assertRecordedGrouping, flags, installFakeHerdr, managed, MANAGED_TICKE
 const managedStarts = laneStartFixtureHooks(prepareManagedStarts);
 
 void test("lane start from a pane takes the Director from its stored role, not its name", () => withSharedPowerShell(async () => {
-  const { root, environment, parent, agents, statuses, hooks, requests, args, options, warnings, config, configPath } = managedStarts();
+  const { root, environment, parent, agents, statuses, hooks, requests, args, options, warnings, progress } = managedStarts();
   const [agentCount, onRelay, rosterPath] = [agents.length, hooks.onRelay, resolveDispatchRosterPath(undefined, environment)];
-  const [hostStatus, savedConfig] = [statuses[0]!, await readFile(configPath, "utf8")];
-  const unauthorized = createServer().on("upgrade", (_request, socket) => socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n"));
+  const hostStatus = statuses[0]!;
   try {
     agents.push({ ...parent, name: "cairn-director-gem", paneId: "w1:p9", agentId: "director", occurrenceId: "director-occurrence", role: "director" });
     const herdr = await installFakeHerdr(root);
     const from = async (name: string) => {
       const inPane = { ...environment, ...herdr,
         CAIRN_TEST_PARENT_REPLY: JSON.stringify({ result: { agent: { name, pane_id: "w1:p9" } } }) };
-      assert.equal(await runLaneStartCommand(args, { ...options, environment: inPane }), 0, warnings.join("\n"));
+      // A terminal shows warnings and progress together.
+      const warn = (line: string) => { options.warn(line); progress.push(`${line}\n`); };
+      assert.equal(await runLaneStartCommand(args, { ...options, environment: inPane, warn }), 0, warnings.join("\n"));
       return requests.at(-1)?.parentName;
     };
     const roster = (parentName: string) => writeFile(rosterPath,
@@ -42,26 +40,19 @@ void test("lane start from a pane takes the Director from its stored role, not i
     await roster("crew-orch");
     hooks.refuseFeed = true;
     assert.equal(await from("caller"), "crew-orch");
-    assert.match(warnings.join("\n"), /stored roles unavailable: managed-feed-refused/u);
+    assert.match(progress.join(""), /^cairn: stored roles unavailable: managed-feed-refused$/mu);
     hooks.refuseFeed = false;
     statuses[0] = { ...hostStatus, status: "feed-unavailable" };
     assert.equal(await from("caller"), "crew-orch");
     assert.equal(warnings.at(-1), "cairn: stored roles unavailable: host feed unavailable");
     statuses[0] = hostStatus;
-    unauthorized.listen(0, "127.0.0.1");
-    await once(unauthorized, "listening");
-    const { port } = unauthorized.address() as AddressInfo;
-    assert.ok(config.connector);
-    await writeFile(configPath, JSON.stringify({ ...config, fleet: { reviewResearchHostNodeId: "host" }, connector: { ...config.connector,
-      uplink: { ...config.connector.uplink, url: `ws://127.0.0.1:${String(port)}/connector` } } }));
+    hooks.unauthorized = true;
     assert.equal(await from("caller"), "crew-orch");
     assert.equal(warnings.at(-1), "cairn: stored roles unavailable: HTTP 401");
   } finally {
     agents.splice(agentCount);
     statuses[0] = hostStatus;
-    unauthorized.close();
-    await writeFile(configPath, savedConfig);
-    Object.assign(hooks, { onRelay, refuseFeed: false });
+    Object.assign(hooks, { onRelay, refuseFeed: false, unauthorized: false });
     await rm(rosterPath, { force: true });
   }
 }));

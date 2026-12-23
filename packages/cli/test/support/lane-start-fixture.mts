@@ -75,11 +75,12 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
     fenceSettled: false,
     onFenceRead: (): void => undefined,
     refuseFeed: false,
+    unauthorized: false,
     canarySupported: true,
   };
   try {
     const statuses: AgentFeedStatusMessage[] = ["host", "member"].map(nodeId => ({ type: "agent.feed.status", nodeId, status: "feed-available" }));
-    const plane = await startFakePlane({ statuses, agents, feedError: () => hooks.refuseFeed,
+    const plane = await startFakePlane({ statuses, agents, feedError: () => hooks.refuseFeed, unauthorized: () => hooks.unauthorized,
       protocols: machineSubprotocols("PRIVATE-CREDENTIAL-CANARY"), ...planeOptions });
     cleanups.push(() => plane.close());
     const { config, configPath, credentialPath, stateRoot } = await writeLaneStartConfig(root, environment, plane.endpoint.url);
@@ -186,8 +187,8 @@ export async function installFakeHerdr(root: string): Promise<NodeJS.ProcessEnv>
   const preload = join(directory, "reply.mjs");
   await writeFile(preload, `import { basename } from "node:path";
 if (/^herdr(\\.exe)?$/.test(basename(process.execPath))) {
-  const asked = [basename(process.argv[1] ?? ""), ...process.argv.slice(2)].join(" ");
-  if (asked !== "agent get w1:p9") process.exit(2);
+  const asked = JSON.stringify([basename(process.argv[1] ?? ""), ...process.argv.slice(2)]);
+  if (asked !== '["agent","get","w1:p9"]') process.exit(2);
   process.stdout.write(process.env.CAIRN_TEST_PARENT_REPLY ?? "");
   process.exit(0);
 }

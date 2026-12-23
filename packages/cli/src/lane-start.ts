@@ -766,6 +766,7 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
           try {
             return await readLocalFleetAgents(connector.uplink, credential, options.signal);
           } catch (error: unknown) {
+            endLine();
             options.warn(reasonLine("stored roles unavailable", storedRolesFailure(error)));
             return [];
           }
