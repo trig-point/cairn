@@ -2005,7 +2005,7 @@ export class ActionExecutor {
     const processInfo = paneProcessInfoFrom(requireRecord(infoOutcome.value.process_info, "pane.process_info process_info"));
     const { conversationId } = request.payload;
     const conversation = conversationId === undefined ? undefined
-      : await this.geminiConversation(entry, request.payload.paneId, conversationId);
+      : this.geminiConversation(request.payload.paneId, conversationId);
     const geminiConversation = conversation === "unrecorded" ? "unreadable" as const : conversation;
     const capture = wireCapture(captureProcessTree({
       processInfo,
@@ -3512,7 +3512,7 @@ export class ActionExecutor {
     // Ahead of every step that can leave a file, an identity or Git config behind.
     await this.checkExpectedRepository(entry, request.payload);
     const kind = request.payload.kind;
-    const asksGateway = await this.asksGeminiGateway(entry, request.payload);
+    const asksGateway = this.asksGeminiGateway(request.payload);
     const resolveRoute = () => this.resolveStartRoute(entry, request.payload, local !== undefined, asksGateway);
     const gemini = await this.checkStartRoute(entry, request.payload, local !== undefined, asksGateway, resolveRoute);
     const permissionFlags = this.agentPermissionFlags(request);
@@ -3597,13 +3597,11 @@ export class ActionExecutor {
       ?? { accepted: true, flags: [] } satisfies StandardLaunchRoute;
   }
 
-  private async asksGeminiGateway(entry: PendingAction,
-    payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]): Promise<boolean> {
+  private asksGeminiGateway(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]): boolean {
     if (payload.kind !== "gemini") return false;
     const requested = payload.expectedRoute?.label === "Gemini gateway";
     if (payload.resumeSessionId === undefined) return requested;
-    const conversation = await this.geminiConversation(entry, payload.paneId, payload.resumeSessionId,
-      this.localResumes.get(entry.request.requestId)?.target.priorTerminalId);
+    const conversation = this.geminiConversation(payload.paneId, payload.resumeSessionId);
     if (conversation === "unreadable") throw geminiLaunchRefused("Conversation records cannot be read.");
     if (conversation === "unrecorded") throw geminiLaunchRefused("Gateway conversation was not recorded.");
     if (conversation === "gateway" && payload.expectedRoute !== undefined && !requested) {
@@ -3612,17 +3610,9 @@ export class ActionExecutor {
     return requested || conversation === "gateway";
   }
 
-  private async geminiConversation(entry: PendingAction, paneId: string, sessionId: string,
-    priorTerminalId?: string): Promise<"gateway" | "own-login" | "unrecorded" | "unreadable"> {
-    const attempts = this.startAttempts;
-    if (attempts === undefined) return "own-login";
+  private geminiConversation(paneId: string, sessionId: string): "gateway" | "own-login" | "unrecorded" | "unreadable" {
     try {
-      if (attempts.geminiGatewayConversation(sessionId)) return "gateway";
-      if (!attempts.hasGeminiGatewayLane(paneId)) return "own-login";
-      const { target } = await this.readGeminiPane(entry, paneId);
-      // An upgrade restores the agent into a new terminal, so the start is recorded under the prior one.
-      const terminals = [target.terminalId, ...(priorTerminalId === undefined ? [] : [priorTerminalId])];
-      return terminals.some(terminalId => attempts.unboundGeminiGatewayStart({ ...target, terminalId })) ? "unrecorded" : "own-login";
+      return this.startAttempts?.geminiConversationRoute(sessionId, paneId) ?? "own-login";
     } catch (error: unknown) {
       this.onDiagnostic("Gemini conversation records could not be read.", error);
       return "unreadable";

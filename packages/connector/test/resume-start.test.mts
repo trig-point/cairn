@@ -1053,13 +1053,36 @@ void test("a released shell that still reports the gateway conversation takes an
   assert.equal(harness.attempts!.geminiGatewayConversation(THREAD), true);
 });
 
-void test("an upgrade restore looks for an unrecorded gateway start under the prior terminal", async context => {
+void test("an unrecorded gateway conversation is refused on an upgrade restore and on the command printed after it", async context => {
   const harness = await world(context, { startAttempts: true });
   recordStart(harness.attempts, undefined, true, "w1:p1", "term-prior");
   harness.daemon.cwd = harness.directory;
-  await assert.rejects(harness.resume({ ...restoreTarget(harness.directory), kind: "gemini", sessionId: SESSION,
-    duringUpgrade: true, priorTerminalId: "term-prior" }, 0), { message: "Gateway conversation was not recorded." });
+  const target = { ...restoreTarget(harness.directory), kind: "gemini" as const, sessionId: SESSION };
+  const refusal = { message: "Gateway conversation was not recorded." };
+  await assert.rejects(harness.resume({ ...target, duringUpgrade: true, priorTerminalId: "term-prior" }, 0), refusal);
+  await assert.rejects(harness.resume(target, 0), refusal);
   assert.deepEqual(harness.daemon.starts, []);
+});
+
+void test("an unrecorded gateway conversation stays refused after an own-login start takes the terminal back", async context => {
+  const harness = await world(context, { startAttempts: true,
+    geminiOpen: () => Promise.resolve({ sessionId: THREAD, reap: () => Promise.resolve() }) });
+  recordStart(harness.attempts, undefined);
+  harness.receive(startPayload("gemini"), "fresh");
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  harness.receive(resumePayload("gemini"));
+  await harness.replied(2);
+  assert.deepEqual(harness.reply(1).reason, refused("Gateway conversation was not recorded."));
+});
+
+void test("a conversation recorded on the own login resumes in a pane with an unrecorded gateway start", async context => {
+  const harness = await world(context, { startAttempts: true });
+  recordStart(harness.attempts, undefined);
+  recordStart(harness.attempts, SESSION, false);
+  harness.receive(resumePayload("gemini"));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
 });
 
 for (const kind of ["claude", "codex"] as const) void test(`a raw ${kind} resume on a gateway member refuses missing gateway settings`, async context => {

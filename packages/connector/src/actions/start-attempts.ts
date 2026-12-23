@@ -468,18 +468,18 @@ export class StartAttempts {
     `).get(sessionId) !== undefined;
   }
 
-  /** True when the terminal's latest start used the gateway and its conversation was never recorded. */
-  public unboundGeminiGatewayStart(target: LaunchProofTarget): boolean {
-    const row = this.existingDatabase()?.prepare(`
-      SELECT json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_SESSION} IS NULL
-        AND json_extract(result, '$.terminalReleased') IS NOT 1 AS unbound
-      FROM start_attempts AS attempts JOIN start_receipts USING (id)
-        LEFT JOIN launch_settlements ON attempt = attempts.id
-      WHERE workspace = ? AND pane = ? AND terminal = ? AND started = 1 AND result IS NOT NULL AND refusal IS NULL
-        AND (outcome IS NULL OR outcome = 'ready')
-      ORDER BY attempts.rowid DESC LIMIT 1
-    `).get(target.workspaceId, target.paneId, target.terminalId);
-    return row?.unbound === 1;
+  /** Decided by conversation ID and pane alone, since a terminal changes on upgrade and is released by own-login starts. */
+  public geminiConversationRoute(sessionId: string, paneId: string): "gateway" | "own-login" | "unrecorded" {
+    if (this.geminiGatewayConversation(sessionId)) return "gateway";
+    const started = `SELECT 1 FROM start_attempts AS attempts JOIN start_receipts USING (id)
+      WHERE started = 1 AND refusal IS NULL`;
+    const database = this.existingDatabase();
+    if (database === undefined || database.prepare(`${started} AND ${RECEIPT_SESSION} = ? LIMIT 1`).get(sessionId) !== undefined) {
+      return "own-login";
+    }
+    const unbound = database.prepare(`${started} AND pane = ?
+      AND json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_SESSION} IS NULL LIMIT 1`).get(paneId);
+    return unbound === undefined ? "own-login" : "unrecorded";
   }
 
   /** True once an own-login start has taken this terminal back from its latest gateway lane. */
