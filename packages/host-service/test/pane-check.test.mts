@@ -50,7 +50,7 @@ void test("a pane is accepted only when Herdr names the same pane and its shell 
   for (const [name, answer, expected] of [
     ["the shell is this process", pane({ shell_pid: process.pid }), undefined],
     ["the shell is a parent", pane({ shell_pid: process.ppid }), undefined],
-    ["an old ID that Herdr answers with the new one", pane({ pane_id: "w2:p1", shell_pid: process.ppid }), lost],
+    ["an old ID that Herdr answers with the new one", pane({ pane_id: "w2:p1", shell_pid: process.pid }), lost],
     ["no such pane", { error: { code: "pane_not_found", message: "no pane" } }, lost],
     ["no shell in the answer", pane({}), { refusal: "pane-unchecked", cause: "no-shell" }],
     ["another error", { error: { code: "internal", message: "detail" } }, { refusal: "pane-unchecked", cause: "daemon-error" }],
