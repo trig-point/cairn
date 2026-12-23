@@ -17,7 +17,9 @@ export class SeatRequestNotSent extends SeatRouteUnavailable {}
 /** No process of this account was seen holding the gateway's accepted connection, so the bearer was never written. */
 export class SeatListenerUnconfirmed extends SeatRequestNotSent {}
 export class SeatGatewayRejected extends SeatRouteUnavailable {
-  constructor(readonly status: number, readonly code: string | undefined) { super("Seat route rejected access"); }
+  readonly status = 401;
+  readonly code: string | undefined;
+  constructor(code: string | undefined) { super("Seat route rejected access"); this.code = code; }
 }
 
 const listenerGuard = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./seat-listener-guard.mts" : "./seat-listener-guard.mjs", import.meta.url));
@@ -140,7 +142,7 @@ function parseResponse(output: string, gateway = false): Response {
     }
     remaining = remaining.slice(separator + 4);
     if (status < 200) continue;
-    if (gateway && status === 401) throw new SeatGatewayRejected(status, gatewayRefusalCode(remaining));
+    if (gateway && status === 401) throw new SeatGatewayRejected(gatewayRefusalCode(remaining));
     if (status === 401 || status === 403 || (status >= 300 && status < 400)) {
       throw new SeatRouteUnavailable("Seat route rejected access");
     }
