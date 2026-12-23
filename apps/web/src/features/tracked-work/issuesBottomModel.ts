@@ -14,6 +14,13 @@ export const STAGE_WORDS = {
 
 export const refKey = (ref: ExternalRef): string => JSON.stringify([ref.connectionId, ref.externalId]);
 
+export type TicketElsewhere = Extract<KeelTask["ticket"], { where: "tracked" | "external" }>;
+
+/** The ticket of a task that another project holds, or that no tracked project holds; null when the task mapping covers it. */
+export const ticketElsewhere = ({ ticket }: KeelTask): TicketElsewhere | null => (ticket?.where === "tracked" || ticket?.where === "external" ? ticket : null);
+
+export const ownerName = (ticket: TicketElsewhere): string => (ticket.where === "external" ? "External" : ticket.projectName ?? "Other project");
+
 export type TaskGroup = { label: string; tasks: readonly KeelTask[] };
 
 /** Tasks in one keel state, grouped by section in the keel's section order. */
@@ -25,6 +32,10 @@ export function sectionGroups(keel: Keel, state: KeelTask["state"]): TaskGroup[]
     }))
     .filter((group) => group.tasks.length > 0);
 }
+
+/** In-flight tasks whose ticket is in another project; the lanes above list only this project's started tickets. */
+export const inFlightElsewhere = (keel: Keel): TaskGroup[] =>
+  sectionGroups({ ...keel, tasks: keel.tasks.filter((task) => ticketElsewhere(task)?.where === "tracked") }, "in-flight");
 
 /** Open and not started: the Issues view lists started tickets with no lane under its lanes. */
 const notStarted = (member: PageMember) => member.category !== "completed" && member.category !== "canceled" && member.category !== "started";
@@ -41,10 +52,10 @@ export function outsideKeel(detail: ProjectDetail): { openUnassigned: readonly P
   };
 }
 
-/** Whether Other open issues lists anything: a ready or waiting keel task, or an open ticket outside the keel with no lane. */
+/** Whether Other open issues lists anything: a ready or waiting keel task, one in flight in another project, or an open ticket outside the keel with no lane. */
 export function hasOtherOpen(detail: ProjectDetail): boolean {
   const keel = detail.keel;
-  return (keel !== null && (sectionGroups(keel, "ready").length > 0 || sectionGroups(keel, "waiting").length > 0))
+  return (keel !== null && (sectionGroups(keel, "ready").length > 0 || sectionGroups(keel, "waiting").length > 0 || inFlightElsewhere(keel).length > 0))
     || outsideKeel(detail).openUnassigned.length > 0;
 }
 

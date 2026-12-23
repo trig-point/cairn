@@ -3,7 +3,7 @@ import { useCallback, useId, useMemo, useState } from "react";
 import { columnsPreset, Diagram } from "../../../shared/diagram/index.tsx";
 import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 
-import { chooseView, mapKeel, mapViews, type KeelMapView, type MapInput, type MapTask } from "../../../shared/keel-map/keelMap.ts";
+import { chooseView, mapKeel, mapViews, ticketState, type KeelMapView, type MapInput, type MapTask } from "../../../shared/keel-map/keelMap.ts";
 import { MAP_STYLE } from "../../../shared/keel-map/mapStyle.ts";
 import { keelLine } from "../issues/issuesModel.ts";
 import "./MapView.css";
@@ -49,7 +49,9 @@ function TrayTask({ task, onOpenTask }: { readonly task: MapTask; readonly onOpe
   return (
     <li className="tracked-map__tray-task" data-state={task.state}>
       {task.ticket === null ? label : <button type="button" onClick={() => { onOpenTask(task.task); }}>{label}</button>}
+      {task.elsewhere === undefined ? null : <span className="tracked-map__state">{task.elsewhere.owner}</span>}
       <span className="tracked-map__state" data-tone={state.tone}>{state.label}</span>
+      {ticketState(task) === null ? null : <span className="tracked-map__state">{ticketState(task)}</span>}
       {task.warning === undefined ? null : <span className="tracked-map__state" data-tone={MAP_STYLE.stalled.tone} title={MAP_STYLE.stalledReason(task.warning)}>{MAP_STYLE.stalled.label}</span>}
       {task.waitsFor === undefined ? null : <span className="tracked-map__state">{MAP_STYLE.waitsFor(task.waitsFor)}</span>}
       {task.part === undefined ? null : <span className="tracked-map__state" data-part="">{MAP_STYLE.waveLabel(task.wave, task.part)}</span>}

@@ -170,3 +170,24 @@ void test("CAI-6069: a wait goes from the page task to its Map card and to the u
   assert.match(card?.ariaLabel ?? "", /waiting, Waits for: three green nights, wave 3$/u);
   assert.match(visibleText(mapMarkup(input)), /2\.3 Waiting Waits for: three green nights/u);
 });
+
+void test("CAI-6188: a ticket outside the project shows its key, owner and live state on the card and in the tray, and an absent field reads through the task mapping", () => {
+  const mapping = detail.taskMapping[0] ?? assert.fail("the sample maps tasks");
+  const tracked = { where: "tracked", identifier: "ACME-7", itemId: "billing", projectName: "Billing", category: "started", workflowStateName: "In Review", url: detail.members![0]!.url } as const;
+  const shown = (ticket: NonNullable<ProjectDetail["keel"]>["tasks"][number]["ticket"], state: "done" | "in-flight" | "waiting", more: Partial<MapInput["tasks"][number]> = {}) => {
+    const tasks = detail.keel!.tasks.map((task) => (task.task === mapping.task ? { ...task, state, ticket } : task));
+    const input = tasksOf({ ...detail, keel: { ...detail.keel!, tasks } }).find((task) => task.task === mapping.task) ?? assert.fail("the task is in the input");
+    const placed = { ...input, ...more, task: "2.1", dependsOn: ["1.1"], section: mapFixture.tasks[3]!.section };
+    const map = mapKeel({ ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.1" ? placed : task)) }, { kind: "section", section: "beta" });
+    const node = map.nodes.find((entry) => entry.id === "task:2.1");
+    const tray = visibleText(mapMarkup({ criticalPath: [], tasks: [{ ...placed, dependsOn: [] }] }));
+    return [node?.label, node?.chips?.map((chip) => chip.text).join(", "), node?.ariaLabel?.replace(/, wave .*$/u, ""), /Not linked to other tasks 1 (.*?)(?: Wave.*)? Nothing/u.exec(tray)?.[1], map.targets.get("task:2.1")?.kind];
+  };
+  const key = detail.members!.find((member) => member.issueRef.externalId === mapping.issueRef.externalId)!.identifier;
+  assert.deepEqual(shown(tracked, "in-flight"), ["2.1 ACME-7 · Billing", "In flight, In Review", "Task 2.1, ACME-7, Billing, in flight, In Review", "2.1 ACME-7 Billing In flight In Review", "task"]);
+  assert.deepEqual(shown(tracked, "in-flight", { warning: { reason: "open-prerequisite", tasks: ["1.1"] }, waitsFor: "a reply" }).slice(1, 3),
+    ["In flight, Stalled, In Review, Waits for: a reply", "Task 2.1, ACME-7, Billing, in flight, In Review, stalled: Waits on 1.1, Waits for: a reply"], "the other clauses stay");
+  assert.deepEqual(shown({ ...tracked, category: "canceled", workflowStateName: "Canceled" }, "done"), ["2.1 ACME-7 · Billing", "Done, Canceled", "Task 2.1, ACME-7, Billing, done, Canceled", "2.1 ACME-7 Billing Done Canceled", "task"]);
+  assert.deepEqual(shown({ where: "external", identifier: "EXT-3" }, "waiting"), ["2.1 EXT-3 · External", "Waiting", "Task 2.1, EXT-3, External, waiting", "2.1 EXT-3 External Waiting", "task"]);
+  assert.deepEqual(shown(undefined, "waiting"), [`2.1 ${key}`, "Waiting", `Task 2.1, ${key}, waiting`, `2.1 ${key} Waiting`, "task"]);
+});
