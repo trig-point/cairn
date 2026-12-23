@@ -141,9 +141,27 @@ main:has(.tracked-map__canvas),
   cursor: pointer;
 }
 
+/* A card has room for one line of chips, so the last one is cut instead of wrapping out of sight. */
+.tracked-map .diagram-card-chips {
+  flex-wrap: nowrap;
+}
+
+.tracked-map .diagram-chip {
+  flex: none;
+}
+
+.tracked-map .diagram-chip:last-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .tracked-map__state {
   color: var(--color-ink-2);
   font-size: var(--step--1);
+  overflow-wrap: anywhere;
 }
 
 .tracked-map__state[data-tone="info"] { color: var(--diagram-chip-info); }

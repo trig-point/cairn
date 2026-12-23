@@ -251,3 +251,13 @@ void test("CAI-5428: choosing a name on the page sends it, disables the menu unt
     }
   });
 });
+
+void test("CAI-6069: an in-flight row whose task waits for an event shows it, and other rows do not", () => {
+  const detail = selected(webV1WorstCasePage);
+  const issueRef = { connectionId: "linear-personal", externalId: "CAI-2024" };
+  const task = detail.keel!.tasks[0]!.task;
+  const keel = { ...detail.keel!, tasks: detail.keel!.tasks.map((entry) => (entry.task === task ? { ...entry, state: "in-flight", waitsFor: "three green nights" } as const : entry)) };
+  const html = render({ ...detail, keel, taskMapping: [...detail.taskMapping, { task, issueRef }] });
+  assert.match(row(html, "CAI-2024"), />Waits for: three green nights<\/span>$/u);
+  assert.equal(html.split("Waits for:").length, 2);
+});

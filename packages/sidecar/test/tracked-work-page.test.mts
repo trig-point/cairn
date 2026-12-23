@@ -351,6 +351,19 @@ void test("CAI-5426: a keel source shows its tasks, mapping and the members outs
   assert.equal(encodeTrackedWorkPage(page([{ item: keeled, evidence: withKeel(members) }])).ok, true);
 });
 
+void test("CAI-6069: the page and the summary show a wait on a waiting or in-flight task and never on a done one", () => {
+  const waitsFor = "three green nights";
+  const keel = [row(keelScope, { ...KEEL_SNAPSHOT, tasks: KEEL_SNAPSHOT.tasks.map((task) => ({ ...task, waitsFor })) })];
+  const input = { ...crossInput([{ item: keeled, evidence: withKeel([member("CAI-1", "done"), member("CAI-2", "doing"), member("CAI-3", "todo")], keel) }]) };
+  const full = buildTrackedWorkPage(input);
+  assert.equal(encodeTrackedWorkPage(full).ok, true);
+  assert.equal(encodeTrackedWorkSummary(buildTrackedWorkSummary(input)).ok, true);
+  for (const { keel: shown } of [detail(full), pickedSummary(input)]) {
+    assert.deepEqual(shown?.tasks.map((task) => [task.task, task.state, task.waitsFor]),
+      [["1.1", "done", undefined], ["1.2", "in-flight", waitsFor], ["1.3", "waiting", waitsFor], ["1.4", "waiting", waitsFor]]);
+  }
+});
+
 const laneOn = (ticketKey: string): AssignmentClaim => ({
   lane: { agentId: "lane-1", name: "lane-1", node: "m1" }, orchestrator: null, connectionId: "linear", ticketKey, live: true, startedAt: iso(0), rowState: "working",
 });
@@ -544,6 +557,26 @@ void test("CAI-5415: the page and the summary name each failed read by its ticke
   assert.deepEqual([built.sources.github.failedOrUnread, built.sources.linear.failedOrUnread], [2, 1]);
   assert.deepEqual([encodeTrackedWorkPage(built).ok, encodeTrackedWorkSummary(summary).ok], [true, true]);
   assert.equal("failedReads" in detail(page([{ item: item("a"), evidence: evidence([linked], [["CAI-2", []]]) }])), false);
+});
+
+void test("CAI-6641: refused PR reads name each owner once and list no failed read, and a real failure beside them stays", () => {
+  const prs = ["acme/app#1", "acme/app#2", "acme/web#3", "example-org/app#4", "example-org/app#5"];
+  const done = member("CAI-1", "done");
+  const base = evidence([done], [["CAI-1", prs]]);
+  const refused = prs.map((pr) => ({ subject: ref(pr, "github"), rows: [failed(row({ role: "merge", memberRef: done.issueRef, completion: done.completion!, linkGeneration: 1 }, "absent"), pr === "example-org/app#5" ? "rate-limited" : "no-access")] }));
+  const body = detail(page([{ item: item("a"), evidence: { ...base, merges: refused } }]));
+  assert.deepEqual(body.noAccess, ["acme", "example-org"]);
+  assert.deepEqual(body.failedReads, [{ read: "merge", subject: "example-org/app#5", failure: "rate-limited" }]);
+});
+
+void test("CAI-6641: a refused plan read names its owner and adds no failed read", () => {
+  const body = keelOf([member("CAI-1", "todo")], [failed(row(keelScope, KEEL_SNAPSHOT), "no-access")]);
+  assert.deepEqual([body.noAccess, body.failedReads], [["trig-point"], undefined]);
+  const done = member("CAI-2", "done");
+  const base = evidence([done], [["CAI-2", ["trig-point/cairn#7"]]]);
+  const merges = [{ subject: ref("trig-point/cairn#7", "github"), rows: [failed(row({ role: "merge", memberRef: done.issueRef, completion: done.completion!, linkGeneration: 1 }, "absent"), "no-access")] }];
+  const both = detail(page([{ item: keeled, evidence: { ...base, merges, keel: [failed(row(keelScope, KEEL_SNAPSHOT), "no-access")] } }]));
+  assert.deepEqual([both.noAccess, both.failedReads], [["trig-point"], undefined]);
 });
 
 void test("CAI-5415: failed reads hold only the selected project's failed reads, never its unread or stale reads or another project's, so the footer's count can differ", () => {

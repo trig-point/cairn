@@ -6,7 +6,7 @@ import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, GITHUB_PULL_REQUEST_PATH, G
 import { chromium, type Browser, type Page } from "playwright";
 import type { AskReply, DirectorRow } from "../src/app/pages/OperatorAsksPage.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
-import { closeDashboardPage, openDashboardPage, storyFleet, type DashboardPageOptions } from "./support/fleet-dashboard-page.mts";
+import { closeDashboardPage, openDashboardPage, storyFleet, workingLanesFleet, laneOrchestrator, type DashboardPageOptions } from "./support/fleet-dashboard-page.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 let renderReply: typeof AskReply;
@@ -313,6 +313,20 @@ void test("an ask and an answer without a repository keep bare numbers and hashe
   });
 });
 
+void test("an agent's name in an ask links to its page and shows the same box", () => {
+  const ask: OperatorAsk = { ...storedAsk, body: "cairn-web-cai-2565 is waiting on you." };
+  return withPage({ route: "/operator-asks/ask_HOVER", askDetails: [ask] }, async (page) => {
+    const named = page.locator('a[data-agent-link="cairn-web-cai-2565"]');
+    await named.hover();
+    await advance(page, 250);
+    const shown = page.locator("[data-agent-popover][data-state=open]");
+    await shown.filter({ hasText: "jetliner" }).filter({ hasText: "question" }).waitFor();
+    await named.click();
+    await page.waitForFunction(() => window.dashboardHistory!.location.pathname !== "/operator-asks/ask_HOVER");
+    assert.equal(await page.evaluate(() => window.dashboardHistory!.location.pathname), "/agents/session-cairn-web-cai-2565");
+  });
+});
+
 const RUN_ASK = "ask_HOVER";
 const RUN_ID = "11111111-1111-4111-8111-111111111111";
 const TERMINAL = "22222222-2222-4222-8222-222222222222";
@@ -508,6 +522,21 @@ void test("Run keeps its place while a run goes and after it ends", () =>
     assert.equal(await runButton(page).isDisabled(), false);
     assert.deepEqual(await runButton(page).boundingBox(), during);
   }, { width: 390, height: 844 }));
+
+void test("an orchestrator under a director says that its lanes work, as its Fleet row does", () => {
+  const working = workingLanesFleet("lanes-working");
+  const director = { ...working.agents.find((row) => row.name === laneOrchestrator)!, id: "release-director", name: "release-director", agentName: "release-director",
+    role: "director" as const, sessionId: "session-release-director", occurrenceId: "release-director" };
+  const under = { parentId: "name:release-director", parentRef: { kind: "name" as const, node: director.machine, name: director.name } };
+  const snapshot = { ...working, agents: [director, ...working.agents.map((row) => (row.name === laneOrchestrator ? { ...row, ...under } : row))] };
+  const ask: OperatorAsk = { ...storedAsk, body: `${laneOrchestrator} is waiting on you.` };
+  return withPage({ route: "/operator-asks/ask_HOVER", askDetails: [ask], snapshot }, async (page) => {
+    await page.locator(`a[data-agent-link="${laneOrchestrator}"]`).hover();
+    await advance(page, 250);
+    const doing = page.locator("[data-agent-popover][data-state=open] dd").last();
+    assert.equal(await doing.textContent(), "idle · 2 lanes working");
+  });
+});
 
 void test("a pull request link in an ask shows the same hover", () => {
   const ask: OperatorAsk = { ...storedAsk, body: "See #157.", githubRepo: "Owner/Name" };

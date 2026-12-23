@@ -1,7 +1,7 @@
 import { REVIEW_CODEX_FLOOR, harnessVersionIn, type ReviewCredentials } from "@cairn/contract/fleet";
 import type { ReviewPool } from "@cairn/contract/review-panel";
 import { spawnSync } from "node:child_process";
-import { runReviewPreparation, runSeatCli, type SeatProcessGate } from "./seat-cli-process.ts";
+import { runReviewPreparation, runSeatCli, type CliSeatCapture, type SeatProcessGate } from "./seat-cli-process.ts";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -10,6 +10,7 @@ import type { CliSeatCommand } from "./seat-cli-process.ts";
 import { readRegularFile, within } from "./seat-repo-tools.ts";
 import type { ToolSchema } from "./core/tool-schema.ts";
 import { externalToolPath, repositoryTools, seatToolList, type SeatToolDiscovery } from "./seat-tools.ts";
+import { openWindowsCredentialFile } from "./credential-windows.ts";
 import { fileStamp, readBounded, verifyCredentialAncestors } from "./seat-credential.ts";
 
 export const committedServerName = "committed_view";
@@ -92,7 +93,7 @@ interface CliProfile {
 export const codexFeaturesOff = [
   "hooks", "plugins", "remote_plugin", "plugin_sharing", "apps", "tool_suggest", "tool_search",
   "shell_tool", "unified_exec", "view_image", "image_generation", "in_app_browser", "multi_agent", "multi_agent_v2",
-  "skill_search", "skill_mcp_dependency_install", "sleep_tool", "realtime_conversation", "code_mode", "code_mode_only",
+  "skill_search", "skill_mcp_dependency_install", "sleep_tool", "realtime_conversation", "code_mode", "code_mode_only", "goals",
 ];
 export const claudeSettings = JSON.stringify({ disableAllHooks: true, enableAllProjectMcpServers: false, enabledPlugins: {
   "cc-plugin-agents-md@builtin": false,
@@ -126,7 +127,7 @@ function emptyClaudePolicy(home: string): boolean {
   return true;
 }
 
-function checkMachineStartup(binary: Binary, home: string): void {
+function checkMachineStartup(binary: Binary, home: string, judged?: () => void): void {
   const candidatePaths = process.platform === "win32" ? windowsStartupPaths(binary) : binary === "codex" ? ["/etc/codex"]
     : binary === "claude" ? ["/etc/claude-code", "/Library/Application Support/ClaudeCode"]
     : ["/etc/muse", "/Library/Application Support/Muse"];
@@ -139,11 +140,13 @@ function checkMachineStartup(binary: Binary, home: string): void {
   }
   if (binary === "claude" && !emptyClaudePolicy(home)) throw new SeatUnavailable("Claude managed policy is unqualified", "policy");
   if (!candidatePaths.every(absent)) throw new SeatUnavailable("CLI startup configuration is unqualified", "policy");
+  // Muse on Windows reports its own machine sources later, so nothing is judged here yet.
+  if (binary !== "muse" || process.platform !== "win32") judged?.();
 }
 
 function windowsStartupPaths(binary: Binary): string[] {
   const { ProgramData, ProgramFiles } = process.env;
-  if (binary === "muse") throw new SeatUnavailable("Muse is not qualified on Windows", "policy");
+  if (binary === "muse") return [];
   if (!isAbsolute(ProgramData ?? "") || !isAbsolute(ProgramFiles ?? "")) {
     throw new SeatUnavailable("Windows CLI startup paths are unavailable", "policy");
   }
@@ -152,6 +155,7 @@ function windowsStartupPaths(binary: Binary): string[] {
 }
 
 export function reviewMachinePolicy(binary: Binary, home: string): ReviewPreflight["policy"] {
+  if (binary === "muse" && process.platform === "win32") return "unknown";
   try { checkMachineStartup(binary, home); return "allowed"; }
   catch { return "unavailable"; }
 }
@@ -237,32 +241,51 @@ function museConfigDirectory(home: string): string {
   return join(process.env.XDG_CONFIG_HOME || join(home, ".config"), "muse");
 }
 
+const museFileCap = 64 * 1024;
+
+function readMuseSettings(settings: string, resolved: string): string | undefined {
+  if (process.platform === "win32") {
+    const source = openWindowsMuseFile(settings);
+    try {
+      const before = fileStamp(fstatSync(source, { bigint: true }));
+      const body = readBounded(source, museFileCap);
+      return fileStamp(fstatSync(source, { bigint: true })) === before ? body : undefined;
+    } finally { closeSync(source); }
+  }
+  const stat = lstatSync(settings);
+  if (!stat.isFile() || stat.uid !== process.getuid?.() ||
+      (stat.mode & 0o022) !== 0 || stat.size > museFileCap) return undefined;
+  const { body, size } = readRegularFile(resolved, museFileCap);
+  return size > museFileCap ? undefined : body;
+}
+
 export function readMuseContributorMode(repo: string, home = homedir()): boolean {
   try {
     const settings = join(museConfigDirectory(home), "settings.json");
-    const resolved = externalToolPath(repo, settings, "Muse settings path");
-    const stat = lstatSync(settings);
-    const limit = 64 * 1024;
-    if (!stat.isFile() || stat.uid !== process.getuid?.() ||
-        (stat.mode & 0o022) !== 0 || stat.size > limit) return false;
-    const { body, size } = readRegularFile(resolved, limit);
-    if (size > limit) return false;
+    const body = readMuseSettings(settings, externalToolPath(repo, settings, "Muse settings path"));
+    if (body === undefined) return false;
     const parsed: unknown = JSON.parse(body);
     return typeof parsed === "object" && parsed !== null &&
       "contributor_mode_enabled" in parsed && parsed.contributor_mode_enabled === true;
   } catch { return false; }
 }
 
-function stageMuseAuth(target: string, auth: string): boolean {
+// Windows has no owner or mode bits here, so the folder chain is checked for links as configured.
+function openWindowsMuseFile(path: string): number {
+  return openWindowsCredentialFile(join(windowsReviewDirectory(dirname(path)), basename(path)), museFileCap).descriptor;
+}
+
+function stageMuseAuth(target: string, authority: string, auth: string): boolean {
   const original = lstatSync(target, { bigint: true, throwIfNoEntry: false });
   if (!original) return false;
-  verifyCredentialAncestors(dirname(target));
-  const source = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const windows = process.platform === "win32";
+  if (!windows) verifyCredentialAncestors(dirname(target));
+  const source = windows ? openWindowsMuseFile(authority) : openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(source, { bigint: true });
-    if (fileStamp(stat) !== fileStamp(original) || !stat.isFile() || stat.nlink !== 1n ||
-      stat.uid !== BigInt(process.getuid?.() ?? -1) || (stat.mode & 0o022n) !== 0n) throw new Error("Untrusted auth file");
-    const metadata = readBounded(source, 64 * 1024);
+    if (fileStamp(stat) !== fileStamp(original) || !stat.isFile() || stat.nlink !== 1n || (!windows &&
+      (stat.uid !== BigInt(process.getuid?.() ?? -1) || (stat.mode & 0o022n) !== 0n))) throw new Error("Untrusted auth file");
+    const metadata = readBounded(source, museFileCap);
     if (fileStamp(fstatSync(source, { bigint: true })) !== fileStamp(stat) || realpathSync.native(target) !== target) {
       throw new Error("Muse auth file changed");
     }
@@ -282,10 +305,11 @@ function prepareMuse(scratch: string, repo: string, home: string, env: NodeJS.Pr
   const authority = process.env.MUSE_AUTH_PATH ?? join(museConfigDirectory(home), "auth.json");
   Object.assign(env, { HOME: privateHome, XDG_CONFIG_HOME: config, XDG_CACHE_HOME: join(scratch, "cache"),
     XDG_DATA_HOME: join(scratch, "data"), XDG_STATE_HOME: join(scratch, "state"), MUSE_AUTH_PATH: auth, MUSE_NO_AUTO_UPDATE: "1" });
+  if (process.platform === "win32") env.USERPROFILE = privateHome;
   try {
     const target = externalToolPath(repo, authority, "Muse auth path");
     for (const root of excluded) externalToolPath(root, authority, "Muse auth path");
-    if (stageMuseAuth(target, auth) && process.platform === "darwin" && process.env.MUSE_AUTH_PATH === undefined) {
+    if (stageMuseAuth(target, authority, auth) && process.platform === "darwin" && process.env.MUSE_AUTH_PATH === undefined) {
       const keychains = join(home, "Library", "Keychains");
       const directory = externalToolPath(repo, keychains, "Muse Keychain path");
       for (const root of excluded) externalToolPath(root, keychains, "Muse Keychain path");
@@ -317,8 +341,7 @@ function seatSettings(route: ClaudeGatewayRoute | undefined): string {
 export function prepareCli(binary: Binary, command: string, path: string, repo: string, home: string, scratch: string, cwd: string,
   standardTier = false, view?: string, excluded: readonly string[] = [], contributorMode = false, onPolicy?: () => void,
   discovery?: SeatToolDiscovery, gateway?: CodexGatewayRoute, claudeRoute?: ClaudeGatewayRoute): CliProfile {
-  checkMachineStartup(binary, home);
-  onPolicy?.();
+  checkMachineStartup(binary, home, onPolicy);
   checkCheckoutStartup(cwd, home);
   const { USER, LOGNAME, LANG, LC_ALL, LC_CTYPE, TERM } = process.env;
   const env: NodeJS.ProcessEnv = { HOME: home, USER, LOGNAME, LANG, LC_ALL, LC_CTYPE, TERM, PATH: path, TMPDIR: scratch };
@@ -346,6 +369,8 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
     return { ...base, ...(codexStore && { codexStore }), ...(gateway && { gateway }), review: (model, effort, input, useTools = true) => ({ command, cwd, env, input, args: [
       "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check",
       ...codexFeaturesOff.flatMap((feature) => ["--disable", feature]),
+      // A model catalog entry can turn helper agents back on despite the multi_agent features; this key cannot be overridden by it.
+      "-c", "agents.enabled=false",
       "-c", 'approval_policy="never"', "-c", 'web_search="disabled"', "-c", view === undefined || !useTools ? "mcp_servers={}" :
         `mcp_servers={${committedServerName}={command=${JSON.stringify(process.execPath)},args=${JSON.stringify(viewArgs)},required=true,enabled_tools=${JSON.stringify(toolNames(offered))},default_tools_approval_mode="approve"}}`,
       "-c", "project_doc_max_bytes=0", "-c", "check_for_update_on_startup=false", "-c", 'history.persistence="none"',
@@ -382,35 +407,85 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
   } };
 }
 
-async function qualifyMuse(profile: CliProfile, signal: AbortSignal, gate?: SeatProcessGate,
+const museConfigSources = ["defaults system_file", "defaults windows_machine_policy", "policy system_file", "policy windows_machine_policy"];
+const museConfigCap = 16 * 1024;
+
+/** Judges `muse config status --json`: undefined only when every known machine source is absent. */
+export function museMachineConfigRefusal(output: string): string | undefined {
+  let report: unknown;
+  try { report = JSON.parse(output); }
+  catch (error) { return `unreadable output (${(error as Error).name})`; }
+  const { schema_version: schema, sources } = (report ?? {}) as { schema_version?: unknown; sources?: unknown };
+  if (schema !== 1 || !Array.isArray(sources)) return "unreadable output";
+  const missing = new Set(museConfigSources);
+  for (const source of sources) {
+    const { plane, source_class: kind, state } = (source ?? {}) as Record<string, unknown>;
+    if (typeof plane !== "string" || typeof kind !== "string") return "unreadable output";
+    const name = `${plane} ${kind}`;
+    if (!missing.delete(name)) return `unexpected source ${name} is ${String(state)}`;
+    if (state !== "absent") return `${name} is ${String(state)}`;
+  }
+  const [unreported] = missing;
+  return unreported && `${unreported} is not reported`;
+}
+
+/** What `--version` must print for a staged build; only Windows names the build with `.exe`. */
+export function museVersionText(command: string, platform: NodeJS.Platform = process.platform): string {
+  const name = basename(command).replace(/^muse-bin-/u, "");
+  const build = platform === "win32" ? name.replace(/\.exe$/u, "") : name;
+  return `Muse Code ${build.split("-")[0]} (${build})`;
+}
+
+async function qualifyMuse(profile: CliProfile, deadline: number, signal: AbortSignal, gate?: SeatProcessGate,
   unverifiedDrain?: () => void, checkLaunch?: () => void): Promise<void> {
-  const build = basename(profile.command).replace(/^muse-bin-/u, "");
-  const expected = `Muse Code ${build.split("-")[0]} (${build})`;
+  const expected = museVersionText(profile.command);
+  let probed = "version";
   const preparation: SeatProcessGate | undefined = gate && (start => gate(start, "preparation").catch(error => {
     if (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) throw error;
-    throw new SeatQualificationError("Muse version probe could not be admitted");
+    throw new SeatQualificationError(`Muse ${probed} probe could not be admitted`);
   }));
+  async function inspect(args: string[], capture: CliSeatCapture): Promise<boolean> {
+    const timeout = Math.max(1, Math.min(5_000, deadline - Date.now()));
+    const probe = await runSeatCli({ ...profile, args,
+      ...(process.platform === "win32" && { windowsDeadline: Math.min(deadline, Date.now() + timeout) }) },
+    AbortSignal.any([signal, AbortSignal.timeout(timeout)]), capture, preparation, checkLaunch);
+    if (!probe.canRemoveScratch) unverifiedDrain?.();
+    if (probe.outcome.status === "harness_error") throw new SeatQualificationError(probe.outcome.reason);
+    return probe.outcome.status === "reviewed";
+  }
   let output = "";
-  const probe = await runSeatCli({ ...profile, args: ["--version"] }, signal, {
+  if (!await inspect(["--version"], {
     record(line) { if (line.trim()) output = output ? "unexpected output" : line.trim(); },
     finish(exit) {
       return exit.code === 0 && !exit.droppedRow && (output || exit.diagnostic.trim()) === expected
         ? { status: "reviewed", text: expected, usage: null } : { status: "unavailable", reason: "Muse version is unqualified" };
     },
-  }, preparation, checkLaunch);
-  if (!probe.canRemoveScratch) unverifiedDrain?.();
-  if (probe.outcome.status === "reviewed") return;
-  if (probe.outcome.status === "harness_error") throw new SeatQualificationError(probe.outcome.reason);
-  throw new SeatUnavailable("Muse version could not be verified");
+  })) throw new SeatUnavailable("Muse version could not be verified");
+  // Windows machine sources include the registry, so Muse reports them; elsewhere they are fixed paths.
+  if (process.platform !== "win32") return;
+  probed = "config";
+  const report: string[] = [];
+  let size = 0;
+  let refusal: string | undefined;
+  if (await inspect(["config", "status", "--json"], {
+    record(line) {
+      size += Buffer.byteLength(line) + 1;
+      if (size <= museConfigCap) report.push(line);
+    },
+    finish(exit) {
+      refusal = exit.code !== 0 || exit.droppedRow || size > museConfigCap ? "unreadable output" : museMachineConfigRefusal(report.join("\n"));
+      return refusal === undefined ? { status: "reviewed", text: "absent", usage: null }
+        : { status: "unavailable", reason: "Muse machine configuration is unqualified" };
+    },
+  })) return;
+  if (refusal !== undefined) throw new SeatUnavailable(`CLI startup configuration is unqualified: ${refusal}`, "policy");
+  throw new SeatUnavailable("Muse machine configuration could not be verified");
 }
 
 export async function qualifyCli(profile: CliProfile, model: string, deadline: number, signal: AbortSignal,
   gate?: SeatProcessGate, unverifiedDrain?: () => void, checkLaunch?: () => void,
   observe?: (reading: Qualification) => void): Promise<void> {
-  if (profile.binary === "muse") {
-    const timeout = AbortSignal.timeout(Math.max(1, Math.min(5_000, deadline - Date.now())));
-    return qualifyMuse(profile, AbortSignal.any([signal, timeout]), gate, unverifiedDrain, checkLaunch);
-  }
+  if (profile.binary === "muse") return qualifyMuse(profile, deadline, signal, gate, unverifiedDrain, checkLaunch);
   let drainUnverified = false;
   const pooled = profile.claudeRoute !== undefined;
   // The route's listener runs on this event loop, so a synchronous check could never be answered.

@@ -113,6 +113,10 @@ export class PrNetwork {
           launchEnvironment: { anthropicApiKey: { status: "absent" }, observedAgeMilliseconds: 0 } });
         for (const lane of this.lanes) send(lane);
       }),
+      replyEntry("agent.roles.request", request => {
+        if (request.operation.action !== "list") throw new Error(`Unexpected role change: ${request.operation.action}`);
+        send({ type: "agent.roles.snapshot", requestId: request.requestId, entries: [] });
+      }),
       replyEntry("directory.list", request => {
         send({ type: "directory.listing", requestId: request.requestId, nodeId, relativePath: request.relativePath,
           directories: [], truncated: false, absolutePath: "/workspace" });

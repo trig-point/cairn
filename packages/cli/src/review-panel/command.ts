@@ -7,7 +7,7 @@ import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
-  snapshotGitEnvironment, trustedSeatPath, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable,
+  snapshotGitEnvironment, trustedSeatPath, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
   resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, windowsGatewayReason,
   type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
 } from "@cairn/critic-harness";
@@ -145,9 +145,6 @@ function mapApiResult(result: ReviewSeatResult, pool: ReviewPool): PanelLaunchRe
 
 export async function launchSeat(seat: Seat, context: SeatContext, options: PanelOptions, routes: ApiRoutes, profile: ReturnType<typeof reviewPanelProfile>, evidenceDirectory?: string,
   operatorRules?: string, login: SeatLoginRoute = {}): Promise<PanelLaunchResult> {
-  if (process.platform === "win32" && seat.kind === "muse") {
-    return { timedOut: false, outcome: { status: "unavailable", reason: "Muse is not qualified on Windows" } };
-  }
   if (login.refusal !== undefined) return { timedOut: false, outcome: { status: "unavailable", reason: login.refusal } };
   if (seat.kind !== "direct" && seat.kind !== "gateway") {
     const expectedLauncher = profile[seat.kind];
@@ -396,6 +393,8 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
   let held = false;
   let drained = true;
   try {
+    // Before admission, which refuses every start after a panel was killed, so its login copy still goes.
+    removeEndedSeatScratch(reviewSeatScratchRoot());
     admission = await (execution.openAdmission?.() ?? ReviewAdmission.open());
     const start = await prepareStart(options, prompt, billing, providerRoutes(), execution);
     if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");

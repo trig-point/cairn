@@ -12,6 +12,7 @@ import {
   KEEL_TASK_NUMBER_MAX,
   KEEL_TASK_TEXT_MAX,
   KEEL_TASK_TITLE_MAX,
+  KEEL_WAITS_FOR_MAX,
   mergeSnapshotSchema,
   registrationSchema,
   scopeKey,
@@ -121,7 +122,7 @@ export type TrackedWorkPageRequest = zod.output<typeof trackedWorkPageRequestSch
  * One source's standing across the page's current reads. `oldestConfirmedAt` is the oldest confirmation among the
  * reads that are not final (a PR read as merged or closed unmerged is never read again); `failedOrUnread` counts
  * current reads whose latest attempt failed or never ran. A source with failures is stale when any such read is past
- * its limit. A confirmed absence is a confirmation, never a failure.
+ * its limit. A confirmed absence is a confirmation, never a failure. A read refused for access is not counted at all.
  */
 export const sourceStatusSchema = zod.discriminatedUnion("state", [
   zod.object({ state: zod.literal("connected"), oldestConfirmedAt: timestamp, failedOrUnread: zod.literal(0) }).strict(),
@@ -130,6 +131,9 @@ export const sourceStatusSchema = zod.discriminatedUnion("state", [
   zod.object({ state: zod.literal("not-read-yet"), oldestConfirmedAt: zod.null(), failedOrUnread: count }).strict(),
 ]);
 export type SourceStatus = zod.output<typeof sourceStatusSchema>;
+
+/** The failed-read reason stored for a GitHub read the host has no access for. */
+export const GITHUB_NO_ACCESS = "no-access";
 
 /** One status for each source the page relies on. */
 const sourceStatusesSchema = zod.object({ linear: sourceStatusSchema, github: sourceStatusSchema }).strict();
@@ -246,6 +250,8 @@ const keelSchema = zod.object({
     complexity: label(64).nullable(),
     dependsOn: zod.array(taskNumber),
     state: zod.enum(["done", "in-flight", "ready", "waiting"]),
+    /** The outside event a waiting or in-flight task waits for; absent on a done task or when unset. */
+    waitsFor: label(KEEL_WAITS_FOR_MAX).optional(),
     /** Null for a task with no ticket. Absent when membership is unread and the key could not be resolved. */
     ticket: keelTicketSchema.nullable().optional(),
     /** The part of a wave split by free lanes: A, B, ..., Z, AA. Absent on done, in-flight and unsplit tasks. */
@@ -299,7 +305,7 @@ export const projectDetailSchema = zod.object({
   /** Only proven mappings, one per task; a keel task without one keeps its task number. */
   taskMapping: zod.array(zod.object({ task: taskNumber, issueRef: externalRefSchema }).strict()),
   pullRequests: zod.array(pullRequestSchema),
-  /** GitHub owners of linked PRs without readable access in Settings, sorted. Absent when there are none. */
+  /** GitHub owners of linked PRs or the plan that the host may not read, sorted; no other field counts those reads. Absent when there are none. */
   noAccess: zod.array(label(100)).optional(),
   /** The project has a Keel link that does not name an OpenSpec change. Absent otherwise. */
   keelLinkUnreadable: zod.literal(true).optional(),
@@ -310,7 +316,7 @@ export const projectDetailSchema = zod.object({
     createdAt: timestamp,
   }).strict()),
   notes: zod.array(zod.discriminatedUnion("code", [subjectNote("review-state-not-set"), subjectNote("linked-pr-missing"), ...keelNoteSchemas])),
-  /** The project's reads whose latest attempt failed, the ones the source footer counts. Absent when there are none. */
+  /** The project's reads whose latest attempt failed, without those refused for access, which `noAccess` names. */
   failedReads: zod.array(zod.object({
     read: zod.enum(["project", "membership", "links", "merge", "keel"]),
     /** The ticket identifier for links, the PR for merge, the change for keel; null for the project's own reads. */
@@ -483,7 +489,8 @@ function currentReads(evidence: SourceEvidence): CurrentRead[] {
     const keel: CurrentRead[] = item.keel === undefined ? [] : [{ role: "keel", observation: item.keel, ...limit(item.staleAfterMs?.keel) }];
     return [project, { role: "membership", observation: item.membership, ...limit(item.staleAfterMs?.membership) }, ...keel];
   });
-  return [...itemReads, ...reads.values()];
+  // A refused read is neither failed nor unread, and its old copy cannot make a source stale.
+  return [...itemReads, ...reads.values()].filter(({ observation }) => !("latest" in observation && observation.latest.failure === GITHUB_NO_ACCESS));
 }
 
 /** A read the footer counts as failed; `subject` is null for an item's project, membership and keel reads. */

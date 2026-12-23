@@ -27,8 +27,9 @@ you selected. Ctrl+Enter is a normal Enter.
 
 A pasted block runs line by line, so read it before you paste it.
 
-On a phone, tap the terminal to bring up the keyboard. The keys under the terminal give you Esc,
-Tab, Ctrl, the arrows and others your keyboard lacks.
+On a phone, tap the terminal to bring up the keyboard. The keys under the terminal give you Enter,
+Esc, Tab, Ctrl, the arrows, Ctrl+C, Ctrl+D, Ctrl+U, Ctrl+L, Ctrl+R and others your keyboard lacks.
+They stay above the keyboard while it is open.
 
 If the page says `Not sent`, or shows why the text was not taken, check the screen before you type
 it again. Cairn never sends it a second time by itself.

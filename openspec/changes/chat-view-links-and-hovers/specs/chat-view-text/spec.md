@@ -110,7 +110,7 @@ Hovering or focusing a ticket link SHALL show its title and status; a pull reque
 
 ### Requirement: An agent's name links to the agent only when there is one match
 
-An agent's name in a message SHALL link to that agent's page, and show its machine and what it is doing on hover, only when exactly one live agent has that name. Otherwise the text SHALL stay plain.
+An agent's name in a message SHALL link to that agent's page, and show its machine and what it is doing on hover, only when exactly one live agent has that name. Otherwise the text SHALL stay plain. Only a name that holds a hyphen or a digit SHALL link, so an ordinary word such as `director` stays plain.
 
 #### Scenario: Two machines have an agent with the same name
 

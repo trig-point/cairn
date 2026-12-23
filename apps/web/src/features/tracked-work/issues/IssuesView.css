@@ -93,6 +93,12 @@
 .tracked-issues__row > .tracked-issues__title { grid-area: title; }
 .tracked-issues__state { grid-area: state; }
 
+/* On its own line under the row, since the text can be long. */
+.tracked-issues__waits {
+  grid-column: 2 / -1;
+  overflow-wrap: anywhere;
+}
+
 .tracked-issues__stalled {
   color: var(--diagram-chip-warning);
   font-size: var(--step--1);

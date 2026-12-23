@@ -4,7 +4,8 @@
  */
 import { createHash } from "node:crypto";
 import type { TranscriptClip, TranscriptItem } from "@cairn/contract/fleet";
-import { TranscriptReadRefusal, type TranscriptReaderPage } from "./registry.ts";
+import { JsonlFileReaderError, type JsonlRawRecord } from "./jsonl-file-reader.ts";
+import { TranscriptReadRefusal, type TranscriptItemOutput, type TranscriptReaderPage } from "./registry.ts";
 
 /**
  * The largest cursor minted: a 2-char prefix, 20-digit device and inode, six 16-digit positions and
@@ -476,6 +477,50 @@ export function boundedLine(text: string): string {
   return characters.length <= INPUT_SUMMARY_CHARACTERS
     ? oneLine
     : `${characters.slice(0, INPUT_SUMMARY_CHARACTERS - 1).join("")}…`;
+}
+
+/** A tool row's one line of input: the first of the reader's fields that holds text, else the whole input. */
+export function inputSummaryOf(input: unknown, fields: readonly string[]): string {
+  if (!isRecord(input)) {
+    return "";
+  }
+  const field = fields.find((name) => typeof input[name] === "string");
+  return boundedLine(field === undefined ? JSON.stringify(input) : (input[field] as string));
+}
+
+/**
+ * The line of an indexed record, read again and matched against the index. It refuses a record
+ * rewritten in place; a file replaced between two chunk reads is outside the file reader's threat model.
+ */
+export async function rereadIndexedRecord(
+  index: Readonly<{ recordEndAt: (offset: number) => number | undefined; isIndexedRecord: (offset: number, raw: string) => boolean }>,
+  recordOffset: number,
+  readLastBefore: (end: number) => Promise<Readonly<{ records: readonly JsonlRawRecord[] }>>,
+  vendorLabel: string,
+  refusalFor: (error: unknown) => unknown,
+): Promise<string> {
+  const changed = (): TranscriptReadRefusal =>
+    new TranscriptReadRefusal("output-unavailable", `the ${vendorLabel} session file changed under the item`);
+  const end = index.recordEndAt(recordOffset);
+  let page;
+  try {
+    page = end === undefined ? undefined : await readLastBefore(end);
+  } catch (error: unknown) {
+    if (error instanceof JsonlFileReaderError && (error.code === "cursor-stale" || error.code === "not-found")) {
+      throw changed();
+    }
+    throw refusalFor(error);
+  }
+  const record = page?.records[0];
+  if (record === undefined || record.startOffset !== recordOffset || !index.isIndexedRecord(record.startOffset, record.raw)) {
+    throw changed();
+  }
+  return record.raw;
+}
+
+export function outputSliceOf(text: string, offset: number, maxBytes: number): TranscriptItemOutput {
+  const full = Buffer.from(text, "utf8");
+  return { bytes: full.subarray(offset, offset + maxBytes), totalBytes: full.length };
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
