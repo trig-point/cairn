@@ -602,13 +602,15 @@ void test("a pull request without a review decision never says that nobody revie
   }
 }, GITHUB_MESSAGE, "example/repo"));
 
-/** What leaves the compact box's bottom row, or is cut there though it has to stay whole. */
+/** What is missing from the compact box's bottom row, leaves the box, or is cut there though it has to stay whole. */
 const rowFaults = (page: Page) => page.locator("[data-hover-link]").evaluate((row: HTMLElement) => {
   const faults: string[] = [];
-  const edge = row.closest("[data-hover-box]")!.getBoundingClientRect().right;
+  const { right: edge, bottom } = row.closest("[data-hover-box]")!.getBoundingClientRect();
+  if (row.querySelector("[data-hover-age]") === null) faults.push("the age is missing");
   const [name, number] = row.querySelectorAll<HTMLElement>("span.underline");
   for (const element of row.querySelectorAll<HTMLElement>("span, [data-hover-age]")) {
     if (element.getBoundingClientRect().right > Math.min(edge, row.getBoundingClientRect().right) + 0.5) faults.push(`outside: ${element.textContent}`);
+    if (element.getBoundingClientRect().bottom > bottom + 0.5) faults.push(`below the box: ${element.textContent}`);
     if (element !== name && element.scrollWidth > element.clientWidth) faults.push(`cut: ${element.textContent}`);
   }
   if (number?.textContent !== "#157") faults.push("no number");
