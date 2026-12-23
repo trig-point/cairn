@@ -205,3 +205,32 @@ void test("a probe still starting at 45 seconds reaches waiting within the 60 se
   assert.equal(result.ok, true, result.reason); assert.equal(result.cleanup, "gone", result.cleanupReason);
   assert.equal(kills(plane).length, 1); assert.equal(clock.callbacks.size, 0);
 }));
+
+const refused = (daemonCode: string, message: string) => ({ spawnError: { code: "spawn-failed" as const, message, daemonCode } });
+for (const [name, options, started] of [
+  ["a signed-out refusal", refused("claude-signed-out", "Claude Code is not signed in; run claude auth login"), false],
+  ["a never-opened refusal", refused("claude-never-opened", "Claude Code was never opened; run claude once"), false],
+  ["a not-installed refusal", refused("claude-cli-missing", "Claude Code is not installed on this machine"), false],
+  ["a failure with no refusal code", { spawnError: { code: "spawn-failed", message: "Claude Code is not signed in. Pane w9:p1 was left open." } }, true],
+  ["a failure with an unlisted code", refused("agent_pane_busy", "The pane is busy"), true],
+  ["a pending start", { spawn: "pending" }, true],
+  ["a time limit", { cut: "abort" }, true],
+  ["a lost connection", { cut: "close" }, true],
+] as const) {
+  void test(`setup check start: ${name} ${started ? "keeps the warning" : "says no agent was started"}`, SOCKET_TEST, async () => {
+    const limit = new AbortController();
+    let closePeers = (): void => undefined;
+    const onRequest = (message: ClientMessage): void => {
+      if (message.type !== "agent.spawn" || !("cut" in options)) return;
+      if (options.cut === "abort") limit.abort(); else closePeers();
+    };
+    await withPlane({ ..."cut" in options ? {} : options, onRequest }, async ({ plane, runtime }) => {
+    closePeers = plane.closePeers;
+    const result = await checkPlaneAgent({ ...INPUT, kind: "claude" }, {}, { ...runtime, signal: AbortSignal.any([limit.signal, runtime.signal!]) });
+    assert.equal(result.ok, false); assert.equal(result.stage, "start");
+    assert.equal(result.cleanup, started ? "unconfirmed" : "not-needed");
+    assert.equal(result.cleanupReason, started ? "No kill attempted: spawned identity is unavailable." : "No agent was started.");
+    if ("spawnError" in options && !started) assert.equal(result.reason, `${INPUT.machine} claude start: ${options.spawnError.message}`);
+    });
+  });
+}

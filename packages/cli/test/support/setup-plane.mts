@@ -30,6 +30,8 @@ export type FakePlaneOptions = Readonly<{
   promptError?: Extract<ServerMessage, { type: "error" }>["code"];
   concurrentPrompts?: number;
   spawn?: SpawnOutcome;
+  /** Answers agent.spawn with this error in place of a start. */
+  spawnError?: Omit<Extract<ServerMessage, { type: "error" }>, "type" | "requestId">;
   prompt?: PromptOutcome;
   transcript?: Readonly<{ items: readonly TranscriptPageMessage["items"][number][]; sessionId?: string }> | "error" | "gone" | "absent";
   briefTranscript?: FakePlaneOptions["transcript"];
@@ -171,7 +173,7 @@ function answer(message: ClientMessage, reply: (message: ServerMessage) => void,
     case "agent.spawn":
       world.spawnedName = message.name;
       world.briefAccepted = false; world.markerSent = false; world.laneGone = false;
-      answerSpawn(message, reply, options.spawn ?? "spawned", options.prompt === "text-only");
+      answerSpawn(message, reply, options.spawnError ?? options.spawn ?? "spawned", options.prompt === "text-only");
       return;
     case "lease.claim":
       answerClaim(message, reply, options, ownerId);
@@ -329,10 +331,11 @@ function answerStartManagement(
 function answerSpawn(
   message: Extract<ClientMessage, { type: "agent.spawn" }>,
   reply: (message: ServerMessage) => void,
-  outcome: SpawnOutcome,
+  outcome: SpawnOutcome | NonNullable<FakePlaneOptions["spawnError"]>,
   runsWhileStarting: boolean,
 ): void {
   const requestId = message.requestId;
+  if (typeof outcome !== "string") return reply({ type: "error", requestId, ...outcome });
   if (!isValidAgentName(message.name)) return reply({ type: "error", requestId, code: "spawn-failed", message: `${message.name} is not a valid agent name` });
   if (outcome === "pin-unavailable") return reply({ type: "error", requestId, code: "spawn-failed", message: "Repository Node pin is unavailable" });
   if (outcome === "node-unavailable") return reply({ type: "error", requestId, code: "spawn-failed", message: "Node 22.23.4 is not installed" });
