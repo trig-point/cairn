@@ -41,7 +41,8 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
 - [ ] 5.5 One team's own skills get a private place of their own (CAI-6626)
 - [ ] 5.6 The operator's personal skills, programs and rules move into the host profile (CAI-6625)
 - [x] 5.7 A fix list for a lane goes out through one command that adds the approved lines (CAI-6629) (merged: agent-config #683)
-- [ ] 5.8 The hourly sync installs Codex's hooks, skills and helpers on every machine, or reports red (CAI-5842)
+- [x] 5.8 The hourly sync installs Codex's hooks, skills and helpers on every machine, or reports red (CAI-5842)
+- [ ] 5.9 A failed hourly sync on Windows shows as failed in Task Scheduler, instead of result 0 (CAI-6648)
 
 ## Keel
 
@@ -72,7 +73,8 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
     { "task": "5.5", "ticket": "CAI-6626", "noPr": null, "dependsOn": ["5.4"], "complexity": "standard", "gate": "none" },
     { "task": "5.6", "ticket": "CAI-6625", "noPr": null, "dependsOn": ["3.3"], "complexity": "standard", "gate": "none" },
     { "task": "5.7", "ticket": "CAI-6629", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.8", "ticket": "CAI-5842", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "5.8", "ticket": "CAI-5842", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.9", "ticket": "CAI-6648", "noPr": null, "dependsOn": ["5.8"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
