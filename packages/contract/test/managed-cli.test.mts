@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CODEX_APP_SERVER_FLOOR, CODEX_PROFILE_VERSION, MANAGED_CODEX_VERSION, REVIEW_CODEX_FLOOR, codexVersionRefusalLine } from "../src/fleet.ts";
-import { cliVersionAtLeast } from "../src/managed-cli.ts";
+import { CODEX_APP_SERVER_FLOOR, CODEX_PROFILE_VERSION, MANAGED_CODEX_VERSION, REVIEW_CODEX_FLOOR, cliVersionAtLeast, codexVersionRefusalLine } from "../src/fleet.ts";
 
 void test("every Codex floor and the profile pin sit at or below the lane pin, compared as numbers", () => {
   for (const floor of [CODEX_PROFILE_VERSION, REVIEW_CODEX_FLOOR, CODEX_APP_SERVER_FLOOR]) {

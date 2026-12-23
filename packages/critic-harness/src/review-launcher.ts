@@ -7,7 +7,7 @@ import { resolveServiceAgentCli } from "@cairn/host-service/agent-cli-lookup";
 import { readRegularFile } from "./seat-repo-tools.ts";
 import { externalToolPath, trustedSeatPath } from "./seat-tools.ts";
 
-export const museReviewFloor = "1.5.4";
+const museReviewFloor = "1.5.4";
 export const museFloorNotice = `Muse ${museReviewFloor} or later is needed; run \`muse\` once to update it`;
 const museVersionFileCap = 64;
 const museVersionShape = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u;
