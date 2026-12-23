@@ -743,6 +743,20 @@ type LocalResumeAttempt = {
   identityUnconfirmed?: true;
 };
 
+function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
+  if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
+  if (kind === "gemini" && reason.code === "launch-precondition-failed" && reason.cause !== undefined
+    && (reason.cause.startsWith("Gemini gateway ") || reason.cause.startsWith("the gemini launch route is unusable: ")
+      || GEMINI_CONVERSATION_REFUSALS.has(reason.cause))) {
+    return reason.cause;
+  }
+  if (reason.code === "gateway-unreachable") {
+    const name = kind.slice(0, 1).toUpperCase() + kind.slice(1);
+    return reason.cause === GATEWAY_CONFIGURATION_CAUSE ? `${name} gateway route missing or invalid` : `${name} gateway unavailable`;
+  }
+  return `Session resume refused (${reason.code}).`;
+}
+
 export class ActionExecutor {
   private readonly startAttempts: StartAttempts | undefined;
   private readonly localResumes = new Map<string, LocalResumeAttempt>();
@@ -1052,17 +1066,10 @@ export class ActionExecutor {
     if (reply.outcome === "unknown" || reply.outcome === "ok") throw new Error("Session resume is unconfirmed.");
     const { reason } = reply;
     if (reason.code === "stale-fence" && unwritten === true) throw new UnwrittenResumeFenceError();
-    if (reason.code === "codex-version-mismatch") throw new Error(codexVersionRefusalLine(reason.requiredVersion, reason.found));
-    if (target.kind === "gemini" && reason.code === "launch-precondition-failed" && reason.cause !== undefined
-      && (reason.cause.startsWith("Gemini gateway ") || reason.cause.startsWith("the gemini launch route is unusable: ")
-        || GEMINI_CONVERSATION_REFUSALS.has(reason.cause))) {
-      throw new Error(reason.cause);
-    }
-    if (reason.code === "gateway-unreachable") {
-      const name = target.kind.slice(0, 1).toUpperCase() + target.kind.slice(1);
-      throw new Error(reason.cause === GATEWAY_CONFIGURATION_CAUSE ? `${name} gateway route missing or invalid` : `${name} gateway unavailable`);
-    }
-    throw new Error(`Session resume refused (${reason.code}).`);
+    const refusal = resumeRefusalLine(target.kind, reason);
+    // A refusal never hides that the saved record may not be as it was.
+    throw new Error(local.identityUnconfirmed === true
+      ? `${/[.!?]$/u.test(refusal) ? refusal : `${refusal}.`} Its saved record could not be restored.` : refusal);
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.

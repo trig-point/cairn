@@ -1857,22 +1857,30 @@ function changeAtFirstPaneRead(harness: Awaited<ReturnType<typeof world>>, chang
 }
 
 void test("a resume in a pane is refused, and starts nothing, where its recorded mode or login cannot be had", async (context) => {
-  for (const [machine, refusal, fail] of [
-    [{ gatewayMember: "configured" }, /bypass-not-allowed/u, undefined],
-    [{ allowBypass: true }, /gateway/u, undefined],
-    [{ ownLogins: true, allowBypass: true }, /name-taken/u, "herdr-refuses"],
-    [{ ownLogins: true, allowBypass: true }, /session-live/u, "record-moves"],
+  for (const [row, machine, refusal, fail] of [
+    ["bypass is not allowed here", { gatewayMember: "configured" }, /\(bypass-not-allowed\)\.$/u, undefined],
+    ["the gateway route is missing", { allowBypass: true }, /gateway route missing or invalid$/u, undefined],
+    ["Herdr refuses the start", { ownLogins: true, allowBypass: true }, /\(name-taken\)\.$/u, "herdr-refuses"],
+    ["the record moves to another conversation", { ownLogins: true, allowBypass: true }, /\(session-live\)\.$/u, "record-moves"],
+    ["the record cannot be put back", { ownLogins: true, allowBypass: true },
+      /\(name-taken\)\. Its saved record could not be restored\.$/u, "write-back-fails"],
   ] as const) {
-    const harness = await paneWithRecord(context, machine, paneSettings);
+    let writes = 0;
+    const harness = await paneWithRecord(context, fail !== "write-back-fails" ? machine : { ...machine,
+      relaunch: (path, request) => ++writes === 1 ? relaunchAgentIdentity(path, request) : Promise.reject(new Error("disk full")) }, paneSettings);
     let written = await readFile(harness.path, "utf8");
-    if (fail === "herdr-refuses") harness.daemon.runStart = () => Promise.reject(new HerdrDaemonResponseError("agent_name_taken", "name taken"));
+    if (fail === "herdr-refuses" || fail === "write-back-fails") {
+      harness.daemon.runStart = () => Promise.reject(new HerdrDaemonResponseError("agent_name_taken", "name taken"));
+    }
     if (fail === "record-moves") changeAtFirstPaneRead(harness, async () => {
       written = written.replaceAll(SESSION, "0f7f3b54-5a52-4d4e-9d0e-3a1f6f0f2b11");
       await writeFile(harness.path, written);
     });
-    await assert.rejects(resumeInPane(harness), refusal);
-    assert.equal(harness.daemon.starts.length, 0, String(refusal));
-    assert.equal(await readFile(harness.path, "utf8"), written, String(refusal));
+    await assert.rejects(resumeInPane(harness), { message: refusal }, row);
+    assert.equal(harness.daemon.starts.length, 0, row);
+    const kept = await readFile(harness.path, "utf8");
+    if (fail === "write-back-fails") assert.notEqual(kept, written, row);
+    else assert.equal(kept, written, row);
   }
 });
 

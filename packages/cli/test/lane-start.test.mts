@@ -131,7 +131,7 @@ void test("the command dispatches one authenticated request and reports confirme
     });
     await context.test("a resume with no recorded settings says so", async () => {
       hooks.resumeNotice = "launch-settings-unavailable";
-      const result = await runCli(["resume", "worker", "--kind", "codex", "--pane", "w1:p1", "--terminal", "terminal", "--cwd", root, "--session", resumeSessionId], []);
+      const result = await callCli(["resume", "worker", "--kind", "codex", "--pane", "w1:p1", "--terminal", "terminal", "--cwd", root, "--session", resumeSessionId], []);
       hooks.resumeNotice = undefined;
       assert.deepEqual([result.exit, result.stdout.trim().split("\n")], [0, ["Session resumed.", "No mode, model or effort was recorded for it."]], result.stderr);
     });
