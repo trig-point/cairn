@@ -241,9 +241,14 @@ await test("CAI-6740 setup after an install finds the folder made and records it
   assert.deepEqual(await step.check({ ...machine, answers: {} as SetupAnswers }, new AbortController().signal), { state: "done-and-ours" });
   await ensureSetupProbeDirectory(machine, line => warned.push(line));
   assert.deepEqual([await probeFolderRecords(environment, process.platform), warned], [["created"], []]);
-  // A file where the folder belongs stands for one that cannot be made: one line, and the install goes on.
+  // A file where the folder belongs is refused: one line, and the install goes on.
   await rm(join(root, ".cairn", "setup-check"), { recursive: true });
   await writeFile(join(root, ".cairn", "setup-check"), "");
   await ensureSetupProbeDirectory(machine, line => warned.push(line));
-  assert.equal(warned.length, 1, warned.join("\n"));
+  // A receipt that cannot be written stops the folder being made, which is one line too.
+  await rm(join(root, ".cairn"), { recursive: true });
+  await rm(receiptPath(environment, process.platform)!);
+  await mkdir(receiptPath(environment, process.platform)!);
+  await ensureSetupProbeDirectory(machine, line => warned.push(line));
+  assert.deepEqual(warned.map(line => line.split(":")[0]), ["Setup check folder left as it is", "Setup check folder not made"], warned.join("\n"));
 });

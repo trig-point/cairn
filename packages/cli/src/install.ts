@@ -77,13 +77,13 @@ async function runInstallOperation(parsed: ParsedInstallRequest, context: Instal
   if (stage === "check" && gateway.request.role === "host") return runHostInstall(gateway.request, gateway.context, "check");
   const records = narrowedFoldersRecords(context.environment);
   const before = await recordNames(records);
-  const finish = async (outcome: InstallOutcome, lock: RunLock) => {
-    // A new member ends "not admitted", and the host admits it with no second install here, so a member gets the folder either way.
-    if (outcome.status === "written" || gateway.request.role === "member") await ensureSetupProbeDirectory(gateway.context, gateway.context.warn ?? gateway.context.print ?? (() => {}));
-    return registerInstalledCorpus(gateway.request, gateway.context, outcome, lock);
-  };
+  const finish = (outcome: InstallOutcome, lock: RunLock) => registerInstalledCorpus(gateway.request, gateway.context, outcome, lock);
+  let configured = false;
   const outcome = gateway.request.role === "host" ? await runHostInstall(gateway.request, gateway.context, stage === "configuration" ? "configuration" : "services", finish)
-    : await runMemberInstall(gateway.request, gateway.context, finish);
+    : await runMemberInstall(gateway.request, { ...gateway.context, onMemberConfigured: () => { configured = true; } }, finish);
+  // A new member ends "not admitted" or fails a later step with its config in place, and the host admits it with no second install.
+  if (configured || (stage === "services" && outcome.status === "written")) await installWait(gateway.context, "checking setup check folder", gateway.context.host?.clock ?? gateway.context.member?.clock ?? admissionClock,
+    () => ensureSetupProbeDirectory(gateway.context, gateway.context.warn ?? gateway.context.print ?? (() => {})));
   await printNarrowedSince(records, before, context.print ?? (() => {}));
   return outcome;
 }

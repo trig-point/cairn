@@ -1017,6 +1017,12 @@ async function probeFolderRecords(environment: ConfigEnvironment, platform: Node
 }
 void test("CAI-6740 a member install makes the setup check folder and records it once", async () => sandbox(async (fixture) => {
   const { environment, platform } = fixture.context;
+  // Installed without the folder, then a rerun refused at the Herdr question: it writes nothing, so no folder and no receipt run.
+  await installed(fixture);
+  const asked = await runInstall({ ...await herdrUpgrade(fixture), restartHerdr: false }, fixture.context);
+  assert.match(asked.status === "refused" ? asked.reason : asked.status, /Herdr would restart/u);
+  await assert.rejects(stat(join(environment.HOME!, ".cairn")), { code: "ENOENT" });
+  assert.deepEqual(await probeFolderRecords(environment, platform), []);
   for (const [admitted, status] of [[false, "refused"], [true, "written"]] as const) {
     if (admitted) fixture.control.admission = { kind: "admitted", nodeId: memberRequest.nodeId! };
     const outcome = await runInstall(memberRequest, fixture.context);

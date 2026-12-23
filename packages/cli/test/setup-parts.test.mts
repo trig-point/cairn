@@ -192,7 +192,7 @@ await test("CAI-6740 unattended checks on a host that setup never set up take bo
       repositoryRoot: setup.environment.HOME, print: line => setup.lines.push(line), finalCheck: { ...fake.finalCheck, progress: false } });
     return [exit, fake.asked, setup.lines.at(-1)];
   };
-  assert.deepEqual(await run(["check", "--machine-only"]), [1, [], `check: No installed host config at ${config}.`]);
+  assert.deepEqual(await run(["check", "--machine-only"]), [1, [], `check: No installed host config at ${config}. Run cairn setup install first.`]);
   await setup.writePrivate(config, JSON.stringify(buildInstallConfig({ role: "member", nodeId: "member", uplinkUrl: host.destination.uplinkUrl, environment: setup.environment })));
   assert.deepEqual(await run(["check", "--machine", "member"]), [1, [], "check: Run this on the host."]);
   await rm(config);

@@ -30,7 +30,7 @@ export type SetupCheckOptions = Readonly<{
 /** For a host that `cairn setup` never set up: only a host's config has a fleet, and there this machine is the host. */
 async function installedHostMachines(environment: ConfigEnvironment): Promise<SetupCheckMachines> {
   const config = await loadConfig({ environment }).catch((error: unknown) => {
-    requireSetup(!(error instanceof ConfigResolutionError && error.failure === "missing"), `check: No installed host config at ${resolveConfigFilePath(environment)}.`);
+    requireSetup(!(error instanceof ConfigResolutionError && error.failure === "missing"), `check: No installed host config at ${resolveConfigFilePath(environment)}. Run cairn setup install first.`);
     throw error;
   });
   requireSetup(config.sidecar.fleet !== undefined, "check: Run this on the host.");

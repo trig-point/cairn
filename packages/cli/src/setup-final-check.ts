@@ -66,7 +66,7 @@ export function setupProbeDirectoryStep<Answers = SetupAnswers>(access: ProbeFol
 }
 /**
  * `cairn install` runs setup's step too, so the machine check works on a machine setup never set up. A folder
- * that is missing or refused never fails the install: it is one line.
+ * that cannot be made or is refused never fails the install: it is one line.
  */
 export async function ensureSetupProbeDirectory(machine: Pick<SetupContext, "environment" | "platform" | "repositoryRoot">, warn: (line: string) => void): Promise<void> {
   const step = setupProbeDirectoryStep<undefined>();
