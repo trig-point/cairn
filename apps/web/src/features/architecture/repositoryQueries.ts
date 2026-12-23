@@ -75,7 +75,7 @@ export function useRenamedRepository(repository: string | undefined, { enabled, 
   return { name: query.data?.repository, asking: query.isLoading, unknown, failed: query.isError && !unknown };
 }
 
-/** Asks for the map once per opening, then again for as long as the host says it is still reading. */
+/** Asks for the map once per opening, then again while the host says it is still reading, until a request fails. */
 export function useRepositoryMap(repository: string, { enabled, accessToken }: HostAccess, onReply: () => void) {
   const client = useQueryClient();
   const query = useQuery<RepositoryMapResponse>({
@@ -88,7 +88,7 @@ export function useRepositoryMap(repository: string, { enabled, accessToken }: H
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    refetchInterval: (current) => (current.state.data?.refreshing === true ? REFRESH_RECHECK_MS : false),
+    refetchInterval: (current) => (current.state.status !== "error" && current.state.data?.refreshing === true ? REFRESH_RECHECK_MS : false),
     // The list carries the read time and status of this reply, so it is read again after each one.
     queryFn: async ({ signal }) => {
       const kept = client.getQueryData<KeptLayout>(keptLayoutKey(repository));

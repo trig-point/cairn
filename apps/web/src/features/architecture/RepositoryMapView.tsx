@@ -50,7 +50,8 @@ export function RepositoryMapView({ repository, row, access, onReply, search, on
   if (data === undefined || data.model === null) {
     // The host holds only a marker for Cairn's map, which ships with the page.
     if (bundled) return <ArchitectureMap model={cairnArchitecture} fileHref={fileOnMain} {...drawn} />;
-    if (data === undefined) return <p>Map unavailable.</p>;
+    // A failed repeat keeps the last reply, which still says that the host is reading.
+    if (data === undefined || isError) return <p>Map unavailable.</p>;
     return (
       <>
         <p>{missingMapLine(row?.map, data.refreshing)}</p>

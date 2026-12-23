@@ -89,7 +89,7 @@ async function setup(context: TestContext, repository = REPOSITORY) {
     const decided = stored?.decided?.outcome === "invalid" ? stored.decided.reason : undefined;
     return { map: listed.repositories[0]!.map.state, commit: opened.response.commit, reason: stored?.failure?.reason ?? decided };
   };
-  return { source, remote, asked, refreshed };
+  return { source, remote, asked, refreshed, maps };
 }
 
 /** The paths a call asked text for. */
@@ -152,6 +152,9 @@ void test("a completed read that finds no map file is no-map, and a missing or d
     const gone = await setup(context);
     gone.remote.files = { ...goodFiles(), [CODE]: entry };
     assert.deepEqual(await gone.refreshed(0), { map: "accepted", commit: FIRST, reason: undefined });
+    const opened = await gone.maps.open(REPOSITORY);
+    assert.ok(opened.kind === "map" && opened.response.model !== null);
+    assert.deepEqual(opened.response.outdated, [{ path: CODE, symbol: "run" }]);
   }
 });
 

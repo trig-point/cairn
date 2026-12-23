@@ -189,11 +189,34 @@ void test("a map still being read is asked for until it is drawn, and not after"
   }, true);
 });
 
+void test("a repeat that fails ends the asking and says the map is unavailable", async () => {
+  const reading: RepositoryMapResponse = { ...NO_COPY, refreshing: true };
+  await onHost({ rows: ROWS, maps: { "octo/new-tool": reading } }, "/architecture?repo=octo/new-tool", async (page) => {
+    await stepUntil(page, page.getByText("Reading the map."));
+    let repeats = 0;
+    await page.route("**/api/architecture/map?*", (route) => {
+      repeats += 1;
+      return route.abort();
+    });
+    const failed = page.waitForEvent("requestfailed");
+    await page.clock.runFor(REFRESH_RECHECK_MS);
+    await failed;
+    await stepUntil(page, page.getByText("Map unavailable.", { exact: true }));
+    await page.clock.runFor(REFRESH_RECHECK_MS * 3);
+    await askSentinel(page);
+    assert.equal(repeats, 1);
+  }, true);
+});
+
 void test("a map with an outdated link says so at that link", async () => {
-  await onHost({ rows: ROWS, maps: { [OLD]: { ...DRAWABLE, model: STORED, commit: COMMIT, outdated: storedPointers } } }, `/architecture?repo=${encodeURIComponent(OLD)}`, async (page) => {
+  const good = { path: "src/good.ts", symbol: "stop(" };
+  const model = { ...STORED, boxes: STORED.boxes.map((box) => ({ ...box, pointers: [...box.pointers, good] })) };
+  await onHost({ rows: ROWS, maps: { [OLD]: { ...DRAWABLE, model, commit: COMMIT, outdated: storedPointers } } }, `/architecture?repo=${encodeURIComponent(OLD)}`, async (page) => {
     const code = panel(page).getByRole("region", { name: "Code" });
     await code.getByText("Link out of date", { exact: true }).waitFor();
-    assert.equal(await code.getByRole("link").getAttribute("href"), `${GITHUB_WEB_ORIGIN}/${OLD}/blob/${COMMIT}/src%20dir/a%23b.ts`);
+    const items = code.getByRole("listitem");
+    assert.deepEqual(await items.allInnerTexts().then((texts) => texts.map((text) => text.includes("Link out of date"))), [true, false]);
+    assert.equal(await items.first().getByRole("link").getAttribute("href"), `${GITHUB_WEB_ORIGIN}/${OLD}/blob/${COMMIT}/src%20dir/a%23b.ts`);
     await node(page, "widget").waitFor();
     await capture(page, "outdated-link");
   });
@@ -230,12 +253,12 @@ void test("Cairn is listed and draws its bundled map when the host's list cannot
 
 const NEVER_READ = listed("octo/fresh", { state: "unread" }, { state: "unread" }, null);
 
-void test("a list whose lookup is running is asked for once more and then shows the closed pull request", async () => {
+async function listAskedOnceMore(trigger: (page: Page) => Promise<unknown>): Promise<void> {
   const later: RepositoryRow[] = [{ ...NEVER_READ, onboarding: { state: "not-onboarded" }, closedPullRequest: PULL_REQUEST }];
   await onHost({ rows: [NEVER_READ], later, refreshing: true, maps: {} }, "/architecture", async (page, asked) => {
     await stepUntil(page, repositoryRow(page, "octo/fresh"));
     const second = page.waitForResponse((response) => response.url().includes(REPOSITORY_LIST_PATH));
-    await page.clock.runFor(REFRESH_RECHECK_MS);
+    await trigger(page);
     await second;
     await stepUntil(page, repositoryRow(page, "octo/fresh").getByText("Closed without merging"));
     assert.equal(await repositoryRow(page, "octo/fresh").getByRole("link", { name: "#12" }).getAttribute("href"), PULL_REQUEST);
@@ -243,7 +266,13 @@ void test("a list whose lookup is running is asked for once more and then shows 
     await askSentinel(page);
     assert.deepEqual(asked, [REPOSITORY_LIST_PATH, REPOSITORY_LIST_PATH, SENTINEL]);
   }, true);
-});
+}
+
+void test("a list whose lookup is running is asked for once more and then shows the closed pull request", () =>
+  listAskedOnceMore((page) => page.clock.runFor(REFRESH_RECHECK_MS)));
+
+void test("a list whose lookup is running is asked for once more after window focus", () =>
+  listAskedOnceMore((page) => page.evaluate(() => window.dispatchEvent(new Event("focus")))));
 
 void test("a map reply newer than the list is shown with the time the list then gives it", async () => {
   const later = [listed("octo/fresh", { state: "onboarded" }, { state: "accepted" }, "2026-01-02T03:04:00Z")];

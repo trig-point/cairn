@@ -186,7 +186,7 @@ void test("an invalid map draws nothing alone and draws the older accepted copy 
   remote.files = goodFiles();
   await refreshed();
   remote.commit = THIRD;
-  remote.files = goodFiles("x".repeat(121));
+  remote.files = { ...goodFiles("x".repeat(121)), [CODE]: "renamed" };
   const newer = await refreshed();
   assert.deepEqual(newer.row.map, { state: "invalid", reason: 'box "app": description is 121 characters, over 120' });
   assert.deepEqual([newer.copy.commit, newer.row.lastReadAt], [SECOND, at(MAP_STALE_MS)]);
@@ -207,7 +207,7 @@ void test("a read that cannot finish keeps the accepted copy and waits longer ea
   assert.deepEqual((await refreshed(4 * MAP_RETRY_MS)).row.map, { state: "accepted" });
 });
 
-void test("a map or its files over a cap could not be checked", async context => {
+void test("a map or its files over a cap is a fault of the map", async context => {
   const manyPointers = { ...model(), boxes: [{ ...model().boxes[0]!,
     pointers: Array.from({ length: 201 }, (_, index) => ({ path: `f${index}`, symbol: "x" })) }] };
   const sixteenPlusOne = Array.from({ length: 17 }, (_, index) => `part${index}`);
@@ -250,8 +250,11 @@ void test("a refusal saved before outdated links were accepted is decided again 
   const readAt = new Date(START).toISOString();
   const text = JSON.stringify({ version: 1, repositories: {}, maps: { [REPOSITORY]: { checkedAt: readAt, decided: { commit: FIRST, outcome: "invalid", reason: "old" } } } });
   const { remote, refreshed } = await setup(context, { text });
-  remote.files = { ...goodFiles(), [CODE]: "renamed" };
-  assert.deepEqual((await refreshed()).row.map, { state: "accepted" });
+  remote.files = goodFiles("x".repeat(121));
+  const fault = { state: "invalid", reason: 'box "app": description is 121 characters, over 120' };
+  assert.deepEqual((await refreshed()).row.map, fault);
+  remote.read.length = 0;
+  assert.deepEqual([(await refreshed()).row.map, remote.read], [fault, []]);
 });
 
 void test("a long list of problems is stored as a few short lines", async context => {
