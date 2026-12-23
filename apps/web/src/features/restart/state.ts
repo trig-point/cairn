@@ -56,7 +56,7 @@ const RESTART_OUTCOME_WORDS = {
   "no-name": "Give it a name first",
   "not-read-yet": "Not read yet, try again",
   "profile-pinned": "Pinned to a profile",
-  "exit-not-entered": "/exit left in the input box",
+  "exit-not-entered": "/exit may be in the input box",
   "in-progress": "Already restarting",
   "wrap-up-timeout": "Agent kept working",
   "stop-timeout": "Agent did not stop",

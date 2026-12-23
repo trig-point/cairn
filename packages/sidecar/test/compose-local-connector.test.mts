@@ -2514,30 +2514,30 @@ void test("a switch to bypass for the host's own Claude agent is not refused as 
         () => Promise.resolve([]));
       const browser = await inPhase("openBrowser", async () => (openBrowser(composed.address.port, "host-restart-hello")));
       cleanups.unshift(() => inPhase("browser.close", async () => (browser.close())));
-        cleanups.unshift(() => inPhase("connector.stop", async () => (connector.stop())));
-        connector.start();
-        await waitForLocalActionCapability(composed, "workspace.create");
-        browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "host-restart-feed" }));
-        const hostRow = () => browser.messages.findLast(message => message.type === "agent.state" && message.nodeId === LOCAL_NODE_ID);
-        await waitForCondition(() => {
-          daemon.emitEvent({ event: "pane.agent_detected",
-            data: { pane_id: LOCAL_PANE_ID, workspace_id: "local-workspace", agent: "claude" } });
-          const row = hostRow();
-          // Many lists without a launch mean none is coming; the refusal below then names it.
-          return row?.type === "agent.state" && (row.model === "claude-opus-4-1" || daemon.requestsFor("agent.list").length > 200);
-        }, "the host row's launch");
-        const row = hostRow();
-        assert.ok(row?.type === "agent.state");
-        browser.socket.send(JSON.stringify({ type: "lease.claim", requestId: "host-claim", nodeId: LOCAL_NODE_ID, sessionId }));
-        await waitForCondition(() => browser.messages.some(message => message.type === "lease.granted"), "the lease");
-        const lease = browser.messages.find(message => message.type === "lease.granted");
-        assert.ok(lease?.type === "lease.granted");
-        browser.socket.send(JSON.stringify({ type: "agent.restart", requestId: "host-restart", nodeId: LOCAL_NODE_ID,
-          agentId: row.agentId, occurrenceId: row.occurrenceId, epoch: lease.epoch, permissionMode: "bypass" }));
-        const reply = () => browser.messages.find(message => "requestId" in message && message.requestId === "host-restart");
-        await waitForCondition(() => reply() !== undefined, "the restart reply");
-        // This connector allows no bypass, so the refusal after the launch check is what a read launch reaches.
-        assert.equal((reply() as Readonly<{ outcome?: string }>).outcome, "bypass-not-allowed", JSON.stringify(reply()));
+      cleanups.unshift(() => inPhase("connector.stop", async () => (connector.stop())));
+      connector.start();
+      await waitForLocalActionCapability(composed, "workspace.create");
+      browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "host-restart-feed" }));
+      const latestRow = () => browser.messages.findLast(message => message.type === "agent.state" && message.nodeId === LOCAL_NODE_ID);
+      await waitForCondition(() => {
+        daemon.emitEvent({ event: "pane.agent_detected",
+          data: { pane_id: LOCAL_PANE_ID, workspace_id: "local-workspace", agent: "claude" } });
+        const row = latestRow();
+        // Many lists without a launch mean none is coming; the refusal below then names it.
+        return row?.type === "agent.state" && (row.model === "claude-opus-4-1" || daemon.requestsFor("agent.list").length > 200);
+      }, "the host row's launch");
+      const row = latestRow();
+      assert.ok(row?.type === "agent.state");
+      browser.socket.send(JSON.stringify({ type: "lease.claim", requestId: "host-claim", nodeId: LOCAL_NODE_ID, sessionId }));
+      await waitForCondition(() => browser.messages.some(message => message.type === "lease.granted"), "the lease");
+      const lease = browser.messages.find(message => message.type === "lease.granted");
+      assert.ok(lease?.type === "lease.granted");
+      browser.socket.send(JSON.stringify({ type: "agent.restart", requestId: "host-restart", nodeId: LOCAL_NODE_ID,
+        agentId: row.agentId, occurrenceId: row.occurrenceId, epoch: lease.epoch, permissionMode: "bypass" }));
+      const reply = () => browser.messages.find(message => "requestId" in message && message.requestId === "host-restart");
+      await waitForCondition(() => reply() !== undefined, "the restart reply");
+      // This connector allows no bypass, so the refusal after the launch check is what a read launch reaches.
+      assert.equal((reply() as Readonly<{ outcome?: string }>).outcome, "bypass-not-allowed", JSON.stringify(reply()));
     } finally {
       const failed: unknown[] = [];
       for (const close of cleanups) {
