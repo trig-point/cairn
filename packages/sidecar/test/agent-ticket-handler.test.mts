@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import type { ServerMessage } from "@cairn/contract";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { AgentTicketHandler } from "../src/ticket/index.ts";
 import { claimsFromRoster, ticketIndex } from "../src/tracked-work-owners.ts";
@@ -28,8 +27,9 @@ async function ticketWorld(context: TestContext) {
   const change = async (ticket: string, paneId = pane.paneId, occurrenceId?: string, current = () => true): Promise<string> => {
     const state = latestState(harness.states, paneId);
     assert.ok(state);
-    const reply: ServerMessage = await handler.handle({ type: "agent.ticket.set", requestId: `change-${String(sequence += 1)}`, nodeId: IDENTITY_NODE_ID,
-      agentId: state.agentId, occurrenceId: occurrenceId ?? state.occurrenceId, ticket }, "changer", current);
+    const message = { type: "agent.ticket.set", requestId: `change-${String(sequence += 1)}`, nodeId: IDENTITY_NODE_ID,
+      agentId: state.agentId, occurrenceId: occurrenceId ?? state.occurrenceId, ticket } as const;
+    const reply = await handler.handle(message, "changer", current);
     return reply.type === "agent.ticket.set.result" ? reply.outcome : reply.type === "error" ? reply.code : reply.type;
   };
   const claimed = () => claimsFromRoster(harness.consumer.getRoster(), new Set([IDENTITY_NODE_ID]), TRACKED).map(({ lane, ticketKey }) => [lane.name, ticketKey]);
@@ -80,7 +80,9 @@ void test("a ticket change that cannot apply is refused by name and writes nothi
 
 void test("a reply lost after the commit reads unconfirmed, and the machine keeps the new ticket", async (context) => {
   const { harness, change } = await ticketWorld(context);
-  harness.world.onRefresh = () => harness.dropUplink();
+  let dropped = false;
+  harness.world.onRefresh = () => { dropped = harness.dropUplink(); };
   assert.equal(await change("CAI-2"), "delivery-unconfirmed");
+  assert.ok(dropped, "the connection was cut after the commit");
   assert.deepEqual(harness.changedTickets(), { [LANE_ID]: "CAI-2" });
 });

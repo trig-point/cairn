@@ -333,7 +333,7 @@ export type IdentityHarness = Readonly<{
   states: AgentStateMessage[];
   threadOpens: string[];
   authority: MachineAuthorityRegistry;
-  dropUplink(): void;
+  dropUplink(): boolean;
   capabilitiesFor(nodeId: string): readonly UplinkActionName[];
   changedTickets(): Record<string, string>;
   records(): Promise<readonly AgentIdentityRecord[]>;
@@ -470,7 +470,7 @@ export async function identityHarness(
     states,
     threadOpens,
     authority,
-    dropUplink: () => { for (const link of uplink.liveLinks()) link.terminate(); },
+    dropUplink: () => uplink.dropControlLink(),
     capabilitiesFor: (nodeId) => server.actionCapabilitiesFor(nodeId),
     changedTickets: () => {
       const [file] = readdirSync(directory).filter((name) => /^start-attempts-.*\.sqlite$/u.test(name));

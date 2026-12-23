@@ -26,6 +26,7 @@ import { LANE_REOPEN_USAGE, resolveLaneReopen } from "./lane-reopen.ts";
 import { LaneTemplateError, loadLaneTemplate, runLaneTemplatesCommand } from "./lane-templates.ts";
 import { connectLanePlane, LANE_SET_PARENT_USAGE, runLaneSetParentCommand } from "./lane-set-parent.ts";
 import { LANE_DIRECT_USAGE } from "./lane-direct.ts";
+import { LANE_SET_TICKET_USAGE, runLaneSetTicketCommand } from "./lane-set-ticket.ts";
 import { LANE_STOP_USAGE, runLaneStopCommand } from "./lane-stop.ts";
 
 export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> [--effort <effort>] [--bypass] [--keep-open] [--resume <Claude, Codex or Gemini session ID>] [--managed] [--ticket <KEY>]\n"
@@ -44,7 +45,7 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + "  cairn lane recent\n"
   + `${LANE_REOPEN_USAGE}\n`
   + "  cairn lane templates\n"
-  + `${LANE_SET_PARENT_USAGE}\n${LANE_DIRECT_USAGE}\n`
+  + `${LANE_SET_PARENT_USAGE}\n${LANE_SET_TICKET_USAGE}\n${LANE_DIRECT_USAGE}\n`
   + LANE_STOP_USAGE;
 type LaneStartArguments = Omit<Exclude<Extract<SpawnRelayRequest, { nodeId: string }>, { startOnly: true }>, "relay" | "firstPrompt" | "profile" | "nodeId">
   & { nodeId?: string; briefPath: string; ticket?: string; managed?: true; standalone?: true };
@@ -704,10 +705,11 @@ async function runLocalResume(args: readonly string[], options: LaneStartOptions
   }
 }
 
-/** set-parent and stop, which act through this machine's lane connection to the plane. */
+/** set-parent, set-ticket and stop, which act through this machine's lane connection to the plane. */
 function runLanePlaneCommand(args: readonly string[], options: LaneStartOptions): Promise<number> | undefined {
   const connect = (signal: AbortSignal, report: (line: string) => void) => connectLanePlane(options.environment, signal, report);
   if (args[0] === "set-parent") return runLaneSetParentCommand(args.slice(1), { ...options, connect });
+  if (args[0] === "set-ticket") return runLaneSetTicketCommand(args.slice(1), { ...options, connect });
   if (args[0] === "stop") return runLaneStopCommand(args.slice(1), { ...options, connect });
   return undefined;
 }

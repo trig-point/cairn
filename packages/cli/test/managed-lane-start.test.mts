@@ -174,7 +174,7 @@ void test("the lane check is asked with the typed name and the resolved pins, an
   };
 
   assert.equal(await asked(start), "not asked", "no tooling and no ticket");
-  await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { code: "ENOENT" });
+  await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { message: "Update agent-config to install lane-ticket-check.mts" }, "no runner");
   await mkdir(tooling, { recursive: true });
   await writeFile(join(tooling, "run.mts"), 'import { writeFileSync } from "node:fs";\n'
     + `writeFileSync(${JSON.stringify(argv)}, JSON.stringify(process.argv.slice(2)));\n`

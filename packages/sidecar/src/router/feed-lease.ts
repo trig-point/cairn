@@ -536,9 +536,7 @@ export class FeedLeaseRouterController {
           },
       "agent.rename": this.renameDisposition(),
       "agent.parent.set": this.parentDisposition(),
-      "agent.ticket.set": this.ticketHandler === undefined
-        ? { kind: "unsupported" }
-        : { kind: "handler", handle: (message, context) => this.setTicket(message, context) },
+      "agent.ticket.set": this.ticketDisposition(),
       "agent.restart": this.restartDisposition(),
       "agent.question.answer": this.answerHandler === undefined
         ? { kind: "unsupported" }
@@ -1805,6 +1803,10 @@ export class FeedLeaseRouterController {
     try { response = await this.parentHandler.handle(message, context.ownerId, current); }
     catch { response = { type: "error", requestId: message.requestId, code: "internal", message: "Parent assignment unavailable" }; }
     if (this.isLiveConnection(context)) context.send(response);
+  }
+
+  private ticketDisposition(): RouterDispositionTable["agent.ticket.set"] {
+    return this.ticketHandler === undefined ? { kind: "unsupported" } : { kind: "handler", handle: (message, context) => this.setTicket(message, context) };
   }
 
   private async setTicket(message: AgentTicketSetMessage, context: RouterHandlerContext): Promise<void> {

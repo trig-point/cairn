@@ -1896,7 +1896,6 @@ export class FleetConnector {
     const agentParentSet = this.options.daemonClient !== undefined && this.options.parentLinks !== undefined
       && this.options.feedSource.refresh !== undefined
       ? { agentParentSet: true as const } : {};
-    const agentTicketSet = this.actionExecutor !== undefined && this.laneIdentity() !== undefined ? { agentTicketSet: true as const } : {};
     const bypass = this.actionExecutor === undefined ? {} : { bypass: this.actionExecutor.bypassSetting() };
     const resume = this.actionExecutor?.servesResume() === true ? { resume: true as const } : {};
     const launchModels = this.helloLaunchModels();
@@ -1910,7 +1909,7 @@ export class FleetConnector {
     this.options.harness?.refresh();
     if (capabilities.length === 0) {
       return {
-        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...agentTicketSet, ...bypass, ...resume, ...launchModels, ...launchStatus,
+        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
         ...attachments, ...gatewayKey, ...gatewayCa, ...sessionStatus, ...harness,
       };
     }
@@ -1925,7 +1924,7 @@ export class FleetConnector {
       ...agentRename,
       ...terminals,
       ...agentParentSet,
-      ...agentTicketSet,
+      ...this.ticketHello(),
       ...bypass,
       ...resume,
       ...launchModels,
@@ -2025,6 +2024,10 @@ export class FleetConnector {
       },
       refresh: () => feedSource.refresh?.(),
     };
+  }
+
+  private ticketHello(): Readonly<{ agentTicketSet?: true }> {
+    return this.actionExecutor === undefined || this.laneIdentity() === undefined ? {} : { agentTicketSet: true };
   }
 
   private async assignParent(event: Extract<RawFeedEvent, { event: "agent.list" }>, terminalId: string, parent: AgentParentLink | null, check: (committing?: boolean) => Promise<void>): Promise<void> {
