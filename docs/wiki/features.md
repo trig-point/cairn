@@ -38,6 +38,11 @@ messages instead of a terminal picture (`apps/web/src/features/chat/`).
 
 The composer under the terminal or chat sends a prompt to the agent.
 
+The host keeps its own copy of each image you send, up to 2 GB total. When it needs room, the images of
+the oldest message go first. To keep none from a machine, list its node ID in the host's machine config
+and restart Cairn: `"sidecar": { "sentImages": { "notKeptOn": ["<node ID>"] } }`. The agent still gets
+the images.
+
 - Type `/` at the start of an empty composer to open a command picker headed `<kind> commands`. It
   lists the agent's built-in and custom commands that match what you type. Use the arrow keys and
   Enter to pick one, or Esc to close it.
@@ -76,8 +81,15 @@ An ask can carry one command. Its page shows a card with the **Machine**, the **
 characters is boxed with its code, such as `U+18AA`. Read the card, then select **Run**.
 
 - The command runs in a plain terminal of its own, which closes by itself when the command ends.
-  Once the terminal is open the card reads `No exit code yet` and offers **Open terminal**, to watch
-  it, and **Close**, to stop it. **Run** is greyed out until the run ends.
+  While it runs, the ask's page shows that terminal in the card, so you can read it and type a password
+  there. **Open terminal** shows it on its own page, and **Close** stops it. **Run** is greyed out
+  until the run ends.
+- The exit line can take a few seconds after **Close**, or after the terminal is closed in Herdr.
+- A lost connection drops what the card's terminal showed before it.
+- After Ctrl+C the shell waits. Select **Close**.
+- A swipe in the terminal reads older output. A swipe beside it scrolls the ask.
+- In Safari, use **Open terminal** if the keyboard covers the card's terminal.
+- A row you expand under **Answered** links to a running terminal and does not show it.
 - After the end the card shows the exit code, such as `Exited with code 7`, or a note saying what
   happened. After an exit code, open **Output** to read what the command printed. A run you closed
   has none.
@@ -119,7 +131,9 @@ reads this machine's record of what was posted for a pane, without asking the ho
 
 A director reads its own inbox with `cairn director`: `read`, `ack <id>`, `escalate <id>`,
 `post --kind decision|blocked|named-result --body-file <json>`, and `status` to write or `--read`
-its status. Run it from the director's pane.
+its status. Run it from the director's pane. A Claude background session is refused, because its
+pane can be another session's. So is a session whose pane was moved to another workspace: resume it
+through Cairn. Codex must run without its shared server (`codex --no-daemon`).
 
 Replies go to `--pane`, or to the pane in `HERDR_PANE_ID`; with neither, the ask only alerts you.
 `--ticket` puts the ask on that ticket's row in Tracked work, where it reads **Needs you**. See
@@ -263,7 +277,11 @@ repository's **Releases** on GitHub.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the
   evidence is. A live inference gateway reads **Reachable**. An unhealthy service has a **Troubleshoot**
-  section with a link to the relevant settings or service page.
+  section with a link to the relevant settings or service page. When the
+  inference gateway cannot manage a balancer's keys for some minutes, its row also says **Cannot
+  manage keys**, **Key left:** with a removed machine's name, or **No key:** with a machine that has
+  no working key; select the line to read why. **Keys not checked** means that the host has not
+  checked them.
 - Under **Members**, each machine lists its seats. A **Claude Code lane** or **Codex lane** seat
   shows the CLI version, launch policy, auth mode and local sign-in. A review seat
   (**Codex review**, **Sonnet review**, **Conventions review**, **Muse review**) shows the same for

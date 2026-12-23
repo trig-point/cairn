@@ -155,13 +155,17 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
 - [x] 6.31 Each agent session's Cairn MCP server lists only the tools its role needs (CAI-6703)
   Every session lists the director's two tools today and the host refuses the others. Each tool names its roles in one place, and a lane no longer lists the director's tools. It is a display rule: the host still checks every call. An approach review comes before the build. Tests: a lane lists no director tool; an unknown role keeps its tools; a tool without a role does not register; the host still refuses a call by the wrong role.
 - [ ] 6.32 A Codex session that Cairn starts or resumes reaches Cairn's MCP server as its own pane, and one on Codex's shared server is refused by name (CAI-6698)
-  Whoever starts a session supplies its pane; a session ID cannot prove it. Cairn starts its Codex sessions with a process of their own and passes the pane. It follows 6.33, because one change at a time touches the MCP server. Tests: each session that Cairn started reaches the host as its own pane; a session on the shared server is refused by name; an existing registration keeps the user's settings.
+  Whoever starts a session supplies its pane; a session ID cannot prove it. Cairn starts its Codex sessions with a process of their own and passes the pane. It follows 6.33, because one change at a time touches the MCP server, and 6.36, because a moved Codex session would otherwise be worse off than today. Tests: each session that Cairn started reaches the host as its own pane; a session on the shared server is refused by name; an existing registration keeps the user's settings.
 - [x] 6.33 Cairn's MCP server refuses a Claude background session by name (CAI-6718) (merged: #447)
   Such a session has the pane of the session that started Claude's background process, so it can count as the director. Tests: a background session is refused and nothing is sent; a normal session in the same pane is accepted.
-- [ ] 6.34 `cairn director` refuses a session whose pane is not its own, by the same rule (CAI-6719)
-  Tests: a session on a shared process is refused and nothing is sent; a Codex session that Cairn started is accepted.
+- [ ] 6.34 `cairn director` refuses a Claude background session by the same rule (CAI-6719)
+  It does not wait for 6.32. A Codex session on a shared process is refused by 6.36. Tests: a background session is refused and nothing is sent; a normal session is accepted as before.
 - [ ] 6.35 OPS (no PR): on the operator's Windows host, the installed Cairn accepts the director and refuses a Claude background session (CAI-6720)
-  The first tool that cannot be undone waits for it.
+  The first tool that cannot be undone waits for it and for 6.36.
+- [ ] 6.36 A session moved to another workspace is refused once another pane has its old pane ID (CAI-6734)
+  Herdr gives a moved pane a new ID, and the session keeps sending the old one. After a live Herdr update that ID can belong to another pane, and the moved session would count as the agent there. It applies to Claude and Codex, in the MCP server and in `cairn director`. Before anything is sent, the shell that Herdr names for the pane must be a parent of the session; if the check gets no answer, it refuses too. A Codex session on a shared process is refused by the same check. Tests: the moved session is refused by name and nothing is sent; a session that never moved is accepted after the same update.
+- [ ] 6.37 The same check on a Mac that is Cairn's host, where Claude's tools run behind a shared process (CAI-6735)
+  Until then such a host keeps the pane ID as its rule, and tools that start an agent or cannot be undone refuse there by name. Tests: two sessions behind the shared process, one of them moved; the moved one is refused and the other is accepted.
   6.11 to 6.21, 6.24 and 6.27 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
@@ -177,7 +181,7 @@ The order between tasks is recorded only in the Keel block at the end of this fi
 - [ ] 7.4 Linear webhook, part 1: the receiver verifies deliveries against every stored webhook secret, and the page shows "Linear updates paused" when Linear disables one (CAI-5839)
 - [x] 7.5 A tracked project stores its canonical Linear project ID beside the slug at registration, and every reader compares IDs of one kind (CAI-5558)
 - [ ] 7.6 The tracked work refresher reads a project as soon as a stored Linear webhook hint arrives, with one trailing read and the poll as the safety net (CAI-5546)
-  Every project read also reads its closed pull requests, so its build counts what the hints add to the status reads' part of the GitHub points.
+  A hint starts an early read of its one project, without the plan file and the closed pull requests. One runs at a time, and the next waits longer the more the last one cost, so that the polls keep their share of Linear's hourly limit.
 - [x] 7.7 The tracked work page marks a project or its links stale from when each read was last accepted and when the next is due, including when quota or a retry delays it (CAI-5528) (merged: #2865)
 - [x] 7.8 A tracked-work read lost to a busy store shows on the page as a failed attempt, instead of the older read staying current (CAI-5691) (merged: #2877)
 - [x] 7.9 Linear connections, part 2: the Settings route adds, replaces and removes a verified Linear connection, and the tracker picks up each change without a restart (CAI-5821) (merged: #2888)
@@ -278,10 +282,12 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.29", "ticket": "CAI-6670", "noPr": null, "dependsOn": ["6.4", "6.28"], "complexity": "judgment", "gate": "none" },
     { "task": "6.30", "ticket": "CAI-6677", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.31", "ticket": "CAI-6703", "noPr": null, "dependsOn": ["6.26"], "complexity": "judgment", "gate": "none" },
-    { "task": "6.32", "ticket": "CAI-6698", "noPr": null, "dependsOn": ["6.31", "6.33"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.32", "ticket": "CAI-6698", "noPr": null, "dependsOn": ["6.31", "6.33", "6.36"], "complexity": "judgment", "gate": "none" },
     { "task": "6.33", "ticket": "CAI-6718", "noPr": null, "dependsOn": ["6.31"], "complexity": "judgment", "gate": "none" },
-    { "task": "6.34", "ticket": "CAI-6719", "noPr": null, "dependsOn": ["6.32", "6.33"], "complexity": "judgment", "gate": "none" },
-    { "task": "6.35", "ticket": "CAI-6720", "noPr": "OPS", "dependsOn": ["6.33"], "complexity": "standard", "gate": "none" },
+    { "task": "6.34", "ticket": "CAI-6719", "noPr": null, "dependsOn": ["6.33"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.35", "ticket": "CAI-6720", "noPr": "OPS", "dependsOn": ["6.33", "6.36"], "complexity": "standard", "gate": "none" },
+    { "task": "6.36", "ticket": "CAI-6734", "noPr": null, "dependsOn": ["6.33", "6.34"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.37", "ticket": "CAI-6735", "noPr": null, "dependsOn": ["6.36"], "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },

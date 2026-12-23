@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import type { Socket } from "node:net";
-import test from "node:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
 import {
   ATTACHMENT_PROMPT_DEADLINE_MILLISECONDS,
   MAX_CLIENT_FRAME_BYTES,
@@ -9,6 +12,7 @@ import {
   SIDECAR_AUTH_SUBPROTOCOL,
   promptAttachmentProblemText,
   type EncodedPromptAttachment,
+  type PromptSender,
   type ServerMessage,
   type SessionPromptMessage,
 } from "@cairn/contract";
@@ -17,10 +21,13 @@ import {
   SessionInputHandler,
   type DaemonInputPort,
   type InputAdmissionValidator,
+  type SessionInputHandlerOptions,
 } from "../src/input/index.ts";
 import { PromptAttachmentRefusal } from "../src/input/prompt-attachment-refusal.ts";
 import { RemoteInputPort } from "../src/input/remote-port.ts";
 import { LeaseRegistry, type LeaseScheduler } from "../src/lease/index.ts";
+import { SenderIdentityStore } from "../src/sender-identity.ts";
+import { SentImageStore } from "../src/sent-images.ts";
 import {
   closeTestSidecar,
   openWebSocket,
@@ -51,6 +58,7 @@ type PromptCall = Readonly<{
 class RecordingPort implements DaemonInputPort {
   public readonly promptCalls: PromptCall[] = [];
   public promptFailure: Error | undefined;
+  public onSubmit: (prompt: string) => Promise<void> = () => Promise.resolve();
 
   public sendText(): Promise<void> {
     return Promise.resolve();
@@ -60,7 +68,7 @@ class RecordingPort implements DaemonInputPort {
     return Promise.resolve();
   }
 
-  public submitPrompt(
+  public async submitPrompt(
     _nodeId: string,
     _paneId: string,
     prompt: string,
@@ -69,13 +77,14 @@ class RecordingPort implements DaemonInputPort {
     attachments?: readonly EncodedPromptAttachment[],
   ): Promise<void> {
     this.promptCalls.push({ prompt, attachments });
-    return this.promptFailure === undefined ? Promise.resolve() : Promise.reject(this.promptFailure);
+    await this.onSubmit(prompt);
+    if (this.promptFailure !== undefined) throw this.promptFailure;
   }
 }
 
 type Harness = Readonly<{ handler: SessionInputHandler; port: RecordingPort; reads: string[] }>;
 
-function harness(paneText = ""): Harness {
+function harness(paneText = "", stores: Pick<SessionInputHandlerOptions, "promptSender" | "sentImages"> = {}): Harness {
   const leases = new LeaseRegistry({ ttlMs: 10_000, schedule: NO_EXPIRY_SCHEDULER });
   const granted = leases.claim({ nodeId: NODE_ID, sessionId: SESSION_ID }, OWNER_ID, "claim-1");
   assert.equal(granted.type, "lease.granted");
@@ -116,6 +125,7 @@ function harness(paneText = ""): Harness {
     deliveryTimeoutMs: 60_000,
     pollIntervalMs: 1,
     observationLines: 40,
+    ...stores,
   });
   return { handler, port, reads };
 }
@@ -203,6 +213,72 @@ function admission(): InputAdmissionValidator {
     admit: () => ({ kind: "ok" }),
   };
 }
+
+const OPERATOR: PromptSender = { kind: "operator", via: "web" };
+const DELIVERY_ID = "0123456789abcdef";
+
+/** An input handler over a real sender store and image store; `row` is the history item the next send leaves. */
+async function keepingHarness(context: TestContext, { opened = true, notKeptOn = [] }: Readonly<{ opened?: boolean; notKeptOn?: readonly string[] }> = {}) {
+  const root = await mkdtemp(join(tmpdir(), "sent-images-input-"));
+  const directory = join(root, "images");
+  const promptSender = new SenderIdentityStore({ path: join(root, "sender.sqlite"), mintDeliveryId: () => DELIVERY_ID });
+  const sentImages = new SentImageStore({ directory, index: promptSender, notKeptOn, onDiagnostic: () => undefined, privateDirectory: { platform: "linux" } });
+  context.after(async () => { await sentImages.close(); promptSender.close(); await rm(root, { recursive: true, force: true }); });
+  if (opened) await sentImages.open();
+  const world = harness("look", { promptSender, sentImages });
+  const send = (attachments: readonly EncodedPromptAttachment[], sender = OPERATOR, origin: "operator" | "automation" = "operator") =>
+    world.handler.handleClientMessage(promptMessage("look", attachments), OWNER_ID, undefined, undefined, undefined, origin, undefined, undefined, undefined, { sender });
+  const states = () => {
+    const [row] = promptSender.annotateTranscriptItems(NODE_ID, SESSION_ID, [{ kind: "you", itemId: "row", revision: 0, recordedAt: null,
+      text: world.port.promptCalls.at(-1)?.prompt ?? "", clip: { clipped: false }, abandoned: false }], "after", true);
+    return row?.kind === "you" ? { recorded: row.sender !== undefined, images: row.images?.map(image => image.state) } : undefined;
+  };
+  return { ...world, directory, sentImages, send, states };
+}
+
+void test("the operator's images are on the disk before the prompt is typed", async (context) => {
+  const { port, directory, send } = await keepingHarness(context);
+  let onDisk: Buffer[] = [];
+  port.onSubmit = async () => { onDisk = await Promise.all((await readdir(directory)).sort().map(name => readFile(join(directory, name)))); };
+  assert.notEqual((await send([png(1), png(2)])).type, "error");
+  assert.deepEqual(onDisk.map(bytes => bytes.toString("base64")), [png(1).data, png(2).data]);
+});
+
+void test("a prompt goes out with its image marked not kept when the store is not ready or the machine is on the list", async (context) => {
+  for (const options of [{ opened: false }, { notKeptOn: [NODE_ID] }]) {
+    const { port, directory, send, states } = await keepingHarness(context, options);
+    assert.notEqual((await send([png(1)])).type, "error");
+    assert.deepEqual(port.promptCalls.map(call => call.attachments), [[png(1)]]);
+    assert.deepEqual(states(), { recorded: true, images: ["not-kept"] });
+    assert.deepEqual(await readdir(directory).catch(() => []), []);
+  }
+});
+
+void test("a lane's, an automation's and an ask's images are not kept", async (context) => {
+  for (const [sender, origin] of [[{ kind: "lane", name: "build-a" }, "automation"], [{ kind: "automation" }, "automation"], [{ kind: "operator", via: "ask" }, "operator"]] as const) {
+    const { directory, send, states } = await keepingHarness(context);
+    assert.notEqual((await send([png(1)], sender, origin)).type, "error");
+    assert.deepEqual(await readdir(directory), []);
+    assert.deepEqual(states(), { recorded: true, images: undefined }, sender.kind);
+  }
+});
+
+void test("a held and an unconfirmed prompt keep the image and its record, and a refusal proven before typing keeps neither", async (context) => {
+  const refusal = (message: string, code: "delivery-unconfirmed" | "internal") => new PromptAttachmentRefusal(message, code);
+  for (const [failure, kept] of [
+    [refusal("Still in the agent's input box", "delivery-unconfirmed"), true],
+    [refusal("Images sent; delivery unconfirmed.", "delivery-unconfirmed"), true],
+    [refusal("Images could not be saved on the machine.", "internal"), false],
+    [Object.assign(new Error("a menu is open"), { nothingTyped: true }), false],
+  ] as const) {
+    const { port, directory, sentImages, send, states } = await keepingHarness(context);
+    port.promptFailure = failure;
+    assert.equal((await send([png(1)])).type, "error");
+    await sentImages.close();
+    assert.deepEqual(states(), kept ? { recorded: true, images: ["kept"] } : { recorded: false, images: undefined }, failure.message);
+    assert.equal((await readdir(directory)).length, kept ? 1 : 0, failure.message);
+  }
+});
 
 type Dispatched = Readonly<{
   action: string;

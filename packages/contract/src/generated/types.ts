@@ -49,6 +49,13 @@ export type FleetHealthSnapshotMessage = {
     ageMs: number;
     expiresInMs: number;
   }> | undefined;
+  gatewayKeyFailures?: Array<{
+    nodeId: string;
+    balancer: "claude" | "codex" | "gemini";
+    reason: "no-answer" | "refused" | "unavailable" | "install-unreadable" | "container-unreachable" | "container-mismatch" | "store-unreadable" | "delete-unconfirmed" | "key-left" | "key-not-given";
+    removedNodeIds: Array<string>;
+    withoutKeyNodeIds: Array<string>;
+  }> | undefined;
   agentReportDiagnostics?: Array<{
     nodeId: string;
     agentKind: "claude" | "codex" | "muse" | "gemini";
@@ -635,6 +642,11 @@ export type OperatorAskResultMessage = {
         terminalId?: string | undefined;
       } | undefined;
       reviewReceipt?: "pending" | "saved" | "unavailable" | "already-approved" | undefined;
+      startup?: {
+        nodeId: string;
+        agentId: string;
+        occurrenceId: string;
+      } | undefined;
       delivery?: "sending" | "delivered" | "not-delivered" | "unconfirmed" | undefined;
       deliveryPane?: string | undefined;
       deliveryAgent?: string | undefined;
@@ -2171,6 +2183,12 @@ export type TranscriptPageMessage = {
       machine?: string | undefined;
       via?: "web" | "ask" | undefined;
     } | undefined;
+    images?: Array<{
+      id: string;
+      type: "png" | "jpeg";
+      sizeBytes: number;
+      state: "kept" | "gone" | "not-kept";
+    }> | undefined;
   } | {
     kind: "agent";
     itemId: string;

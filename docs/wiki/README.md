@@ -58,6 +58,7 @@ with it, the architecture map wins.
 - [Protect your default branch](install/protect-default-branch.md): GitHub rules that require a
   pull request and passing CI before a merge, and code-owner sign-off on workflow files.
 - [Operator access](install/operator-access.md): which email can type, take control and approve
-  machines when Cloudflare Access is on.
+  machines when Cloudflare Access is on. An agent that sets the email follows
+  [these steps](../configure-operator-access-with-an-agent.md).
 - [How Cairn tests itself](../TESTING.md): which checks a pull request starts, what only runs at
   night, and what each package tests.

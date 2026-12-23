@@ -188,7 +188,7 @@ void test("CAI-5795: a quota deferral sends no mirror request and charges no att
   const lab = mirrorLab({ quota: (now) => {
     const quota = new LinearQuota(now);
     // Past this, a mirror send would eat into a follow-up read's reserve, while the pass's own reads still fit.
-    for (let spent = 0; spent < 750; spent += 1) {
+    for (let spent = 0; spent < 1_000; spent += 1) {
       const admission = quota.admit();
       if ("spend" in admission) quota.settle(admission.spend, 1);
     }

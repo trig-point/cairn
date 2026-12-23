@@ -1,3 +1,11 @@
+/** Why no pane can be trusted, in the words that every caller of `callerPane` shows. */
+export const CALLER_PANE_REFUSALS = Object.freeze({
+  "no-pane-id": "This session has no Herdr pane ID; start or resume it through Cairn.",
+  "background-session": "This session has a Claude background session's environment; start or resume it through Cairn.",
+  "not-in-pane": "Herdr does not show this session in the pane it names; resume it through Cairn.",
+  "pane-unchecked": "Cairn could not check this session's pane with Herdr; try again, or resume it through Cairn.",
+});
+
 type CallerPane = Readonly<{ paneId: string }> | Readonly<{ refusal: "no-pane-id" | "background-session" }>;
 
 /**

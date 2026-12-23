@@ -65,6 +65,7 @@ export {
   MAX_PROMPT_ATTACHMENT_BYTES,
   MAX_PROMPT_ATTACHMENT_TOTAL_BYTES,
   PROMPT_ATTACHMENTS_CAPABILITY,
+  SENT_IMAGE_PATH_PREFIX,
   attachmentPromptText,
   checkEncodedPromptAttachments,
   decodedBase64Length,
@@ -75,6 +76,7 @@ export {
   type EncodedPromptAttachment,
   type PromptAttachmentProblem,
   type PromptImageType,
+  type SentImage,
 } from "./prompt-attachments.ts";
 export {
   DAEMON_PROTOCOL_LAYOUTS,
@@ -102,6 +104,10 @@ export {
   groupFleetAgents,
   isReadyWithoutSession,
   isRunningWithoutSession,
+  isStartingAgentStuck,
+  isSetupCheckAgentName,
+  setupCheckAgentNamePrefix,
+  startingStuckThresholdSeconds,
   realAgentName,
 } from "./fleet/agent-grouping.ts";
 export { sameLaunchSeat, type LaunchSeat } from "./fleet/launch-seat.ts";

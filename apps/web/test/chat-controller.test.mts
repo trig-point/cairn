@@ -208,6 +208,20 @@ void test("an older page is asked for with the head cursor and lands above what 
   assert.equal(harness.controller.getState().loadingOlder, false);
 });
 
+void test("one request for older messages reads one page, however many polls follow", () => {
+  const harness = createHarness();
+  openWithHistory(harness);
+  harness.controller.loadOlder();
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  harness.sent.at(-1)?.settle(page([message(sid(1), 1, "you")], "before-1", false));
+  assert.deepEqual([harness.controller.getState().gapsAfter, harness.controller.getState().reachedStart], [[], false]);
+  for (let poll = 0; poll < 4; poll += 1) {
+    harness.clock.advance(1_000);
+    harness.sent.at(-1)?.settle(page([], "after-3"));
+  }
+  assert.deepEqual(harness.sent.slice(3).map(({ request }) => request.cursor), ["after-3", "after-3", "after-3", "after-3"]);
+});
+
 void test("a stale cursor pages the session again from the newest items, in order, keeping the shown items until they land", () => {
   const harness = createHarness();
   openWithHistory(harness);

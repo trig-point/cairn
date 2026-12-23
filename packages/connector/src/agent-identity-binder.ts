@@ -5,6 +5,7 @@ import type {
   AgentIdentityRecord,
   AgentIdentityStoreRead,
   AttachmentUpdate,
+  IdentityDecision,
   IdentityHintUpdate,
   LaunchProcessUpdate,
   ProcessIdentity,
@@ -277,11 +278,14 @@ export type ListedPane = Readonly<{ paneId: string; terminalId: string }>;
 /** When each marked record's agent was first seen gone, by record ID. Never stored. */
 export type GoneSince = ReadonlyMap<string, number>;
 
+/** Holds the counts the last applied list left. A feed gap makes a new one, so older lists cannot touch it. */
+export type GoneCounts = { since: GoneSince };
+
 /** Everything ends within this in a shutdown or a power cut, so the mark survives one. */
 const ATTACHED_GONE_MS = 60_000;
 
 /** What the connector knows about one fresh complete list beyond its agents. */
-export type AttachmentView = Readonly<{ panes: readonly ListedPane[]; goneSince: GoneSince; nowMs: number }>;
+export type AttachmentView = Readonly<{ panes: readonly ListedPane[]; counts: GoneCounts; nowMs: number }>;
 
 /**
  * The attached marks a complete list changes. A mark is set where the record is bound. It goes at
@@ -304,14 +308,13 @@ function attachmentUpdates(
     const { cairnAgentId, lastBoundPaneId, attached } = record;
     const agent = bound.get(cairnAgentId);
     if (agent !== undefined) {
-      // A removal may still be waiting to be written, so an agent counted as gone is marked again.
-      if (agent.cwd && (agent.cwd !== attached?.cwd || view.goneSince.has(cairnAgentId))) updates.push({ cairnAgentId, attached: { cwd: agent.cwd } });
+      if (agent.cwd && agent.cwd !== attached?.cwd) updates.push({ cairnAgentId, attached: { cwd: agent.cwd } });
     } else if (attached === undefined) {
       continue;
     } else if (lastBoundPaneId !== undefined && boundPanes.has(lastBoundPaneId)) {
       updates.push({ cairnAgentId, attached: null });
     } else if (hasLeft(record, agents, view.panes)) {
-      const since = view.goneSince.get(cairnAgentId) ?? view.nowMs;
+      const since = view.counts.since.get(cairnAgentId) ?? view.nowMs;
       // Kept after the removal too, so a dropped write is made again by the next list.
       goneSince.set(cairnAgentId, since);
       if (view.nowMs - since >= ATTACHED_GONE_MS) updates.push({ cairnAgentId, attached: null });
@@ -333,6 +336,19 @@ function hasLeft(record: AgentIdentityRecord, agents: readonly RawAgentSnapshot[
     && supportedAgentKindFor(agent.agent) === record.agentKind);
 }
 
+/** Muse records cannot bind rows or show Bypass until session binding lands. */
+function bindable(records: readonly AgentIdentityRecord[], herdrSession: string): readonly AgentIdentityRecord[] {
+  return records.filter((record) => record.herdrSession === herdrSession && record.agentKind !== "muse");
+}
+
+/** The hints and attached marks a list changes in these records. */
+function recordChanges(agents: readonly RawAgentSnapshot[], records: readonly AgentIdentityRecord[], view: AttachmentView | undefined) {
+  const stamps = stamp(agents, records);
+  // Without a pane list nothing can be told gone, so no count runs.
+  const attachment = view === undefined ? undefined : attachmentUpdates(agents, records, stamps, view);
+  return { hints: hintUpdates(agents, records, stamps), attachment };
+}
+
 /** Stamps every agent of a complete list; any other event passes through unchanged. */
 export function stampFeedEvent(
   event: RawFeedEvent,
@@ -346,7 +362,9 @@ export function stampFeedEvent(
   launchProcesses: readonly LaunchProcessUpdate[];
   sessionRotations: readonly SessionRotation[];
   attachments: readonly AttachmentUpdate[];
-  /** Absent when this event could not be judged, so the counts stay as they are. */
+  /** The hints and marks again, for the records and gone counts as they are when written. Puts the new counts in the view. */
+  decide?: IdentityDecision;
+  /** For a list that is not queued. Absent when this event could not be judged. */
   goneSince?: GoneSince;
 }> {
   if (event.event !== "agent.list") {
@@ -364,14 +382,12 @@ export function stampFeedEvent(
       attachments: [],
     };
   }
-  // Muse records cannot bind rows or show Bypass until session binding lands.
-  const records = store.records.filter((record) => record.herdrSession === herdrSession && record.agentKind !== "muse");
+  const records = bindable(store.records, herdrSession);
   const stamps = stamp(event.agents, records);
   const labels = label(event.agents, records, stamps);
   const marks = bypassMarks(event.agents, records, readings);
   const recordsById = new Map(records.map((record) => [record.cairnAgentId, record]));
-  // Without a pane list nothing can be told gone, so no count runs.
-  const attachment = view === undefined ? undefined : attachmentUpdates(event.agents, records, stamps, view);
+  const { hints, attachment } = recordChanges(event.agents, records, view);
   return {
     event: {
       ...event,
@@ -390,7 +406,12 @@ export function stampFeedEvent(
         };
       }),
     },
-    hints: hintUpdates(event.agents, records, stamps),
+    hints,
+    decide: (current) => {
+      const changes = recordChanges(event.agents, bindable(current, herdrSession), view);
+      if (view !== undefined && changes.attachment !== undefined) view.counts.since = changes.attachment.goneSince;
+      return [...changes.hints, ...changes.attachment?.updates ?? []];
+    },
     launchProcesses: launchProcessUpdates(event.agents, records, readings, herdrSession),
     sessionRotations: sessionRotations(event.agents, records, readings),
     attachments: attachment?.updates ?? [],

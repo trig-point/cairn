@@ -83,7 +83,7 @@ declare global {
     storyWire?: StoryWire;
     /** The page's fleet source, so a test can deliver a later snapshot. */
     storyFleet?: { push: (snapshot: FleetSnapshot) => Promise<void> };
-    publishStoryHealth?: (readings: FleetHealthSnapshotMessage["readings"]) => Promise<void>;
+    publishStoryHealth?: (readings: FleetHealthSnapshotMessage["readings"], gatewayKeyFailures?: FleetHealthSnapshotMessage["gatewayKeyFailures"]) => Promise<void>;
     storyAsks?: StoryAsks;
     /** Present when the page was opened with `hovers`. */
     storyHovers?: StoryHovers;
@@ -112,7 +112,7 @@ export interface StoryAsks {
   /** Run, output and terminal frames the page sent; a test answers them with `receive`. */
   readonly sent: Array<Record<string, unknown> & { type: string; requestId: string }>;
   readonly receive: (frame: Record<string, unknown>) => Promise<void>;
-  /** How reads of one ask go from now on; "fail" also fails the reads held until now. */
+  /** How reads of one ask go from now on; "answer" and "fail" also settle the reads held until now. */
   readonly reads: (mode: "answer" | "hold" | "fail") => void;
   /** Reads of one ask that were held or failed so far. */
   readonly unanswered: () => number;
@@ -327,10 +327,11 @@ export async function openDashboardPage(
         return true;
       });
       bridge.connect("test-host");
-      window.publishStoryHealth = async readings => {
+      window.publishStoryHealth = async (readings, gatewayKeyFailures) => {
         if (requestId === undefined) throw new Error("Fleet Health did not request a snapshot");
         await harness.act(() => {
-          bridge.receive({ type: "fleet.health.snapshot", version: "1", requestId, readings });
+          bridge.receive({ type: "fleet.health.snapshot", version: "1", requestId, readings,
+            ...(gatewayKeyFailures === undefined ? {} : { gatewayKeyFailures }) });
         });
       };
       return bridge.reader;
@@ -426,7 +427,7 @@ export async function openDashboardPage(
       let answered = 0;
       let reads: "answer" | "hold" | "fail" = "answer";
       let unanswered = 0;
-      const held: string[] = [];
+      const held: { requestId: string; operation: AskOperation }[] = [];
       const unreadAnswers = () => stored.filter(answer => answer.readAt === null).length;
       const answerResult = (operation: AskOperation): AskResult | undefined => {
         if (operation.action === "list-answers") {
@@ -450,7 +451,7 @@ export async function openDashboardPage(
         if (operation.action === "get" && reads !== "answer") {
           unanswered += 1;
           if (reads === "fail") queueMicrotask(() => void harness.act(() => { fail(requestId); }));
-          else held.push(requestId);
+          else held.push({ requestId, operation });
           return true;
         }
         const served = feed;
@@ -472,7 +473,14 @@ export async function openDashboardPage(
         sent, unanswered: () => unanswered,
         reads: (mode) => {
           reads = mode;
-          if (mode === "fail") void harness.act(() => { for (const requestId of held.splice(0)) fail(requestId); });
+          if (mode === "hold") return;
+          void harness.act(() => {
+            for (const { requestId, operation } of held.splice(0)) {
+              const result = answerResult(operation);
+              if (mode === "answer" && result !== undefined) bridge.receive({ type: "operator.ask.result", requestId, result });
+              else fail(requestId);
+            }
+          });
         },
         receive: (reply) => harness.act(() => {
           const message = reply as unknown as Parameters<typeof bridge.receive>[0];

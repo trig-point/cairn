@@ -467,6 +467,9 @@ importers:
       '@cairn/contract':
         specifier: workspace:*
         version: link:../contract
+      '@cairn/herdr-client':
+        specifier: workspace:*
+        version: link:../herdr-client
       bcryptjs:
         specifier: 3.0.3
         version: 3.0.3

@@ -39,3 +39,14 @@ export function bootstrapKeys(commit: string): { archive: string; checksum: stri
   const name = bootstrapName(commit);
   return { archive: `${TAG_PREFIX}${commit}/${name}`, checksum: `${TAG_PREFIX}${commit}/${name}.sha256` };
 }
+
+/** Where a build's bootstrap and archive are downloaded from: the downloads host when set, else GitHub Releases. */
+export function bootstrapDownloads(environment: NodeJS.ProcessEnv): { url: string; source: string } {
+  const repository = environment.GITHUB_REPOSITORY ?? REPOSITORY;
+  if (!isRepositoryName(repository)) {
+    throw new Error("GITHUB_REPOSITORY must be owner/name");
+  }
+  const host = environment.CAIRN_DOWNLOADS_HOST;
+  if (host) return { url: `https://${host}`, source: host };
+  return { url: `${GITHUB_WEB_ORIGIN}/${repository}/releases/download`, source: `GitHub Releases for ${repository}` };
+}

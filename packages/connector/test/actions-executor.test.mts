@@ -292,6 +292,7 @@ function actionWorld(
     agentCliPresence?: ActionExecutorOptions["agentCliPresence"];
     probeAgentCliPresence?: ActionExecutorOptions["probeAgentCliPresence"];
     probeAgentSignedOut?: ActionExecutorOptions["probeAgentSignedOut"];
+    probeClaudeNeverOpened?: ActionExecutorOptions["probeClaudeNeverOpened"];
     omitAgentPresence?: boolean;
     isAdmittedLink?: ActionExecutorOptions["isAdmittedLink"];
     launchRoute?: ActionExecutorOptions["launchRoute"];
@@ -351,6 +352,7 @@ function actionWorld(
     ...(options.omitAgentPresence === true ? {} : { agentCliPresence: options.agentCliPresence ?? (() => ({ claude: "present", codex: "present", muse: "present" } as const)) }),
     ...(options.probeAgentCliPresence === undefined ? {} : { probeAgentCliPresence: options.probeAgentCliPresence }),
     ...(options.probeAgentSignedOut === undefined ? {} : { probeAgentSignedOut: options.probeAgentSignedOut }),
+    probeClaudeNeverOpened: options.probeClaudeNeverOpened ?? (() => Promise.resolve(false)),
     isAdmittedLink: options.isAdmittedLink,
     ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
     ...(options.wallClock === undefined ? {} : { wallClock: options.wallClock }),
@@ -1449,6 +1451,17 @@ void test("agent.start refuses only a signed-out agent on a leg that knows the c
     assert.equal(reply?.outcome, outcome, `${String(signedOut)} at ${String(admitted)}`);
     assert.equal(client.calls.length, outcome === "ok" ? 1 : 0);
     if (reply?.outcome === "refused") assert.deepEqual(reply.reason, { code: refusal });
+  }
+});
+
+void test("agent.start names a never-opened Claude, after its sign-in, before writing to the daemon", async () => {
+  for (const [signedOut, code] of [[false, "claude-never-opened"], [true, "claude-signed-out"]] as const) {
+    const client = new FakeDaemonClient();
+    const world = actionWorld(client, { isAdmittedLink: () => true,
+      probeAgentSignedOut: () => Promise.resolve(signedOut), probeClaudeNeverOpened: () => Promise.resolve(true) });
+    world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "claude", args: [] }, code), world.link);
+    await flushActionWork();
+    assert.partialDeepStrictEqual({ writes: client.calls.length, reply: replies(world.link)[0] }, { writes: 0, reply: { outcome: "refused", reason: { code } } });
   }
 });
 

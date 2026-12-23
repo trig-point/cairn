@@ -43,6 +43,8 @@ export function linearWebhookRoute(options: Readonly<{
   /** False once the connection is removed in Settings, which stops its deliveries without a restart; undefined while not known yet. */
   connected?: (connectionId: string) => boolean | undefined;
   now?: () => number;
+  /** Runs after an accepted delivery, once its reply has been handed to the listener. */
+  onAccepted?: () => void;
 }>): WebhookRoute {
   const now = options.now ?? Date.now;
   return (headers, body) => {
@@ -68,13 +70,15 @@ export function linearWebhookRoute(options: Readonly<{
     if (!known) return { status: 404, reason: "connection-unknown" };
     const tracked = options.tracked();
     if (tracked === undefined) return { status: 503, reason: "tracked-work-closed" };
-    return REPLIES[options.store.accept({
+    const result = options.store.accept({
       sender: LINEAR_WEBHOOK_SENDER,
       eventKey: createHash("sha256").update(JSON.stringify(identity)).digest("hex"),
       deliveryId: deliveryId.toLowerCase(),
       sentAt: event.webhookTimestamp,
       hints: linearEventHints(options.connectionId, event, tracked),
-    }, now())];
+    }, now());
+    if (result === "accepted" && options.onAccepted !== undefined) setImmediate(options.onAccepted);
+    return REPLIES[result];
   };
 }
 

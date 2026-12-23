@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import type { DirectorInboxResultMessage } from "@cairn/contract";
+import type { PaneCheck } from "@cairn/host-service/plane-client";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
@@ -21,15 +24,29 @@ const body = { ticket: "CAI-6097", need: "Select a release", evidence: "#3057" }
 const timestamp = "2026-12-17T14:00:00.000Z";
 const status = { ticket: body.ticket, whatChanged: "CLI verified", timestamp };
 
+/** A Herdr whose every pane has this process as its shell, so a command it starts is in its pane. */
+async function herdr(context: TestContext, root: string) {
+  const path = process.platform === "win32" ? `//./pipe/cairn-director-${randomUUID()}` : join(root, "herdr.sock");
+  const server = createServer(socket => socket.setEncoding("utf8").on("error", () => undefined).once("data", (frame: string) => {
+    const { id, method, params } = JSON.parse(frame) as { id: string; method: string; params: { pane_id?: string } };
+    socket.end(`${JSON.stringify({ id, result: method === "ping" ? { type: "pong", protocol: 22 }
+      : { type: "pane_process_info", process_info: { ...params, shell_pid: process.pid } } })}\n`);
+  }));
+  await new Promise<void>(resolve => { server.listen(path, resolve); });
+  context.after(() => { server.close(); });
+  return `unix:///${encodeURIComponent(path.slice(1))}`;
+}
+
 async function member(context: TestContext, paneId: string, url?: string) {
   const root = await mkdtemp(join(tmpdir(), "cairn-director-"));
   context.after(() => rm(root, { recursive: true, force: true }));
-  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), HERDR_PANE_ID: paneId };
+  const environment = { ...windowsChildVariables(process.env), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), HERDR_PANE_ID: paneId };
   const secret = randomBytes(32).toString("base64url");
   const protocols = machineSubprotocols(secret);
   if (url !== undefined) {
     const nodeId = paneId;
     const config = buildInstallConfig({ role: "member", nodeId, environment, uplinkUrl: url });
+    config.daemon.stateFeedUrl = await herdr(context, root);
     const configPath = resolveConfigFilePath(environment);
     const credentialPath = config.connector!.uplink.credentialPath;
     await mkdir(dirname(configPath), { recursive: true });
@@ -53,9 +70,13 @@ async function run(context: TestContext, environment: NodeJS.ProcessEnv, ...args
 
 /** The command `cairn director` dispatches to, in this process; print and warn end lines as plane-json-command's do. */
 async function call(environment: NodeJS.ProcessEnv, ...args: string[]) {
+  return checkedCall(() => Promise.resolve(undefined), environment, ...args);
+}
+
+async function checkedCall(checkPane: PaneCheck, environment: NodeJS.ProcessEnv, ...args: string[]) {
   let stdout = "";
   let stderr = "";
-  const code = await runDirectorCommand(args, { environment: { ...environment },
+  const code = await runDirectorCommand(args, { environment: { ...environment }, checkPane,
     print: text => { stdout += text; return Promise.resolve(); }, warn: line => { stderr += `${line}\n`; } });
   return { code, stdout, stderr };
 }
@@ -171,6 +192,37 @@ void test("invalid bodies fail before opening the plane connection", { timeout }
   const missing = await call(environment, "status", "--body-file", path + ".missing");
   assert.equal(missing.code, 2, missing.stderr);
   assert.deepEqual(host.received, []);
+});
+
+void test("a session whose pane is not certain is refused by name and never connects", { timeout }, async context => {
+  const host = await plane(context, ({ requestId }) => [{
+    type: "director.inbox.result", requestId, result: { kind: "unread", entries: [], hasMore: false },
+  }]);
+  const { environment } = await member(context, "member-director", host.endpoint.url);
+  const { HERDR_PANE_ID: paneId, ...withoutPane } = environment;
+  const background = { ...environment, CLAUDE_JOB_DIR: "/jobs/a1b2" };
+  for (const [session, reason] of [[background, "background-session"], [withoutPane, "no-pane-id"]] as const) {
+    const refused = await call(session, "read");
+    assert.equal(refused.code, 2, refused.stderr);
+    assert.partialDeepStrictEqual(JSON.parse(refused.stdout), { ok: false, code: "invalid", reason });
+  }
+  assert.deepEqual(host.received, []);
+  const normal = await call({ ...environment, CLAUDE_JOB_DIR: " " }, "read");
+  assert.equal(normal.code, 0, normal.stderr);
+  assert.partialDeepStrictEqual(host.received.at(-1), { paneId });
+});
+
+void test("a session that is not proved to be in its pane is refused by name, and the host gets no request", { timeout }, async context => {
+  const host = await plane(context, () => []);
+  const { environment } = await member(context, "member-director", host.endpoint.url);
+  for (const refused of [{ refusal: "not-in-pane" }, { refusal: "pane-unchecked", cause: "transport" }] as const) {
+    const named: string[] = [];
+    const answer = await checkedCall(paneId => { named.push(paneId); return Promise.resolve(refused); }, environment, "read");
+    assert.equal(answer.code, 2, answer.stderr);
+    assert.partialDeepStrictEqual(JSON.parse(answer.stdout), { ok: false, code: "invalid", reason: refused.refusal });
+    assert.deepEqual(named, [environment.HERDR_PANE_ID]);
+  }
+  assert.deepEqual(host.received.map(message => message.type).filter(type => type !== "hello"), []);
 });
 
 void test("missing config and a closed host have different exit codes", { timeout }, async context => {
