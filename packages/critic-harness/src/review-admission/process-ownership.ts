@@ -25,12 +25,10 @@ export const hasSeatNumber = (row: ProcessRow, numbers: ReadonlySet<number>): bo
   numbers.has(row.group) || row.session !== undefined && numbers.has(row.session);
 
 export function inspectProcessOwnership(census: ProcessCensus, owned: Set<string>, groups: ReadonlySet<number>) {
-  const samples = [census.before, census.after];
-  for (const rows of samples) {
-    const numbers = seatNumbers(rows, owned, groups);
-    for (const row of rows) if (hasSeatNumber(row, numbers)) owned.add(row.birth);
-  }
-  learnProcessDescendants(samples.flat(), owned);
+  const samples = [...census.before, ...census.after];
+  const numbers = seatNumbers(samples, owned, groups);
+  for (const row of samples) if (hasSeatNumber(row, numbers)) owned.add(row.birth);
+  learnProcessDescendants(samples, owned);
   const complete = !census.changed.some(row => owned.has(row.birth) || owned.has(row.parent));
   return { complete, live: census.stable.filter(row => row.live && owned.has(row.birth)) };
 }

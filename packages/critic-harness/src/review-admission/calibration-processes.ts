@@ -146,10 +146,9 @@ function checkPaidLaunchExit(launches: readonly BoundPaidLaunch[], remaining: ()
   const byBirth = new Map(launches.map(launch => [launch.birth, launch.pid]));
   const groups = new Set(launches.map(launch => launch.pid));
   const births = new Set(byBirth.keys());
-  const live = [census.before, census.after].flatMap(rows => {
-    const numbers = seatNumbers(rows, births, groups);
-    return rows.filter(row => row.live && !row.vanished && (byBirth.has(row.birth) || hasSeatNumber(row, numbers)));
-  })[0];
+  const samples = [...census.before, ...census.after];
+  const numbers = seatNumbers(samples, births, groups);
+  const live = samples.find(row => row.live && !row.vanished && (byBirth.has(row.birth) || hasSeatNumber(row, numbers)));
   if (live) return { pid: byBirth.get(live.birth) ?? (groups.has(live.group) ? live.group : live.session),
     reason: "seat process still running" };
 

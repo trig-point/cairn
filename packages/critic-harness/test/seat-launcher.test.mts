@@ -814,8 +814,12 @@ process.stdin.on("end", async () => {
     const drainClock = steppedDrainClock();
     let seatPid: number | undefined;
     const result = await launch({ ...pin, kind: "sonnet", prompt: "detached fixture", drainClock,
-      processGate: start => Promise.resolve(start(pid => { seatPid = pid; })) }, phase => phase === "launch" || !member ? rows
-      : [...rows, { ...orphan, pid: 2_000_002, birth: "member", parent: "", group: 30, session: seatPid! }]);
+      processGate: start => Promise.resolve(start(pid => { seatPid = pid; })) }, phase => {
+      if (phase === "launch" || !existsSync(receipt)) return rows;
+      const stray = inspectReviewProcess((JSON.parse(readFileSync(receipt, "utf8")) as { pid: number }).pid);
+      return [...rows, ...(stray ? [{ ...stray, parent: "" }] : []),
+        ...(member ? [{ ...orphan, pid: 2_000_002, birth: "member", parent: "", group: 30, session: seatPid! }] : [])];
+    });
     const ready = JSON.parse(readFileSync(receipt, "utf8")) as { pid: number; cwd: string };
     const worker = inspectReviewProcess(ready.pid);
     context.after(() => {
@@ -3221,7 +3225,7 @@ const HELD_CORPUS_SERVER = `
   setInterval(() => {}, 2 ** 30);
   createInterface({ input: process.stdin }).on("line", line => {
     const { id, method, params } = JSON.parse(line);
-    if (method === "tools/call") writeFileSync(new URL("corpus.pid", import.meta.url), String(process.pid));
+    if (method === "tools/call") writeFileSync("corpus-pid", String(process.pid));
     if (method !== "initialize") return;
     const result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "held", version: "1" } };
     console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
@@ -3231,8 +3235,8 @@ const HELD_CORPUS_SERVER = `
 const HELD_CODE_SEARCH = `#!/bin/sh
 cd "$(dirname "$0")"
 /bin/sleep 1000 &
-echo $! > search-child.pid
-echo $$ > search.pid
+echo $! > search-child-pid
+echo $$ > search-pid
 wait
 `;
 
@@ -3243,12 +3247,12 @@ const HELPER_SEAT = `
 mkfifo requests replies
 "$1" "$2" "$PWD" "$3" < requests > replies 2>/dev/null &
 server=$!
-echo $server > server.pid
+echo $server > server-pid
 exec 3> requests 4< replies
 printf '%s\\n' "$4" >&3
 read -r reply <&4
 printf '%s\\n' "$5" "$6" "$7" >&3
-until [ -s corpus.pid ] && [ -s search.pid ] && [ -s search-child.pid ]; do /bin/sleep 0.01; done
+until [ -s corpus-pid ] && [ -s search-pid ] && [ -s search-child-pid ]; do /bin/sleep 0.01; done
 kill -INT $server
 wait $server
 echo ready
@@ -3268,10 +3272,10 @@ for (const [finish, title] of [
 ] as const) void test(title, { skip: process.platform !== "darwin" && process.platform !== "linux" }, async context => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-seat-helpers-")));
   const names = ["corpus", "search", "search-child"];
-  const pid = (name: string) => Number(readFileSync(join(root, `${name}.pid`), "utf8"));
+  const pid = (name: string) => Number(readFileSync(join(root, `${name}-pid`), "utf8"));
   context.after(() => {
     for (const name of ["server", ...names]) {
-      const row = existsSync(join(root, `${name}.pid`)) ? inspectReviewProcess(pid(name)) : undefined;
+      const row = existsSync(join(root, `${name}-pid`)) ? inspectReviewProcess(pid(name)) : undefined;
       if (row?.live) signalCalibrationProcess(row);
     }
     rmSync(root, { recursive: true, force: true });

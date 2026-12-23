@@ -39,11 +39,15 @@ void test("an adopted Linux process in the seat's session with another group hol
   assert.deepEqual(seatLooks([[adopted], [adopted]])().live, [adopted]);
 });
 
-void test("a reused seat PID is neither signalled nor counted, and nor is its new group", () => {
+void test("a reused seat PID is not counted, and nor is its new group", () => {
   const reused = { ...leader, birth: "reused", parent: "" };
   const newcomer = { ...stranger, group: SEAT_PID, session: SEAT_PID };
   const look = seatLooks([[reused, newcomer], [reused]]);
   assert.deepEqual(look(), { complete: true, live: [] });
+  // The newcomer can end between the two samples, leaving its helper in the number it held.
+  for (const [before, after] of [[[reused, newcomer], [newcomer]], [[newcomer], [reused, newcomer]]] as const) {
+    assert.deepEqual(seatLooks([[...before], [...after]])(), { complete: true, live: [] });
+  }
 });
 
 void test("an unrelated tree with its own session and a dead starter does not hold either proof", () => {
@@ -59,6 +63,12 @@ void test("paid recovery is not held by an unrelated tree with its own session a
     const scans = [[successor, stranger], [successor, stranger, { ...stranger, pid: SEAT_PID + 2, birth: "child", parent: stranger.birth }]];
     let read = 0;
     assert.equal(paidLaunchRetainReason([{ pid, birth }], () => 1_000, () => scans[read++ % 2]!), undefined);
+    const taken = { ...stranger, pid, birth: "taken", group: pid, session: pid };
+    const helper = { ...stranger, group: pid, session: pid };
+    for (const [before, after] of [[[taken, helper], [helper]], [[helper], [taken, helper]]] as const) {
+      let sample = 0;
+      assert.equal(paidLaunchRetainReason([{ pid, birth }], () => 1_000, () => [successor, ...sample++ % 2 ? after : before]), undefined);
+    }
   });
 
 void test("ignores unrelated census churn and refuses a changing seat descendant", () => {
