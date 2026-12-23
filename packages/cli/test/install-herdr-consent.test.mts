@@ -559,7 +559,7 @@ void test("CAI-6477: the printed pane command reaches the configured Herdr socke
   const agent = { name: "worker", agent: "claude", pane_id: "w1:p1", workspace_id: "w1", terminal_id: "before", cwd: "/work",
     agent_session: claudeSession, agent_status: "idle" };
   for (const [platform, url, expected] of [
-    ["win32", "unix:///%2F.%2Fpipe%2FC%3A%2Fherdr%20dir%2Fherdr.sock", "$env:HERDR_SOCKET_PATH='C:\\herdr dir\\herdr.sock'; herdr pane get w1:p1"],
+    ["win32", `unix:///${encodeURIComponent("/./pipe/C:/herdr dir/herdr.sock")}`, "$env:HERDR_SOCKET_PATH='C:\\herdr dir\\herdr.sock'; herdr pane get w1:p1"],
     ["linux", "unix:/srv/herdr%20dir/herdr.sock", "HERDR_SOCKET_PATH='/srv/herdr dir/herdr.sock' herdr pane get w1:p1"],
   ] as const) {
     const priorText = installed.replace(JSON.stringify(installedUrl), JSON.stringify(url));
