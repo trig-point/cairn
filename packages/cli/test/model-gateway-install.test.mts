@@ -159,6 +159,8 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   public execExitCode = 0;
   public accountFileExists = true;
   public accountConfig = TEAMCLAUDE_CONFIG_FIXTURE;
+  public quotaConfig: Record<string, unknown> = {};
+  public quotaProbeExitCode = 0;
   public bootstrapLog = BOOTSTRAP_BANNER_FIXTURE;
   public bootstrapReads: DockerCommandResult[] = [];
   public sessionState: unknown = { bootstrapRequired: true, localPasswordConfigured: false };
@@ -348,6 +350,8 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
       return this.loginResult;
     }
     if (argumentsList.includes("node")) {
+      const quotaProbe = argumentsList.find(argument => argument.includes("quotaProbeSeconds"));
+      if (quotaProbe !== undefined) return this.runQuotaProbe(quotaProbe);
       const script = argumentsList.at(-1)!;
       if (!script.includes("/data/teamclaude.json")) return this.exportCaWithNode();
       let stdout = "";
@@ -369,6 +373,13 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
       return { exitCode: this.execExitCode, stdout: SECRET_SENTINEL };
     }
     return { exitCode: this.execExitCode, stdout: SECRET_SENTINEL };
+  }
+
+  private runQuotaProbe(script: string): DockerCommandResult {
+    if (this.quotaProbeExitCode !== 0) return { exitCode: this.quotaProbeExitCode, stdout: "" };
+    runInNewContext(script, { process: { argv: ["node", "0"] }, setTimeout: () => 0, clearTimeout: () => undefined,
+      require: () => ({ atomicConfigUpdate: (update: (config: Record<string, unknown>) => void) => update(this.quotaConfig) }) });
+    return { exitCode: 0, stdout: "" };
   }
 
   private exportCaWithNode(): DockerCommandResult {
@@ -734,6 +745,57 @@ void test("guided TeamClaude login continues to serving in the same invocation",
     assert.equal(output.some((line) => line.includes("rerun:")), false);
   });
 });
+
+const quotaProbeCalls = (adapter: FakeDockerAdapter) =>
+  adapter.calls.flatMap(({ argumentsList }, index) => argumentsList.some(argument => argument.includes("quotaProbeSeconds")) ? [index] : []);
+
+void test("CAI-6728 a new gateway turns on the quota probe before its server starts, once", async () => withTemporaryDirectory(async directory => {
+  const adapter = new FakeDockerAdapter();
+  const record = emptyRecord();
+  assert.equal(await install(adapter, directory, record, []), undefined);
+  const serverIndex = adapter.calls.findIndex(call => call.argumentsList[0] === "run" && call.argumentsList.includes("server"));
+  assert.equal(adapter.quotaConfig.quotaProbeSeconds, 300);
+  assert.equal(quotaProbeCalls(adapter).length, 1);
+  assert.ok(quotaProbeCalls(adapter)[0]! < serverIndex);
+  delete adapter.quotaConfig.quotaProbeSeconds;
+  // A stopped server takes the whole provisioning path again.
+  adapter.containers.get("teamclaude")!.running = false;
+  assert.equal(await install(adapter, directory, record, []), undefined);
+  assert.equal(quotaProbeCalls(adapter).length, 1);
+  assert.equal("quotaProbeSeconds" in adapter.quotaConfig, false);
+}));
+
+for (const chosen of [0, 900]) void test(`CAI-6728 a chosen quota probe interval of ${chosen} stays`, async () => withTemporaryDirectory(async directory => {
+  const adapter = Object.assign(new FakeDockerAdapter(), { quotaConfig: { quotaProbeSeconds: chosen } });
+  assert.equal(await install(adapter, directory, emptyRecord(), []), undefined);
+  assert.equal(quotaProbeCalls(adapter).length, 1);
+  assert.equal(adapter.quotaConfig.quotaProbeSeconds, chosen);
+}));
+
+void test("CAI-6728 a quota probe that cannot be set prints one line and the install goes on", async () => withTemporaryDirectory(async directory => {
+  const adapter = Object.assign(new FakeDockerAdapter(), { quotaProbeExitCode: 1 });
+  const output: string[] = [];
+  assert.equal(await install(adapter, directory, emptyRecord(), output), undefined);
+  assert.equal(output.filter(line => line === "Idle Claude accounts won't refresh their usage.").length, 1);
+  assert.equal(adapter.containers.get("teamclaude")?.running, true);
+}));
+
+void test("CAI-6728 a quota probe that never answers ends in one line and a running server", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => withTemporaryDirectory(async directory => {
+  const adapter = new FakeDockerAdapter();
+  const clock = new SteppedAdmissionClock();
+  const run = adapter.run.bind(adapter);
+  adapter.run = (argumentsList, mode) => {
+    if (!argumentsList.some(argument => argument.includes("quotaProbeSeconds"))) return run(argumentsList, mode);
+    queueMicrotask(() => clock.step(60_000));
+    return new Promise(() => undefined);
+  };
+  const output: string[] = [];
+  assert.equal(await installModelGateway({ adapter, clock, record: emptyRecord(), stateDirectory: directory, platform: "darwin",
+    rerunCommand: "unused", persist: () => Promise.resolve(), print: line => output.push(line), stdoutIsTerminal: true,
+    confirmTeamClaudeLogin: () => Promise.resolve(true), confirmCodexLogin: () => Promise.resolve(true) }), undefined);
+  assert.equal(output.filter(line => line === "Idle Claude accounts won't refresh their usage.").length, 1);
+  assert.equal(adapter.containers.get("teamclaude")?.running, true);
+}));
 
 void test("TeamClaude failed sign-in retries in place, declines, or stops after three attempts", async () => {
   for (const answer of ["yes", "rejected", "no", "always yes"] as const) await withTemporaryDirectory(async directory => {

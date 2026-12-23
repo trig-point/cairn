@@ -15,16 +15,21 @@ export function isSafeAccessCode(value: unknown): value is string {
 // Built from pieces, as the config guard builds its own markers, so the pattern is not itself flagged as key material.
 const tokenShapedText = new RegExp(`eyJ[A-Za-z0-9_-]+\\.|(?:gh[pousr]_|${["s", "k-"].join("")})[A-Za-z0-9_-]+`, "u");
 
-export function safeDiagnosticLine(text: string, secrets: readonly string[]): string | undefined {
+/** Replaces known secrets, e-mail addresses and links; a link keeps only its origin. */
+export function redactKnownText(text: string, secrets: readonly string[]): string {
   let line = text;
   for (const secret of secrets) {
     if (!secret) continue;
     for (const encoded of [secret, encodeURIComponent(secret), Buffer.from(secret).toString("base64"), Buffer.from(secret).toString("base64url")]) line = line.replaceAll(encoded, "[redacted]");
   }
   line = line.replace(/[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+/gu, "[email removed]");
-  line = line.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s<>"']+/giu, address => {
+  return line.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s<>"']+/giu, address => {
     try { return new URL(address).origin; } catch { return "[URL removed]"; }
-  }).split(/\b(?:[\w-]*(?:token|cookie|header|credential|secret|password|passphrase|auth|bearer|api[_-]?key|client[_-]?id)[\w-]*)\b/iu)[0]?.trim() ?? "";
+  });
+}
+
+export function safeDiagnosticLine(text: string, secrets: readonly string[]): string | undefined {
+  const line = redactKnownText(text, secrets).split(/\b(?:[\w-]*(?:token|cookie|header|credential|secret|password|passphrase|auth|bearer|api[_-]?key|client[_-]?id)[\w-]*)\b/iu)[0]?.trim() ?? "";
   if (!line || [...line].some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127) || tokenShapedText.test(line)) return undefined;
   return line;
 }

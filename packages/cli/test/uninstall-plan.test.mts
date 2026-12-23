@@ -124,9 +124,10 @@ void test("uninstall preview keeps the authoring checkout and deletion boundarie
   const snapshot = readFileSync(new URL("fixtures/uninstall/darwin-preview-fe39ac9e.txt", import.meta.url), "utf8").trimEnd();
   const kept = snapshot.indexOf("\nKept all other Git checkouts");
   assert.ok(kept > 0);
-  // On Windows, the simulated plist carries a drive-letter config home, which never names this install's Herdr folder.
+  // On Windows, the simulated plist carries a drive-letter config home, which never names this install's Herdr folder,
+  // and a Mac install cannot give its setup check folder a private mode, so it makes none.
   const expected = process.platform === "win32"
-    ? `${snapshot.slice(0, kept)}\nLeft Herdr sockets of cairn.herdr: its definition does not name this install's Herdr session.${snapshot.slice(kept)}` : snapshot;
+    ? `${snapshot.slice(0, kept)}\nLeft Herdr sockets of cairn.herdr: its definition does not name this install's Herdr session.${snapshot.slice(kept).replace(/\nWould remove <HOME>\/\.cairn(?:\/setup-check)?\.(?=\n)/gu, "")}` : snapshot;
   assert.equal(actual, expected);
 }));
 

@@ -113,6 +113,10 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Three small cases that 5.2 leaves; the next scroll already corrects them. Deferred until the next change to the saved place in `ChatPanel.tsx`, or until the operator reports it. Tests: one step for each case in the browser case of 5.2.
 - [ ] 5.18 Remove the setting that leaves a machine out of the kept images (CAI-6746)
   Nobody uses `sentImages.notKeptOn`: the operator keeps the images of every machine. Deferred, about 40 lines, most of them removed. Tests: the cases for the setting go; "not kept" stays for a full or failing store.
+- [ ] 5.19 A message that was just sent shows its images until the record replaces it (CAI-6749)
+  5.10 shows an image once the host has recorded it. Until then the browser's own copy is shown, which the composer releases too early today. Tests: the image is there from the send to the record, and the copy is released after it.
+- [ ] 5.20 A hover card in the chat is only as tall as what it shows (CAI-6758)
+  Asked for by the operator on Dec 23. The card keeps its side of the link when the facts arrive. Tests: no empty height in any kind or state; the same side and gap while it loads and after.
 
 ## Keel
 
@@ -153,11 +157,13 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.11", "ticket": "CAI-3443", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.12", "ticket": "CAI-2444", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.13", "ticket": "CAI-6674", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
-    { "task": "5.14", "ticket": "CAI-6722", "noPr": null, "dependsOn": ["5.2"], "complexity": "standard", "gate": "none" },
+    { "task": "5.14", "ticket": "CAI-6722", "noPr": null, "dependsOn": ["5.2"], "waitsFor": "The operator meets a long chat that stops at hidden tool calls, or a check on a long chat shows it.", "complexity": "standard", "gate": "none" },
     { "task": "5.15", "ticket": "CAI-6724", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.16", "ticket": "CAI-6733", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.17", "ticket": "CAI-6736", "noPr": null, "dependsOn": ["5.2"], "complexity": "standard", "gate": "none" },
-    { "task": "5.18", "ticket": "CAI-6746", "noPr": null, "dependsOn": ["5.16"], "complexity": "standard", "gate": "none" }
+    { "task": "5.18", "ticket": "CAI-6746", "noPr": null, "dependsOn": ["5.16"], "complexity": "standard", "gate": "none" },
+    { "task": "5.19", "ticket": "CAI-6749", "noPr": null, "dependsOn": ["5.10"], "complexity": "standard", "gate": "none" },
+    { "task": "5.20", "ticket": "CAI-6758", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

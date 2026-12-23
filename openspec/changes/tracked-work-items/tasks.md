@@ -178,7 +178,7 @@ The order between tasks is recorded only in the Keel block at the end of this fi
   7.1 and 7.9 split CAI-5502 after its approach gate; together they cover its scope.
 - [x] 7.2 Settings has a Linear access section where the operator adds a workspace with its API key, sees each connection's state, replaces a key and removes a connection (CAI-5503)
 - [x] 7.3 Each tracked project's rail entry shows which Linear workspace it is from once more than one is connected (CAI-5523) (merged: #402)
-- [ ] 7.4 Linear webhook, part 1: the receiver verifies deliveries against every stored webhook secret, and the page shows "Linear updates paused" when Linear disables one (CAI-5839)
+- [x] 7.4 Linear webhook, part 1: the receiver verifies deliveries against every stored webhook secret, and the page shows "Linear updates paused" when Linear disables one (CAI-5839) (merged: #487)
 - [x] 7.5 A tracked project stores its canonical Linear project ID beside the slug at registration, and every reader compares IDs of one kind (CAI-5558)
 - [x] 7.6 The tracked work refresher reads a project as soon as a stored Linear webhook hint arrives, with one trailing read and the poll as the safety net (CAI-5546) (merged: #471)
   A hint starts an early read of its one project, without the plan file and the closed pull requests. One runs at a time, and the next waits longer the more the last one cost, so that the polls keep their share of Linear's hourly limit.
