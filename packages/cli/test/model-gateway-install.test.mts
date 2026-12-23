@@ -2741,16 +2741,17 @@ void test("a first install works on each kind until its setup is finished, and t
   assert.deepEqual(asked(), ["asked for Codex"]);
   assert.ok(output.includes("Left Docker container teamclaude unchanged."));
   assert.equal(output.at(-1), "Gateway sign-in complete.");
-  assert.equal(Object.hasOwn(record.modelGateway!, "unfinished"), false);
+  assert.equal(Object.hasOwn(record.modelGateway, "unfinished"), false);
   for (const [unfinished, valid] of [[["codex"], true], [[], false], [["other"], false]] as const) {
-    assert.equal(validModelGatewayRecord({ resources: [], publicCaPath: record.modelGateway!.publicCaPath, unfinished }), valid, unfinished.join());
+    assert.equal(validModelGatewayRecord({ resources: [], publicCaPath: record.modelGateway.publicCaPath, unfinished }), valid, unfinished.join());
   }
-  assert.equal(validModelGatewayRecord({ resources: [], publicCaPath: record.modelGateway!.publicCaPath }), false);
+  assert.equal(validModelGatewayRecord({ resources: [], publicCaPath: record.modelGateway.publicCaPath }), false);
 }));
 
 void test("an add beside a codex-lb whose sign-in is owed names it instead of reporting the sign-ins complete", async () => withTemporaryDirectory(async (directory) => {
   const { adapter, record } = ownedGateway(directory);
-  const { codexOnboarding: _confirmed, ...unconfirmed } = record.modelGateway!;
+  const unconfirmed = { ...record.modelGateway! };
+  delete unconfirmed.codexOnboarding;
   record.modelGateway = unconfirmed;
   const output: string[] = [];
   assert.equal(await installModelGatewayProduction({ adapter, record, codexGatewayImage: OWN_CODEX_IMAGE, balancers: ["claude", "codex", "gemini"], platform: "darwin", stateDirectory: directory,
