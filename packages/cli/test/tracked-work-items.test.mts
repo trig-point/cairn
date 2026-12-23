@@ -144,8 +144,7 @@ function hostileSummary(): string {
 void test("tracked-work show prints one line for each owner without access", SOCKET, async context => {
   const page = trackedWorkSamplePage("tracker");
   if (page.selection.kind !== "project") return assert.fail("no sample project");
-  const { pullRequests: _pullRequests, keelNotes: _keelNotes, ...rest } = page.selection.detail;
-  const encoded = encodeTrackedWorkSummary({ ...page, selection: { kind: "project", detail: { ...rest, noAccess: ["acme", "example-org"], notes: [], keelNotes: { notInKeel: 0 },
+  const encoded = encodeTrackedWorkSummary({ ...page, selection: { kind: "project", detail: { ...page.selection.detail, noAccess: ["acme", "example-org"], notes: [], keelNotes: { notInKeel: 0 },
     completed: { count: 0, list: { rows: 0, revision: "A".repeat(22) }, latest: null }, pullRequests: { distinct: 0, list: { rows: 0, revision: "B".repeat(22) } } } } });
   if (!encoded.ok) return assert.fail(encoded.detail);
   const secret = randomBytes(32).toString("base64url");
