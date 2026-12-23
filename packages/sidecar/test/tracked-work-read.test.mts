@@ -1109,7 +1109,7 @@ void test("the director's add takes only a full project address of a connected w
   const { direct, store, refreshed, path, close } = harness(t, { busyTimeoutMs: 0, connections: new Set(["linear", "work"]), workspaces: new Map([["linear", "home"], ["work", "acme"]]), checkDirector: () => namedDirector });
   const refused = (operation: DirectorOperation) => { const result = direct(operation); return result.kind === "error" ? result.code : result.kind; };
   const add = (url: string) => refused({ action: "add", url });
-  for (const url of ["8a3f2c1b9d0e", "board-8a3f2c1b9d0e", `${LINEAR_WEB_ORIGIN}/home/initiative/launch-8a3f2c1b9d0e`, "https://example.com/home/project/board-8a3f2c1b9d0e", ""]) assert.equal(add(url), "invalid-project-address", url);
+  for (const url of ["8a3f2c1b9d0e", "board-8a3f2c1b9d0e", `${LINEAR_WEB_ORIGIN}/acme/initiative/launch-8a3f2c1b9d0e`, projectUrl("acme").replace("linear", "example"), ""]) assert.equal(add(url), "invalid-project-address", url);
   assert.equal(add(projectUrl("elsewhere")), "workspace-not-connected");
   assert.equal(refused({ action: "set-orchestrator", itemId: "gone", name: "build-orch" }), "project-not-found");
   const writer = new DatabaseSync(path);
@@ -1180,9 +1180,9 @@ void test("refused director writes are logged by operation, code and machine, up
   const clock = { at: 0, cost: 0, reads: 0 };
   const { direct, diagnostics } = harness(t, { clock, checkDirector: () => ({ refused: "not-the-director" }) });
   const line = "Tracked work director add refused: not-the-director, machine member-a";
-  for (let index = 0; index < REFUSAL_LOG_LIMIT + 5; index += 1) direct({ action: "add", url: "https://example.com/secret-argument" });
+  for (let index = 0; index < REFUSAL_LOG_LIMIT + 5; index += 1) direct({ action: "add", url: "secret-argument" });
   assert.deepEqual(diagnostics, [...Array.from({ length: REFUSAL_LOG_LIMIT }, () => line), "More refused director writes are left out of the log for up to a minute"]);
   clock.at = REFUSAL_LOG_WINDOW_MS;
-  direct({ action: "add", url: "https://example.com/secret-argument" });
+  direct({ action: "add", url: "secret-argument" });
   assert.deepEqual(diagnostics.slice(REFUSAL_LOG_LIMIT + 1), [line]);
 });
