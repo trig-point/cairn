@@ -839,7 +839,7 @@ void test("an empty model list lets the gateway seats start", posix, async conte
 void test("a seat outside the gateway starts while the model list is unanswered", posix, async context => {
   let startedWhileHeld = false;
   await gatewayRound(context, { status: 200, body: { object: "list", data: [] }, held(response, sidecars) {
-    const seat = join(sidecars, "gemini-4-neon.json");
+    const seat = join(sidecars, "sonnet.json");
     const release = () => {
       if (!existsSync(seat)) return;
       watcher.close();
@@ -849,6 +849,6 @@ void test("a seat outside the gateway starts while the model list is unanswered"
     const watcher = watch(sidecars, release);
     context.after(() => watcher.close());
     release();
-  } }, "qwen3.8,gemini-4-neon");
+  } }, "qwen3.8,sonnet");
   assert.equal(startedWhileHeld, true);
 });
