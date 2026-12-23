@@ -136,7 +136,21 @@ void test("leaves an agy call open when no result stands at its step and never m
     assert.equal(drops?.get("tool-call:malformed"), 1);
     assert.equal(drops?.get("orphan-tool-result"), 2);
     assert.equal(drops?.get("record:SYSTEM_MESSAGE"), 1);
-    assert.equal(drops?.get("record:ERROR_MESSAGE"), 1);
+  });
+});
+
+void test("shows an agy API error as an agent row and never as the result of a call", async () => {
+  await withGeminiHome(async (geminiHome) => {
+    await writeTranscript(geminiHome, [
+      response(0, [command("first")]),
+      { step_index: 1, type: "ERROR_MESSAGE", error: "example API error" },
+      { step_index: 2, type: "ERROR_MESSAGE" },
+    ]);
+    const reader = readerFor(geminiHome, 8);
+    const items = await itemsOf(reader);
+    assert.deepEqual(items.map((item) => item.kind === "tool" || item.kind === "agent" ? [item.kind, item.text] : [item.kind]), [["tool", null], ["agent", "example "]]);
+    assert.deepEqual(items[1]?.kind === "agent" ? items[1].clip : undefined, { clipped: true, shownBytes: 8, totalBytes: 17 });
+    assert.equal(reader.droppedKinds(SESSION_ID)?.get("record:ERROR_MESSAGE"), 1);
   });
 });
 

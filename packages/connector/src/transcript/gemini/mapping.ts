@@ -1,9 +1,9 @@
 /**
  * Thin Antigravity CLI (`agy`) transcript reader for the `gemini` contract kind: reads
  * `transcript_full.jsonl` (falling back to `transcript.jsonl`) and maps user prompts, assistant
- * text, tool calls with their results, and compaction checkpoints to chat items. Every other record
- * kind, background task messages and API errors among them, is skipped with a drop count rather than
- * throwing or dropping the rest of the conversation.
+ * text, tool calls with their results, API errors (as assistant text, as the Claude reader shows them),
+ * and compaction checkpoints to chat items. Every other record kind, background task messages among
+ * them, is skipped with a drop count rather than throwing or dropping the rest of the conversation.
  *
  * A call carries no id: the result of call k (from 0) of the response at step s is the GENERIC record
  * at step s + 1 + k. A RUNNING record is never written again, so it is that call's final result.
@@ -322,6 +322,9 @@ function bodyOf(record: Record<string, unknown>, clipBytes: number, drops: strin
   if (record.type === "PLANNER_RESPONSE") return plannerBody(record, clipBytes, drops);
   if (record.type === "GENERIC") return { kind: "result", text: clipText(resultTextOf(record), clipBytes) };
   if (record.type === "CHECKPOINT") return { kind: "compaction" };
+  if (record.type === "ERROR_MESSAGE" && stringField(record, "error")?.trim()) {
+    return { kind: "response", text: clipText(record.error as string, clipBytes), calls: [] };
+  }
   drops.push(kindName("record:", record.type));
   return { kind: "none" };
 }
