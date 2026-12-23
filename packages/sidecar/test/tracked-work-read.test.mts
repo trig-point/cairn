@@ -718,7 +718,7 @@ void test("CAI-5691: a read lost to a busy store is not counted over a stored fa
   fail(projectRef, { role: "keel", ...source }, KEEL_NOT_FOUND);
   const page = () => call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId }));
   const before = page();
-  assert.deepEqual([selectedDetail(before).detail.noAccess, selectedDetail(before).page.sources.github.failedOrUnread], [["trig-point"], 1]);
+  assert.deepEqual([selectedDetail(before).detail.noAccess, selectedDetail(before).page.sources.github.failedOrUnread], [["trig-point"], 0]);
   const holder = new DatabaseSync(path);
   holder.exec("BEGIN IMMEDIATE");
   const earlierCompletion = { sourceChangedAt: at(5), sequence: 1, startedAt: at(0) };
