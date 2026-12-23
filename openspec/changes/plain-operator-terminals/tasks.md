@@ -32,7 +32,7 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
 
 - [x] 3.1 A terminal has its own page, where the operator watches, resizes and scrolls back
   Landed in #257, merged as `1615d108a`.
-- [ ] 3.2 The card of an Operator Ask shows its command and runs it with one click
+- [x] 3.2 The card of an Operator Ask shows its command and runs it with one click
   Tests: the card shows a command in full with its spaces; a card for a changed ask offers no Run until it was read again; the prepared answer is sent only by the operator.
 - [x] 3.3 Cairn Web opens a terminal from the Spawn form, lists it in the rail and closes it
   Landed in #229, merged as `f0d28ccef`.
@@ -54,6 +54,10 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
   Waits for its trigger: duplicate terminals show up in the Terminals list.
 - [ ] 3.12 CAI-6614 On a phone, a finger swipe in a terminal scrolls back through older output, on the agent page too
   Tests: a swipe down asks for older rows once and scrolls; a tap asks for none; a swipe on a plain terminal's page does the same; the wheel keeps its behavior.
+- [ ] 3.13 CAI-6636 Run on an ask's card waits for a shell that is still starting, instead of ending as "The shell was busy"
+  Tests: a shell that turns busy once while it starts still gets the command, once; a shell that stays busy is refused as today.
+- [ ] 3.14 CAI-6640 On a phone, the key bar has Enter and sits directly above the open keyboard, on the agent page too
+  Tests: Enter sends a return on both pages; the bar and the last line stay above the keyboard when the page shrinks with it and when it does not; the rail and header stay reachable on a wide touch screen.
 
 ## Keel
 
@@ -82,7 +86,9 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
     { "task": "3.9", "ticket": "CAI-6597", "noPr": null, "dependsOn": ["3.5", "3.7", "3.8"], "complexity": "judgment", "gate": "none" },
     { "task": "3.10", "ticket": "CAI-6598", "noPr": null, "dependsOn": ["3.2", "3.6"], "complexity": "judgment", "gate": "none" },
     { "task": "3.11", "ticket": "CAI-6533", "noPr": null, "dependsOn": ["3.3"], "complexity": "standard", "gate": "none" },
-    { "task": "3.12", "ticket": "CAI-6614", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" }
+    { "task": "3.12", "ticket": "CAI-6614", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
+    { "task": "3.13", "ticket": "CAI-6636", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "none" },
+    { "task": "3.14", "ticket": "CAI-6640", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
