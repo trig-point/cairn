@@ -264,13 +264,20 @@ export async function withSubscriptionFixture<Result>(work: SubscriptionWork & {
   } }, scoreRound);
 }
 
-export type NativeJudgeLauncher = Readonly<{ command: string; fingerprint: string; registryPath: string; profile: string }>;
+export type NativeJudgeLauncher = Readonly<{ command: string; fingerprint?: string | undefined; registryPath: string; profile: string }>;
 
 function nativeFile(path: string, uid: number): void {
   if (!isAbsolute(path) || realpathSync.native(path) !== path) throw unavailable();
   verifyCredentialAncestors(dirname(path));
   const info = lstatSync(path);
   if (!info.isFile() || (info.uid !== uid && info.uid !== 0) || (info.mode & 0o022) !== 0) throw unavailable();
+}
+
+/** An update moves Claude Code's link, so the link's folder is held to the same rule as the binary's. */
+function resolveNativeCommand(path: string): string {
+  if (!isAbsolute(path)) throw unavailable();
+  verifyCredentialAncestors(dirname(path));
+  return realpathSync.native(path);
 }
 
 function requireNativeBinary(path: string): void {
@@ -286,14 +293,19 @@ export async function withNativeSubscriptionSeat<Result>(work: SubscriptionWork,
   scoreRound: QualifiedRound<Result>): Promise<Result> {
   if (!Number.isSafeInteger(scores) || scores < 0) throw unavailable();
   requireSubscriptionTime(work, scores + 2);
-  const { command, fingerprint, registryPath, profile } = input;
+  const { command: configuredCommand, fingerprint: configuredFingerprint, registryPath, profile } = input;
   const { uid, homedir, username } = userInfo();
   if (process.platform !== "darwin" && process.platform !== "linux") throw unavailable();
+  // Resolved once, so every launch of a round runs one binary even if an update moves the link.
+  const command = resolveNativeCommand(configuredCommand);
   nativeFile(command, uid);
   nativeFile(registryPath, uid);
   requireNativeBinary(command);
   requireSubscriptionJudgeRegistry(registryPath);
-  if (reviewLauncherFingerprint(command) !== fingerprint) throw new JudgeSeatFailure("transport_failed", "Subscription judge launcher fingerprint changed");
+  const roundFingerprint = reviewLauncherFingerprint(command);
+  if (configuredFingerprint !== undefined && roundFingerprint !== configuredFingerprint) {
+    throw new JudgeSeatFailure("transport_failed", "Subscription judge launcher fingerprint changed");
+  }
   if (reviewMachinePolicy("claude", homedir) !== "allowed") throw unavailable();
   if (!isAbsolute(profile) || realpathSync.native(profile) !== profile) throw unavailable();
   verifyCredentialAncestors(profile);
@@ -311,7 +323,7 @@ export async function withNativeSubscriptionSeat<Result>(work: SubscriptionWork,
     if (!current.isDirectory() || current.uid !== uid ||
       (defaultHome ? (current.mode & 0o022) !== 0 : (current.mode & 0o777) !== 0o700) ||
       current.dev !== profileIdentity.dev || current.ino !== profileIdentity.ino ||
-      !settingsAllowed || !verifyReviewLauncher(command, fingerprint)) throw unavailable();
+      !settingsAllowed || !verifyReviewLauncher(command, roundFingerprint)) throw unavailable();
   };
   check();
   return await withSubscriptionLauncher(work, scores, { command, prefix: [], check,
