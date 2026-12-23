@@ -6,7 +6,7 @@ import { ageText } from "./ageText.ts";
 import type { HoverSubject } from "./hoverSubject.ts";
 import type { TicketFactsSource } from "./ticketFactsSource.ts";
 
-const TICKET: HoverKind = { slug: "ticket", noun: "Ticket", Icon: Ticket, detailedHeight: "min-h-[max(204px,calc(204px*var(--ui-zoom,1)))]" };
+const TICKET: HoverKind = { slug: "ticket", noun: "Ticket", Icon: Ticket };
 
 const REFUSALS: Readonly<Record<LinearTicketRefusal, string>> = {
   unavailable: "Ticket lookup is not available",
@@ -29,7 +29,7 @@ export function ticketContent(ticket: LinearTicket, now: number): HoverContent {
     detailed: (
       <>
         <p className="m-0 line-clamp-3 text-step-1 font-semibold">{ticket.title}</p>
-        <dl className="m-0 mt-auto grid grid-cols-[max-content_1fr] gap-x-3.5 gap-y-[3px] text-step--1">
+        <dl className="m-0 grid grid-cols-[max-content_1fr] gap-x-3.5 gap-y-[3px] text-step--1">
           {rows.map(([label, value]) => (
             <div className="contents" key={label}>
               <dt className="text-ink-2">{label}</dt>
