@@ -122,7 +122,7 @@ function emptyClaudePolicy(home: string): boolean {
   return true;
 }
 
-function checkMachineStartup(binary: Binary, home: string): void {
+function checkMachineStartup(binary: Binary, home: string, judged?: () => void): void {
   const candidatePaths = process.platform === "win32" ? windowsStartupPaths(binary) : binary === "codex" ? ["/etc/codex"]
     : binary === "claude" ? ["/etc/claude-code", "/Library/Application Support/ClaudeCode"]
     : ["/etc/muse", "/Library/Application Support/Muse"];
@@ -135,6 +135,8 @@ function checkMachineStartup(binary: Binary, home: string): void {
   }
   if (binary === "claude" && !emptyClaudePolicy(home)) throw new SeatUnavailable("Claude managed policy is unqualified", "policy");
   if (!candidatePaths.every(absent)) throw new SeatUnavailable("CLI startup configuration is unqualified", "policy");
+  // Muse on Windows reports its own machine sources later, so nothing is judged here yet.
+  if (binary !== "muse" || process.platform !== "win32") judged?.();
 }
 
 function windowsStartupPaths(binary: Binary): string[] {
@@ -320,8 +322,7 @@ function prepareMuse(scratch: string, repo: string, home: string, env: NodeJS.Pr
 export function prepareCli(binary: Binary, command: string, path: string, repo: string, home: string, scratch: string, cwd: string,
   standardTier = false, view?: string, excluded: readonly string[] = [], contributorMode = false, onPolicy?: () => void,
   discovery?: SeatToolDiscovery, gateway?: CodexGatewayRoute): CliProfile {
-  checkMachineStartup(binary, home);
-  if (binary !== "muse" || process.platform !== "win32") onPolicy?.();
+  checkMachineStartup(binary, home, onPolicy);
   checkCheckoutStartup(cwd, home);
   const { USER, LOGNAME, LANG, LC_ALL, LC_CTYPE, TERM } = process.env;
   const env: NodeJS.ProcessEnv = { HOME: home, USER, LOGNAME, LANG, LC_ALL, LC_CTYPE, TERM, PATH: path, TMPDIR: scratch };
