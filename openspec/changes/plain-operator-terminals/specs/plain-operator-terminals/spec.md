@@ -48,3 +48,20 @@ A page SHALL give the shell its size when the operator opens it, turns to it, ch
 
 - **WHEN** the operator closes a terminal
 - **THEN** its shell and what runs in it end, and no other workspace is touched
+
+### Requirement: An ask's card shows its running terminal and then how it ended
+
+While an ask's command runs, the ask's own page SHALL show that run's terminal in the card, and no other view SHALL show a second one. The card SHALL NOT attach or send a size before the run is running. A tap on the terminal's keys SHALL move the focus from a text field to the terminal before the key is sent. The card SHALL stay when the ask is answered or withdrawn during the run.
+
+The requirement above that a stopped stream keeps the last output and offers Retry does not hold for the end of a run. When the stream stops or the terminal leaves the list, the card SHALL read the ask again and hold the stop line and Retry until that read has answered. A gone terminal SHALL show no line while the run still reads as running. A failed read SHALL show the held line. After the end the card SHALL show how the run ended and its output in the terminal's place, at the same height, until the next run or until the operator leaves the page. Open terminal and Close SHALL go once the terminal is confirmed gone, and Run SHALL stay disabled until the end is recorded.
+
+#### Scenario: The command ends
+
+- **WHEN** the command ends while the operator watches it in the card
+- **THEN** the card shows the exit code where the terminal was, and never says the terminal is gone
+
+#### Scenario: The machine goes offline during a run
+
+- **WHEN** the stream stops and the run is still going
+- **THEN** the card says once that the machine is offline
+
