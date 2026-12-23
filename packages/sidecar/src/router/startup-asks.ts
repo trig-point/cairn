@@ -29,7 +29,7 @@ const SCREEN_WORDS: ReadonlyMap<string, string> = new Map([
 type State = AttributedAgentStateMessage["message"];
 
 type Row = { nodeId: string; message: State; cancel: (() => void) | undefined; due: boolean; raising: boolean; lost: boolean;
-  /** For a row asking a question: the screen needs no further read. */ settled: boolean;
+  /** For a row that needs a matched screen: no further read. */ settled: boolean;
   failedReads: number; retry: boolean };
 type Screen = Readonly<{ kind: "known"; words: string } | { kind: "unknown" | "ready" | "unread" }>;
 
@@ -62,8 +62,9 @@ const slowStart = (message: State): boolean => message.state === "starting" && c
   && isStartingAgentStuck({ liveness: "starting", inputReady: message.inputReady, hasWorked: message.hasWorked,
     startingSeconds: startingStuckThresholdSeconds });
 
-// Claude's trust screen reads as a question with a session, so the screen has to say which it is.
-const askingAtStart = (message: State): boolean => message.state === "question" && cairnStart(message)
+// Some start-up screens read as a question or unknown, with a session, so the screen has to say which it is.
+const needsMatchedScreen = (message: State): boolean => message.state === "question" || message.state === "unknown";
+const askingAtStart = (message: State): boolean => needsMatchedScreen(message) && cairnStart(message)
   && message.inputReady !== true && message.hasWorked !== true;
 
 const launchKey = (nodeId: string, { agentId, cairnAgentId }: State): string => `${nodeId}\0${agentId}\0${cairnAgentId ?? ""}`;
@@ -84,7 +85,7 @@ export class StartupAsks {
   private readonly timer: FenceReadinessTimer;
   private readonly subscriptions: readonly (() => void)[];
   private closed = false;
-  /** Starts seen working or waiting: a later question of theirs is never a start-up screen. */
+  /** Starts seen working or waiting: a later screen of theirs is never a start-up screen. */
   private readonly worked = new Set<string>();
   /** Asks from before a restart or a feed gap, not yet matched to a row again. */
   private readonly unmatched: Set<string>;
@@ -196,12 +197,12 @@ export class StartupAsks {
     if (row.raising) return;
     // Unlisted means the feed is down or the agent left; the next word about it decides.
     if (!this.listed(row) || !this.stuck(row.nodeId, row.message)) return;
-    if (row.message.state === "question" && row.settled) return;
+    if (needsMatchedScreen(row.message) && row.settled) return;
     row.raising = true;
     const screen = await this.readStartupScreen(row);
     row.raising = false;
     if (this.closed || this.rows.get(rowKey()) !== row || !this.listed(row) || !this.stuck(row.nodeId, row.message)) return;
-    const asking = row.message.state === "question";
+    const asking = needsMatchedScreen(row.message);
     if (asking && screen.kind !== "known") {
       this.leaveQuestion(row, screen.kind === "unread");
       return;
@@ -255,7 +256,7 @@ export class StartupAsks {
       crew: parent === undefined ? undefined : this.options.crew(parent.nodeId),
       title: `${named} needs you`,
       body: screen,
-      // slowStart has already required the Cairn ID.
+      // cairnStart has already required the Cairn ID.
       startup: { nodeId, agentId: message.agentId, occurrenceId: message.occurrenceId, cairnAgentId: message.cairnAgentId! },
     });
   }

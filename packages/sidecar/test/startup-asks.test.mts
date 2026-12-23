@@ -27,14 +27,14 @@ const SECRET = "sk-test-not-a-real-key";
 const OPERATOR = { operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Number.MAX_SAFE_INTEGER } };
 const TRUST_SCREEN = `${SECRET}\nDo you trust this folder?`;
 
-async function world(context: TestContext, { screen = TRUST_SCREEN }: { screen?: string | Error } = {}) {
+async function world(context: TestContext, { screen = TRUST_SCREEN, feedScreen = CLAUDE_APPROVAL_SCREEN }: { screen?: string | Error; feedScreen?: string } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "startup-asks-"));
   function connect() {
     const lanes = new ScriptedFeedSource("lanes");
     const parents = new ScriptedFeedSource("parent");
     // The feed reads a blocked pane itself; that read is what makes a row say "question".
     const reader = new ScriptedPaneReader();
-    reader.screens.set("pane-lane", CLAUDE_APPROVAL_SCREEN);
+    reader.screens.set("pane-lane", feedScreen);
     const feed = new FeedConsumer([lanes, parents], { heartbeatSilenceMs: 3_600_000,
       question: { observer: new RecordingQuestionObserver(), reader, paneReadLines: 80 } });
     lanes.open(1);
@@ -67,6 +67,7 @@ async function world(context: TestContext, { screen = TRUST_SCREEN }: { screen?:
     return reply.result.ask;
   };
   return {
+    state: () => feed.getRoster().find(entry => entry.nodeId === "lanes")?.message.state,
     directory, lanes: () => lanes, clock, asks, errors, request, detail, reads: () => reads,
     show: (next: string | Error) => { shown = next; },
     list: (agent: RawAgentSnapshot | undefined) => lanes.emit(agentList(agent === undefined ? [] : [agent])),
@@ -143,6 +144,20 @@ void test("a trust screen on a row that reads as a question raises one ask, clos
   assert.equal((await live.detail(ask!.id)).body, "Asking to trust its folder");
   live.list(asking({ agent_status: "working" }));
   assert.equal((await live.detail(ask!.id)).status, "withdrawn");
+});
+
+void test("an unknown row with a session raises one ask on the sign-in screen and none on another", async context => {
+  for (const [screen, asks] of [["Welcome to Codex\n1. Sign in with ChatGPT\n2. Sign in with Device Code", 1], ["Something new", 0]] as const) {
+    // The feed finds no question in this screen, so the blocked row reads as unknown.
+    const live = await world(context, { screen, feedScreen: screen });
+    live.list(asking({ agent: "codex", agent_status: "blocked" }));
+    await live.pass(0);
+    assert.equal(live.state(), "unknown");
+    await live.pass(120_000);
+    await live.pass(600_000);
+    assert.equal(live.open().length, asks, screen);
+    if (asks === 1) assert.equal((await live.detail(live.open()[0]!.id)).body, "Asking to sign in");
+  }
 });
 
 void test("an ordinary question on a row never seen working raises none, after one read", async context => {
