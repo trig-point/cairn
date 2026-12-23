@@ -182,7 +182,6 @@ const reads = (page: Page) => page.evaluate(() => [...window.ticketHarness.reads
 const box = (page: Page) => page.locator("[data-ticket-popover][data-state=open] [data-hover-box]");
 const shows = (page: Page, state: string) => page.locator(`[data-ticket-popover][data-state=open] [data-hover-state="${state}"]`).waitFor();
 const closed = (page: Page) => page.locator("[data-ticket-popover]").waitFor({ state: "detached" });
-const size = (page: Page) => box(page).evaluate((element: HTMLElement) => [element.offsetWidth, element.offsetHeight]);
 
 async function hover(page: Page, key = "CAI-6476"): Promise<void> {
   await link(page, key).hover();
@@ -289,7 +288,7 @@ void test("Escape and a leaving pointer close the box, and focus handed back to 
   assert.equal(await page.locator("[data-ticket-popover]").count(), 0);
 }));
 
-void test("a refused, failed or slow lookup says so in the box's own size and the link still opens", () => mount(async (page, host) => {
+void test("a refused, failed or slow lookup says so in a box no taller than its words, and the link still opens", () => mount(async (page, host) => {
   const words: ReadonlyArray<readonly [LinearTicketRefusal, string]> = [
     ["unavailable", "Ticket lookup is not available"],
     ["not-ready", "Linear connections are still loading"],
@@ -303,18 +302,18 @@ void test("a refused, failed or slow lookup says so in the box's own size and th
   for (const [reason, expected] of words) {
     await hover(page);
     await shows(page, "loading");
-    assert.deepEqual(await size(page), [348, 204]);
+    assert.deepEqual(await openSize(page), [348, 0]);
     await host.answer({ outcome: "refused", reason });
     await shows(page, "refused");
     assert.equal((await box(page).getByRole("status").innerText()).trim(), expected);
-    assert.deepEqual(await size(page), [348, 204], reason);
+    assert.deepEqual(await openSize(page), [348, 0], reason);
     await unhover(page);
   }
   await hover(page);
   await host.answer({}, 503);
   await shows(page, "offline");
   assert.equal((await box(page).getByRole("status").innerText()).trim(), offline);
-  assert.deepEqual(await size(page), [348, 204]);
+  assert.deepEqual(await openSize(page), [348, 0]);
   await unhover(page);
   await hover(page);
   await advance(page, 9_999);
@@ -332,7 +331,7 @@ void test("a newer read that fails keeps the last facts with their age, and a ti
   await hover(page);
   await host.answer(readReply("CAI-6476"));
   await shows(page, "fresh");
-  assert.deepEqual(await size(page), [348, 204]);
+  assert.deepEqual(await openSize(page), [348, 0]);
   await unhover(page);
   await advance(page, 9 * 60_000);
   await hover(page);
@@ -340,7 +339,7 @@ void test("a newer read that fails keeps the last facts with their age, and a ti
   await shows(page, "stale");
   const stale = await box(page).innerText();
   for (const expected of [TITLE, "In Review", "Refresh failed", "9 min old"]) assert.ok(stale.includes(expected), expected);
-  assert.deepEqual(await size(page), [348, 204]);
+  assert.deepEqual(await openSize(page), [348, 0]);
   await unhover(page);
   await hover(page);
   assert.equal(await box(page).getAttribute("data-hover-state"), "fresh", "a new lookup drops the earlier failure");
@@ -367,21 +366,21 @@ void test("on a touch screen a tap opens the compact box, sends one lookup and l
   const pages = page.context().pages().length;
   await link(page, "CAI-6476").tap();
   await shows(page, "loading");
-  assert.deepEqual(await size(page), [320, 142]);
+  assert.deepEqual(await openSize(page), [320, 0]);
   await link(page, "CAI-6476").tap();
   await advance(page, 60_000);
   assert.deepEqual(await reads(page), ["CAI-6476"]);
   assert.deepEqual([page.url(), page.context().pages().length], [address, pages]);
   await host.answer(readReply("CAI-6476"));
   await shows(page, "offline");
-  assert.deepEqual(await size(page), [320, 142]);
+  assert.deepEqual(await openSize(page), [320, 0]);
   await page.mouse.click(990, 690);
   await closed(page);
   await link(page, "CAI-6476").tap();
   await host.answer(readReply("CAI-6476"));
   await shows(page, "fresh");
   assert.equal(await box(page).getAttribute("data-hover-box"), "compact");
-  assert.deepEqual(await size(page), [320, 142]);
+  assert.deepEqual(await openSize(page), [320, 0]);
   const shown = await box(page).innerText();
   for (const expected of [TITLE, "In Review", "Web V1 fast follows · updated 13 min ago", "Fetched 1 min ago"]) assert.ok(shown.includes(expected), expected);
   const row = page.locator("[data-hover-link]");
@@ -413,7 +412,15 @@ const pullRequestLink = (page: Page) => page.locator('a[data-pull-request-link="
 const commitLink = (page: Page) => page.locator('a[data-commit-link="f373c26"]');
 const openBox = (page: Page) => page.locator("[role=dialog][data-state=open] [data-hover-box]");
 const openState = (page: Page, state: string) => page.locator(`[role=dialog][data-state=open] [data-hover-state="${state}"]`).waitFor();
-const openSize = (page: Page) => openBox(page).evaluate((element: HTMLElement) => [element.offsetWidth, element.offsetHeight]);
+/** The open box's width, and how much empty height it has: past its padding under the last line, or under its last row. */
+const openSize = (page: Page) => openBox(page).evaluate((element: HTMLElement) => {
+  const body = element.querySelector(":scope > .flex-auto")!;
+  const lines = document.createRange();
+  lines.selectNodeContents(body);
+  const rowsEnd = element.lastElementChild!.getBoundingClientRect().bottom + element.clientTop;
+  const empty = body.getBoundingClientRect().bottom - Number.parseFloat(getComputedStyle(body).paddingBottom) - lines.getBoundingClientRect().bottom;
+  return [element.offsetWidth, Math.round(Math.max(empty, element.getBoundingClientRect().bottom - rowsEnd) / 4) * 4];
+});
 
 async function rest(page: Page, target: ReturnType<typeof pullRequestLink>): Promise<void> {
   await target.hover();
@@ -435,7 +442,7 @@ async function leave(page: Page): Promise<void> {
 void test("an open pull request shows its title, state, checks and reviews in both boxes", () => mount(async (page, host) => {
   await rest(page, pullRequestLink(page));
   assert.deepEqual(await reads(page), ["example/repo#157"]);
-  assert.deepEqual(await openSize(page), [348, 208]);
+  assert.deepEqual(await openSize(page), [348, 0]);
   await host.answer(pullRequestReply());
   await openState(page, "fresh");
   const detailed = await openBox(page).innerText();
@@ -443,7 +450,7 @@ void test("an open pull request shows its title, state, checks and reviews in bo
   for (const expected of ["Open", "Changes requested", PULL_REQUEST_TITLE, "11 passed", "1 running", "0 failed", "20 sec ago"]) assert.ok(detailed.includes(expected), expected);
   assert.equal(detailed.includes("skipped"), false);
   assert.deepEqual(await openBox(page).locator("[data-check]").evaluateAll((pieces) => pieces.map((piece) => piece.getAttribute("data-check"))), [...Array<string>(11).fill("passed"), "running"]);
-  assert.deepEqual(await openSize(page), [348, 208]);
+  assert.deepEqual(await openSize(page), [348, 0]);
   await leave(page);
   await pullRequestLink(page).tap();
   await answerAndShow(page, host, pullRequestReply({ title: `${PULL_REQUEST_TITLE}, tapped` }), ", tapped");
@@ -451,7 +458,7 @@ void test("an open pull request shows its title, state, checks and reviews in bo
   const compact = await openBox(page).innerText();
   for (const expected of [PULL_REQUEST_TITLE, "Changes requested", "Open · 11 checks passed, 1 running", "Fetched 20 sec ago"]) assert.ok(compact.includes(expected), expected);
   assert.equal(await page.locator("[data-hover-link]").textContent().then((row) => row?.includes("example/repo#157")), true);
-  assert.deepEqual(await openSize(page), [320, 142]);
+  assert.deepEqual(await openSize(page), [320, 0]);
 }, GITHUB_MESSAGE, "example/repo"));
 
 void test("what leads for a pull request follows its checks, then its review, and a closed or merged one leads with that", () => mount(async (page, host) => {
@@ -476,7 +483,7 @@ void test("what leads for a pull request follows its checks, then its review, an
     const heading = openBox(page).locator("[data-hover-lead]");
     await heading.getByText(lead, { exact: true }).waitFor();
     assert.deepEqual([await heading.innerText(), await heading.getAttribute("data-hover-lead"), await openBox(page).locator("[data-check]").count()], [lead, tone, pieces]);
-    assert.deepEqual(await openSize(page), [348, 208], lead);
+    assert.deepEqual(await openSize(page), [348, 0], lead);
     if (pieces === 60) assert.equal(await openBox(page).locator('[data-check="skipped"]').count(), lead === "Merged" ? 0 : 1, "a kind with any check keeps a piece");
     await leave(page);
   }
@@ -489,19 +496,19 @@ void test("a commit shows the first line of its message, its author and date, in
   await openState(page, "fresh");
   const detailed = await openBox(page).innerText();
   for (const expected of ["f373c26", "Leave a short hash without a definition", "Author", "Sam Rivera", "Dec 21, 11:14 PM ET", "20 sec ago"]) assert.ok(detailed.includes(expected), expected);
-  assert.deepEqual(await openSize(page), [348, 187]);
+  assert.deepEqual(await openSize(page), [348, 0]);
   await leave(page);
   await rest(page, commitLink(page));
   await host.answer(commitReply({ firstLine: "", author: null }));
   await openBox(page).getByText("No message").waitFor();
   assert.equal((await openBox(page).innerText()).includes("Author"), false);
-  assert.deepEqual(await openSize(page), [348, 187]);
+  assert.deepEqual(await openSize(page), [348, 0]);
   await leave(page);
   await commitLink(page).tap();
   await answerAndShow(page, host, commitReply(), "Sam Rivera");
   const compact = await openBox(page).innerText();
   for (const expected of ["Leave a short hash without a definition", "Sam Rivera", "Dec 21, 11:14 PM ET", "f373c26"]) assert.ok(compact.includes(expected), expected);
-  assert.deepEqual(await openSize(page), [320, 142]);
+  assert.deepEqual(await openSize(page), [320, 0]);
 }, GITHUB_MESSAGE, "example/repo"));
 
 void test("a refused GitHub lookup says why, and only one that leaves nothing to read drops the earlier facts", () => mount(async (page, host) => {
@@ -689,6 +696,34 @@ void test("a long repository is cut before the pull request's number", () => mou
   assert.deepEqual(await rowFaults(page), [], "320 px wide, a wider font, at 1.5");
 }, GITHUB_MESSAGE, LONG_REPOSITORY));
 
+/** Which side of its link the open box is on, the gap between them, and whether its frame takes a pointer at its far edge. */
+const placement = (page: Page) => openBox(page).evaluate((element: HTMLElement) => {
+  const frame = element.closest<HTMLElement>("[role=dialog]")!;
+  const { left, width, top, bottom } = frame.getBoundingClientRect();
+  const card = element.getBoundingClientRect(), anchor = document.querySelector("a[aria-expanded=true]")!.getBoundingClientRect();
+  const above = frame.dataset["side"] === "top";
+  const farEdge = document.elementFromPoint(left + width / 2, above ? top + 4 : bottom - 4);
+  return { above, gap: Math.round(above ? anchor.top - card.bottom : card.top - anchor.bottom), takesPointer: frame.contains(farEdge) };
+});
+
+/** Opens the box of a link at this height in the window and lets its facts arrive. */
+const staysPut = (linkTop: number, above: boolean) => mount(async (page, host) => {
+  const { y } = (await link(page, "CAI-6476").boundingBox())!;
+  await page.addStyleTag({ content: `[data-test-scroller] { padding-top: ${String(linkTop - y)}px; }` });
+  await hover(page);
+  await shows(page, "loading");
+  await page.waitForFunction(() => document.querySelector("[role=dialog]")!.getAnimations().length === 0);
+  assert.deepEqual(await placement(page), { above, gap: 4, takesPointer: false }, "while it loads");
+  await host.answer(readReply("CAI-6476"));
+  await shows(page, "fresh");
+  assert.deepEqual(await placement(page), { above, gap: 4, takesPointer: false }, "with its facts");
+});
+
+void test("the box stays against its link, on the side where it opened, when the facts arrive", async () => {
+  await staysPut(530, true);
+  await staysPut(300, false);
+});
+
 const BUILDER: StoryAgent = { name: "lane-7", machine: "Studio", href: "/agents/session-lane-7?node=studio", state: "working", doing: "working · 3m" };
 const AGENT_MESSAGE = "I handed the fix to lane-7 and told the director.";
 const agentLink = (page: Page, name = "lane-7") => page.locator(`a[data-agent-link="${name}"]`);
@@ -703,13 +738,13 @@ void test("one live agent's name links and shows its machine and state in both b
   for (const expected of ["lane-7", "Studio", "working · 3m"]) assert.ok(detailed.includes(expected), expected);
   assert.equal(await agentBox(page).locator("> div:first-child > span:last-child").textContent(), "working");
   assert.doesNotMatch(detailed, /Fetched|Last checked/u);
-  assert.deepEqual(await openSize(page), [348, 187]);
+  assert.deepEqual(await openSize(page), [348, 0]);
   await leave(page);
   await agentLink(page).tap();
   const compact = await agentBox(page).innerText();
   for (const expected of ["lane-7", "Studio", "working · 3m"]) assert.ok(compact.includes(expected), expected);
   assert.equal(await agentBox(page).locator(".contents > span:nth-child(2)").textContent(), "working");
-  assert.deepEqual([await agentBox(page).getAttribute("data-hover-box"), await openSize(page)], ["compact", [320, 142]]);
+  assert.deepEqual([await agentBox(page).getAttribute("data-hover-box"), await openSize(page)], ["compact", [320, 0]]);
   await page.locator("[data-agent-popover] [data-hover-link]").click();
   await agentLink(page).click();
   assert.deepEqual(await page.evaluate(() => window.ticketHarness.opened), [BUILDER.href, BUILDER.href]);

@@ -3,7 +3,7 @@ import { createContext, useContext, useRef, useState, type ComponentProps, type 
 
 import { AGENT_KIND, agentContent, LinkableAgentsContext, type LinkableAgent } from "./agentHover.tsx";
 import { commitSubject } from "./commitHover.tsx";
-import { CompactHoverBox, DetailedHoverBox, type HoverView } from "./HoverBox.tsx";
+import { CompactHoverBox, DetailedHoverBox, HOVER_FRAME_CLASSES, type HoverView } from "./HoverBox.tsx";
 import { POPOVER_MOTION_CLASSES, useHoverPopover, usePopoverContainer } from "./hoverPopover.ts";
 import { ageText } from "./ageText.ts";
 import type { HoverAnswer, HoverSubject } from "./hoverSubject.ts";
@@ -157,7 +157,7 @@ function HoverLink({ source, subject, href, attributes, children, opens }: Omit<
           {...contentProps}
           align="center"
           aria-label={`${kind.noun} ${subject.reference}`}
-          className={POPOVER_MOTION_CLASSES}
+          className={`${POPOVER_MOTION_CLASSES} ${HOVER_FRAME_CLASSES}`}
           collisionPadding={8}
           {...{ [`data-${kind.slug}-popover`]: true }}
           ref={content}
