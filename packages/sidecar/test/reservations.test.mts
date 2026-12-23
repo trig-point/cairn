@@ -375,6 +375,11 @@ void test("only the operator can confirm release of a management launch", async 
   assert.partialDeepStrictEqual(await send(operator, operatorOffer.confirmationToken),
     { outcome: "operator-release", message: "Launch slot is still held" });
   assert.partialDeepStrictEqual(pool.launches.read(hold.id), { phase: "ended", held: 1 });
+  assert.deepEqual(pool.listStuckStarts(nodeId),
+    [{ startAttemptId: hold.id, name: request.name, paneId: binding.paneId, held: true }]);
+  // The write the plane's launch recovery makes once the pane is missing.
+  assert.equal(pool.launches.end(pool.launches.read(hold.id)!, binding.paneId, true), true);
+  assert.deepEqual(pool.listStuckStarts(nodeId), []);
 });
 
 void test("operator release clears a current launch slot when the pane is missing", () => {

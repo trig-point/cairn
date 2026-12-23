@@ -1012,9 +1012,13 @@ export class LaneReservations {
         ...(row.createdAt === undefined ? {} : { createdAt: row.createdAt }), ...(row.liveAt === undefined ? {} : { liveAt: row.liveAt }) }];
     });
     const listed = new Set(reservations.map(row => row.startAttemptId));
-    return [...reservations, ...(this.withLaunchStore(false, launches => launches.held(nodeId)) ?? []).flatMap(launch =>
-      !this.releasableLaunch(launch) || listed.has(launch.id) ? [] : [{ startAttemptId: launch.id, name: launch.name,
-        ...(launch.paneId === null ? {} : { paneId: launch.paneId }) }])];
+    return [...reservations, ...(this.withLaunchStore(false, launches => launches.held(nodeId)) ?? []).flatMap(launch => {
+      const releasable = this.releasableLaunch(launch);
+      // An ended launch that cannot be released yet still occupies the slot.
+      if (listed.has(launch.id) || (!releasable && launch.phase !== "ended")) return [];
+      return [{ startAttemptId: launch.id, name: launch.name,
+        ...(launch.paneId === null ? {} : { paneId: launch.paneId }), ...(releasable ? {} : { held: true }) }];
+    })];
   }
 
   private canReleaseRow(key: string, row: Row): row is Row & { phase: "create" | "start" | "live" } {
