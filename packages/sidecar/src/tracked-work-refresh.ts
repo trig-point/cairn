@@ -13,7 +13,7 @@ import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-
 import type { AccessDecision, GitHubMergeReader, MergeReads } from "./tracked-work-github.ts";
 import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
-import { reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
+import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
@@ -1259,6 +1259,8 @@ export async function startTrackedWork(options: Readonly<{
   webhooks?.load();
   const linear: LinearConnectionsControl = {
     configured: connections,
+    webhooks,
+    configKey: (tokenPath) => keyFileSource(tokenPath)(),
     storedWorkspaces: (name) => new Set((open ? store?.listItems() ?? [] : []).filter((item) => item.projectRef.connectionId === name).flatMap((item) => {
       const project = store!.readObservation(item.projectRef, { role: "project" });
       const url = "confirmed" in project && project.confirmed?.outcome === "read" ? project.confirmed.snapshot.url : "";
@@ -1293,7 +1295,7 @@ export async function startTrackedWork(options: Readonly<{
     },
   };
   // Until the vault answers, a Settings name is not known yet: the listener binds and its deliveries get 503.
-  const stopWebhooks = startWebhooks({ ...options, stored: webhooks === undefined ? undefined : { signers: () => webhooks.signers(), loading: () => webhooks.loading || !settled }, onPending: (signals) => refresher?.readSignals(signals), connected: (name) => Object.hasOwn(connections, name) || (settled ? snapshot.policies.has(name) : undefined), tracked: () => (open && store !== undefined ? store.listItems().map((item) => {
+  const stopWebhooks = startWebhooks({ ...options, stored: webhooks === undefined ? undefined : { signers: () => webhooks.signers(), loading: () => webhooks.loading || !settled, observe: (headers, status) => webhooks.observe(headers, status) }, onPending: (signals) => refresher?.readSignals(signals), connected: (name) => Object.hasOwn(connections, name) || (settled ? snapshot.policies.has(name) : undefined), tracked: () => (open && store !== undefined ? store.listItems().map((item) => {
     const observation = store.readObservation(item.projectRef, { role: "membership" });
     return { item, members: "confirmed" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot.members : [] };
   }) : undefined) });

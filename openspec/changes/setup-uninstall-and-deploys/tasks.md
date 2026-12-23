@@ -44,7 +44,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 
 - [x] 3.1 CAI-5352 When Claude's or Codex's corpus registration fails, the installer names the command, its exit code and the error
   - Covers CAI-4605.
-- [ ] 3.2 CAI-6639 On Windows, lane start and `cairn setup check` name a Claude that is not signed in or stands at its first-start screen
+- [x] 3.2 CAI-6639 On Windows, lane start and `cairn setup check` name a Claude that is not signed in or stands at its first-start screen
   - A new person waited 9 minutes in silence on Dec 22.
 - [x] 3.3 CAI-4986 `cairn setup check` can check one machine
   - A member's last step then starts no agents on other machines.
@@ -53,6 +53,8 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 3.6 CAI-6705 An install says nothing about the corpus registration of an agent that is not installed (depends on: 3.1)
 - [ ] 3.7 CAI-6740 `cairn setup check` runs on a host that is updated by the deploy
   - Seen on Dec 23: the check refuses there, because only a full setup writes the record it asks for.
+  - Ticked after the check has run on the live host.
+- [ ] 3.8 CAI-6760 `cairn setup check` says no agent was started when a start was refused, and shows its progress with `--machine-only`
 
 ## 4. The install pages
 
@@ -65,8 +67,8 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 
 ## 5. The fleet's own machines
 
-- [ ] 5.1 CAI-5347 OPS (no PR): the steps to unlock and sign in to a fleet Mac after a restart are written and proven
-  - Only the list of accounts that can unlock the disk is missing.
+- [x] 5.1 CAI-5347 OPS (no PR): the steps to unlock and sign in to a fleet Mac after a restart are written and proven
+  - Closed without more work: the steps are written, and nobody needs them now.
 - [ ] 5.2 CAI-4909 Setup can take over a Herdr that Cairn does not manage yet, and keeps its agents
 - [ ] 5.3 CAI-4907 OPS (no PR): Cairn manages Herdr on the last fleet Mac that still runs its own (depends on: 5.2)
 - [ ] 5.4 CAI-4832 The Enroll machine form stores a pasted 1Password token on that machine
@@ -75,6 +77,8 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - Waits for the next planned restart of the VM (CAI-5324).
 - [ ] 5.7 CAI-5346 OPS (no PR): the operator can reach the login screen of a fleet Mac
 - [ ] 5.8 CAI-4001 OPS (no PR): agents can use the desktop of the macOS test machine without a prompt
+- [ ] 5.9 CAI-6594 OPS (no PR): Codex's sandbox accounts are removed from the remaining places in a fleet machine's user folder
+  - The places that mattered were cleaned on Dec 22.
 
 ## 6. Install tests that wait
 
@@ -97,6 +101,8 @@ Nobody works on these. Each ticket names what has to happen first.
 - [ ] 6.13 CAI-4596 A cancelled Install run still uninstalls and releases its test machine
 - [ ] 6.14 CAI-3730 The test machines' sign-in status notices a refused Claude refresh token
 - [ ] 6.15 CAI-3826 The Windows install nightly fails when any process the install starts shows a visible window on the guest desktop
+- [ ] 6.16 CAI-6552 OPS (no PR): both Windows install guests are rebuilt before their 90-day Windows evaluation ends, about Feb 5, 2027
+  - First try whether `slmgr /rearm` extends the evaluation.
 
 ## 7. Rare faults that wait
 
@@ -117,6 +123,10 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 - [ ] 7.13 CAI-4483 cairn sign-herdr repairs an interrupted binary swap from the recorded file identities
 - [ ] 7.14 CAI-3731 Configured Claude routes leave the renderer unset on fresh installs
 - [ ] 7.15 CAI-3723 cairn setup works from a PowerShell 7 window on Windows
+- [ ] 7.16 CAI-6752 Uninstall removes a gateway data volume only when it is the one Cairn made, not by its name alone
+- [ ] 7.17 CAI-6380 On Windows, decide which gateway key a store leaves behind when it runs out of time before the rename
+- [ ] 7.18 CAI-6427 On `windows-latest`, find who holds the folder of the connector's concurrent Corepack test when its removal fails with `EBUSY`
+  - The case already waits for its child processes, so they are not the holder.
 
 ## 8. Features that wait
 
@@ -178,6 +188,7 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "3.5", "ticket": "CAI-4589", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.6", "ticket": "CAI-6705", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
     { "task": "3.7", "ticket": "CAI-6740", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.8", "ticket": "CAI-6760", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6638", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-4021", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-5245", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -189,6 +200,7 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "5.6", "ticket": "CAI-5348", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.7", "ticket": "CAI-5346", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.8", "ticket": "CAI-4001", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.9", "ticket": "CAI-6594", "noPr": "OPS", "dependsOn": [], "waitsFor": "A cleaned folder has a write entry for a sandbox account again, or Codex is seen changing something in one of the remaining places.", "complexity": "standard", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-3637", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.2", "ticket": "CAI-4539", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.3", "ticket": "CAI-4515", "noPr": null, "dependsOn": ["6.2"], "complexity": "judgment", "gate": "none" },
@@ -204,6 +216,7 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "6.13", "ticket": "CAI-4596", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "6.14", "ticket": "CAI-3730", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.15", "ticket": "CAI-3826", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.16", "ticket": "CAI-6552", "noPr": "OPS", "dependsOn": [], "waitsFor": "Jan 11, 2027.", "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-6481", "noPr": "OPS", "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "7.2", "ticket": "CAI-5983", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "7.3", "ticket": "CAI-5908", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
@@ -219,6 +232,9 @@ The nightly install runs moved to test machines at home. These tickets are cance
     { "task": "7.13", "ticket": "CAI-4483", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "7.14", "ticket": "CAI-3731", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "7.15", "ticket": "CAI-3723", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "7.16", "ticket": "CAI-6752", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.17", "ticket": "CAI-6380", "noPr": null, "dependsOn": [], "waitsFor": "A Windows member really loses its gateway key after a store that ran out of time.", "complexity": "judgment", "gate": "none" },
+    { "task": "7.18", "ticket": "CAI-6427", "noPr": null, "dependsOn": [], "waitsFor": "The next EBUSY failure of this test, with the name of the process that holds the folder.", "complexity": "standard", "gate": "none" },
     { "task": "8.1", "ticket": "CAI-6163", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "8.2", "ticket": "CAI-6034", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "8.3", "ticket": "CAI-4294", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },

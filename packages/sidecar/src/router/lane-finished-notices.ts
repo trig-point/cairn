@@ -43,6 +43,9 @@ type Marks = Map<string, Date>;
 type Finish = {
   readonly at: Date;
   readonly number: number;
+  readonly terminalId: string;
+  /** The finished row's own lane: every row of the session overwrites the state's lane. */
+  readonly name: string;
   readonly reports: readonly Report[];
   readonly marks: Marks;
   readonly recovered: boolean;
@@ -75,6 +78,8 @@ type LaneState = {
 };
 type Parent = { kind: "none" } | { kind: "wait" } | { kind: "found"; target: NoticeTarget };
 
+const nameOf = (lane: ListedLane | undefined): string => lane?.agentName ?? lane?.name ?? "unknown";
+
 /**
  * Tells an orchestrator when its lane finishes a turn that sent it no report. Turns come from the
  * feed's authoritative lists; reports count from the moment they are queued. A sidecar restart
@@ -93,8 +98,9 @@ type Parent = { kind: "none" } | { kind: "wait" } | { kind: "found"; target: Not
  * `SHELL_HOLD_MS` for a background shell, `PARENT_WAIT_MS` for the parent's roster) is lost and is
  * not detected again.
  *
- * State is keyed by (nodeId, agentKey), like `TurnCompletions`, and both are pruned in the same
- * `publishTurns` call, only when that list proves absence. A report with no resolved sender marks
+ * State is keyed by (nodeId, agentKey), per session, so two terminals on one share it, while
+ * `TurnCompletions` keeps a record per terminal. Both are pruned in the same `publishTurns` call,
+ * only when that list proves absence. A report with no resolved sender marks
  * the open turn of each lane already known on the sender's machine; the mark survives later complete
  * lists and is cited once by the notice to its target when the turn it was queued in finishes.
  *
@@ -147,7 +153,8 @@ export class LaneFinishedNotices {
       const moved = key(JSON.stringify(state.lane?.parentRef)) !== key(JSON.stringify(turn.lane.parentRef));
       state.lane = turn.lane;
       const finish = state.finish;
-      if (finish?.shell === "running" && !finish.done && !turn.completed) this.observeShell(state, finish, turn);
+      // Another terminal on the session says nothing about this one's background shell.
+      if (finish?.shell === "running" && finish.terminalId === turn.terminalId && !finish.done && !turn.completed) this.observeShell(state, finish, turn);
       if (turn.completed && turn.lane.role === "lane") this.completed(state, turn, at);
       else if (moved) this.decide(state);
       this.observeBlock(state, turn, at.getTime());
@@ -176,13 +183,13 @@ export class LaneFinishedNotices {
     // Recorded first: a refusal can settle inside the call.
     Object.assign(block, { told, sentAt: at, refused: false });
     this.options.reports.submitNotice(parent.target,
-      `Automated notice: lane ${this.nameOf(state)} on ${state.nodeId} was waiting at a prompt at ${easternStamp(new Date(block.since), this.now())}. Read its screen.`,
+      `Automated notice: lane ${nameOf(state.lane)} on ${state.nodeId} was waiting at a prompt at ${easternStamp(new Date(block.since), this.now())}. Read its screen.`,
       { written: () => undefined, settled: outcome => { if (outcome === "not-written" && block.told === told) block.refused = true; } });
   }
 
   private completed(state: LaneState, listed: ListedTurn, at: Date): void {
     if (state.finish !== undefined) this.end(state.finish);
-    state.finish = { at, number: ++this.events, reports: state.open, marks: state.marks, recovered: listed.recovered,
+    state.finish = { at, number: ++this.events, terminalId: listed.terminalId, name: nameOf(listed.lane), reports: state.open, marks: state.marks, recovered: listed.recovered,
       shell: listed.sessionStatus === "shell" ? "running" : "ended", undecided: 0, done: false, cancelParentWait: undefined, cancelShellWait: undefined };
     state.open = [];
     state.marks = new Map();
@@ -293,21 +300,17 @@ export class LaneFinishedNotices {
     const sendId = unconfirmed.findLast(sent => sent.completionSendId !== undefined)?.completionSendId;
     // The checkpoint does not know when a recovered turn finished, only when a list first showed it.
     const head = finish.recovered
-      ? `Automated notice: lane ${this.nameOf(state)} on ${state.nodeId} finished a turn while the sidecar restarted, seen at ${easternStamp(finish.at, now)}.`
+      ? `Automated notice: lane ${finish.name} on ${state.nodeId} finished a turn while the sidecar restarted, seen at ${easternStamp(finish.at, now)}.`
         + (report === undefined ? "" : ` Its last report arrived at ${easternStamp(report.at, now)}.`)
       : report === undefined
-      ? `Automated notice: lane ${this.nameOf(state)} on ${state.nodeId} finished its turn at ${easternStamp(finish.at, now)} and no report from it has arrived.`
-      : `Automated notice: lane ${this.nameOf(state)} on ${state.nodeId} finished another turn at ${easternStamp(finish.at, now)}; its last report arrived at ${easternStamp(report.at, now)}.`;
+      ? `Automated notice: lane ${finish.name} on ${state.nodeId} finished its turn at ${easternStamp(finish.at, now)} and no report from it has arrived.`
+      : `Automated notice: lane ${finish.name} on ${state.nodeId} finished another turn at ${easternStamp(finish.at, now)}; its last report arrived at ${easternStamp(report.at, now)}.`;
     const unattributed = finish.marks.get(targetKey(parent));
     return [head,
       unattributed === undefined ? undefined : `An unattributed report from ${state.nodeId} arrived at ${easternStamp(unattributed, now)}.`,
       sendId !== undefined ? `Its report's delivery is unconfirmed (send ${sendId}).` : unconfirmed.length > 0 ? "Its report's delivery is unconfirmed." : undefined,
       finish.shell === "expired" ? "A background shell may still be running." : undefined,
     ].filter(part => part !== undefined).join(" ");
-  }
-
-  private nameOf({ lane }: LaneState): string {
-    return lane?.agentName ?? lane?.name ?? "unknown";
   }
 
   private parentOf(lane: ListedLane | undefined): Parent {

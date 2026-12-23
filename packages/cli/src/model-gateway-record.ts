@@ -6,6 +6,19 @@ export const CAIRN_CREATED_LABEL = "cairn.created=1";
 export const GATEWAY_SIGN_IN_COMPLETE = "Gateway sign-in complete.";
 export const CODEX_SIGN_IN_OWED = "codex-lb sign-in is not confirmed.";
 
+const BALANCER_NAMES: Record<ModelBalancerId, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
+const NOT_CHECKED = ". Not checked: ";
+
+/** Ends an install that left some selected kinds alone, in place of the completion line. */
+export function gatewayPartlyCheckedLine(ready: readonly ModelBalancerId[], unchecked: readonly ModelBalancerId[], command: string): string {
+  const names = (kinds: readonly ModelBalancerId[]) => kinds.map((kind) => BALANCER_NAMES[kind]).join(", ");
+  return `Ready: ${names(ready)}${NOT_CHECKED}${names(unchecked)}. Check with: ${command}`;
+}
+
+export function isGatewayPartlyCheckedLine(line: string): boolean {
+  return line.startsWith("Ready: ") && line.includes(NOT_CHECKED);
+}
+
 type ModelGatewayVolumeRecord = Readonly<{
   kind: "volume";
   name: string;

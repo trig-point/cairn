@@ -1823,7 +1823,7 @@ async function composeStartedSidecar(
     sidecar = await startSidecar(config.sidecar, {
       ...(agentProfile === undefined ? {} : { agentProfile }),
       githubAccess,
-      linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota }),
+      linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,
       providerSettingsPaths: options.providerSettingsPaths,
       railGroupsHosted: configuredUplink !== undefined,

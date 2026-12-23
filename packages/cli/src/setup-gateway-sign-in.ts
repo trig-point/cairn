@@ -1,5 +1,5 @@
 import type { InstallOutcome } from "./install-types.ts";
-import { GATEWAY_SIGN_IN_COMPLETE } from "./model-gateway-record.ts";
+import { GATEWAY_SIGN_IN_COMPLETE, isGatewayPartlyCheckedLine } from "./model-gateway-record.ts";
 import { herdrResumeLines } from "./install-herdr-lanes.ts";
 import type { SetupCheck, SetupContext, SetupStep } from "./setup-runner.ts";
 import { SETUP_RESTART_STEP_CEILING_MS } from "./setup-restart-ceiling.ts";
@@ -14,17 +14,22 @@ export function createSetupGatewaySignIn<Answers>(options: {
   suspendQuestions?: () => () => void;
   applies: (context: SetupContext<Answers>) => boolean;
   check: (context: SetupContext<Answers>, signal: AbortSignal) => Promise<SetupCheck>;
+  /** Reads every recorded kind's accounts, for an install that left some unchecked. */
+  accounts?: (context: SetupContext<Answers>, signal: AbortSignal) => Promise<SetupCheck>;
   install: (context: SetupContext<Answers>, signal: AbortSignal, print: (line: string) => void, handoffs?: SetupHandoffs) => Promise<InstallOutcome>;
 }) {
   let completed = false;
+  let partly = false;
   const run = async (context: SetupContext<Answers>, signal: AbortSignal, handoffs?: SetupHandoffs): Promise<InstallOutcome> => {
     completed = false;
+    partly = false;
     signal.throwIfAborted();
     let observed = false;
     const restore = options.suspendQuestions?.();
     try {
       const install = () => options.install(context, signal, line => {
-        if (line === GATEWAY_SIGN_IN_COMPLETE) observed = true;
+        if (isGatewayPartlyCheckedLine(line)) partly = true;
+        if (line === GATEWAY_SIGN_IN_COMPLETE || isGatewayPartlyCheckedLine(line)) observed = true;
         options.print(line);
       }, handoffs);
       // The install asks the person to start and finish each sign-in.
@@ -41,7 +46,8 @@ export function createSetupGatewaySignIn<Answers>(options: {
     check: async (context, signal) => {
       const installed = await options.check(context, signal);
       if (installed.state !== "done-and-ours") return installed;
-      // Only this run's installer completion line proves the gateway checked its accounts.
+      // options.check need not read any account; without this run's final line from the installer nothing proves them.
+      if (completed && partly) return await options.accounts?.(context, signal) ?? { state: "absent" };
       return { state: completed ? "done-and-ours" : "absent" };
     },
     action: async (context, handoffs, signal) => {

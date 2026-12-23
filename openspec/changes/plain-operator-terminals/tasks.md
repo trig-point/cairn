@@ -52,7 +52,6 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
 - [x] 3.10 CAI-6598 The card of an Operator Ask shows the running terminal in place
   Tests: the card shows the terminal only while a run is going; the end of a run replaces it; the terminal page keeps its behavior.
 - [ ] 3.11 CAI-6533 A second press of Open terminal after a lost answer does not open a second terminal
-  Waits for its trigger: duplicate terminals show up in the Terminals list.
 - [x] 3.12 CAI-6614 On a phone, a finger swipe in a terminal scrolls back through older output, on the agent page too
   Tests: a swipe down asks for older rows once and scrolls; a tap asks for none; a swipe on a plain terminal's page does the same; the wheel keeps its behavior.
 - [x] 3.13 CAI-6636 Run on an ask's card waits for a shell that is still starting, instead of ending as "The shell was busy"
@@ -65,6 +64,8 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
   Tests: none new; the existing cases of the terminal page prove the move.
 - [x] 3.17 CAI-6688 Flake: the web test "the key bar stays above an open keyboard" still times out sometimes
   Tests: the same test waits on something the page shows.
+- [x] 3.18 CAI-6753 Flake: the ask-reply test "a terminal that mounts under an open reply keyboard" sees 3 scrolls instead of 1
+  Tests: the same test waits for the browser's own resize event before it moves the focus.
 
 ## Keel
 
@@ -92,13 +93,14 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
     { "task": "3.8", "ticket": "CAI-6546", "noPr": null, "dependsOn": ["3.5"], "complexity": "judgment", "gate": "none" },
     { "task": "3.9", "ticket": "CAI-6597", "noPr": null, "dependsOn": ["3.5", "3.7", "3.8"], "complexity": "judgment", "gate": "none" },
     { "task": "3.10", "ticket": "CAI-6598", "noPr": null, "dependsOn": ["3.2", "3.6", "3.12", "3.16"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.11", "ticket": "CAI-6533", "noPr": null, "dependsOn": ["3.3"], "complexity": "standard", "gate": "none" },
+    { "task": "3.11", "ticket": "CAI-6533", "noPr": null, "dependsOn": ["3.3"], "waitsFor": "Duplicate terminals show up in the Terminals list.", "complexity": "standard", "gate": "none" },
     { "task": "3.12", "ticket": "CAI-6614", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
     { "task": "3.13", "ticket": "CAI-6636", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "none" },
     { "task": "3.14", "ticket": "CAI-6640", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
     { "task": "3.15", "ticket": "CAI-6651", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
     { "task": "3.16", "ticket": "CAI-6682", "noPr": null, "dependsOn": ["3.12"], "complexity": "standard", "gate": "none" },
-    { "task": "3.17", "ticket": "CAI-6688", "noPr": null, "dependsOn": ["3.14"], "complexity": "standard", "gate": "none" }
+    { "task": "3.17", "ticket": "CAI-6688", "noPr": null, "dependsOn": ["3.14"], "complexity": "standard", "gate": "none" },
+    { "task": "3.18", "ticket": "CAI-6753", "noPr": null, "dependsOn": ["3.10"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

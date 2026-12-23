@@ -1823,9 +1823,11 @@ export class SpawnHandler {
       const closeOutcome = await this.closePaneWithTimeout(message.nodeId, createdPane, requester);
       const line = failure.code === "mcp-list-unavailable" || failure.code === "codex-version-mismatch" ? failure.message
         : withDispatchDetail(agentCliRefusalLine(failure.code, message.nodeId), dispatch);
-      return this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
+      const reply = this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
         ? line : `${line}. ${describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs)}`,
         dispatch, undefined, { action: "agent.start", close: closeOutcome });
+      // The code says nothing is left behind, so a pane that did not close never carries it.
+      return closeOutcome.kind === "closed" ? { ...reply, daemonCode: failure.code } : reply;
     }
     if (failure.code === "gateway_unreachable") {
       return await this.gatewayUnreachable(message, createdPane, requester, dispatch);

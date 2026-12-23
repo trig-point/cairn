@@ -136,6 +136,8 @@ export interface InstallContext {
   /** The checkout whose `.nvmrc` pins the Node version this install must run under. */
   readonly repositoryRoot: string;
   readonly checkStagedRelease?: boolean;
+  /** A member install calls this once its configuration is written and read back, however it ends afterwards. */
+  readonly onMemberConfigured?: () => void;
   readonly runningNodeVersion: string;
   readonly writeOperations?: ConfigWriteOperations;
   readonly host?: HostInstallOptions;
