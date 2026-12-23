@@ -6,8 +6,10 @@ export const PR_STATUS_MAX_AGE_MS = 5 * PR_STATUS_INTERVAL_MS;
 export const PR_STATUS_MAX_BACKOFF_MS = 1_200_000;
 export const PR_STATUS_MAX_FAILURES = 4;
 export const STATUS_POINTS_SHARE = 0.2;
-/** Repository map reads' share. With this and the status share spent, merge and keel reads still have the other 60 percent. */
+/** Repository map reads' share. */
 export const MAP_POINTS_SHARE = 0.2;
+/** The operator's single lookups. With this, the status and the map share spent, merge and keel reads still have the other 50 percent. */
+export const LOOKUP_POINTS_SHARE = 0.1;
 
 export function dueOnTick(tickAt: number, lastTickAt: number | undefined, interval: number): boolean {
   return lastTickAt === undefined || tickAt - lastTickAt >= interval;

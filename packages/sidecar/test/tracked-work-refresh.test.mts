@@ -521,6 +521,7 @@ function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partia
   const members: Linked[] = [];
   const linksAsked: string[][] = [];
   const quota = new LinearQuota(() => clock);
+  const diagnostics: unknown[] = [];
   const linkFailure: { reason?: string } = {};
   const membership = { fail: false, wait: undefined as Promise<void> | undefined };
   const linked: { current: KeelSource | null | undefined } = { current: options.linkedKeel ?? null };
@@ -555,7 +556,7 @@ function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partia
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule(() => clock.getTime());
-  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, onKeelSource: options.onKeelSource, ...options.status === undefined ? {} : { quota } });
+  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, onKeelSource: options.onKeelSource, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota } });
   const link = (id: string, prs: string[], completedAt = X, category: Linked["category"] = "completed", project = "project-1") => { members.push({ id, completedAt, category, prs, project }); };
   const addProject = (externalId: string) => { itemIds.push(register(store, projectRef("linear-work", externalId))); return itemIds.at(-1)!; };
   const poll = async (minutes: number) => {
@@ -590,7 +591,7 @@ function mergeSetup(options: { path?: string; intervalMs?: number; caps?: Partia
   const page = (shown = itemId) => buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: null }, evaluatedAt: clock.getTime(), mergeReader: true,
     items: [{ item: store.item(shown)!, evidence: loadItemEvidence(store, store.item(shown)!) }], neglectWindowMs: new Map(), claims: [],
     policyFor: () => ({ derive, staleAfterMs: null }) });
-  return { store, owners, states, failing, limited, unauthorized, calls, keel, link, addProject, poll, rows, state, page, refresher, itemId, wake, linkFailure, linked, pending: stepped.pending, holder: busy?.holder, members, linksAsked, tick, quota,
+  return { store, owners, states, failing, limited, unauthorized, calls, keel, link, addProject, poll, rows, state, page, refresher, itemId, wake, linkFailure, linked, pending: stepped.pending, holder: busy?.holder, members, linksAsked, tick, quota, diagnostics,
     membership, fireDue, delayReply: (ms: number) => { clock = new Date(clock.getTime() + ms); } };
 }
 const cairnPr = (number: number) => `trig-point/cairn#${number}`;
@@ -654,9 +655,11 @@ void test("the timer does not repeat a membership pass's immediate link read", a
   await run.poll(4.9);
   run.fireDue(5);
   await run.refresher.idle();
+  run.linkFailure.reason = "unreachable";
   run.fireDue(6);
   await run.refresher.idle();
   assert.deepEqual(run.linksAsked.flat(), ["older", "new", "older"]);
+  assert.ok(run.diagnostics.includes("Tracked work: open links of older: unreachable."));
   await run.refresher.stop();
 });
 
@@ -715,7 +718,7 @@ void test("started links and checks follow separate clocks and yield to completi
   run.fireDue(8);
   await run.refresher.idle();
   assert.equal(stored(status()).latest.readAt, new Date(NOW.getTime() + 8 * MINUTE + 100).toISOString(), "the next status tick sends despite prior start-time skew");
-  assert.equal(checks(), "pending", "the first failure arrived after its scheduled slot");
+  assert.equal(checks(), "failed", "the second ready failure, one tick later");
   run.quota.coolDown(600);
   run.fireDue(10);
   await run.refresher.idle();
@@ -787,7 +790,7 @@ void test("a delayed status callback leaves the next tick on schedule", async ()
   await run.refresher.stop();
 });
 
-void test("failure confirmation waits a full scheduled interval after the first reply", async () => {
+void test("a second ready failure one tick later confirms it, however late the first reply came", async () => {
   for (const delaySeconds of [0, 110, 120]) {
     const sent = Promise.withResolvers<void>();
     const reply = Promise.withResolvers<Response>();
@@ -811,10 +814,7 @@ void test("failure confirmation waits a full scheduled interval after the first 
       run.fireDue(4);
       await run.refresher.idle();
     }
-    assert.deepEqual([sends, checks()], [2, delaySeconds === 0 ? "failed" : "pending"], `first reply delayed ${delaySeconds} seconds`);
-    run.fireDue(6);
-    await run.refresher.idle();
-    assert.deepEqual([sends, checks()], [3, "failed"]);
+    assert.deepEqual([sends, checks()], [2, "failed"], `first reply delayed ${delaySeconds} seconds`);
     await run.refresher.stop();
   }
 });

@@ -45,10 +45,7 @@ export function confirmFailure(result: RefreshResult<"pr-status">, previous: Obs
   const recent = earlier !== null && Date.parse(readAt) - Date.parse(earlier.readAt) <= PR_STATUS_MAX_AGE_MS;
   // A ready PR can still report the failure from its draft run on the same commit.
   if (snapshot.draft || tickAt === undefined) return { ...result, snapshot: { ...snapshot, checks: "pending" } };
-  // Round up so a reply just before the next tick still gets a full interval.
-  const elapsedSlots = Math.ceil(Math.max(0, Date.parse(readAt) - tickAt) / PR_STATUS_INTERVAL_MS);
-  const firstFailureAt = (sameHead && recent ? earlier.snapshot.firstFailureAt : undefined)
-    ?? new Date(tickAt + elapsedSlots * PR_STATUS_INTERVAL_MS).toISOString();
+  const firstFailureAt = (sameHead && recent ? earlier.snapshot.firstFailureAt : undefined) ?? new Date(tickAt).toISOString();
   const checks = dueOnTick(tickAt, Date.parse(firstFailureAt), PR_STATUS_INTERVAL_MS) ? "failed" : "pending";
   return { ...result, snapshot: { ...snapshot, checks, firstFailureAt } };
 }

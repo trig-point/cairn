@@ -907,6 +907,7 @@ export class TrackedWorkRefresher {
         const result = reads.get(issue.externalId);
         if (result === undefined || (result.outcome === "failed" && OPEN_LINKS_REFUSALS.has(result.failure))) continue;
         this.#linkTicks.set(refKey(issue), tickAt);
+        if (result.outcome === "failed") this.#diagnostics(`Tracked work: open links of ${issue.externalId}: ${result.failure}.`);
         const begun = this.#begin(issue, { role: "open-links" }, startedAt, item.itemId);
         if (begun.kind === "begun") this.#commit(begun.ticket, result);
       }
