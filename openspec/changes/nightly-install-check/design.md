@@ -33,7 +33,7 @@ Sources read before writing this: the Nov 11 install rethink crucible, the Nov 1
 
 ## Where the runs live
 
-The private repository `trig-point/cairn-install-ops` holds the install workflows and runs the replica installs from public main. This repository keeps the drivers and the free hosted check, and no workflow here uses a self-hosted runner. Where this change names an install workflow file, read it in that repository.
+The private repository `trig-point/cairn-install-ops` holds the install workflows and runs the replica installs with this repository's scripts: from public main, or for a nightly slot from the commit of the build it installs, which must be on main. This repository keeps the drivers and the free hosted check, and no workflow here uses a self-hosted runner. Where this change names an install workflow file, read it in that repository.
 
 ## Risks / Trade-offs
 
