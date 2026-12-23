@@ -12,6 +12,7 @@ import type { TerminalFormProps } from "../src/features/spawn/components/Termina
 import type { FleetSnapshot, MachineFeed } from "../src/shared/fleet/model.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
+import { LAYOUT_VIEWPORTS } from "./support/layout-viewports.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 let formModule!: { TerminalForm: ComponentType<TerminalFormProps> };
@@ -392,12 +393,12 @@ declare global {
 
 /** The terminal's page over the real list transport, with the pane socket replaced by a recording one. */
 async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: true, actionCapabilities: ["pane.input"] },
-  { path = "/terminals/one", touch = false, paneless = false, viewport = { width: 390, height: 844 } }:
-    Readonly<{ path?: string; touch?: boolean; paneless?: boolean; viewport?: { width: number; height: number } }> = {}): Promise<Page> {
+  { path = "/terminals/one", touch = false, viewport = { width: 390, height: 844 } }:
+    Readonly<{ path?: string; touch?: boolean; viewport?: { width: number; height: number } }> = {}): Promise<Page> {
   const page = await browser.newPage({ hasTouch: touch, isMobile: touch, ...(touch ? { viewport } : {}) });
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ origin, feedFields, path, paneless, touch }) => {
+  await page.evaluate(async ({ origin, feedFields, path, touch }) => {
     const load = (path: string) => import(/* @vite-ignore */ `${origin}${path}`);
     const { createElement, createRoot, createPageStory, LeaseStateStore } = await load("/kill-confirmation-hook-harness.js") as Readonly<{
       LeaseStateStore: typeof import("../src/features/lease/index.ts").LeaseStateStore;
@@ -405,6 +406,7 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
       createRoot: typeof import("react-dom/client").createRoot;
       createPageStory: typeof import("../src/app/pages/storySupport.tsx").createPageStory;
     }>;
+    const { storySendTransport } = await load("/src/app/pages/storySupport.tsx") as typeof import("../src/app/pages/storySupport.tsx");
     const { createTerminalTransport } = await load("/src/features/transport/terminals.ts") as typeof import("../src/features/transport/terminals.ts");
     const { FixtureFleetSource, createFixtureSnapshot } = await load("/src/shared/fleet/fixtureSource.ts") as typeof import("../src/shared/fleet/fixtureSource.ts");
     const { TerminalProvider } = await load("/src/shared/fleet/terminals.ts") as typeof import("../src/shared/fleet/terminals.ts");
@@ -447,8 +449,7 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
     const source = path.startsWith("/terminals/") ? new FixtureFleetSource("allLive", fleetWith(feedFields)) : new FixtureFleetSource("allLive", {
       ...createFixtureSnapshot("allLive"),
       // Kill names the launch it ends, so the agent needs one.
-      agents: createFixtureSnapshot("allLive").agents.map(({ paneId, ...row }) =>
-        ({ ...row, ...(paneless ? {} : { paneId }), occurrenceId: `occurrence-${row.id}` }) as typeof row & { paneId: string }),
+      agents: createFixtureSnapshot("allLive").agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}` })),
     });
     window.terminalPage = {
       reconnect: () => { transport.disconnect(); transport.connect(); },
@@ -480,8 +481,16 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
     leases.receive({ type: "lease.granted", ...key, requestId: "claim-1", ownerId: "operator", epoch: 1, expiresAt: "2099-01-01T00:00:00.000Z" });
     createRoot(host).render(createElement(TerminalProvider, { value: transport.client }, createPageStory(path, "allLive", {
       fleetSource: source, leaseTransport: { store: leases, claimLease: () => false, releaseLease: () => false },
+      // An agent's keys leave through the send path, not the pane's socket.
+      sendTransport: { ...storySendTransport(), sendKeys: (...keys: unknown[]) => {
+        sent.push({ type: "agent.keys", requestId: "", keys });
+        return true;
+      }, sendInput: (...input: unknown[]) => {
+        sent.push({ type: "agent.paste", requestId: "", input });
+        return true;
+      } },
     })));
-  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, paneless, touch });
+  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, touch });
   // The page asks for the list once it has rendered; an answer before that is ignored.
   await page.waitForFunction(() => window.terminalPage.asked());
   return page;
@@ -501,7 +510,7 @@ async function answerAttach(page: Page, nth: number, text = "ready", width = 80,
   await emit(page, { type: "pane.attached", requestId: attach.requestId, operatorTerminalId: "one", sequence: 1 });
   await emit(page, { type: "pane.snapshot", requestId: attach.requestId, operatorTerminalId: "one", epoch: nth, sequence: 1,
     truncated: false, full: true, epochReason: "resubscribe", geometry: { width, height }, data: Buffer.from(text).toString("base64") });
-  await page.getByText(text).first().waitFor();
+  await page.getByText(text.split("\r\n").at(-1) as string).first().waitFor();
   return attach;
 }
 
@@ -905,13 +914,14 @@ void test("a touch screen wider than a phone fits above the keyboard, and fills 
     Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => 200 });
     window.visualViewport?.dispatchEvent(new Event("resize"));
   });
-  await page.waitForFunction(() => document.querySelector('[aria-label="Terminal"]')?.getBoundingClientRect().height === 200);
+  // The page ends at the keyboard's edge and keeps the header above it in sight.
+  await page.waitForFunction(() => document.querySelector('[aria-label="Terminal"]')?.getBoundingClientRect().bottom === 200);
   // A browser zoom leaves a fraction of a pixel between the two heights, which is no keyboard.
   await page.evaluate(() => {
     Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => window.innerHeight - 0.6 });
     window.visualViewport?.dispatchEvent(new Event("resize"));
   });
-  await page.waitForFunction(() => document.querySelector<HTMLElement>('[aria-label="Terminal"]')?.style.position === "");
+  await page.waitForFunction(() => document.querySelector<HTMLElement>('[aria-label="Terminal"]')?.style.height === "");
   await page.evaluate(() => {
     Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => window.innerHeight });
     window.visualViewport?.dispatchEvent(new Event("resize"));
@@ -936,8 +946,177 @@ void test("a touch screen has the key row, and the page fits above the on-screen
   await page.close();
 });
 
-void test("the kill dialog names no terminal for an agent without a pane, while another terminal is still opening", async () => {
-  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry", paneless: true });
+const KEY_BAR_LINES = `${Array.from({ length: 23 }, (_, row) => `row ${String(row)}`).join("\r\n")}\r\nlast-line`;
+
+/** What the page measures, for a failure to say where the bar and the last line stand. */
+const keyBarReading = (page: Page) => page.evaluate(() => {
+  const box = (element: Element | null | undefined) => {
+    const rect = element?.getBoundingClientRect();
+    return rect === undefined ? null : { top: rect.top, bottom: rect.bottom, height: rect.height };
+  };
+  const rows = [...document.querySelectorAll(".xterm-rows > div")];
+  const scroller = document.querySelector("[data-soft-keyboard] > div");
+  return {
+    window: window.innerHeight,
+    bar: box(document.querySelector("[data-terminal-key-row]")),
+    line: box(rows.findLast((row) => row.textContent?.includes("last-line"))),
+    row: box(rows[0])?.height,
+    cursor: box(document.querySelector(".xterm-helper-textarea")),
+    scroller: box(scroller),
+    scrollTop: scroller?.scrollTop,
+    pane: box(scroller?.firstElementChild),
+  };
+});
+
+/** Opens the keyboard over one page both ways, taps Enter under it, and closes it again. */
+async function assertKeyBarAboveKeyboard(path: string, screenName: string, covered = 420): Promise<void> {
+  const screen = LAYOUT_VIEWPORTS.find((candidate) => candidate.name === screenName);
+  assert.ok(screen !== undefined, screenName);
+  const { width, height } = screen;
+  const page = await mountTerminalPage(undefined, { path, touch: true, viewport: { width, height } });
+  const agent = path !== "/terminals/one";
+  if (agent) {
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
+    await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
+      epochReason: "resubscribe", geometry, data: Buffer.from(KEY_BAR_LINES).toString("base64") });
+    await page.getByText("last-line").first().waitFor();
+  } else {
+    await page.evaluate((row) => window.terminalPage.list(row), ROW);
+    await answerAttach(page, 1, KEY_BAR_LINES, 40, 24);
+  }
+  await page.locator(".xterm-helper-textarea").focus();
+  // An agent takes no blank paste; the first return below would be counted after it.
+  if (agent) {
+    await paste(page, " \n");
+    await page.locator('[data-terminal-key="enter"]').tap();
+    await nthSent(page, "agent.keys", 1);
+    assert.equal((await sentOf(page, "agent.paste")).length, 0);
+  }
+  // The shell's own bottom strip stands under the page on the wider screen.
+  const rest = await page.locator("[data-terminal-key-row]").evaluate((bar) => bar.getBoundingClientRect().bottom);
+  const visible = height - covered;
+  const barBottom = (at: number) => page.waitForFunction((edge) => Math.abs(
+    (document.querySelector("[data-terminal-key-row]")?.getBoundingClientRect().bottom ?? 0) - edge) <= 1, at);
+  const openAndClose = async (kind: "visual viewport" | "window"): Promise<void> => {
+    const where = `${path} ${screenName}, ${kind} shrinks`;
+    const shrink = async (to: number) => {
+      if (kind === "window") await page.setViewportSize({ width, height: to });
+      else await page.evaluate((shown) => {
+        Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => shown });
+        window.visualViewport?.dispatchEvent(new Event("resize"));
+      }, to);
+    };
+    const resizes = (await sentOf(page, "pane.resize")).length;
+    const returns = () => page.evaluate(() => window.terminalPage.sent.filter((message) => JSON.stringify(message).includes('"\\r"')).length);
+    const sentReturns = await returns();
+    const paneHeight = () => page.evaluate(() => document.querySelector("[data-soft-keyboard] > * > *")?.getBoundingClientRect().height ?? 0);
+    const heldFrom = await paneHeight();
+    await shrink(visible);
+    try {
+      await barBottom(visible);
+      await page.waitForFunction(() => {
+        const bar = document.querySelector("[data-terminal-key-row]")?.getBoundingClientRect();
+        const line = [...document.querySelectorAll(".xterm-rows > div")].findLast((row) => row.textContent?.includes("last-line"))
+          ?.getBoundingClientRect();
+        return bar !== undefined && line !== undefined && line.bottom <= bar.top + 1 && line.top >= 0;
+      });
+    } catch (error) {
+      throw new Error(`${where}: ${JSON.stringify(await keyBarReading(page))}`, { cause: error });
+    }
+    const enter = page.locator('[data-terminal-key="enter"]');
+    const box = await enter.boundingBox();
+    assert.ok(box !== null && box.x >= 0 && box.x + box.width <= width && box.y + box.height <= visible + 1, where);
+    await enter.tap();
+    await page.waitForFunction((count) => window.terminalPage.sent
+      .filter((message) => JSON.stringify(message).includes('"\\r"')).length === count, sentReturns + 1);
+    assert.equal(await page.locator(".xterm-helper-textarea").evaluate((field) => field === document.activeElement), true, where);
+    assert.equal((await sentOf(page, "pane.resize")).length, resizes, where);
+    await shrink(height);
+    await barBottom(rest);
+    // The bar can be back a frame before the box is, and a keyboard opening in that frame holds the short box.
+    await page.waitForFunction((full) => Math.abs(
+      (document.querySelector("[data-soft-keyboard] > * > *")?.getBoundingClientRect().height ?? 0) - full) <= 1, heldFrom);
+  };
+  await openAndClose("visual viewport");
+  await openAndClose("window");
+  await page.close();
+}
+
+void test("the key bar stays above an open keyboard, on both pages and both Fold screens", async () => {
+  await assertKeyBarAboveKeyboard("/terminals/one", "phone-412x915");
+  await assertKeyBarAboveKeyboard("/agents/session-invoice-retry", "phone-412x915");
+  await assertKeyBarAboveKeyboard("/terminals/one", "inner-portrait-984x1092");
+  await assertKeyBarAboveKeyboard("/agents/session-invoice-retry", "inner-portrait-984x1092");
+  // Too little room for the header, terminal and composer together, so the agent page itself overflows.
+  await assertKeyBarAboveKeyboard("/agents/session-invoice-retry", "phone-412x915", 700);
+});
+
+/** The text each send carried, in order, over either page's send path. */
+const textSent = (page: Page) => page.evaluate(() => window.terminalPage.sent.flatMap((message) => {
+  if (message.type === "terminal.keys") return [message.data as string];
+  return message.type === "agent.keys"
+    ? [(message.keys as unknown[]).find((part) => ["ls", "pwd", "x", "\r", "\u0003", "\u001b[1;5D"].includes(part as string)) as string]
+    : [];
+}));
+
+/** Composes text the way a phone keyboard does, then taps keys of the bar while it is still open. */
+async function assertKeyFollowsComposedText(path: string): Promise<void> {
+  const page = await mountTerminalPage(undefined, { path, touch: true });
+  if (path === "/terminals/one") {
+    await page.evaluate((row) => window.terminalPage.list(row), ROW);
+    await answerAttach(page, 1);
+  } else {
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
+    await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
+      epochReason: "resubscribe", geometry, data: Buffer.from("ready").toString("base64") });
+    await page.getByText("ready").first().waitFor();
+  }
+  const field = page.locator(".xterm-helper-textarea");
+  await field.focus();
+  const keyboard = await page.context().newCDPSession(page);
+  const compose = (text: string) => keyboard.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+  const tap = (key: string) => page.locator(`[data-terminal-key="${key}"]`).tap();
+  await compose("ls");
+  await tap("enter");
+  // An insert with no key events, as some keyboards send after a space or a suggestion.
+  await keyboard.send("Input.insertText", { text: "x" });
+  await compose("pwd");
+  await tap("enter");
+  await tap("enter");
+  await compose("ls");
+  await tap("ctrl");
+  await tap("left");
+  await tap("ctrl");
+  await compose("c");
+  await tap("enter");
+  const expected = ["ls", "\r", "x", "pwd", "\r", "\r", "ls", "\u001b[1;5D", "\u0003", "\r"];
+  await page.waitForFunction(() => JSON.stringify(window.terminalPage.sent).split('"\\r"').length > 4);
+  assert.deepEqual(await textSent(page), expected, path);
+  // A field that is not focused is not blurred, so its composition ends later, by itself.
+  await field.evaluate((textarea: HTMLTextAreaElement) => {
+    textarea.blur();
+    textarea.dispatchEvent(new CompositionEvent("compositionstart"));
+    textarea.value += "pwd";
+  });
+  await tap("enter");
+  await field.evaluate((textarea) => textarea.dispatchEvent(new CompositionEvent("compositionend")));
+  await tap("enter");
+  await page.waitForFunction(() => JSON.stringify(window.terminalPage.sent).split('"\\r"').length > 6);
+  assert.deepEqual(await textSent(page), [...expected, "pwd", "\r", "\r"], path);
+  await field.focus();
+  assert.equal(await field.evaluate((textarea) => textarea === document.activeElement), true, path);
+  await page.close();
+}
+
+void test("a key of the bar follows the text a phone keyboard is still composing, which goes out once", async () => {
+  await assertKeyFollowsComposedText("/terminals/one");
+  await assertKeyFollowsComposedText("/agents/session-invoice-retry");
+});
+
+void test("the kill dialog names no terminal while the only other terminal is still opening", async () => {
+  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry" });
   const { paneId, terminalId, ...opening } = { ...ROW, nodeId: "orbit", state: "pending" };
   assert.ok(paneId !== undefined && terminalId !== undefined);
   await page.evaluate((row) => window.terminalPage.list(row), opening);

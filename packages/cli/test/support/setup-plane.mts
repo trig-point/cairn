@@ -4,7 +4,7 @@ import { WebSocketServer, type WebSocket as FakeSocket } from "ws";
 import { isValidAgentName, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type AgentFeedStatusMessage, type AgentSpawnReleaseMessage, type AgentSpawnStuckListMessage, type AgentStateMessage, type ClientMessage, type ServerMessage, type TranscriptPageMessage, type AgentGoneMessage, type OperatorAskRequestMessage, type OperatorRulingRequestMessage } from "@cairn/contract";
 
 import type { DirectorInboxRequestMessage } from "@cairn/contract";
-import type { PlaneEndpoint } from "../../src/setup-plane-client.ts";
+import type { PlaneEndpoint } from "@cairn/host-service/plane-client";
 
 const REMOTE_NODE = "linux-member";
 export { REMOTE_NODE };

@@ -81,6 +81,12 @@
   color: var(--color-ink-2);
 }
 
+/* On its own line under the row, since the text can be long. */
+.tw-waits {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
 .tw-section p,
 .tw-fold > p {
   margin: 0;

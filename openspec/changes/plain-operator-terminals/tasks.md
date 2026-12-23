@@ -55,12 +55,14 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
   Waits for its trigger: duplicate terminals show up in the Terminals list.
 - [ ] 3.12 CAI-6614 On a phone, a finger swipe in a terminal scrolls back through older output, on the agent page too
   Tests: a swipe down asks for older rows once and scrolls; a tap asks for none; a swipe on a plain terminal's page does the same; the wheel keeps its behavior.
-- [ ] 3.13 CAI-6636 Run on an ask's card waits for a shell that is still starting, instead of ending as "The shell was busy"
+- [x] 3.13 CAI-6636 Run on an ask's card waits for a shell that is still starting, instead of ending as "The shell was busy"
   Tests: a shell that turns busy once while it starts still gets the command, once; a shell that stays busy is refused as today.
-- [ ] 3.14 CAI-6640 On a phone, the key bar has Enter and sits directly above the open keyboard, on the agent page too
+- [x] 3.14 CAI-6640 On a phone, the key bar has Enter and sits directly above the open keyboard, on the agent page too
   Tests: Enter sends a return on both pages; the bar and the last line stay above the keyboard when the page shrinks with it and when it does not; the rail and header stay reachable on a wide touch screen.
 - [ ] 3.15 CAI-6651 Text typed or pasted just before the operator leaves a page is delivered or named as lost
   Waits for its trigger: one report by the operator, or one seen case, of text that never arrived. The sidecar skips input that still waits when the browser's connection closes, on the agent page too.
+- [ ] 3.16 CAI-6682 The terminal's page and an ask's card can share one terminal panel, with no change to the page
+  Tests: none new; the existing cases of the terminal page prove the move.
 
 ## Keel
 
@@ -87,12 +89,13 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
     { "task": "3.7", "ticket": "CAI-6545", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.8", "ticket": "CAI-6546", "noPr": null, "dependsOn": ["3.5"], "complexity": "judgment", "gate": "none" },
     { "task": "3.9", "ticket": "CAI-6597", "noPr": null, "dependsOn": ["3.5", "3.7", "3.8"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.10", "ticket": "CAI-6598", "noPr": null, "dependsOn": ["3.2", "3.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.10", "ticket": "CAI-6598", "noPr": null, "dependsOn": ["3.2", "3.6", "3.12", "3.16"], "complexity": "judgment", "gate": "none" },
     { "task": "3.11", "ticket": "CAI-6533", "noPr": null, "dependsOn": ["3.3"], "complexity": "standard", "gate": "none" },
     { "task": "3.12", "ticket": "CAI-6614", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
     { "task": "3.13", "ticket": "CAI-6636", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "none" },
     { "task": "3.14", "ticket": "CAI-6640", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
-    { "task": "3.15", "ticket": "CAI-6651", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" }
+    { "task": "3.15", "ticket": "CAI-6651", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
+    { "task": "3.16", "ticket": "CAI-6682", "noPr": null, "dependsOn": ["3.12"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

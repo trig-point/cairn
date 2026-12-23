@@ -546,8 +546,8 @@ void test("session.keys translates terminal controls to daemon key names and ski
   const observer = new FailingObserver();
   const handler = createHandler(registry, port, observer);
   const epoch = claimLease(registry);
-  const inputs = ["\r", "\t", " ", "\x03", "\x1b", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D"];
-  const daemonKeys = ["enter", "tab", "space", "ctrl+c", "escape", "up", "down", "right", "left"];
+  const inputs = ["\r", "\t", " ", "\x03", "\x1b", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x04", "\x0c", "\x12", "\x15"];
+  const daemonKeys = ["enter", "tab", "space", "ctrl+c", "escape", "up", "down", "right", "left", "ctrl+d", "ctrl+l", "ctrl+r", "ctrl+u"];
 
   const responses = await Promise.all(
     inputs.map((input, inputIndex) => deliverKeys(

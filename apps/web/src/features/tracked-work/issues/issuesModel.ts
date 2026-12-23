@@ -34,7 +34,7 @@ function laneView(fleetAgents: readonly FleetAgent[] | null, lane: Lane): LaneVi
 }
 
 /** A row's keel cell; "none" when the project has no keel. */
-export type KeelCell = { readonly kind: "task"; readonly task: string; readonly warning?: MapTaskWarning } | { readonly kind: "outside" } | { readonly kind: "none" };
+export type KeelCell = { readonly kind: "task"; readonly task: string; readonly warning?: MapTaskWarning; readonly waitsFor?: string } | { readonly kind: "outside" } | { readonly kind: "none" };
 
 export const UNKEELED_LABEL = "Unkeeled";
 
@@ -75,6 +75,7 @@ interface Joins {
   readonly tasks: ReadonlyMap<string, string> | null;
   readonly taskTitles: ReadonlyMap<string, string>;
   readonly taskWarnings: ReadonlyMap<string, MapTaskWarning>;
+  readonly taskWaits: ReadonlyMap<string, string>;
   readonly asks: ProjectDetail["asks"];
   readonly pullRequests: ProjectDetail["pullRequests"];
   readonly assignments: readonly Assignment[];
@@ -88,6 +89,7 @@ function joins(detail: ProjectDetail, fleetAgents: readonly FleetAgent[] | null)
     tasks: keel === null ? null : new Map(detail.taskMapping.map((entry) => [refKey(entry.issueRef), entry.task])),
     taskTitles: new Map((keel?.tasks ?? []).map((task) => [task.task, task.title])),
     taskWarnings: new Map((keel?.tasks ?? []).flatMap((task) => (task.warning === undefined ? [] : [[task.task, task.warning] as const]))),
+    taskWaits: new Map((keel?.tasks ?? []).flatMap((task) => (task.waitsFor === undefined ? [] : [[task.task, task.waitsFor] as const]))),
     asks: detail.asks,
     pullRequests: detail.pullRequests,
     assignments: detail.assignments,
@@ -98,7 +100,8 @@ function joins(detail: ProjectDetail, fleetAgents: readonly FleetAgent[] | null)
 function keelCell(joined: Joins, task: string | null, issueRef: ExternalRef | null): KeelCell {
   const taskCell = (number: string): KeelCell => {
     const warning = joined.taskWarnings.get(number);
-    return warning === undefined ? { kind: "task", task: number } : { kind: "task", task: number, warning };
+    const waitsFor = joined.taskWaits.get(number);
+    return { kind: "task", task: number, ...(warning === undefined ? {} : { warning }), ...(waitsFor === undefined ? {} : { waitsFor }) };
   };
   if (task !== null) return taskCell(task);
   if (joined.tasks === null) return { kind: "none" };

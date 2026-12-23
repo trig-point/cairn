@@ -4,7 +4,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 1. **Finish the Gemini balancer:** 4.19, 4.21, 4.22.
 2. **Antigravity starts on each machine's own login:** 6.3, 6.4, 6.5. First check on a real lane what already works, then build only what is missing.
-3. **Subscription accounts in Settings:** the codex-lb reader (`provider-account-usage` 2.3 and its two prerequisites), then 7.1, 7.2, 7.4, 7.3 and 7.5.
+3. **Subscription accounts in Settings:** the codex-lb reader (7.18), then 7.1, 7.2, 7.4, 7.3 and 7.5.
 4. **The gateway's local ports and machine defaults:** 4.28, 4.29, 4.33.
 5. **Other OpenAI-compatible endpoints:** 9.1 and 9.2.
 
@@ -248,7 +248,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 7.1 List the balancers' accounts in Providers (CAI-5010, rescoped)
 
-  Starts after 4.22 and after the codex-lb reader in another plan (`provider-account-usage` 2.3, CAI-4532). CAI-5010 also turns that reader's answer into account readings, which is 2.4 there. Reuse CAI-4482's safe usage projection, the TeamClaude status read and codex-lb's account API. Show aliased accounts, plan, sign-in state and available usage on the existing Claude and Codex rows. Preserve the versioned usage read. Tests: signed out without quota, masked or email-shaped alias, unknown response and authorized host-only read. Operator check: compare account rows with both balancers on the gateway host. Properties: only safe display data crosses the gateway account read.
+  Starts after 4.22 and 7.18, which delivers the codex-lb reader and its account readings in wire version 1. This task adds the sign-in state, wire version 2 and the page. Reuse CAI-4482's safe usage projection, the TeamClaude status read and codex-lb's account API. Show aliased accounts, plan, sign-in state and available usage on the existing Claude and Codex rows. Preserve the versioned usage read. Tests: signed out without quota, masked or email-shaped alias, unknown response and authorized host-only read. Operator check: compare account rows with both balancers on the gateway host. Properties: only safe display data crosses the gateway account read.
 
 - [ ] 7.2 Manage codex-lb accounts from Settings (CAI-5012, rescoped)
 
@@ -310,21 +310,25 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Task 5.2 there.
 
-- [ ] 7.17 agent-config: a read-only Viewer for codex-lb on the gateway machine (CAI-4530)
+- [x] 7.17 agent-config: a read-only login for codex-lb on the gateway machine (CAI-4530)
 
-  Task 2.5 of `provider-account-usage`.
+  Task 2.5 of `provider-account-usage`. Merged as agent-config #693: codex-lb's guest login with a password, in place of a second user with the role Viewer.
 
-- [ ] 7.18 The connector reads the codex-lb accounts as that Viewer (CAI-4532)
+- [ ] 7.18 The connector reads the Codex accounts from codex-lb with the guest login, and the Usage page shows them (CAI-4532)
 
-  Task 2.3 of `provider-account-usage`. Starts after 7.17 and 7.19.
+  Tasks 2.3 and 2.4 of `provider-account-usage`, in one PR.
 
-- [ ] 7.19 The connector reads the Viewer's credential only from a file that its owner alone can read (CAI-4531)
+- [x] 7.19 OPS (no PR): The guest password file is read by the existing private-file reader (CAI-4531)
 
-  Task 2.6 of `provider-account-usage`; the ticket is in the project "Security: secrets and agent access". Starts after 7.17, which fixes the format of that file.
+  Closed without code: `readPrivateClientKey` already refuses links, other owners and wider access.
 
 - [ ] 7.20 Later: keep the sign-in helper's rights away from lanes and review seats (CAI-4375)
 
   Task 4.2 of `fleet-agent-cli-sign-in`; the ticket is in the same security project. Starts after 7.10 and 7.11.
+
+- [ ] 7.21 Later: the Usage page keeps the other provider's accounts when one provider's reading reaches its cutoff (CAI-6673)
+
+  Waits until somebody sees the page go blank for a moment, or until 7.1 changes the usage snapshot.
 
 ## 9. Other OpenAI-compatible endpoints
 
@@ -445,9 +449,10 @@ Their numbers are not used again.
     { "task": "7.15", "ticket": "CAI-4379", "noPr": null, "dependsOn": ["7.12", "7.13", "7.14"], "complexity": "judgment", "gate": "none" },
     { "task": "7.16", "ticket": "CAI-4380", "noPr": null, "dependsOn": ["7.15"], "complexity": "judgment", "gate": "none" },
     { "task": "7.17", "ticket": "CAI-4530", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "7.18", "ticket": "CAI-4532", "noPr": null, "dependsOn": ["7.17", "7.19"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.19", "ticket": "CAI-4531", "noPr": null, "dependsOn": ["7.17"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.18", "ticket": "CAI-4532", "noPr": null, "dependsOn": ["7.17"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.19", "ticket": "CAI-4531", "noPr": "OPS", "dependsOn": ["7.17"], "complexity": "judgment", "gate": "none" },
     { "task": "7.20", "ticket": "CAI-4375", "noPr": null, "dependsOn": ["7.10", "7.11"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.21", "ticket": "CAI-6673", "noPr": null, "dependsOn": ["10.2"], "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },

@@ -21,11 +21,20 @@ export interface RailRowMenuItem {
   readonly disabled?: boolean;
   /** Why the item is disabled, shown on hover. */
   readonly title?: string;
+  /** Marks the current choice among a submenu's items. */
+  readonly checked?: boolean;
+}
+
+export interface RailRowSubmenu {
+  readonly label: string;
+  readonly items: readonly RailRowMenuItem[];
+  readonly disabled?: boolean;
+  readonly title?: string;
 }
 
 export interface RailRowMenuProps {
   readonly items: readonly RailRowMenuItem[];
-  readonly submenu?: Readonly<{ label: string; item: RailRowMenuItem }>;
+  readonly submenus?: readonly RailRowSubmenu[];
   /** The rail row itself; it must accept a ref and event handlers, as the row button does. */
   readonly children: React.JSX.Element;
 }
@@ -52,7 +61,7 @@ function openRowMenuFrom(menuButton: HTMLButtonElement): void {
  * The right-click menu on a fleet rail row. Rename is one item; other row actions join the list.
  * On a touch screen a long-press opens it, and a menu button beside the row opens it on tap.
  */
-export function RailRowMenu({ items, submenu, children }: RailRowMenuProps): React.JSX.Element {
+export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps): React.JSX.Element {
   const itemChosen = useRef(false);
   const openedFromButton = useRef<HTMLButtonElement | null>(null);
   const coarsePointer = useCoarsePointer();
@@ -63,11 +72,13 @@ export function RailRowMenu({ items, submenu, children }: RailRowMenuProps): Rea
       className="rail-row-menu__item"
       disabled={item.disabled === true}
       title={item.title}
+      aria-current={item.checked === true ? "true" : undefined}
       onSelect={() => {
         itemChosen.current = true;
         item.onSelect();
       }}
     >
+      {item.checked === true ? <span aria-hidden="true">✓ </span> : null}
       {item.label}
     </ContextMenuItem>
   );
@@ -108,18 +119,18 @@ export function RailRowMenu({ items, submenu, children }: RailRowMenuProps): Rea
         }}
       >
         {items.map(renderItem)}
-        {submenu === undefined ? null : (
-          <ContextMenuSub>
-            <ContextMenuSubTrigger className="rail-row-menu__item">
+        {submenus.map((submenu) => (
+          <ContextMenuSub key={submenu.label}>
+            <ContextMenuSubTrigger className="rail-row-menu__item" disabled={submenu.disabled === true} title={submenu.title}>
               {submenu.label} <span aria-hidden="true">›</span>
             </ContextMenuSubTrigger>
             <ContextMenuPortal>
               <ContextMenuSubContent className="rail-row-menu">
-                {renderItem(submenu.item)}
+                {submenu.items.map(renderItem)}
               </ContextMenuSubContent>
             </ContextMenuPortal>
           </ContextMenuSub>
-        )}
+        ))}
       </ContextMenuContent>
     </ContextMenu>
   );

@@ -53,16 +53,16 @@ function world({ parentListed = true, parentRole = "orchestrator", settleNotices
     const cancel = timersFire ? clock.timer(() => { end(); callback(); }, delay) : () => undefined;
     return () => { end(); cancel(); };
   };
-  const sent: { text: string; receipts: NoticeReceipts | undefined }[] = [];
+  const sent: { text: string; to: string; receipts: NoticeReceipts | undefined }[] = [];
   let attempts: ReportAttemptListener | undefined;
   const subscribe = (): LaneFinishedNotices => new LaneFinishedNotices({
     feed: consumer, now: () => new Date(Date.parse(START) + clock.nowMs), timer,
     reports: {
       onReportAttempts: (listener) => { attempts = listener; return () => { attempts = undefined; }; },
       submitNotice: (target, text, receipts) => {
-        assert.equal(target.sessionId, PARENT.sessionId);
-        sent.push({ text, receipts });
-        if (settleNotices) { receipts?.written(); receipts?.settled(true); }
+        assert.match(target.sessionId, /^session-orch/u);
+        sent.push({ text, to: target.sessionId, receipts });
+        if (settleNotices) { receipts?.written(); receipts?.settled("written"); }
       },
     },
   });
@@ -523,7 +523,7 @@ void test("a notice receipt after close, a prune, a written report or a new pare
           live.parentSource.emit(agentList([orchestrator, rawAgent("orch-2", { role: "orchestrator" })]));
           live.list(turn(3), { parent_name: "agent-orch-2" });
         }
-        if (receipt === "written") live.sent[0]?.receipts?.written(); else live.sent[0]?.receipts?.settled(false);
+        if (receipt === "written") live.sent[0]?.receipts?.written(); else live.sent[0]?.receipts?.settled("not-written");
         assert.deepEqual([live.armedTimers(), live.sent.length], [0, 1], `${end} ${receipt}`);
       } finally { live.close(); }
     }
@@ -546,9 +546,9 @@ void test("a notice still pending or refused in the queue starts no window", () 
   try {
     live.list(turn(1)); live.list(busy); live.list(turn(2)); live.list(busy); live.list(turn(3));
     assert.equal(live.sent.length, 1);
-    live.sent[0]?.receipts?.settled(false);
+    live.sent[0]?.receipts?.settled("not-written");
     assert.equal(live.sent.length, 2);
-    live.sent[1]?.receipts?.settled(false);
+    live.sent[1]?.receipts?.settled("not-written");
     live.list(busy); live.list(turn(4));
     assert.equal(live.sent.length, 3);
   } finally { live.close(); }
@@ -883,4 +883,116 @@ void test("a recovered finish keeps its restart wording when the lane has report
     live.settle(live.report(reportSender, { nodeId: PARENT_NODE, sessionId: "session-other", occurrenceId: "" }), "written");
     live.list(turn(105));
   }), [`${RECOVERED} Its last report arrived at 7:20 AM ET.`]);
+});
+
+const second = (seconds: number): string => new Date(Date.parse(START) + seconds * 1_000).toISOString();
+const blockedAt = (seconds: number): Step => ({ agent_status: "blocked", state_change_seq: 1, at: second(seconds) });
+const workingAt = (seconds: number): Step => ({ ...busy, at: second(seconds) });
+const PROMPT = "Automated notice: lane agent-lane on lane-machine was waiting at a prompt at 7:20 AM ET. Read its screen.";
+
+void test("a lane blocked for 3 seconds gives its parent one notice, and the next list gives no second one", () => {
+  const live = world();
+  try {
+    live.list(blockedAt(0)); live.list(blockedAt(2));
+    assert.deepEqual(live.texts(), []);
+    live.list(blockedAt(3)); live.list(blockedAt(5));
+    assert.deepEqual(live.texts(), [PROMPT]);
+  } finally { live.close(); }
+});
+
+void test("a lane that worked and is blocked again gives a second prompt notice, also when only the subscription showed the working", () => {
+  for (const seen of ["list", "subscription"] as const) {
+    const live = world();
+    try {
+      live.list(blockedAt(0)); live.list(blockedAt(3));
+      if (seen === "list") live.list(workingAt(4)); else live.statusEvent("working");
+      live.list(blockedAt(5)); live.list(blockedAt(7));
+      assert.equal(live.sent.length, 1, seen);
+      live.list(blockedAt(8));
+      assert.equal(live.sent.length, 2, seen);
+    } finally { live.close(); }
+  }
+});
+
+void test("a blocked lane without a session gives no prompt notice", () => {
+  const live = world();
+  try {
+    for (const seconds of [0, 3, 6]) live.list(blockedAt(seconds), { agent_session: null });
+    assert.deepEqual(live.texts(), []);
+  } finally { live.close(); }
+});
+
+void test("a prompt answered within 3 seconds gives no notice", () => {
+  const live = world();
+  try {
+    live.list(blockedAt(0)); live.list(workingAt(2)); live.list(blockedAt(4)); live.list(blockedAt(6));
+    assert.deepEqual(live.texts(), []);
+  } finally { live.close(); }
+});
+
+void test("a prompt notice neither uses nor is held by the 10-minute limit", () => {
+  const live = world();
+  try {
+    live.list(blockedAt(0)); live.list(blockedAt(3)); live.list(turn(2, second(4)));
+    assert.equal(live.sent.length, 2, "the finished notice still goes out after a prompt notice");
+    live.list(workingAt(5)); live.list(blockedAt(6)); live.list(blockedAt(9));
+    assert.equal(live.sent.length, 3, "a prompt inside the finished notice's window still goes out");
+  } finally { live.close(); }
+});
+
+void test("a refused prompt notice is tried again after 30 seconds, and an uncertain one is not", () => {
+  for (const [outcome, total] of [["not-written", 2], ["possibly-written", 1], ["written", 1]] as const) {
+    const live = world({ settleNotices: false });
+    try {
+      live.list(blockedAt(0)); live.list(blockedAt(3));
+      live.sent[0]?.receipts?.settled(outcome);
+      live.list(blockedAt(32));
+      assert.equal(live.sent.length, 1, outcome);
+      live.list(blockedAt(33));
+      assert.equal(live.sent.length, total, outcome);
+    } finally { live.close(); }
+  }
+});
+
+void test("a late refusal of an old block's notice does not send the new block's notice again", () => {
+  const live = world({ settleNotices: false });
+  try {
+    live.list(blockedAt(0)); live.list(blockedAt(3)); live.list(workingAt(4));
+    live.list(blockedAt(5)); live.list(blockedAt(8));
+    live.sent[0]?.receipts?.settled("not-written");
+    live.list(blockedAt(60));
+    assert.equal(live.sent.length, 2);
+  } finally { live.close(); }
+});
+
+void test("a blocked lane's new parent is told", () => {
+  const live = world();
+  try {
+    live.list(blockedAt(0)); live.list(blockedAt(3));
+    live.parentSource.emit(agentList([orchestrator, rawAgent("orch-2", { role: "orchestrator" })]));
+    live.list(blockedAt(4), { parent_name: "agent-orch-2" }); live.list(blockedAt(5), { parent_name: "agent-orch-2" });
+    assert.deepEqual(live.sent.map(({ to }) => to), ["session-orch", "session-orch-2"]);
+  } finally { live.close(); }
+});
+
+void test("a prompt still open after its machine reconnects sends no second notice", () => {
+  const live = world();
+  try {
+    live.list(blockedAt(0)); live.list(blockedAt(3));
+    live.laneSource.close("feed lost"); live.laneSource.open(2);
+    live.list(blockedAt(10)); live.list(blockedAt(20));
+    assert.equal(live.sent.length, 1);
+  } finally { live.close(); }
+});
+
+void test("a lane seen idle or done between two prompts is told about the second one", () => {
+  for (const status of ["idle", "done"] as const) {
+    const live = world();
+    try {
+      live.list(blockedAt(0)); live.list(blockedAt(3));
+      live.list({ agent_status: status, state_change_seq: 2, at: second(4) });
+      live.list(blockedAt(5)); live.list(blockedAt(8));
+      assert.equal(live.texts().filter(sent => sent === PROMPT).length, 2, status);
+    } finally { live.close(); }
+  }
 });

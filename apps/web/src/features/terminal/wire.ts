@@ -31,7 +31,7 @@ const INPUT_REQUEST = "terminal-keys";
 export function createTerminalWire(
   id: string,
   onStop: (code: ErrorMessage["code"], message: string) => void,
-  /** The words to show about typed text, or undefined once more is typed. */
+  /** The words to show about typed text, or undefined once Enter or Ctrl+C clears them. */
   onInput: (problem: string | undefined) => void,
 ): PaneWire {
   let attach: string | undefined;

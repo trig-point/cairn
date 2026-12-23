@@ -47,8 +47,9 @@ The composer under the terminal or chat sends a prompt to the agent.
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
 - On a touch screen, Terminal view adds a row of keys under the composer: `Esc`, `Tab`, `Ctrl`
-  (sticky), the arrow keys and `^C`, plus `⇧Tab` and a few shortcuts for Claude Code and Codex.
-  Swipe the row sideways to see them all.
+  (sticky), the arrow keys, `^C`, `^D`, `^U`, `^L`, `^R` and `Enter`, plus `⇧Tab` and a few
+  shortcuts for Claude Code and Codex. Swipe the row sideways to see them all; `Enter` stays put.
+  The row sits above the phone's keyboard while it is open.
 
 ## Operator asks and answers
 
@@ -150,10 +151,13 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
   are limited.
 - The header says how many lanes are free (`3 lanes free`, `No lanes free`, `Free lanes unknown`).
 - Tasks with no dependency links sit in a **Not linked to other tasks** list.
+- A task can wait for something that is not a ticket. Add `"waitsFor": "three green nights"` to its
+  row in the keel block (one line, up to 200 characters). It stays **Waiting** and reads
+  `Waits for: three green nights` until you remove the field.
 
 `cairn keel check <tasks.md | ->` checks a keel block before you rely on the map. It prints
-`Valid: N tasks, M ready`, with a count of unknown ticket states when present. It exits non-zero
-with the problem if the block is invalid (`packages/cli/src/keel-command.ts`).
+`Valid: N tasks, M ready`, with a count of unknown ticket states when present. A task with
+`waitsFor` is not counted as ready. It exits non-zero with the problem if the block is invalid (`packages/cli/src/keel-command.ts`).
 
 ## Checking a repository's map
 

@@ -709,6 +709,7 @@ function TerminalPaneMountedSurface(): React.JSX.Element {
           droppedOutput: terminalPane.droppedOutput,
           paneContent: terminalPane.paneContent,
           protocolError: terminalPane.protocolError,
+          keyRow: terminalPane.keyRow,
         },
       })}
     />

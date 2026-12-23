@@ -22,6 +22,8 @@ export type TaskDetail = Readonly<{
   section: string | null;
   wave: string | null;
   state: string;
+  /** The outside event a keel task waits for. */
+  waitsFor: string | null;
   complexity: string | null;
   lane: string;
   prerequisites: readonly string[] | null;
@@ -88,6 +90,7 @@ function keelTaskDetail(detail: ProjectDetail, taskNumber: string, lanesSetUp: b
     section: section ? `${section.section}. ${section.title}` : String(task.section),
     wave: String(task.wave),
     state: spoken(task.state),
+    waitsFor: task.waitsFor ?? null,
     complexity: task.complexity,
     lane: laneText(detail, issueRef, task.task, lanesSetUp),
     prerequisites: task.dependsOn,
@@ -112,6 +115,7 @@ export function taskDetail(detail: ProjectDetail, request: TaskOpenRequest, lane
     section: null,
     wave: null,
     state: ticket.workflowStateName,
+    waitsFor: null,
     complexity: null,
     lane: laneText(detail, ticket.issueRef, null, lanesSetUp),
     prerequisites: null,
