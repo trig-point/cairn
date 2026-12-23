@@ -45,9 +45,6 @@ export async function readSavedSetupAnswers(environment: ConfigEnvironment, plat
   try { return parseSetupAnswers(await readSetupDocument(resolveSetupAnswersPath(environment), platform), print); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
 }
-type InstalledGateway = Readonly<{ machine: string; relayHostname: string }>;
-/** Asks where the installed gateway is, for answers that chose none. */
-export type AskInstalledGateway = (answers: SetupAnswers, installed: InstalledGateway) => Promise<SetupAnswers>;
 function readInstalledRelayConfig(environment: ConfigEnvironment): Promise<CairnConfig | Readonly<{ unreadable: unknown }>> {
   return readFile(resolveConfigFilePath(environment), "utf8").then((text) => configSchema.parse(JSON.parse(text)))
     .catch((error: unknown) => ({ unreadable: error }));
@@ -61,7 +58,7 @@ export async function hasInstalledGateway(environment: ConfigEnvironment): Promi
  * Setup never asks about Gemini, so the installed host config decides it; an answers file may also add it.
  * An unreadable config changes nothing here, and the answers step reports it.
  */
-export async function followInstalledGemini(answers: SetupAnswers, environment: ConfigEnvironment, fromFile: boolean, ask: AskInstalledGateway): Promise<SetupAnswers> {
+export async function followInstalledGemini(answers: SetupAnswers, environment: ConfigEnvironment, fromFile: boolean): Promise<SetupAnswers> {
   if (answers.role !== "host") return answers;
   const config = await readInstalledRelayConfig(environment);
   if ("unreadable" in config || config.modelRelay === undefined) return answers;
@@ -70,9 +67,8 @@ export async function followInstalledGemini(answers: SetupAnswers, environment: 
     const relayHostname = config.tunnel.relayHostname;
     // Other installed kinds were answered no, and setup removes nothing by itself.
     if (installed.length !== 1 || installed[0] !== "gemini" || relayHostname === undefined) return answers;
-    const gateway = { machine: config.modelRelay.gatewayNodeId, relayHostname };
-    if (!fromFile) return ask(answers, gateway);
-    return parseSetupAnswers({ ...answers, gatewayKinds: ["gemini"], destination: { ...answers.destination, modelGatewayMachine: gateway.machine },
+    // Neither can change after installation, and the summary shows both before the person confirms.
+    return parseSetupAnswers({ ...answers, gatewayKinds: ["gemini"], destination: { ...answers.destination, modelGatewayMachine: config.modelRelay.gatewayNodeId },
       cloudflare: { ...answers.cloudflare, relayHostname } });
   }
   const named = answers.gatewayKinds.includes("gemini");

@@ -50,7 +50,7 @@ async function askHostname({ askUntil, cloudflare, signal, domain, taken }: Host
   return name;
 }
 /** Saved host answers plus a gateway: only the relay hostname is asked, and every other answer stays as saved (`cairn setup --add-gateway`). */
-export async function askAddedGatewayAnswers(prompt: SetupPrompt, print: (line: string) => void, signal: AbortSignal, saved: SetupAnswers, selection: Pick<SetupSelection, "gatewayKinds" | "modelGatewayMachine">, cloudflare?: SetupCloudflareQuestions, relayDefault?: string): Promise<SetupAnswers> {
+export async function askAddedGatewayAnswers(prompt: SetupPrompt, print: (line: string) => void, signal: AbortSignal, saved: SetupAnswers, selection: SetupSelection, cloudflare?: SetupCloudflareQuestions, relayDefault?: string): Promise<SetupAnswers> {
   const names = saved.cloudflare!;
   await cloudflare?.zones(signal);
   const taken = new Map([[names.browserHostname, "browser"], [names.uplinkHostname, "uplink"]]);
@@ -58,12 +58,6 @@ export async function askAddedGatewayAnswers(prompt: SetupPrompt, print: (line: 
     "Gateway relay hostname?", relayDefault ?? names.relayHostname, "relay", "cairn-relay");
   return parseSetupAnswers({ ...saved, gatewayKinds: selection.gatewayKinds, destination: { ...saved.destination, modelGatewayMachine: selection.modelGatewayMachine },
     cloudflare: { ...names, relayHostname } });
-}
-/** An installed gateway with Gemini stays, so its machine and relay hostname are asked with the installed values as defaults. */
-export async function askInstalledGeminiGateway(prompt: SetupPrompt, print: (line: string) => void, signal: AbortSignal, answers: SetupAnswers,
-  installed: Readonly<{ machine: string; relayHostname: string }>, cloudflare?: SetupCloudflareQuestions): Promise<SetupAnswers> {
-  const machine = await setupAsker(prompt, print, signal).askUntil("Gateway machine's node ID?", installed.machine, (answer) => ({ value: answer }));
-  return askAddedGatewayAnswers(prompt, print, signal, answers, { gatewayKinds: ["gemini"], modelGatewayMachine: machine }, cloudflare, installed.relayHostname);
 }
 export async function askSetupQuestions(prompt: SetupPrompt, print: (line: string) => void, defaultNodeId: string, signal: AbortSignal, joined?: SetupDestination, previous?: SetupAnswers, initial?: SetupSelection, cloudflare?: SetupCloudflareQuestions, skipScheduledReviews = false): Promise<SetupAnswers> {
   const { askUntil } = setupAsker(prompt, print, signal);

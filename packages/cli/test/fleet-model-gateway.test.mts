@@ -21,6 +21,7 @@ import { probeAdmission, type AdmissionSocketFactory, type FleetModelGateway } f
 import { parseSetupAnswers } from "../src/setup-answer-schema.ts";
 import { setupHostRequest } from "../src/setup-host.ts";
 import { checkSetupHost } from "../src/setup-host-runtime.ts";
+import type { HostInstallContext } from "../src/install-types.ts";
 import { applyHostFleetGateway, decideMemberGateway, gatewayAlreadyApplied, memberGatewayBlock, MODEL_RELAY_PORT, planHostFleetGateway } from "../src/fleet-model-gateway.ts";
 import { checkAddedGatewayResources } from "../src/host-gateway-add-check.ts";
 import { TEAMCLAUDE_IMAGE, teamClaudeCaPath } from "../src/model-gateway-install.ts";
@@ -160,7 +161,7 @@ async function setupUpgrade(host: HostSandbox, argumentsList: readonly string[] 
   let outcome: Awaited<ReturnType<typeof runInstall>> | undefined;
   const exit = await runSetupCommand(["install", ...argumentsList], { docker: host.docker.adapter, environment: host.context.environment,
     platform: host.context.platform, repositoryRoot: host.context.repositoryRoot, isTTY: true, print: (line) => { lines.push(line); },
-    prompt: (question) => Promise.resolve(Object.entries({ ...typed, ...replies }).find(([start]) => question.startsWith(start))?.[1] ?? ""),
+    prompt: (question) => { lines.push(`? ${question}`); return Promise.resolve(Object.entries({ ...typed, ...replies }).find(([start]) => question.startsWith(start))?.[1] ?? ""); },
     partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,
       check: () => Promise.resolve({ state: outcome === undefined ? "absent" as const : "done-and-ours" as const }),
       action: async (step) => { outcome = await runInstall(setupHostRequest(step.answers, undefined), context); } } }] });
@@ -220,8 +221,12 @@ void test("setup takes gemini from the installed config, and from an answers fil
   });
 }));
 
-const realHostCheck = (host: HostSandbox, answers: ReturnType<typeof setupAnswers>) =>
-  checkSetupHost(setupHostRequest(parseSetupAnswers(answers), undefined), { ...host.context, servicePrefix: HOST_INSTALL_SERVICE_PREFIX }, new AbortController().signal);
+/** A Docker that has exactly these kinds' containers. */
+const dockerHolding = (kinds: readonly ModelBalancerId[]) => dockerSpy((args) => args[1] === "ls"
+  ? { exitCode: 0, stdout: kinds.map((kind) => MODEL_GATEWAY_CONTAINER_NAMES[kind]).find((name) => args.includes(`name=^/${name}$`)) ?? "" }
+  : { exitCode: 0, stdout: `${"c".repeat(64)}|example/image:1|always|bridge|{}|[]|true|false|null|null|{}` });
+const realHostCheck = (host: HostSandbox, answers: object, docker = dockerHolding(ALL_KINDS), overrides: Partial<HostInstallContext> = {}) =>
+  checkSetupHost(setupHostRequest(parseSetupAnswers(answers), undefined), { ...host.context, docker: docker.adapter, ...overrides, servicePrefix: HOST_INSTALL_SERVICE_PREFIX }, new AbortController().signal);
 const container = (kind: ModelBalancerId, ports: readonly number[]) => ({ kind: "container", name: `${MODEL_GATEWAY_CONTAINER_NAMES[kind]}${ports.length === 0 ? "-login" : ""}`,
   image: MODEL_GATEWAY_IMAGES[kind][kind === "gemini" ? "repoDigest" : "reference"], volume: GATEWAY_VOLUMES[kind], ports, created: true });
 const GATEWAY_VOLUMES = { claude: "teamclaude-data", codex: "codex-lb-data", gemini: "cliproxyapi-data" } as const;
@@ -250,8 +255,40 @@ void test("the host check reads a gateway record that lacks a planned kind as no
   const helperOnly = gatewayRecord(host, ALL_KINDS, ["codex", "gemini"]);
   await recordGateway(host, { ...helperOnly, resources: [...helperOnly.resources, container("claude", [])] });
   assert.equal((await state(ALL_KINDS)).state, "absent", "holds only the TeamClaude login helper");
-
 })));
+
+void test("the host check asks Docker for every recorded gateway container", async () => withSharedPowerShell(() => withHost(async (host) => {
+  await stoppedInstall(host, ALL_KINDS);
+  await recordGateway(host, gatewayRecord(host, ALL_KINDS, ALL_KINDS));
+  const silent = { calls: [], adapter: { run: () => new Promise<never>(() => {}), hostPath: (path: string) => Promise.resolve(path) } };
+  const expired = { now: () => 0, wait: () => Promise.resolve(), schedule: (callback: () => void) => { queueMicrotask(callback); return () => {}; } };
+  const rows = [
+    { name: "every container", docker: dockerHolding(ALL_KINDS), state: "done-and-ours" },
+    { name: "no gemini container", docker: dockerHolding(TWO_KINDS), state: "absent" },
+    { name: "no codex container", docker: dockerHolding(["claude", "gemini"]), state: "absent" },
+    { name: "Docker fails", docker: dockerSpy(), state: "unknown" },
+    { name: "Docker does not answer in time", docker: silent, state: "unknown", clock: expired },
+  ];
+  for (const row of rows) {
+    const reading = await realHostCheck(host, setupAnswers(ALL_KINDS, "host-node"), row.docker, row.clock === undefined ? {} : { clock: row.clock });
+    assert.equal(reading.state, row.state, row.name);
+  }
+})));
+
+void test("the host check makes no Docker call for a gateway on another machine or none", async () => {
+  const rows = [
+    { name: "another machine", install: flagInstall(ALL_KINDS), answers: setupAnswers(ALL_KINDS) },
+    { name: "none", install: hostRequest({ tunnelName: "cairn-host-node", reviewResearchHost: "host-node" }), answers: ownLoginsAnswers() },
+  ];
+  await withSharedPowerShell(async () => {
+    for (const row of rows) await withHost(async (host) => {
+      assert.equal((await runInstall(row.install, host.context)).status, "written", row.name);
+      const docker = dockerHolding([]);
+      assert.equal((await realHostCheck(host, row.answers, docker)).state, "done-and-ours", row.name);
+      assert.deepEqual(docker.calls, [], row.name);
+    });
+  });
+});
 
 void test("the host check stops only where the install would delete a gemini gateway", async () => withSharedPowerShell(() => withHost(async (host) => {
   const toGemini = ["claude", "gemini"] as const;
@@ -266,7 +303,7 @@ void test("the host check stops only where the install would delete a gemini gat
     assert.equal((await state(toGemini)).state, "absent", row.name);
   }
   await stoppedInstall(host, TWO_KINDS, true);
-  const stop = { state: "conflicting", reason: "Gateway agent kinds differ from setup answers." };
+  const stop = { state: "conflicting", reason: "Gateway agent kinds differ from setup answers. Rerun cairn install --role host with the kinds you want." };
   const swapped = gatewayRecord(host, TWO_KINDS, ["claude", "gemini"]);
   await recordGateway(host, swapped);
   assert.deepEqual(await state(TWO_KINDS), stop, "gemini swapped for codex, stopped before the codex container");
@@ -312,13 +349,13 @@ void test("setup keeps a gateway with only gemini when both gateway questions ar
     if (row.file) await writeConfigFileAtomically(file, JSON.stringify({ answers: ownLoginsAnswers(), confirmed: true }), { replaceExisting: false },
       process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations);
     const output = await setupUpgrade(host, row.file ? ["--answers", file] : [], undefined, NO_GATEWAY_REPLIES);
-    assert.doesNotMatch(output, /Adding a gateway/u, row.name);
+    assert.doesNotMatch(output, /Adding a gateway|\? Gateway machine|\? Gateway relay/u, row.name);
     assert.deepEqual(await installedKinds(host), ["gemini"], row.name);
     assert.equal(await readFile(host.configPath, "utf8"), installed, row.name);
   });
 }));
 
-const NO_GATEWAY_REPLIES = { "Gateway for": "n", "Gateway machine": "", "Gateway relay hostname": "" };
+const NO_GATEWAY_REPLIES = { "Gateway for": "n" };
 
 void test("setup applies a gemini port flag to the gateway it restores", async () => withSharedPowerShell(() => withHost(async (host) => {
   assert.equal((await runInstall(flagInstall(["gemini"]), host.context)).status, "written");
