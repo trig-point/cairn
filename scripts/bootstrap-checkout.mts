@@ -7,7 +7,7 @@ import { systemPowerShell } from "../packages/host-service/src/windows-powershel
 import { launcherDigests, launcherHashes, launcherSource, withLauncherLock } from "../packages/cli/src/launcher-source.ts";
 import { installRecordPath, refuseReleaseReplacement } from "../packages/cli/src/release-link.ts";
 import { TOOL_ENVIRONMENT_BROADCAST_SOURCE } from "../packages/cli/src/setup-tool-registry.ts";
-import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, RELEASE_IO_CONCURRENCY, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config-values.ts";
+import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, HERDR_MANUAL_RESUME_EXIT_CODE, RELEASE_IO_CONCURRENCY, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config-values.ts";
 import { CLI_ONLY_RECEIPT_WRITER, markReceipt, ownershipBefore, readReceipt, receiptPath, recordReceipt, type Ownership, type ReceiptItem } from "../packages/contract/src/install-receipt.ts";
 
 type Run = (command: string, argumentsList: string[], interactive?: boolean, timeout?: number, cwd?: string, environment?: NodeJS.ProcessEnv) => Promise<{ code: number; output: string }>;
@@ -605,7 +605,7 @@ async function runStagedSetup(runtime: CheckoutRuntime, record: BuildRecord, set
   const deferred = help.output.split(/\r?\n/u).includes(BOOTSTRAP_LAUNCHER_CAPABILITY);
   const setup = async () => {
     const { code } = await runtime.run(runtime.node, [...args, ...setupArguments], true, 3_600_000, checkout, environment);
-    if (code !== 0 && !hadLauncher) await printPartialInstallHint(runtime, entry);
+    if (code !== 0 && code !== HERDR_MANUAL_RESUME_EXIT_CODE && !hadLauncher) await printPartialInstallHint(runtime, entry);
     return code;
   };
   return { code: await (deferred ? setup() : runLegacySetup(runtime, record.head, setupArguments, setup)), deferred };
@@ -643,10 +643,11 @@ export async function prepareCheckout(runtime: CheckoutRuntime, options: Bootstr
   // Release deploys use the bootstrap launcher without rebuilding or repeating setup.
   const record = await verifyBuild(runtime, checkout, head, launcherOnly === undefined ? "bootstrap" : "launcher-only");
   let deferred = false;
+  let exitCode = 0;
   if (launcherOnly === undefined && !options.cliOnly) {
     const result = await runStagedSetup(runtime, record, options.setupArguments);
-    if (result.code !== 0) return result.code;
-    deferred = result.deferred;
+    if (result.code !== 0 && result.code !== HERDR_MANUAL_RESUME_EXIT_CODE) return result.code;
+    ({ code: exitCode, deferred } = result);
   }
   const finalize = deferred && runtime.platform === "win32"
     ? () => checkoutStage(runtime, "launcher release", "Recording the launcher release.", async () => {
@@ -657,5 +658,5 @@ export async function prepareCheckout(runtime: CheckoutRuntime, options: Bootstr
     }) : undefined;
   await installLauncher(runtime, record, options.cliOnly, finalize);
   await markBootstrapReceipt(runtime, "end");
-  return 0;
+  return exitCode;
 }

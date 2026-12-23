@@ -14,8 +14,11 @@ import { outsideCommandDeadlineFailure, outsideCommandLogReason, withOutsideComm
 
 import { HostLauncherUpdateFailed, SetupCancelled, publicSetupFailureReason, type SetupCheck } from "./setup-types.ts";
 export type { SetupCheck } from "./setup-types.ts";
+import type { HerdrResumeIssue } from "./install-shared-types.ts";
 export interface SetupContext<Answers = unknown> {
   readonly answers: Answers;
+  /** Installs add the agents they left out; setup reports them after its last step. */
+  readonly herdrResume?: HerdrResumeIssue[];
   readonly platform: NodeJS.Platform;
   readonly environment: ConfigEnvironment;
   readonly repositoryRoot: string;

@@ -89,6 +89,10 @@ export type HostInstallRequest = Readonly<{
 }>;
 
 type HostInstallOptions = Readonly<{
+  /** A cancel ends the wait for Herdr and resumes nothing more. */
+  signal?: AbortSignal;
+  /** Receives the agents a restart left out. */
+  herdrResume?: HerdrResumeIssue[];
   herdrRead?: MemberHerdrRead;
   runTool?: ToolRunner;
   manager?: ServiceManager;

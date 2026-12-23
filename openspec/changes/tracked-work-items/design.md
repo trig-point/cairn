@@ -4,7 +4,7 @@ The Dec 3 decision in CAI-5237 assigns Linear the issue workflow and Cairn the o
 
 ## Goals / Non-Goals
 
-**Goals.** A thin slice from one project through stored evidence, derived state, Linear mirror, and the operator's page. Orchestrators can maintain tracked items even when the project has no director. The director reads the same evidence to report at the operator's chosen time.
+**Goals.** A thin slice from one project through stored evidence, derived state, Linear mirror, and the operator's page. The operator can track a project while no director is named. The director reads the same evidence to report at the operator's chosen time.
 
 **Deferred.** Standing obligations such as green nightlies need their own kind. Re-ask the operator in plain language before designing it. The operator approved linked PR check status for started tickets as an exception to the deferral of PR signals beyond the merge read. Other PR signals, deploy status (CAI-5451 brings it back from release tags), the readiness-ledger link, and a general plugin interface are deferred. Rerun the web prior-art research before generalizing the interface. The board needs no multi-user features, leases, or permission model.
 
@@ -71,9 +71,11 @@ The driver translates the derived state to the configured project's status mappi
 
 ### Read and update through the existing boundaries
 
-Use the sidecar to serve the new static web page and the host's trusted operation path for the orchestrator CLI and API. Both read from the same evaluator and store. The CLI and API let orchestrators register projects and update item inputs, including recording explicit operator abandonment. Refuse changes to the registered project ref before writing. Register a new item to track a different project. Check the item version in the update write and return a conflict for stale input. State, owner, staleness, and next step have no direct setters. Render short, single-clause interface messages and use ET for human-facing times.
+Use the sidecar to serve the new static web page and the CLI reads. Both read from the same evaluator and store. The CLI lists and shows projects and changes none. The operator registers projects on the page, and the named director through the message below; other orchestrators only read. The store can update the words, the tier, the done check and explicit operator abandonment, but no page, command or message offers that yet. Refuse changes to the registered project ref before writing. Register a new item to track a different project. Check the item version in the update write and return a conflict for stale input. State, owner, staleness, and next step have no direct setters. Render short, single-clause interface messages and use ET for human-facing times.
 
 The director report reads the board data, with evidence, owner, state, stale items, next steps, and any outstanding asks relevant to those items. The operator chooses when the report runs.
+
+The director named on the Operator asks page may add a project and set its orchestrator through the sidecar, and nothing else. Both go in one lane message with the sender's pane. The sidecar checks the machine's credential, matches the pane ID with that machine's roster and the named director, then writes in the same synchronous step. That check is enough for a visible, recorded change that the operator can undo in one step, and for nothing stronger. The sender states its own pane ID and nothing proves it, so any program on the director's machine that can use its credential and sends the director's pane ID counts as the director, whether or not the director's session started it. A director's add can start a write to Linear only for a project that the mirror settings already list.
 
 ### Use the existing message channel
 
