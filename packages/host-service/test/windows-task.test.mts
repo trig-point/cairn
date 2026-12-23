@@ -253,16 +253,10 @@ void test("the stopped Windows Herdr launcher cannot respawn after graceful shut
 
 void test("Windows upgrades Herdr with a PowerShell pane in its job", herdrScenarioOptions,
   () => checkHerdrReplacement("powershell-pane", gracefulStopEvents));
-const packagedStopEvents = ["verify-pipe", "disable", "send-stop", "wait-server", "stop-task"];
-void test("a packaged upgrade goes on past leftover agent hooks and names them", herdrScenarioOptions,
-  () => checkHerdrReplacement("packaged-leftover", packagedStopEvents, undefined, true,
-    "ended leftover agent hooks: PID 15 node.exe kill-guard.mts, PID 16 node.exe statusline-with-budget.mts"));
-void test("a packaged upgrade refuses an unknown unverified member by name before Herdr is stopped", herdrScenarioOptions,
-  () => checkHerdrReplacement("packaged-unknown", [], /member unverified \(PID 15 node\.exe mystery\.mjs\)\. Stop Herdr and retry\.$/u, true));
-void test("a packaged upgrade refuses an unverified agent hook whose parent still runs", herdrScenarioOptions,
-  () => checkHerdrReplacement("packaged-parented", [], /member unverified \(PID 15 node\.exe kill-guard\.mts\)/u, true));
+void test("a packaged upgrade goes on past a suspended node.exe member with no readable path", herdrScenarioOptions,
+  () => checkHerdrReplacement("packaged-suspended", ["verify-pipe", "disable", "send-stop", "wait-server", "stop-task"], undefined, true));
 
-async function checkHerdrReplacement(mode: string, expectedEvents: string[], reason?: RegExp, restartHerdr = false, note?: string) {
+async function checkHerdrReplacement(mode: string, expectedEvents: string[], reason?: RegExp, restartHerdr = false) {
   return withSharedPowerShell(async () => {
     const root = await mkdtemp(join(tmpdir(), "cairn-herdr-replace-"));
     const inputs = herdrReplacement(mode.startsWith("packaged") ? DIRECT_LAUNCHER : GUARD_LAUNCHER);
@@ -290,8 +284,7 @@ async function checkHerdrReplacement(mode: string, expectedEvents: string[], rea
       const events = await access(eventsPath).then(() => readFileSync(eventsPath, "utf8").trim().split(/\r?\n/u), () => []);
       assert.deepEqual(events, expectedEvents, JSON.stringify({ events, result }));
       if (reason === undefined) {
-        assert.ok(result.outcome === "replaced", JSON.stringify(result));
-        assert.equal(result.gracefulStop, note);
+        assert.equal(result.outcome, "replaced", JSON.stringify(result));
       } else {
         assert.ok(result.outcome === "refused", JSON.stringify(result));
         assert.match(result.message, /^Herdr not upgraded\. /u);
@@ -359,9 +352,8 @@ class CairnTaskJobProcesses {
   static [long[]] List([IntPtr]$job) {
     if ($global:fixtureMode -eq 'powershell-pane') { return @(11, 12, 13) }
     if ($global:replacementAlive) { return @(11, 14) }
-    $extra = @(if ($global:fixtureMode -eq 'packaged-leftover') { 15, 16 } elseif ($global:fixtureMode -in @('packaged-unknown', 'packaged-parented')) { 15 })
-    if (!$global:serverAlive) { return @(@(11) + $extra) }
-    return @(@(11, 12) + $extra)
+    if (!$global:serverAlive) { return @(@(11) + @(if ($global:fixtureMode -eq 'packaged-suspended') { 15 })) }
+    return @(11, 12)
   }
   static [IO.MemoryStream] OpenHerdrPipe([string]$path, [uint32]$id) {
     [IO.File]::AppendAllText('events', "verify-pipe\`n")
@@ -390,19 +382,11 @@ function Get-Process {
     [FixtureProcess]::new(14, $path, 'herdr')
   }
   if ($Id -contains 13) { [FixtureProcess]::new(13, 'powershell.exe', 'powershell') }
-  foreach ($extraId in @(15, 16)) { if ($Id -contains $extraId) { [FixtureProcess]::new($extraId, $null, 'node') } }
+  if ($Id -contains 15) { [FixtureProcess]::new(15, $null, 'node') }
 }
 function Get-CimInstance {
   param($ClassName, $Filter)
   if ($Filter -eq 'ProcessId = 13') { return @{ CommandLine = 'powershell.exe -NoLogo' } }
-  if ($Filter -eq 'ProcessId = 15') {
-    $scriptName = if ($global:fixtureMode -eq 'packaged-unknown') { 'mystery.mjs' } else { 'kill-guard.mts' }
-    return @{ Name = 'node.exe'; ParentProcessId = 90; CreationDate = [datetime]'2026-01-02'; CommandLine = 'node.exe "C:\\Agent Hooks\\' + $scriptName + '" pretooluse --key=hidden' }
-  }
-  if ($Filter -eq 'ProcessId = 16') { return @{ Name = 'node.exe'; ParentProcessId = 91; CreationDate = [datetime]'2026-01-02'; CommandLine = '"C:\\Program Files\\node.exe" C:/hooks/statusline-with-budget.mts' } }
-  if ($Filter -eq 'ProcessId = 90') { if ($global:fixtureMode -eq 'packaged-parented') { return @{ CreationDate = [datetime]'2026-01-01' } }; return $null }
-  # A process that took the dead parent's PID started after the hook did.
-  if ($Filter -eq 'ProcessId = 91') { return @{ CreationDate = [datetime]'2026-01-03' } }
   if ($global:packaged) {
     if ($Filter -eq 'ProcessId = 10') { return @{ ExecutablePath = ${quote(PACKAGED_HOST)} } }
     return @{ ParentProcessId = 10; CommandLine = ${quote(`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${HERDR_LAUNCHER}"`)} }

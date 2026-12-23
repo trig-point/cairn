@@ -6,7 +6,7 @@ import { WINDOWS_ADD_TYPE_PRELUDE, quote, runScript, runToolProcess, type StepFa
 import { WINDOWS_STOP_PIPE_PREFIX, WINDOWS_STOP_REQUEST } from "./windows-stop-pipe.ts";
 
 /** `graceful` is absent when the answer carries none, as Herdr's stop, which has a request of its own, does not. */
-export type JobStop = Readonly<{ job: "absent" | "ended"; graceful?: GracefulStop; leftovers?: readonly string[] }> | Readonly<{ failure: StepFailure }>;
+export type JobStop = Readonly<{ job: "absent" | "ended"; graceful?: GracefulStop }> | Readonly<{ failure: StepFailure }>;
 
 /**
  * What the stop request before the hard stop achieved: the program exited, it was still running when
@@ -249,28 +249,6 @@ type HerdrStop = Readonly<{
   identity: Readonly<{ executable: string; socketPath: string; direct: boolean }> | undefined;
 }>;
 
-// Agent hooks seen left suspended before their first instruction, so Windows has no program path for them.
-const LEFTOVER_HOOK_SCRIPTS = ["kill-guard.mts", "statusline-with-budget.mts"];
-
-// Only the script's file name is reported: the rest of a command line can hold a key.
-const DESCRIBE_HERDR_MEMBER = `$describeMember = {
-        param($memberId)
-        $row = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $memberId"
-        $program = [string]$row.Name
-        $scriptName = $null
-        if ([string]$row.CommandLine -match '^\\s*(?:"[^"]*"|\\S+)\\s+(?:"([^"-][^"]*)"|([^\\s"-][^\\s"]*))') {
-          $leaf = ([string]($Matches[1] + $Matches[2]) -split '[\\\\/]')[-1]
-          if ($leaf -match '^[\\w.-]+\\.([cm]?[jt]s|ps1|py)$') { $scriptName = $leaf }
-        }
-        $parent = if ($row) { Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($row.ParentProcessId)" }
-        @{
-          gone = !$row
-          leftover = $program -ieq 'node.exe' -and @(${LEFTOVER_HOOK_SCRIPTS.map(quote).join(", ")}) -contains $scriptName -and
-            ($null -eq $parent -or $parent.CreationDate -gt $row.CreationDate)
-          label = (@("PID $memberId", $program, $scriptName) | Where-Object { $_ }) -join ' '
-        }
-      }`;
-
 // Closing our handle after stopping the launcher must leave a timed-out server alive.
 function gracefulHerdrStopLines(taskName: WindowsTaskName, { launcherPath, restartHerdr, identity, enabledRecovery }: HerdrStop, disableTask: string): string {
   const launcherArguments = `-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${launcherPath}"`;
@@ -336,12 +314,6 @@ function gracefulHerdrStopLines(taskName: WindowsTaskName, { launcherPath, resta
       }
       $server = $servers[0]
       $server.Handle | Out-Null
-      ${DESCRIBE_HERDR_MEMBER}
-      if ($packaged) {
-        $blocking = @($members | Where-Object { $_.Id -ne $server.Id -and $_.Id -ne $launchers[0].Id -and !$_.Path } |
-          ForEach-Object { & $describeMember $_.Id } | Where-Object { !$_.gone -and !$_.leftover })
-        if ($blocking.Count -gt 0) { throw "Herdr job member unverified ($(@($blocking | ForEach-Object { $_.label }) -join ', ')). Stop Herdr and retry." }
-      }
       if ($running) {
         $launcher = $launchers[0]
         $launcher.Handle | Out-Null
@@ -381,15 +353,15 @@ function gracefulHerdrStopLines(taskName: WindowsTaskName, { launcherPath, resta
         $currentMembers = @(if ($currentIds.Count -gt 0) { Get-Process -Id $currentIds -ErrorAction SilentlyContinue })
         try {
           $memberPaths = @{}
-          foreach ($member in $currentMembers) { $memberPaths[[long]$member.Id] = $member.Path }
+          $memberNames = @{}
+          foreach ($member in $currentMembers) { $memberPaths[[long]$member.Id] = $member.Path; $memberNames[[long]$member.Id] = $member.ProcessName }
           $restarted = @($currentIds | Where-Object { [string]::Equals($memberPaths[$_], ${quote(identity.executable)}, [StringComparison]::OrdinalIgnoreCase) })
           if ($restarted.Count -gt 0) { throw "Herdr restarted before task stop (PID $($restarted -join ', ')). Stop Herdr and retry." }
-          # A respawn can be visible to the job before its executable path is readable.
-          $unverified = @($currentIds | Where-Object { $_ -ne $launcherId -and !$memberPaths[$_] } | ForEach-Object { & $describeMember $_ })
-          $blocking = @($unverified | Where-Object { !$_.leftover })
-          if ($blocking.Count -gt 0) { throw "Herdr job member unverified ($(@($blocking | ForEach-Object { $_.label }) -join ', ')). Stop Herdr and retry." }
-          # Stopping the task and closing the job below ends them: the job still kills on close.
-          $leftovers = @($unverified | ForEach-Object { $_.label })
+          # A respawn can be visible to the job before its path is readable; any other program ends with the job.
+          $unverified = @($currentIds | Where-Object { $_ -ne $launcherId -and !$memberPaths[$_] -and
+            (!$memberNames[$_] -or $memberNames[$_] -ieq ${quote(win32.parse(identity.executable).name)}) } |
+            ForEach-Object { ("PID $_ " + $memberNames[$_]).TrimEnd() })
+          if ($unverified.Count -gt 0) { throw "Herdr job member unverified ($($unverified -join ', ')). Stop Herdr and retry." }
           $taskStopAttempted = $true
           Stop-ScheduledTask -TaskPath '\\' -TaskName $name
         } finally {
@@ -429,7 +401,6 @@ function stopJobScript(taskName: WindowsTaskName, disableFirst: boolean, herdr?:
   // Herdr's branch never sets $graceful, and a shared session must not carry one over from an earlier stop.
   return `$name = ${quote(taskName)}
 $graceful = $null
-$leftovers = @()
 try {
   ${herdr === undefined
     ? `${disableFirst ? disableTask : ""}
@@ -438,7 +409,6 @@ try {
     : gracefulHerdrStopLines(taskName, herdr, disableTask)}
   $answer = if ($job -eq [IntPtr]::Zero) { @{ status = 'stopped'; job = 'absent' } } else { @{ status = 'stopped'; job = 'ended'; active = $active } }
   if ($null -ne $graceful) { $answer.graceful = $graceful }
-  if ($leftovers.Count -gt 0) { $answer.leftovers = $leftovers }
   Emit $answer
 } catch {
   $failure = @{ status = 'failed'; step = $step; message = $_.Exception.Message }
@@ -461,9 +431,7 @@ export async function stopTaskJob(runTool: ToolRunner = runToolProcess, taskName
   const graceful = gracefulStop(outcome.answer.graceful);
   const unparsed = { failure: { step: "stop-job", message: `the job stop's answer did not parse: ${JSON.stringify(outcome.answer)}` } };
   if (outcome.answer.graceful !== undefined && graceful === undefined) return unparsed;
-  const { leftovers } = outcome.answer;
-  if (leftovers !== undefined && !(Array.isArray(leftovers) && leftovers.every((label) => typeof label === "string"))) return unparsed;
-  const reading = { ...(graceful === undefined ? {} : { graceful }), ...(leftovers === undefined ? {} : { leftovers }) };
+  const reading = graceful === undefined ? {} : { graceful };
   if (status === "stopped" && job === "absent") return { job: "absent", ...reading };
   if (status !== "stopped" || job !== "ended" || typeof active !== "number") return unparsed;
   if (active === 0) return { job: "ended", ...reading };
@@ -475,11 +443,9 @@ export async function stopTaskJob(runTool: ToolRunner = runToolProcess, taskName
   };
 }
 
-/** A line for a stop that ended something the hard way: a program past its graceful stop, or Herdr's leftover hooks. */
+/** A line for a stop that succeeded only through the hard stop, so a broken graceful path stays visible; undefined otherwise. */
 export function gracefulStopNote(stop: JobStop): string | undefined {
-  if (!("job" in stop)) return undefined;
-  if (stop.leftovers !== undefined) return `ended leftover agent hooks: ${stop.leftovers.join(", ")}`;
-  if (stop.graceful === undefined) return undefined;
+  if (!("job" in stop) || stop.graceful === undefined) return undefined;
   if (stop.graceful.outcome === "timed-out") return `graceful stop timed out after ${String(WINDOWS_GRACEFUL_STOP_SECONDS)} s, so the program was ended`;
   if (stop.graceful.outcome === "failed") return `graceful stop failed: ${stop.graceful.message}`;
   return undefined;
