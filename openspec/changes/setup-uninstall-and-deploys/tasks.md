@@ -53,6 +53,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 3.6 CAI-6705 An install says nothing about the corpus registration of an agent that is not installed (depends on: 3.1)
 - [ ] 3.7 CAI-6740 `cairn setup check` runs on a host that is updated by the deploy
   - Seen on Dec 23: the check refuses there, because only a full setup writes the record it asks for.
+  - Ticked after the check has run on the live host.
 
 ## 4. The install pages
 
