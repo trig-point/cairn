@@ -28,6 +28,7 @@ import { isLiveOperator } from "./access/index.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
+import { checkNamedDirector } from "./named-director.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, type DirectorDesignation } from "./operator-asks.ts";
 import { createAgentRolesDisposition, SenderIdentityStore, storedRoleLookup } from "./sender-identity.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
@@ -1435,7 +1436,7 @@ async function composeStartedSidecar(
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
-    geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId, fleetModelGateway.modelGatewayFor())?.gemini,
+    geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId)?.gemini,
     holdManagedRestart: (nodeId, occurrenceId) => consumer.holdManagedRestart(nodeId, occurrenceId),
     launchRecordFor: (...agent) => launchRecords.lookupDurable?.(...agent),
     ...composeRestartLaunches(reservations, launchTarget),
@@ -1701,6 +1702,7 @@ async function composeStartedSidecar(
           admitted: machineRegistry.snapshot.admitted.map((member) => member.nodeId), connected: new Set(uplink?.controlNodeIds() ?? []),
         }) ?? { kind: "unknown" },
         onKeelSource: recordKeelSource,
+        checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
       }),
     },
     acceptingUsage: () => acceptingUsage,

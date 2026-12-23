@@ -28,7 +28,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - Decided on Dec 22: a Mac that is always on, after it has shown that it stays awake by itself (CAI-6613).
 - [ ] 2.5 CAI-5964 No new lane is started on the host during a host update, and the hold ends on every outcome (depends on: 2.4)
   - Waits for a lane that is started during an update and harmed by it.
-- [ ] 2.6 CAI-5999 The host update accepts a Herdr pane without a name
+- [x] 2.6 CAI-5999 The host update accepts a Herdr pane without a name
   - It compares panes by their ID.
 - [ ] 2.7 CAI-3167 A finished host update deletes old staging folders and keeps the live and the previous one
   - 16 of them were on the host on Dec 22, 212 to 864 MB each.

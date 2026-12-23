@@ -68,7 +68,7 @@ export const openPlaneConnection: OpenPlaneConnection = async (endpoint, signal)
       ...(endpoint.maxPayload === undefined ? {} : { maxPayload: endpoint.maxPayload }),
     });
   }
-  // openPlaneConnection hides vendor details from a credential-bearing connection.
+  // eslint-disable-next-line preserve-caught-error -- openPlaneConnection hides vendor details from a credential-bearing connection.
   catch { throw new Error(diagnostic); }
   const received: ServerMessage[] = [];
   const waiters = new Set<Waiter>();
