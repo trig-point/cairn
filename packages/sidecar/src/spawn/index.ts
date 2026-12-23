@@ -19,6 +19,7 @@ import {
   UNLINKABLE_PARENT_REASON,
   walkFleetGroupingParent,
   type AgentEffortLevel,
+  isAgentEffortLevel,
   type AgentPermissionMode,
   type AgentRole,
   type AgentSpawnDeliveredMessage,
@@ -89,6 +90,9 @@ export type StartedAgent = Readonly<{
   groupingReason?: string;
   /** Absent means the target machine reported nothing, which the browser reads as not-reported. */
   trustSeeded?: TrustSeedOutcome;
+  /** What a resume really launched with, when its connector says. */
+  model?: string;
+  effort?: AgentEffortLevel;
   /** The Cairn agent ID of the attempt that started, present with the connector's record outcome. */
   cairnAgentId?: string;
   // The browser reads a kept ID as recorded, so kept never reaches it.
@@ -1129,6 +1133,9 @@ export class SpawnHandler {
       );
       // A pending spawn keeps its pane and may still start, so its launch record stays too.
       if (result.type === "agent.spawned") settleOccupancy?.(result);
+      if (result.type === "agent.spawned" && message.resumeSessionId !== undefined) {
+        this.#recordLaunch?.(message.nodeId, createdPane.paneId, { ...this.launchFor(message), ...launchedWith(result) });
+      }
       paneKept = result.type === "agent.spawned" || result.type === "agent.spawn.pending";
       return result;
     } finally {
@@ -1285,6 +1292,7 @@ export class SpawnHandler {
               ...(parsedResult.data.trustSeeded === undefined
                 ? {}
                 : { trustSeeded: parsedResult.data.trustSeeded }),
+              ...launchedWith(rawReportRecord ?? {}),
               ...cairnAgentIdentity(parsedResult.data),
               ...grouping,
             },
@@ -2044,6 +2052,7 @@ export class SpawnHandler {
       parentAgentId: ungrouped ? null : fields.parentAgentId,
       ...(ungrouped || parentRef === undefined ? {} : { parentRef }),
       ...(identity.trustSeeded === undefined ? {} : { trustSeeded: identity.trustSeeded }),
+      ...launchedWith(identity),
       ...cairnAgentIdentity(identity),
       ...(identity.groupingStatus === "grouped" ? { groupingStatus: "grouped" as const } : {}),
       ...(identity.groupingStatus === "ungrouped"
@@ -2457,7 +2466,14 @@ function agentCliRefusalLine(code: string | undefined, nodeId: string): string {
   }
 }
 
+/** Only what a connector named: "unrecorded" is the reply's own word for an unknown one. */
+function launchedWith({ model, effort }: Readonly<{ model?: unknown; effort?: unknown }>): { model?: string; effort?: AgentEffortLevel } {
+  return { ...(typeof model === "string" && model !== UNRECORDED_LAUNCH_VALUE ? { model } : {}),
+    ...(typeof effort === "string" && isAgentEffortLevel(effort) ? { effort } : {}) };
+}
+
 function resumeRefusalLine(code: string | undefined, nodeId: string): string | undefined {
+  if (code === "resume-model-unknown") return "No saved model for this Codex session. Give a model.";
   if (code === "session-live") {
     return `Already open on ${nodeId}.`;
   }

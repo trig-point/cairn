@@ -1468,6 +1468,8 @@ function recoveredReply(row: Row, live: AgentStateMessage): AgentSpawnedMessage 
     ...(ungrouped ? {} : { parentRef }),
     ...(result.groupingStatus === "standalone" ? {} : { groupingStatus: result.groupingStatus }),
     groupingReason: result.groupingReason, trustSeeded: result.trustSeeded,
+    ...(result.model === undefined ? {} : { model: result.model }),
+    ...(result.effort === undefined ? {} : { effort: result.effort }),
     ...(cairnAgentId === undefined || identity === undefined ? {} : { cairnAgentId, cairnAgentIdStatus: identity }),
     cairnAgentIdReason: result.identityReason,
   }).data;

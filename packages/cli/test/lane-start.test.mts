@@ -94,6 +94,11 @@ void test("the command dispatches one authenticated request and reports confirme
     assert.deepEqual([warnings, clock.pendingTimers()], [[], 0]);
     assert.equal(await runLaneStartCommand(args, options), 0);
     assert.equal(output.at(-1), "No parent orchestrator");
+    output.length = 0;
+    hooks.reply = { ...facts, outcome: "started", model: "gpt-saved", effort: "unrecorded" };
+    assert.equal(await runLaneStartCommand(args, options), 0);
+    assert.ok(output.includes("model gpt-saved, effort machine default"), output.join("\n"));
+    requests.pop();
     for (const [unconfirmed, brief] of [[{ outcome: "started-not-delivered", reasonCode: "claude-theme-selection" }, "brief not delivered"],
       [{ outcome: "started-not-delivered", reasonCode: "shell-prompt" }, "brief not delivered"], [{ outcome: "delivery-unconfirmed" }, "brief delivery unconfirmed"],
       [{ outcome: "delivery-unconfirmed", reasonCode: "brief-in-composer" }, "brief typed, not submitted in pane w1:p1"],

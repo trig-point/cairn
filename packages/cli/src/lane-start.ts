@@ -436,6 +436,12 @@ function warnRefusedStart(reply: Extract<SpawnRelayReply, { outcome: "refused" }
   return 1;
 }
 
+// The sidecar says "unrecorded" when neither the request nor a saved record named one.
+function printLaunched({ model, effort }: Readonly<{ model?: string | undefined; effort?: string | undefined }>, print: (line: string) => void): void {
+  const named = (value: string | undefined) => value === undefined || value === "unrecorded" ? "machine default" : value;
+  if (model !== undefined) print(`model ${named(model)}, effort ${named(effort)}`);
+}
+
 function printReply(reply: SpawnRelayReply, name: string, grouping: string, print: (line: string) => void, warn: (line: string) => void,
   guarded: boolean): number {
   if (reply.outcome === "placement") return printPlacementReply(reply, warn);
@@ -444,6 +450,7 @@ function printReply(reply: SpawnRelayReply, name: string, grouping: string, prin
     print(`started ${name} on ${reply.nodeId} in ${reply.paneId}${grouping}${describeBrief(reply)}`);
     print(`Cairn agent ID ${reply.agentId}`);
     print(`workspace trust: ${reply.trustSeeded ?? "unreported"}`);
+    printLaunched(reply, print);
   } else {
     print(`agent may be starting${reply.nodeId === undefined ? "" : ` on ${reply.nodeId}`}${reply.paneId === undefined ? "" : ` in ${reply.paneId}`}`);
     if (reply.code !== undefined) warn(reasonLine(reply.code, reply.message));

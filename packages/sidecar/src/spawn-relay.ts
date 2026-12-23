@@ -32,7 +32,8 @@ const STARTUP_READ_BUDGET_MS = 4_000;
 const STARTUP_GATE_POLL_MS = 2_000;
 const PERSON_GATES: ReadonlySet<string> = new Set(SPAWN_PERSON_GATE_REASONS);
 function spawnFacts(spawned: AgentSpawnedMessage) {
-  return { relay: 1 as const, nodeId: spawned.nodeId, agentId: spawned.cairnAgentId ?? spawned.agentId, paneId: spawned.paneId, occurrenceId: spawned.occurrenceId, ...(spawned.trustSeeded === undefined ? {} : { trustSeeded: spawned.trustSeeded }) };
+  return { relay: 1 as const, nodeId: spawned.nodeId, agentId: spawned.cairnAgentId ?? spawned.agentId, paneId: spawned.paneId, occurrenceId: spawned.occurrenceId, ...(spawned.trustSeeded === undefined ? {} : { trustSeeded: spawned.trustSeeded }),
+    ...(spawned.model === undefined ? {} : { model: spawned.model }), ...(spawned.effort === undefined ? {} : { effort: spawned.effort }) };
 }
 const NO_PARENT = "No parent orchestrator";
 const UNVERIFIED_PARENT = "DONE report parent unverified";

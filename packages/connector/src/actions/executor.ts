@@ -1,5 +1,5 @@
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
-import type { AgentRole, ReviewRoundCheckpointResult } from "@cairn/contract";
+import { agentKindAcceptsEffort, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
@@ -460,7 +460,8 @@ export type ProcessTablePort = Readonly<{
 }>;
 
 type PendingAction = {
-  readonly request: ConnectorActionRequestFrame;
+  /** A resume replaces it once, to add the saved model and effort. */
+  request: ConnectorActionRequestFrame;
   readonly link: ActionControlLink;
   readonly deadline: Deadline;
   sidecarIncarnation: string | undefined;
@@ -826,6 +827,8 @@ export class ActionExecutor {
     identity: AgentProfileIdentity | undefined;
   }>();
   private readonly startingClaudeSessions = new Set<string>();
+  /** Panes made for a resume and not yet started in; lost on restart, when such a start is not refused. */
+  private readonly resumePanes = new Set<string>();
   private readonly allowBypass: boolean;
   private accepting = true;
 
@@ -1756,6 +1759,7 @@ export class ActionExecutor {
     for (const paneId of paneIds) {
       this.codexLaunches.delete(paneId);
       this.checkedTerminals.delete(paneId);
+      this.resumePanes.delete(paneId);
     }
     try { this.profileBindings(entry)?.forgetProfiles([...paneIds]); }
     catch (error: unknown) { this.onDiagnostic("Could not retire the closed pane's profile receipt.", error); }
@@ -3041,9 +3045,9 @@ export class ActionExecutor {
     const provenRefusal = entry.sent ? create && startRefusedWithoutEffect(error) && this.isCurrentLink(entry.link)
       : this.admit(entry).kind === "ok";
     if (disposition.kind !== "refused" || !provenRefusal
-      || !["invalid-name", "invalid-payload", "mcp-list-unavailable", "profile-unverified", "agent-cli-resolved-to-script", "session-not-found", "unsupported-action"].includes(disposition.code)) return;
+      || !["invalid-name", "invalid-payload", "mcp-list-unavailable", "profile-unverified", "agent-cli-resolved-to-script", "session-not-found", "resume-model-unknown", "unsupported-action"].includes(disposition.code)) return;
     // Older connectors replay durable refusal codes verbatim after a rollback.
-    const storedCode = disposition.code === "mcp-list-unavailable" ? "invalid-payload" : disposition.code;
+    const storedCode = disposition.code === "mcp-list-unavailable" || disposition.code === "resume-model-unknown" ? "invalid-payload" : disposition.code;
     try { attempts.refuse(id, entry.request.daemonGeneration, create, storedCode, create ? undefined : entry.request.requestId); }
     catch (writeError) { this.onDiagnostic("Could not record managed launch refusal", writeError); }
   }
@@ -3298,6 +3302,7 @@ export class ActionExecutor {
     if (claudeResume !== undefined) this.claudeResumePanes.set(pane.paneId, {
       ...binding, ...claudeResume, identity, expiresAt: this.clock() + 180_000,
     });
+    if (request.payload.resumeSessionId !== undefined) this.resumePanes.add(pane.paneId);
     if (profile === undefined) return pane;
     const profileReceipt = bindings?.bindProfile(pane, label, cwd, profile.source, this.wallClock().getTime() + 300_000);
     this.codexLaunches.set(pane.paneId, { ...binding, launch: profile.launch, used: false });
@@ -3493,12 +3498,13 @@ export class ActionExecutor {
   }
 
   private async executeAgentStart(entry: PendingAction): Promise<AgentStartActionResult> {
-    const request = entry.request;
-    if (request.action !== "agent.start") {
+    if (entry.request.action !== "agent.start") {
       throw new ActionRefusalError("internal", "agent.start received the wrong action");
     }
+    let request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }> = entry.request;
     this.requireGitHubLaneReady();
     const { attempt, paneId } = request.payload;
+    const newResumePane = this.resumePanes.delete(paneId);
     const local = this.localResumes.get(request.requestId)?.target;
     if (local !== undefined) await this.checkLocalResumePane(entry, local);
     if (attempt !== undefined && await this.readPaneTerminalId(entry, paneId) !== attempt.terminalId) {
@@ -3510,8 +3516,6 @@ export class ActionExecutor {
     const resolveRoute = () => this.resolveStartRoute(entry, request.payload, local !== undefined);
     const gemini = await this.checkStartRoute(entry, request.payload, local !== undefined, resolveRoute);
     const permissionFlags = this.agentPermissionFlags(request);
-    const launchFlags = buildLaunchFlags(request.payload);
-    if (!launchFlags.accepted) throw new ActionRefusalError("invalid-payload", launchFlags.reason);
     const settingsFlags = gemini?.childEnv === undefined ? geminiSettingsFlags(kind, this.agentProfileStateRoot)
       : { accepted: true, flags: [] } as const;
     if (!settingsFlags.accepted) {
@@ -3527,6 +3531,10 @@ export class ActionExecutor {
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
       : { kind: "claude" as const, sessionId: held.sessionId };
+    // After the Claude workspace check above, which compares what was sent with what was verified.
+    request = entry.request = await this.withSavedLaunch(request, resume, newResumePane);
+    const launchFlags = buildLaunchFlags(request.payload);
+    if (!launchFlags.accepted) throw new ActionRefusalError("invalid-payload", launchFlags.reason);
     await this.placeRole(entry, request.payload, resume);
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     requireSameRepository(request.payload.expectedRepository, github);
@@ -3663,6 +3671,25 @@ export class ActionExecutor {
     }
     this.onDiagnostic(`Launch settings unavailable for ${target.name}. Resuming with default settings.`);
     return undefined;
+  }
+
+  /** Each of model and effort: the one sent, else the one saved for this conversation. */
+  private async withSavedLaunch(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    resume: ResumeTarget | undefined, newResumePane: boolean): Promise<Extract<ConnectorActionRequestFrame, { action: "agent.start" }>> {
+    if (resume === undefined) return request;
+    const stored = await this.identities?.read();
+    if (stored?.kind === "unreadable") this.onDiagnostic(`Saved model unreadable for ${resume.kind} session ${resume.sessionId}.`);
+    const saved = stored?.kind === "ok" ? sessionRecords(stored.records, resume)[0]?.launchSettings : undefined;
+    const model = request.payload.model ?? saved?.model;
+    // A gemini model can end in its own effort level, which a saved effort must not contradict.
+    const effortInModel = resume.kind === "gemini" && request.payload.model !== undefined
+      && agentKindAcceptsEffort("gemini", request.payload.model.slice(request.payload.model.lastIndexOf("-") + 1));
+    const effort = request.payload.effort ?? (effortInModel ? undefined : saved?.effort);
+    // Only a pane made for this resume: an upgrade or a permission-mode switch would be left without its agent.
+    if (newResumePane && resume.kind === "codex" && model === undefined) {
+      throw new ActionRefusalError("resume-model-unknown", "No saved model for this Codex session. Give a model.");
+    }
+    return { ...request, payload: { ...request.payload, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) } };
   }
 
   /** A wire role wins; a resume with none takes its saved role, and an unknown one uses the name rule. */
@@ -4016,6 +4043,7 @@ export class ActionExecutor {
       agentId: requireString(agent, "terminal_id", "agent.start agent"), paneId,
       sessionId: optionalSessionId(agent, result) ?? managedSessionId(request.payload, agent, restoring),
       ...(trustSeeded === undefined ? {} : { trustSeeded }),
+      ...resumedLaunchReply(request.payload),
       ...identity.result,
       ...repositoryField(repo),
     };
@@ -6414,6 +6442,12 @@ function managedSessionId(payload: Extract<ConnectorActionRequestFrame, { action
 function sessionRecords(records: readonly AgentIdentityRecord[], target: ResumeTarget): AgentIdentityRecord[] {
   return records.filter(record => record.agentKind === target.kind && record.tuple.agent === herdrAgentKindFor(target.kind)
     && record.tuple.kind === "id" && record.tuple.source === herdrSessionSourceFor(target.kind) && record.tuple.value === target.sessionId);
+}
+
+function resumedLaunchReply({ resumeSessionId, model, effort }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]):
+  Pick<AgentStartActionResult, "model" | "effort"> {
+  if (resumeSessionId === undefined) return {};
+  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
 }
 
 function resumeSettingsOf(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
