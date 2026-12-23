@@ -12,6 +12,7 @@ import type { inspectNativeFile } from "@cairn/host-service";
 import type { TrackedItem } from "@cairn/contract/tracked-work";
 import { linearEventHints, linearWebhookRoute, type TrackedProject, type WebhookSigner } from "../src/linear-webhook.ts";
 import { startWebhookListener, WEBHOOK_BODY_BYTES } from "../src/webhook-listener.ts";
+import { WEBHOOK_PROBE_HEADER } from "../src/linear-webhook-registry.ts";
 import { startWebhooks, webhookGate } from "../src/webhooks.ts";
 import { WebhookStore } from "../src/webhook-store.ts";
 import { linearWebhooksVault } from "../src/credential-vault.ts";
@@ -51,7 +52,7 @@ function issueEvent(fields: Record<string, unknown> = {}): Record<string, unknow
   };
 }
 
-type Sent = Readonly<{ body?: string; secret?: string | null; deliveryId?: string; method?: string; path?: string; length?: number; chunked?: true }>;
+type Sent = Readonly<{ body?: string; secret?: string | null; deliveryId?: string; method?: string; path?: string; length?: number; chunked?: true; headers?: Readonly<Record<string, string>> }>;
 
 /** Every reply body the sender has seen, which stays empty: a reply is a status only. */
 const replyBodies: Buffer[] = [];
@@ -60,7 +61,7 @@ const replyBodies: Buffer[] = [];
 function send(port: number, sent: Sent): Promise<number | "lost"> {
   const body = sent.body ?? JSON.stringify(issueEvent());
   const secret = sent.secret === undefined ? SECRET : sent.secret;
-  const headers: Record<string, string> = { "content-type": "application/json", "linear-delivery": sent.deliveryId ?? DELIVERY };
+  const headers: Record<string, string> = { "content-type": "application/json", "linear-delivery": sent.deliveryId ?? DELIVERY, ...sent.headers };
   if (secret !== null) headers["linear-signature"] = createHmac("sha256", secret).update(body).digest("hex");
   if (sent.length !== undefined) headers["content-length"] = String(sent.length);
   if (sent.chunked) headers["transfer-encoding"] = "chunked";
@@ -478,7 +479,7 @@ void test("beside an unreadable secret file, stored webhooks answer 503 until th
       config: { sidecar: { port: 18788, webhooks: { port, linear: { connectionId: "first", organizationId: ORGANIZATION, secretPath } } }, modelRelay: { port: 18790 }, daemon: { nodeId: "host-node" } } as unknown as CairnConfig,
       statePath, diagnostics: (message) => messages.push(String(message)), quota: new LinearQuota(() => new Date(NOW)), linearWebhookVault,
       linearVault: { label: "Linear", read: () => Promise.resolve(JSON.stringify([first])), takeWriteLock: () => Promise.resolve(undefined), write: () => Promise.resolve() },
-      fetchRequest: (() => Promise.reject(new Error("offline"))),
+      fetchRequest: (() => Promise.reject(new Error("offline lin_api_fixture"))),
     };
   }, () => unlocked.resolve());
   try {
@@ -489,6 +490,9 @@ void test("beside an unreadable secret file, stored webhooks answer 503 until th
     while (again === 503) again = await send(port, early);
     assert.equal(again, 200);
     assert.equal(await send(port, signed(secondHook)), 401);
+    const probed = (header: string) => started.linear!.webhooks!.reached(async (nonce) => Number(await send(port, { secret: null, headers: { [header]: nonce } })));
+    assert.deepEqual([await probed(WEBHOOK_PROBE_HEADER), await probed("another-header")], [true, false], "only a request with the one-time value proves this listener");
+    while (!messages.some((message) => message.startsWith("Linear webhook of first could not be read"))) await new Promise<void>((resolve) => setImmediate(resolve));
     await started.linear!.change([first], [first, second], () => Promise.resolve());
     assert.equal(await send(port, signed(secondHook)), 200);
     await started.linear!.change([first, second], [second], () => Promise.resolve());
@@ -498,6 +502,6 @@ void test("beside an unreadable secret file, stored webhooks answer 503 until th
     await started.stop();
   }
   assert.ok(messages.some((message) => message.startsWith("The Linear webhook in the host config is off: the secret file")), messages.join("\n"));
-  assert.deepEqual([firstHook, secondHook].flatMap(({ secret }) => messages.filter((message) => message.includes(secret))), []);
+  assert.deepEqual(["lin_api_fixture", firstHook.secret, secondHook.secret].flatMap((secret) => messages.filter((message) => message.includes(secret))), []);
   assert.deepEqual(replyBodies, []);
 });

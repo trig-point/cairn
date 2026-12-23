@@ -24,7 +24,7 @@ export type Transport = Readonly<{ fetch: FetchRequest; quota: LinearQuota }>;
 /** What one Settings save check learned: the key's organization, a refusal (HTTP 401 or a GraphQL authentication error), or no answer. */
 type LinearKeyCheck = Readonly<{ kind: "confirmed"; organizationId: string; urlKey: string }> | Readonly<{ kind: "denied" | "failed" }>;
 /** One Settings request's outcome: `missing` is Linear's exact not-found, `unsent` changed nothing in Linear, and after `unanswered` it may have. */
-export type LinearAnswer = Readonly<{ kind: "answered"; fields: Record<string, unknown> }> | Readonly<{ kind: "missing" | "refused" | "unsent" | "unanswered" }>;
+export type LinearAnswer = Readonly<{ kind: "answered"; fields: Record<string, unknown> }> | Readonly<{ kind: "missing" | "refused" }> | Readonly<{ kind: "unsent" | "unanswered"; reason: string }>;
 type Fields = Record<string, unknown>;
 type Member = SourceSnapshot<"membership">["members"][number];
 type Blocker = Extract<Member, { presence: "present" }>["blockedBy"][number];
@@ -658,7 +658,7 @@ export class LinearDriver implements TrackerDriver {
     } catch (error) {
       if (error instanceof ReadFailure && (error.denied || error.reason === "http-403")) return { kind: "refused" };
       // A rate-limited request was turned away whole, so it counts as not sent.
-      return { kind: session.sent === 0 || session.refusal === "rate-limited" ? "unsent" : "unanswered" };
+      return { kind: session.sent === 0 || session.refusal === "rate-limited" ? "unsent" : "unanswered", reason: error instanceof ReadFailure ? error.reason : "aborted" };
     }
   }
 

@@ -42,6 +42,19 @@ function connectionState(row: LinearConnectionRow): string {
   return row.checkedAt === null ? "Connected" : `Confirmed ${formatEastern(row.checkedAt)}`;
 }
 
+/** Whether Linear sends updates for this connection, with Set up where it does not or that is not known. */
+export function LinearUpdates({ row, locked, onSetUp }: Readonly<{ row: LinearConnectionRow; locked: boolean; onSetUp: (() => void) | undefined }>): React.JSX.Element | null {
+  if (row.webhook === null) return null;
+  return (
+    <>
+      <p className="m-0 text-step--1 text-ink-2">{webhookText[row.webhook]}</p>
+      {onSetUp === undefined || row.webhook === "on" || row.webhook === "paused" ? null : (
+        <Button type="button" variant="outline" className="mt-2" disabled={locked} aria-label={`Set up Linear updates for ${row.name}`} onClick={onSetUp}>Set up</Button>
+      )}
+    </>
+  );
+}
+
 async function readConnections(response: Response): Promise<LinearConnectionsResponse> {
   await throwKnownRefusal(response, shownErrors);
   if (!response.ok) throw new Error("Could not save Linear connection");
@@ -136,11 +149,8 @@ function LinearAccessEditor({ accessToken }: { readonly accessToken?: string | u
               <p className="m-0 break-words font-medium">{row.name}</p>
               <p className="m-0 text-step--1 text-ink-2">{row.workspace ?? "Workspace not set"}</p>
               <p className="m-0 text-step--1 text-ink-2">{connectionState(row)}</p>
-              {row.webhook === null ? null : <p className="m-0 text-step--1 text-ink-2">{webhookText[row.webhook]}</p>}
               {row.source === "config" ? <p className="m-0 text-step--1 text-ink-2">Set in host config</p> : null}
-              {writable && (row.webhook === "none" || row.webhook === "unknown") ? (
-                <Button type="button" variant="outline" className="mt-2" disabled={locked} aria-label={`Set up Linear updates for ${row.name}`} onClick={() => { void save({ operation: "webhook", name: row.name }); }}>Set up</Button>
-              ) : null}
+              <LinearUpdates row={row} locked={locked} onSetUp={writable ? () => { void save({ operation: "webhook", name: row.name }); } : undefined} />
             </div>
             {row.source === "config" || !writable ? null : (
               <RowActions

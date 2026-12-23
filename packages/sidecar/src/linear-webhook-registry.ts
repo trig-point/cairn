@@ -97,7 +97,10 @@ export class LinearWebhookRegistry {
     const probe = { nonce: randomUUID(), seen: false };
     this.#probe = probe;
     try { return await send(probe.nonce) === 401 && probe.seen; }
-    catch { return false; }
+    catch (error) {
+      this.#options.diagnostics(`The webhook address could not be reached: ${error instanceof Error ? error.message : String(error)}.`);
+      return false;
+    }
     finally { this.#probe = undefined; }
   }
 
@@ -105,8 +108,11 @@ export class LinearWebhookRegistry {
     if (this.#probe !== undefined && status === 401 && headers[WEBHOOK_PROBE_HEADER] === this.#probe.nonce) this.#probe.seen = true;
   }
 
-  /** Changes the stored rows under the vault's write lock and uses them once saved. Returns why they may not be saved. */
-  async save(change: (rows: LinearWebhookRows) => LinearWebhookRows): Promise<string | undefined> {
+  /**
+   * Changes the stored rows under the vault's write lock and uses them once saved; a change that answers undefined is
+   * called off. Returns why the rows may not be saved.
+   */
+  async save(change: (rows: LinearWebhookRows) => LinearWebhookRows | undefined): Promise<string | undefined> {
     const { vault, diagnostics } = this.#options;
     const held = this.#rows;
     if (held === undefined || this.blocked !== undefined) return this.blocked;
@@ -118,12 +124,15 @@ export class LinearWebhookRegistry {
       if (reading.kind === "corrupt" || reading.kind === "unavailable") return reading.reason;
       if (reading.kind === "missing" && held.length > 0) diagnostics("The stored Linear webhooks were missing and are saved again.");
       const rows = change(reading.kind === "rows" ? reading.rows : held);
+      if (rows === undefined) return "Linear webhook change called off";
       if (rows.length > LINEAR_VAULT_MAX_ROWS) return "Linear webhook limit reached";
       await vault.write(JSON.stringify(rows));
       this.#rows = rows;
       this.#resolve();
       return undefined;
-    } catch {
+    } catch (error) {
+      // Only the kind of failure: a failed write's message could hold the rows.
+      diagnostics(`Linear webhooks may not be saved: ${error instanceof Error ? error.name : "unknown failure"}.`);
       return "Linear webhook save unconfirmed";
     } finally {
       lock?.release();

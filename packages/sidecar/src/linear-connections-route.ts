@@ -59,7 +59,7 @@ function listing(configured: Configured, rows: LinearVaultRows, writable: boolea
 }
 
 /** Why an add or a key replacement cannot go ahead before Linear is asked, or undefined when it can. */
-function refusal(change: Exclude<LinearConnectionChange, { operation: "webhook" }>, configured: Configured, rows: LinearVaultRows): Refusal | undefined {
+function refusal(change: Exclude<LinearConnectionChange, { operation: "webhook" }>, { configured, storedWorkspaces }: LinearConnectionsControl, rows: LinearVaultRows): Refusal | undefined {
   const stored = rows.find((row) => row.name === change.name);
   const inConfig = Object.hasOwn(configured, change.name);
   if (change.operation !== "add") {
@@ -72,7 +72,8 @@ function refusal(change: Exclude<LinearConnectionChange, { operation: "webhook" 
   }
   const bare = Object.keys(configured).find((name) => configured[name]?.workspace === undefined);
   if (bare !== undefined) return { code: 409, error: `Set sidecar.linear.connections.${bare}.workspace first` };
-  return rows.length >= LINEAR_VAULT_MAX_ROWS ? { code: 409, error: "Linear connection limit reached" } : undefined;
+  if (rows.length >= LINEAR_VAULT_MAX_ROWS) return { code: 409, error: "Linear connection limit reached" };
+  return [...storedWorkspaces(change.name)].some((workspace) => workspace !== change.workspace) ? { code: 409, error: "This name tracks projects in another workspace" } : undefined;
 }
 
 /** `/settings/linear-connections`: lists config and Settings connections, adds, replaces and removes Settings connections, and sets up a connection's webhook. */
@@ -144,19 +145,14 @@ export class LinearConnectionRoutes {
     const answer = (code: number, body: Body) => reply(response, code, body, keys);
     if (change.operation === "webhook") {
       const outcome = await this.#setUpWebhook(change.name, rows, keys, live, signal);
-      if (!live()) return reply(response, 403, { error: "Operator sign-in required" }, keys);
       return "error" in outcome ? answer(outcome.code, { error: outcome.error }) : answer(200, { ...listing(control.configured, rows, true, control.webhooks), ...outcome });
     }
     if (change.operation !== "remove" && keys.some((key) => isLinearKey(key) && change.name.includes(key))) return answer(400, { error: "A connection name cannot contain a key" });
     const configured = control.configured;
-    const blocked = refusal(change, configured, rows)
-      ?? (change.operation === "add" && [...control.storedWorkspaces(change.name)].some((stored) => stored !== change.workspace)
-        ? { code: 409, error: "This name tracks projects in another workspace" } : undefined);
+    const blocked = refusal(change, control, rows);
     if (blocked !== undefined) return answer(blocked.code, { error: blocked.error });
     const next = rows.filter((row) => row.name !== change.name);
     const outgoing = rows.find((row) => row.name === change.name);
-    // The config's own connection keeps its webhook when a Settings row of the same name goes.
-    let retiring = outgoing === undefined || overridden(configured, outgoing) ? undefined : control.webhooks?.signers().find((signer) => signer.connectionId === change.name);
     if (change.operation !== "remove") {
       // A replacement keeps the stored workspace: a connection never moves to another one.
       const workspace = change.operation === "add" ? change.workspace : outgoing!.workspace;
@@ -164,17 +160,24 @@ export class LinearConnectionRoutes {
       if (!live()) return refused();
       if ("error" in verified) return answer(verified.code, { error: verified.error });
       next.push(verified);
-      if (verified.organizationId === retiring?.organizationId) retiring = undefined;
     }
     next.sort((first, second) => first.name.localeCompare(second.name));
     let deleted = true;
-    const failed = await this.#commit(rows, next, live, signal, async () => {
-      if (retiring === undefined) return;
-      deleted = await retireLinearWebhook(control.webhooks!, this.#transport, outgoing!.key, retiring);
-      if (!deleted) this.#diagnostics(`Linear webhook ${retiring.webhookId} was not deleted in Linear.`);
-    });
+    const failed = await this.#commit(rows, next, live, signal, async () => { deleted = await this.#retireWebhook(outgoing, next); });
     if (failed !== undefined) return answer(failed.code, { error: failed.error });
     answer(200, { ...listing(configured, next, true, control.webhooks), ...(deleted ? {} : { notice: "Webhook not deleted in Linear" as const }) });
+  }
+
+  /** Deletes the webhook of a connection that is gone from `next` or changed organization there. False when Linear may still have it. */
+  async #retireWebhook(outgoing: LinearVaultRows[number] | undefined, next: LinearVaultRows): Promise<boolean> {
+    const { configured, webhooks } = this.#control!;
+    // A row the host config overrides owns no webhook: the config's own connection keeps it.
+    if (webhooks === undefined || outgoing === undefined || overridden(configured, outgoing)) return true;
+    const signer = webhooks.signers().find(({ connectionId }) => connectionId === outgoing.name);
+    if (signer === undefined || next.some((row) => row.organizationId === signer.organizationId)) return true;
+    const failure = await retireLinearWebhook(webhooks, this.#transport, outgoing.key, signer);
+    if (failure !== undefined) this.#diagnostics(`Linear webhook ${signer.webhookId} was not deleted in Linear: ${failure}.`);
+    return failure === undefined;
   }
 
   /** Checks everything the host can answer itself, then sets the webhook up. Adds each secret it reads or makes to `held`. */
