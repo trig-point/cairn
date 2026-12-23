@@ -1307,12 +1307,11 @@ async function assertSwipeReadsOlderRows(context: TestContext, path: string): Pr
   const beforeSwipe = await swipeValues(page);
   context.diagnostic(`${path} before the swipe towards live: ${beforeSwipe}`);
   await page.evaluate(() => {
-    const seen: string[] = [];
-    Object.assign(window, { swipeSeen: seen });
+    document.documentElement.dataset.swipeSeen = "";
     for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) {
       window.addEventListener(type, (event) => {
         const target = event.target as Element;
-        seen.push(`${type} ${target.tagName}.${target.classList[0] ?? ""} prevented=${String(event.defaultPrevented)}`);
+        document.documentElement.dataset.swipeSeen += `, ${type} ${target.tagName}.${target.classList[0] ?? ""} prevented=${String(event.defaultPrevented)}`;
       }, { passive: true });
     }
   });
@@ -1320,8 +1319,8 @@ async function assertSwipeReadsOlderRows(context: TestContext, path: string): Pr
   try {
     await page.waitForFunction(() => (document.querySelector("[data-soft-keyboard] > *")?.scrollTop ?? 0) > 0);
   } catch (error) {
-    const seen = await page.evaluate(() => (window as unknown as { swipeSeen: string[] }).swipeSeen);
-    throw new Error(`${path}: the box did not move. Before: ${beforeSwipe}. After: ${await swipeValues(page)}. Touches: ${seen.join(", ")}`, { cause: error });
+    const seen = await page.evaluate(() => document.documentElement.dataset.swipeSeen);
+    throw new Error(`${path}: the box did not move. Before: ${beforeSwipe}. After: ${await swipeValues(page)}. Touches: ${seen}`, { cause: error });
   }
   assert.equal(await reads(), atLive, `${path}: a swipe towards live reads nothing`);
   await page.close();
