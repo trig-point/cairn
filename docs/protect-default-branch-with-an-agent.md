@@ -28,8 +28,9 @@ request that keeps its existing entries and adds the workflow owner. Check
 GitHub's CODEOWNERS parser on the pushed branch with
 `gh api -X GET repos/OWNER/REPO/codeowners/errors -f ref=BRANCH`.
 Prepare the ruleset change separately. Preserve existing rules and check
-sources. Use the guide's settings, including how to keep or add the
-administrator bypass. Give the maintainer the snapshot and proposed settings.
+sources. Use the guide's settings. If the agent token belongs to an
+administrator's account, propose an empty bypass list and no code owner
+review. Give the maintainer the snapshot and proposed settings.
 
 Run the guide's [contributor checks](wiki/install/protect-default-branch.md#check-it-with-the-contributor-credential)
 on an approved test repository before activating the target rules.

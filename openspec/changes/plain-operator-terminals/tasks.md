@@ -65,6 +65,8 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
   Tests: none new; the existing cases of the terminal page prove the move.
 - [x] 3.17 CAI-6688 Flake: the web test "the key bar stays above an open keyboard" still times out sometimes
   Tests: the same test waits on something the page shows.
+- [x] 3.18 CAI-6753 Flake: the ask-reply test "a terminal that mounts under an open reply keyboard" sees 3 scrolls instead of 1
+  Tests: the same test waits for the browser's own resize event before it moves the focus.
 
 ## Keel
 
@@ -98,7 +100,8 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
     { "task": "3.14", "ticket": "CAI-6640", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
     { "task": "3.15", "ticket": "CAI-6651", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
     { "task": "3.16", "ticket": "CAI-6682", "noPr": null, "dependsOn": ["3.12"], "complexity": "standard", "gate": "none" },
-    { "task": "3.17", "ticket": "CAI-6688", "noPr": null, "dependsOn": ["3.14"], "complexity": "standard", "gate": "none" }
+    { "task": "3.17", "ticket": "CAI-6688", "noPr": null, "dependsOn": ["3.14"], "complexity": "standard", "gate": "none" },
+    { "task": "3.18", "ticket": "CAI-6753", "noPr": null, "dependsOn": ["3.10"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

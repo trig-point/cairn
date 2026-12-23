@@ -45,15 +45,17 @@ Check **Settings > Branches** for branch protection rules that also apply.
 Edit the ruleset for your default branch, or choose **New ruleset > New
 branch ruleset** and add the default branch as the target.
 
-- Turn on **Require a pull request before merging**. Keep the existing number of **Required approvals**, or set it to zero for a new ruleset. Turn on **Require review from Code Owners** and dismiss stale approvals when new commits are pushed.
+- Turn on **Require a pull request before merging**. Keep the existing number of **Required approvals**, or set it to zero for a new ruleset. Turn on **Require review from Code Owners** and dismiss stale approvals when new commits are pushed. Leave the code owner review off if [the code owner's account also owns the agent token](#when-the-code-owner-also-owns-the-agent-token).
 - Turn on **Require status checks to pass** and **Require branches to be up to date before merging**. Choose checks that report on every pull request to the default branch. After each check reports at least once, add its job name and choose its source, such as GitHub Actions.
 - Turn on **Restrict deletions** and **Block force pushes**.
 
-Keep the existing repository administrator bypass and its mode. If the
-ruleset has no administrator bypass, choose **Add bypass**, select the
-repository administrator role, and keep **Always allow**. Every repository
-administrator gets that bypass. Give everyday contributors write access
-without a bypass.
+Choose who can bypass the rules. A token inherits the bypass of the
+account that created it, even when the token itself has no administration permission.
+
+- If agents use a token from an administrator's account, remove every entry from the bypass list. The rules then apply to you too. In an emergency, an administrator can disable the ruleset in the browser.
+- If agents use a separate account without administrator rights, you can keep the repository administrator bypass.
+
+Give everyday contributors write access without a bypass.
 
 Set **Enforcement status** to **Active** and save. If you keep other branches
 that people merge into, review their rules too.
@@ -62,9 +64,10 @@ that people merge into, review their rules too.
 ## When the code owner also owns the agent token
 
 Agent pull requests are authored as the account that owns the token. GitHub
-won't count an approval from that same account. The owner merges those
-workflow pull requests with the administrator bypass. The bypass stays
-operator-only only if the agent token cannot use it.
+won't count an approval from that same account. With an empty bypass list, a
+pull request that needs the code owner's review could never merge. Leave
+**Require review from Code Owners** off until agents use a separate account
+without administrator rights.
 
 ## Check it with the contributor credential
 
@@ -72,16 +75,15 @@ Before rollout, test the same protections in a repository the actual
 contributor credential can access. Include any inherited rulesets and classic
 branch protection that apply. Each has its own bypass settings. If agents
 open pull requests, use their actual token.
-GitHub should refuse a direct push to the default branch, a merge with
-failing checks, and a green workflow change without code-owner approval.
+GitHub should refuse a direct push to the default branch and a merge with
+failing checks. If code owner review is on, it should also refuse a green
+workflow change without that approval.
 Advance the base of a regular green pull request. GitHub should refuse the
 merge until the branch is up to date and its checks pass again. In the test
 repository's rules view, confirm that the default branch also shows the
 deletion and force-push rules.
 
-If the code owner and the agent token share an account, have the owner merge
-a workflow pull request in the test repository using the intended bypass.
-
-If the agent token can bypass the rules, move the agents to a separate
-non-admin account and repeat the checks. To undo the setup, restore your
+If the agent token can bypass the rules, empty the bypass list or move the
+agents to a separate account without administrator rights, then repeat the
+checks. To undo the setup, restore your
 exported ruleset settings or disable the ruleset you created.
