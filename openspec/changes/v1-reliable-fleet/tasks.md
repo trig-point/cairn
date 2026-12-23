@@ -48,7 +48,7 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
 - [x] 5.13a CAI-6412: a host deploy that cannot roll back safely ends ROLLBACK-UNSAFE, an outside outage ends EXTERNAL-OUTAGE, and the M5 holds both as alert-only without publishing
 - [x] 5.13 CAI-6263: before a host deploy reports DONE, a start-only spawn canary passes, and an outside outage gets its own non-DONE outcome
 - [x] 5.14 CAI-6266: when the connector or control plane is degraded, a supported command starts or attaches to an agent directly in Herdr and registers its session
-- [ ] 5.15 CAI-6426: OPS (no PR): a dedicated Windows VM on the UM870 runs the host deploy spawn smoke and stateful install tests
+- [x] 5.15 CAI-6426: OPS (no PR): a dedicated Windows VM on the UM870 runs the host deploy spawn smoke and stateful install tests
 
 ## 6. Connector reliability
 

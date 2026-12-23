@@ -6,7 +6,7 @@ import type { HoverContent, HoverKind } from "./HoverBox.tsx";
 import type { HoverSubject } from "./hoverSubject.ts";
 import type { TicketFactsSource } from "./ticketFactsSource.ts";
 
-const COMMIT: HoverKind = { slug: "commit", noun: "Commit", Icon: GitCommitHorizontal, detailedHeight: "min-h-[max(187px,calc(187px*var(--ui-zoom,1)))]" };
+const COMMIT: HoverKind = { slug: "commit", noun: "Commit", Icon: GitCommitHorizontal };
 
 export function commitContent({ firstLine, author, authoredAt }: GitHubCommit, formatTime: (timestamp: string) => string): HoverContent {
   const message = firstLine === "" ? "No message" : firstLine;
@@ -16,7 +16,7 @@ export function commitContent({ firstLine, author, authoredAt }: GitHubCommit, f
     detailed: (
       <>
         <p className="m-0 line-clamp-2 shrink-0 text-step-1 font-semibold">{message}</p>
-        <dl className="m-0 mt-auto grid grid-cols-[max-content_1fr] gap-x-3.5 gap-y-[3px] text-step--1">
+        <dl className="m-0 grid grid-cols-[max-content_1fr] gap-x-3.5 gap-y-[3px] text-step--1">
           {rows.map(([label, value]) => (
             <div className="contents" key={label}>
               <dt className="text-ink-2">{label}</dt>

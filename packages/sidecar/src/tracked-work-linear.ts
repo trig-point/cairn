@@ -23,6 +23,8 @@ type FetchRequest = (url: string, init: RequestInit) => Promise<Response>;
 export type Transport = Readonly<{ fetch: FetchRequest; quota: LinearQuota }>;
 /** What one Settings save check learned: the key's organization, a refusal (HTTP 401 or a GraphQL authentication error), or no answer. */
 type LinearKeyCheck = Readonly<{ kind: "confirmed"; organizationId: string; urlKey: string }> | Readonly<{ kind: "denied" | "failed" }>;
+/** One Settings request's outcome: `missing` is Linear's exact not-found, `unsent` changed nothing in Linear, and after `unanswered` it may have. */
+export type LinearAnswer = Readonly<{ kind: "answered"; fields: Record<string, unknown> }> | Readonly<{ kind: "missing" | "refused" }> | Readonly<{ kind: "unsent" | "unanswered"; reason: string }>;
 type Fields = Record<string, unknown>;
 type Member = SourceSnapshot<"membership">["members"][number];
 type Blocker = Extract<Member, { presence: "present" }>["blockedBy"][number];
@@ -645,7 +647,22 @@ export class LinearDriver implements TrackerDriver {
     }
   }
 
-  /** The one session-bound request for reads and the Settings check. */
+  /** One request for Settings with the key in hand, sent at most once and never from the share of the hour kept for the polls. */
+  static async ask(transport: Transport, key: string, signal: AbortSignal, query: string, variables: Fields, root: Readonly<{ alias: string; entity: string }>): Promise<LinearAnswer> {
+    const session: Session = { token: key, signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, keepReserve: true };
+    try {
+      const reply = await LinearDriver.#request(transport, session, query, variables);
+      if (reply.errors.some((error) => isAuthenticationError(error) || isForbidden(error))) return { kind: "refused" };
+      const answer = single(reply, root.alias, root.entity);
+      return answer === MISSING ? { kind: "missing" } : { kind: "answered", fields: answer };
+    } catch (error) {
+      if (error instanceof ReadFailure && (error.denied || error.reason === "http-403")) return { kind: "refused" };
+      // A rate-limited request was turned away whole, so it counts as not sent.
+      return { kind: session.sent === 0 || session.refusal === "rate-limited" ? "unsent" : "unanswered", reason: error instanceof ReadFailure ? error.reason : "aborted" };
+    }
+  }
+
+  /** The one session-bound request for reads and Settings. */
   static async #request(transport: Transport, session: Session, query: string, variables: Fields): Promise<GraphReply> {
     session.signal.throwIfAborted();
     const spend = LinearDriver.#admit(transport.quota, session);

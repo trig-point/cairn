@@ -588,20 +588,21 @@ export class BalancerKeyAdmin {
     const entry = former.find((candidate) => candidate.nodeId === target.nodeId && candidate.fingerprint === target.fingerprint);
     const storeAbsent = !context.foreign?.includes(target.fingerprint) && !after.some((listed) => listed.fingerprint === target.fingerprint);
     let reason: GatewayKeyRemoval["reason"];
-    let liveRejected = false;
+    let liveRejected: boolean | undefined;
     if (entry !== undefined && reappeared.has(entry)) reason = "fingerprint-reappeared";
     else if (!storeAbsent) reason = "key-present";
     else if (entry === undefined) reason = "raw-key-unavailable";
     else if (!("key" in entry)) {
-      liveRejected = (confirmations.get(entry) ?? []).includes(balancer);
-      if (!liveRejected) reason = "raw-key-unavailable";
+      if ((confirmations.get(entry) ?? []).includes(balancer)) liveRejected = true;
+      else reason = "raw-key-unavailable";
     } else {
       const verdict = await reject(entry.key);
-      liveRejected = verdict === "rejected";
+      if (verdict === "unknown") reason = "probe-unknown";
+      else liveRejected = verdict === "rejected";
       if (liveRejected) confirmations.get(entry)?.push(balancer);
-      else reason = verdict === "accepted" ? "key-accepted" : "probe-unknown";
+      else if (verdict === "accepted") reason = "key-accepted";
     }
-    return { ...target, storeAbsent, liveRejected, ...(reason === undefined ? {} : { reason }) };
+    return { ...target, storeAbsent, ...(liveRejected === undefined ? {} : { liveRejected }), ...(reason === undefined ? {} : { reason }) };
   }
 
   #tombstones(records: readonly GatewayKeyRecord[], confirmations: ReadonlyMap<GatewayKeyRecord, ModelBalancerId[]>, served: readonly ModelBalancerId[], generation: number): readonly GatewayKeyRecord[] {
@@ -768,7 +769,7 @@ function pruneAbsent(records: readonly GatewayKeyRecord[], admitted: readonly st
 
 function cleanupResult(served: readonly ModelBalancerId[], result: ReconcileStores["result"], targets: readonly KeyTarget[], reportExpected = true): GatewayKeysReconcileActionResult {
   for (const balancer of served) if (result[balancer]?.available !== true) result[balancer] = {
-    available: false, ...result[balancer], cleanup: targets.map((entry) => ({ ...entry, storeAbsent: false, liveRejected: false, reason: "unavailable" })),
+    available: false, ...result[balancer], cleanup: targets.map((entry) => ({ ...entry, reason: "unavailable" })),
   };
   return { ...result, ...(reportExpected ? { expected: served } : {}) };
 }
