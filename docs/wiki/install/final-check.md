@@ -22,6 +22,19 @@ cairn setup check --machine-only
 
 This half needs the install and agents parts finished; it doesn't need connect. It exits 0 when every machine passes and the output is saved.
 
+## One machine
+
+After you add or reinstall a member, you can check just that machine. On the host, run it
+with the member's node ID, as the last line of the member's install shows it:
+
+```text
+cairn setup check --machine <node ID>
+```
+
+Agents start on that machine only, with no browser and no question. It exits 0 and prints
+`check: <node ID> passed`, or exits 1 and says what failed. It doesn't print
+`check: confirmed`; use `cairn setup check` for that.
+
 ## The browser
 
 Then it opens the web app and lists what to look at: sign in through Access, check that `/healthz` on your browser hostname shows status ok with `accessVerification` on, check that every machine shows as live, and open a document in Corpus. It ends by asking `Did each check pass?`

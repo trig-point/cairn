@@ -10,6 +10,8 @@ import { bindInstallProgress, installWait } from "./install-progress.ts";
 export type SetupCheckOptions = Readonly<{
   /** The unattended form: the machine probe only, with no browser, question or confirmation. */
   machineOnly: boolean;
+  /** Checks only this machine; the caller sets machineOnly with it. */
+  machine?: string;
   interactive: boolean;
   answers: SetupAnswers | undefined;
   environment: ConfigEnvironment;
@@ -37,9 +39,10 @@ export async function runSetupCheck(options: SetupCheckOptions): Promise<number>
   if (missing === undefined && !options.machineOnly && answers?.cloudflare === undefined) missing = "connect";
   requireSetup(missing === undefined && answers !== undefined, `check: Run cairn setup ${missing ?? "install"} first.`);
   const report = await runSetupPlaneProbe({ answers, environment: options.environment, platform: options.platform, repositoryRoot: options.repositoryRoot },
-    { ...options.finalCheck, ...(options.machineOnly ? { progress: false as const } : {}), print }, signal);
+    { ...options.finalCheck, ...(options.machineOnly ? { progress: false as const } : {}), ...(options.machine === undefined ? {} : { machine: options.machine }), print }, signal);
   signal.throwIfAborted();
   if (report === undefined) return 1;
+  if (options.machine !== undefined) print(`check: ${options.machine} passed (${report.machines.flatMap(machine => machine.kinds).join(", ")}).`);
   if (options.machineOnly) return 0;
   const origin = `https://${answers.cloudflare!.browserHostname}`;
   await wait("opening Cairn", endLine => showBrowserPage({ name: "Cairn", address: origin, open: true }, options.browser,

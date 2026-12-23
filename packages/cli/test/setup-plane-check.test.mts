@@ -160,6 +160,31 @@ void test("fresh fleet snapshots cover every reported machine and installed kind
   } finally { await plane.close(); }
 });
 
+void test("a named check starts agents on that machine and on no other", SOCKET, async () => {
+  const plane = await startFakePlane({ statuses: [status("host"), status("member", { agentCliPresence: { codex: "present" } }), status("other", { status: "feed-unavailable" })] });
+  const checked: string[] = [];
+  try {
+    const result = await checkSetupPlane(["host"], {}, signal(), { only: "member", loadEndpoint: () => Promise.resolve({ ...plane.endpoint, expectedMachines: ["host", "member", "gone"] }),
+      checkAgent: (input, environment, ports) => { checked.push(`${input.machine}/${input.kind}`); return success(input, environment, ports); } });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual([checked, result.machines], [["member/codex"], [{ nodeId: "member", kinds: ["codex"] }]]);
+  } finally { await plane.close(); }
+});
+
+void test("a named machine that is unreported, offline or without agents fails and starts nothing", SOCKET, async () => {
+  for (const [name, member, reason] of [
+    ["ghost", status("member"), "The fleet does not report this machine."],
+    ["member", status("member", { status: "feed-unavailable" }), "Machine is offline."],
+    ["member", status("member", { agentCliPresence: { claude: "missing", codex: "missing" } }), "No installed agent kinds are reported."],
+  ] as const) {
+    const plane = await startFakePlane({ statuses: [status("host"), member] });
+    try {
+      const result = await checkSetupPlane(["host"], {}, signal(), { only: name, loadEndpoint: () => Promise.resolve(plane.endpoint), checkAgent: () => assert.fail("must not spawn") });
+      assert.deepEqual([result.ok, result.failure], [false, { machine: name, kind: "unknown", stage: "start", reason }]);
+    } finally { await plane.close(); }
+  }
+});
+
 void test("a single reported agent kind passes inventory and checks only that kind", SOCKET, async () => {
   for (const kind of ["codex", "claude"] as const) {
     const plane = await startFakePlane({ statuses: [status("host", { agentCliPresence: { [kind]: "present" } })] });
