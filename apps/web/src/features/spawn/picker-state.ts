@@ -1,6 +1,8 @@
 import type { DirectoryResolvedMessage } from "@cairn/contract";
 import { ancestorDirectoryPaths, DIRECTORY_TREE_ROOT_ID } from "./directory-tree.ts";
 
+export const DIRECTORY_PANEL_LABEL = "Choose working directory";
+
 export type DirectoryPickerState = Readonly<{
   isOpen: boolean;
   currentPath: string;

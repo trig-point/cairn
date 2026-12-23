@@ -18,6 +18,7 @@ import { deriveAttention, type AssignmentClaim, type Attention } from "../src/tr
 import { loadItemEvidence } from "../src/tracked-work-read.ts";
 import { deriveTrackedWork, type ItemEvidence } from "../src/tracked-work-state.ts";
 import { TrackedWorkStore, type StoredObservation } from "../src/tracked-work-store.ts";
+import { KEEL_SNAPSHOT, KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 
 const MINUTE = 60_000;
 const WINDOW = 30 * MINUTE;
@@ -285,6 +286,25 @@ void test("the next step is the first open member by priority and is owned only 
   const moved = attention(evidenceFor(afterClose), 0, { claims: [claim("CAI-2", "x")] }).work?.nextStep;
   assert.deepEqual([moved?.identifier, moved?.owner.kind], ["CAI-3", "unowned"]);
   assert.equal(attention(evidenceFor([member("CAI-4", "done")]), 0).work?.nextStep, null, "no open member, no next step");
+});
+
+void test("CAI-6069: the next step skips an unstarted ticket whose task waits for an event, by the last accepted plan, and keeps a started one", () => {
+  const scope = { role: "keel", ...KEEL_SOURCE } as const;
+  const planned = (held: readonly string[]) => row(scope, { ...KEEL_SNAPSHOT, tasks: KEEL_SNAPSHOT.tasks.slice(0, 3)
+    .map((task) => (held.includes(task.task) ? { ...task, waitsFor: "three green nights" } : task)) });
+  const step = (members: readonly Member[], keel: StoredObservation<"keel">) => {
+    const evidence = evidenceFor(members);
+    const linked = { ...evidence, project: [row({ role: "project" }, { ...projectSnapshot, keelSource: KEEL_SOURCE })], keel: [keel] };
+    return attention(linked, 0).work;
+  };
+  const blocker = { issueRef: ref("X-1"), identifier: "X-1", category: "started", stateName: "Doing" } as const;
+  const todo = [member("cai-1", "todo", { priorityRank: 1, blockedBy: [blocker] }), member("CAI-2", "todo", { priorityRank: 2 })];
+  assert.equal(step(todo, planned([]))?.nextStep?.identifier, "cai-1");
+  assert.equal(step(todo, planned(["1.1"]))?.nextStep?.identifier, "CAI-2");
+  assert.equal(step(todo, row(scope, "failed", null, planned(["1.1"])))?.nextStep?.identifier, "CAI-2", "a failed read keeps the accepted plan");
+  const none = step(todo, planned(["1.1", "1.2"]));
+  assert.deepEqual([none?.nextStep, none?.blocked.map(({ identifier }) => identifier)], [null, ["cai-1"]]);
+  assert.equal(step([member("CAI-1", "doing", { priorityRank: 1 }), todo[1]!], planned(["1.1"]))?.nextStep?.identifier, "CAI-1");
 });
 
 void test("an open member is blocked only by an open issue, and blocking never changes the state", () => {

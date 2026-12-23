@@ -14,7 +14,8 @@ import { listenForStdinCancel } from "./setup-stdin-cancel.ts";
 import { SETUP_FINAL_CHECK_TIMEOUT_MS, type SetupPlaneReport, type SetupPlaneProgress } from "./setup-final-types.ts";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { checkPlaneAgent, planeAgentCheckName } from "./setup-plane-agent.ts";
-import { hostPlaneCredentialPath, hostPlaneEndpoint, openPlaneConnection, parsePlaneConfigJson, type PlaneEndpoint, type OpenPlaneConnection } from "./setup-plane-client.ts";
+import { hostPlaneCredentialPath, hostPlaneEndpoint, parsePlaneConfigJson } from "./setup-plane-client.ts";
+import { openPlaneConnection, type PlaneEndpoint, type OpenPlaneConnection } from "@cairn/host-service/plane-client";
 
 type SetupEndpoint = PlaneEndpoint & { expectedMachines?: readonly string[] };
 
