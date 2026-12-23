@@ -78,6 +78,9 @@ type Parent = { kind: "none" } | { kind: "wait" } | { kind: "found"; target: Not
  * feed's authoritative lists; reports count from the moment they are queued. A sidecar restart
  * mid-turn loses the queued-report mark, so that turn may get a notice despite its report.
  *
+ * It also tells the parent when its lane waits at a prompt. A sidecar restart or a gap in the machine's
+ * feed can repeat that notice, because what happened meanwhile is unknown and silence is worse.
+ *
  * Everything here is runtime-only. The feed's turn checkpoint finds a turn that finished while the
  * sidecar was down, and its notice is timestamped when the first list after the restart showed it and does
  * not claim that no report arrived. A finish already detected and still held at stop (up to
@@ -113,7 +116,8 @@ export class LaneFinishedNotices {
       options.feed.onAuthoritativeList(list => this.listed(list)),
       options.feed.onRosterComplete(nodeId => this.rosterCompleted(nodeId)),
       options.feed.subscribe(({ nodeId, message }) => {
-        if (message.type !== "agent.feed.status" && message.type !== "agent.gone") this.statusShown(nodeId, message.occurrenceId);
+        if (message.type === "agent.feed.status") { if (message.status === "feed-unavailable") this.gapOn(nodeId); }
+        else if (message.type !== "agent.gone") this.statusShown(nodeId, message.occurrenceId);
       }),
       options.reports.onReportAttempts({ queued: report => this.queued(report), settled: (id, outcome, closing) => this.settled(id, outcome, closing) }),
     ];
@@ -141,6 +145,10 @@ export class LaneFinishedNotices {
     }
     // A partial successor list omits agents that are still running; only a list that proves absence prunes.
     if (complete) for (const state of [...this.lanes.values()]) if (state.nodeId === nodeId && !listed.has(state.agent)) this.drop(state);
+  }
+
+  private gapOn(nodeId: string): void {
+    for (const state of this.lanes.values()) if (state.nodeId === nodeId) state.blocked = undefined;
   }
 
   private statusShown(nodeId: string, occurrenceId: string): void {

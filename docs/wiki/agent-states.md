@@ -70,7 +70,7 @@ it stays `blocked`. If the read fails it's `unknown` because the screen couldn't
 screen shows an empty prompt or something Cairn doesn't recognize, it's `unknown` too, because
 herdr says it's blocked and an empty prompt doesn't prove otherwise.
 
-When a lane with a parent stays `blocked` for 3 seconds, Cairn tells the parent that it was waiting at a prompt, so someone can read its screen.
+When a lane with a parent has been waiting at a prompt for 3 seconds, Cairn tells the parent that it was waiting at a prompt, so someone can read its screen.
 
 For an `idle` or `done` agent, an empty prompt makes it `waiting` and a question makes it
 `question`. Before the first read it's `unknown` with the reason that Cairn is still checking.
