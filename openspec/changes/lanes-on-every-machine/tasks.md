@@ -454,7 +454,10 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.23 CAI-6676 A lane's parent also hears of a second prompt that began while the machine's view was lost (depends on: 12.2)
   - Waits for its trigger: a parent really missed a second prompt after a connection loss, seen once.
 - [ ] 12.24 CAI-6680 The card of an agent that is slow to start keeps its live terminal, instead of "No terminal for this agent"
-- [ ] 12.25 CAI-6681 The director lists open start-up asks through an MCP tool (depends on: 4.13)
+- [ ] 12.25 CAI-6681 The director lists open start-up asks through an MCP tool (depends on: 4.13, 12.27)
+- [ ] 12.26 CAI-6683 The operator stops a stuck lane from its start-up ask, and an open one refreshes without a review step (depends on: 4.13)
+- [ ] 12.27 CAI-6684 A start-up ask says whether the brief arrived, the parent hears when the lane is ready without it, and a start that still moves gets more time (depends on: 4.13)
+  - Also waits for CAI-6529. Covered by the approach gate of 4.13.
 
 ## Keel
 
@@ -643,7 +646,9 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.22", "ticket": "CAI-4790", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.23", "ticket": "CAI-6676", "noPr": null, "dependsOn": ["12.2"], "complexity": "standard", "gate": "none" },
     { "task": "12.24", "ticket": "CAI-6680", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.25", "ticket": "CAI-6681", "noPr": null, "dependsOn": ["4.13"], "complexity": "standard", "gate": "none" }
+    { "task": "12.25", "ticket": "CAI-6681", "noPr": null, "dependsOn": ["4.13", "12.27"], "complexity": "standard", "gate": "none" },
+    { "task": "12.26", "ticket": "CAI-6683", "noPr": null, "dependsOn": ["4.13"], "complexity": "standard", "gate": "none" },
+    { "task": "12.27", "ticket": "CAI-6684", "noPr": null, "dependsOn": ["4.13"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
