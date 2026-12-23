@@ -899,6 +899,34 @@ void test("a working agent is asked once to wrap up, and stopped only after rest
   assert.equal(resultOf(await pending).outcome, "restarted");
 });
 
+void test("a relaunch takes the parent the agent had when it stopped, not the one it had when the switch began", async () => {
+  const parentId = "9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  const linked = { parent_name: null, parent_node: null, parent_agent_id: parentId,
+    parent_link: { ref: { kind: "cairn", node: NODE_ID, value: parentId }, label: "orch" } } as const;
+  const cleared = { parent_name: null, parent_node: null, parent_agent_id: null, parent_link: null } as const;
+  for (const [label, before, during, expected] of [
+    ["assigned during the wait", {}, linked, parentId],
+    ["cleared during the wait", linked, cleared, null],
+  ] as const) {
+    const target = world({ snapshot: agent({ ...before, agent_status: "working" }) });
+    const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+    await until(() => hasWrite(target.port, "prompt"), "the wrap-up prompt");
+    target.feed.apply(agent({ ...during, agent_status: "done" }));
+    target.feed.roster();
+    target.feed.roster();
+    await until(() => hasWrite(target.port, "keys"), "the exit");
+    departs(target);
+    await until(() => hasWrite(target.port, "start"), "the relaunch");
+    const start = target.port.calls.find((call) => call.write === "start");
+    assert.ok(start?.write === "start");
+    assert.equal(start.payload.parentAgentId, expected, label);
+    assert.equal("parentName" in start.payload, false, label);
+    target.port.screen = BYPASS_BOX;
+    target.feed.apply(agent({ permission_mode: "bypass" }), "occurrence-2");
+    assert.equal(resultOf(await pending).outcome, "restarted");
+  }
+});
+
 void test("an agent that does not leave after its exit is reported, and nothing is started", async () => {
   const target = world();
   const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);

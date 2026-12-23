@@ -116,13 +116,17 @@ export class AgentParentLinks {
     }, assertRunnable);
   }
 
-  /** Forgets the assignment under both identities, so the dispatch roster alone names the parent. */
+  /** Forgets every key of a matched assignment, so one whose identity is not known here goes too. */
   public async remove(holder: ParentLinkHolder): Promise<void> {
     const keys = this.identityKeys({ ...holder, nodeId: this.options.nodeId, cairnAgentIdStatus: "bound" })
       .concat(this.identityKeys({ ...holder, nodeId: this.options.nodeId, cairnAgentIdStatus: undefined }));
     const saved = this.read();
     if (!keys.some((key) => key in saved)) return;
-    await this.write((entries) => { for (const key of keys) delete entries[key]; }, () => undefined);
+    await this.write((entries) => {
+      // set() gives all keys of one assignment the same revision, which no other assignment has.
+      const revisions = new Set(keys.map((key) => entries[key]?.revision));
+      for (const [key, entry] of Object.entries(entries)) if (revisions.has(entry.revision)) delete entries[key];
+    }, () => undefined);
   }
 
   private async write(update: (entries: Entries) => void, assertRunnable: (committing?: boolean) => void | Promise<void>): Promise<void> {

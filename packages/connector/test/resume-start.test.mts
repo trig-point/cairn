@@ -21,7 +21,7 @@ import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { GitHubWorktreeRefusal, probeGitHubWorktree, writeGitRelayConfig } from "../src/github-lane-environment.ts";
-import { AgentParentLinks } from "../src/agent-parent-links.ts";
+import { AgentParentLinks, resolveAgentParentLinksPath } from "../src/agent-parent-links.ts";
 import { DispatchRosterReader } from "../src/dispatch-roster.ts";
 import { ActionExecutor, type ActionControlLink, type AgentIdentityPort } from "../src/actions/executor.ts";
 import { profileDigest } from "../src/agent-profile.ts";
@@ -1907,7 +1907,7 @@ void test("a resume in a pane with no saved settings starts as before and says n
   }
 });
 
-const parentLinksAt = (directory: string) => new AgentParentLinks({ path: join(directory, "agent-parent-links.json"), nodeId: NODE_ID, onDiagnostic: () => undefined });
+const parentLinksAt = (directory: string) => new AgentParentLinks({ path: resolveAgentParentLinksPath(join(directory, "dispatch-roster.json")), nodeId: NODE_ID, onDiagnostic: () => undefined });
 function parentLinkPort(directory: string, wanted: true | undefined): Pick<ConstructorParameters<typeof ActionExecutor>[0], "forgetParentLink"> {
   return wanted === undefined ? {} : { forgetParentLink: async (holder) => await parentLinksAt(directory).remove(holder) };
 }
@@ -1926,9 +1926,9 @@ function listedParents(harness: Awaited<ReturnType<typeof world>>) {
   });
 }
 
-async function assignedWorld(context: test.TestContext) {
+async function assignedWorld(context: test.TestContext, identity: "recorded" | "unrecorded" = "recorded") {
   const harness = await world(context, { recordRoster: true, parentLinks: true });
-  await recordAgentIdentity(harness.path, keptIdentity("claude", previousPane), []);
+  if (identity === "recorded") await recordAgentIdentity(harness.path, keptIdentity("claude", previousPane), []);
   await setDispatchRosterParent({ rosterPath: harness.rosterPath }, { agentName: "resume-claude", parentName: "roster-orch", parentLabel: "roster-orch", pane: "w1:p1" });
   await parentLinksAt(harness.directory).set({ ...conversation("claude"), ...bound }, oldParent, () => undefined);
   assert.deepEqual(listedParents(harness), ["old-orch", "old-orch"]);
@@ -1945,6 +1945,14 @@ for (const [label, extra, parent, grouping] of [
   assert.equal(harness.reply().result?.groupingStatus, grouping, JSON.stringify(harness.reply()));
   assert.equal(listedParents(harness)[0], parent);
   assert.notEqual(listedParents(harness)[1], "old-orch");
+});
+
+void test("a standalone resume removes both keys of the assignment when the conversation's Cairn identity is not recorded", async (context) => {
+  const harness = await assignedWorld(context, "unrecorded");
+  harness.receive(resumePayload("claude", { parentAgentId: null }));
+  await harness.replied();
+  assert.equal(harness.reply().result?.groupingStatus, "standalone", JSON.stringify(harness.reply()));
+  assert.deepEqual(listedParents(harness).map((parent) => parent === "old-orch"), [false, false]);
 });
 
 // A permission-mode restart sends no parent name over an assigned parent, with its ID or without one.
@@ -1973,7 +1981,7 @@ void test("an agent restored in its pane keeps the parent assigned in Cairn Web"
 
 void test("a saved parent that cannot be removed leaves the start done and reports it ungrouped", async (context) => {
   const harness = await world(context, { recordRoster: true, parentLinks: true });
-  await writeFile(join(harness.directory, "agent-parent-links.json"), "not json");
+  await writeFile(resolveAgentParentLinksPath(harness.rosterPath), "not json");
   harness.receive(resumePayload("claude", { parentAgentId: null }));
   await harness.replied();
   assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));

@@ -380,6 +380,7 @@ export class AgentRestartHandler {
     const watch = new AgentWatch(this.#options.feed, message.nodeId, (snapshot) => snapshot.terminal_id === message.agentId);
     let releaseHold: (() => void) | undefined;
     let prior: RestartProcess | undefined;
+    let lastRow = target.snapshot;
     try {
       this.#options.requireLaunchSlot?.(message.nodeId);
       if (target.kind === "gemini") {
@@ -415,13 +416,15 @@ export class AgentRestartHandler {
         releaseHold?.();
         return stopped.reply;
       }
+      // A parent assigned or cleared during the wait is on the last row, not the first.
+      lastRow = watch.latest ?? lastRow;
     } catch (error) {
       releaseHold?.();
       throw error;
     } finally {
       watch.close();
     }
-    const result = await this.#relaunch(target, admission, prior).catch((error: unknown) => {
+    const result = await this.#relaunch(target, lastRow, admission, prior).catch((error: unknown) => {
       releaseHold?.();
       throw error;
     });
@@ -692,7 +695,7 @@ export class AgentRestartHandler {
       : !recognizeEmptyPrompt(screen.text, "gemini") && !recognizeGeminiDraft(screen.text, EXIT_COMMAND));
   }
 
-  async #relaunch(target: Switch, admission: RestartAdmission | undefined, prior: RestartProcess | undefined): Promise<ServerMessage> {
+  async #relaunch(target: Switch, lastRow: RawAgentSnapshot, admission: RestartAdmission | undefined, prior: RestartProcess | undefined): Promise<ServerMessage> {
     const { message, record, sessionId } = target;
     if (target.caller.operatorCurrent?.() === false) {
       return this.#result(message, "start-failed", { sessionId, startCode: RESTART_OPERATOR_REQUIRED });
@@ -713,7 +716,7 @@ export class AgentRestartHandler {
       watch.arm(this.#schedule, this.#options.startWaitMs);
       const effect = admission?.effect("relaunch");
       if (admission !== undefined && effect === undefined) return this.#unavailable(message);
-      const payload = this.#startPayload(target);
+      const payload = this.#startPayload(target, lastRow);
       const started = await this.#options.port.start(message.nodeId, target.caller, payload, effect, () => {
         finishLaunch = this.#options.trackLaunch?.(message.nodeId, payload, message.agentId, message.occurrenceId);
       });
@@ -770,12 +773,12 @@ export class AgentRestartHandler {
       : promptPermissionMode(screen.text, target.kind) === target.message.permissionMode);
   }
 
-  #startPayload(target: Switch): AgentStartActionPayload {
+  #startPayload(target: Switch, lastRow: RawAgentSnapshot): AgentStartActionPayload {
     const { message, record, snapshot, launch } = target;
     const model = launch?.model ?? snapshot.observed_launch?.model;
     const effort = launch?.effort ?? snapshot.observed_launch?.effort;
-    const parentName = snapshot.parent_name ?? undefined;
-    const parentNode = snapshot.parent_node ?? undefined;
+    const parentName = lastRow.parent_name ?? undefined;
+    const parentNode = lastRow.parent_node ?? undefined;
     const self = rowIdentity(snapshot);
     const stored = this.#options.storedRoleFor?.(message.nodeId, target.kind, target.sessionId, self);
     const namedRows = parentName === undefined ? [] : this.#rowsNamed(parentName, parentNode ?? message.nodeId);
@@ -787,7 +790,7 @@ export class AgentRestartHandler {
       workingDirectory: target.workingDirectory,
       ...(parentName === undefined ? {} : { parentName }),
       ...(parentNode === undefined ? {} : { parentNode }),
-      ...placementField("parentAgentId", parentPlacement({ source: "relaunch", row: snapshot, namedRows })),
+      ...placementField("parentAgentId", parentPlacement({ source: "relaunch", row: lastRow, namedRows })),
       ...placementField("agentRole", rolePlacement({ newConversation: false, self, stored })),
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),

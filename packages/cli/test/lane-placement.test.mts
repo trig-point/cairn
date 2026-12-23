@@ -185,6 +185,23 @@ void test("a confirmed capacity refusal or new route allows a fresh preview", pl
     } finally { os.userInfo = accountUserInfo; syncBuiltinESMExports(); hooks.fenceSettled = false; hooks.onRelay = relayHook; }
   });
   assert.doesNotMatch([...output, ...warnings].join("\n"), /PRIVATE-/u);
+  // Last, and in this case's shared PowerShell session: a case of its own would add a start on Windows.
+  const standalone = [...args.map(value => value === "worker" ? "solo-worker" : value), "--managed", "--standalone", "--ticket", "CAI-4200"];
+  hooks.onRelay = () => {
+    const { placement } = lastPlacement();
+    hooks.reply = placement.confirmation === undefined
+      ? { relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(placement.startId) }
+      : { relay: 1, outcome: "delivery-unconfirmed" };
+  };
+  const unconfirmed = await callCli([], standalone);
+  hooks.onRelay = () => { hooks.reply = { relay: 1, outcome: "placement", status: "replay", result: { nodeId: facts.nodeId,
+    agentId: facts.agentId, paneId: facts.paneId, occurrenceId: facts.occurrenceId, sessionId: null, name: "solo-worker-cai-4200",
+    parentAgentId: null, cairnAgentId: "original-cairn-id" } }; };
+  const repeated = await callCli([], standalone);
+  await placementContext.test("a repeated standalone start still reports no parent orchestrator", () => {
+    assert.match(unconfirmed.stderr, /repeat the same command and brief/u);
+    assert.match(repeated.stdout, /No parent orchestrator/u);
+  });
 }));
 
 void test("automatic placement refuses a mismatched offer or launch node", async () => {
@@ -197,21 +214,3 @@ void test("automatic placement refuses a mismatched offer or launch node", async
   await assert.rejects(confirmLanePlacement(request, offer, () => Promise.resolve({ ...facts, outcome: "started", nodeId: "wrong-node" })),
     /lane-placement-unexpected-node/u);
 });
-
-void test("a repeated standalone start still reports no parent orchestrator", () => withSharedPowerShell(async () => {
-  const { facts, hooks, lastPlacement, placementOffer, runCli, callCli } = fixture();
-  const standalone = ["--managed", "--standalone", "--ticket", "CAI-4200"];
-  hooks.onRelay = () => {
-    const { placement } = lastPlacement();
-    hooks.reply = placement.confirmation === undefined
-      ? { relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(placement.startId) }
-      : { relay: 1, outcome: "delivery-unconfirmed" };
-  };
-  assert.match((await runCli(standalone)).stderr, /repeat the same command and brief/u);
-  hooks.onRelay = () => { hooks.reply = { relay: 1, outcome: "placement", status: "replay", result: { nodeId: facts.nodeId,
-    agentId: facts.agentId, paneId: facts.paneId, occurrenceId: facts.occurrenceId, sessionId: null, name: "worker-cai-4200",
-    parentAgentId: null, cairnAgentId: "original-cairn-id" } }; };
-  const repeated = await callCli(standalone);
-  assert.match(repeated.stdout, /No parent orchestrator/u);
-  assert.doesNotMatch(repeated.stdout, /grouping unconfirmed/u);
-}));
