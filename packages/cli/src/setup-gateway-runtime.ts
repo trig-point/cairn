@@ -39,7 +39,7 @@ export function setupGatewayTools(context: SetupDockerContext, signal: AbortSign
 export type SetupRuntimeChoice<Runtime> = Readonly<{ runtime: (context: SetupContext<SetupAnswers>) => Runtime; docker?: undefined }>
   | Readonly<{ docker: ModelGatewayDockerAdapter; runtime?: undefined }>;
 
-export async function checkSetupGateway(context: SetupDockerContext, request: Pick<HostInstallRequest, "nodeId">, signal: AbortSignal,
+export async function checkSetupGateway(context: SetupDockerContext, request: HostInstallRequest, signal: AbortSignal,
   print?: (line: string) => void): Promise<SetupCheck> {
   try {
     signal.throwIfAborted();

@@ -243,7 +243,7 @@ export function createSetupMemberRuntime(context: SetupDockerContext, interactiv
       resolveCli: createSetupCliResolver(tool, context.answers.agents) } };
   };
   return {
-    readGatewayAccounts: signal => installWait({ ...supplied, signal }, "checking gateway accounts", admissionClock, () => checkSetupGateway(context, { nodeId: context.answers.nodeId }, signal)),
+    readGatewayAccounts: signal => installWait({ ...supplied, signal }, "checking gateway accounts", admissionClock, () => checkSetupGateway(context, { role: "host", nodeId: context.answers.nodeId, overwrite: false }, signal)),
     readCorpus: signal => installWait({ ...supplied, signal }, "checking member corpus connection", admissionClock, () => checkSetupMemberCorpus(context, signal)),
     check: (request, signal) => installWait({ ...supplied, signal }, "checking member installation", admissionClock, () => checkSetupMember(request, suppliedFor(signal), signal)),
     async withAdmissionWait(request, signal, wait) {
