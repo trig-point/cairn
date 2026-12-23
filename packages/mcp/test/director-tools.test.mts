@@ -162,12 +162,12 @@ void test("behind the shared process of a Mac host the pane is not checked, and 
 	const check: PaneCheck = paneId => { checked.push(paneId); return Promise.resolve(undefined); };
 	const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"}, check);
 	const refused = await askHost({action: "add", url: ADDRESS}, {undoable: false}, shared.options);
-	assert.match(refused.content[0]!.text, /^\[pane-proof-needed\] /u);
+	assert.match(refused.content[0].text, /^\[pane-proof-needed\] /u);
 	assert.equal(sidecar.connections.length, 0);
 	assert.equal((await shared.call(ADD)).isError, false);
 	assert.deepEqual(checked, []);
 	const own = await machine(context, sidecar.port, undefined, check);
-	assert.match((await askHost({action: "add", url: ADDRESS}, {undoable: false}, own.options)).content[0]!.text, /^Added/u);
+	assert.match((await askHost({action: "add", url: ADDRESS}, {undoable: false}, own.options)).content[0].text, /^Added/u);
 	assert.deepEqual(checked, [PANE]);
 });
 
