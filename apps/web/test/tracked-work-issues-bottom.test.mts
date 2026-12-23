@@ -181,7 +181,7 @@ void test("CAI-5716: the stage words table holds exactly the five stages a finis
 void test("CAI-6188: a task whose ticket is outside the project shows its key, owner and state, one in flight counts as open with no lane text, and one without the field reads as before", () => {
   const worst = selected(webV1WorstCasePage);
   const base = worst.keel!.tasks[0]!;
-  const tracked = { where: "tracked", identifier: "ACME-7", itemId: "billing", projectName: "Billing", category: "started", workflowStateName: "In Review", url: "https://tracker.example/ACME-7" } as const;
+  const tracked = { where: "tracked", identifier: "ACME-7", itemId: "billing", projectName: "Billing", category: "started", workflowStateName: "In Review", url: worst.members![0]!.url } as const;
   const task = (number: string, state: typeof base.state, ticket?: typeof base.ticket) => ({ ...base, task: number, title: `Title ${number}`, state, dependsOn: [], ticket });
   const only = (...tasks: (typeof base)[]): ProjectDetail => ({ ...worst, members: [], taskMapping: [], assignments: [], keel: { ...worst.keel!, tasks } });
   const label = `${worst.keel!.sections.find(({ section }) => section === base.section)!.section}\\. .*? 1`;

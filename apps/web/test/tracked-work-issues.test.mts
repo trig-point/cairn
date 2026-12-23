@@ -261,7 +261,7 @@ const wide = { width: 1280, height: 800 };
 void test("CAI-6188: the key in a row opens the ticket in its own project once, and choosing projects by hand afterwards opens nothing", ceiling, async () => {
   const sample = selected(trackedWorkSamplePage("antigravity"));
   const base = selected(webV1WorstCasePage).keel!.tasks[0]!;
-  const ticket = { where: "tracked", identifier: "CAI-5301", itemId: "review-service", projectName: "Review", category: "started", workflowStateName: "In Progress", url: "https://tracker.example/CAI-5301" } as const;
+  const ticket = { where: "tracked", identifier: "CAI-5301", itemId: "review-service", projectName: "Review", category: "started", workflowStateName: "In Progress", url: selected(webV1WorstCasePage).members![0]!.url } as const;
   const keel: NonNullable<ProjectDetail["keel"]> = { sections: [{ section: base.section, title: "Build" }], criticalPath: [], tasks: [{ ...base, task: "1.1", title: "Shared work", state: "in-flight", dependsOn: [], ticket }] };
   await withBrowser(async (browser) => {
     const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: { ...sample, keel } });

@@ -149,7 +149,7 @@ void test("CAI-5779: a part view draws its own tasks with muted neighbors, and a
 
 void test("CAI-6188: a ticket outside the project shows its key, owner and live state on the card and in the tray, and an absent field reads through the task mapping", () => {
   const mapping = detail.taskMapping[0] ?? assert.fail("the sample maps tasks");
-  const tracked = { where: "tracked", identifier: "ACME-7", itemId: "billing", projectName: "Billing", category: "started", workflowStateName: "In Review", url: "https://tracker.example/ACME-7" } as const;
+  const tracked = { where: "tracked", identifier: "ACME-7", itemId: "billing", projectName: "Billing", category: "started", workflowStateName: "In Review", url: detail.members![0]!.url } as const;
   const shown = (ticket: NonNullable<ProjectDetail["keel"]>["tasks"][number]["ticket"], state: "done" | "in-flight" | "waiting") => {
     const tasks = detail.keel!.tasks.map((task) => (task.task === mapping.task ? { ...task, state, ticket } : task));
     const input = tasksOf({ ...detail, keel: { ...detail.keel!, tasks } }).find((task) => task.task === mapping.task) ?? assert.fail("the task is in the input");

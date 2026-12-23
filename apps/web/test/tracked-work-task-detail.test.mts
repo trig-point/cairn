@@ -152,7 +152,7 @@ void test("CAI-5462: a keel task, an outside ticket and a completed-slice ticket
 });
 
 void test("CAI-6188: the panel names a ticket outside the project and points at its project instead of a lane, and only a tracked one is a control", () => {
-  const tracked = { where: "tracked", identifier: "ACME-7", itemId: "billing", projectName: "Billing", category: "started", workflowStateName: "In Review", url: "https://tracker.example/ACME-7" } as const;
+  const tracked = { where: "tracked", identifier: "ACME-7", itemId: "billing", projectName: "Billing", category: "started", workflowStateName: "In Review", url: detail.members![0]!.url } as const;
   const panel = (ticket: NonNullable<ProjectDetail["keel"]>["tasks"][number]["ticket"], onOpenProjectTicket?: () => void) => {
     const tasks = detail.keel!.tasks.map((task) => (task.task === "10.13" ? { ...task, ticket } : task));
     const view = taskDetail({ ...detail, keel: { ...detail.keel!, tasks } }, { kind: "task", task: "10.13" }) ?? assert.fail("no task 10.13");
