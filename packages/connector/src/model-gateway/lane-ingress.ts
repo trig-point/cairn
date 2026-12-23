@@ -27,6 +27,8 @@ export type LaneIngressOptions = Readonly<{
   port?: number;
   /** The model API or CONNECT proxy served on this listener. */
   protocol?: "connect" | "codex" | "gemini";
+  /** Told when a model tunnel could not reach the upstream port at all. */
+  onUnreachable?: () => void;
   /** Times a refused upload; a test steps its own. */
   clock?: RelayClock;
 }>;
@@ -102,7 +104,10 @@ function tunnel(lane: Socket, head: string, rest: Buffer, options: LaneIngressOp
     const key = options.readKey();
     if (key === undefined) return refused(503);
     const head = Buffer.from(teamClaudeConnectHead(`${host}:${String(port)}`, key), "latin1");
-    splice(lane, connect({ host: "127.0.0.1", port: options.upstreamPort, allowHalfOpen: true }), Buffer.concat([head, rest]), undefined, track, refused);
+    splice(lane, connect({ host: "127.0.0.1", port: options.upstreamPort, allowHalfOpen: true }), Buffer.concat([head, rest]), undefined, track, (status) => {
+      options.onUnreachable?.();
+      refused(status);
+    });
     return;
   }
   splice(lane, connect({ host, port, allowHalfOpen: true }), rest, "HTTP/1.1 200 Connection Established\r\n\r\n", track, refused);

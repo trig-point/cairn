@@ -10,7 +10,7 @@ type ReviewVerdict = "SHIP" | "HOLD";
 type ToolCapability = "full" | "degraded" | "undetermined";
 type Billing = "work" | "personal";
 interface SeatRoute {
-  readonly kind: "gateway" | "direct" | "host";
+  readonly kind: "gateway" | "direct" | "host" | "pool";
   readonly baseUrl?: string | undefined;
 }
 
@@ -100,6 +100,16 @@ function reviewVerdict(outcome: SeatOutcome): ReviewVerdict | null {
   if (outcome.status !== "reviewed") return null;
   const { verdict } = extractMachineVerdict(outcome.text);
   return verdict === "SHIP" || verdict === "HOLD" ? verdict : null;
+}
+
+export function countCompleteReviews(results: readonly Readonly<{ outcome: SeatOutcome }>[]): number {
+  return results.filter(({ outcome }) => reviewVerdict(outcome) !== null).length;
+}
+
+/** A recorded 0 says no seat finished a review, so it is left out when a seat's exit could not be verified. */
+export function recordedReviewCount(seats: readonly Readonly<{ counted: SeatOutcome; unverified: boolean }>[]): number | undefined {
+  const count = countCompleteReviews(seats.map(seat => ({ outcome: seat.counted })));
+  return count === 0 && seats.some(seat => seat.unverified) ? undefined : count;
 }
 
 function serializeSeatResult(result: PanelSeatResult): SeatResultPayload {

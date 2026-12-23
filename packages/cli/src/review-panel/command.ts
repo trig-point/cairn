@@ -13,10 +13,11 @@ import {
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
-import { buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
+import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
+import { openSeatLogins, readSeatLogin, usesClaude, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
 import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, verifyApproachReplay,
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
@@ -28,11 +29,11 @@ type PanelOptions = Exclude<ReturnType<typeof parseReviewPanelOptions>, "help">;
 type StartOptions = (PanelOptions & { mode?: undefined }) | (ApproachOptions & { briefHash: string });
 type Seat = PanelOptions["seats"][number];
 type Billing = PanelEnvelope["billing"];
-type PanelLaunchResult = SignedInReviewResult & Pick<PanelSeatResult, "idleStalls">;
+type PanelLaunchResult = SignedInReviewResult & Pick<PanelSeatResult, "idleStalls"> & { readonly discarded?: SeatOutcome };
 type Checkout = { readonly repo: string; readonly headSha: string; readonly treeClean: boolean };
 type SeatContext = { readonly repo: string; readonly head: string; readonly baseRef: string; readonly prompt: string;
   readonly timeoutMs: number; readonly signal: AbortSignal; readonly processGate: SeatProcessGate;
-  readonly preparationGate?: SeatProcessGate; readonly qualificationGate?: SeatProcessGate; readonly tools?: ReviewSeatTools;
+  readonly preparationGate?: SeatProcessGate; readonly qualificationGate?: SeatProcessGate; readonly gitGate?: SeatProcessGate; readonly tools?: ReviewSeatTools;
   readonly gitCommand?: string };
 type ApiRoutes = Readonly<Record<SeatProviderRoute["kind"], SeatProviderRoute | undefined>>;
 const maxPromptBytes = 256 * 1024;
@@ -131,6 +132,8 @@ function mapApiResult(result: ReviewSeatResult, pool: ReviewPool): PanelLaunchRe
     costUsd: null, rateCardId: null, costUnavailable: pool === "dollars" ? "Rate card unavailable" : null,
   };
   const providerFinishReason = result.providerFinishReason;
+  const discarded = result.discardedReview === undefined ? {}
+    : { discarded: classifyCompletedReview(result.discardedReview, usage, servedModelIdentity(raw?.servedModel)) };
   if (result.status === "reviewed") {
     const outcome = classifyCompletedReview(result.review, usage, servedModelIdentity(raw?.servedModel));
     return { ...idleStalls, timedOut: false, outcome: { ...outcome, providerFinishReason },
@@ -139,14 +142,16 @@ function mapApiResult(result: ReviewSeatResult, pool: ReviewPool): PanelLaunchRe
   const { status, reason } = result;
   const outcome: SeatOutcome = status === "unavailable" || status === "harness_error"
     ? { status, reason, providerFinishReason } : { status, reason, usage, providerFinishReason };
-  return { ...idleStalls, timedOut: result.timedOut ?? false, outcome, ...(result.unverifiedDrain ? { unverifiedDrain: true } : {}) };
+  return { ...idleStalls, ...discarded, timedOut: result.timedOut ?? false, outcome, ...(result.unverifiedDrain ? { unverifiedDrain: true } : {}) };
 }
 
 export async function launchSeat(seat: Seat, context: SeatContext, options: PanelOptions, routes: ApiRoutes, profile: ReturnType<typeof reviewPanelProfile>, evidenceDirectory?: string,
-  operatorRules?: string): Promise<PanelLaunchResult> {
+  operatorRules?: string, login: SeatLoginRoute = {}): Promise<PanelLaunchResult> {
+  if (login.refusal !== undefined) return { timedOut: false, outcome: { status: "unavailable", reason: login.refusal } };
   if (seat.kind !== "direct" && seat.kind !== "gateway") {
     const expectedLauncher = profile[seat.kind];
     return launchSignedInReviewSeat({ ...context, kind: seat.kind, expectedLauncher,
+      ...(login.claudeRoute && { claudeRoute: login.claudeRoute }),
       ...(operatorRules !== undefined && { operatorRules }),
       ...(seat.kind === "muse" && { museContributorMode: profile.museContributorMode }),
       ...(seat.kind === "muse" || evidenceDirectory === undefined || expectedLauncher === null ? {} : {
@@ -215,13 +220,14 @@ function providerRoutes(): ApiRoutes {
   };
 }
 
-function panelProfile(options: PanelOptions, billing: Billing["requested"] | undefined, routes: ApiRoutes) {
+function panelProfile(options: PanelOptions, billing: Billing["requested"] | undefined, routes: ApiRoutes, login: SeatLogin) {
   let repo: string | undefined;
   try { repo = realpathSync.native(options.repo); } catch { repo = undefined; }
   const paths = repo === undefined ? [] : trustedSeatPath(repo, process.env.PATH);
   const museRepo = options.seats.some(seat => seat.kind === "muse") ? repo : undefined;
   return reviewPanelProfile({
     seatIds: options.seats.map(seat => seat.id), billing,
+    ...(login.kind === "pool" && options.seats.some(usesClaude) && { claudeLogin: "pool" as const }),
     gatewayUrl: routes.gateway?.baseUrl, directUrl: routes.direct?.baseUrl,
     codex: repo !== undefined && options.seats.some(seat => seat.kind === "codex")
       ? resolveReviewExecutable(repo, paths, "codex", options.codexCommand) : undefined,
@@ -235,9 +241,11 @@ export function calibrationPanelIdentity(args: string[]) {
   const options = parseReviewPanelOptions(args);
   if (options === "help") throw new Error("Expected calibration panel options");
   const billing = requestedBilling() ?? "work";
-  const profile = panelProfile(options, billing, providerRoutes());
+  const login = readSeatLogin(options.seats);
+  const routes = providerRoutes();
+  const profile = panelProfile(options, billing, routes, login);
   return { identity: profile.key, complete: profile.complete, billing, seats: options.seats.map(seat => ({ id: seat.id,
-    route: seat.kind === "direct" || seat.kind === "gateway" ? seat.kind : "host" } as const)) };
+    route: recordedSeatRoute(seat, routes, login).kind })) };
 }
 
 export async function runCalibrationPanel(args: string[], identity: string, execution: ReviewExecution & {
@@ -280,13 +288,14 @@ async function confirmPinnedCheckout(options: PanelOptions, context: { head: str
 }
 
 function requestFingerprint(options: PanelOptions, prompt: string, billing: Billing["requested"] | undefined,
-  routes: ApiRoutes, commits: Commits): string {
+  routes: ApiRoutes, commits: Commits, login: SeatLogin): string {
   return createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, options.targetBranch,
     options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, options.toolCapability,
     options.finalDisposition ?? null, options.sidecarDir ?? null, options.codexCommand ?? null, billing ?? null,
     routes.gateway?.baseUrl ?? null, routes.direct?.baseUrl ?? null, process.env.CODEX_HOME ?? null, commits.head, commits.base,
     createHash("sha256").update(prompt).digest("hex"),
-    ...(options.expectedHead === undefined ? [] : [options.expectedHead])])).digest("hex");
+    ...(options.expectedHead === undefined ? [] : [options.expectedHead]),
+    ...(login.kind === "own" ? [] : [login.kind])])).digest("hex");
 }
 
 /** Returns a recorded result to replay, or undefined once this caller holds the accepted run. */
@@ -336,7 +345,8 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
       }),
     };
   }
-  const profile = panelProfile(options, billing, routes);
+  const login = readSeatLogin(options.seats);
+  const profile = panelProfile(options, billing, routes, login);
   let commits = execution.commits;
   return {
     key: profile.key,
@@ -345,12 +355,12 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
       if (options.expectedHead !== undefined && commits.head !== options.expectedHead) {
         throw new Error("Checkout HEAD differs from --expected-head");
       }
-      return requestFingerprint(options, prompt, billing, routes, commits);
+      return requestFingerprint(options, prompt, billing, routes, commits, login);
     },
     verifyReplay: undefined,
     run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void) =>
       runReservedPanel(options, prompt, admission, options.requestId, abort, routes, billing, profile,
-        { isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
+        { login, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
           evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
   };
 }
@@ -421,7 +431,8 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
   }
 }
 
-function recordedSeatRoute(seat: Seat, routes: ApiRoutes): NonNullable<PanelSeatResult["route"]> {
+function recordedSeatRoute(seat: Seat, routes: ApiRoutes, login: SeatLogin): NonNullable<PanelSeatResult["route"]> {
+  if (login.kind === "pool" && usesClaude(seat)) return { kind: "pool" };
   return seat.kind === "gateway" || seat.kind === "direct"
     ? { kind: seat.kind, baseUrl: routes[seat.kind]?.baseUrl }
     : { kind: "host" };
@@ -450,6 +461,13 @@ function settleWindowsGate(gate: SeatProcessGate, failure: string): SeatProcessG
   };
 }
 
+function seatGates(seat: Seat, supervised: boolean, listens: boolean, own: SeatProcessGate, shared: () => SeatProcessGate) {
+  if (supervised) return { preparationGate: own };
+  if (!listens) return seat.kind === "muse" ? { qualificationGate: own } : {};
+  // No seat ID, so a failed preparation stops only its seat. An API seat keeps its tools, which a preparation gate refuses.
+  return seat.kind === "gateway" || seat.kind === "direct" ? { gitGate: shared() } : { preparationGate: shared() };
+}
+
 export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId: string, signal: AbortSignal,
   abort: AbortController, seat: string, started: () => void): SeatProcessGate {
   const windows = process.platform === "win32";
@@ -464,13 +482,15 @@ export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId:
 async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
-    isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
+    login: SeatLogin; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
     evidenceDirectory: string | undefined;
   }): Promise<PanelRun> {
-  const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory } = execution;
+  const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login } = execution;
   const { manifest, runDir, sidecarDir } = prepareRun(options, runId, isolated);
   let recorded = manifest;
-  const finalize = (terminal: ReviewRunTerminalStatus) => finishReviewRunManifest(runDir, recorded, terminal);
+  // Zero until a seat starts, unknown while seats run, then their real outcomes.
+  let completedReviews: number | undefined = 0;
+  const finalize = (terminal: ReviewRunTerminalStatus) => finishReviewRunManifest(runDir, recorded, terminal, undefined, completedReviews);
   const started = performance.now();
   const signal = AbortSignal.any([budget, abort.signal]);
   const windows = process.platform === "win32";
@@ -513,6 +533,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
     progress();
+    const logins = openSeatLogins(login, context ? options.seats : [], signal);
     const pending = new Set(options.seats.map(seat => seat.id));
     const seatStartedOrFailed = (id: string) => {
       if (pending.delete(id) && pending.size === 0) {
@@ -520,42 +541,48 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
         catch { process.stderr.write("Review startup remains reserved\n"); }
       }
     };
+    completedReviews = undefined;
     const finished = await Promise.allSettled(options.seats.map(async seat => {
       const processGate = panelSeatGate(admission, runId, signal, abort, seat.id, () => seatStartedOrFailed(seat.id));
       const seatPreparation = admitPreparation(seat.id);
-      const preparation = calibration || windows ? { preparationGate: seatPreparation }
-        : seat.kind === "muse" ? { qualificationGate: seatPreparation } : {};
+      const preparation = seatGates(seat, calibration || windows, logins.listens, seatPreparation, admitPreparation);
       const startedAt = new Date().toISOString();
       const seatStart = performance.now();
       let result: PanelLaunchResult;
+      let unverified = false;
       try {
-        const remaining = Math.floor(options.timeoutMs - (seatStart - started));
+        const seatLogin = await logins.for(seat);
+        const remaining = Math.floor(options.timeoutMs - (performance.now() - started));
         result = context === null
           ? { timedOut: false, outcome: { status: "config_error", reason: "Review checkout or base could not be verified", usage: null } }
           : remaining < 1
             ? { timedOut: true, outcome: { status: "no_output", reason: "Review budget expired", usage: null } }
             : await launchSeat(seat, { ...context, timeoutMs: remaining, processGate, ...preparation, ...(seatTools.tools && { tools: seatTools.tools }) },
-            options, routes, profile, evidenceDirectory, rules.text);
+            options, routes, profile, evidenceDirectory, rules.text, seatLogin);
         if (result.unverifiedDrain) {
+          unverified = true;
           unverifiedDrain();
           abort.abort();
           result = { ...result, outcome: { status: "harness_error", reason: "Seat exit unverified" } };
         }
       } catch {
+        unverified = true;
         unverifiedDrain();
         result = { timedOut: false, outcome: { status: "harness_error", reason: "Seat could not complete" } };
       } finally { seatStartedOrFailed(seat.id); }
-      const outcome: PanelSeatResult = { seat, route: recordedSeatRoute(seat, routes), startedAt, durationMs: Math.round(performance.now() - seatStart),
-        durationSource: "measured", ...result, timedOut: result.timedOut || (budget.aborted && result.outcome.status !== "reviewed") };
+      const { discarded, ...launched } = result;
+      const outcome: PanelSeatResult = { seat, route: recordedSeatRoute(seat, routes, login), startedAt, durationMs: Math.round(performance.now() - seatStart),
+        durationSource: "measured", ...launched, timedOut: result.timedOut || (budget.aborted && result.outcome.status !== "reviewed") };
       try { writeSeatSidecar(sidecarDir, outcome); }
       catch { sidecarErrors.push({ seatId: seat.id, reason: "Seat sidecar could not be written" }); }
       settled += 1;
-      return outcome;
-    }));
+      return { seatResult: outcome, counted: unverified ? outcome.outcome : discarded ?? outcome.outcome, unverified };
+    })).finally(logins.release);
     const results = finished.map(result => {
       if (result.status === "rejected") throw result.reason;
-      return result.value;
+      return result.value.seatResult;
     });
+    completedReviews = recordedReviewCount(finished.flatMap(seat => seat.status === "fulfilled" ? [seat.value] : []));
     await confirmPinnedCheckout(options, context, sidecarDir);
     const envelope = buildPanelEnvelope(results, {
       ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,

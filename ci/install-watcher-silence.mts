@@ -29,8 +29,9 @@ async function readEnding(command: Command, id: string): Promise<{ status: strin
   return typeof run.conclusion === "string" ? { status: run.status, conclusion: run.conclusion } : undefined;
 }
 
-export async function checkWatcherSilence(command: Command, sendAlert: SendAlert, clock = Date.now): Promise<SilenceResult> {
-  const slot = expectedSlot(clock());
+export async function checkWatcherSilence(command: Command, sendAlert: SendAlert, clock = Date.now, date = ""): Promise<SilenceResult> {
+  if (date && !/^\d{4}-\d{2}-\d{2}$/u.test(date)) throw new Error("INSTALL_WATCH_SILENCE_DATE_INVALID");
+  const slot = date || expectedSlot(clock());
   const actions = `${BACKUP_GITHUB_HTTPS_ORIGIN}/${runRepository}/actions`;
   async function alert(message: string, page: string, result: SilenceResult): Promise<SilenceResult> {
     if (!await sendAlert({ title: "Install runs", message, click: `${actions}/${page}` })) throw new Error("INSTALL_WATCH_SILENCE_ALERT_NOT_SENT");
@@ -83,7 +84,7 @@ if (import.meta.main) {
       return checkWatcherSilence(([command = "api", ...args]) => github([command, "--hostname", hostname, ...args]), async payload => {
         step = "Send Install run alert";
         return (await publishNtfy(settings, payload, AbortSignal.timeout(30_000))).accepted;
-      });
+      }, Date.now, process.env.CAIRN_INSTALL_SILENCE_DATE);
     });
   } finally {
     clearInterval(progress);

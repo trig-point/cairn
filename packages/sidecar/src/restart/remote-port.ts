@@ -135,15 +135,16 @@ export class RemoteRestartPort implements RestartPort {
     return listing.complete && listing.olderCount === 0 && listing.unreadable === 0 ? "not-held" : "unknown";
   }
 
-  public async readProcess(nodeId: string, paneId: string, kind: RestartableKind): ReturnType<NonNullable<RestartPort["readProcess"]>> {
+  public async readProcess(nodeId: string, paneId: string, kind: RestartableKind, conversationId?: string): ReturnType<NonNullable<RestartPort["readProcess"]>> {
     const reading = await this.#processes.captureProcesses({ nodeId, paneId, caller: readCaller(nodeId),
-      agentKind: kind, maxProcesses: 128 });
+      agentKind: kind, maxProcesses: 128, ...(conversationId === undefined ? {} : { conversationId }) });
     if (reading.kind !== "ok" || reading.capture.agent.kind !== "identified") return undefined;
     const pid = reading.capture.agent.pid;
     const process = reading.capture.processes.find(process => process.pid === pid);
     const permissionMode = reading.capture.agent.permissionMode;
     return process?.identity.kind === "valid" ? { pid, startedAtMs: process.identity.startedAtMs,
-      ...(permissionMode === undefined ? {} : { permissionMode }) } : undefined;
+      ...(permissionMode === undefined ? {} : { permissionMode }),
+      ...(reading.capture.geminiConversation === undefined ? {} : { conversation: reading.capture.geminiConversation }) } : undefined;
   }
 
   public async processExited(nodeId: string, process: RestartProcess): Promise<boolean> {

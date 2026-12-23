@@ -49,3 +49,20 @@ void test("keeps the review run identity through status reads and completion", (
   writeReviewRunManifest(directory, manifest);
   assert.deepEqual(readReviewRunManifest(directory), live);
 });
+
+void test("a finished run records its count of complete reviews and leaves an unknown count out", (context) => {
+  const scratch = mkdtempSync(join(tmpdir(), "cairn-review-count-"));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const startedAt = new Date().toISOString();
+  const records = ([0, 1, undefined] as const).map((completedReviews, index) => {
+    const directory = join(resolveReviewRunsRoot({ XDG_STATE_HOME: scratch }), `run-${index}`);
+    const manifest = { runId: `run-${index}`, repo: "relative-repo", targetBranch: "main", baseRemote: "origin",
+      selectedSeatIds: ["qwen3.8-gw"], expectedSeats: 1, startedAt, pid: process.pid };
+    writeReviewRunManifest(directory, manifest);
+    finishReviewRunManifest(directory, manifest, "completed", startedAt, completedReviews);
+    const read = readReviewRunManifest(directory);
+    assert.equal(read.kind, "ok");
+    return [read.manifest.status, read.manifest.completedReviews, "completedReviews" in read.manifest];
+  });
+  assert.deepEqual(records, [["completed", 0, true], ["completed", 1, true], ["completed", undefined, false]]);
+});

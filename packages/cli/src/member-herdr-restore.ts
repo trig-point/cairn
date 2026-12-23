@@ -15,14 +15,15 @@ import { decodeConfigBytes, readOptionalBytes } from "./member-config-copy.ts";
 import { checkMemberPathAncestors, type MemberPaths } from "./member-install-materials.ts";
 import type { ResolvedMemberContext } from "./member-install-types.ts";
 import type { HerdrResumeIssue, MemberHerdrRead } from "./install-shared-types.ts";
-import { shellCommandLine } from "./setup-tool-platform.ts";
+import { quotePowerShell, shellCommandLine } from "./setup-tool-platform.ts";
 
 type RestoreTarget = NonNullable<ReturnType<typeof parseLocalResume>>;
 type RestoreContext = Pick<ResolvedMemberContext, "clock" | "environment" | "herdrRead" | "phases" | "platform" | "print" | "progress" | "signal" | "writeOperations">;
 type RestorePaths = Pick<MemberPaths, "home" | "herdr" | "configPath">;
 const HERDR_READ_MILLISECONDS = 2_000;
 const STARTUP_POLL_MILLISECONDS = 100;
-const STARTUP_CEILING_MILLISECONDS = 15_000;
+// Room for hundreds of saved workspaces: 347 took Herdr about 40 s to rebuild.
+export const HERDR_RESTORE_CEILING_MILLISECONDS = 300_000;
 const RESUME_BATCH_SIZE = 4;
 const UPGRADE_INTERRUPTED = "Upgrade interrupted";
 const TOML_READ = { integersAsBigInt: "asNeeded" } as const;
@@ -240,32 +241,75 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
   if (connector === undefined) return;
   const read = context.herdrRead ?? daemonReader(config, connector);
   let targets: readonly RestoreTarget[] = [];
-  const unconfirmed = (target: RestoreTarget, reason: string, terminalId?: string): HerdrResumeIssue => {
+  let restoreProblem: string | undefined;
+  // Herdr answers agent.list only from its event loop, which starts after the saved session is rebuilt; ping answers earlier.
+  const waitForRestore = async (clock: AdmissionClock, signal: AbortSignal): Promise<string | undefined> => {
+    const cutoff = clock.now() + HERDR_RESTORE_CEILING_MILLISECONDS;
+    while (restoreProblem === undefined && !signal.aborted) {
+      try {
+        await read("agent.list");
+        return undefined;
+      } catch (error: unknown) {
+        if (clock.now() < cutoff) await clock.wait(STARTUP_POLL_MILLISECONDS, signal);
+        else restoreProblem = `Herdr did not finish restoring in ${String(HERDR_RESTORE_CEILING_MILLISECONDS / 1_000)} s (${error instanceof Error ? error.message : "agent.list failed"})`;
+      }
+    }
+    return signal.aborted ? UPGRADE_INTERRUPTED : restoreProblem;
+  };
+  const duringRestore = <Result>(label: string, operation: (clock: AdmissionClock, signal: AbortSignal, endLine: () => void) => Promise<Result>) => {
+    const clock = context.clock ?? admissionClock;
+    return installWait({ phases: context.phases, print: line => context.print?.(line), progress: context.progress, signal: context.signal, heartbeat: true },
+      label, clock, endLine => operation(clock, context.signal ?? new AbortController().signal, endLine));
+  };
+  // A bare herdr call follows the window's environment, so the socket setup talked to goes with it.
+  const paneLookup = (paneId: string): string => {
+    const socket = decodeUnixSocketPath(config.daemon.stateFeedUrl);
+    const command = shellCommandLine(context.platform, ["herdr", "pane", "get", paneId]);
+    return context.platform === "win32"
+      ? `$env:HERDR_SOCKET_PATH=${quotePowerShell(socket.replaceAll("/", "\\").replace(/^\\\\\.\\pipe\\/u, ""))}; ${command}`
+      : `HERDR_SOCKET_PATH=${shellCommandLine(context.platform, [socket])} ${command}`;
+  };
+  // null: Herdr answered and the pane is not a confirmed restored shell. undefined: Herdr did not say.
+  const unconfirmed = (target: RestoreTarget, reason: string, terminalId: string | null | undefined): HerdrResumeIssue => {
     const issue: HerdrResumeIssue = { status: "unconfirmed", paneId: target.paneId, name: target.name, reason };
-    if (terminalId === undefined) {
+    if (terminalId === null) {
       context.print?.("No in-place resume command available.");
       return issue;
     }
+    if (terminalId === undefined) {
+      context.print?.("Once Herdr answers, replace <terminal ID> below with terminal_id from this command:");
+      context.print?.(paneLookup(target.paneId));
+    }
     context.print?.("Run from another terminal with the restored pane at a shell prompt.");
     context.print?.(shellCommandLine(context.platform, [
-      "cairn", "lane", "resume", target.name, "--kind", target.kind, "--pane", target.paneId, "--terminal", terminalId,
-      "--cwd", target.cwd, "--session", target.sessionId,
+      "cairn", "lane", "resume", target.name, "--kind", target.kind, "--pane", target.paneId,
+      "--terminal", terminalId ?? "<terminal ID>", "--cwd", target.cwd, "--session", target.sessionId,
     ]));
     return issue;
   };
-  const interrupted = async (reason = UPGRADE_INTERRUPTED): Promise<HerdrResumeIssue[]> => {
+  const paneTerminal = async (target: RestoreTarget): Promise<string | null | undefined> => {
+    const reply = await read("pane.get", target.paneId).catch(() => undefined);
+    if (reply === undefined) return undefined;
+    try { return restoredTerminal(reply, target, context.platform); } catch { return null; }
+  };
+  const leftOut = async (reason: string): Promise<HerdrResumeIssue[]> => {
     const pending = targets;
     targets = [];
     const issues: HerdrResumeIssue[] = [];
     for (let offset = 0; offset < pending.length; offset += RESUME_BATCH_SIZE) {
       issues.push(...await Promise.all(pending.slice(offset, offset + RESUME_BATCH_SIZE).map(async target => {
-        const terminalId = await read("pane.get", target.paneId)
-          .then(result => restoredTerminal(result, target, context.platform))
-          .catch(() => undefined);
-        return unconfirmed(target, reason, terminalId);
+        return unconfirmed(target, reason, await paneTerminal(target));
       })));
     }
     return issues;
+  };
+  const interrupted = async (reason = UPGRADE_INTERRUPTED): Promise<HerdrResumeIssue[]> => {
+    if (targets.length === 0) return [];
+    return duringRestore("waiting for Herdr to restore", async (clock, signal, endLine) => {
+      const problem = await waitForRestore(clock, signal);
+      endLine();
+      return leftOut(problem === undefined || signal.aborted ? reason : `${reason}; ${problem}`);
+    });
   };
   const preflight = async (running: boolean) => {
     const problem = running ? runningRestoreProblem(plan.priorText, plan.paths, config, context) : undefined;
@@ -313,35 +357,28 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
       targets = withSettings;
       return undefined;
     },
+    /** Holds the caller until Herdr has rebuilt its session, so its own readiness checks do not run out meanwhile. */
+    async restored(this: void): Promise<void> {
+      if (targets.length > 0) await duringRestore("waiting for Herdr to restore", waitForRestore);
+    },
     async finish(): Promise<HerdrResumeIssue[]> {
       if (targets.length === 0) return [];
-      const clock = context.clock ?? admissionClock;
-      const issues = await installWait({
-        phases: context.phases, print: line => context.print?.(line), progress: context.progress, signal: context.signal, heartbeat: true,
-      }, "resuming saved sessions", clock, async endLine => {
-        const signal = context.signal ?? new AbortController().signal;
-        const cutoff = clock.now() + STARTUP_CEILING_MILLISECONDS;
-        while (!signal.aborted) {
-          try { await read("agent.list"); break; }
-          catch {
-            if (clock.now() >= cutoff) { endLine(); return interrupted("Herdr did not become ready"); }
-            await clock.wait(STARTUP_POLL_MILLISECONDS, signal);
-          }
-        }
-        if (signal.aborted) { endLine(); return interrupted(); }
+      const issues = await duringRestore("resuming saved sessions", async (clock, signal, endLine) => {
+        const problem = await waitForRestore(clock, signal);
+        if (problem !== undefined) { endLine(); return leftOut(problem); }
         const socketPath = resolveSpawnRelaySocketPath(connector.paths.stateRoot);
         const key = await loadSpawnRelayKey(connector.uplink.credentialPath, connector.paths.stateRoot).catch(() => undefined);
-        if (key === undefined) { endLine(); return interrupted("Connector credential unavailable"); }
+        if (key === undefined) { endLine(); return leftOut("Connector credential unavailable"); }
         try {
           const fenceReady = await waitForConnectorFence(socketPath, key, clock, clock.now() + FENCE_CEILING_MILLISECONDS, signal);
           const issues: HerdrResumeIssue[] = [];
           for (let offset = 0; offset < targets.length; offset += RESUME_BATCH_SIZE) {
             const batch = await Promise.all(targets.slice(offset, offset + RESUME_BATCH_SIZE).map(async target => {
-              let terminalId: string | undefined;
+              let terminalId: string | null | undefined;
               let reason = fenceReady ? "Restored shell unconfirmed" : FENCE_NOT_READY;
               try {
-                if (!signal.aborted) terminalId = restoredTerminal(await read("pane.get", target.paneId), target, context.platform);
-                if (fenceReady && terminalId !== undefined) {
+                if (!signal.aborted) terminalId = await paneTerminal(target);
+                if (fenceReady && typeof terminalId === "string") {
                   const notice = await requestResumeWithRetry(socketPath, key, { ...target, terminalId, priorTerminalId: target.terminalId }, clock, signal);
                   endLine();
                   if (notice !== undefined) return { status: "defaulted", paneId: target.paneId, name: target.name, reason: notice } satisfies HerdrResumeIssue;
@@ -349,7 +386,7 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
                   return;
                 }
               } catch (error: unknown) {
-                if (terminalId !== undefined) reason = error instanceof Error ? error.message : "Session resume failed";
+                if (typeof terminalId === "string") reason = error instanceof Error ? error.message : "Session resume failed";
               }
               endLine();
               return unconfirmed(target, signal.aborted ? UPGRADE_INTERRUPTED : reason, terminalId);

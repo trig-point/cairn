@@ -49,6 +49,8 @@ export interface ReviewSeatLaunch {
   readonly signal?: AbortSignal;
   readonly processGate?: SeatProcessGate;
   readonly preparationGate?: SeatProcessGate;
+  /** Runs the seat's Git off the caller's event loop, without the calibration limits a preparation gate brings. */
+  readonly gitGate?: SeatProcessGate;
   readonly gitCommand?: string;
 }
 
@@ -61,7 +63,10 @@ interface SeatArtifacts {
   readonly idleStalls?: readonly SeatWait[];
 }
 
-export type ReviewSeatResult = SeatArtifacts & (
+export type ReviewSeatResult = SeatArtifacts & {
+  /** The review this seat finished before a later check discarded its result. */
+  readonly discardedReview?: string;
+} & (
   | { readonly status: "reviewed"; readonly review: string }
   | { readonly status: "unavailable" | "harness_error" | "config_error" | "no_output" | "truncated" | "eval_void";
       readonly reason: string; readonly timedOut?: boolean }
@@ -195,6 +200,25 @@ function mapResult(input: ReviewSeatLaunch, result: TerminalResult, usage: Usage
   }
 }
 
+// A later check may discard a finished review; the run record still counts it.
+async function confirmReview(exitCode: number | null, mapped: ReviewSeatResult, usage: UsageRecord | null,
+  signal: AbortSignal, confirmCheckout: () => Promise<unknown>, deadlineAt: number): Promise<ReviewSeatResult> {
+  const discarded = mapped.status === "reviewed" ? { discardedReview: mapped.review } : {};
+  const stopped = { ...artifacts(exitCode, usage), ...discarded, status: "no_output" as const, reason: "Seat stopped" };
+  if (signal.aborted) {
+    const timedOut = Date.now() >= deadlineAt || (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError");
+    return { ...stopped, timedOut };
+  }
+  try {
+    await confirmCheckout();
+  } catch (error: unknown) {
+    if (Date.now() >= deadlineAt) return { ...stopped, timedOut: true };
+    const reason = error instanceof Error ? error.message : "Review checkout could not be verified";
+    return { ...artifacts(exitCode, usage), ...discarded, status: "config_error", reason };
+  }
+  return Date.now() >= deadlineAt ? { ...stopped, timedOut: true } : mapped;
+}
+
 function approvedEndpoint(input: ReviewSeatLaunch): URL {
   const route: CredentialProviderRoute = input.route;
   if (route.kind === "openrouter") throw new Error("Seat route does not match the configured provider");
@@ -236,7 +260,7 @@ async function runHarness(
   let scratch: string | undefined;
   let closeSemantic: (() => Promise<void>) | undefined;
   let usage: UsageRecord | null = null;
-  const preparation = reviewPreparation(input.preparationGate, signal);
+  const preparation = reviewPreparation(input.preparationGate ?? input.gitGate, signal);
   try {
     scratch = mkdtempSync(join(scratchRoot, "cairn-review-seat-"));
     let promptFile: string | undefined;
@@ -269,18 +293,8 @@ async function runHarness(
       setExitCode() {},
       writeUsageFile: (_path, content) => { usage = readUsage(content); },
     });
-    signal.throwIfAborted();
-    try {
-      await resolveRepository(input, deadlineAt, preparation, gitCommand);
-    } catch (error: unknown) {
-      if (Date.now() >= deadlineAt) throw error;
-      const reason = error instanceof Error ? error.message : "Review checkout could not be verified";
-      return { ...artifacts(result.exitCode, usage), status: "config_error", reason };
-    }
-    if (Date.now() >= deadlineAt) {
-      return { ...artifacts(result.exitCode, usage), status: "no_output", reason: "Seat stopped", timedOut: true };
-    }
-    return mapResult(input, result, usage);
+    return await confirmReview(result.exitCode, mapResult(input, result, usage), usage, signal,
+      () => resolveRepository(input, deadlineAt, preparation, gitCommand), deadlineAt);
   } catch {
     const abortReason: unknown = signal.reason;
     const timedOut = Date.now() >= deadlineAt || (abortReason instanceof DOMException && abortReason.name === "TimeoutError");
@@ -313,7 +327,7 @@ export async function launchReviewSeat(input: ReviewSeatLaunch): Promise<ReviewS
   const validTimeout = Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 2_147_483_647;
   const timeout = AbortSignal.timeout(validTimeout ? timeoutMs : 0);
   const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
-  const preparation = reviewPreparation(input.preparationGate, signal);
+  const preparation = reviewPreparation(input.preparationGate ?? input.gitGate, signal);
   let repo: string;
   let endpoint: URL;
   let baseCommit: string | undefined;
@@ -322,7 +336,7 @@ export async function launchReviewSeat(input: ReviewSeatLaunch): Promise<ReviewS
   let windowsTransport: ReturnType<typeof prepareWindowsApiSeat> | undefined;
   try {
     if (!validTimeout) throw new Error("Invalid seat timeout");
-    if (preparation && input.tools) throw new Error("Calibration cannot supervise optional review tools");
+    if (input.preparationGate && input.tools) throw new Error("Calibration cannot supervise optional review tools");
     if (process.platform === "win32") windowsTransport = prepareWindowsApiSeat(input, deadlineAt);
     repo = await resolveRepository(input, deadlineAt, preparation, windowsTransport?.gitCommand);
     externalToolPath(repo, input.route.credentialHeaderFile, "Seat credential file");
@@ -348,7 +362,7 @@ export async function launchReviewSeat(input: ReviewSeatLaunch): Promise<ReviewS
     let drainVerified = true;
     try {
       fetchProvider = openSeatTransport(input.route, endpoint, attemptSignal, input.processGate,
-        () => { drainVerified = false; }, preparation !== undefined, () => activity("provider"), windowsTransport,
+        () => { drainVerified = false; }, input.preparationGate !== undefined, () => activity("provider"), windowsTransport,
         { ownerCeilingMs: input.ownerCeilingMs });
     } catch (error: unknown) {
       const reason = error instanceof SeatRouteUnavailable ? error.message : "Seat credential is inaccessible";

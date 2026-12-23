@@ -1,5 +1,6 @@
+import { parseLinearTarget } from "@cairn/contract";
 import type { ExternalRef } from "@cairn/contract/tracked-work";
-import type { NamedOrchestrator, NotReportingReason, ProjectDetail, ProjectStatus, RailEntry, SummaryDetail, TrackedWorkPage, TrackedWorkSection } from "@cairn/contract/tracked-work-page";
+import type { NamedOrchestrator, NotReportingReason, PageActor, ProjectDetail, ProjectStatus, RailEntry, SummaryDetail, TrackedWorkPage, TrackedWorkSection } from "@cairn/contract/tracked-work-page";
 import { formatEasternDate } from "../../shared/easternTime.ts";
 import { refKey } from "./issuesBottomModel.ts";
 import type { TrackedWorkRegisterOutcome } from "../transport/index.ts";
@@ -83,6 +84,20 @@ export const SAVE_TEXT = { refused: "Could not save", unknown: "Not known if sav
 export function orchestratorText({ namedOrchestrator: named, orchestrator }: Pick<RailEntry, "namedOrchestrator" | "orchestrator">): string {
   if (named !== undefined && named.state !== "running") return `${named.name} · ${ORCHESTRATOR_STATE_TEXT[named.state]}`;
   return orchestrator === null ? "No orchestrator" : `${orchestrator.name}${named === undefined ? " (from lanes)" : ""} · ${orchestrator.node}`;
+}
+
+const actorText = (actor: PageActor | undefined): string =>
+  actor === undefined ? "not recorded" : actor.kind === "director" ? actor.name ?? "director" : actor.kind;
+
+/** Who added the project and who last set its orchestrator. A project with a recorded adder has a setter once somebody sets a name. */
+export function recordText({ addedBy, orchestratorSetBy }: Pick<ProjectDetail, "addedBy" | "orchestratorSetBy">): string {
+  const added = `Added by: ${actorText(addedBy)}`;
+  return addedBy !== undefined && orchestratorSetBy === undefined ? added : `${added} · Orchestrator set by: ${actorText(orchestratorSetBy)}`;
+}
+
+/** The Linear workspace in a project's URL, or null if the project has not been read yet. */
+export function workspaceName(project: RailEntry["project"]): string | null {
+  return project === null ? null : parseLinearTarget(project.url)?.workspace ?? null;
 }
 
 /** The project's name, or its registered words until a read confirms the project. */

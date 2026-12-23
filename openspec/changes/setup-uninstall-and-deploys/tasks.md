@@ -4,7 +4,7 @@
 
 Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent and still say that it is complete.
 
-- [ ] 1.1 CAI-6477 A member upgrade that restarts Herdr waits until Herdr has rebuilt its own session, then resumes the agents, and exits non-zero when one is left out
+- [x] 1.1 CAI-6477 A member upgrade that restarts Herdr waits until Herdr has rebuilt its own session, then resumes the agents, and exits non-zero when one is left out
   - On Dec 21, 0 of 12 agents came back and setup said "Setup complete."; the wait is 15 seconds, and Herdr needed about 40.
 - [ ] 1.2 CAI-4914 A host install that restarts Herdr brings every agent back, as a member upgrade does (depends on: 1.1)
   - Left to do: the restore is skipped without a model gateway, and any Codex agent on Windows is refused. First find out why the gateway condition exists.
@@ -28,7 +28,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - Decided on Dec 22: a Mac that is always on, after it has shown that it stays awake by itself (CAI-6613).
 - [ ] 2.5 CAI-5964 No new lane is started on the host during a host update, and the hold ends on every outcome (depends on: 2.4)
   - Waits for a lane that is started during an update and harmed by it.
-- [ ] 2.6 CAI-5999 The host update accepts a Herdr pane without a name
+- [x] 2.6 CAI-5999 The host update accepts a Herdr pane without a name
   - It compares panes by their ID.
 - [ ] 2.7 CAI-3167 A finished host update deletes old staging folders and keeps the live and the previous one
   - 16 of them were on the host on Dec 22, 212 to 864 MB each.

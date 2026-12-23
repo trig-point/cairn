@@ -250,7 +250,7 @@ async function waitForGeminiRetry(clock: RelayClock, delay: number, signal: Abor
   }
 }
 
-/** With a gateway, every CLI takes the gateway route; without one, each takes its configured route. */
+/** With a gateway, Claude and Codex take the gateway route; without one, each takes its configured route. */
 export function launchRoutesWith(table: LaunchRouteTable, gateway: ModelGateway | undefined): LaunchRoutes;
 export function launchRoutesWith(table: LaunchRouteTable, gateway: ModelGateway | undefined, managed: true): ManagedRoutes;
 export function launchRoutesWith(table: LaunchRouteTable, gateway: ModelGateway | undefined, managed?: true): LaunchRoutes | ManagedRoutes {
@@ -259,7 +259,8 @@ export function launchRoutesWith(table: LaunchRouteTable, gateway: ModelGateway 
   const report: Partial<Record<SupportedAgentKind, LaunchRoute>> = {};
   // Muse has no gateway port, so its route is none, as the static table reports.
   for (const kind of SUPPORTED_AGENT_KINDS) {
-    report[kind] = kind === "muse" || (kind === "gemini" && !gateway.route.covers(kind)) ? { route: "none" } : gateway.route.report(kind);
+    // Antigravity runs on the machine's own login unless a start asks for the gateway.
+    report[kind] = kind === "muse" || kind === "gemini" ? { route: "none" } : gateway.route.report(kind);
   }
   return report;
 }
@@ -273,15 +274,8 @@ function managedRoutesWith(table: LaunchRouteTable, gateway: ModelGateway | unde
   }
   const muse = table.managedSelection("muse")?.route;
   if (isNativeMuseRoute(muse)) routes.muse = muse;
-  if (gateway?.route.covers("gemini")) {
-    const gemini = gateway.route.report("gemini").route === "configured" ? gateway.route.managedRoute("gemini") : undefined;
-    if (gemini?.label === "Gemini gateway" && gemini.native === undefined) {
-      routes.gemini = { label: gemini.label, revision: gemini.revision };
-    }
-  } else {
-    const gemini = table.managedSelection("gemini")?.route;
-    if (isNativeGeminiRoute(gemini)) routes.gemini = gemini;
-  }
+  const gemini = table.managedSelection("gemini")?.route;
+  if (isNativeGeminiRoute(gemini)) routes.gemini = gemini;
   return routes;
 }
 
@@ -297,8 +291,11 @@ export function launchArgsWith(
   readPaneDirectory?: () => Promise<string>,
   profileSettings?: Readonly<Record<string, unknown>>,
   managed?: boolean,
+  requireGateway?: boolean,
 ): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
-  if (kind === "gemini" && gateway?.route.covers(kind)) {
+  if (kind === "gemini" && requireGateway === true) {
+    if (!gateway?.route.covers(kind)) return { accepted: false, code: "gateway-unreachable",
+      reason: "Gateway route missing.", startCause: "Gateway route missing.", gatewayFailure: "configuration", geminiGateway: true };
     return gatewayLaunchArgs(gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed)
       .then(route => route.accepted ? route : { ...route, geminiGateway: true });
   }
