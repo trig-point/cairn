@@ -114,12 +114,12 @@ The job runs six shards. Each plans its packages with `turbo --affected`, unless
 
 Any one of these paths starts it:
 
-- a file whose name contains `macos`, `darwin` or `launchd`, at any depth under `src/` or `test/` of a package in `packages/`;
-- any `.plist` file under `packages/`;
+- a file whose name contains `macos`, `darwin` or `launchd`, at any depth under `src/` or `test/` of a package in `packages/` other than `journeys`;
+- any `.plist` file under `packages/`, except under `packages/journeys/`;
 - `packages/critic-harness/test/seat-launcher.test.mts`;
 - `packages/cli/test/corpus-launch-mux.test.mts`.
 
-The macOS job does not filter by package. It typechecks every package and tests every package except `web` and `journeys`.
+The macOS job typechecks every package. It tests only the packages the PR changed (`web` and `journeys` never), starting with those holding a path from the list above, and does not add their dependents. It fetches the merge commit's parent to read the changed files and fails when it cannot. When no changed package has a test task, the test step passes with a warning that no tests ran.
 
 ### Docs-only and ignored paths
 
@@ -135,7 +135,7 @@ The macOS job does not filter by package. It typechecks every package and tests 
 |---|---|---|
 | Linux package tests | Affected packages and their dependents; all packages on a push to main | Nothing extra |
 | Windows package tests | Affected packages in six shards, only when a Windows path is touched, 12 minute step | Every package except `web` and `journeys`, listed nightly-only files included, in twelve parallel legs with a 15 minute job limit and a 12 minute test step each; one leg also runs the gateway supervisor tests |
-| macOS package tests | Every package, only when a macOS path is touched, 7 minutes per package | Every package, 10 minutes per package |
+| macOS package tests | Changed packages only, when a macOS path is touched, 7 minutes per package in an 8 minute step | Every package, 10 minutes per package |
 | Journeys | Mocked-networking browser journeys and the supervisor and hosted-install unit tests | Real-process `@smoke`, `@regression` and gateway journeys |
 | Repository checks | ESLint on changed files, dependency baselines, strict TypeScript, secret scan, root script tests | Full type-aware ESLint, config guard, dependency and unused-code baselines, strict TypeScript, test reference scan, repository guardrails (the `guard-checks` job, which does not fail the run) |
 | Architecture model | Not run | `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json`, in the `checks` job |
