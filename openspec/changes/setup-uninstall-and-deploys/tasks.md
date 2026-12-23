@@ -49,7 +49,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - A member's last step then starts no agents on other machines.
 - [x] 3.4 CAI-3494 A passing setup check records no false lease warning
 - [ ] 3.5 CAI-4589 A failed Mac install, setup or health stage shows its first error line in the run summary
-- [x] 3.6 CAI-6705 An install says nothing about the corpus registration of an agent that is not installed (depends on: 3.1)
+- [ ] 3.6 CAI-6705 An install says nothing about the corpus registration of an agent that is not installed (depends on: 3.1)
 
 ## 4. The install pages
 
@@ -57,7 +57,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - Covers CAI-4083.
 - [x] 4.2 CAI-4021 The download step in the install pages handles a `.txt` checksum file and a long unpack path (depends on: 4.1)
   - Both happen before Cairn's own script runs. The two notes in the troubleshooting page then go.
-- [x] 4.3 CAI-5245 Going back to an older release on a member also puts the CLI launcher and the MCP registrations back
+- [ ] 4.3 CAI-5245 Going back to an older release on a member also puts the CLI launcher and the MCP registrations back
   - Probably a docs change: run the old release's installer. Prove it once on a member.
 
 ## 5. The fleet's own machines
