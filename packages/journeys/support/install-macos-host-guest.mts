@@ -10,7 +10,7 @@ import { typeTerminalTask, waitForDesktop } from "./install-macos-terminal.mts";
 import { captureTargets, failureReceipt, keepFailureCapture, saveCapture } from "./install-failure-evidence.mts";
 import { browserFailureEvidence, journeyLogName, keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, requireSetupCommandLog } from "./install-run-files.mts";
 import { bundled, driverPath, harnessRoot, isEntry } from "./driver-entry.mts";
-import { requireMacGuestDesktop } from "./install-guests.mts";
+import { MAC_MAX_BUNDLES, requireMacGuestDesktop } from "./install-guests.mts";
 import { driverInputChecks, machineNotTested, machineReady, machineSkipReported, reportNotTested } from "./install-preflight.mts";
 import { MAC_HOST_PAIR, pairReadiness, pairReadinessDeadline, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
 import { pointAgentsAtStandIn, STAND_IN_TOKEN, standInFailures, startStandIn, type StandIn } from "./stand-in-model.mts";
@@ -344,7 +344,7 @@ export async function sweep(config: GuestConfig, otherConfig?: GuestConfig): Pro
   const vms = join(config.root, "tart-home", "vms");
   let bundles = 0;
   for (const bundle of (await readdir(vms)).filter(name => !name.startsWith("."))) if ((JSON.parse(await readFile(join(vms, bundle, "config.json"), "utf8")) as { os?: unknown }).os === "darwin") bundles++;
-  if (bundles + 2 > 4) failures.push(new Error(`macOS bundle limit: ${bundles} present, two more needed, four allowed`));
+  if (bundles + 2 > MAC_MAX_BUNDLES) failures.push(new Error(`macOS bundle limit: ${bundles} present, two more needed, ${MAC_MAX_BUNDLES} allowed`));
   if (failures.length > 0) throw new AggregateError(failures, "Guest sweep incomplete");
   console.log("Guest sweep complete");
 }
