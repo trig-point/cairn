@@ -351,8 +351,8 @@ export async function recordSessionRotations(
 }
 
 /**
- * Applies updates and decisions in order, in one write. A record that has gone or a store that has
- * turned unreadable is skipped, and nothing is written when every record already says it.
+ * Applies updates and decisions in order, in one write, each decision on the records as the entries before it left
+ * them. A record that has gone or an unreadable store is skipped, and nothing is written when no entry changes a record.
  */
 export async function rewriteIdentityHints(
   identitiesPath: string,
@@ -360,17 +360,19 @@ export async function rewriteIdentityHints(
 ): Promise<void> {
   await mutateAgentIdentities(identitiesPath, (records) => {
     let changed = false;
-    const decided = updates.flatMap((entry) => typeof entry === "function"
-      ? entry([...records].map(([cairnAgentId, stored]) => ({ cairnAgentId, ...stored })))
-      : [entry]);
-    for (const update of decided) {
-      const current = records.get(update.cairnAgentId);
-      const next = current === undefined ? undefined : updatedRecord(current, update);
-      if (next === undefined || JSON.stringify(next) === JSON.stringify(current)) {
-        continue;
+    for (const entry of updates) {
+      const decided = typeof entry === "function"
+        ? entry([...records].map(([cairnAgentId, stored]) => ({ cairnAgentId, ...stored })))
+        : [entry];
+      for (const update of decided) {
+        const current = records.get(update.cairnAgentId);
+        const next = current === undefined ? undefined : updatedRecord(current, update);
+        if (next === undefined || JSON.stringify(next) === JSON.stringify(current)) {
+          continue;
+        }
+        records.set(update.cairnAgentId, next);
+        changed = true;
       }
-      records.set(update.cairnAgentId, next);
-      changed = true;
     }
     return changed;
   }, () => undefined);

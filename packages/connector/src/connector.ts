@@ -2094,9 +2094,8 @@ export class FleetConnector {
       panes === undefined ? undefined : { panes, goneSince: this.goneSince, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
     );
     this.goneSince = stamped.goneSince ?? this.goneSince;
-    // While a write runs, even a list that changes nothing here may have to correct it. A stamp
-    // without panes cannot judge marks, so it never replaces a waiting list.
-    const queue = identities.hintWriter.busy ? panes !== undefined : stamped.hints.length + stamped.attachments.length > 0;
+    // While a write runs, even a list that changes nothing here may have to correct it.
+    const queue = identities.hintWriter.busy || stamped.hints.length + stamped.attachments.length > 0;
     // One batch, so hints, marks and launch processes land in one store write.
     const updates = [...(processes === undefined ? [] : stamped.launchProcesses), ...(queue && stamped.decide ? [stamped.decide] : [])];
     if (updates.length > 0) {
