@@ -19,6 +19,8 @@ const repositoryLayoutSchema = z.enum(["layered", "force"]);
 
 const repositoryKeySchema = z.string().refine((value) => normalizeRepositoryKey(value) === value);
 
+const outdatedLinkSchema = z.strictObject({ path: z.string(), symbol: z.string() });
+
 const onboardingStatusSchema = z.discriminatedUnion("state", [
   z.strictObject({ state: z.literal("onboarded") }),
   z.strictObject({ state: z.literal("not-onboarded") }),
@@ -30,7 +32,7 @@ const mapStatusSchema = z.discriminatedUnion("state", [
   z.strictObject({ state: z.literal("unread") }),
   z.strictObject({ state: z.literal("no-map") }),
   z.strictObject({ state: z.literal("invalid"), reason: z.string().min(1) }),
-  z.strictObject({ state: z.literal("could-not-check") }),
+  z.strictObject({ state: z.literal("could-not-check"), reason: z.string().min(1) }),
   z.strictObject({ state: z.literal("accepted") }),
 ]);
 
@@ -40,6 +42,7 @@ const repositoryRowSchema = z.strictObject({
   map: mapStatusSchema,
   lastReadAt: z.iso.datetime().nullable(),
   lastSeenAt: z.iso.datetime(),
+  outdatedLinks: z.number().int().positive().exactOptional(),
   closedPullRequest: z.url({ protocol: /^https$/ }).exactOptional(),
   /** Why the last onboarding start gave no working lane, until the next start or a host restart. */
   startFailure: z.strictObject({ code: z.string().min(1), message: z.string().min(1) }).exactOptional(),
@@ -52,6 +55,9 @@ const commitSchema = z.string().regex(/^[0-9a-f]{40}$/);
 
 export const repositoryLayoutSaveSchema = z.strictObject({ repository: repositoryKeySchema, layout: repositoryLayoutSchema });
 
+/** `repository` is set when the asked name is an old one of that repository. */
+const mapReply = { refreshing: z.boolean(), layout: repositoryLayoutSchema, repository: repositoryKeySchema.exactOptional() };
+
 const { model, effort, permissionMode } = agentSpawnManagedSchema.shape;
 export const repositoryOnboardingStartSchema = z.strictObject({
   repository: repositoryKeySchema, machine: z.string().min(1), folder: z.string().min(1), kind: z.enum(["claude", "codex"]), model, effort, permissionMode,
@@ -60,8 +66,8 @@ export const repositoryOnboardingReleaseSchema = z.strictObject({ repository: re
 
 /** The model and its commit are both null when the host holds no copy to draw. */
 export const repositoryMapResponseSchema = z.union([
-  z.strictObject({ model: architectureModelSchema, commit: commitSchema, refreshing: z.boolean(), layout: repositoryLayoutSchema }),
-  z.strictObject({ model: z.null(), commit: z.null(), refreshing: z.boolean(), layout: repositoryLayoutSchema }),
+  z.strictObject({ model: architectureModelSchema, commit: commitSchema, ...mapReply, outdated: z.array(outdatedLinkSchema).exactOptional() }),
+  z.strictObject({ model: z.null(), commit: z.null(), ...mapReply }),
 ]);
 
 export type RepositoryLayout = z.infer<typeof repositoryLayoutSchema>;
@@ -73,7 +79,7 @@ export type RepositoryMapResponse = z.infer<typeof repositoryMapResponseSchema>;
 async function readFromHost(path: string, what: string, accessToken: string | undefined, signal: AbortSignal | undefined): Promise<unknown> {
   const headers = new Headers(accessToken === undefined ? undefined : { authorization: `Bearer ${accessToken}` });
   const response = await fetch(path, { headers, cache: "no-store", mode: "same-origin", redirect: "error", signal: signal ?? null });
-  if (!response.ok) throw new Error(`${what} request failed (${response.status})`);
+  if (!response.ok) throw Object.assign(new Error(`${what} request failed (${response.status})`), { status: response.status });
   return response.json();
 }
 

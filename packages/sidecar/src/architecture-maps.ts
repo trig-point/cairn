@@ -1,5 +1,5 @@
 import { architectureModelSchema, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
-import { architecturePointerPaths, checkArchitectureModel, MAP_FILE_LIMITS, REPOSITORY_MAP_FILE } from "@cairn/contract/architecture";
+import { architecturePointerPaths, checkArchitectureModel, judgeArchitectureModel, MAP_FILE_LIMITS, REPOSITORY_MAP_FILE, type OutdatedLink } from "@cairn/contract/architecture";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 import { redactSecrets } from "@cairn/corpus-core";
 import type { ArchitectureStore, StoredMap } from "./architecture-store.ts";
@@ -21,7 +21,8 @@ const MAP_RETRY_MAX_MS = 60 * 60_000;
 export const MAP_OPEN_PULL_MS = 5 * 60_000;
 export const MAP_PULLS_PER_CALL = 50;
 
-type CouldNotRead = Readonly<{ kind: "could-not-check"; reason: string }>;
+/** `overLimit` says the map is the cause, not the read. */
+type CouldNotRead = Readonly<{ kind: "could-not-check"; reason: string; overLimit?: true }>;
 
 /** The newest open and newest finished pull request on the map's branch. `merged` or `closed` says how the finished one ended. */
 export type PullRequestLookup =
@@ -67,8 +68,8 @@ export type StartCheck =
   | Readonly<{ kind: "ready"; newestPullRequest: number | null; invalidMap?: string }>;
 
 type View = Readonly<{
-  row: Pick<RepositoryRow, "onboarding" | "map" | "lastReadAt" | "closedPullRequest" | "startFailure">;
-  copy: Readonly<{ model: NonNullable<RepositoryMapResponse["model"]>; commit: string }> | typeof NO_COPY;
+  row: Pick<RepositoryRow, "onboarding" | "map" | "lastReadAt" | "closedPullRequest" | "outdatedLinks" | "startFailure">;
+  copy: Readonly<{ model: NonNullable<RepositoryMapResponse["model"]>; commit: string; outdated?: OutdatedLink[] }> | typeof NO_COPY;
   refreshable: boolean;
 }>;
 
@@ -101,10 +102,22 @@ function storedCopy(model: unknown): Readonly<{ model: RepositoryMapResponse["mo
   return problems.length === 0 ? { model: parsed.data } : { model: null, problem: reasonFrom(problems) };
 }
 
+/** A reason may quote a failed call, so secrets and addresses are taken out before it is shown or reported. */
+function safeText(reason: string): string {
+  return redactSecrets(reason.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/giu, "<address>")).text;
+}
+
+/** The stored list is unchecked on load; anything but a list of links counts as none. */
+function storedOutdated(value: unknown): OutdatedLink[] {
+  if (!Array.isArray(value)) return [];
+  return (value as Partial<OutdatedLink>[]).flatMap(link =>
+    typeof link?.path === "string" && typeof link.symbol === "string" ? [{ path: link.path, symbol: link.symbol }] : []);
+}
+
 function mapStatus(problem: string | undefined, { decided, failure }: StoredMap): RepositoryRow["map"] {
   // A later decision says more than the fault in the copy it replaced.
   if (problem !== undefined && decided?.outcome === "accepted") return { state: "invalid", reason: problem };
-  if (failure !== undefined) return { state: "could-not-check" };
+  if (failure !== undefined) return { state: "could-not-check", reason: safeText(String(failure.reason ?? "")) || "no reason was saved" };
   if (decided === undefined) return { state: "unread" };
   return decided.outcome === "invalid" ? { state: "invalid", reason: decided.reason } : { state: decided.outcome };
 }
@@ -118,9 +131,11 @@ function storedView(stored: StoredMap | undefined): View {
   const onboarding: RepositoryRow["onboarding"] = decided?.outcome === "no-map" ? { state: "not-onboarded" }
     : usable !== undefined ? { state: "onboarded" }
       : decided === undefined ? { state: "unread" } : { state: "not-onboarded" };
+  const links = usable === undefined ? [] : storedOutdated(accepted?.outdated);
+  const outdated = links.length === 0 ? {} : { outdated: links };
   return {
-    row: { onboarding, map, lastReadAt: usable?.readAt ?? null },
-    copy: usable === undefined ? NO_COPY : { model: usable.model, commit: usable.commit },
+    row: { onboarding, map, lastReadAt: usable?.readAt ?? null, ...(links.length === 0 ? {} : { outdatedLinks: links.length }) },
+    copy: usable === undefined ? NO_COPY : { model: usable.model, commit: usable.commit, ...outdated },
     refreshable: true,
   };
 }
@@ -170,14 +185,14 @@ function isDue(stored: StoredMap | undefined, now: number): boolean {
 
 /** What one finished read of a commit found; a read that cannot finish returns the reason. */
 async function readAt(source: RepositoryMapSource, repository: string, commit: string, signal: AbortSignal): Promise<
-  Readonly<{ kind: "no-map" }> | Readonly<{ kind: "invalid"; reason: string }> | Readonly<{ kind: "accepted"; model: unknown }> | CouldNotRead
+  Readonly<{ kind: "no-map" }> | Readonly<{ kind: "invalid"; reason: string }> | Readonly<{ kind: "accepted"; model: unknown; outdated: OutdatedLink[] }> | CouldNotRead
 > {
-  const unreadable = (reason: string): CouldNotRead => ({ kind: "could-not-check", reason });
+  const overLimit = (reason: string): CouldNotRead => ({ kind: "could-not-check", reason, overLimit: true });
   const mapRead = await source.files(repository, commit, [REPOSITORY_MAP_FILE], signal);
   if (mapRead.kind !== "read") return mapRead;
   const text = mapRead.files.get(REPOSITORY_MAP_FILE);
   if (text === undefined) return { kind: "no-map" };
-  if (byteLength(text) > MAP_READ_CAPS.mapBytes) return unreadable("the map is over the byte limit");
+  if (byteLength(text) > MAP_READ_CAPS.mapBytes) return overLimit("the map is over the byte limit");
   let model: unknown;
   try {
     model = JSON.parse(text);
@@ -185,16 +200,21 @@ async function readAt(source: RepositoryMapSource, repository: string, commit: s
     return { kind: "invalid", reason: reasonFrom([`the map is not JSON: ${String(error)}`]) };
   }
   const paths = architecturePointerPaths(model);
-  if (paths.length > MAP_READ_CAPS.pointerFiles) return unreadable("the map points at too many files");
+  if (paths.length > MAP_READ_CAPS.pointerFiles) return overLimit("the map points at too many files");
   const pointed = paths.length === 0 ? { kind: "read" as const, files: new Map<string, string>() } : await source.files(repository, commit, paths, signal);
   if (pointed.kind !== "read") return pointed;
   const sizes = [...pointed.files.values()].map(byteLength);
   if (sizes.some(size => size > MAP_READ_CAPS.fileBytes) || sizes.reduce((sum, size) => sum + size, 0) > MAP_READ_CAPS.totalBytes) {
-    return unreadable("the pointed-to files are over the byte limit");
+    return overLimit("the pointed-to files are over the byte limit");
   }
-  const problems = checkArchitectureModel(model, path => pointed.files.get(path));
-  if (problems.length > 0) return { kind: "invalid", reason: reasonFrom(problems) };
-  return { kind: "accepted", model: architectureModelSchema.parse(model) };
+  const { faults, outdated } = judgeArchitectureModel(model, path => pointed.files.get(path));
+  if (faults.length > 0) return { kind: "invalid", reason: reasonFrom(faults) };
+  return { kind: "accepted", model: architectureModelSchema.parse(model), outdated };
+}
+
+/** A limit is the map's own fault, so it is decided for the commit and not retried as a failed read. */
+function limitAsFault(read: Awaited<ReturnType<typeof readAt>>) {
+  return read.kind === "could-not-check" && read.overLimit ? { kind: "invalid" as const, reason: read.reason } : read;
 }
 
 /** Every recorded repository's stored map, the one refresh each may have running, and the one pull request lookup. */
@@ -279,7 +299,8 @@ export class RepositoryMaps {
     const stored = maps.get(repository);
     const view = this.#load(repository, stored);
     if (view.refreshable && isDue(stored, this.#now().getTime())) this.#startRefresh(repository);
-    return { kind: "map", response: { ...view.copy, refreshing: this.#running.has(repository), layout: layouts.get(repository) ?? "layered" } };
+    const renamed = repository === asked ? {} : { repository };
+    return { kind: "map", response: { ...view.copy, ...renamed, refreshing: this.#running.has(repository), layout: layouts.get(repository) ?? "layered" } };
   }
 
   public async setLayout(asked: string, layout: RepositoryLayout): Promise<"saved" | "unknown" | "unreadable" | "unwritten"> {
@@ -443,8 +464,7 @@ export class RepositoryMaps {
   }
 
   #report(repository: string, reason: string): void {
-    const safe = redactSecrets(reason.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/giu, "<address>")).text;
-    this.#options.diagnostics(`Repository pull request lookup could not check ${repository}: ${safe}`);
+    this.#options.diagnostics(`Repository pull request lookup could not check ${repository}: ${safeText(reason)}`);
   }
 
   /** Whether the read reached a decision. */
@@ -459,9 +479,12 @@ export class RepositoryMaps {
     };
     const head = await source.head(repository, signal).catch(thrown);
     // A commit decided as accepted is read again when the current check refuses its stored copy.
+    // A refusal saved before outdated links were accepted is decided again.
     const unchanged = head.kind === "commit" && before?.decided?.commit === head.commit
+      && (before.decided.outcome !== "invalid" || before.decided.linksAllowed === true)
       && (before.decided.outcome !== "accepted" || before.accepted === undefined || storedCopy(before.accepted.model).problem === undefined);
-    const found = head.kind !== "commit" ? head : unchanged ? undefined : await readAt(source, repository, head.commit, signal).catch(thrown);
+    const read = head.kind !== "commit" ? head : unchanged ? undefined : await readAt(source, repository, head.commit, signal).catch(thrown);
+    const found = read === undefined ? undefined : limitAsFault(read);
     if (signal.aborted) return false;
     const at = this.#now().toISOString();
     const { failure, ...kept } = before ?? { checkedAt: at };
@@ -475,8 +498,8 @@ export class RepositoryMaps {
       store.saveMap(repository, {
         ...kept,
         checkedAt: at,
-        decided: found.kind === "invalid" ? { commit, outcome: found.kind, reason: found.reason } : { commit, outcome: found.kind },
-        ...(found.kind === "accepted" ? { accepted: { model: found.model, commit, readAt: at } } : {}),
+        decided: found.kind === "invalid" ? { commit, outcome: found.kind, reason: found.reason, linksAllowed: true } : { commit, outcome: found.kind },
+        ...(found.kind === "accepted" ? { accepted: { model: found.model, commit, readAt: at, ...(found.outdated.length === 0 ? {} : { outdated: found.outdated }) } } : {}),
       });
     }
     await store.written();

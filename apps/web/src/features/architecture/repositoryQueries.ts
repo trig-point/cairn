@@ -3,7 +3,7 @@ import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/reac
 import { requestRepositoryList, requestRepositoryMap, saveRepositoryLayout, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
-/** How long after a reply that says the host is still reading before the page asks once more. */
+/** How long after a reply that says the host is still reading before the page asks again. */
 export const REFRESH_RECHECK_MS = 5_000;
 
 /** How long Cairn's map, which ships with the page, waits for the host before it is drawn without it. */
@@ -59,7 +59,23 @@ export function useRecheckOnce(refreshing: boolean, refetch: () => unknown) {
   }, [refreshing, refetch]);
 }
 
-/** Asks for the map once per opening, and once more if the host said it was still reading. */
+/** What the host says about a name its list does not hold. Only its 404 says that the name is unknown. */
+export function useRenamedRepository(repository: string | undefined, { enabled, accessToken }: HostAccess) {
+  const query = useQuery({
+    queryKey: ["architecture", "renamed", repository],
+    enabled: enabled && repository !== undefined,
+    retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    queryFn: ({ signal }) => requestRepositoryMap({ repository: repository!, accessToken, signal }),
+  });
+  const unknown = (query.error as { status?: number } | null)?.status === 404;
+  return { name: query.data?.repository, asking: query.isLoading, unknown, failed: query.isError && !unknown };
+}
+
+/** Asks for the map once per opening, then again while the host says it is still reading, until a request fails. */
 export function useRepositoryMap(repository: string, { enabled, accessToken }: HostAccess, onReply: () => void) {
   const client = useQueryClient();
   const query = useQuery<RepositoryMapResponse>({
@@ -72,6 +88,7 @@ export function useRepositoryMap(repository: string, { enabled, accessToken }: H
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
+    refetchInterval: (current) => (current.state.status !== "error" && current.state.data?.refreshing === true ? REFRESH_RECHECK_MS : false),
     // The list carries the read time and status of this reply, so it is read again after each one.
     queryFn: async ({ signal }) => {
       const kept = client.getQueryData<KeptLayout>(keptLayoutKey(repository));
@@ -89,7 +106,6 @@ export function useRepositoryMap(repository: string, { enabled, accessToken }: H
       }
     },
   });
-  useRecheckOnce(query.data?.refreshing === true, query.refetch);
   return query;
 }
 

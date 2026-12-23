@@ -86,9 +86,10 @@ async function setup(context: TestContext, repository = REPOSITORY) {
     assert.ok(listed.kind === "read");
     await maps.settled();
     const stored = (await store.maps())?.get(repository);
-    return { map: listed.repositories[0]!.map.state, commit: opened.response.commit, reason: stored?.failure?.reason };
+    const decided = stored?.decided?.outcome === "invalid" ? stored.decided.reason : undefined;
+    return { map: listed.repositories[0]!.map.state, commit: opened.response.commit, reason: stored?.failure?.reason ?? decided };
   };
-  return { source, remote, asked, refreshed };
+  return { source, remote, asked, refreshed, maps };
 }
 
 /** The paths a call asked text for. */
@@ -110,11 +111,9 @@ void test("a map and its files are read at the default branch's one commit with 
 });
 
 void test("each GitHub read that cannot finish is could-not-check with its reason and keeps the accepted copy", async context => {
-  const big = (bytes: number) => ({ ...goodFiles(), [CODE]: blob("function run() {}", { byteSize: bytes }) });
   const rows: readonly (readonly [string, (remote: Awaited<ReturnType<typeof setup>>["remote"]) => void, RegExp])[] = [
     ["truncated", remote => { remote.files = { ...goodFiles(), [CODE]: blob("run", { isTruncated: true }) }; }, /truncated/u],
     ["binary", remote => { remote.files = { ...goodFiles(), [CODE]: blob("run", { isBinary: true }) }; }, /binary/u],
-    ["over the byte limit", remote => { remote.files = big(MAP_READ_CAPS.fileBytes + 1); }, /byte limit/u],
     ["rate limit", remote => { remote.reply = () => new Response("{}", { status: 429, headers: { "retry-after": "120" } }); }, /rate-limited/u],
     ["refused repository", remote => { remote.reply = () => Response.json({ data: { repository: null }, errors: [{ ...CAPTURED.errors.find(error => error.type === "NOT_FOUND"), path: ["repository"] }] }); }, /read-error: Could not resolve to a Repository/u],
     ["another repository", remote => { remote.head = { nameWithOwner: "owner/renamed" }; }, /repository-mismatch/u],
@@ -130,19 +129,32 @@ void test("each GitHub read that cannot finish is could-not-check with its reaso
       const after = await refreshed();
       assert.deepEqual([after.map, after.commit], ["could-not-check", FIRST]);
       assert.match(after.reason ?? "", reason);
-      if (name === "binary" || name === "over the byte limit") assert.deepEqual(textPaths(remote.calls), [[REPOSITORY_MAP_FILE]]);
+      if (name === "binary") assert.deepEqual(textPaths(remote.calls), [[REPOSITORY_MAP_FILE]]);
     });
   }
 });
 
-void test("a completed read that finds no map file is no-map, and a missing or directory pointer makes the map invalid", async context => {
+void test("a pointed-at file over the byte limit is a fault of the map, and its text is never asked for", async context => {
+  const { remote, refreshed } = await setup(context);
+  await refreshed(0);
+  remote.commit = SECOND;
+  remote.files = { ...goodFiles(), [CODE]: blob("function run() {}", { byteSize: MAP_READ_CAPS.fileBytes + 1 }) };
+  remote.calls.length = 0;
+  assert.deepEqual(await refreshed(), { map: "invalid", commit: FIRST, reason: "the files are over the byte limit" });
+  assert.deepEqual(textPaths(remote.calls), [[REPOSITORY_MAP_FILE]]);
+});
+
+void test("a completed read that finds no map file is no-map, and a missing or directory pointer is an outdated link", async context => {
   const none = await setup(context);
   none.remote.files = {};
   assert.equal((await none.refreshed(0)).map, "no-map");
   for (const entry of [null, { __typename: "Tree" }]) {
     const gone = await setup(context);
     gone.remote.files = { ...goodFiles(), [CODE]: entry };
-    assert.equal((await gone.refreshed(0)).map, "invalid");
+    assert.deepEqual(await gone.refreshed(0), { map: "accepted", commit: FIRST, reason: undefined });
+    const opened = await gone.maps.open(REPOSITORY);
+    assert.ok(opened.kind === "map" && opened.response.model !== null);
+    assert.deepEqual(opened.response.outdated, [{ path: CODE, symbol: "run" }]);
   }
 });
 
