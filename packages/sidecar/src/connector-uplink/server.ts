@@ -1218,15 +1218,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   }
 
   /** Undefined while no connector is attached or it has never reported its routes. */
-  public launchRoutesFor(nodeId: string, restartGateway?: ConnectorHelloAckFrame["modelGateway"]): LaunchRoutes | undefined {
-    const leg = this.connections.get(nodeId)?.leg;
-    const routes = leg?.launchRoutes;
-    if (routes?.gemini?.route === "none" && leg?.geminiGatewayAcknowledged === true && restartGateway?.mode === "gateway"
-      && (restartGateway.balancers === undefined || restartGateway.balancersUnavailable === true
-        || restartGateway.balancers.includes("gemini"))) {
-      return { ...routes, gemini: { route: "configured", label: "Gemini gateway" } };
-    }
-    return routes;
+  public launchRoutesFor(nodeId: string): LaunchRoutes | undefined {
+    return this.connections.get(nodeId)?.leg?.launchRoutes;
   }
 
   /** Undefined while no connector is attached or it has never reported the key baseline. */

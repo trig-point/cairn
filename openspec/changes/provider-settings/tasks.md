@@ -2,7 +2,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 ## Order of work
 
-1. **Finish the Gemini balancer:** 4.19, 4.21, 4.22.
+1. **Finish the Gemini balancer:** 4.22, 4.35.
 2. **Antigravity starts on each machine's own login:** 6.3, 6.4, 6.5. First check on a real lane what already works, then build only what is missing.
 3. **Subscription accounts in Settings:** the codex-lb reader (7.18), then 7.1, 7.2, 7.4, 7.3 and 7.5.
 4. **The gateway's local ports and machine defaults:** 4.28, 4.29, 4.33.
@@ -136,7 +136,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Setup gives stored keys the current model list.
 
-- [ ] 4.21 A machine's own Antigravity login keeps working when its gateway serves Gemini (CAI-5997)
+- [x] 4.21 A machine's own Antigravity login keeps working when its gateway serves Gemini (CAI-5997, cairn #321 merged, 328143d0e)
 
   Decision 3 offers both. Today a configured Gemini gateway takes every managed Antigravity start and then refuses it. This lands before the installer accepts Gemini.
 
@@ -188,6 +188,10 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Starts when a gateway machine changes its Docker engine. 4.32 may be that change.
 
+- [ ] 4.35 The Gemini gateway's helper image runs on arm64 and x86_64 machines (CAI-6696)
+
+  Comes before Gemini is turned on in the live fleet. The pinned image is for arm64 only, so Gemini setup fails on jetragon. Pin a digest that lists both.
+
 ## 5. Muse lanes
 
 - [x] 5.1 Carry Muse through relay and placement (CAI-4765, Cairn PR #2581)
@@ -224,11 +228,11 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Reuse `agent-cli-lookup.ts` and the launchd and systemd service adapters for verified host and member paths. Record the paths in install state. Tests: repeat apply, missing optional binary, wrong path and lookup under both installed service identities. Properties: none, macOS and Linux setup integration.
 
-- [ ] 6.4 Bind Antigravity start and exact resume (CAI-4676, rescoped)
+- [x] 6.4 Bind Antigravity start and exact resume (CAI-4676, rescoped); already delivered, no PR
 
   Starts after 4.21, which changes the same code. Read `agy --version` from the registered path, bind the observed full conversation ID and canonical workspace, and use `agy --conversation <id>` to resume. Capture the actual exe build after self-update and fresh-home color, terms and trust prompts. Tests: wrong executable, missing binary, malformed or changed version, observed binding, full ID and workspace, an unrecognized model stays unknown, and an Own-login resume keeps the original member, sign-in and workspace. Properties: resume can address only the observed conversation in its bound workspace.
 
-- [ ] 6.5 Send an Antigravity lane's first prompt once, when it is ready (CAI-4678, rescoped)
+- [x] 6.5 Send an Antigravity lane's first prompt once, when it is ready (CAI-4678, rescoped); already delivered, no PR
 
   Use profile-free placement and the existing relay's occurrence and lease checks. The lane runs on the machine's own login. Tests: first-prompt delivery after current readiness on a macOS member, no second delivery, and exact resume, including a conversation created before a gateway was configured. The same proof on the gateway route belongs to 4.3.
 
@@ -314,7 +318,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Task 2.5 of `provider-account-usage`. Merged as agent-config #693: codex-lb's guest login with a password, in place of a second user with the role Viewer.
 
-- [ ] 7.18 The connector reads the Codex accounts from codex-lb with the guest login, and the Usage page shows them (CAI-4532)
+- [x] 7.18 The connector reads the Codex accounts from codex-lb with the guest login, and the Usage page shows them (CAI-4532, cairn #383 merged, 619c85822)
 
   Tasks 2.3 and 2.4 of `provider-account-usage`, in one PR.
 
@@ -419,6 +423,7 @@ Their numbers are not used again.
     { "task": "4.32", "ticket": "CAI-5815", "noPr": null, "dependsOn": ["10.1"], "complexity": "judgment", "gate": "none" },
     { "task": "4.33", "ticket": "CAI-2414", "noPr": "OPS", "dependsOn": ["4.28", "4.29"], "complexity": "judgment", "gate": "none" },
     { "task": "4.34", "ticket": "CAI-6633", "noPr": null, "dependsOn": ["10.2"], "complexity": "standard", "gate": "none" },
+    { "task": "4.35", "ticket": "CAI-6696", "noPr": null, "dependsOn": ["4.19"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },

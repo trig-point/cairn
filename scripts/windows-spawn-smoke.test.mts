@@ -124,7 +124,7 @@ function run(directory: string, answers: (name: string) => Answers) {
 void test("a smoke that starts and stops one agent writes a passed receipt and its log", () => {
   const folder = scratch();
   const { result, calls } = run(folder.directory, (name) => ({
-    facts, start: { exitCode: 0, output: startedOutput(name) }, stop: { closeExit: 0, closed: "", agents: JSON.stringify({ result: { agents: [] } }) },
+    facts, start: { exitCode: 0, output: startedOutput(name) }, stop: { closeExit: 0, closed: "", agents: JSON.stringify({ result: { agents: [{ pane_id: "w1:p9", status: "idle" }] } }) },
   }));
   assert.deepEqual(calls, ["spawn-smoke-facts", "spawn-smoke-start", "spawn-smoke-stop"]);
   assert.equal(result.outcome, "passed");
@@ -183,13 +183,16 @@ void test("a start that names a pane but fails still closes the pane and writes 
 });
 
 void test("an agent still listed after the stop writes no receipt", () => {
-  const folder = scratch();
-  const { result } = run(folder.directory, (name) => ({
-    facts, start: { exitCode: 0, output: startedOutput(name) },
-    stop: { closeExit: 0, closed: "", agents: JSON.stringify({ result: { agents: [{ name, pane_id: "w1:p3", status: "idle" }] } }) },
-  }));
-  assert.equal(result.stage, "agent.stop");
-  assert.equal(existsSync(join(folder.directory, `${target}.json`)), false);
+  for (const row of [(name: string) => ({ name }), () => ({})]) {
+    const folder = scratch();
+    const { result } = run(folder.directory, (name) => ({
+      facts, start: { exitCode: 0, output: startedOutput(name) },
+      stop: { closeExit: 0, closed: "", agents: JSON.stringify({ result: { agents: [{ ...row(name), pane_id: "w1:p3", status: "idle" }] } }) },
+    }));
+    assert.equal(result.stage, "agent.stop");
+    assert.match(result.detail, /is still listed in pane w1:p3/u);
+    assert.equal(existsSync(join(folder.directory, `${target}.json`)), false);
+  }
 });
 
 const refusedFacts: [string, Record<string, unknown>, RegExp][] = [
