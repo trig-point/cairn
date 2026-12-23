@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as silence from "../ci/install-watcher-silence.mts";
+import { BACKUP_GITHUB_HTTPS_ORIGIN } from "../packages/contract/src/config.ts";
 
 const run = { id: 1, run_number: 1, head_sha: "a".repeat(40), head_branch: "main", event: "workflow_dispatch",
   display_title: "Install runs 2026-11-27", created_at: "2026-11-27T07:00:00Z" };
@@ -30,7 +31,7 @@ void test("the watcher alert checks exactly the latest Eastern slot", async () =
 });
 
 void test("the watcher alert reports how the night's run ended and exits red after any message", async () => {
-  const link = "https://github.com/trig-point/cairn-install-ops/actions/";
+  const link = `${BACKUP_GITHUB_HTTPS_ORIGIN}/trig-point/cairn-install-ops/actions/`;
   const runLink = `${link}runs/1`, listLink = `${link}workflows/install-runs.yml`;
   const named = "Install run for 2026-11-27";
   const ended = (status: string, conclusion: string | null) => JSON.stringify({ status, conclusion });
