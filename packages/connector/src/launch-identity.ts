@@ -289,7 +289,7 @@ async function openThread(request: LaunchIdentityRequest): Promise<OpenCodexThre
  * One `agent.list` entry as a snapshot: terminal, pane, agent kind, name and provider session are
  * copied; the status reads unknown and the workspace is blank, because nothing here reads them.
  */
-export function listedAgentSnapshot(listed: Readonly<Record<string, unknown>>): RawAgentSnapshot {
+function listedAgentSnapshot(listed: Readonly<Record<string, unknown>>): RawAgentSnapshot {
   return {
     terminal_id: typeof listed.terminal_id === "string" ? listed.terminal_id : "",
     agent_status: "unknown",
