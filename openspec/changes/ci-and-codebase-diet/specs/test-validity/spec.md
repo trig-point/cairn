@@ -32,7 +32,7 @@ An integration test with no browser SHALL cut member B's WebSocket while lanes r
 
 #### Scenario: Messages sent around a restart reconnect
 - **WHEN** B's connection drops, the sidecar restarts, one message that names only the session is sent to B during the gap, and one is sent after the reconnect
-- **THEN** after reconnect each message arrives once in the same session, not zero times and not twice
+- **THEN** after reconnect each message arrives once in the same terminal and same session, not zero times and not twice
 
 ### Requirement: The real machines run the journeys nightly
 The nightly SHALL, on the macOS test machine and the Windows test machine:
