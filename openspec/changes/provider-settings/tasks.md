@@ -5,7 +5,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 1. **Finish the Gemini balancer:** 4.19, 4.21, 4.22.
 2. **Antigravity starts on each machine's own login:** 6.3, 6.4, 6.5. First check on a real lane what already works, then build only what is missing.
 3. **Subscription accounts in Settings:** the codex-lb reader (`provider-account-usage` 2.3 and its two prerequisites), then 7.1, 7.2, 7.4, 7.3 and 7.5.
-4. **The gateway's local ports and machine defaults:** 4.26, 4.28, 4.29, 4.33.
+4. **The gateway's local ports and machine defaults:** 4.28, 4.29, 4.33.
 5. **Other OpenAI-compatible endpoints:** 9.1 and 9.2.
 
 Paid API keys for Claude and OpenAI come after 9.1, which checks whether a running balancer can hold them.
@@ -128,7 +128,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   A refused add leaves the configuration and the running services as they were. Claude and Codex containers keep their IDs.
 
-- [ ] 4.19 Taking Gemini out of the gateway removes its container, keys and install record (CAI-6555)
+- [x] 4.19 Taking Gemini out of the gateway removes its container, keys and install record (CAI-6555)
 
   The volume goes with the container, because it holds the Google keys and the machine keys. Waits for 4.25.
 
@@ -156,17 +156,13 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Lands before 4.19. A machine's Gemini key revoke confirms within its time limit.
 
-- [ ] 4.26 The local Claude gateway port passes on only the connections it exists for (CAI-6609)
-
-  Today it opens a tunnel to any host and port. First write down which targets lanes really use through it.
-
 - [ ] 4.27 Later: each lane has a secret of its own for the local gateway ports (CAI-6610)
 
-  Starts when a program that is not ours runs on a fleet machine and can reach 127.0.0.1.
+  Starts when a program that is not ours runs on a fleet machine and can reach 127.0.0.1. It also closes the open tunnel of the Claude port (CAI-6609): a list of targets would break lanes.
 
 - [ ] 4.28 agent-config: a Claude started by hand reaches the gateway without holding a key (CAI-2483)
 
-  The start script puts the machine's gateway key into the proxy address. It uses the connector's local port instead. Starts after 4.26, which decides what that port passes on.
+  The start script puts the machine's gateway key into the proxy address. It uses the connector's local port instead. Starts after 4.22.
 
 - [ ] 4.29 Member install makes the gateway Codex's default on the machine (CAI-5461)
 
@@ -286,6 +282,42 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Waits for the operator's answer on whether lanes may fall back to yo, and for 9.2.
 
+- [ ] 7.10 Later: local limits for assisted sign-in repairs (CAI-4373)
+
+  Task 3.2 of `fleet-agent-cli-sign-in`, which holds the details of 7.10 to 7.16.
+
+- [ ] 7.11 Later: a direct connection between two machines for a sign-in (CAI-4374)
+
+  Task 4.1 there.
+
+- [ ] 7.12 Later: native sign-in on the M1 (CAI-4376)
+
+  Task 4.3 there. Also waits for CAI-4375.
+
+- [ ] 7.13 Later: native sign-in on member-b (CAI-4377)
+
+  Task 4.4 there. Also waits for CAI-4375.
+
+- [ ] 7.14 Later: local sign-in grants and the operator's approval (CAI-4378)
+
+  Task 4.5 there. Also waits for CAI-4375.
+
+- [ ] 7.15 Later: run one approved sign-in attempt (CAI-4379)
+
+  Task 5.1 there.
+
+- [ ] 7.16 Later: start an assisted sign-in from Fleet Health (CAI-4380)
+
+  Task 5.2 there.
+
+- [ ] 7.17 agent-config: a read-only Viewer for codex-lb on the gateway machine (CAI-4530)
+
+  Task 2.5 of `provider-account-usage`.
+
+- [ ] 7.18 The connector reads the codex-lb accounts as that Viewer (CAI-4532)
+
+  Task 2.3 of `provider-account-usage`. Also waits for CAI-4531.
+
 ## 9. Other OpenAI-compatible endpoints
 
 - [ ] 9.1 SPIKE (no PR): CLIProxyAPI serves an endpoint that the operator adds (CAI-6618)
@@ -300,6 +332,18 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Waits for 9.1, which may make a second way to such an endpoint unnecessary. The operator then decides how a lane chooses it.
 
+## 10. What the later work waits for
+
+The tracker shows a task as ready once its dependencies are done, so these two rows hold back work that waits for something outside the plan.
+
+- [ ] 10.1 OPS (no PR): the operator answers the open questions about accounts, keys, yo and the gateway's machine
+
+  Asked in one message around Dec 25, 2026.
+
+- [ ] 10.2 OPS (no PR): the trigger that a later task names has happened
+
+  Stays open. When a trigger happens, that task drops this dependency.
+
 ## Tasks that left the plan
 
 Their numbers are not used again.
@@ -307,6 +351,7 @@ Their numbers are not used again.
 | Task | Why it left |
 | --- | --- |
 | 2.4, 4.1, 4.2, 4.4, 4.5 | Settings key writes, request grants and forwarding for paid Claude and OpenAI keys. Nobody uses such a key today, and a running balancer may hold them. 9.1 finds out and files what is needed. |
+| 4.26 | The Claude port passes on listed targets only (CAI-6609). Claude reads any website through that port, so a list breaks lanes. 4.27 covers it. |
 | 3.3, 3.4 | One eligibility check and saved policy across upgrades. They need 3.2, which is not scheduled. |
 | 5.3, 5.4 | Managed Muse. It waits for CAI-2684 in the project "Muse Code harness". One active Muse account stays a requirement in the spec. |
 | 8.1 to 8.4 | A checklist per provider. Claude, Codex, Muse and Antigravity lanes already start on the fleet's machines (CAI-5662, CAI-5667), and the paid routes that these lists would check are not scheduled. |
@@ -328,9 +373,9 @@ Their numbers are not used again.
     { "task": "2.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "2.2", "ticket": "CAI-4759", "noPr": null, "dependsOn": ["2.5"], "complexity": "judgment", "gate": null },
     { "task": "2.3", "ticket": "CAI-5241", "noPr": null, "dependsOn": ["2.6", "9.1"], "complexity": "judgment", "gate": null },
-    { "task": "2.5", "ticket": "CAI-4767", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "2.6", "ticket": "CAI-5247", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "2.7", "ticket": "CAI-5238", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.5", "ticket": "CAI-4767", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.6", "ticket": "CAI-5247", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.7", "ticket": "CAI-5238", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-2695", "noPr": null, "dependsOn": ["2.2"], "complexity": "judgment", "gate": null },
     { "task": "3.2", "ticket": "CAI-4763", "noPr": null, "dependsOn": ["2.1", "2.2", "3.1"], "complexity": "judgment", "gate": null },
     { "task": "4.3", "ticket": "CAI-5234", "noPr": null, "dependsOn": ["4.11", "4.13", "4.22", "6.5", "6.6", "6.8"], "complexity": "judgment", "gate": null },
@@ -352,42 +397,52 @@ Their numbers are not used again.
     { "task": "4.21", "ticket": "CAI-5997", "noPr": null, "dependsOn": ["4.7", "6.6"], "complexity": "judgment", "gate": "none" },
     { "task": "4.22", "ticket": "CAI-6558", "noPr": null, "dependsOn": ["4.18", "4.19", "4.20", "4.21", "4.25"], "complexity": "standard", "gate": "none" },
     { "task": "4.23", "ticket": "CAI-6553", "noPr": null, "dependsOn": ["4.17"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.24", "ticket": "CAI-5269", "noPr": null, "dependsOn": ["4.13", "4.17", "4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.24", "ticket": "CAI-5269", "noPr": null, "dependsOn": ["4.13", "4.17", "4.22", "10.1"], "complexity": "judgment", "gate": "none" },
     { "task": "4.25", "ticket": "CAI-6596", "noPr": null, "dependsOn": ["4.8", "4.9"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.26", "ticket": "CAI-6609", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "4.27", "ticket": "CAI-6610", "noPr": null, "dependsOn": ["4.26"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.28", "ticket": "CAI-2483", "noPr": null, "dependsOn": ["4.26"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.29", "ticket": "CAI-5461", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "4.30", "ticket": "CAI-4852", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "4.31", "ticket": "CAI-4912", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "4.32", "ticket": "CAI-5815", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "4.33", "ticket": "CAI-2414", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "4.34", "ticket": "CAI-6633", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.27", "ticket": "CAI-6610", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.28", "ticket": "CAI-2483", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.29", "ticket": "CAI-5461", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.30", "ticket": "CAI-4852", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.31", "ticket": "CAI-4912", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.32", "ticket": "CAI-5815", "noPr": null, "dependsOn": ["10.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.33", "ticket": "CAI-2414", "noPr": "OPS", "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.34", "ticket": "CAI-6633", "noPr": null, "dependsOn": ["10.2"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
-    { "task": "5.5", "ticket": "CAI-4382", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.5", "ticket": "CAI-4382", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
     { "task": "6.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "6.2", "ticket": "CAI-4770", "noPr": null, "dependsOn": ["6.1"], "complexity": "judgment", "gate": null },
-    { "task": "6.3", "ticket": "CAI-4673", "noPr": null, "dependsOn": ["6.2"], "complexity": "judgment", "gate": null },
+    { "task": "6.3", "ticket": "CAI-4673", "noPr": null, "dependsOn": ["4.21"], "complexity": "judgment", "gate": null },
     { "task": "6.3.1", "ticket": "CAI-5235", "noPr": null, "dependsOn": ["6.1"], "complexity": "judgment", "gate": null },
-    { "task": "6.4", "ticket": "CAI-4676", "noPr": null, "dependsOn": ["6.6"], "complexity": "judgment", "gate": null },
+    { "task": "6.4", "ticket": "CAI-4676", "noPr": null, "dependsOn": ["4.21", "6.6"], "complexity": "judgment", "gate": null },
     { "task": "6.5", "ticket": "CAI-4678", "noPr": null, "dependsOn": ["6.4"], "complexity": "standard", "gate": null },
     { "task": "6.6", "ticket": "CAI-5233", "noPr": null, "dependsOn": ["4.7", "4.12", "6.3.1"], "complexity": "judgment", "gate": null },
-    { "task": "6.7", "ticket": "CAI-5996", "noPr": null, "dependsOn": ["6.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.7", "ticket": "CAI-5996", "noPr": null, "dependsOn": ["6.6", "10.2"], "complexity": "judgment", "gate": "none" },
     { "task": "6.8", "ticket": "CAI-6031", "noPr": null, "dependsOn": ["6.7"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.1", "ticket": "CAI-5010", "noPr": null, "dependsOn": ["2.1", "4.22"], "complexity": "judgment", "gate": null },
+    { "task": "7.1", "ticket": "CAI-5010", "noPr": null, "dependsOn": ["2.1", "4.22", "7.18"], "complexity": "judgment", "gate": null },
     { "task": "7.2", "ticket": "CAI-5012", "noPr": null, "dependsOn": ["7.1"], "complexity": "judgment", "gate": null },
     { "task": "7.3", "ticket": "CAI-5014", "noPr": null, "dependsOn": ["7.1", "7.2", "7.4"], "complexity": "judgment", "gate": null },
     { "task": "7.4", "ticket": "CAI-5015", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "7.5", "ticket": "CAI-4482", "noPr": "OPS", "dependsOn": ["7.2", "7.3"], "complexity": "judgment", "gate": "none" },
     { "task": "7.6", "ticket": "CAI-4440", "noPr": null, "dependsOn": ["7.3"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.7", "ticket": "CAI-4524", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "7.7", "ticket": "CAI-4524", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
     { "task": "7.8", "ticket": "CAI-4525", "noPr": null, "dependsOn": ["7.7"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.9", "ticket": "CAI-4465", "noPr": null, "dependsOn": ["9.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.9", "ticket": "CAI-4465", "noPr": null, "dependsOn": ["9.2", "10.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.10", "ticket": "CAI-4373", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.11", "ticket": "CAI-4374", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.12", "ticket": "CAI-4376", "noPr": null, "dependsOn": ["7.10", "7.11"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.13", "ticket": "CAI-4377", "noPr": null, "dependsOn": ["7.10", "7.11"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.14", "ticket": "CAI-4378", "noPr": null, "dependsOn": ["7.10", "7.11"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.15", "ticket": "CAI-4379", "noPr": null, "dependsOn": ["7.12", "7.13", "7.14"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.16", "ticket": "CAI-4380", "noPr": null, "dependsOn": ["7.15"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.17", "ticket": "CAI-4530", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.18", "ticket": "CAI-4532", "noPr": null, "dependsOn": ["7.17"], "complexity": "judgment", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" }
+    { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.1", "ticket": null, "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "10.2", "ticket": null, "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
