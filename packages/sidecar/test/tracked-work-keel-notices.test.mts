@@ -128,7 +128,7 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
     store,
     reports: { submitNotice: (target, text, receipts) => {
       sent.push({ target, text, receipts: receipts! });
-      if (writesAtOnce) { receipts!.written(); receipts!.settled(true); }
+      if (writesAtOnce) { receipts!.written(); receipts!.settled("written"); }
     } },
     fleet: () => { counts.fleet += 1; return state.fleet; },
     director: () => { counts.director += 1; return DIRECTOR; },
@@ -138,7 +138,7 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
   const evaluate = (evaluatedAt = READY, pass = notices.pass()) => {
     for (const item of store.listItems()) notices.evaluate({ item, evidence: loadItemEvidence(store, item), evaluatedAt, policy: POLICY, refreshIntervalMs: INTERVAL }, pass);
   };
-  const deliver = (index = sent.length - 1) => { sent[index]!.receipts.written(); sent[index]!.receipts.settled(true); };
+  const deliver = (index = sent.length - 1) => { sent[index]!.receipts.written(); sent[index]!.receipts.settled("written"); };
   return { notices, sent, counts, diagnostics, state, evaluate, deliver };
 }
 
@@ -274,7 +274,7 @@ void test("CAI-6167: a not-written notice leaves no record and waits one refresh
   const run = harness(store);
   run.state.clock = READY;
   run.evaluate();
-  run.sent[0]!.receipts.settled(false);
+  run.sent[0]!.receipts.settled("not-written");
   assert.deepEqual(recorded(store, first), []);
   const orchestrated = run.state.fleet;
   run.state.fleet = { ...orchestrated, roster: [] };
@@ -296,7 +296,7 @@ void test("CAI-6167: a written receipt that arrives after a not-written settle s
   observe(store, "project-1", BOARD);
   const run = harness(store);
   run.evaluate();
-  run.sent[0]!.receipts.settled(false);
+  run.sent[0]!.receipts.settled("not-written");
   run.sent[0]!.receipts.written();
   assert.deepEqual(recorded(store, itemId), ["id-CAI-2", "id-CAI-3"]);
 });
@@ -542,8 +542,8 @@ void test("CAI-6167: a shorter refusal never shortens a longer floor already set
   run.state.clock = READY;
   evaluate(READY);
   const toSlow = run.sent.findIndex(({ text }) => text.includes("Board project-1"));
-  run.sent[toSlow]!.receipts.settled(false);
-  run.sent[1 - toSlow]!.receipts.settled(false);
+  run.sent[toSlow]!.receipts.settled("not-written");
+  run.sent[1 - toSlow]!.receipts.settled("not-written");
   evaluate(READY + INTERVAL);
   assert.equal(run.sent.length, 2, "the pane keeps the slow item's 45 minute floor");
   evaluate(READY + 45 * MINUTE);

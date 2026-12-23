@@ -91,9 +91,6 @@ export function readReviewCredentials(directory = installedAdmissionDirectory(),
     const id: ReviewCredential["seat"] | undefined = seat.id === "codex-gpt-6.2-sol" || seat.id === "sonnet"
       || seat.id === "conventions" || seat.id === "musewonder-1.0" ? seat.id : undefined;
     if (id === undefined) return [];
-    if (platform === "win32" && seat.kind === "muse") {
-      return { ...unknown, seat: id, platform: "isolation-unqualified", policy: "unavailable", ageMs: 0 };
-    }
     const capability = reviewSeatPlatform(platform);
     const observed = seat.kind !== "muse" && capability === "supported" && readable ? observationFor(directory, id, capability, now, context) : undefined;
     return observed ?? { ...unknown, seat: id, platform: capability, ageMs: 0 };
