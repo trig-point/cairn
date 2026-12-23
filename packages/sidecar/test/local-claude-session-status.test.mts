@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ClaudeSessionStatusReader } from "@cairn/connector";
+import { ClaudeSessionStatusReader, createPaneReaders } from "@cairn/connector";
 import type {
   DaemonFeedSource,
   FeedEventListener,
@@ -11,6 +11,7 @@ import type {
 
 import { LocalMetadataFeedSource, claudeSessionStatusCapability } from "../src/compose.ts";
 import { FeedConsumer, type AgentFeedMessage } from "../src/feed/index.ts";
+import { waitForTestCondition } from "./helpers.mts";
 
 const HOST_NODE_ID = "host-node";
 const SESSION_ID = "88da7fb0-deae-48f4-b825-84330a299c75";
@@ -78,5 +79,40 @@ void test("the sidecar's own machine stamps its Claude agents, so a local shell 
     assert.equal(states.at(-1), "running+background", states.join(", "));
   } finally {
     consumer.close();
+  }
+});
+
+void test("the sidecar's own machine stamps its Claude agents with their launch and live mode", async () => {
+  const daemon = new ScriptedHostDaemon();
+  const paneReaders = createPaneReaders({
+    transcript: { claudeHome: "/no-claude-home", inlineClipBytes: 1_024 },
+    stateRoot: "/no-state-root",
+    nodeId: HOST_NODE_ID,
+    claudeReader: { readPermissionMode: () => Promise.resolve("auto") },
+    codexServer: { call: () => Promise.reject(new Error("no Codex agent here")) } as never,
+    readProcessInfo: () => Promise.resolve({
+      foreground_process_group_id: PID,
+      foreground_processes: [{ pid: PID, argv: ["claude", "--model", "claude-opus-4-1", "--effort", "high"] }],
+    }),
+    onDiagnostic: () => undefined,
+  });
+  const source = new LocalMetadataFeedSource({
+    source: daemon, paneReaders: { ...paneReaders, stop: () => undefined }, diagnostics: () => undefined,
+  });
+  let latest: RawAgentSnapshot | undefined;
+  const unsubscribe = source.subscribe((event) => {
+    if (event.event === "agent.list") latest = event.agents[0];
+  }, { open: () => undefined, closed: () => undefined, error: () => undefined });
+  try {
+    let lists = 0;
+    await waitForTestCondition(() => {
+      daemon.list("working");
+      // The scripted readers resolve at once, so many lists without both readings mean one is missing.
+      return ++lists > 200 || (latest?.observed_launch !== undefined && latest.live_permission_mode !== undefined);
+    }, "the host row's launch and live mode");
+    assert.deepEqual(latest?.observed_launch, { source: "observed", model: "claude-opus-4-1", effort: "high", otherFlags: [] });
+    assert.equal(latest?.live_permission_mode, "auto");
+  } finally {
+    unsubscribe();
   }
 });

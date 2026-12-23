@@ -64,6 +64,11 @@ import {
   DispatchRosterReader,
   LaneTicketReader,
   claudeSessionStatusReaderFor,
+  claudeTranscriptReaderFromConfig,
+  createCodexAppServer,
+  createPaneReaders,
+  stampAgentReadings,
+  type AgentReadings,
   machineLoadSampler,
   pushCheckSampler,
   type ReadPushChecks,
@@ -254,6 +259,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   readonly #sessionStatus: ClaudeSessionStatusReader | undefined;
   readonly #laneTickets: LaneTicketReader | undefined;
   readonly #activeRuns: ActiveRunReader | undefined;
+  readonly #paneReaders: PaneReaders | undefined;
   readonly #diagnostics: (message: unknown) => void;
 
   public constructor(options: Readonly<{
@@ -266,11 +272,14 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     connectorStateRoot?: string;
     /** Stamps this machine's panes with the run-and-notify run they wait on, as a connector would (CAI-6101). */
     activeRuns?: ActiveRunReader;
+    /** Stamps the launch and the live permission mode, as a connector would (CAI-6757). */
+    paneReaders?: PaneReaders;
     diagnostics: (message: unknown) => void;
   }>) {
     this.#source = options.source;
     this.#sessionStatus = options.claudeSessionStatus;
     this.#activeRuns = options.activeRuns;
+    this.#paneReaders = options.paneReaders;
     this.#laneTickets = options.connectorStateRoot === undefined ? undefined
       : new LaneTicketReader(options.connectorStateRoot, options.source.nodeId);
     this.nodeId = options.source.nodeId;
@@ -310,16 +319,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     let unsubscribe: FeedUnsubscribe;
     try {
       unsubscribe = this.#source.subscribe((event, position) => {
-        const stamped = this.#stampTickets(this.#stamp(event));
-        const merged = this.#roster?.apply(stamped) ?? mergeDispatchRoster(
-          stamped,
-          new Map(),
-          this.nodeId,
-          (message) => this.#diagnostics(message),
-        );
-        const parented = this.#parentLinks?.apply(merged) ?? merged;
-        const withStatus = this.#sessionStatus?.apply(parented) ?? parented;
-        listener(this.#activeRuns?.apply(withStatus) ?? withStatus, position);
+        listener(stampAgentReadings(event, this.#readings()), position);
       }, lifecycle);
     } catch (error: unknown) {
       this.#roster?.stop();
@@ -329,6 +329,26 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
       unsubscribe();
       this.#roster?.stop();
       this.#laneTickets?.close();
+      this.#paneReaders?.stop();
+    };
+  }
+
+  #readings(): AgentReadings {
+    return {
+      // The host runs no start attempts to tell a routed Gemini from an unrouted one.
+      unroutedGemini: undefined,
+      identities: { apply: (event) => this.#stamp(event) },
+      laneTickets: { apply: (event) => this.#stampTickets(event) },
+      dispatchRoster: this.#roster ?? {
+        apply: (event) => mergeDispatchRoster(event, new Map(), this.nodeId, (message) => this.#diagnostics(message)),
+      },
+      parentLinks: this.#parentLinks,
+      launchReadback: this.#paneReaders?.launchReadback,
+      claudeSessionStatus: this.#sessionStatus,
+      livePermissionMode: this.#paneReaders?.livePermissionMode,
+      // Needs its own refresh timer and republish, so it stays on the connector.
+      slashCommands: undefined,
+      activeRuns: this.#activeRuns,
     };
   }
 
@@ -343,6 +363,28 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
       ? event
       : stampFeedEvent(event, this.#identities.cache.current(), this.#identities.herdrSession).event;
   }
+}
+
+type PaneReaders = ReturnType<typeof createPaneReaders> & Readonly<{ stop: () => void }>;
+
+// A machine with no connector section has no connector to restart an agent, so it reads neither.
+function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, diagnostics: (message: unknown) => void): PaneReaders | undefined {
+  const connector = config.connector;
+  if (connector === undefined) return undefined;
+  const nodeId = config.daemon.nodeId;
+  const onDiagnostic = (message: string, error?: unknown): void => diagnostics(error ?? message);
+  const codexServer = createCodexAppServer(connector.transcript, onDiagnostic);
+  const readers = createPaneReaders({
+    transcript: connector.transcript,
+    stateRoot: connector.paths.stateRoot,
+    nodeId,
+    claudeReader: claudeTranscriptReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
+    codexServer,
+    readProcessInfo: async (paneId) =>
+      (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
+    onDiagnostic,
+  });
+  return { ...readers, stop: () => codexServer.stop() };
 }
 
 function createLocalMetadataFeedSource(options: Readonly<{
@@ -373,19 +415,22 @@ function createLocalMetadataFeedSource(options: Readonly<{
   });
   const sessionStatus = options.claudeSessionStatus === undefined ? {} : { claudeSessionStatus: options.claudeSessionStatus };
   const herdrSession = options.config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
+  const readers = localPaneReaders(options.config, options.daemonClient, options.diagnostics);
+  const paneReaders = readers === undefined ? {} : { paneReaders: readers };
   const activeRuns = new ActiveRunReader({
     directory: activeRunDirectory(process.env, homedir()),
     session: herdrSession,
     onDiagnostic: (message, error) => options.diagnostics(error ?? message),
   });
   if (!options.hasUplink) {
-    return new LocalMetadataFeedSource({ source: daemonSource, diagnostics: options.diagnostics, ...sessionStatus, activeRuns });
+    return new LocalMetadataFeedSource({ source: daemonSource, diagnostics: options.diagnostics, ...sessionStatus, ...paneReaders, activeRuns });
   }
   const rosterPath = resolveDispatchRosterPath(options.config.fleet.dispatchRosterPath);
   return new LocalMetadataFeedSource({
     source: daemonSource,
     diagnostics: options.diagnostics,
     ...sessionStatus,
+    ...paneReaders,
     activeRuns,
     rosterPath,
     ...(options.config.connector === undefined ? {} : { connectorStateRoot: options.config.connector.paths.stateRoot }),

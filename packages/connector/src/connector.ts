@@ -1,4 +1,5 @@
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
+import { stampAgentReadings } from "./agent-readings.ts";
 import { UnroutedGemini } from "./actions/unrouted-gemini.ts";
 import { SignInPairReader } from "./uplink/sign-in-pair.ts";
 import type { CurrentSignInPair } from "@cairn/contract/fleet";
@@ -2063,20 +2064,24 @@ export class FleetConnector {
     this.options.feedSource.refresh();
   }
 
-  /** Stamps before the roster merge, which resolves a parent by its bound Cairn agent ID (CAI-2035). */
   private decorateFeedEvent(event: RawFeedEvent, panes?: readonly ListedPane[]): RawFeedEvent {
-    const checked = event.event === "agent.list" && this.daemonGeneration !== undefined && this.unroutedGemini !== undefined
-      ? { ...event, agents: this.unroutedGemini.observe(event.agents, this.daemonGeneration) } : event;
-    const stamped = this.stampIdentities(checked, panes);
+    const detector = this.unroutedGemini;
+    const generation = this.daemonGeneration;
     const tickets = this.laneTickets;
-    const ticketed = tickets === undefined ? stamped : stampLaneTickets(stamped, ids => tickets.read(ids), this.onDiagnostic);
-    const withRoster = this.dispatchRoster?.apply(ticketed) ?? ticketed;
-    const withParents = this.options.parentLinks?.apply(withRoster) ?? withRoster;
-    const withLaunch = this.options.launchReadback?.apply(withParents) ?? withParents;
-    const withStatus = this.options.claudeSessionStatus?.apply(withLaunch) ?? withLaunch;
-    const withMode = this.options.livePermissionMode?.apply(withStatus) ?? withStatus;
-    const withCommands = this.options.slashCommands?.apply(withMode) ?? withMode;
-    return this.options.activeRuns?.apply(withCommands) ?? withCommands;
+    return stampAgentReadings(event, {
+      unroutedGemini: detector === undefined || generation === undefined ? undefined
+        : { apply: (list) => list.event === "agent.list" ? { ...list, agents: detector.observe(list.agents, generation) } : list },
+      identities: { apply: (list) => this.stampIdentities(list, panes) },
+      laneTickets: tickets === undefined ? undefined
+        : { apply: (list) => stampLaneTickets(list, ids => tickets.read(ids), this.onDiagnostic) },
+      dispatchRoster: this.dispatchRoster,
+      parentLinks: this.options.parentLinks,
+      launchReadback: this.options.launchReadback,
+      claudeSessionStatus: this.options.claudeSessionStatus,
+      livePermissionMode: this.options.livePermissionMode,
+      slashCommands: this.options.slashCommands,
+      activeRuns: this.options.activeRuns,
+    });
   }
 
   /** Only a fresh list passes its panes; a republished one changes no attached mark. */

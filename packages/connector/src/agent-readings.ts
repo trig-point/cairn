@@ -1,0 +1,69 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { RawFeedEvent } from "@cairn/contract/fleet";
+import { claudeTranscriptReaderFromConfig, resolveClaudeHome } from "./transcript/claude/mapping.ts";
+import { hasClaudeProfileSession } from "./claude-profile-launch.ts";
+import { readClaudeSessionLaunch, readClaudeSessionVersion } from "./claude-session-launch.ts";
+import { readClaudeSettingsLaunch } from "./claude-settings-launch.ts";
+import { readGeminiSessionLaunch, readGeminiSessionVersion, readGeminiSettingsLaunch } from "./gemini-session-launch.ts";
+import { LaunchReadback } from "./launch-readback.ts";
+import { CodexPermissionModeReader, LivePermissionModeReader } from "./live-permission-mode.ts";
+import { resolveCodexHome, type CodexAppServerClient } from "./transcript/codex/app-server.ts";
+
+type Stamp = Readonly<{ apply: (event: RawFeedEvent) => RawFeedEvent }>;
+
+// Every key is required, so a caller with no source for a reading has to say so.
+export type AgentReadings = Readonly<{
+  unroutedGemini: Stamp | undefined;
+  identities: Stamp | undefined;
+  laneTickets: Stamp | undefined;
+  dispatchRoster: Stamp | undefined;
+  parentLinks: Stamp | undefined;
+  launchReadback: Stamp | undefined;
+  claudeSessionStatus: Stamp | undefined;
+  livePermissionMode: Stamp | undefined;
+  slashCommands: Stamp | undefined;
+  activeRuns: Stamp | undefined;
+}>;
+
+/** Identities come before the roster merge, which resolves a parent by its bound Cairn agent ID (CAI-2035). */
+export function stampAgentReadings(event: RawFeedEvent, readings: AgentReadings): RawFeedEvent {
+  const order = [
+    readings.unroutedGemini, readings.identities, readings.laneTickets, readings.dispatchRoster, readings.parentLinks,
+    readings.launchReadback, readings.claudeSessionStatus, readings.livePermissionMode, readings.slashCommands, readings.activeRuns,
+  ];
+  return order.reduce((stamped, reading) => reading?.apply(stamped) ?? stamped, event);
+}
+
+export function createPaneReaders(options: Readonly<{
+  transcript: Parameters<typeof claudeTranscriptReaderFromConfig>[0] & Readonly<{ codexHome?: string | undefined }>;
+  stateRoot: string;
+  nodeId: string;
+  claudeReader: Readonly<{ readPermissionMode: ReturnType<typeof claudeTranscriptReaderFromConfig>["readPermissionMode"] }>;
+  codexServer: CodexAppServerClient;
+  readProcessInfo: (paneId: string) => Promise<unknown>;
+  onDiagnostic: (message: string, error?: unknown) => void;
+}>): Readonly<{ launchReadback: LaunchReadback; livePermissionMode: LivePermissionModeReader }> {
+  const { transcript, readProcessInfo, onDiagnostic } = options;
+  const claudeHome = resolveClaudeHome(transcript.claudeHome, process.env, homedir()).path;
+  const geminiHome = join(homedir(), ".gemini", "antigravity-cli");
+  return {
+    launchReadback: new LaunchReadback({
+      readProcessInfo,
+      readProfilePin: (sessionId) => hasClaudeProfileSession(options.stateRoot, options.nodeId, sessionId),
+      readSessionLaunch: (target) => readClaudeSessionLaunch(target, { claudeHome }),
+      readSessionVersion: (target) => readClaudeSessionVersion(target, { claudeHome }),
+      readSettingsLaunch: (target) => readClaudeSettingsLaunch(target, { claudeHome, onDiagnostic }),
+      readGeminiSessionLaunch: (target) => readGeminiSessionLaunch(target, { geminiHome }),
+      readGeminiSessionVersion: (target) => readGeminiSessionVersion(target, { geminiHome }),
+      readGeminiSettingsLaunch: (target) => readGeminiSettingsLaunch(target, { geminiHome, onDiagnostic }),
+      onDiagnostic,
+    }),
+    livePermissionMode: new LivePermissionModeReader({
+      readClaude: (sessionId) => options.claudeReader.readPermissionMode(sessionId),
+      codex: new CodexPermissionModeReader(options.codexServer, resolveCodexHome(transcript.codexHome, process.env, homedir()).path),
+      readGeminiProcessInfo: readProcessInfo,
+      onDiagnostic,
+    }),
+  };
+}
