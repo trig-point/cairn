@@ -164,4 +164,42 @@ void test("uninstall removes a recorded container by its ID and leaves one Cairn
   assert.ok(fixture.output.includes("Left Docker container codex-lb: Cairn did not create it."), fixture.output.join("\n"));
 }));
 
+/** A gateway with only codex-lb, its container and volume both in the receipt and carrying Cairn's label. */
+async function codexUninstall(fixture: Fixture, recorded: Readonly<{ created: boolean; volumeCreated: boolean }>, live: string | undefined) {
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  record.modelGateway = { publicCaPath: join(fixture.paths.cairnState, "model-gateway", "teamclaude-ca.pem"), resources: [
+    { kind: "container", name: "codex-lb", image: CODEX_LB_IMAGE, volume: "codex-lb-data", ports: [2455, 1455], containerId: "c".repeat(64), created: recorded.created },
+    { kind: "volume", name: "codex-lb-data", created: recorded.volumeCreated }] };
+  await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+  const context = uninstallContext(fixture);
+  for (const [object, name, created] of [["volume", "codex-lb-data", recorded.volumeCreated], ["container", "codex-lb", true]] as const) {
+    await recordReceipt(context.environment, context.platform, "model-gateway", { kind: "docker", object, name }, created ? "created" : "pre-existing");
+  }
+  const removals: string[] = [];
+  const docker: ModelGatewayDockerAdapter = { hostPath: (path) => Promise.resolve(path), run: (args) => {
+    const reply = (exitCode: number, stdout = "", stderr = "") => Promise.resolve({ exitCode, stdout, stderr });
+    const command = `${args[0]} ${args[1]}`;
+    if (args[1] === "rm") { removals.push(`${args[0]} ${args.at(-1)}`); return reply(0); }
+    if (args[0] === "info") return reply(0, "27.0.0\n");
+    if (command === "container inspect") return live === undefined ? reply(1, "", "Error: No such container: codex-lb") : reply(0, args.join(" ").includes("Labels") ? `${live} 1\n` : `${live} ${CODEX_LB_IMAGE}\n`);
+    if (command === "volume inspect") return reply(0, "1\n");
+    return reply(0, command === "volume ls" ? "codex-lb-data\n" : "");
+  } };
+  const code = await uninstall(fixture, { docker });
+  return { code, removals: removals.filter((line) => !line.startsWith("image")) };
+}
+
+void test("uninstall and its receipt replay leave a container whose ID is not the recorded one", async () => sandbox(async (fixture) => {
+  const { code, removals } = await codexUninstall(fixture, { created: true, volumeCreated: false }, "d".repeat(64));
+  assert.deepEqual([code, removals], [0, []], fixture.output.join("\n"));
+  assert.ok(fixture.output.includes("Left Docker container codex-lb: not the container the install created."), fixture.output.join("\n"));
+}));
+
+void test("uninstall keeps a volume whose container Cairn did not create and says how to remove it", async () => sandbox(async (fixture) => {
+  const { code, removals } = await codexUninstall(fixture, { created: false, volumeCreated: true }, undefined);
+  assert.deepEqual([code, removals], [0, []], fixture.output.join("\n"));
+  const line = "Left Docker volume codex-lb-data: Cairn did not create its container. Remove it with: docker volume rm codex-lb-data";
+  assert.equal(fixture.output.filter((entry) => entry === line).length, 1, fixture.output.join("\n"));
+}));
+
 await finishTests();

@@ -435,7 +435,7 @@ async function replayBase(plan: UninstallPlan, context: UninstallContext): Promi
     roots: replayRoots(plan.paths.home, plan.paths.configHome, plan.paths.stateHome, bootstrapRoot(context.environment, context.platform)),
     deletedKeyIds: plan.deployKeys.map((key) => key.id), retainedDeployKeyIds: plan.retainedDeployKeyIds, corpusRemote: plan.corpusRemote,
     host: plan.record.member === undefined, knownHostsLine: plan.knownHosts === undefined ? undefined : { path: plan.knownHosts.path, line: plan.knownHosts.line },
-    adoptedContainers: (plan.gateway?.resources ?? []).flatMap((resource) => resource.kind === "container" && !resource.created ? [resource.name] : []),
+    recordedContainers: (plan.gateway?.resources ?? []).filter((resource) => resource.kind === "container"),
     knownServices: [...Object.keys(plan.record.services), ...plan.record.corpusSyncService === undefined ? [] : [serviceName(plan.record.corpusSyncService.target)]],
     bootstrapRoot: bootstrapRoot(context.environment, context.platform),
     launchers: bootstrap === undefined ? undefined : { folder: bootstrap.bin, owned: await ownedLaunchers(bootstrap.tools, context.platform) } };

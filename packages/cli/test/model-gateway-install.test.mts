@@ -2674,8 +2674,8 @@ function ownedGateway(directory: string) {
 const readsOnly = ({ argumentsList: [command, subcommand] }: FakeDockerAdapter["calls"][number]) =>
   command === "info" || ["container", "image", "volume"].includes(command!) && ["ls", "inspect"].includes(subcommand!);
 
-for (const interrupted of [false, true]) {
-  void test(`adding Gemini${interrupted ? " again after a failed add" : ""} touches neither TeamClaude nor a codex-lb on its owner's image`, async () => withTemporaryDirectory(async (directory) => {
+for (const interrupted of ["", "after a failed add", "after CLIProxyAPI started and then failed", "after a lost create reply"] as const) {
+  void test(`adding Gemini${interrupted === "" ? "" : ` again ${interrupted}`} touches neither TeamClaude nor a codex-lb on its owner's image`, async () => withTemporaryDirectory(async (directory) => {
     const { adapter, docker, state, record } = ownedGateway(directory);
     for (const pin of [TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE]) docker.missingImages.add(pin);
     docker.accountConfig = "not readable";
@@ -2684,21 +2684,25 @@ for (const interrupted of [false, true]) {
     const ask = (question: string) => () => { questions.push(question); return Promise.resolve(true); };
     const output: string[] = [];
     let saved: InstallRecord | undefined;
-    const run = () => installModelGatewayProduction({ adapter, record, codexGatewayImage: OWN_CODEX_IMAGE, balancers: ["claude", "codex", "gemini"],
+    const run = (used: ModelGatewayDockerAdapter = adapter) => installModelGatewayProduction({ adapter: used, record, codexGatewayImage: OWN_CODEX_IMAGE, balancers: ["claude", "codex", "gemini"],
       platform: "darwin", stateDirectory: directory, rerunCommand: "unused", clock: new SteppedAdmissionClock(), stdoutIsTerminal: true,
       persist: () => { saved = structuredClone(record); return Promise.resolve(); }, print: (line) => { output.push(line); },
       confirmTeamClaudeLogin: ask("TeamClaude"), confirmTeamClaudeCompany: ask("company"), confirmCodexLogin: ask("codex-lb"),
       confirmExistingCodexLogin: ask("codex-lb"), loginPrompt: (question) => { questions.push(question); return Promise.resolve("yes"); },
       dashboardSessionTransport: (url) => { questions.push(url.href); return Promise.resolve(docker.sessionState); },
       dashboardBrowser: recordingBrowser(questions, true) });
-    if (interrupted) {
-      state.interrupt = true;
-      assert.match(await run() ?? "", /initial config could not be written/u);
-      assert.deepEqual(saved?.modelGateway?.balancers, ["claude", "codex", "gemini"]);
-      state.interrupt = false;
+    if (interrupted !== "") {
+      state.interrupt = interrupted === "after a failed add";
+      state.malformed = interrupted === "after CLIProxyAPI started and then failed";
+      const first = await run(interrupted === "after a lost create reply" ? losingCreateReply(adapter, "cliproxyapi") : adapter);
+      assert.match(first ?? "", state.interrupt ? /initial config could not be written/u : state.malformed ? /differs from the managed settings/u : /could not create container/u);
+      assert.equal(docker.containers.has("cliproxyapi"), !state.interrupt);
+      assert.deepEqual([saved?.modelGateway?.balancers, saved?.modelGateway?.unfinished], [["claude", "codex", "gemini"], ["gemini"]]);
+      state.interrupt = state.malformed = false;
     }
     assert.equal(await run(), undefined);
     assert.equal(docker.containers.get("cliproxyapi")?.running, true);
+    assert.equal(Object.hasOwn(saved!.modelGateway!, "unfinished"), false);
     const gemini = ["cliproxyapi", "cliproxyapi-data", fakeContainerId("cliproxyapi")];
     assert.deepEqual(docker.calls.filter((call) => !readsOnly(call) && !call.argumentsList.some((argument) => gemini.includes(argument)))
       .map((call) => call.argumentsList), []);
@@ -2709,25 +2713,63 @@ for (const interrupted of [false, true]) {
     assert.deepEqual(codex?.kind === "container" && [codex.containerId, codex.created], [fakeContainerId("codex-lb", 2), false]);
     assert.deepEqual(saved?.modelGateway?.codexOnboarding, { confirmed: true, containerId: fakeContainerId("codex-lb", 2) });
     assert.deepEqual(output.filter((line) => line.startsWith("Left") || line.startsWith("codex-lb")),
-      Array.from({ length: interrupted ? 2 : 1 }, () => ["Left Docker container teamclaude unchanged.", "Left Docker container codex-lb unchanged."]).flat());
+      Array.from({ length: interrupted === "" ? 1 : 2 }, () => ["Left Docker container teamclaude unchanged.", "Left Docker container codex-lb unchanged."]).flat());
   }));
 }
 
-void test("adding Gemini asks nothing about a Codex sign-in nobody finished and says how to finish it", async () => withTemporaryDirectory(async (directory) => {
+void test("a first install works on each kind until its setup is finished, and then leaves it alone", async () => withTemporaryDirectory(async (directory) => {
   const { adapter, docker } = fakeGemini("darwin");
   const record = emptyRecord();
   const output: string[] = [];
-  const run = (kinds: readonly ("codex" | "gemini")[]) => installModelGatewayProduction({ adapter, record, balancers: kinds, platform: "darwin", stateDirectory: directory,
+  let codexSignIn = false;
+  const run = () => { output.length = 0; return installModelGatewayProduction({ adapter, record, balancers: ["claude", "codex", "gemini"], platform: "darwin", stateDirectory: directory,
     rerunCommand: "unused", clock: new SteppedAdmissionClock(), stdoutIsTerminal: true, persist: async () => {}, print: (line) => { output.push(line); },
-    confirmCodexLogin: () => { output.push("asked"); return Promise.resolve(false); }, dashboardSessionTransport: () => Promise.resolve(docker.sessionState),
-    dashboardBrowser: recordingBrowser([], true) });
-  assert.equal(await run(["codex"]), "codex-lb login incomplete.");
-  output.length = 0;
-  assert.equal(await run(["codex", "gemini"]), undefined);
-  assert.equal(output.includes("asked"), false);
-  assert.ok(output.includes("codex-lb sign-in is not confirmed. Finish it with: cairn model-gateway login"), output.join("\n"));
-  assert.equal(await run(["codex", "gemini"]), "codex-lb login incomplete.");
-  assert.ok(output.includes("asked"));
+    confirmTeamClaudeLogin: () => { output.push("asked for Claude"); return Promise.resolve(true); }, confirmTeamClaudeCompany: () => { output.push("asked for a company"); return Promise.resolve(false); },
+    confirmCodexLogin: () => { output.push("asked for Codex"); if (codexSignIn) docker.sessionState = { bootstrapRequired: false, localPasswordConfigured: true }; return Promise.resolve(codexSignIn); },
+    loginPrompt: () => Promise.resolve("no"), dashboardSessionTransport: () => Promise.resolve(docker.sessionState), dashboardBrowser: recordingBrowser([], true) }); };
+  const asked = () => output.filter((line) => line.startsWith("asked"));
+  docker.accountFileExists = false;
+  docker.loginResult = { exitCode: 1, stdout: "" };
+  assert.equal(await run(), "TeamClaude login incomplete.");
+  assert.deepEqual(record.modelGateway?.unfinished, ["claude", "codex", "gemini"]);
+  docker.loginResult = { exitCode: 0, stdout: "" };
+  assert.equal(await run(), "codex-lb login incomplete.");
+  assert.deepEqual(asked(), ["asked for a company", "asked for Claude", "asked for Codex"]);
+  assert.deepEqual(record.modelGateway?.unfinished, ["codex", "gemini"]);
+  codexSignIn = true;
+  assert.equal(await run(), undefined);
+  assert.deepEqual(asked(), ["asked for Codex"]);
+  assert.ok(output.includes("Left Docker container teamclaude unchanged."));
+  assert.equal(output.at(-1), "Gateway sign-in complete.");
+  assert.equal(Object.hasOwn(record.modelGateway!, "unfinished"), false);
+  for (const [unfinished, valid] of [[["codex"], true], [[], false], [["other"], false]] as const) {
+    assert.equal(validModelGatewayRecord({ resources: [], publicCaPath: record.modelGateway!.publicCaPath, unfinished }), valid, unfinished.join());
+  }
+  assert.equal(validModelGatewayRecord({ resources: [], publicCaPath: record.modelGateway!.publicCaPath }), false);
+}));
+
+void test("an add beside a codex-lb whose sign-in is owed names it instead of reporting the sign-ins complete", async () => withTemporaryDirectory(async (directory) => {
+  const { adapter, record } = ownedGateway(directory);
+  const { codexOnboarding: _confirmed, ...unconfirmed } = record.modelGateway!;
+  record.modelGateway = unconfirmed;
+  const output: string[] = [];
+  assert.equal(await installModelGatewayProduction({ adapter, record, codexGatewayImage: OWN_CODEX_IMAGE, balancers: ["claude", "codex", "gemini"], platform: "darwin", stateDirectory: directory,
+    rerunCommand: "unused", clock: new SteppedAdmissionClock(), persist: async () => {}, print: (line) => { output.push(line); } }), undefined);
+  assert.equal(output.at(-1), "codex-lb sign-in is not confirmed. Finish it with: cairn model-gateway login");
+  assert.equal(output.includes("Gateway sign-in complete."), false);
+}));
+
+void test("a container Cairn makes in place of the owner's stays Cairn's when Docker's create reply is lost", async () => withTemporaryDirectory(async (directory) => {
+  const { adapter, docker, record } = ownedGateway(directory);
+  docker.containers.delete("codex-lb");
+  const run = (used: ModelGatewayDockerAdapter) => installModelGatewayProduction({ adapter: used, record, balancers: ["codex"], platform: "darwin", stateDirectory: directory,
+    rerunCommand: "unused", clock: new SteppedAdmissionClock(), persist: async () => {}, print: () => {}, confirmExistingCodexLogin: () => Promise.resolve(true),
+    dashboardSessionTransport: () => Promise.resolve({ bootstrapRequired: false, localPasswordConfigured: true }) });
+  assert.match(await run(losingCreateReply(adapter, "codex-lb")) ?? "", /could not create container/u);
+  assert.equal(validModelGatewayRecord(record.modelGateway), true);
+  assert.equal(await run(adapter), undefined);
+  const codex = record.modelGateway?.resources.find((entry) => entry.kind === "container" && entry.name === "codex-lb");
+  assert.deepEqual(codex?.kind === "container" && [codex.containerId, codex.created], [docker.containers.get("codex-lb")?.containerId, true]);
 }));
 
 void test("the sign-in command, setup's check and a member install read the codex-lb image from the config", async () => {

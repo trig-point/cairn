@@ -103,14 +103,24 @@ async function nameVolumeLeftover(adapter: ModelGatewayDockerAdapter, volume: st
 export const GATEWAY_KEY_NOTICE = "The host's balancers still list this machine's gateway key.";
 export const BALANCER_SIGN_OUT ="Removing the balancer volumes signs the balancers out; sign in again after a reinstall.";
 
+const leftVolumeLine = (name: string): string => `Left Docker volume ${name}: Cairn did not create its container. Remove it with: docker volume rm ${name}`;
+
+/** The volumes Cairn created, apart from those a container of someone else holds or held. */
+function volumesByOwner(gateway: ModelGatewayInstallRecord, foreign: ReadonlySet<string> = new Set()): Readonly<{ ours: string[]; left: string[] }> {
+  const kept = new Set(gateway.resources.flatMap((resource) => resource.kind === "container" && (!resource.created || foreign.has(resource.name)) ? [resource.volume] : []));
+  const names = gateway.resources.flatMap((resource) => resource.kind === "volume" && resource.created ? [resource.name] : []);
+  return { ours: names.filter((name) => !kept.has(name)), left: names.filter((name) => kept.has(name)) };
+}
+
 /** Preview lines for the balancer containers, volumes and images the install record says it created. */
 export function previewGateway(gateway: ModelGatewayInstallRecord | undefined): string[] {
   if (gateway === undefined) return [];
-  const lines = gateway.resources.map((resource) => resource.created
+  const { ours, left } = volumesByOwner(gateway);
+  const lines = gateway.resources.map((resource) => left.includes(resource.name) ? leftVolumeLine(resource.name) : resource.created
     ? `Would remove Docker ${resource.kind} ${resource.name}.`
     : `Left Docker ${resource.kind} ${resource.name}: it existed before the install. Remove it with: docker ${resource.kind} rm ${resource.kind === "container" ? "--force " : ""}${resource.name}`);
   for (const image of createdImages(gateway)) lines.push(`Would remove Docker image ${image}.`);
-  if (gateway.resources.some((resource) => resource.kind === "volume" && resource.created)) lines.push(BALANCER_SIGN_OUT);
+  if (ours.length > 0) lines.push(BALANCER_SIGN_OUT);
   return lines;
 }
 
@@ -143,11 +153,15 @@ export async function removeGateway(gateway: ModelGatewayInstallRecord | undefin
     return;
   }
   const before = problems.length;
-  for (const resource of gateway.resources) if (resource.kind === "container" && resource.created) await removeContainer(adapter, resource, print, problems);
+  const foreign = new Set<string>();
+  for (const resource of gateway.resources) {
+    if (resource.kind === "container" && resource.created && !await removeContainer(adapter, resource, print, problems)) foreign.add(resource.name);
+  }
   if (problems.length > before) return;
-  const volumes = gateway.resources.filter((resource) => resource.kind === "volume" && resource.created);
-  for (const volume of volumes) await removeVolume(adapter, volume.name, print, problems);
-  if (volumes.length > 0) print(BALANCER_SIGN_OUT);
+  const { ours, left } = volumesByOwner(gateway, foreign);
+  for (const name of ours) await removeVolume(adapter, name, print, problems);
+  for (const name of left) print(leftVolumeLine(name));
+  if (ours.length > 0) print(BALANCER_SIGN_OUT);
   for (const image of createdImages(gateway)) {
     const removed = await adapter.run(["image", "rm", image]);
     print(removed.exitCode === 0 ? `Removed Docker image ${image}.` : `Left Docker image ${image}: Docker refused to remove it. Remove it with: docker image rm ${image}`);
