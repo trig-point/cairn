@@ -282,6 +282,10 @@ void test("a second Herdr restart during a start begins again in the newer termi
   await made.sweep.settled();
   assert.deepEqual(made.state.started.map((target) => target.terminalId), ["new-1", "newer-1"]);
   assert.equal(await made.tried(1), "newer-1");
+  // The old start's late answer must not stand in for the newer attempt, which can still prove itself back.
+  made.state.processes.set("w1:p1", resumed(sessionOf(1)));
+  await made.list([pane(1, { terminalId: "newer-1" })], [agent(1, "newer-1")], 2);
+  assert.deepEqual(made.reasons(), []);
 });
 
 void test("a connector restart alone starts nothing", async (t) => {
