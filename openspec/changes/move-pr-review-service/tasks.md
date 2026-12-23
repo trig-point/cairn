@@ -134,7 +134,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 ## 10. Open tickets added to the keel on Dec 19
 
 - [ ] 10.1 Cairn's review panel adds an opt-in Codex seat on the M1 test Mac and records its verdict, route and pins like a local seat (CAI-5598 PR 2b) (CAI-6191)
-- [ ] 10.2 A Muse review seat on native Windows runs a Muse build qualified from a trusted artifact reference (CAI-6199)
+- [ ] 10.2 The Muse review and approach seats run on native Windows with the installed Muse from a lowest version up, after a measurement there (CAI-6199)
 - [x] 10.3 A Windows member's LOCALAPPDATA Cairn folder is left protected and user-only by install and repair, so native review jobs can stage on the Windows test machine (CAI-6221, trig-point/cairn-private-archive#3165 merged, 5565e95d1)
 - [x] 10.4 The panel runner's driver writes one stage lifecycle record, and the restage guard refuses to remove a stage only while that record says the round is live (CAI-6211) (container, closed when 10.5 to 10.7 finished)
 - [x] 10.5 One shared process identity check, the stage lifecycle record module, and the restage guard with its mark-ended way out (CAI-6211 PR 1) (CAI-6226, agent-config #606 merged, c43fbae5d)
@@ -296,7 +296,7 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "9.5", "ticket": "CAI-6108", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "9.6", "ticket": "CAI-6171", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.1", "ticket": "CAI-6191", "noPr": null, "dependsOn": ["2.2"], "complexity": "judgment", "gate": "none"},
-    {"task": "10.2", "ticket": "CAI-6199", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "10.2", "ticket": "CAI-6199", "noPr": null, "dependsOn": ["10.38"], "complexity": "judgment", "gate": "none"},
     {"task": "10.3", "ticket": "CAI-6221", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.4", "ticket": "CAI-6211", "noPr": null, "dependsOn": ["10.5", "10.6", "10.7"], "complexity": "judgment", "gate": "none"},
     {"task": "10.5", "ticket": "CAI-6226", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
