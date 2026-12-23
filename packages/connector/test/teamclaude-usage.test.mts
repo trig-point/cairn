@@ -121,7 +121,8 @@ void test("returns fixed failures for malformed, oversized, refused and stalled 
 });
 
 void test("names the state of each TeamClaude account, first match first", () => {
-  const error = (errorCode?: unknown) => ({ status: "error", errorCode });
+  const error = (code?: unknown) => ({ status: "error",
+    errorReason: { code, detail: "synthetic-detail", since: now, remedy: "synthetic-remedy", link: null } });
   const active = { status: "active" };
   const table: [string, Record<string, unknown>, string][] = [
     ["disabled beats an error", { ...error("refresh_rejected"), disabled: true }, "off"],
@@ -132,6 +133,7 @@ void test("names the state of each TeamClaude account, first match first", () =>
       .map((code): [string, Record<string, unknown>, string] => [code, error(code), "refused"]),
     ["another error code", error("constructor"), "unknown"],
     ["no error code", error(), "unknown"],
+    ["null error reason", { status: "error", errorReason: null }, "unknown"],
     ["an error beats a hold", { ...error("new_code"), billingRejectedUntil: "later" }, "unknown"],
     ...["credentialRejectedUntil", "entitlementDeniedUntil", "billingRejectedUntil"].flatMap(
       (field): [string, Record<string, unknown>, string][] => [
@@ -154,4 +156,5 @@ void test("names the state of each TeamClaude account, first match first", () =>
   assert.equal(reading.status, "available");
   const states = new Map(reading.accounts.map((account) => [account.displayLabel, account.accountState]));
   assert.deepEqual(table.map(([name], index) => [name, states.get(`row ${index}`)]), table.map(([name, , state]) => [name, state]));
+  assert.doesNotMatch(JSON.stringify(reading), /synthetic-/u);
 });

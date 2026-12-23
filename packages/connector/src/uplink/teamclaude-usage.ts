@@ -25,8 +25,9 @@ const HOLD_FIELDS = ["credentialRejectedUntil", "entitlementDeniedUntil", "billi
 function accountState(account: Record<string, unknown>): ProviderAccountState {
   if (account.disabled === true) return "off";
   if (account.status === "error") {
-    if (SIGN_IN_CODES.has(account.errorCode)) return "sign-in-required";
-    return REFUSAL_CODES.has(account.errorCode) ? "refused" : "unknown";
+    const code = record(account.errorReason)?.code;
+    if (SIGN_IN_CODES.has(code)) return "sign-in-required";
+    return REFUSAL_CODES.has(code) ? "refused" : "unknown";
   }
   for (const field of HOLD_FIELDS) {
     const until = account[field];
