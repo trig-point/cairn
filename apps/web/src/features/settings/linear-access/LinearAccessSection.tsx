@@ -42,7 +42,7 @@ function connectionState(row: LinearConnectionRow): string {
   return row.checkedAt === null ? "Connected" : `Confirmed ${formatEastern(row.checkedAt)}`;
 }
 
-/** Whether Linear sends updates for this connection, with Set up when it does not or the status is unknown. */
+/** Whether Linear sends updates for this connection, with Set up while there is no webhook or its status is unknown. */
 export function LinearUpdates({ row, locked, onSetUp }: Readonly<{ row: LinearConnectionRow; locked: boolean; onSetUp: (() => void) | undefined }>): React.JSX.Element | null {
   if (row.webhook === null) return null;
   return (

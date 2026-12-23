@@ -19,7 +19,7 @@ import { createTrackedWorkDispositions } from "../src/tracked-work-read.ts";
 import { startTrackedWork } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import type { WebhookStore } from "../src/webhook-store.ts";
-import { fakeLinear, issue, notFound } from "./tracked-work-linear-fake.mts";
+import { fakeLinear, issue, type Webhook } from "./tracked-work-linear-fake.mts";
 import { ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
 
 const KEY = "lin_api_K+y/=9";
@@ -242,12 +242,11 @@ void test("CAI-6149: a vault write that is refused or unconfirmed answers 503 wi
   }
 });
 
-type Hook = { url: string; enabled: boolean; archivedAt: string | null };
 type LinearRequest = Readonly<{ name: string; variables: Readonly<Record<string, unknown>> }>;
 type HostOptions = Readonly<{
   /** Undefined answers as Linear does; "lost" drops the reply after Linear has acted. */
   answer?: (request: LinearRequest) => Response | "lost" | undefined;
-  hooks?: Readonly<Record<string, Hook>>; stored?: LinearWebhookRows; connections?: LinearVaultRows; admin?: boolean; urlKey?: string;
+  hooks?: Readonly<Record<string, Webhook>>; stored?: LinearWebhookRows; connections?: LinearVaultRows; admin?: boolean; urlKey?: string;
   configured?: Readonly<Record<string, object>>; webhooks?: object; hostname?: string | undefined; address?: "ours" | "another server" | "down"; webhookVault?: Partial<CredentialVault>;
 }>;
 
@@ -257,7 +256,7 @@ const SECRET = "5e".repeat(32);
 const OLD_HOOK = "3f0d5c0e-7a51-4c0c-9c35-0f3a7f1c2d4e";
 const connectionRow = { name: "work", workspace: "cairn", organizationId: ORGANIZATION, key: KEY, generation: ORGANIZATION, checkedAt: "2026-12-23T12:00:00.000Z" };
 const activeRow = { organizationId: ORGANIZATION, workspace: "cairn", webhookId: OLD_HOOK, secret: SECRET, createdAt: "2026-12-23T12:00:00.000Z" };
-const hookAt = (url: string, extra: Partial<Hook> = {}): Hook => ({ url, enabled: true, archivedAt: null, ...extra });
+const hookAt = (url: string, extra: Partial<Webhook> = {}): Webhook => ({ url, enabled: true, archivedAt: null, ...extra });
 const setUp = { operation: "webhook", name: "work" };
 
 /** A host with a real route, registry and receiver, both vaults in memory, and Linear and the public address played by one transport. */
@@ -273,19 +272,7 @@ async function webhookHost(context: { after: (cleanup: () => Promise<void>) => v
     label: slot === "webhooks" ? "Linear webhook" : "Linear", read: () => Promise.resolve(saved[slot]), takeWriteLock: () => takeVaultWriteLock(join(directory, slot), "Linear"),
     write(value) { saved[slot] = value; events.push(`save ${slot}`); return Promise.resolve(); }, ...extra,
   });
-  const linear = ({ name, variables }: LinearRequest): object => {
-    const id = variables.id as string;
-    if (name === "SettingsCheck" || name === "SettingsWebhookAdmin") return { data: { viewer: { admin: options.admin ?? true, organization: { id: ORGANIZATION, urlKey: options.urlKey ?? "cairn" } } } };
-    if (name === "SettingsWebhooks") return { data: { webhooks: { nodes: [...hooks].map(([hookId, { url }]) => ({ id: hookId, url })), pageInfo: { hasNextPage: false, endCursor: null } } } };
-    if (name === "SettingsWebhookCreate") {
-      const input = variables.input as { id: string; url: string };
-      hooks.set(input.id, hookAt(input.url));
-      return { data: { webhookCreate: { success: true, webhook: { id: input.id, enabled: true } } } };
-    }
-    const alias = name === "SettingsWebhookDelete" ? "webhookDelete" : "webhook";
-    if (!hooks.has(id)) return { errors: [notFound(alias, "Webhook")], data: null };
-    return { data: { [alias]: alias === "webhook" ? hooks.get(id) : { success: hooks.delete(id) } } };
-  };
+  const linear = fakeLinear({ issues: [], webhooks: { hooks, organization: { id: ORGANIZATION, urlKey: options.urlKey ?? "cairn" }, admin: options.admin ?? true } });
   const fetchRequest = ((url: string, init: RequestInit) => {
     if (url === ADDRESS) {
       if (options.address === "down") return Promise.reject(new Error("unreachable"));
@@ -297,8 +284,7 @@ async function webhookHost(context: { after: (cleanup: () => Promise<void>) => v
     if (query.startsWith("mutation")) events.push(request.name);
     const answer = options.answer?.(request);
     if (answer instanceof Response) return Promise.resolve(answer);
-    const body = linear(request);
-    return answer === "lost" ? Promise.reject(new Error(`lost ${init.body as string}`)) : Promise.resolve(Response.json(body));
+    return linear.fetchRequest(url, init).then((reply) => (answer === "lost" ? Promise.reject(new Error(`lost ${init.body as string}`)) : reply));
   }) as typeof fetch;
   const sidecar = { ...sidecarConfig({ authToken: VALID_TOKEN }), allowedOrigins: [ALLOWED_ORIGIN], webhooks: options.webhooks ?? { port: 18789 },
     ...(options.configured === undefined ? {} : { linear: { connections: options.configured } }) } as unknown as CairnConfig["sidecar"];
@@ -443,4 +429,18 @@ void test("removing a connection drops its webhook's secret and asks Linear once
   assert.deepEqual(await refused.send(remove), [200, "Webhook not deleted in Linear"]);
   assert.deepEqual([refused.delivery(activeRow), refused.rows(), refused.leaks()], [401, [{ organizationId: ORGANIZATION, webhookId: OLD_HOOK }], []]);
   assert.match(refused.printed(), new RegExp(`Linear webhook ${OLD_HOOK} was not deleted in Linear: http-500\\.`, "u"));
+});
+
+void test("removing a connection while its stored webhook cannot be read or saved says what is left", async (context) => {
+  const rows: readonly (readonly [string, Partial<CredentialVault>, string, readonly string[], RegExp])[] = [
+    ["unread", { read: () => Promise.reject(new Error(SECRET)) }, "Webhook not deleted in Linear", [], /The Linear webhook of work, if it has one, was not deleted in Linear: Linear webhook credential store unavailable\./u],
+    ["read but not saved", { write: (value) => Promise.reject(new Error(value)) }, "", [OLD_HOOK], new RegExp(`Linear webhook ${OLD_HOOK} is still in the credential store: Linear webhook save unconfirmed\\.`, "u")],
+  ];
+  for (const [name, webhookVault, reply, deleted, line] of rows) {
+    const host = await webhookHost(context, { stored: [activeRow], hooks: { [OLD_HOOK]: hookAt(ADDRESS) }, webhookVault });
+    if (name === "read but not saved") while ((await host.send())[1] !== "unknown" || host.delivery(activeRow) !== 200) await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(await host.send({ operation: "remove", name: "work" }), [200, reply], name);
+    assert.deepEqual([host.requests.filter(({ name: sent }) => sent === "SettingsWebhookDelete").map(({ variables }) => variables.id), host.delivery(activeRow), host.leaks()], [deleted, 401, []], name);
+    assert.match(host.printed(), line, name);
+  }
 });

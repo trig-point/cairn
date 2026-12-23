@@ -164,11 +164,14 @@ export async function setUpLinearWebhook(setup: Setup): Promise<Outcome> {
   return registry.creating(webhookId, () => createWebhook(setup, organizationId, webhookId));
 }
 
-/** Drops the webhook's secret, then asks Linear once to delete it. Returns why Linear may still have it; its ID then stays stored. */
-export async function retireLinearWebhook(registry: LinearWebhookRegistry, transport: Transport, key: string, webhook: Readonly<{ organizationId: string; webhookId: string }>): Promise<string | undefined> {
-  const { organizationId, webhookId } = webhook;
-  await registry.save((rows) => rows.map((row) => (row.webhookId === webhookId ? { organizationId, webhookId } : row)));
+/** Drops the webhook's secret, then asks Linear once to delete it. False when Linear may still have it; its ID then stays stored. */
+export async function retireLinearWebhook(
+  registry: LinearWebhookRegistry, transport: Transport, key: string, { organizationId, webhookId }: Readonly<{ organizationId: string; webhookId: string }>, diagnostics: (message: unknown) => void,
+): Promise<boolean> {
+  const secretKept = await registry.save((rows) => rows.map((row) => (row.webhookId === webhookId ? { organizationId, webhookId } : row)));
   const failure = await deleteWebhook(transport, key, webhookId);
-  if (failure === undefined) await registry.save((rows) => rows.filter((row) => row.webhookId !== webhookId));
-  return failure;
+  if (failure !== undefined) diagnostics(`Linear webhook ${webhookId} was not deleted in Linear: ${failure}.`);
+  const unsaved = failure === undefined ? await registry.save((rows) => rows.filter((row) => row.webhookId !== webhookId)) : secretKept;
+  if (unsaved !== undefined) diagnostics(`Linear webhook ${webhookId} is still in the credential store: ${unsaved}.`);
+  return failure === undefined;
 }

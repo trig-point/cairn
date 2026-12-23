@@ -173,12 +173,14 @@ export class LinearConnectionRoutes {
   async #retireWebhook(outgoing: LinearVaultRows[number] | undefined, next: LinearVaultRows): Promise<boolean> {
     const { configured, webhooks } = this.#control!;
     // A row the host config overrides owns no webhook: the config's own connection keeps it.
-    if (webhooks === undefined || outgoing === undefined || overridden(configured, outgoing)) return true;
+    if (webhooks === undefined || outgoing === undefined || overridden(configured, outgoing) || next.some((row) => row.organizationId === outgoing.organizationId)) return true;
+    // Until the stored webhooks are read, nothing says whether this connection has one.
+    if (webhooks.blocked !== undefined) {
+      this.#diagnostics(`The Linear webhook of ${outgoing.name}, if it has one, was not deleted in Linear: ${webhooks.blocked}.`);
+      return false;
+    }
     const signer = webhooks.signers().find(({ connectionId }) => connectionId === outgoing.name);
-    if (signer === undefined || next.some((row) => row.organizationId === signer.organizationId)) return true;
-    const failure = await retireLinearWebhook(webhooks, this.#transport, outgoing.key, signer);
-    if (failure !== undefined) this.#diagnostics(`Linear webhook ${signer.webhookId} was not deleted in Linear: ${failure}.`);
-    return failure === undefined;
+    return signer === undefined || retireLinearWebhook(webhooks, this.#transport, outgoing.key, signer, this.#diagnostics);
   }
 
   /** Checks everything the host can answer itself, then sets the webhook up. Adds each secret it reads or makes to `held`. */
