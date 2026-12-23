@@ -54,6 +54,7 @@ async function world(context: TestContext, { screen = TRUST_SCREEN, feedScreen =
     return { lanes, parents, feed };
   }
   let { lanes, parents, feed } = connect();
+  const notices: [string, string][] = [];
   const clock = new SteppedClock();
   const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true);
   const errors: string[] = [];
@@ -62,6 +63,7 @@ async function world(context: TestContext, { screen = TRUST_SCREEN, feedScreen =
   const fails = (call: Failure): void => { if (failing.delete(call) || down.has(call)) throw new Error("disk full"); };
   const writes: string[] = [];
   const store = { ...asks,
+    rewordStartupAsk: (id: string, body: string) => { writes.push("reword"); asks.rewordStartupAsk(id, body); },
     openStartupAsks: () => { fails("load"); return asks.openStartupAsks(); },
     postStartupAsk: (post: Parameters<typeof asks.postStartupAsk>[0]) => { writes.push("post"); fails("post"); return asks.postStartupAsk(post); },
     withdrawStartupAsk: (id: string) => { writes.push("withdraw"); fails("withdraw"); asks.withdrawStartupAsk(id); },
@@ -71,7 +73,8 @@ async function world(context: TestContext, { screen = TRUST_SCREEN, feedScreen =
   const departed = new Set<string>();
   let shown = screen;
   const start = (): StartupAsks => new StartupAsks({
-    feed, asks: store, timer: clock.timer, onError: error => errors.push(error.message),
+    feed, asks: store, timer: clock.timer,
+    reports: { submitNotice: (target, text) => { notices.push([target.sessionId, text]); } }, onError: error => errors.push(error.message),
     readScreen: () => { reads += 1; return shown instanceof Error ? Promise.reject(shown) : Promise.resolve(shown); },
     owner: nodeId => `owner-${nodeId}`, crew: () => "build", directorNode: () => { fails("director"); return undefined; }, inFleet: nodeId => !departed.has(nodeId),
   });
@@ -90,7 +93,9 @@ async function world(context: TestContext, { screen = TRUST_SCREEN, feedScreen =
   };
   return {
     state: () => feed.getRoster().find(entry => entry.nodeId === "lanes")?.message.state,
-    directory, down, writes, lanes: () => lanes, clock, asks, errors, request, detail, reads: () => reads,
+    directory, down, writes, notices,
+    briefLost: (brief: "started-not-delivered" | "delivery-unconfirmed") => watcher.briefLost("lanes", feed.getRoster()
+      .find(entry => entry.nodeId === "lanes")!.message.occurrenceId, brief), lanes: () => lanes, clock, asks, errors, request, detail, reads: () => reads,
     show: (next: string | Error) => { shown = next; },
     list: (agent: RawAgentSnapshot | undefined, started = true) =>
       lanes.emit(agent === undefined ? agentList([]) : stamped(agent, started)),
@@ -511,4 +516,51 @@ void test("a list in which nothing changed writes nothing", async context => {
   live.list(stuck());
   live.listParent();
   assert.deepEqual(live.writes, ["post"]);
+});
+
+void test("the ask says what the relay proved about the brief, told before or after the ask", async context => {
+  for (const [name, brief, early, body] of [
+    ["not delivered, before", "started-not-delivered", true, "Asking to trust its folder. Brief not delivered"],
+    ["not delivered, after", "started-not-delivered", false, "Asking to trust its folder. Brief not delivered"],
+    ["lost receipt, after", "delivery-unconfirmed", false, "Asking to trust its folder. Brief delivery unconfirmed"],
+    ["unknown", undefined, false, "Asking to trust its folder"],
+  ] as const) {
+    const live = await world(context);
+    live.list(stuck());
+    if (early) live.briefLost(brief);
+    await live.pass(120_000);
+    if (!early && brief !== undefined) live.briefLost(brief);
+    live.list(stuck());
+    live.list(stuck());
+    assert.equal((await live.detail(live.open()[0]!.id)).body, body, name);
+    assert.deepEqual(live.writes, early || brief === undefined ? ["post"] : ["post", "reword"], name);
+  }
+});
+
+void test("a brief proven undelivered to a ready agent is one notice to its parent, also after a retried withdrawal", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  live.briefLost("started-not-delivered");
+  await live.pass(120_000);
+  live.down.add("withdraw");
+  live.list(stuck({ agent_status: "idle", interactive_ready: true }));
+  live.down.clear();
+  live.listParent();
+  live.list(stuck({ agent_status: "idle", interactive_ready: true }));
+  assert.equal(live.open().length, 0);
+  assert.deepEqual(live.notices, [[orchestrator.agent_session!.value, "Automated notice: lane agent-lane on lanes is ready and still needs its brief."]]);
+});
+
+void test("no notice for an agent that already works, or for a brief not proven undelivered", async context => {
+  for (const [name, brief, status] of [["works", "started-not-delivered", "working"], ["unconfirmed", "delivery-unconfirmed", "idle"],
+    ["unknown", undefined, "idle"]] as const) {
+    const live = await world(context);
+    live.list(stuck());
+    if (brief !== undefined) live.briefLost(brief);
+    await live.pass(120_000);
+    live.list(status === "working" ? rawAgent("lane", { role: "lane", parent_node: "parent", parent_name: "agent-orch" })
+      : stuck({ agent_status: status, interactive_ready: true }));
+    assert.equal(live.open().length, 0, name);
+    assert.deepEqual(live.notices, [], name);
+  }
 });

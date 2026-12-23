@@ -5,10 +5,18 @@ import type { FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts
 import type { FeedConsumer } from "../feed/consumer.ts";
 import type { AgentFeedMessage, AttributedAgentStateMessage } from "../feed/types.ts";
 import type { StartupAsk, StartupAskPost } from "../operator-asks.ts";
-import { STARTUP_SCREEN_LINES, startupClassifiers } from "../spawn-relay.ts";
+import { STARTUP_SCREEN_LINES, startupClassifiers, type LostBrief } from "../spawn-relay.ts";
+import { laneParent } from "./lane-finished-notices.ts";
+import type { ReportPrompts } from "./report-prompts.ts";
 
 const RETRY_MS = 30_000;
 const SCREEN_READS = 5;
+const BRIEFS_KEPT = 256;
+
+const BRIEF_WORDS: Readonly<Record<LostBrief, string>> = {
+  "started-not-delivered": "Brief not delivered",
+  "delivery-unconfirmed": "Brief delivery unconfirmed",
+};
 
 const NOT_READY = `Not ready after ${startingStuckThresholdSeconds / 60} minutes`;
 
@@ -31,6 +39,8 @@ type State = AttributedAgentStateMessage["message"];
 type Row = { nodeId: string; message: State; cancel: (() => void) | undefined; due: boolean; raising: boolean;
   /** For a row that needs a matched screen: no further read. */ settled: boolean;
   failedReads: number; retry: boolean };
+/** `untold` holds the screen words of an ask posted by this process whose text says nothing of the brief. */
+type OpenAsk = StartupAsk & Readonly<{ untold?: string | undefined }>;
 type Screen = Readonly<{ kind: "known"; words: string } | { kind: "unknown" | "ready" | "unread" }>;
 
 type Options = Readonly<{
@@ -41,7 +51,9 @@ type Options = Readonly<{
     postStartupAsk: (post: StartupAskPost) => string | undefined;
     withdrawStartupAsk: (id: string) => void;
     moveStartupAsk: (id: string, occurrenceId: string) => void;
+    rewordStartupAsk: (id: string, body: string) => void;
   }>;
+  reports: Pick<ReportPrompts, "submitNotice">;
   readScreen: (nodeId: string, paneId: string, lines: number) => Promise<string>;
   owner: (nodeId: string) => string | undefined;
   crew: (nodeId: string) => string | undefined;
@@ -83,7 +95,9 @@ export const startupAsksFor = (fleet: boolean, options: Options): StartupAsks | 
 export class StartupAsks {
   private readonly rows = new Map<string, Row>();
   /** The open asks by terminal. Only this class changes them, so a feed message reads no store. */
-  private readonly open = new Map<string, StartupAsk>();
+  private readonly open = new Map<string, OpenAsk>();
+  /** By machine and occurrence, in memory only: after a sidecar restart a brief's fate is unknown. */
+  private readonly briefs = new Map<string, LostBrief>();
   private readonly timer: FenceReadinessTimer;
   private readonly subscriptions: readonly (() => void)[];
   private closed = false;
@@ -119,6 +133,14 @@ export class StartupAsks {
     for (const unsubscribe of this.subscriptions) unsubscribe();
     for (const row of this.rows.values()) row.cancel?.();
     this.rows.clear();
+  }
+
+  /** The relay's word that a start's brief did not arrive for certain, before or after its ask. */
+  public briefLost(nodeId: string, occurrenceId: string, brief: LostBrief): void {
+    this.briefs.set(key(nodeId, occurrenceId), brief);
+    // A start that never gets a clock or an ask has nothing that would drop its entry.
+    if (this.briefs.size > BRIEFS_KEPT) this.briefs.delete(this.briefs.keys().next().value!);
+    for (const ask of this.open.values()) if (ask.nodeId === nodeId && ask.occurrenceId === occurrenceId) this.tell(ask);
   }
 
   public removeMachine(nodeId: string): void {
@@ -161,11 +183,17 @@ export class StartupAsks {
     const terminal = key(nodeId, agentId);
     if (message.state === "running" || message.state === "waiting") this.worked.add(key(nodeId, occurrenceId));
     if (ready(message)) {
+      const ask = this.open.get(terminal);
+      const unbriefed = ask !== undefined && this.briefs.get(key(nodeId, ask.occurrenceId)) === "started-not-delivered";
       this.end(terminal);
+      this.briefs.delete(key(nodeId, occurrenceId));
+      // An agent that already runs a turn got its work from somebody.
+      if (unbriefed && message.state !== "running" && message.hasWorked !== true) this.remind(nodeId, message);
       return;
     }
     let row = this.rows.get(terminal);
     if (row !== undefined && row.message.occurrenceId !== occurrenceId) {
+      this.carryBrief(nodeId, row.message.occurrenceId, occurrenceId);
       this.drop(terminal);
       row = undefined;
     }
@@ -173,6 +201,7 @@ export class StartupAsks {
     if (ask !== undefined) {
       this.drop(terminal);
       if (ask.occurrenceId !== occurrenceId) this.move(ask, occurrenceId);
+      this.tell(this.open.get(terminal)!);
       return;
     }
     if (row !== undefined) {
@@ -265,16 +294,17 @@ export class StartupAsks {
       const ownerNode = parent?.nodeId ?? this.options.directorNode() ?? nodeId;
       const named = `${message.agentName ?? message.name} on ${nodeId}`;
       const ask = { id: randomUUID(), nodeId, agentId: message.agentId, occurrenceId: message.occurrenceId };
+      const brief = this.briefs.get(key(nodeId, message.occurrenceId));
       const refusal = this.options.asks.postStartupAsk({
         id: ask.id,
         machine: nodeId,
         owner: this.options.owner(ownerNode),
         crew: parent === undefined ? undefined : this.options.crew(parent.nodeId),
         title: `${named} needs you`,
-        body: screen,
+        body: brief === undefined ? screen : `${screen}. ${BRIEF_WORDS[brief]}`,
         startup: { nodeId, agentId: ask.agentId, occurrenceId: ask.occurrenceId },
       });
-      if (refusal === undefined) this.open.set(key(nodeId, ask.agentId), ask);
+      if (refusal === undefined) this.open.set(key(nodeId, ask.agentId), { ...ask, untold: brief === undefined ? screen : undefined });
       return refusal;
     } catch (error: unknown) {
       return error instanceof Error ? error.message : String(error);
@@ -326,6 +356,10 @@ export class StartupAsks {
 
   /** For a proven end: whatever starts in this terminal next is a new start. */
   private end(terminal: string): void {
+    const row = this.rows.get(terminal);
+    const open = this.open.get(terminal);
+    if (row !== undefined) this.briefs.delete(key(row.nodeId, row.message.occurrenceId));
+    if (open !== undefined) this.briefs.delete(key(open.nodeId, open.occurrenceId));
     this.drop(terminal);
     this.unread?.ended.add(terminal);
     const ask = this.open.get(terminal);
@@ -340,10 +374,34 @@ export class StartupAsks {
     else this.withdrawing.add(id);
   }
 
-  private move(ask: StartupAsk, occurrenceId: string): void {
+  private move(ask: OpenAsk, occurrenceId: string): void {
     if (this.stored("moved", () => this.options.asks.moveStartupAsk(ask.id, occurrenceId))) {
+      this.carryBrief(ask.nodeId, ask.occurrenceId, occurrenceId);
       this.open.set(key(ask.nodeId, ask.agentId), { ...ask, occurrenceId });
     }
+  }
+
+  private carryBrief(nodeId: string, from: string, to: string): void {
+    const brief = this.briefs.get(key(nodeId, from));
+    if (brief === undefined) return;
+    this.briefs.delete(key(nodeId, from));
+    this.briefs.set(key(nodeId, to), brief);
+  }
+
+  /** Adds the brief's words to an ask posted before the relay ended. */
+  private tell(ask: OpenAsk): void {
+    const brief = this.briefs.get(key(ask.nodeId, ask.occurrenceId));
+    if (brief === undefined || ask.untold === undefined) return;
+    if (this.stored("reworded", () => this.options.asks.rewordStartupAsk(ask.id, `${ask.untold}. ${BRIEF_WORDS[brief]}`))) {
+      this.open.set(key(ask.nodeId, ask.agentId), { ...ask, untold: undefined });
+    }
+  }
+
+  private remind(nodeId: string, message: State): void {
+    const parent = laneParent(this.options.feed, message);
+    if (parent.kind !== "found") return;
+    this.options.reports.submitNotice(parent.target,
+      `Automated notice: lane ${message.agentName ?? message.name} on ${nodeId} is ready and still needs its brief.`);
   }
 
   private stored(change: string, write: () => void): boolean {

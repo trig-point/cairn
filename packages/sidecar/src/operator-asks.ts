@@ -295,6 +295,7 @@ type AskDisposition = AskHandler & {
   postStartupAsk(post: StartupAskPost): string | undefined;
   withdrawStartupAsk(id: string): void;
   moveStartupAsk(id: string, occurrenceId: string): void;
+  rewordStartupAsk(id: string, body: string): void;
 };
 
 type AskHandler = Extract<RouterDispositionTable[OperatorAskRequestMessage["type"]], { kind: "handler" }>;
@@ -509,7 +510,11 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     if (!closed) changeStartupAsk(store(), id, startup => ({ startup: { ...startup, occurrenceId } }));
   }
 
-  return { kind: "handler", disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), postInboxAsk, openStartupAsks, postStartupAsk, withdrawStartupAsk, moveStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+  function rewordStartupAsk(id: string, body: string): void {
+    if (!closed) changeStartupAsk(store(), id, () => ({ body }));
+  }
+
+  return { kind: "handler", disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), postInboxAsk, openStartupAsks, postStartupAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director") return handleDirector(request.requestId, operation, context);
     if (!isAnswerOperation(operation)) return handleAsk({ ...request, operation }, context);
