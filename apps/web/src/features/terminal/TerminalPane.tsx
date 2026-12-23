@@ -1070,8 +1070,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
         host: terminalHost,
         terminal: createdTerminal,
         clipboard: browserClipboard,
-        // Frames are redrawn screens, so xterm never sees the pane turn bracketed paste on; the
-        // agents these pages show, Claude Code and Codex, both do.
+        // Frames are redrawn screens, so xterm never sees the pane turn bracketed paste on; both
+        // pages bracket every paste.
         bracketed: () => true,
         keepBlank: wireRef.current !== undefined,
         onPaste: handleTerminalPaste,

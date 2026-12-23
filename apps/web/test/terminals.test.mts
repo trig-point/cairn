@@ -393,12 +393,12 @@ declare global {
 
 /** The terminal's page over the real list transport, with the pane socket replaced by a recording one. */
 async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: true, actionCapabilities: ["pane.input"] },
-  { path = "/terminals/one", touch = false, paneless = false, viewport = { width: 390, height: 844 } }:
-    Readonly<{ path?: string; touch?: boolean; paneless?: boolean; viewport?: { width: number; height: number } }> = {}): Promise<Page> {
+  { path = "/terminals/one", touch = false, viewport = { width: 390, height: 844 } }:
+    Readonly<{ path?: string; touch?: boolean; viewport?: { width: number; height: number } }> = {}): Promise<Page> {
   const page = await browser.newPage({ hasTouch: touch, isMobile: touch, ...(touch ? { viewport } : {}) });
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ origin, feedFields, path, paneless, touch }) => {
+  await page.evaluate(async ({ origin, feedFields, path, touch }) => {
     const load = (path: string) => import(/* @vite-ignore */ `${origin}${path}`);
     const { createElement, createRoot, createPageStory, LeaseStateStore } = await load("/kill-confirmation-hook-harness.js") as Readonly<{
       LeaseStateStore: typeof import("../src/features/lease/index.ts").LeaseStateStore;
@@ -406,6 +406,7 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
       createRoot: typeof import("react-dom/client").createRoot;
       createPageStory: typeof import("../src/app/pages/storySupport.tsx").createPageStory;
     }>;
+    const { storySendTransport } = await load("/src/app/pages/storySupport.tsx") as typeof import("../src/app/pages/storySupport.tsx");
     const { createTerminalTransport } = await load("/src/features/transport/terminals.ts") as typeof import("../src/features/transport/terminals.ts");
     const { FixtureFleetSource, createFixtureSnapshot } = await load("/src/shared/fleet/fixtureSource.ts") as typeof import("../src/shared/fleet/fixtureSource.ts");
     const { TerminalProvider } = await load("/src/shared/fleet/terminals.ts") as typeof import("../src/shared/fleet/terminals.ts");
@@ -448,8 +449,7 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
     const source = path.startsWith("/terminals/") ? new FixtureFleetSource("allLive", fleetWith(feedFields)) : new FixtureFleetSource("allLive", {
       ...createFixtureSnapshot("allLive"),
       // Kill names the launch it ends, so the agent needs one.
-      agents: createFixtureSnapshot("allLive").agents.map(({ paneId, ...row }) =>
-        ({ ...row, ...(paneless ? {} : { paneId }), occurrenceId: `occurrence-${row.id}` }) as typeof row & { paneId: string }),
+      agents: createFixtureSnapshot("allLive").agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}` })),
     });
     window.terminalPage = {
       reconnect: () => { transport.disconnect(); transport.connect(); },
@@ -481,8 +481,16 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
     leases.receive({ type: "lease.granted", ...key, requestId: "claim-1", ownerId: "operator", epoch: 1, expiresAt: "2099-01-01T00:00:00.000Z" });
     createRoot(host).render(createElement(TerminalProvider, { value: transport.client }, createPageStory(path, "allLive", {
       fleetSource: source, leaseTransport: { store: leases, claimLease: () => false, releaseLease: () => false },
+      // An agent's keys leave through the send path, not the pane's socket.
+      sendTransport: { ...storySendTransport(), sendKeys: (...keys: unknown[]) => {
+        sent.push({ type: "agent.keys", requestId: "", keys });
+        return true;
+      }, sendInput: (...input: unknown[]) => {
+        sent.push({ type: "agent.paste", requestId: "", input });
+        return true;
+      } },
     })));
-  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, paneless, touch });
+  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, touch });
   // The page asks for the list once it has rendered; an answer before that is ignored.
   await page.waitForFunction(() => window.terminalPage.asked());
   return page;
@@ -955,10 +963,19 @@ void test("the key bar stays above an open keyboard, on both pages and both Fold
       }
       await page.getByText("last-line").first().waitFor();
       await page.locator(".xterm-helper-textarea").focus();
+      // The shell's own bottom strip stands under the page on the wider screen.
+      // An agent takes no blank paste; the first return below would be counted after it.
+      if (path !== "/terminals/one") {
+        await paste(page, " \n");
+        await page.locator('[data-terminal-key="enter"]').tap();
+        await nthSent(page, "agent.keys", 1);
+        assert.equal((await sentOf(page, "agent.paste")).length, 0);
+      }
+      const rest = await page.locator("[data-terminal-key-row]").evaluate((bar) => bar.getBoundingClientRect().bottom);
       for (const windowShrinks of [false, true]) {
         const visible = height - 420;
         const resizes = (await sentOf(page, "pane.resize")).length;
-        const returns = () => page.evaluate(() => window.terminalPage.sent.filter((message) => Object.values(message).includes("\r")).length);
+        const returns = () => page.evaluate(() => window.terminalPage.sent.filter((message) => JSON.stringify(message).includes('"\\r"')).length);
         const sentReturns = await returns();
         const shrink = async (to: number) => {
           if (windowShrinks) await page.setViewportSize({ width, height: to });
@@ -982,19 +999,19 @@ void test("the key bar stays above an open keyboard, on both pages and both Fold
         assert.ok(box !== null && box.x >= 0 && box.x + box.width <= width && box.y + box.height <= visible + 1);
         await enter.tap();
         await page.waitForFunction((count) => window.terminalPage.sent
-          .filter((message) => Object.values(message).includes("\r")).length === count, sentReturns + 1);
+          .filter((message) => JSON.stringify(message).includes('"\\r"')).length === count, sentReturns + 1);
         assert.equal(await page.locator(".xterm-helper-textarea").evaluate((field) => field === document.activeElement), true);
         assert.equal((await sentOf(page, "pane.resize")).length, resizes, `${path} ${String(width)}`);
         await shrink(height);
-        await barBottom(height);
+        await barBottom(rest);
       }
       await page.close();
     }
   }
 });
 
-void test("the kill dialog names no terminal for an agent without a pane, while another terminal is still opening", async () => {
-  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry", paneless: true });
+void test("the kill dialog names no terminal while the only other terminal is still opening", async () => {
+  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry" });
   const { paneId, terminalId, ...opening } = { ...ROW, nodeId: "orbit", state: "pending" };
   assert.ok(paneId !== undefined && terminalId !== undefined);
   await page.evaluate((row) => window.terminalPage.list(row), opening);

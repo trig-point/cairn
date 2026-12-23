@@ -165,11 +165,12 @@ export function Shell({
         </RailEffectiveWidthContext.Provider>
         <main className="min-h-0 min-w-[var(--cairn-center-min-width)] overflow-auto" ref={centerScrollElement}>
           {/* On a short inner screen the center keeps a working height and scrolls under the app bar. */}
-          <div className={inner ? "h-full min-h-[28rem]" : "contents"} data-shell-center="">{center}</div>
+          <div className={inner ? "h-full min-h-[28rem] has-[[data-soft-keyboard=open]]:min-h-0" : "contents"} data-shell-center="">{center}</div>
         </main>
       </div>
 
-      <footer className="min-w-0">{chrome.bottomStrip}</footer>
+      {/* Under an open keyboard the strip would stand between a page's keys and the keyboard. */}
+      <footer className="min-w-0 in-[:has([data-soft-keyboard=open])]:hidden">{chrome.bottomStrip}</footer>
     </div>
   );
 }
