@@ -8,11 +8,17 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { writeClientKey, type WindowsPrivacy } from "@cairn/connector";
 import { BACKUP_GITHUB_SSH_HOST, configSchema, type CairnConfigInput } from "@cairn/contract/config";
-import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
+import { runSetupCommand } from "../src/setup-command.ts";
+import { createWindowsConfigWriteOperations, withSharedPowerShell } from "@cairn/host-service";
+import { nodeConfigWriteOperations, writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import type { ModelBalancerId } from "@cairn/contract/config";
 import { fleetGatewayCaPath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile } from "@cairn/sidecar/registry-install";
 import type WebSocket from "ws";
 import { parseSidecarFrame, CONNECTOR_PROTOCOL_VERSION } from "@cairn/contract/fleet";
 import { probeAdmission, type AdmissionSocketFactory, type FleetModelGateway } from "../src/admission-probe.ts";
+import { parseSetupAnswers } from "../src/setup-answer-schema.ts";
+import { setupHostRequest } from "../src/setup-host.ts";
 import { applyHostFleetGateway, decideMemberGateway, gatewayAlreadyApplied, memberGatewayBlock, MODEL_RELAY_PORT, planHostFleetGateway } from "../src/fleet-model-gateway.ts";
 import { checkAddedGatewayResources } from "../src/host-gateway-add-check.ts";
 import { TEAMCLAUDE_IMAGE, teamClaudeCaPath } from "../src/model-gateway-install.ts";
@@ -110,18 +116,100 @@ void test("host and member gateway plans preserve configured Gemini in a mixed l
     { kind: "client", relayUrl: RELAY_URL, gatewayNodeId: "gateway-node", claudeCa: normalizedCaBundle(CA), balancers: ["codex", "gemini", "claude"] });
 });
 
-void test("a host rerun refuses a saved Gemini-only gateway without writing", async () => withHost(async (host) => {
-  assert.equal((await runInstall(hostRequest(gatewayFlags), host.context)).status, "written");
-  const config = await json<CairnConfigInput>(host.configPath);
-  config.modelRelay!.balancers = ["gemini"];
-  const saved = JSON.stringify(config);
-  await writeFile(host.configPath, saved);
-  const record = await readFile(host.recordPath, "utf8");
-  const outcome = await runInstall(hostRequest(), host.context);
-  assert.equal(outcome.status, "refused");
-  assert.match(outcome.status === "refused" ? outcome.reason : "", /gemini-gateway-parser-rollout-pending:.*Migration M(?:\.(?!\.)|$)/u);
-  assert.equal(await readFile(host.configPath, "utf8"), saved);
-  assert.equal(await readFile(host.recordPath, "utf8"), record);
+void test("a host rerun with setup's saved answers keeps claude, codex and gemini", async () => withHost(async (host) => {
+  const kinds = ["claude", "codex", "gemini"] as const;
+  assert.equal((await runInstall(hostRequest({ ...gatewayFlags, modelGatewayKinds: kinds }), host.context)).status, "written");
+  const installed = await readFile(host.configPath, "utf8");
+  const saved = parseSetupAnswers({ version: 1, role: "host", nodeId: "host-node", agents: ["claude", "codex"], gatewayKinds: kinds,
+    destination: { hostNodeId: "host-node", uplinkUrl: `wss://uplink.${TEST_DOMAIN}/connector`, reviewResearchHost: "chosen-node", modelGatewayMachine: "gateway-node" },
+    cloudflare: { domain: TEST_DOMAIN, browserHostname: `cairn.${TEST_DOMAIN}`, uplinkHostname: `uplink.${TEST_DOMAIN}`, relayHostname: RELAY_HOSTNAME, allowedEmail: `op@${TEST_DOMAIN}` } });
+  const request = setupHostRequest(saved, undefined);
+  const outcome = await runInstall(hostRequest({ ...gatewayFlags, modelGatewayKinds: request.modelGatewayKinds! }), host.context);
+  assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+  assert.deepEqual((await json<CairnConfigInput>(host.configPath)).modelRelay?.balancers, kinds);
+  assert.equal(await readFile(host.configPath, "utf8"), installed);
+}));
+
+const ALL_KINDS = ["claude", "codex", "gemini"] as const;
+const TWO_KINDS = ["claude", "codex"] as const;
+/** The flags the person installs with; the names match what setup plans from its answers. */
+const flagInstall = (kinds: readonly ModelBalancerId[], overwrite = false, modelGatewayMachine = "gateway-node") => hostRequest({ ...gatewayFlags,
+  modelGatewayMachine, tunnelName: "cairn-host-node", reviewResearchHost: "host-node", modelGatewayKinds: kinds, overwrite });
+const setupAnswers = (gatewayKinds: readonly ModelBalancerId[], modelGatewayMachine = "gateway-node") => ({ version: 1, role: "host", nodeId: "host-node", agents: ["claude", "codex"], gatewayKinds,
+  destination: { hostNodeId: "host-node", uplinkUrl: `wss://uplink.${TEST_DOMAIN}/connector`, reviewResearchHost: "host-node", modelGatewayMachine },
+  cloudflare: { domain: TEST_DOMAIN, browserHostname: `cairn.${TEST_DOMAIN}`, uplinkHostname: `uplink.${TEST_DOMAIN}`, relayHostname: RELAY_HOSTNAME, allowedEmail: `op@${TEST_DOMAIN}` } });
+async function saveAnswers(host: HostSandbox, gatewayKinds: readonly ModelBalancerId[], gatewayMachine?: string): Promise<string> {
+  const path = resolveSetupAnswersPath(host.context.environment);
+  await writeConfigFileAtomically(path, JSON.stringify(setupAnswers(gatewayKinds, gatewayMachine)), { replaceExisting: false },
+    process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations);
+  return path;
+}
+/** A person who types only what has no default and confirms the rest. */
+const typed: Readonly<Record<string, string>> = { "Node ID": "host-node", "Gateway machine": "gateway-node", "Your domain": TEST_DOMAIN,
+  "Browser hostname": "cairn", "Uplink hostname": "uplink", "Gateway relay hostname": "relay", "Allowed sign-in email": `op@${TEST_DOMAIN}`, "Continue with host": "y" };
+/** `cairn setup install` whose one step runs the real host install on the request setup builds from its answers. */
+async function setupUpgrade(host: HostSandbox, argumentsList: readonly string[] = [], stopsAt?: string): Promise<void> {
+  const context = stopsAt === undefined ? host.context : onHostGateway(host);
+  const lines: string[] = [];
+  let outcome: Awaited<ReturnType<typeof runInstall>> | undefined;
+  const exit = await runSetupCommand(["install", ...argumentsList], { docker: host.docker.adapter, environment: host.context.environment,
+    platform: host.context.platform, repositoryRoot: host.context.repositoryRoot, isTTY: true, print: (line) => { lines.push(line); },
+    prompt: (question) => Promise.resolve(Object.entries(typed).find(([start]) => question.startsWith(start))?.[1] ?? ""),
+    partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,
+      check: () => Promise.resolve({ state: outcome === undefined ? "absent" as const : "done-and-ours" as const }),
+      action: async (step) => { outcome = await runInstall(setupHostRequest(step.answers, undefined), context); } } }] });
+  // With this host as the gateway the run gets past the plan and stops where the earlier install did.
+  assert.equal(outcome?.status === "refused" ? outcome.reason : undefined, stopsAt, lines.join("\n"));
+  assert.equal(outcome?.status, stopsAt === undefined ? "written" : "refused", lines.join("\n"));
+  assert.equal(exit, 0, lines.join("\n"));
+}
+const installedKinds = async (host: HostSandbox) => (await json<CairnConfigInput>(host.configPath)).modelRelay?.balancers;
+/** This host as the gateway machine, with a Docker that answers and then cannot create anything. */
+const onHostGateway = (host: HostSandbox): InstallContext => ({ ...host.context, docker: dockerSpy(absentResources).adapter,
+  modelGatewayRuntime: { portProblem: () => Promise.resolve(undefined) } });
+/** An install that stops at the gateway step, after its config and services, and returns why. */
+async function stoppedInstall(host: HostSandbox, kinds: readonly ModelBalancerId[], overwrite = false): Promise<string> {
+  const outcome = await runInstall(flagInstall(kinds, overwrite, "host-node"), onHostGateway(host));
+  assert.deepEqual(await installedKinds(host), kinds, outcome.status === "refused" ? outcome.reason : outcome.status);
+  assert.ok(outcome.status === "refused", "the gateway step did not stop the install");
+  return outcome.reason;
+}
+
+void test("setup keeps a gemini added by flags on a host with no saved answers", async () => withSharedPowerShell(() => withHost(async (host) => {
+  assert.equal((await runInstall(flagInstall(ALL_KINDS), host.context)).status, "written");
+  await setupUpgrade(host);
+  assert.deepEqual(await installedKinds(host), ALL_KINDS);
+})));
+
+void test("setup keeps the gemini of an install that stopped after writing the config", async () => withSharedPowerShell(() => withHost(async (host) => {
+  await stoppedInstall(host, TWO_KINDS);
+  await saveAnswers(host, TWO_KINDS, "host-node");
+  const reason = await stoppedInstall(host, ALL_KINDS);
+  await setupUpgrade(host, [], reason);
+  assert.deepEqual(await installedKinds(host), ALL_KINDS);
+})));
+
+void test("setup takes gemini from the installed config, and from an answers file that names it", async () => withSharedPowerShell(async () => {
+  const rows = [
+    { name: "removed by flags, saved answers still name it", saved: ALL_KINDS, removal: "finished", file: undefined, expected: TWO_KINDS },
+    { name: "removal that stopped partway", saved: ALL_KINDS, removal: "stopped", file: undefined, expected: TWO_KINDS },
+    { name: "answers file names it", saved: undefined, removal: undefined, file: ALL_KINDS, expected: ALL_KINDS },
+    { name: "answers file leaves an installed one out", saved: undefined, removal: undefined, file: TWO_KINDS, expected: ALL_KINDS },
+  ] as const;
+  for (const row of rows) await withHost(async (host) => {
+    const before = row.name === "answers file names it" ? TWO_KINDS : ALL_KINDS;
+    const partway = row.removal === "stopped";
+    if (partway) await stoppedInstall(host, before);
+    else assert.equal((await runInstall(flagInstall(before), host.context)).status, "written", row.name);
+    if (row.saved !== undefined) await saveAnswers(host, row.saved, partway ? "host-node" : undefined);
+    if (row.removal === "finished") assert.equal((await runInstall(flagInstall(TWO_KINDS, true), host.context)).status, "written", row.name);
+    const reason = partway ? await stoppedInstall(host, TWO_KINDS, true) : undefined;
+    const file = row.file === undefined ? undefined : join(dirname(host.configPath), "answers-file.json");
+    if (file !== undefined && row.file !== undefined) await writeConfigFileAtomically(file, JSON.stringify({ answers: setupAnswers(row.file), confirmed: true }), { replaceExisting: false },
+      process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations);
+    await setupUpgrade(host, file === undefined ? [] : ["--answers", file], reason);
+    assert.deepEqual(await installedKinds(host), row.expected, row.name);
+  });
 }));
 
 void test("a gateway host records the fleet choice, writes the relay, and routes its own agents through the gateway", async () => withHost(async (host) => {
@@ -545,10 +633,9 @@ void test("the host relay and gateway plan carry explicitly selected Gemini", ()
   assert.deepEqual(config.connector?.modelGateway?.gemini, { port: 8317 });
 });
 
-void test("a remote gateway machine refuses to install Gemini before Migration M", () => {
+void test("a remote gateway machine installs Gemini when the fleet names it", () => {
   const decision = decideMemberGateway({ ...gatewayChoice(), balancers: ["gemini", "codex"] }, true, "gateway-node");
-  assert.equal(decision.kind, "refuse");
-  assert.match(decision.kind === "refuse" ? decision.reason : "", /gemini-gateway-parser-rollout-pending:.*Migration M/u);
+  assert.deepEqual(decision, { kind: "gateway-machine", relayUrl: RELAY_URL, balancers: ["gemini", "codex"] });
 });
 
 void test("a refused rerun keeps a gateway route the fleet already applied", async () => withMember(async (member) => {

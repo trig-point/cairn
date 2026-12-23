@@ -5,7 +5,6 @@ import { CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, DEFAULT_GATEWAY_CLIENT_PORTS
 import { fleetGatewayCaPath, validatedGatewayCa, type FleetModelGatewayMode } from "@cairn/sidecar/registry-install";
 import type { GatewayClientPorts } from "./install-shared-types.ts";
 import type { FleetModelGateway } from "./admission-probe.ts";
-import { GEMINI_GATEWAY_ROLLOUT_REFUSAL } from "./gateway-kind-selection.ts";
 import { teamClaudeCaPath } from "./model-gateway-install.ts";
 
 type ModelGatewayBlock = NonNullable<NonNullable<CairnConfigInput["connector"]>["modelGateway"]>;
@@ -144,7 +143,6 @@ export function decideMemberGateway(fleet: FleetModelGateway | undefined, runsBa
   if (balancers.length === 0) return refuse(NO_SUPPORTED_BALANCERS);
   if (fleet.gatewayNodeId === nodeId) {
     if (!runsBalancers) return refuse("This machine is the fleet's gateway machine; rerun with --model-gateway.");
-    if (balancers.includes("gemini")) return refuse(GEMINI_GATEWAY_ROLLOUT_REFUSAL);
     return { kind: "gateway-machine", relayUrl: fleet.relayUrl, balancers };
   }
   if (runsBalancers) return refuse(`The fleet's gateway machine is ${fleet.gatewayNodeId}; rerun without --model-gateway.`);

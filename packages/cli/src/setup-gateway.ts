@@ -1,18 +1,16 @@
 import type { AgentFeedStatusMessage } from "@cairn/contract";
-import type { DEFAULT_MODEL_BALANCER_IDS, ModelBalancerId } from "@cairn/contract/config";
+import type { ModelBalancerId } from "@cairn/contract/config";
 import { isGatewayKeyNodeId } from "@cairn/contract/fleet";
 import type { FleetModelGateway } from "./admission-probe.ts";
 import { validModelGatewayRecord, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { SetupCheck } from "./setup-types.ts";
 
-type SetupGatewayKind = (typeof DEFAULT_MODEL_BALANCER_IDS)[number];
-
 export interface SetupGatewaySelection {
   readonly nodeId: string;
-  readonly balancers: readonly SetupGatewayKind[];
+  readonly balancers: readonly ModelBalancerId[];
 }
 
-export type SetupGatewayProbe = (balancer: SetupGatewayKind, signal: AbortSignal) => Promise<SetupCheck>;
+export type SetupGatewayProbe = (balancer: ModelBalancerId, signal: AbortSignal) => Promise<SetupCheck>;
 
 export function gatewaySignInCompletionCheck(result: { readonly exitCode: number | null; readonly lines: readonly string[] }): SetupCheck {
   if (result.exitCode === null || !Number.isInteger(result.exitCode) || result.exitCode < 0) return { state: "unknown", reason: "Cannot check gateway sign-in." };
@@ -26,8 +24,7 @@ function sameBalancers(expected: readonly ModelBalancerId[], actual: readonly Mo
 }
 
 function selectionProblem(selection: SetupGatewaySelection): SetupCheck | undefined {
-  if (!isGatewayKeyNodeId(selection.nodeId) || selection.balancers.length === 0 || new Set(selection.balancers).size !== selection.balancers.length
-    || selection.balancers.some((kind) => kind !== "claude" && kind !== "codex")) return { state: "unknown", reason: "Choose the gateway machine and agent kinds." };
+  if (!isGatewayKeyNodeId(selection.nodeId) || selection.balancers.length === 0 || new Set(selection.balancers).size !== selection.balancers.length) return { state: "unknown", reason: "Choose the gateway machine and agent kinds." };
   return undefined;
 }
 
@@ -50,7 +47,7 @@ export async function checkLocalSetupGateway(inputs: {
   readonly selection: SetupGatewaySelection;
   readonly installedHost: SetupCheck;
   readonly record: unknown;
-  readonly inspect: (record: ModelGatewayInstallRecord, balancer: SetupGatewayKind, signal: AbortSignal) => Promise<SetupCheck>;
+  readonly inspect: (record: ModelGatewayInstallRecord, balancer: ModelBalancerId, signal: AbortSignal) => Promise<SetupCheck>;
   readonly signal: AbortSignal;
 }): Promise<SetupCheck> {
   inputs.signal.throwIfAborted();

@@ -67,15 +67,11 @@ Management SHALL run only through a digest-pinned helper sharing the CLIProxyAPI
 - **WHEN** a member uses its Gemini client key on the inference path to attempt a management operation
 - **THEN** it cannot read or change the pool
 
-### Requirement: Gemini rolls out only after every member can parse it
+### Requirement: Gemini is opt-in and leaves cleanly before a rollback
 
-Before recording or advertising the Gemini balancer in live configuration or fleet messages, the host SHALL verify a current capability declaration from itself and every enrolled member. The capability SHALL cover the Gemini balancer ID, route and capability data, health and key receipts. The install SHALL refuse Gemini and name the lagging nodes if any declaration is missing, unreadable or incompatible. An installed Gemini route SHALL require the same capability when admitting a member. Before switching any node to a build without the parsers, rollback SHALL remove the Gemini balancer entry from host and member configuration and verify removal, or refuse the switch.
+No default SHALL include the Gemini balancer; an install adds it only when the operator names it. Before switching any node to a build without the Gemini parsers, rollback SHALL remove the Gemini balancer entry from host and member configuration and verify removal, or refuse the switch.
 
 Live Gemini Docker, config and service changes SHALL wait for Migration M. Each live Gemini probe before Migration M SHALL use an isolated harness with a separate container name, throwaway volume, ephemeral loopback port and temporary state. It SHALL leave the live install, relay config and the Claude and Codex containers untouched.
-
-#### Scenario: A member has an older parser
-- **WHEN** the operator selects Gemini and an enrolled member lacks the declared capability
-- **THEN** install names the member and leaves Gemini absent from live configuration and advertisements
 
 #### Scenario: Rollback targets a build with older parsers
 - **WHEN** the operator requests a flip-back to a build that cannot parse Gemini
@@ -120,7 +116,7 @@ Revoking a machine SHALL close that machine's live relay streams as well as refu
 - **THEN** the relay closes that stream within the stated bound, refuses the machine's next stream, and its gateway client key is no longer accepted
 
 ### Requirement: Each connector serves local gateway ports and builds the launch route
-On every machine other than the gateway machine, the connector SHALL listen on a loopback port per balancer and carry each accepted connection to the relay over its own WebSocket, using the machine credential; a closed relay connection SHALL close the local socket. On the gateway machine, the connector SHALL also keep streams open outbound to the relay and deliver each paired stream to its loopback balancer ports, and SHALL NOT require that machine's own agents to go through the relay. The connector SHALL build each agent's launch route on the spawned process only, never in its own environment: for Claude Code, `HTTPS_PROXY` set to its local port and TeamClaude's CA in `NODE_EXTRA_CA_CERTS`; for Codex, a `model_providers` entry whose `base_url` is its local port, with WebSocket support. For Gemini on the gateway route, the connector SHALL set `GOOGLE_GEMINI_BASE_URL` to the Gemini inference listener and `GEMINI_API_KEY` to the member's Gemini client key. Gemini uses no TLS interception or CA. No upstream provider credential SHALL be read, stored or logged on the way.
+On every machine other than the gateway machine, the connector SHALL listen on a loopback port per balancer and carry each accepted connection to the relay over its own WebSocket, using the machine credential; a closed relay connection SHALL close the local socket. On the gateway machine, the connector SHALL also keep streams open outbound to the relay and deliver each paired stream to its loopback balancer ports, and SHALL NOT require that machine's own agents to go through the relay. The connector SHALL build each agent's launch route on the spawned process only, never in its own environment: for Claude Code, `HTTPS_PROXY` set to its local port and TeamClaude's CA in `NODE_EXTRA_CA_CERTS`; for Codex, a `model_providers` entry whose `base_url` is its local port, with WebSocket support. For Gemini on the gateway route, the connector SHALL set `GOOGLE_GEMINI_BASE_URL` to the Gemini inference listener and `GEMINI_API_KEY` to a placeholder; the connector's local port adds the member's Gemini client key. Gemini uses no TLS interception or CA. No upstream provider credential SHALL be read, stored or logged on the way.
 
 #### Scenario: Requests from another machine reach the gateway
 - **WHEN** an agent on a fleet machine other than the gateway machine sends one Claude Code request and one Codex request over WebSocket
