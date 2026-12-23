@@ -23,7 +23,7 @@ const stuck = (overrides: Partial<RawAgentSnapshot> = {}): RawAgentSnapshot => r
 const asking = (overrides: Partial<RawAgentSnapshot> = {}): RawAgentSnapshot => stuck({
   agent_session: rawAgent("lane").agent_session, ...overrides,
 });
-const SECRET = "sk-test-not-a-real-key";
+const SECRET = "screen only marker violet heron";
 const OPERATOR = { operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Number.MAX_SAFE_INTEGER } };
 const TRUST_SCREEN = `${SECRET}\nDo you trust this folder?`;
 
