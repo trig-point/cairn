@@ -28,7 +28,7 @@ type PanelOptions = Exclude<ReturnType<typeof parseReviewPanelOptions>, "help">;
 type StartOptions = (PanelOptions & { mode?: undefined }) | (ApproachOptions & { briefHash: string });
 type Seat = PanelOptions["seats"][number];
 type Billing = PanelEnvelope["billing"];
-type PanelLaunchResult = SignedInReviewResult & Pick<PanelSeatResult, "idleStalls">;
+type PanelLaunchResult = SignedInReviewResult & Pick<PanelSeatResult, "idleStalls"> & { readonly discarded?: SeatOutcome };
 type Checkout = { readonly repo: string; readonly headSha: string; readonly treeClean: boolean };
 type SeatContext = { readonly repo: string; readonly head: string; readonly baseRef: string; readonly prompt: string;
   readonly timeoutMs: number; readonly signal: AbortSignal; readonly processGate: SeatProcessGate;
@@ -131,6 +131,8 @@ function mapApiResult(result: ReviewSeatResult, pool: ReviewPool): PanelLaunchRe
     costUsd: null, rateCardId: null, costUnavailable: pool === "dollars" ? "Rate card unavailable" : null,
   };
   const providerFinishReason = result.providerFinishReason;
+  const discarded = result.discardedReview === undefined ? {}
+    : { discarded: classifyCompletedReview(result.discardedReview, usage, servedModelIdentity(raw?.servedModel)) };
   if (result.status === "reviewed") {
     const outcome = classifyCompletedReview(result.review, usage, servedModelIdentity(raw?.servedModel));
     return { ...idleStalls, timedOut: false, outcome: { ...outcome, providerFinishReason },
@@ -139,7 +141,7 @@ function mapApiResult(result: ReviewSeatResult, pool: ReviewPool): PanelLaunchRe
   const { status, reason } = result;
   const outcome: SeatOutcome = status === "unavailable" || status === "harness_error"
     ? { status, reason, providerFinishReason } : { status, reason, usage, providerFinishReason };
-  return { ...idleStalls, timedOut: result.timedOut ?? false, outcome, ...(result.unverifiedDrain ? { unverifiedDrain: true } : {}) };
+  return { ...idleStalls, ...discarded, timedOut: result.timedOut ?? false, outcome, ...(result.unverifiedDrain ? { unverifiedDrain: true } : {}) };
 }
 
 export async function launchSeat(seat: Seat, context: SeatContext, options: PanelOptions, routes: ApiRoutes, profile: ReturnType<typeof reviewPanelProfile>, evidenceDirectory?: string,
@@ -543,24 +545,25 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
         if (result.unverifiedDrain) {
           unverifiedDrain();
           abort.abort();
-          result = { ...result, outcome: { status: "harness_error", reason: "Seat exit unverified" } };
+          result = { ...result, discarded: result.discarded ?? result.outcome, outcome: { status: "harness_error", reason: "Seat exit unverified" } };
         }
       } catch {
         unverifiedDrain();
         result = { timedOut: false, outcome: { status: "harness_error", reason: "Seat could not complete" } };
       } finally { seatStartedOrFailed(seat.id); }
+      const { discarded, ...launched } = result;
       const outcome: PanelSeatResult = { seat, route: recordedSeatRoute(seat, routes), startedAt, durationMs: Math.round(performance.now() - seatStart),
-        durationSource: "measured", ...result, timedOut: result.timedOut || (budget.aborted && result.outcome.status !== "reviewed") };
+        durationSource: "measured", ...launched, timedOut: result.timedOut || (budget.aborted && result.outcome.status !== "reviewed") };
       try { writeSeatSidecar(sidecarDir, outcome); }
       catch { sidecarErrors.push({ seatId: seat.id, reason: "Seat sidecar could not be written" }); }
       settled += 1;
-      return outcome;
+      return { seatResult: outcome, counted: discarded ?? outcome.outcome };
     }));
     const results = finished.map(result => {
       if (result.status === "rejected") throw result.reason;
-      return result.value;
+      return result.value.seatResult;
     });
-    completedReviews = countCompleteReviews(results);
+    completedReviews = countCompleteReviews(finished.flatMap(seat => seat.status === "fulfilled" ? [{ outcome: seat.value.counted }] : []));
     await confirmPinnedCheckout(options, context, sidecarDir);
     const envelope = buildPanelEnvelope(results, {
       ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,

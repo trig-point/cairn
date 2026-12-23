@@ -5,6 +5,11 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { text } from "node:stream/consumers";
+import { createCredentialDirectory, writeOwnerCredential } from "../../critic-harness/src/credential-owner-files.ts";
+import { providerEndpoint } from "../../critic-harness/src/seat-transport.ts";
 import { approachVerdict, classifyCompletedReview, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
   refusePausedSeats, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
@@ -15,6 +20,7 @@ import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { buildPanelEnvelope, countCompleteReviews, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "../src/review-panel/run-state.ts";
+import { gitIn } from "./support/backup-sandbox.mts";
 
 const posix = { skip: process.platform !== "darwin" && process.platform !== "linux" };
 const fixtureBirth = "fixture-process";
@@ -180,6 +186,64 @@ void test("approach publishes artifacts before recording success", posix, async 
   const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost(undefined, () => "replacement-owner")) };
   assert.equal(await runReviewPanelCommand(command, output, execution), 2);
   assert.equal(createHash("sha256").update(readFileSync(artifact)).digest("hex"), digest);
+});
+
+void test("a run records each seat that finished a review, also one whose result a moved checkout discarded", posix, async context => {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "checkout");
+  mkdirSync(repo);
+  const commit = () => gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "change"]);
+  gitIn(repo, ["init", "-q"]);
+  commit();
+  gitIn(repo, ["update-ref", "refs/remotes/fixture/main", "HEAD"]);
+  let moveHead = false;
+  let answer = "";
+  const server = createServer((request, response) => {
+    void text(request).then(body => {
+      const { model } = JSON.parse(body) as { model: string };
+      if (moveHead) commit();
+      response.setHeader("content-type", "text/event-stream");
+      response.end([
+        { model, choices: [{ index: 0, delta: { role: "assistant", content: answer }, finish_reason: null }] },
+        { model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+        { model, choices: [], usage: { prompt_tokens: 5, completion_tokens: 3 } },
+      ].map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n");
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+  const prior = { url: process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, file: process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE };
+  context.after(() => {
+    if (prior.url === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL; else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = prior.url;
+    if (prior.file === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE; else process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = prior.file;
+  });
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = baseUrl;
+  const review = "The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP";
+  const panel = (id: string) => ["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "fixture", "--include", "qwen3.8"];
+  const approach = (id: string) => [...approachArgs(prompt, id).slice(0, -1), "qwen3.8"];
+  const rows = [
+    { id: "panel-kept", args: panel, reply: review, moved: false },
+    { id: "panel-discarded", args: panel, reply: review, moved: true },
+    { id: "approach-kept", args: approach, reply: "APPROVE", moved: false },
+  ];
+  const recorded: unknown[] = [];
+  for (const row of rows) {
+    moveHead = row.moved;
+    answer = row.reply;
+    process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = writeOwnerCredential(createCredentialDirectory(scratch), "gateway",
+      providerEndpoint({ kind: "gateway", baseUrl, credentialHeaderFile: "" }), "fixture-only");
+    const output: string[] = [];
+    await runReviewPanelCommand(row.args(row.id), line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+    const manifest = readReviewRunManifest(join(resolveReviewRunsRoot(), row.id));
+    assert.equal(manifest.kind, "ok");
+    const { seats } = JSON.parse(output[0]!) as { seats: { outcome?: { status: string }; exitCode?: number }[] };
+    recorded.push([row.id, seats[0]!.outcome?.status ?? seats[0]!.exitCode, manifest.manifest.completedReviews]);
+  }
+  assert.deepEqual(recorded, [["panel-kept", "reviewed", 1], ["panel-discarded", "config_error", 1], ["approach-kept", 0, 1]]);
 });
 
 void test("rejects an API stage outside the credential budget and invalid seat IDs", () => {

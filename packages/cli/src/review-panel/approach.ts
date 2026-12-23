@@ -215,7 +215,7 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
   let settled = 0;
   let gateFailed = false;
   let drained = true;
-  let completedReviews: number | undefined = 0;
+  let completedReviews: number | undefined;
   const noteUnverifiedDrain = () => { drained = false; unverifiedDrain(); };
   const progress = setInterval(() => process.stderr.write(
     `Approach panel: ${settled}/${options.seats.length} seats settled, ${Math.floor((performance.now() - started) / 1000)}s elapsed\n`), 2_000).unref();
