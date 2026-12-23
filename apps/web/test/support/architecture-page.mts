@@ -69,7 +69,7 @@ export type Host = {
   readonly layouts?: Record<string, RepositoryLayout>;
   /** Set while the host fails every save. */
   refusesSaves?: boolean;
-  /** Answers both onboarding routes; undefined loses the answer. */
+  /** Answers both onboarding routes; undefined simulates a lost answer. */
   readonly onboarding?: (path: string, body: unknown) => { readonly status: number; readonly json: object } | undefined;
 };
 

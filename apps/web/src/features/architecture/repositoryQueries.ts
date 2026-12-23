@@ -40,11 +40,11 @@ export function useRepositoryList({ enabled, accessToken }: HostAccess) {
   return { ...query, data: query.data?.repositories, refreshing: query.data?.refreshing === true };
 }
 
-/** Asks again and again, and on window focus, while the list has something under way. A hidden page waits. */
+/** Asks at an interval and on window focus while something in the list is under way. Pauses while the page is hidden. */
 export function useRecheck(underWay: boolean, refetch: (options: { cancelRefetch: boolean }) => unknown) {
   useEffect(() => {
     if (!underWay) return undefined;
-    // A slow reply is waited for: cancelling it at each repeat would never let one arrive.
+    // Wait for a slow reply: cancelling it at each repeat could mean that none ever arrives.
     const recheck = () => { if (!document.hidden) void refetch({ cancelRefetch: false }); };
     const timer = window.setInterval(recheck, REFRESH_RECHECK_MS);
     window.addEventListener("focus", recheck);

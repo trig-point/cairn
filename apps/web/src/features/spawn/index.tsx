@@ -1,4 +1,4 @@
-/** The spawn form's parts that another feature draws. Apart from index.ts, which plain Node tests load. */
+/** Spawn form parts that another feature draws. Kept apart from index.ts, which plain Node tests load. */
 export { BypassConfirmation, BypassField, ModelAndEffortFields } from "./components/SpawnForm.tsx";
 export { WorkingDirectoryPicker } from "./components/WorkingDirectoryPicker.tsx";
 export { bypassAvailability, spawnSubmitStep } from "./bypass.ts";

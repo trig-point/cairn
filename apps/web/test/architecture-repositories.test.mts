@@ -278,7 +278,7 @@ async function listAskedWhileUnderWay(first: Pick<Host, "rows" | "refreshing">, 
       await trigger(page);
       await next;
       assert.equal(asks(), ask);
-      // The reply has to be taken before the next ask, which waits for a running one.
+      // Let the page take the reply first: a new request is not sent while one is running.
       await page.clock.runFor(100);
     }
     await stepUntil(page, repositoryRow(page, "octo/fresh").getByText("Closed without merging"));
@@ -358,7 +358,7 @@ void test("a second Onboard while one runs is refused in the dialog, which keeps
   await onHost(host, "/architecture", async (page) => {
     await fillOnboard(page, "alpha");
     await dialog(page).getByLabel("model (optional)").fill("a-model");
-    // The other start's state arrives while the dialog is open and takes the button's row out of the filter.
+    // The list learns of the other start while the dialog is open, so the row loses its Onboard button.
     host.rows = [emptyRow({ onboarding: { state: "onboarding", step: "Drafting map" } })];
     await startInBypass(page);
     await dialog(page).getByRole("alert").getByText("Onboarding already started", { exact: true }).waitFor();
@@ -373,7 +373,7 @@ void test("a second Onboard while one runs is refused in the dialog, which keeps
 void test("a start whose answer is lost says so, reads the list again and is not sent again", async () => {
   await onHost({ rows: [emptyRow({})], maps: {} }, "/architecture", async (page, asked) => {
     await fillOnboard(page, "alpha");
-    // Only from here on: a stopped clock would hold up the actions in the dialog.
+    // Installed only here: a stopped clock would block the actions in the dialog.
     await page.clock.install();
     await dialog(page).getByRole("button", { name: "Start lane" }).click();
     const reread = page.waitForResponse((response) => response.url().includes(REPOSITORY_LIST_PATH));

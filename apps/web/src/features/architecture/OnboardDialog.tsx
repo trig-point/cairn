@@ -10,7 +10,7 @@ import {
   type SpawnDraft, type SpawnDraftField,
 } from "../spawn/index.tsx";
 
-/** A lane that drafts a map works alone, so it starts without permission prompts where the machine allows that. */
+/** A lane that drafts a map works alone, so it starts without permission prompts where the machine allows it. */
 const ONBOARDING_BYPASS_DEFAULT = true;
 
 const ONBOARDING_KINDS = repositoryOnboardingStartSchema.shape.kind.options;
@@ -20,7 +20,7 @@ const SELECT = "border border-border-strong bg-bg px-3 py-2 text-ink outline-acc
 
 const focusCancel = (confirmation: HTMLDivElement | null) => { confirmation?.querySelector<HTMLButtonElement>("button:last-of-type")?.focus(); };
 
-/** Asks for what one onboarding start needs. Only the host's own line, or its silence, keeps the dialog open after a send. */
+/** Asks for what one onboarding start needs. After a send, only a refusal or a lost answer keeps the dialog open. */
 export function OnboardDialog({ repository, accessToken, opener, onSettled, onClose }: {
   readonly repository: string;
   readonly accessToken: string | undefined;
@@ -35,7 +35,7 @@ export function OnboardDialog({ repository, accessToken, opener, onSettled, onCl
   const form = useRef<HTMLFormElement>(null);
   const start = useMutation({
     mutationFn: (asked: RepositoryOnboardingStart) => startRepositoryOnboarding({ start: asked, accessToken }),
-    // Offline it must fail now: a paused start would go out by itself once the browser is back online.
+    // Fail at once when offline: a paused start would go out by itself once the browser reconnects.
     networkMode: "always",
     onSettled,
   });
@@ -53,7 +53,7 @@ export function OnboardDialog({ repository, accessToken, opener, onSettled, onCl
   const locked = start.isPending || asksFirst;
 
   const update = (field: SpawnDraftField, value: string): void => {
-    // The spawn form drops the choice with the machine; here it holds for every machine that allows it.
+    // The spawn form resets this choice when the machine changes; here it applies to every machine that allows it.
     setDraft((current) => ({ ...updateSpawnDraft(current, field, value), bypass: current.bypass === true }));
   };
   const send = (): void => {
@@ -71,7 +71,7 @@ export function OnboardDialog({ repository, accessToken, opener, onSettled, onCl
     if (spawnSubmitStep({ ...draft, bypass }, false) === "confirm") setConfirming(true);
     else send();
   };
-  // Escape closes only what lies on top: the confirmation, then the open folder list, then the dialog.
+  // Escape closes only the topmost layer: the confirmation, then the open folder list, then the dialog.
   const escape = (event: KeyboardEvent): void => {
     if (asksFirst) setConfirming(false);
     else if (form.current?.querySelector('[aria-label="Choose working directory"]') == null) return;

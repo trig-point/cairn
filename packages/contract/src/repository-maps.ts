@@ -102,7 +102,7 @@ export async function saveRepositoryLayout({ repository, layout, accessToken }: 
   if (!response.ok) throw new Error(`Repository layout save failed (${response.status})`);
 }
 
-/** `refused` carries the host's own line. `lost` means no answer of the host arrived, so it may have acted. */
+/** `refused` carries the host's own message. `lost` means that no answer from the host arrived, so it may have acted. */
 export type OnboardingAnswer<Reply> = Readonly<{ kind: "answered"; reply: Reply } | { kind: "refused"; line: string } | { kind: "lost"; error: unknown }>;
 
 const onboardingStartedSchema = z.object({ started: z.literal(true) });
@@ -116,7 +116,7 @@ async function askOnboarding<Reply>(path: string, body: object, accessToken: str
     if (response.ok) return { kind: "answered", reply: replySchema.parse(answer) };
     return { kind: "refused", line: onboardingRefusalSchema.parse(answer).error };
   } catch (error: unknown) {
-    // A proxy's error page is no answer of the host either.
+    // A proxy's error page does not count as an answer from the host either.
     return { kind: "lost", error };
   }
 }

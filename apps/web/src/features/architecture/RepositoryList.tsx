@@ -39,7 +39,7 @@ type RowActions = {
   readonly onOnboard: (repository: string, opener: HTMLElement) => void;
 };
 
-/** The way out for a repository whose lane will not come back. */
+/** Frees a repository whose lane will not come back. */
 function AllowNewStart({ repository, accessToken, readAgain }: Omit<RowActions, "onOnboard"> & { readonly repository: string }): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const release = useMutation({
@@ -127,7 +127,7 @@ export function RepositoryList({ access }: { readonly access: HostAccess }): Rea
   const rows = withCairn(data);
   useRecheck(refreshing || rows.some((row) => row.onboarding.state === "onboarding"), refetch);
   const readAgain = () => { void refetch(); };
-  // Held here and not in the row, which a filter or a new state can take away under the open dialog.
+  // Held here rather than in the row, which a filter or a new state can remove while the dialog is open.
   const [chosen, setChosen] = useState<{ readonly repository: string; readonly opener: HTMLElement } | null>(null);
   const actions: RowActions = { accessToken: access.accessToken, readAgain, onOnboard: (repository, opener) => { setChosen({ repository, opener }); } };
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>("all");
