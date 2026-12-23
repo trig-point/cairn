@@ -47,7 +47,8 @@ export class GatewayKeyFailures {
     judged: ReadonlyMap<string, GatewayKeyReport>,
     now: number,
   ): void {
-    this.#begin(admitted, judged);
+    this.#begin(admitted);
+    this.#forget(judged);
     for (const balancer of this.#expected) this.#record(balancer, reason, now);
   }
 
@@ -57,7 +58,8 @@ export class GatewayKeyFailures {
     judged: ReadonlyMap<string, GatewayKeyReport>,
     now: number,
   ): void {
-    this.#begin(admitted, judged);
+    this.#begin(admitted);
+    this.#forget(judged, result);
     const listed = (["claude", "codex", "gemini"] as const).filter((balancer) => result[balancer] !== undefined);
     // The gateway machine leaves `expected` out only when it could not look up its Gemini install.
     const lookupFailed = result.expected === undefined;
@@ -93,13 +95,17 @@ export class GatewayKeyFailures {
     });
   }
 
-  /** `judged` holds the reports of the admitted, ready machines; a name stays only while its report does. */
-  #begin(admitted: readonly string[], judged: ReadonlyMap<string, GatewayKeyReport>): void {
+  #begin(admitted: readonly string[]): void {
     this.#checked = true;
     this.#admitted = [...admitted];
+  }
+
+  /** `judged` holds the admitted, ready machines. A good listing decides itself; without one, the report must not have changed. */
+  #forget(judged: ReadonlyMap<string, GatewayKeyReport>, result?: GatewayKeysReconcileActionResult): void {
     for (const [balancer, machines] of this.#withoutKey) {
-      this.#withoutKey.set(balancer, new Map([...machines]
-        .filter(([nodeId, { report }]) => JSON.stringify(judged.get(nodeId)) === JSON.stringify(report))));
+      const listed = result?.[balancer]?.available === true;
+      this.#withoutKey.set(balancer, new Map([...machines].filter(([nodeId, { report }]) =>
+        judged.has(nodeId) && (listed || JSON.stringify(judged.get(nodeId)) === JSON.stringify(report)))));
     }
   }
 

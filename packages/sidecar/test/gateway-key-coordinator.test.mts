@@ -298,6 +298,14 @@ void test("a missing-key name goes when the machine goes offline or reports anot
   }
 });
 
+void test("a key that no good listing accepts is named although the machine reports another one each time", options, async () => {
+  const rigged = rig(LEGACY);
+  const reports = (key: string): Step => ({ keys }) => { keys.reportReceived("alpha", present(key)); };
+  await play(rigged, [(current) => { lists(listing())(current); joins("alpha")(current); }, reports(OLD), reports(KEY)]);
+  assert.deepEqual(rigged.keys.failures(), noKey);
+  rigged.keys.stop();
+});
+
 void test("only a refusal the gateway machine sent is marked as refused", options, async () => {
   for (const [cause, expected] of [["reply", true], ["socket-not-open", undefined]] as const) {
     const authority = { dispatch: () => ({ kind: "dispatched", settled: Promise.resolve({ settlement: { outcome: "refused", cause, reason: cause } }) }) };
