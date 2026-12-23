@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { writeClientKey, type WindowsPrivacy } from "@cairn/connector";
 import { BACKUP_GITHUB_SSH_HOST, configSchema, type CairnConfigInput } from "@cairn/contract/config";
-import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
+import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { runSetupCommand } from "../src/setup-command.ts";
 import { createWindowsConfigWriteOperations, withSharedPowerShell } from "@cairn/host-service";
 import { nodeConfigWriteOperations, writeConfigFileAtomically } from "@cairn/contract/config-writer";
@@ -47,7 +47,7 @@ function dockerSpy(answer: DockerAnswer = () => ({ exitCode: 1, stdout: "" })): 
   return { calls, adapter: { run: (argumentsList) => { calls.push([...argumentsList]); return Promise.resolve(answer(argumentsList)); }, hostPath: (path) => Promise.resolve(path) } };
 }
 
-type HostSandbox = Readonly<{ context: InstallContext; configPath: string; recordPath: string; cairnState: string; docker: DockerSpy; launchctlCalls: string[][]; launchctl: Readonly<{ bootstrapFailureLabels: Set<string> }>; taskOperations?: string[] }>;
+type HostSandbox = Readonly<{ context: InstallContext; configPath: string; recordPath: string; cairnState: string; docker: DockerSpy; launchctlCalls: string[][]; taskOperations?: string[] }>;
 async function withHost(body: (host: HostSandbox) => Promise<void>): Promise<void> {
   const root = await privateTempDirectory(join(tmpdir(), "cairn-fleet-gateway-"));
   try {
@@ -61,7 +61,7 @@ async function withHost(body: (host: HostSandbox) => Promise<void>): Promise<voi
     const fixture = await prepareHostFixture({ environment, platform: fixtureInstallPlatform, repositoryRoot, runningNodeVersion: "v22.23.4", docker: docker.adapter,
       host: { modelRelayDigest: () => "fixture-relay-runtime" } });
     const paths = resolveHostInstallPaths(environment, "host-node");
-    await body({ context: fixture.context, configPath: paths.configPath, recordPath: paths.recordPath, cairnState: paths.cairnState, docker, launchctlCalls: fixture.launchctl.calls, launchctl: fixture.launchctl,
+    await body({ context: fixture.context, configPath: paths.configPath, recordPath: paths.recordPath, cairnState: paths.cairnState, docker, launchctlCalls: fixture.launchctl.calls,
       ...(fixture.scheduler === undefined ? {} : { taskOperations: fixture.scheduler.operations }) });
   } finally { await rm(root, { recursive: true, force: true }); }
 }
@@ -133,14 +133,14 @@ void test("a host rerun with setup's saved answers keeps claude, codex and gemin
 const ALL_KINDS = ["claude", "codex", "gemini"] as const;
 const TWO_KINDS = ["claude", "codex"] as const;
 /** The flags the person installs with; the names match what setup plans from its answers. */
-const flagInstall = (kinds: readonly ModelBalancerId[], overwrite = false) => hostRequest({ ...gatewayFlags, tunnelName: "cairn-host-node",
-  reviewResearchHost: "host-node", modelGatewayKinds: kinds, overwrite });
-const setupAnswers = (gatewayKinds: readonly ModelBalancerId[]) => ({ version: 1, role: "host", nodeId: "host-node", agents: ["claude", "codex"], gatewayKinds,
-  destination: { hostNodeId: "host-node", uplinkUrl: `wss://uplink.${TEST_DOMAIN}/connector`, reviewResearchHost: "host-node", modelGatewayMachine: "gateway-node" },
+const flagInstall = (kinds: readonly ModelBalancerId[], overwrite = false, modelGatewayMachine = "gateway-node") => hostRequest({ ...gatewayFlags,
+  modelGatewayMachine, tunnelName: "cairn-host-node", reviewResearchHost: "host-node", modelGatewayKinds: kinds, overwrite });
+const setupAnswers = (gatewayKinds: readonly ModelBalancerId[], modelGatewayMachine = "gateway-node") => ({ version: 1, role: "host", nodeId: "host-node", agents: ["claude", "codex"], gatewayKinds,
+  destination: { hostNodeId: "host-node", uplinkUrl: `wss://uplink.${TEST_DOMAIN}/connector`, reviewResearchHost: "host-node", modelGatewayMachine },
   cloudflare: { domain: TEST_DOMAIN, browserHostname: `cairn.${TEST_DOMAIN}`, uplinkHostname: `uplink.${TEST_DOMAIN}`, relayHostname: RELAY_HOSTNAME, allowedEmail: `op@${TEST_DOMAIN}` } });
-async function saveAnswers(host: HostSandbox, gatewayKinds: readonly ModelBalancerId[]): Promise<string> {
+async function saveAnswers(host: HostSandbox, gatewayKinds: readonly ModelBalancerId[], gatewayMachine?: string): Promise<string> {
   const path = resolveSetupAnswersPath(host.context.environment);
-  await writeConfigFileAtomically(path, JSON.stringify(setupAnswers(gatewayKinds)), { replaceExisting: false },
+  await writeConfigFileAtomically(path, JSON.stringify(setupAnswers(gatewayKinds, gatewayMachine)), { replaceExisting: false },
     process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations);
   return path;
 }
@@ -148,7 +148,8 @@ async function saveAnswers(host: HostSandbox, gatewayKinds: readonly ModelBalanc
 const typed: Readonly<Record<string, string>> = { "Node ID": "host-node", "Gateway machine": "gateway-node", "Your domain": TEST_DOMAIN,
   "Browser hostname": "cairn", "Uplink hostname": "uplink", "Gateway relay hostname": "relay", "Allowed sign-in email": `op@${TEST_DOMAIN}`, "Continue with host": "y" };
 /** `cairn setup install` whose one step runs the real host install on the request setup builds from its answers. */
-async function setupUpgrade(host: HostSandbox, argumentsList: readonly string[] = []): Promise<void> {
+async function setupUpgrade(host: HostSandbox, argumentsList: readonly string[] = [], stopsAt?: string): Promise<void> {
+  const context = stopsAt === undefined ? host.context : onHostGateway(host);
   const lines: string[] = [];
   let outcome: Awaited<ReturnType<typeof runInstall>> | undefined;
   const exit = await runSetupCommand(["install", ...argumentsList], { docker: host.docker.adapter, environment: host.context.environment,
@@ -156,19 +157,22 @@ async function setupUpgrade(host: HostSandbox, argumentsList: readonly string[] 
     prompt: (question) => Promise.resolve(Object.entries(typed).find(([start]) => question.startsWith(start))?.[1] ?? ""),
     partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,
       check: () => Promise.resolve({ state: outcome === undefined ? "absent" as const : "done-and-ours" as const }),
-      action: async (context) => { outcome = await runInstall(setupHostRequest(context.answers, undefined), host.context); } } }] });
-  assert.equal(outcome?.status, "written", outcome?.status === "refused" ? outcome.reason : lines.join("\n"));
+      action: async (step) => { outcome = await runInstall(setupHostRequest(step.answers, undefined), context); } } }] });
+  // With this host as the gateway the run gets past the plan and stops where the earlier install did.
+  assert.equal(outcome?.status === "refused" ? outcome.reason : undefined, stopsAt, lines.join("\n"));
+  assert.equal(outcome?.status, stopsAt === undefined ? "written" : "refused", lines.join("\n"));
   assert.equal(exit, 0, lines.join("\n"));
 }
 const installedKinds = async (host: HostSandbox) => (await json<CairnConfigInput>(host.configPath)).modelRelay?.balancers;
-/** An install that stops at the sidecar restart, after its config is written. */
-async function stoppedInstall(host: HostSandbox, kinds: readonly ModelBalancerId[], overwrite = false): Promise<void> {
-  const label = `${HOST_INSTALL_SERVICE_PREFIX}sidecar`;
-  host.launchctl.bootstrapFailureLabels.add(label);
-  const outcome = await runInstall(flagInstall(kinds, overwrite), host.context).then((result) => result.status, () => "threw");
-  host.launchctl.bootstrapFailureLabels.delete(label);
-  assert.notEqual(outcome, "written");
-  assert.deepEqual(await installedKinds(host), kinds);
+/** This host as the gateway machine, with a Docker that answers and then cannot create anything. */
+const onHostGateway = (host: HostSandbox): InstallContext => ({ ...host.context, docker: dockerSpy(absentResources).adapter,
+  modelGatewayRuntime: { portProblem: () => Promise.resolve(undefined) } });
+/** An install that stops at the gateway step, after its config and services, and returns why. */
+async function stoppedInstall(host: HostSandbox, kinds: readonly ModelBalancerId[], overwrite = false): Promise<string> {
+  const outcome = await runInstall(flagInstall(kinds, overwrite, "host-node"), onHostGateway(host));
+  assert.deepEqual(await installedKinds(host), kinds, outcome.status === "refused" ? outcome.reason : outcome.status);
+  assert.ok(outcome.status === "refused", "the gateway step did not stop the install");
+  return outcome.reason;
 }
 
 void test("setup keeps a gemini added by flags on a host with no saved answers", async () => withSharedPowerShell(() => withHost(async (host) => {
@@ -178,10 +182,10 @@ void test("setup keeps a gemini added by flags on a host with no saved answers",
 })));
 
 void test("setup keeps the gemini of an install that stopped after writing the config", async () => withSharedPowerShell(() => withHost(async (host) => {
-  assert.equal((await runInstall(flagInstall(TWO_KINDS), host.context)).status, "written");
-  await saveAnswers(host, TWO_KINDS);
-  await stoppedInstall(host, ALL_KINDS);
-  await setupUpgrade(host);
+  await stoppedInstall(host, TWO_KINDS);
+  await saveAnswers(host, TWO_KINDS, "host-node");
+  const reason = await stoppedInstall(host, ALL_KINDS);
+  await setupUpgrade(host, [], reason);
   assert.deepEqual(await installedKinds(host), ALL_KINDS);
 })));
 
@@ -194,14 +198,16 @@ void test("setup takes gemini from the installed config, and from an answers fil
   ] as const;
   for (const row of rows) await withHost(async (host) => {
     const before = row.name === "answers file names it" ? TWO_KINDS : ALL_KINDS;
-    assert.equal((await runInstall(flagInstall(before), host.context)).status, "written", row.name);
-    if (row.saved !== undefined) await saveAnswers(host, row.saved);
+    const partway = row.removal === "stopped";
+    if (partway) await stoppedInstall(host, before);
+    else assert.equal((await runInstall(flagInstall(before), host.context)).status, "written", row.name);
+    if (row.saved !== undefined) await saveAnswers(host, row.saved, partway ? "host-node" : undefined);
     if (row.removal === "finished") assert.equal((await runInstall(flagInstall(TWO_KINDS, true), host.context)).status, "written", row.name);
-    if (row.removal === "stopped") await stoppedInstall(host, TWO_KINDS, true);
+    const reason = partway ? await stoppedInstall(host, TWO_KINDS, true) : undefined;
     const file = row.file === undefined ? undefined : join(dirname(host.configPath), "answers-file.json");
     if (file !== undefined && row.file !== undefined) await writeConfigFileAtomically(file, JSON.stringify({ answers: setupAnswers(row.file), confirmed: true }), { replaceExisting: false },
       process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations);
-    await setupUpgrade(host, file === undefined ? [] : ["--answers", file]);
+    await setupUpgrade(host, file === undefined ? [] : ["--answers", file], reason);
     assert.deepEqual(await installedKinds(host), row.expected, row.name);
   });
 }));
