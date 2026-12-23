@@ -78,10 +78,11 @@ For 3.1, the operator check opens the page on the operator's Cairn web install w
 ## 4. Director report and status rule
 
 - [ ] 4.1 The director report is built from tracked work and delivered through the store-first message channel at the operator's chosen time
-- [ ] 4.2 Staleness and next-step notices for tracked work reach agents through the store-first message channel
+- [ ] 4.2 A forgotten ready ticket, and a ticket without a place in the plan, are reported to the project's orchestrator and then to the director (CAI-5281)
+  Rewritten on Dec 22, 2026. One message for each project with what is new, again after a day and then to the director as well, and to the director at once when the orchestrator cannot be reached. It uses the keel notices' way to a crew, so it no longer waits for CAI-5128. Tests: one message for each project; a repeat after a day; nothing new sends nothing; an orchestrator that is not running; a host restart sends nothing twice.
 - [ ] 4.3 AGENTS.md names Cairn's tracked-item state and the one-way Linear mirror in the status rule
 
-Tasks 4.1 and 4.2 require CAI-5051 and CAI-5128 from cairn-product-orch. Verify the recipient's real channel read and delivery confirmation. Group 4 starts after the PR review service, the CI changes, Antigravity, then Muse.
+Task 4.1 requires CAI-5051. Verify the recipient's real channel read and delivery confirmation. Group 4 starts after the PR review service, the CI changes, Antigravity, then Muse.
 
 ## 5. Keel map
 
@@ -97,7 +98,8 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
 - [ ] 6.2 One command slots a ticket into its project's keel, links its Linear blockers, and reports success only after the host reads the published commit (CAI-5431)
 - [x] 6.3 OPS (no PR): Show each open ticket's lane and a row state built from live fleet claims, with stale or missing feeds read as unknown (CAI-5427)
   Main covers part of the scope: #2853 for the row-state behaviour. #2860's contribution against the original acceptance is unverified. The open bullets conflicted with #2853's reviewed state rules and were closed.
-- [ ] 6.4 A tracked project records its orchestrator and director, the tracked work read filters by director, and a lane under another orchestrator is flagged (CAI-5428)
+- [ ] 6.4 The operator names the orchestrator that works on a tracked project (CAI-5428)
+  Closed on Dec 11, 2026, and reopened smaller on Dec 22, when the operator asked to say which orchestrator works on a project: no director field and no filter. The stored name wins over the guess from running lanes, and only the operator changes it. Tests: a stored name wins; without one the guess stays; a lane cannot write it; an older store opens; a named orchestrator that is not running says so.
 - [ ] 6.5 A tracked project's status is a roll-up of its tickets' rows and lanes, and no screen, CLI line or mirror shows a project as In review (CAI-5429)
 - [ ] 6.6 agent-config: lane-start refuses a ticket that is not in its project's keel, except the fixed admit cases, and the keel skill gets the re-keel rule (CAI-5432)
 - [ ] 6.7 OPS (no PR): after the protocol 55 deploy, one real managed lane start shows its ticket, connection and start time on the fleet feed (CAI-5436)
@@ -114,7 +116,10 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
 - [x] 6.18 agent-config: the hourly sync's macOS LaunchAgent writes its stderr to a log in its own state folder, instead of discarding every diagnostic (CAI-5764) (merged: agent-config #498)
 - [x] 6.19 agent-config: the orchestrator project pass stops sending the 'split wave N' line, which asks crews to add fake dependency links (CAI-5780) (merged: agent-config #490)
 - [x] 6.20 agent-config: the orchestrator skill posts an operator ask about one ticket with `cairn ask post --ticket <KEY>` (CAI-5792) (merged: agent-config #510)
-  6.11 to 6.20 ship in trig-point/agent-config.
+- [ ] 6.21 agent-config: the notice about ready tickets reaches today's orchestrators, on any machine (CAI-6620)
+- [ ] 6.22 The board shows a ready ticket that has no lane, and since when (CAI-6627)
+  The host remembers when a task became ready, across a restart, and forgets it when the task stops being ready. A lane that Cairn recorded or an open pull request ends the wait; a machine that is not connected gives no verdict. Tests: the time survives a restart; blocked and ready again starts a new time; a lane or a pull request ends it; the longest wait comes first.
+  6.11 to 6.21 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
 
@@ -186,7 +191,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "3.22", "ticket": "CAI-6316", "noPr": null, "dependsOn": ["3.21"], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.23", "ticket": "CAI-6286", "noPr": null, "dependsOn": ["3.22"], "complexity": "judgment", "gate": "mutation" },
     { "task": "4.1", "ticket": "CAI-5280", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "4.2", "ticket": "CAI-5281", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "4.2", "ticket": "CAI-5281", "noPr": null, "dependsOn": ["2.1", "6.4", "6.22"], "complexity": "judgment", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-5284", "noPr": null, "dependsOn": ["2.2"], "complexity": "mechanical", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-5398", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "5.2", "ticket": "CAI-5399", "noPr": null, "dependsOn": ["5.1"], "complexity": "judgment", "gate": "mutation" },
@@ -211,6 +216,8 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.18", "ticket": "CAI-5764", "noPr": null, "dependsOn": ["6.17"], "complexity": "standard", "gate": "mutation" },
     { "task": "6.19", "ticket": "CAI-5780", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "6.20", "ticket": "CAI-5792", "noPr": null, "dependsOn": ["3.5"], "complexity": "mechanical", "gate": "mutation" },
+    { "task": "6.21", "ticket": "CAI-6620", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.22", "ticket": "CAI-6627", "noPr": null, "dependsOn": ["3.21"], "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
