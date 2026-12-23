@@ -40,7 +40,7 @@ The operator sorted the shared configuration on Dec 22, 2026. Nothing leaves bef
 - [ ] 5.4 A private model gateway leaves once provider settings carry it (CAI-6624)
 - [ ] 5.5 One team's own skills get a private place of their own (CAI-6626)
 - [ ] 5.6 The operator's personal skills, programs and rules move into the host profile (CAI-6625)
-- [ ] 5.7 A fix list for a lane goes out through one command that adds the approved lines (CAI-6629)
+- [x] 5.7 A fix list for a lane goes out through one command that adds the approved lines (CAI-6629) (merged: agent-config #683)
 - [ ] 5.8 The hourly sync installs Codex's hooks, skills and helpers on every machine, or reports red (CAI-5842)
 
 ## Keel
