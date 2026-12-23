@@ -1,6 +1,6 @@
 import { useCallback, useContext, useState, useSyncExternalStore } from "react";
 
-import { PROMPT_SENDER_ROLE_LABELS } from "../../features/chat/index.ts";
+import { PROMPT_SENDER_ROLE_LABELS } from "@cairn/chat-view/sender";
 import type { RailRowSubmenu } from "../../features/fleet/index.ts";
 import { AgentRolesContext, agentRoleRefs, storedRoleEntry, type AgentRoleRef, type AgentRolesView, type StoredAgentRole } from "../../shared/fleet/agent-roles.ts";
 import type { AgentRow } from "../../shared/fleet/model.ts";
