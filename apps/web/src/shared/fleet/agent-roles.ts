@@ -8,7 +8,7 @@ export type AgentRoleRef = AgentRoleEntry["ref"];
 export type StoredAgentRole = AgentRoleEntry["role"];
 
 export type AgentRolesView =
-  | Readonly<{ kind: "unavailable" | "signed-out"; reason?: string }>
+  | Readonly<{ kind: "loading" | "unavailable" | "signed-out" }>
   | Readonly<{ kind: "ready"; entries: readonly AgentRoleEntry[] }>;
 
 export interface AgentRolesClient {

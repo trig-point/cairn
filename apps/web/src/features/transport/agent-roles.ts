@@ -6,7 +6,8 @@ import { createClientRequestId } from "./hello.ts";
 const REQUEST_DEADLINE_MS = 30_000;
 
 export function createAgentRolesTransport(send: (text: string) => boolean) {
-  let view: AgentRolesView = { kind: "unavailable" };
+  let view: AgentRolesView = { kind: "loading" };
+  let listDue = false;
   const listeners = new Set<() => void>();
   const publish = (next: AgentRolesView): void => {
     view = next;
@@ -31,9 +32,17 @@ export function createAgentRolesTransport(send: (text: string) => boolean) {
       }
     });
   };
+  const listWhenShown = (): void => {
+    if (!listDue || listeners.size === 0) return;
+    listDue = false;
+    request({ action: "list" }).catch(() => {
+      if (view.kind === "loading") publish({ kind: "unavailable" });
+    });
+  };
   const client: AgentRolesClient = {
     subscribe(listener) {
       listeners.add(listener);
+      listWhenShown();
       return () => { listeners.delete(listener); };
     },
     view: () => view,
@@ -42,11 +51,12 @@ export function createAgentRolesTransport(send: (text: string) => boolean) {
   return {
     client,
     connect(): void {
-      request({ action: "list" }).catch((error: Error) => {
-        publish({ kind: error.cause === "unauthorized" ? "signed-out" : "unavailable", reason: error.message });
-      });
+      listDue = true;
+      publish({ kind: "loading" });
+      listWhenShown();
     },
     disconnect(): void {
+      listDue = false;
       for (const finish of [...pending.values()]) finish(new Error("Connection lost"));
       publish({ kind: "unavailable" });
     },
@@ -54,8 +64,11 @@ export function createAgentRolesTransport(send: (text: string) => boolean) {
       if (message.type !== "agent.roles.snapshot" && message.type !== "error") return false;
       const finish = message.requestId === undefined ? undefined : pending.get(message.requestId);
       if (message.type === "error") {
-        finish?.(new Error(message.message, { cause: message.code }));
-        return finish !== undefined;
+        if (finish === undefined) return false;
+        // Any refused request, not only the list, shows that the sign-in has expired.
+        if (message.code === "unauthorized") publish({ kind: "signed-out" });
+        finish(new Error(message.message));
+        return true;
       }
       publish({ kind: "ready", entries: message.entries });
       finish?.();

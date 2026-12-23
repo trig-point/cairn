@@ -78,8 +78,8 @@ void test("Set role stores the chosen role, keeps it on a refusal, and Use name 
     assert.equal(await markedRole(page), "Director");
 
     await choose(page, "Use name");
-    assert.deepEqual(await sidecar(), { action: "clear", ref: cairn });
     assert.deepEqual(await sidecar(), { action: "clear", ref: session });
+    assert.deepEqual(await sidecar(), { action: "clear", ref: cairn });
     assert.equal(await markedRole(page), "Use name");
   } finally {
     await closeDashboardPage(page);
@@ -103,7 +103,7 @@ void test("Set role is disabled with its reason for a starting agent and a signe
   }
 });
 
-void test("the fleet connection lists roles after hello and hands the reply to the menu", () => {
+void test("the fleet connection lists roles once a menu needs them, and drops them on an expired sign-in or a close", async () => {
   const sent: Array<{ type: string; requestId: string; operation?: unknown }> = [];
   const bridge = createLiveFleetSocketBridge(new LiveFleetSource(), {
     sendRef: { current: (payload) => { sent.push(JSON.parse(payload) as (typeof sent)[number]); return true; } },
@@ -113,10 +113,20 @@ void test("the fleet connection lists roles after hello and hands the reply to t
   bridge.callbacks.onOpen(new Event("open"), () => true, () => undefined);
   receive({ type: "hello.ack", requestId: sent[0]!.requestId, nodeId: "mac", ownerId: "owner", capabilities: [],
     protocolVersion: PROTOCOL_VERSION_MIN, protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MIN } });
-  const list = sent.find((frame) => frame.type === "agent.roles.request");
+  const requests = () => sent.filter((frame) => frame.type === "agent.roles.request");
+  assert.deepEqual(requests(), []);
+  bridge.agentRoles.subscribe(() => undefined);
+  bridge.agentRoles.subscribe(() => undefined);
+  const [list, ...others] = requests();
   assert.deepEqual(list?.operation, { action: "list" });
+  assert.deepEqual(others, []);
+  assert.deepEqual(bridge.agentRoles.view(), { kind: "loading" });
   receive({ type: "agent.roles.snapshot", requestId: list.requestId, entries: [] });
   assert.deepEqual(bridge.agentRoles.view(), { kind: "ready", entries: [] });
+  const change = bridge.agentRoles.change({ kind: "cairn", node: "mac", value: "cairn-orch" }, "director");
+  receive({ type: "error", requestId: requests()[1]!.requestId, code: "unauthorized", message: "Agent roles unavailable" });
+  await assert.rejects(change, /Agent roles unavailable/u);
+  assert.deepEqual(bridge.agentRoles.view(), { kind: "signed-out" });
   bridge.callbacks.onClose({} as CloseEvent);
   assert.deepEqual(bridge.agentRoles.view(), { kind: "unavailable" });
 });
