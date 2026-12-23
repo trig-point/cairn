@@ -1774,7 +1774,6 @@ export type ConnectorHelloFrame = Readonly<{
   judgeHistory?: "request" | "serve";
   managedRouteCheck?: 1;
   geminiKind?: true;
-  geminiGateway?: true;
   directorRole?: true;
   startLaunchProof?: true;
   agentParentSet?: true;
@@ -5234,7 +5233,6 @@ function parseHelloFrame(
     ...managedPlacementFlags(record),
     ...startLaunchProofField(record),
     ...geminiKindField(record),
-    ...(record.geminiGateway === true ? { geminiGateway: true as const } : {}),
     ...directorRoleField(record),
     ...(record.judgeHistory === "request" || record.judgeHistory === "serve" ? { judgeHistory: record.judgeHistory } : {}),
     ...(record.managedStartAttempts === true ? { managedStartAttempts: true as const } : {}),

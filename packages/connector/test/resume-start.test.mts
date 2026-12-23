@@ -295,6 +295,7 @@ async function world(t: test.TestContext, options: Readonly<{
   };
   const frames: string[] = [];
   const link: ActionControlLink = { send: (text: string) => frames.push(text) };
+  const timers = new Set<() => void>();
   const relayUrl = "wss://localhost";
   const claudeCaCertPath = join(directory, "gateway-ca.pem");
   const route = options.gatewayMember === "configured" ? {
@@ -346,7 +347,7 @@ async function world(t: test.TestContext, options: Readonly<{
     isCurrentLink: (candidate) => candidate === link,
     // Only the workspace create is admitted: an admitted agent.start would need a real pane shell.
     ...(options.admitted === true ? { isAdmittedLink: () => frames.length === 0 } : {}),
-    timer: () => () => undefined,
+    timer: (callback) => { timers.add(callback); return () => timers.delete(callback); },
     ...(options.identities === "absent" ? {} : { identities }),
     ...(options.recordRoster === true ? { rosterMutation: {
       setParent: async (entry) => await setDispatchRosterParent({ rosterPath }, entry),
@@ -379,8 +380,9 @@ async function world(t: test.TestContext, options: Readonly<{
     const read = await readAgentIdentities(path);
     return read.kind === "ok" ? read.records : [];
   };
+  const passDeadline = () => { nowMs += 600_000; for (const fire of [...timers]) fire(); };
   const replied = async (count = 1): Promise<void> => await until(() => frames.length >= count, `${String(count)} replies`);
-  return { directory, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, executor,
+  return { directory, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, passDeadline, executor,
     claudeHome, attempts, unrouted, resume: executor.resumeInPane.bind(executor), fenceOutstanding: executor.fenceOutstandingSet };
 }
 
@@ -1881,12 +1883,19 @@ void test("a resume in a pane is refused, and starts nothing, where its recorded
     ["the record moves to another conversation", { ownLogins: true, allowBypass: true }, /\(session-live\)\.$/u, "record-moves"],
     ["the record cannot be put back", { ownLogins: true, allowBypass: true },
       /\(name-taken\)\. Its saved record could not be restored\.$/u, "write-back-fails"],
+    ["the first write of the record fails", { ownLogins: true, allowBypass: true }, /\(bypass-unrecorded\)\.$/u, "first-write-fails"],
+    ["the record cannot be put back after the deadline", { ownLogins: true, allowBypass: true },
+      /^Session resume is unconfirmed\. Its saved record could not be restored\.$/u, "deadline-then-write-back-fails"],
   ] as const) {
     let writes = 0;
-    const harness = await paneWithRecord(context, fail !== "write-back-fails" ? machine : { ...machine,
-      relaunch: (path, request) => ++writes === 1 ? relaunchAgentIdentity(path, request) : Promise.reject(new Error("disk full")) }, paneSettings);
+    const writeBackFails = fail === "write-back-fails" || fail === "deadline-then-write-back-fails";
+    const harness = await paneWithRecord(context, { ...machine, relaunch: (path, request) => {
+      if (++writes === 1 ? fail !== "first-write-fails" : !writeBackFails) return relaunchAgentIdentity(path, request);
+      if (fail === "deadline-then-write-back-fails") harness.passDeadline();
+      return Promise.reject(new Error("disk full"));
+    } }, paneSettings);
     let written = await readFile(harness.path, "utf8");
-    if (fail === "herdr-refuses" || fail === "write-back-fails") {
+    if (fail === "herdr-refuses" || writeBackFails) {
       harness.daemon.runStart = () => Promise.reject(new HerdrDaemonResponseError("agent_name_taken", "name taken"));
     }
     if (fail === "record-moves") changeAtFirstPaneRead(harness, async () => {
@@ -1896,7 +1905,7 @@ void test("a resume in a pane is refused, and starts nothing, where its recorded
     await assert.rejects(resumeInPane(harness), { message: refusal }, row);
     assert.equal(harness.daemon.starts.length, 0, row);
     const kept = await readFile(harness.path, "utf8");
-    if (fail === "write-back-fails") assert.notEqual(kept, written, row);
+    if (writeBackFails) assert.notEqual(kept, written, row);
     else assert.equal(kept, written, row);
   }
 });

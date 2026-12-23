@@ -748,7 +748,10 @@ type LocalResumeAttempt = {
   permissionNotice?: "permission-defaulted" | "bypass-denied";
   reply: (result: ConnectorActionReplyFrame) => void;
   settledUnwritten?: Promise<boolean>;
-  identityUnconfirmed?: true;
+  /** The write of this launch into the saved record failed. */
+  identityWriteFailed?: true;
+  /** Undoing that write failed, so the saved record may still name this launch. */
+  identityRestoreFailed?: true;
 };
 
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
@@ -763,6 +766,12 @@ function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorA
     return reason.cause === GATEWAY_CONFIGURATION_CAUSE ? `${name} gateway route missing or invalid` : `${name} gateway unavailable`;
   }
   return `Session resume refused (${reason.code}).`;
+}
+
+// No answer may hide that the saved record might not be as it was.
+function withRecordWarning(answer: string, local: LocalResumeAttempt): string {
+  if (local.identityRestoreFailed !== true) return answer;
+  return `${/[.!?]$/u.test(answer) ? answer : `${answer}.`} Its saved record could not be restored.`;
 }
 
 export class ActionExecutor {
@@ -1073,13 +1082,11 @@ export class ActionExecutor {
       this.localResumes.delete(requestId);
     }
     if (reply.outcome === "ok" && "sessionId" in reply.result && reply.result.sessionId === target.sessionId) return resumeNotice(local);
-    if (reply.outcome === "unknown" || reply.outcome === "ok") throw new Error("Session resume is unconfirmed.");
+    if (reply.outcome === "unknown" || reply.outcome === "ok") throw new Error(withRecordWarning("Session resume is unconfirmed.", local));
     const { reason } = reply;
     if (reason.code === "stale-fence" && unwritten === true) throw new UnwrittenResumeFenceError();
     const refusal = resumeRefusalLine(target.kind, reason);
-    // A refusal never hides that the saved record may not be as it was.
-    throw new Error(local.identityUnconfirmed === true
-      ? `${/[.!?]$/u.test(refusal) ? refusal : `${refusal}.`} Its saved record could not be restored.` : refusal);
+    throw new Error(withRecordWarning(refusal, local));
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
@@ -1172,7 +1179,8 @@ export class ActionExecutor {
     this.armDeadline(entry);
     const running = this.run(entry);
     const local = this.localResumes.get(request.requestId);
-    if (local !== undefined) local.settledUnwritten = running.then(() => !entry.sent && local.identityUnconfirmed !== true);
+    if (local !== undefined) local.settledUnwritten = running.then(() => !entry.sent
+      && local.identityWriteFailed !== true && local.identityRestoreFailed !== true);
   }
 
   public get observationCount(): number {
@@ -5262,7 +5270,7 @@ export class ActionExecutor {
       paneTerminalId: async () => await this.readPaneTerminalId(entry, paneId),
       assertRunnable: () => this.assertRunnable(entry),
       refuse: (code, message) => new ActionRefusalError(code, message),
-      ...(local === undefined ? {} : { onStoreWriteFailure: () => { local.identityUnconfirmed = true; } }),
+      ...(local === undefined ? {} : { onStoreWriteFailure: () => { local.identityWriteFailed = true; } }),
       onDiagnostic: (message) => this.onDiagnostic(message),
     });
   }
@@ -5301,7 +5309,7 @@ export class ActionExecutor {
       await identity.restoreUnlaunched();
     } catch (error: unknown) {
       const local = this.localResumes.get(entry.request.requestId);
-      if (local !== undefined) local.identityUnconfirmed = true;
+      if (local !== undefined) local.identityRestoreFailed = true;
       this.onDiagnostic("could not clear an unlaunched resume identity", error);
     }
   }

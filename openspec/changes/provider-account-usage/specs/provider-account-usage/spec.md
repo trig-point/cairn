@@ -69,7 +69,7 @@ The state is what the balancer last saw. After a balancer restart, new tokens or
 
 - **WHEN** a balancer reports that an account's sign-in was rejected
 - **THEN** the row carries `sign-in-required` and the Usage page shows `Needs sign-in` under its label
-- **AND** its quota windows are reported as they would be for any other row
+- **AND** the row carries the quota windows that the balancer still gives; a signed-out Codex account has none
 
 #### Scenario: An account is refused, turned off or unrecognized
 
