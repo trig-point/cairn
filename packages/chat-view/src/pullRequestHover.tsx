@@ -6,7 +6,7 @@ import type { HoverContent, HoverKind } from "./HoverBox.tsx";
 import type { HoverSubject } from "./hoverSubject.ts";
 import type { TicketFactsSource } from "./ticketFactsSource.ts";
 
-const PULL_REQUEST: HoverKind = { slug: "pull-request", noun: "Pull request", Icon: GitPullRequest, detailedHeight: "min-h-[max(208px,calc(208px*var(--ui-zoom,1)))]" };
+const PULL_REQUEST: HoverKind = { slug: "pull-request", noun: "Pull request", Icon: GitPullRequest };
 
 const STATES: Readonly<Record<GitHubPullRequest["state"], string>> = { open: "Open", draft: "Draft", closed: "Closed", merged: "Merged" };
 const REVIEWS: Readonly<Record<GitHubPullRequest["reviewDecision"], string>> = {
@@ -82,10 +82,10 @@ function checkSummary({ checks }: GitHubPullRequest, lead: Lead): string | undef
 
 function Checks({ checks, led }: Pick<GitHubPullRequest, "checks"> & { led: boolean }): React.JSX.Element | null {
   const counts = "counts" in checks ? checks.counts : undefined;
-  if (counts === undefined) return led ? null : <p className="m-0 mt-auto text-step--1 text-ink-2">{CHECK_WORDS[checks.state]}</p>;
+  if (counts === undefined) return led ? null : <p className="m-0 text-step--1 text-ink-2">{CHECK_WORDS[checks.state]}</p>;
   const labels = CHECK_KINDS.filter((kind) => kind !== "skipped" || counts.skipped > 0);
   return (
-    <div aria-label="Checks" className="mt-auto grid gap-1" role="group">
+    <div aria-label="Checks" className="grid gap-1" role="group">
       <div aria-hidden="true" className="flex h-[5px] gap-[2px]" data-check-bar>
         {barPieces(counts).map((kind, index) => <i className={`${PIECE} ${PIECES[kind]}`} data-check={kind} key={index} />)}
       </div>

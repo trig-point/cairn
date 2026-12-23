@@ -3,7 +3,7 @@ import { createContext, useMemo, type ReactNode } from "react";
 
 import type { HoverContent, HoverKind } from "./HoverBox.tsx";
 
-export const AGENT_KIND: HoverKind = { slug: "agent", noun: "Agent", Icon: Bot, detailedHeight: "min-h-[max(187px,calc(187px*var(--ui-zoom,1)))]" };
+export const AGENT_KIND: HoverKind = { slug: "agent", noun: "Agent", Icon: Bot };
 
 /** One live agent as the page words it. */
 export interface LiveAgent {

@@ -7,8 +7,6 @@ export interface HoverKind {
   readonly slug: string;
   readonly noun: string;
   readonly Icon: LucideIcon;
-  /** The detailed box's least height, so the facts arriving do not move it. */
-  readonly detailedHeight: string;
 }
 
 /** A kind's facts, laid out for each box. */
@@ -34,6 +32,13 @@ export interface HoverBoxProps {
   readonly reference: string;
   readonly view: HoverView;
 }
+
+/**
+ * The invisible frame around a box. Its height fits the tallest box, so arriving facts never move the box to
+ * the link's other side; the box itself stands against the link. The page's styles let clicks through the popover
+ * library's wrapper around a `data-hover-frame`, which these classes cannot reach.
+ */
+export const HOVER_FRAME_CLASSES = "pointer-events-none flex min-h-[max(220px,calc(220px*var(--ui-zoom,1)))] flex-col items-center data-[side=top]:justify-end *:pointer-events-auto";
 
 const ICON = "size-[14px] shrink-0";
 const SMALL_ICON = "size-3 shrink-0";
@@ -68,7 +73,7 @@ function AgeRow({ age, stale }: { age: string; stale: boolean }): React.JSX.Elem
 export function DetailedHoverBox({ kind, reference, view }: HoverBoxProps): React.JSX.Element {
   const facts = "facts" in view ? view.facts : undefined;
   return (
-    <article className={`flex w-[min(348px,calc(100vw-16px))] flex-col leading-[normal] rounded-[var(--radius)] border border-border bg-surface text-left text-ink shadow-md ${kind.detailedHeight}`} data-hover-box="detailed" data-hover-state={view.state}>
+    <article className="flex w-[min(348px,calc(100vw-16px))] flex-col leading-[normal] rounded-[var(--radius)] border border-border bg-surface text-left text-ink shadow-md" data-hover-box="detailed" data-hover-state={view.state}>
       <div className="flex min-h-10 items-center gap-2 border-b border-border px-3.5">
         <kind.Icon aria-hidden="true" className="size-[15px] shrink-0 text-ink-2" />
         <ReferenceText className="font-mono text-step--1" reference={reference} tail="-ml-2" />
@@ -119,8 +124,8 @@ function CompactBody({ view }: { view: HoverView }): React.JSX.Element {
 /** The box a tap opens; its bottom row is the link itself. */
 export function CompactHoverBox({ kind, reference, view, href, onOpen }: HoverBoxProps & { href: string; onOpen?: ((event: MouseEvent) => void) | undefined }): React.JSX.Element {
   return (
-    <div className="flex min-h-[max(142px,calc(142px*var(--ui-zoom,1)))] w-[min(320px,calc(100vw-16px))] flex-col rounded-[1px] border border-border bg-surface text-left text-step--1 leading-[normal] text-ink shadow-md" data-hover-box="compact" data-hover-state={view.state}>
-      <div className="flex flex-auto flex-col px-3 pt-2.5">
+    <div className="flex w-[min(320px,calc(100vw-16px))] flex-col rounded-[1px] border border-border bg-surface text-left text-step--1 leading-[normal] text-ink shadow-md" data-hover-box="compact" data-hover-state={view.state}>
+      <div className="flex flex-auto flex-col px-3 py-2.5">
         <CompactBody view={view} />
       </div>
       <a className="mx-3 flex min-h-[44px] shrink-0 flex-wrap content-center items-center gap-x-1.5 border-t border-border whitespace-nowrap text-ink-2 no-underline" data-hover-link href={href} onClick={onOpen} rel="noopener noreferrer" target={onOpen === undefined ? "_blank" : undefined}>

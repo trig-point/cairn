@@ -42,7 +42,7 @@ const SHA = /^[0-9a-f]{40}$/u;
 const DIGEST = /^[0-9a-f]{64}$/u;
 const LABEL = /^[A-Za-z0-9._:-]{1,64}$/u;
 const SESSION_ID = /^[A-Za-z0-9-]{1,64}$/u;
-const STAGE = /^cairn-stage-([0-9a-f]{8})-[A-Za-z0-9-]{1,32}$/u;
+export const STAGE = /^cairn-stage-([0-9a-f]{8})-[A-Za-z0-9-]{1,32}$/u;
 const PRODUCT_TASK = /^cairn\.[a-z0-9-]{1,32}$/u;
 const PATH_SEGMENT = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/u;
 /** The managed Herdr under %LOCALAPPDATA%\Cairn\tools; a test keeps it equal to the product's MANAGED_HERDR_DIRECTORY. */
