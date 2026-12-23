@@ -292,6 +292,10 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   An optional service on the machine that has yo. agent-config drops its copy afterwards (CAI-6624).
 
+- [ ] 9.3 Later: a Codex lane can use a company endpoint through codex-lb (CAI-4155)
+
+  Waits for 9.1, which may make a second way to such an endpoint unnecessary. The operator then decides how a lane chooses it.
+
 ## Tasks that left the plan
 
 Their numbers are not used again.
@@ -377,7 +381,8 @@ Their numbers are not used again.
     { "task": "7.8", "ticket": "CAI-4525", "noPr": null, "dependsOn": ["7.7"], "complexity": "judgment", "gate": "none" },
     { "task": "7.9", "ticket": "CAI-4465", "noPr": null, "dependsOn": ["9.2"], "complexity": "judgment", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
-    { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" }
+    { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
