@@ -151,7 +151,8 @@ import { PaneResizeHandler, PaneSizeReconciler, type PaneSizeReconcilerOptions }
 import { AgentForgetHandler } from "./forget/index.ts";
 import { AgentRenameHandler } from "./rename/index.ts";
 import { AgentParentHandler } from "./parent/index.ts";
-import { AgentRestartHandler, RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS, type RestartHandlerOptions } from "./restart/index.ts";
+import { AgentRestartHandler, type RestartHandlerOptions } from "./restart/index.ts";
+import { RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
 import { RemoteRestartPort } from "./restart/remote-port.ts";
 import { CorpusWriteHandler } from "./corpus-write/index.ts";
 import { CorpusReadRouter } from "./corpus-read/index.ts";

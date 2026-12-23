@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { after, before } from "node:test";
+import { chromium, type Browser, type Page } from "playwright";
 
 import {
   LeaseKeepaliveController,
@@ -7,6 +8,8 @@ import {
   type LeaseKeepaliveCancel,
   type LeaseKeepaliveScheduler,
 } from "../src/features/lease/index.ts";
+import { closeDashboardPage, openDashboardPage, type DashboardPageOptions } from "./support/fleet-dashboard-page.mts";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 interface ScheduledKeepalive {
   readonly dueAt: number;
@@ -102,6 +105,32 @@ void test("an open agent screen keeps its lease held past the TTL and stops on u
   const renewalsAtUnmount = renewalCount;
   clock.advanceTo(20_000);
   assert.equal(renewalCount, renewalsAtUnmount);
+});
+
+void test("a keepalive with a hold renews until the hold ends and not after", () => {
+  const clock = new ManualKeepaliveClock();
+  const store = new LeaseStateStore({ now: () => new Date(clock.nowMs).toISOString() });
+  store.setConnectionIdentity("operator-a");
+  store.beginClaim(leaseKey, "initial-claim");
+  const grant = (requestId: string) => store.receive({
+    type: "lease.granted", nodeId: leaseKey.nodeId, requestId, sessionId: leaseKey.sessionId, ownerId: "operator-a", epoch: 1,
+    expiresAt: new Date(clock.nowMs + 60_000).toISOString(),
+  });
+  grant("initial-claim");
+  const renewedAt: number[] = [];
+  const keepalive = new LeaseKeepaliveController({
+    key: leaseKey, store, now: () => clock.nowMs, schedule: clock.schedule, holdForMs: 100_000,
+    renewLease: (key, epoch) => {
+      renewedAt.push(clock.nowMs);
+      const requestId = `renew-${String(renewedAt.length)}`;
+      assert.equal(store.beginRenewal(key, requestId, epoch), true);
+      grant(requestId);
+      return true;
+    },
+  });
+  keepalive.start();
+  clock.advanceTo(500_000);
+  assert.deepEqual(renewedAt, [20_000, 40_000, 60_000, 80_000]);
 });
 
 function recurringKeepaliveWithSkew(browserNowMs: number, hasLifetime = true): {
@@ -279,3 +308,55 @@ void test("a page that comes back replaces the renewal timer it throttled while 
   assert.equal(throttled?.cancelled, true);
   assert.equal(keepalive.clock.tasks.at(-1)?.dueAt, 60_000);
 });
+
+/** The cases below open the real agent page on a held lease and leave it. */
+let browser: Browser;
+before(async () => {
+  browser = await chromium.launch({ headless: true });
+}, { timeout: WEB_TEST_HANG_CEILING_MS });
+after(async () => {
+  await browser.close();
+});
+
+const AGENT = "cairn-web-cai-2566";
+const SESSION = `session-${AGENT}`;
+
+async function onHeldAgent(options: DashboardPageOptions, body: (page: Page) => Promise<void>): Promise<void> {
+  const page = await openDashboardPage(browser, { width: 390, height: 844 }, {
+    route: `/agents/${SESSION}`, wire: true, heldLeases: [{ nodeId: "mac", sessionId: SESSION, ownerId: "story-operator" }], ...options,
+  });
+  try {
+    await page.locator("#agent-send-prompt").waitFor();
+    await body(page);
+  } finally {
+    await closeDashboardPage(page);
+  }
+}
+
+const releases = (page: Page) => page.evaluate(() => window.storyWire!.releases);
+const leave = async (page: Page) => {
+  await page.evaluate(() => window.dashboardHistory!.push("/"));
+  await page.locator("#agent-send-prompt").waitFor({ state: "detached" });
+};
+
+void test("leaving an agent's page releases its lease at the held epoch", () =>
+  onHeldAgent({}, async (page) => {
+    assert.deepEqual(await releases(page), []);
+    await leave(page);
+    assert.deepEqual(await releases(page), [{ sessionId: SESSION, epoch: 1 }]);
+  }));
+
+void test("a page refresh releases nothing", () =>
+  onHeldAgent({}, async (page) => {
+    await page.evaluate(() => {
+      for (const name of ["beforeunload", "pagehide"]) window.dispatchEvent(new Event(name));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    assert.deepEqual(await releases(page), []);
+  }));
+
+void test("leaving the page of an agent that is restarting keeps its lease", () =>
+  onHeldAgent({ restart: { nodeId: "mac", agentId: `term-${AGENT}`, occurrenceId: "occurrence-restarting", agentName: AGENT } }, async (page) => {
+    await leave(page);
+    assert.deepEqual(await releases(page), []);
+  }));

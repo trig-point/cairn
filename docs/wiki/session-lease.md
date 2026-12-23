@@ -20,13 +20,18 @@ with takeover, or a lane report queued for that agent, takes the lease, delivers
 releases the lease straight away. Your next keystroke takes it back. A session held by a lane or a
 service connection is never taken this way; the prompt is refused and a report waits.
 
-The browser renews the lease while it can reach the host. If the lease runs out, the next thing you
+The browser renews the lease while the agent's page is showing and it can reach the host. If the lease runs out, the next thing you
 type takes it again. If a send was unconfirmed when the connection dropped, check the terminal or
 chat before sending it again.
 
 ## When a lease ends
 
-A lease ends when its session leaves the feed: the pane closes, the agent is killed, or a new
+Leaving an agent's page gives its lease back at once, unless that agent is restarting. A page refresh
+keeps it. In a duplicated browser tab, leaving either copy gives it back for both, and your next
+keystroke takes it again. If `cairn lane stop` still reads `Open in Cairn Web, maybe on another
+device. Leave that page, then retry.`, do that.
+
+A lease also ends when its session leaves the feed: the pane closes, the agent is killed, or a new
 session replaces it in the same pane, for example after `/clear`. The sidecar releases it and
 refuses any claim or renewal on that session afterwards. The lease never moves to the new session on
 its own.

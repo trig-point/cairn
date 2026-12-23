@@ -16,6 +16,11 @@ export const HERDR_SIGNING_CREATION_MARKER_NAME = "creation-pending.json";
 export const HERDR_SIGNING_SWAP_MARKER_NAME = "swap-pending.json";
 export const HERDR_SIGNING_ROLLBACK_SUFFIX = ".pre-sign";
 export const HERDR_SIGNING_ROLLBACK_RECORD_PREFIX = "rollback-";
+/** How long a working agent has to finish its step; the operator's switch waits, never interrupts. */
+export const RESTART_WRAP_UP_WAIT_MS = 600_000;
+/** How long an agent has to leave the feed after its exit command, session-end hooks included. */
+export const RESTART_STOP_WAIT_MS = 60_000;
+
 export const HERDR_SIGNING_TOOL_CEILING_MS = 60_000;
 export const HERDR_SIGNING_KEYCHAIN_DUMP_CEILING_MS = 300_000;
 export const HERDR_SIGNING_KEYCHAIN_DUMP_OUTPUT_LIMIT_BYTES = 16_777_216;

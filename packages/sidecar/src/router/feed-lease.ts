@@ -1187,7 +1187,7 @@ export class FeedLeaseRouterController {
     if (holder?.automationExpiresAt !== undefined) return "Session held by a service connection";
     if (holder?.browserSocket !== true) return "Session held by another connection";
     return holder.operatorAccess !== undefined || holder.operatorAuthenticated === true
-      ? "Ask the operator to release their browser lease"
+      ? "Open in Cairn Web, maybe on another device. Leave that page, then retry."
       : "Session held by a browser";
   }
 
