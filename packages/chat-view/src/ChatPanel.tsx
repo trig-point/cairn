@@ -394,34 +394,81 @@ function EchoRows({ echoes }: { echoes: readonly ChatSentPrompt[] }): React.JSX.
   );
 }
 
-interface ScrollAnchor {
+/** A message's row and its distance from the log's top edge. */
+interface RowPlace {
+  readonly segmentKey: string;
   readonly itemId: string;
   readonly offsetPx: number;
+}
+
+/** The row being read at the last scroll or commit, with what was above it then. */
+interface SeenRow extends RowPlace {
+  readonly above: string | null;
 }
 
 function isAtBottom(element: HTMLElement): boolean {
   return element.scrollHeight - element.scrollTop - element.clientHeight <= SCROLL_EDGE_PX;
 }
 
-/** The first message whose bottom is below the log's top edge: the one the reader is looking at. */
-function firstVisibleAnchor(log: HTMLElement): ScrollAnchor | null {
-  const logTop = log.getBoundingClientRect().top;
-  for (const element of log.querySelectorAll<HTMLElement>("[data-chat-item]")) {
-    const box = element.getBoundingClientRect();
-    if (box.bottom > logTop) {
-      return { itemId: element.dataset.chatItem ?? "", offsetPx: box.top - logTop };
+// A session that returns after another repeats its item IDs, so a row is known by its segment too.
+function segmentKeyOf(segment: ChatSegmentView): string {
+  return segment.segmentKey ?? segment.sessionId;
+}
+
+function rowPlace(log: HTMLElement, row: HTMLElement): RowPlace {
+  return {
+    segmentKey: row.closest<HTMLElement>("[data-chat-segment]")?.dataset.chatSegment ?? "",
+    itemId: row.dataset.chatItem ?? "",
+    offsetPx: row.getBoundingClientRect().top - log.getBoundingClientRect().top,
+  };
+}
+
+/** Counts the items and the gap markers above a row over every segment; null when the row is gone. */
+function contentAbove(segments: readonly ChatSegmentView[], place: RowPlace): string | null {
+  let items = 0;
+  let gaps = 0;
+  for (const segment of segments) {
+    const holdsRow = segmentKeyOf(segment) === place.segmentKey;
+    for (const item of segment.state.items) {
+      if (holdsRow && item.itemId === place.itemId) {
+        return `${String(items)} items, ${String(gaps)} gaps`;
+      }
+      items += 1;
+      gaps += segment.state.gapsAfter.includes(item.itemId) ? 1 : 0;
     }
   }
   return null;
 }
 
-function itemElement(log: HTMLElement, itemId: string): HTMLElement | null {
-  for (const element of log.querySelectorAll<HTMLElement>("[data-chat-item]")) {
-    if (element.dataset.chatItem === itemId) {
-      return element;
+/** The first message whose bottom is below the log's top edge: the one the reader is looking at. */
+function firstVisibleRow(log: HTMLElement, segments: readonly ChatSegmentView[]): SeenRow | null {
+  const logTop = log.getBoundingClientRect().top;
+  for (const row of log.querySelectorAll<HTMLElement>("[data-chat-item]")) {
+    if (row.getBoundingClientRect().bottom > logTop) {
+      const place = rowPlace(log, row);
+      return { ...place, above: contentAbove(segments, place) };
     }
   }
   return null;
+}
+
+/** Scrolls the log, noting where it went so the scroll event that follows is not taken for the reader's. */
+function scrollLog(log: HTMLElement, top: number, ownScrollTopRef: { current: number | null }): void {
+  const before = log.scrollTop;
+  log.scrollTop = top;
+  if (log.scrollTop !== before) {
+    ownScrollTopRef.current = log.scrollTop;
+  }
+}
+
+function putRowBack(log: HTMLElement, place: RowPlace, ownScrollTopRef: { current: number | null }): void {
+  const now = Array.from(log.querySelectorAll<HTMLElement>("[data-chat-item]"))
+    .filter((row) => row.dataset.chatItem === place.itemId)
+    .map((row) => rowPlace(log, row))
+    .find((row) => row.segmentKey === place.segmentKey);
+  if (now !== undefined) {
+    scrollLog(log, log.scrollTop + now.offsetPx - place.offsetPx, ownScrollTopRef);
+  }
 }
 
 function MissingMarker({ filling, onLoad }: { filling: boolean; onLoad?: (() => void) | undefined }): React.JSX.Element {
@@ -542,7 +589,12 @@ const ChatThread = memo(function ChatThread({
 }): React.JSX.Element {
   const logRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);
-  const anchorRef = useRef<ScrollAnchor | null>(null);
+  /** Null while following. */
+  const seenRef = useRef<SeenRow | null>(null);
+  /** Where a clicked hidden-calls marker was, for the next commit only. */
+  const shownCallsRef = useRef<RowPlace | null>(null);
+  const wasHiddenRef = useRef(false);
+  const ownScrollTopRef = useRef<number | null>(null);
   const lastTailRef = useRef<string | null>(null);
   const [jumpVisible, setJumpVisible] = useState(false);
   const firstSegment = segments[0];
@@ -552,11 +604,6 @@ const ChatThread = memo(function ChatThread({
   const tailKey = tailEcho !== undefined
     ? `echo\u0000${tailEcho.sendId}`
     : tailItem === undefined ? null : `${lastSegment?.sessionId ?? ""}\u0000${tailItem.itemId}`;
-  // Revisions count too: an item that gains its result grows, and a follower must stay at the bottom.
-  const contentSize = segments.reduce(
-    (total, segment) => segment.state.items.reduce((sum, item) => sum + 1 + item.revision, total),
-    echoes.length,
-  );
   const loadingOlder = firstSegment?.state.loadingOlder === true;
 
   useLayoutEffect(() => {
@@ -564,25 +611,28 @@ const ChatThread = memo(function ChatThread({
     if (log === null) {
       return;
     }
-    const anchor = anchorRef.current;
-    if (anchor !== null) {
-      const element = itemElement(log, anchor.itemId);
-      if (element !== null) {
-        const offsetPx = element.getBoundingClientRect().top - log.getBoundingClientRect().top;
-        log.scrollTop += offsetPx - anchor.offsetPx;
-      }
-      if (!loadingOlder) {
-        anchorRef.current = null;
-      }
-    }
     const tailChanged = tailKey !== lastTailRef.current;
     lastTailRef.current = tailKey;
-    if (followRef.current) {
-      log.scrollTop = log.scrollHeight;
-    } else if (tailChanged && anchor === null) {
+    if (tailChanged && !followRef.current) {
       setJumpVisible(true);
     }
-  }, [contentSize, tailKey, loadingOlder, toolCalls, githubRepo, teamKeys]);
+    const shownCalls = shownCallsRef.current;
+    shownCallsRef.current = null;
+    // A hidden log has no offsets to read; the size observer puts the row back when it is shown.
+    if (log.clientHeight === 0 || wasHiddenRef.current) {
+      return;
+    }
+    if (followRef.current) {
+      scrollLog(log, log.scrollHeight, ownScrollTopRef);
+    } else {
+      const seen = seenRef.current;
+      const place = shownCalls ?? (seen !== null && contentAbove(segments, seen) !== seen.above ? seen : null);
+      if (place !== null) {
+        putRowBack(log, place, ownScrollTopRef);
+      }
+    }
+    seenRef.current = followRef.current ? null : firstVisibleRow(log, segments);
+  }, [segments, echoes, tailKey, toolCalls, githubRepo, teamKeys]);
 
   // Any row growing below the log (status line, attachments, a taller composer) shrinks it without a
   // scroll event, so a follower is pinned on the log's own size change rather than on each cause.
@@ -592,9 +642,16 @@ const ChatThread = memo(function ChatThread({
       return;
     }
     const observer = new ResizeObserver(() => {
-      if (followRef.current && log.clientHeight > 0) {
-        log.scrollTop = log.scrollHeight;
+      if (log.clientHeight === 0) {
+        wasHiddenRef.current = true;
+        return;
       }
+      if (followRef.current) {
+        scrollLog(log, log.scrollHeight, ownScrollTopRef);
+      } else if (wasHiddenRef.current && seenRef.current !== null) {
+        putRowBack(log, seenRef.current, ownScrollTopRef);
+      }
+      wasHiddenRef.current = false;
     });
     observer.observe(log);
     return () => observer.disconnect();
@@ -603,21 +660,24 @@ const ChatThread = memo(function ChatThread({
   const handleScroll = (): void => {
     const log = logRef.current;
     // A log hidden on the Terminal side measures zero high at scrollTop 0, which reads as both the
-    // bottom and the top; acting on that would re-arm follow and load an older page.
-    if (log === null || log.clientHeight === 0) {
+    // bottom and the top; acting on that would re-arm follow and load an older page. The same holds
+    // once it is shown again, until the size observer has put the row back.
+    if (log === null || log.clientHeight === 0 || wasHiddenRef.current) {
       return;
     }
+    const ownScroll = log.scrollTop === ownScrollTopRef.current;
+    ownScrollTopRef.current = null;
     followRef.current = isAtBottom(log);
     if (followRef.current) {
       setJumpVisible(false);
     }
+    seenRef.current = followRef.current ? null : firstVisibleRow(log, segments);
     const canLoadOlder = firstSegment !== undefined
       && !firstSegment.state.reachedStart
       && !firstSegment.state.loadingOlder
       && firstSegment.state.status === "ready"
       && cappedNotice === undefined;
-    if (log.scrollTop <= SCROLL_EDGE_PX && canLoadOlder && onLoadOlder !== undefined) {
-      anchorRef.current = firstVisibleAnchor(log);
+    if (!ownScroll && log.scrollTop <= SCROLL_EDGE_PX && canLoadOlder && onLoadOlder !== undefined) {
       onLoadOlder();
     }
   };
@@ -625,10 +685,10 @@ const ChatThread = memo(function ChatThread({
   // The first call of the run takes the marker's place, so the reader stays where they clicked.
   const showCallsAt = onShowToolCalls === undefined
     ? undefined
-    : (firstItemId: string, marker: HTMLElement): void => {
+    : (segmentKey: string, itemId: string, marker: HTMLElement): void => {
       const log = logRef.current;
       if (log !== null) {
-        anchorRef.current = { itemId: firstItemId, offsetPx: marker.getBoundingClientRect().top - log.getBoundingClientRect().top };
+        shownCallsRef.current = { segmentKey, itemId, offsetPx: marker.getBoundingClientRect().top - log.getBoundingClientRect().top };
       }
       onShowToolCalls();
     };
@@ -639,7 +699,7 @@ const ChatThread = memo(function ChatThread({
       return;
     }
     followRef.current = true;
-    log.scrollTop = log.scrollHeight;
+    scrollLog(log, log.scrollHeight, ownScrollTopRef);
     setJumpVisible(false);
   };
 
@@ -661,7 +721,7 @@ const ChatThread = memo(function ChatThread({
       >
         <p className="m-0 text-center text-step--1 text-ink-3" data-chat-start>{startLabel}</p>
         {segments.map((segment, segmentIndex) => (
-          <div className="flex flex-col gap-3 in-data-[agent-surface-compact=true]:gap-1" data-chat-session={segment.sessionId} key={segment.segmentKey ?? segment.sessionId}>
+          <div className="flex flex-col gap-3 in-data-[agent-surface-compact=true]:gap-1" data-chat-segment={segmentKeyOf(segment)} data-chat-session={segment.sessionId} key={segmentKeyOf(segment)}>
             {segmentIndex === 0 ? null : (
               <CentredEvent tone="caution">Session changed · now {segment.sessionId}</CentredEvent>
             )}
@@ -686,7 +746,7 @@ const ChatThread = memo(function ChatThread({
                     abandoned={row.abandoned}
                     count={row.count}
                     key={`hidden\u0000${row.firstItemId}`}
-                    onShow={showCallsAt === undefined ? undefined : (marker) => showCallsAt(row.firstItemId, marker)}
+                    onShow={showCallsAt === undefined ? undefined : (marker) => showCallsAt(segmentKeyOf(segment), row.firstItemId, marker)}
                   />
                 );
               }

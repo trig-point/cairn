@@ -39,9 +39,24 @@ interface GlossaryHarness {
   shown(): Shown;
 }
 
+interface ChatHarness {
+  /** The direction and cursor of every read sent, oldest first. */
+  readonly sent: string[];
+  advance(milliseconds: number): Promise<void>;
+  /** Answers the read in flight, after the agent wrote this many more messages. */
+  answer(newMessages?: number): Promise<void>;
+  /** Shows or hides the chat, and returns once the browser has painted it so. */
+  show(shown: boolean): Promise<void>;
+  /** Sets the height of the chat's own scroll area. */
+  resize(height: number): void;
+  /** Runs a change that scrolls the chat, and returns once the chat has handled that scroll. */
+  scrolledBy(change: () => void): Promise<void>;
+}
+
 declare global {
   interface Window {
     glossaryHarness: GlossaryHarness;
+    chatHarness: ChatHarness;
   }
 }
 
@@ -760,3 +775,181 @@ void test("inline code inside a fenced block or a link, or in a message with no 
   await tab.waitForURL(DOCS);
   await tab.close();
 }, `\n\n${ADDRESSES}`));
+
+/** Mounts the real chat and its controller over a session of 400 messages, read through a transport the test answers. */
+async function mountChat(): Promise<Page> {
+  const context = await browser.newContext({ viewport: { width: 800, height: 800 } });
+  context.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  const page = await context.newPage();
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  // Chromium's own scroll anchoring would hide a missing correction, and Safari has none.
+  await page.addStyleTag({ content: "[data-chat-log] { overflow-anchor: none; }" });
+  await page.evaluate(async (origin) => {
+    const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as unknown as HarnessModules;
+    const chat = await import(`${origin}/src/features/chat/AgentChat.tsx`) as typeof import("../src/features/chat/AgentChat.tsx");
+    const transport = await import(`${origin}/src/features/chat/transport.ts`) as typeof import("../src/features/chat/transport.ts");
+    await import(`${origin}/src/styles.css`);
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    let now = 0;
+    let timers: Array<{ at: number; run: () => void }> = [];
+    const clock = {
+      now: () => now,
+      schedule: (run: () => void, delay: number) => {
+        const timer = { at: now + delay, run };
+        timers.push(timer);
+        return () => { timers = timers.filter((other) => other !== timer); };
+      },
+    };
+    const message = (index: number) => ({
+      kind: "agent" as const, itemId: `message-${String(index)}`, revision: 1, recordedAt: null,
+      text: `Message ${String(index)} ${"word ".repeat((index * 37) % 200)}`, clip: { clipped: false as const }, abandoned: false,
+    });
+    const messages = (from: number, to: number) => Array.from({ length: to - from }, (_, position) => message(from + position));
+    let newest = 400;
+    let inFlight: { cursor: string | undefined; before: boolean; settle: Parameters<import("../src/features/chat/transport.ts").ChatTranscriptTransport["readTranscript"]>[1] } | null = null;
+    const host = document.createElement("div");
+    host.style.cssText = "display: flex; flex-direction: column; height: 100000px";
+    document.body.replaceChildren(host);
+    const root = createRoot(host);
+    const settled = async (change: () => void): Promise<void> => act(async () => {
+      change();
+      await Promise.resolve();
+    });
+    const painted = () => new Promise<void>((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); });
+    const log = () => document.querySelector("[data-chat-log]") as HTMLElement;
+    const harness: ChatHarness = {
+      sent: [],
+      advance: (milliseconds) => settled(() => {
+        const end = now + milliseconds;
+        for (;;) {
+          const due = timers.filter((timer) => timer.at <= end).toSorted((first, second) => first.at - second.at)[0];
+          if (due === undefined) break;
+          timers = timers.filter((timer) => timer !== due);
+          now = due.at;
+          due.run();
+        }
+        now = end;
+      }),
+      answer: (newMessages = 0) => settled(() => {
+        if (inFlight === null) throw new Error("no read is in flight");
+        const { cursor, before, settle } = inFlight;
+        inFlight = null;
+        newest += newMessages;
+        const at = cursor === undefined ? newest : Number(cursor);
+        if (before) {
+          settle({ kind: "page", items: messages(at - 50, at).toReversed(), cursor: String(at - 50), reachedEnd: false });
+        } else {
+          settle({ kind: "page", items: messages(cursor === undefined ? newest - 50 : at - 1, newest), cursor: String(newest), reachedEnd: false });
+        }
+      }),
+      show: async (shown) => {
+        await settled(() => {
+          host.style.display = shown ? "flex" : "none";
+          render(shown);
+        });
+        await painted();
+      },
+      resize: (height) => {
+        host.style.height = `${String(host.clientHeight - log().clientHeight + height)}px`;
+      },
+      scrolledBy: async (change) => {
+        const scrolled = new Promise((resolve) => { log().addEventListener("scroll", resolve, { once: true }); });
+        change();
+        await scrolled;
+      },
+    };
+    const value = {
+      store: new transport.ChatTranscriptStore(),
+      readTranscript: (request, settle) => {
+        const before = request.direction === "before";
+        inFlight = { cursor: request.cursor, before, settle };
+        harness.sent.push(`${request.direction} ${request.cursor ?? "newest"}`);
+        return `read-${String(harness.sent.length)}`;
+      },
+    } satisfies import("../src/features/chat/transport.ts").ChatTranscriptTransport;
+    const render = (active: boolean) => root.render(createElement(transport.ChatTranscriptProvider, { value },
+      createElement(chat.AgentChat, { active, agentName: "agent", bare: true, clock, nodeId: "orbit", paneId: "pane", sessionId: "session-a", vendor: "claude" })));
+    await settled(() => render(true));
+    window.chatHarness = harness;
+  }, sharedWebTestServerUrl());
+  return page;
+}
+
+const chat = {
+  advance: (page: Page, milliseconds: number) => page.evaluate((step) => window.chatHarness.advance(step), milliseconds),
+  answer: (page: Page, newMessages = 0) => page.evaluate((count) => window.chatHarness.answer(count), newMessages),
+  show: (page: Page, shown: boolean) => page.evaluate((on) => window.chatHarness.show(on), shown),
+  olderReads: (page: Page) => page.evaluate(() => window.chatHarness.sent.filter((read) => /^before \d/u.test(read))),
+  scrollTo: (page: Page, top: number) => page.evaluate((to) => window.chatHarness.scrolledBy(() => {
+    (document.querySelector("[data-chat-log]") as HTMLElement).scrollTop = to;
+  }), top),
+  /** The message at the top edge, or the named one, with its distance from that edge once the page has painted. */
+  reading: (page: Page, itemId?: string) => page.evaluate(async (wanted) => {
+    await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); });
+    const top = (document.querySelector("[data-chat-log]") as HTMLElement).getBoundingClientRect().top;
+    const row = Array.from(document.querySelectorAll<HTMLElement>("[data-chat-item]"))
+      .find((element) => (wanted === undefined ? element.getBoundingClientRect().bottom > top : element.dataset["chatItem"] === wanted));
+    return { itemId: row?.dataset["chatItem"] ?? "none", offset: (row?.getBoundingClientRect().top ?? Number.NaN) - top };
+  }, itemId),
+};
+
+async function assertStillReading(page: Page, place: { itemId: string; offset: number }, when: string): Promise<void> {
+  const moved = (await chat.reading(page, place.itemId)).offset - place.offset;
+  assert.ok(Math.abs(moved) <= 1, `${when}, ${place.itemId} moved ${String(moved)} px`);
+}
+
+void test("the message being read stays in place when older pages load", async () => {
+  const page = await mountChat();
+  try {
+    await chat.answer(page);
+    await chat.advance(page, 500);
+    await chat.answer(page);
+    // The box becomes just shorter than its content, so pinning to the bottom scrolls to within the top edge's reach.
+    await page.evaluate(() => window.chatHarness.scrolledBy(() => {
+      const log = document.querySelector("[data-chat-log]") as HTMLElement;
+      const end = (log.lastElementChild as HTMLElement).getBoundingClientRect().bottom - log.getBoundingClientRect().top;
+      window.chatHarness.resize(Math.floor(end));
+    }));
+    await chat.advance(page, 500);
+    assert.deepEqual(await chat.olderReads(page), [], "the chat's own scroll asks for no older page");
+    await page.evaluate(() => window.chatHarness.scrolledBy(() => window.chatHarness.resize(600)));
+
+    // The reader asks while that poll is running, and it brings a message before the older read may go out.
+    await chat.scrollTo(page, 0);
+    await chat.answer(page, 1);
+    assert.equal(await page.locator("[data-chat-jump]").count(), 1, "Jump to latest is offered for the new message");
+    assert.deepEqual(await chat.olderReads(page), []);
+    await chat.advance(page, 500);
+    assert.deepEqual(await chat.olderReads(page), ["before 350"]);
+    await chat.scrollTo(page, 400);
+    const first = await chat.reading(page);
+    await chat.answer(page);
+    await assertStillReading(page, first, "after the first page");
+    for (let poll = 0; poll < 4; poll += 1) {
+      await chat.advance(page, 1_000);
+      await chat.answer(page);
+    }
+    assert.deepEqual(await chat.olderReads(page), ["before 350"], "one request loads one page");
+
+    await chat.advance(page, 500);
+    await chat.scrollTo(page, 0);
+    const second = await chat.reading(page);
+    await chat.answer(page);
+    await assertStillReading(page, second, "after the second page");
+
+    // The third page lands while the Terminal side hides the log.
+    await chat.advance(page, 1_000);
+    await chat.answer(page);
+    await chat.advance(page, 500);
+    await chat.scrollTo(page, 0);
+    const third = await chat.reading(page);
+    await chat.show(page, false);
+    await chat.answer(page);
+    await chat.show(page, true);
+    await assertStillReading(page, third, "after a page landed while the log was hidden");
+    assert.deepEqual(await chat.olderReads(page), ["before 350", "before 300", "before 250"]);
+  } finally {
+    await page.context().close();
+  }
+});
