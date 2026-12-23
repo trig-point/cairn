@@ -1,4 +1,5 @@
-import type { ErrorMessage, TranscriptReadMessage } from "@cairn/contract";
+import type { ChatClock, ChatReadFailure, ChatSessionState } from "@cairn/chat-view/chatTypes";
+import type { TranscriptReadMessage } from "@cairn/contract";
 
 import {
   emptyTranscriptThread,
@@ -11,6 +12,8 @@ import {
   type TranscriptThread,
 } from "./merge.ts";
 import type { ChatTranscriptTransport, TranscriptReadOutcome, TranscriptReadRequest } from "./transport.ts";
+
+export type { ChatClock, ChatSessionState };
 
 /** The sidecar refuses a second read of one session from one connection sooner than this. */
 export const TRANSCRIPT_READ_FLOOR_MS = 500;
@@ -39,13 +42,6 @@ export function atHistoryItemCap(state: Pick<ChatSessionState, "items">): boolea
   return state.items.length >= CHAT_HISTORY_ITEM_CAP;
 }
 
-/** The page's clock, replaced by a stepped clock in tests so no test waits on real time. */
-export interface ChatClock {
-  readonly now: () => number;
-  /** Runs the callback after the delay and returns a function that cancels it. */
-  readonly schedule: (callback: () => void, delayMs: number) => () => void;
-}
-
 export const browserChatClock: ChatClock = {
   now: () => Date.now(),
   schedule: (callback, delayMs) => {
@@ -53,30 +49,6 @@ export const browserChatClock: ChatClock = {
     return () => clearTimeout(timer);
   },
 };
-
-export interface ChatReadFailure {
-  readonly code: ErrorMessage["code"] | "wrong-session";
-  readonly message: string;
-  readonly transcriptRefusal?: ErrorMessage["transcriptRefusal"];
-}
-
-export interface ChatSessionState {
-  readonly sessionId: string;
-  readonly status: "loading" | "ready" | "failed";
-  readonly items: readonly TranscriptItem[];
-  /** Items after which messages are missing, each shown with a marker. */
-  readonly gapsAfter: readonly string[];
-  /** Items whose next shown item no link places after them; empty unless placement has a bug. */
-  readonly unlinkedAfter: readonly string[];
-  /** True while the chat is reading older pages automatically to fill a gap. */
-  readonly fillingGaps: boolean;
-  readonly reachedStart: boolean;
-  readonly loadingOlder: boolean;
-  readonly failure: ChatReadFailure | null;
-  /** Why the last read never reached the machine; the next read retries it. */
-  readonly connectionNote: string | null;
-  readonly newestRecordedAt: string | null;
-}
 
 export interface ChatSessionOptions {
   readonly nodeId: string;

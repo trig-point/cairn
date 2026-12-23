@@ -1,14 +1,8 @@
+import type { FullOutputState } from "@cairn/chat-view/chatTypes";
+
 import type { TranscriptItemReadOutcome, TranscriptItemReadRequest } from "./transport.ts";
 
-/**
- * What the full output of one clipped call looks like to the operator. `unavailable` covers both a
- * machine that cannot serve the read and a read that stopped; either way no partial text is shown.
- */
-export type FullOutputState =
-  | { readonly kind: "idle" }
-  | { readonly kind: "reading"; readonly bytesRead: number; readonly totalBytes: number | null }
-  | { readonly kind: "whole"; readonly text: string; readonly totalBytes: number }
-  | { readonly kind: "unavailable"; readonly reason: string };
+export type { FullOutputState };
 
 /** Whether the machine can serve the read at all, decided before anything is sent. */
 export type FullOutputAvailability =

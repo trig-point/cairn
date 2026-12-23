@@ -1,42 +1,15 @@
-import type { SupportedAgentKind } from "@cairn/contract";
 import { Loader2Icon } from "lucide-react";
 
-import {
-  QUESTION_FROM_SCREEN_DETAIL,
-  inputUnknownDetail,
-  inputUnknownLabel,
-} from "../../shared/fleet/inputUnknownCopy.ts";
-import type { InputUnknownReason } from "../../shared/fleet/model.ts";
-import type { ChatFooterView } from "./liveStatus.ts";
+import type { ChatFooterStatus } from "./chatTypes.ts";
 
-type FooterWords = { title: string; detail?: string; action: string };
+type FooterWords = { title: string; detail?: string | undefined; action: string };
 
-/** The three readings of the feed's screen inference; a quiet one never wears the caution colour. */
-function inputUnknownWords(
-  view: "checking" | "not-observed" | "input-unknown",
-  inputUnknownReason: InputUnknownReason | undefined,
-  agentKind: SupportedAgentKind | undefined,
-): FooterWords {
-  const reason = view === "checking" ? "screen-pending" : view === "not-observed" ? "not-observed" : inputUnknownReason;
-  const label = inputUnknownLabel(reason);
-  return {
-    title: label.charAt(0).toUpperCase() + label.slice(1),
-    detail: inputUnknownDetail(reason, agentKind),
-    action: "Open Terminal",
-  };
-}
-
-function footerWords(
-  view: Exclude<ChatFooterView, "none">,
-  agentName: string,
-  inputUnknownReason: InputUnknownReason | undefined,
-  agentKind: SupportedAgentKind | undefined,
-): FooterWords {
-  switch (view) {
+function footerWords(status: Exclude<ChatFooterStatus, { view: "none" }>, agentName: string): FooterWords {
+  switch (status.view) {
     case "checking":
     case "not-observed":
     case "input-unknown":
-      return inputUnknownWords(view, inputUnknownReason, agentKind);
+      return { title: status.title, detail: status.detail, action: "Open Terminal" };
     case "working":
       return {
         title: "Working",
@@ -50,8 +23,8 @@ function footerWords(
       };
     case "question":
       return {
-        title: "Waiting on the terminal",
-        detail: QUESTION_FROM_SCREEN_DETAIL,
+        title: status.title,
+        detail: status.detail,
         action: "Answer in Terminal",
       };
     case "unknown":
@@ -65,22 +38,19 @@ function footerWords(
 
 /** The pinned slot under the messages: the agent's live status from the feed, never a control that sends input. */
 export function ChatFooter({
-  view,
+  status,
   agentName,
-  inputUnknownReason,
-  agentKind,
   onShowTerminal,
 }: {
-  view: ChatFooterView;
+  status: ChatFooterStatus;
   agentName: string;
-  inputUnknownReason?: InputUnknownReason | undefined;
-  agentKind?: SupportedAgentKind | undefined;
   onShowTerminal?: (() => void) | undefined;
 }): React.JSX.Element | null {
-  if (view === "none") {
+  if (status.view === "none") {
     return null;
   }
-  const words = footerWords(view, agentName, inputUnknownReason, agentKind);
+  const { view } = status;
+  const words = footerWords(status, agentName);
   const needsHuman = view === "blocked" || view === "question" || view === "input-unknown";
   return (
     <div

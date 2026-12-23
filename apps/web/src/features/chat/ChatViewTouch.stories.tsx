@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 
-import { ChatPanel, type ChatPanelProps } from "./ChatView.tsx";
+import { ChatPanel, type ChatPanelProps } from "./AgentChat.tsx";
 import type { TranscriptItem } from "./merge.ts";
 import { storyNowMs, storySessionState } from "./storyFixtures.ts";
 

@@ -4,7 +4,7 @@ import test from "node:test";
 import { PROMPT_SENDER_KINDS, type PromptSender } from "@cairn/contract";
 
 import { emptyTranscriptThread, mergeTranscriptRun, orderedTranscript, type TranscriptItem } from "../src/features/chat/merge.ts";
-import { describePromptSender, PROMPT_SENDER_ROLE_LABELS } from "../src/features/chat/sender.ts";
+import { describePromptSender, PROMPT_SENDER_ROLE_LABELS } from "@cairn/chat-view/sender";
 
 void test("PROMPT_SENDER_ROLE_LABELS covers every PromptSenderKind and nothing else", () => {
   const expected: Record<string, string> = {
