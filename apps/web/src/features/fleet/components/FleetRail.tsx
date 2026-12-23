@@ -11,7 +11,7 @@ import { railWidthBand, railWidthBounds, type RailWidthBand } from "../../../sha
 import { useRailEffectiveWidth } from "../../../shared/railEffectiveWidth.js";
 import { driftedMachines } from "../../../shared/fleet/harness.ts";
 import { updateCommands } from "../../../shared/fleet/updateCommand.ts";
-import { UpdateCairn } from "./UpdateCairn.tsx";
+import { DOWNLOAD_MISSING, UpdateCairn } from "../../../shared/components/UpdateCairn.tsx";
 import { fleetGroupExpansionId, groupAgents, rollupGroup, workingLanesStatus } from "../rollup.js";
 import {
   isReadyWithoutSession,
@@ -717,7 +717,7 @@ function renderFeedFoot(
         );
       })}
       {lines.some(({ commands }) => commands !== null)
-        ? <p className="fleet-rail__foot-line">Download missing? Update the host, then copy again.</p>
+        ? <p className="fleet-rail__foot-line">{DOWNLOAD_MISSING}</p>
         : null}
     </footer>
   );

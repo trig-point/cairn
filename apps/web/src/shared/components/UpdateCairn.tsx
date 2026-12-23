@@ -1,12 +1,14 @@
 import { useState } from "react";
 
-import type { UpdateCommands } from "../../../shared/fleet/updateCommand.ts";
+import type { UpdateCommands } from "../fleet/updateCommand.ts";
 
 const SYSTEMS = [["macos", "macOS"], ["windows", "Windows"]] as const;
 
 type CopyResult =
   | Readonly<{ system: keyof UpdateCommands; failed: boolean }>
   | null;
+
+export const DOWNLOAD_MISSING = "Download missing? Update the host, then copy again.";
 
 /** Copy buttons for one machine's update command. */
 export function UpdateCairn({ commands }: Readonly<{ commands: UpdateCommands }>): React.JSX.Element {
@@ -21,13 +23,13 @@ export function UpdateCairn({ commands }: Readonly<{ commands: UpdateCommands }>
     }
   };
   return (
-    <span className="fleet-rail__foot-update">
-      Update Cairn:
+    <span className="inline-flex flex-wrap items-center gap-2">
+      Copy update command:
       {SYSTEMS.map(([system, label]) => {
         const shown = result?.system === system ? result : undefined;
         return (
           <button key={system} type="button" data-update-system={system} onClick={() => void copy(system)}>
-            {shown === undefined ? label : shown.failed ? "Copy failed" : "Copied"}
+            {label}{shown === undefined ? "" : shown.failed ? ": Copy failed" : ": Copied"}
           </button>
         );
       })}

@@ -7,6 +7,7 @@ import type { FleetSettings } from "@cairn/contract/fleet";
 
 import { harnessView, type HarnessView } from "../../../shared/fleet/harness.ts";
 import type { MachineFeed } from "../../../shared/fleet/model.ts";
+import { updateCommands, type UpdateCommands } from "../../../shared/fleet/updateCommand.ts";
 
 export type FleetSettingsReading = Omit<FleetSettings, "error"> & { readonly error?: FleetSettings["error"] | undefined };
 export type FleetSettingsRecordState = FleetSettings["recordState"];
@@ -25,6 +26,10 @@ export interface FleetSettingsFeedInput {
   readonly fleetSettings?: FleetSettingsReading;
   readonly fleetDefaultsSource?: FleetDefaultsSourceReading;
   readonly harness?: MachineFeed["harness"] | undefined;
+  readonly isHost?: MachineFeed["isHost"];
+  readonly feed?: MachineFeed["feed"] | undefined;
+  readonly unavailable?: MachineFeed["unavailable"];
+  readonly versionMismatch?: MachineFeed["versionMismatch"];
 }
 
 interface FleetSettingDefault {
@@ -56,6 +61,7 @@ export interface FleetSettingsMachine {
   /** Caller-supplied local values: the only values shown for a machine with no readable record. */
   readonly knownValues: readonly MachinePin[];
   readonly harness: HarnessView;
+  readonly update: UpdateCommands | null;
 }
 
 export interface FleetSettingsView {
@@ -100,6 +106,7 @@ export function fleetSettingsView(
   const defaults = options.defaults ?? null;
   const defaultsSource = feeds.find((feed) => feed.fleetDefaultsSource !== undefined)
     ?.fleetDefaultsSource ?? null;
+  const hostFeed = feeds.find((feed) => feed.isHost === true);
   const machines = feeds.map((feed) => {
     const settings = feed.fleetSettings ?? null;
     return {
@@ -109,6 +116,7 @@ export function fleetSettingsView(
       pins: pinsFor(feed.machine, settings, defaults, options.pinValues),
       knownValues: options.pinValues?.get(feed.machine) ?? [],
       harness: harnessView(feed),
+      update: updateCommands(feed, hostFeed),
     };
   });
   return { defaults, defaultsSource, machines, actions: options.actions ?? {} };

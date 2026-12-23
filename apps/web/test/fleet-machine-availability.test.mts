@@ -96,5 +96,5 @@ void test("a mismatched machine's agents leave the rail rather than showing as l
   };
   const withHost = renderToStaticMarkup(createElement(railModule.FleetRail, { machineFeeds: [host, ...snapshot.feeds], rows: [] }));
   assert.equal(withHost.includes(`behind-host: ${bothVersionsText}`), true, "the refusal keeps its remedy");
-  assert.match(withHost, /Update Cairn:.*data-update-system="macos">macOS<.*data-update-system="windows">Windows<.*Download missing\? Update the host, then copy again\./u);
+  assert.match(withHost, /Copy update command:.*data-update-system="macos">macOS<.*data-update-system="windows">Windows<.*Download missing\? Update the host, then copy again\./u);
 });

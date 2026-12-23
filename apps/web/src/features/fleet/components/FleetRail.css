@@ -376,12 +376,6 @@
   font-size: var(--step--1);
 }
 
-.fleet-rail__foot-update {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: var(--spacing-2);
-}
-
 /* A reserved strip beside the scroll container, never over its scrollbar. */
 .fleet-rail__resize-handle {
   width: var(--spacing-2);

@@ -16,8 +16,6 @@ import { confirmedPageReleases, type PublicRelease } from "./deploy-release.mts"
 import { isMainModule } from "./main-module.mts";
 import { COMPARISONS, isWorkflowBuild, pageStep, type BuildRelease, type Comparison, type PageStep } from "./build-release-rules.mts";
 
-export { bootstrapDownloads };
-
 const CORPUS_ONNX = "node_modules/@cairn/corpus-core/node_modules/onnxruntime-node/bin/napi-v6";
 const WEB_REVISION_PATH = `apps/web/dist/${SOURCE_REVISION_FILE_NAME}`;
 /** Files required by bootstrap verification and the installed commands. */
