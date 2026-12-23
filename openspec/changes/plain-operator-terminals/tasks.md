@@ -87,7 +87,7 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
     { "task": "3.7", "ticket": "CAI-6545", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.8", "ticket": "CAI-6546", "noPr": null, "dependsOn": ["3.5"], "complexity": "judgment", "gate": "none" },
     { "task": "3.9", "ticket": "CAI-6597", "noPr": null, "dependsOn": ["3.5", "3.7", "3.8"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.10", "ticket": "CAI-6598", "noPr": null, "dependsOn": ["3.2", "3.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.10", "ticket": "CAI-6598", "noPr": null, "dependsOn": ["3.2", "3.6", "3.12"], "complexity": "judgment", "gate": "none" },
     { "task": "3.11", "ticket": "CAI-6533", "noPr": null, "dependsOn": ["3.3"], "complexity": "standard", "gate": "none" },
     { "task": "3.12", "ticket": "CAI-6614", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
     { "task": "3.13", "ticket": "CAI-6636", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "none" },
