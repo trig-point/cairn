@@ -2080,7 +2080,7 @@ function effectivePortDifferences(port: PortMapping, bindings: readonly Readonly
     return [`effective port ${port.containerPort} has no published bindings, expected loopback`];
   }
   const differences: string[] = [];
-  // An owner may publish their own container on further loopback ports beside the planned one.
+  // An owner may publish their own container on extra loopback ports beside the planned one.
   const extraPortsAllowed = !created && bindings.some((binding) => binding.HostPort === String(port.hostPort));
   for (const binding of bindings) {
     if (binding.HostIp !== "127.0.0.1" && binding.HostIp !== "::1") {

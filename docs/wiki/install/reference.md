@@ -246,7 +246,7 @@ own login on each machine. No default includes it, and setup does not ask about 
 
 To add it, rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you
 have, as described above. Then add a Google API key on the gateway machine with
-`cairn model-gateway login gemini`. Kinds that are already running stay as they are, and setup
+`cairn model-gateway login gemini`. Kinds that are already running stay as they are, and the install
 does not ask for their sign-ins again. Upgrades keep it.
 
 To remove it, rerun the host install with `--overwrite` and a `--model-gateway-kinds` list

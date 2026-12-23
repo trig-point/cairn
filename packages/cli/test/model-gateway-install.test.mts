@@ -110,7 +110,7 @@ type FakeContainer = {
   containerId: string;
   name: string;
   image: string;
-  /** The image Docker resolved for the container; absent, the pin that `image` names. */
+  /** The image Docker resolved for the container; when absent, the pin that `image` names. */
   imageId?: string;
   restart: string;
   ports: Record<string, { HostIp: string; HostPort: string }[]>;
