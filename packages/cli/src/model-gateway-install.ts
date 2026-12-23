@@ -62,6 +62,8 @@ type ModelGatewayResourceInputs = Readonly<{
   adapter: ModelGatewayDockerAdapter;
   /** connector.codexGatewayImage; required, so a caller cannot forget that codex-lb runs its owner's image. */
   codexGatewayImage: string | undefined;
+  /** The sign-in command works on every kind; an install leaves the running ones alone while it adds or finishes another. */
+  everyKind?: boolean;
   signal?: AbortSignal;
   balancers?: readonly ModelBalancerId[];
   sidecarPort?: number;
@@ -106,14 +108,15 @@ type TeamClaudeAccountPreflight = Readonly<{
 type TeamClaudeAccountPreflightResult = TeamClaudeAccountPreflight | Readonly<{ reason: string }>;
 type ModelGatewayInstallPreflight = Readonly<{
   plan: ModelGatewayPlan;
-  adding: readonly ModelBalancerId[];
+  /** The kinds to mark unfinished before the first write: each one that is not recorded and running. */
+  starting: readonly ModelBalancerId[];
   existingContainers: ReadonlyMap<string, ExistingContainer>;
   accountState: "configured" | "missing" | undefined;
   certificate?: string;
   initializeCaInContainerId?: string;
 }>;
 type ModelGatewayInstallPreflightResult = ModelGatewayInstallPreflight | Readonly<{ reason: string }>;
-type GatewayPreflightInputs = Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "record" | "healthPolling" | "clock" | "progress" | "signal">;
+type GatewayPreflightInputs = Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "everyKind" | "record" | "healthPolling" | "clock" | "progress" | "signal">;
 
 export type ModelGatewayHealthPolling = Readonly<{
   now: () => number;
@@ -339,6 +342,8 @@ export async function installModelGateway(inputs: Readonly<{
   adapter: ModelGatewayDockerAdapter;
   /** connector.codexGatewayImage; required, so a caller cannot forget that codex-lb runs its owner's image. */
   codexGatewayImage: string | undefined;
+  /** The sign-in command works on every kind; an install leaves the running ones alone while it adds or finishes another. */
+  everyKind?: boolean;
   signal?: AbortSignal;
   balancers?: readonly ModelBalancerId[];
   sidecarPort?: number;
@@ -419,7 +424,7 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
     await persist();
   } };
   if (inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "begin");
-  await recordUnfinished(inputs, plan, preflight.adding);
+  await recordUnfinished(inputs, plan, preflight);
   const problem = await provisionModelGatewayInstall(inputs, preflight);
   if (problem === undefined && inputs.record.modelGateway !== undefined) {
     inputs.record.modelGateway = { ...inputs.record.modelGateway, balancers };
@@ -434,14 +439,19 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
  * Saved before the first volume or container is created. A container that is gone also leaves the record, so one that Cairn
  * creates under its name is never taken for the old one.
  */
-async function recordUnfinished(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, adding: readonly ModelBalancerId[]): Promise<void> {
-  if (adding.length === 0) return;
-  const gone = selectedContainers(plan).filter((container) => adding.includes(BALANCER_OF[container.kind])).map((container) => container.name);
+async function recordUnfinished(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan,
+  { starting, existingContainers }: Pick<ModelGatewayInstallPreflight, "starting" | "existingContainers">): Promise<void> {
+  if (starting.length === 0) return;
+  const gone = selectedContainers(plan).filter((container) => existingContainers.get(container.name)?.exists === false).map((container) => container.name);
   const gateway: ModelGatewayInstallRecord = { resources: [], publicCaPath: plan.publicCaPath, ...inputs.record.modelGateway };
   const { codexOnboarding, ...rest } = gateway;
-  inputs.record.modelGateway = { ...rest, ...(codexOnboarding === undefined || adding.includes("codex") ? {} : { codexOnboarding }),
-    resources: gateway.resources.filter((entry) => entry.kind !== "container" || !gone.includes(entry.name)),
-    unfinished: MODEL_BALANCER_IDS.filter((kind) => adding.includes(kind) || gateway.unfinished?.includes(kind)) };
+  const dropped = gateway.resources.filter((entry) => entry.kind === "container" && gone.includes(entry.name));
+  // The volume an owner's container leaves behind holds the owner's data.
+  const ownersVolumes = dropped.flatMap((entry) => entry.kind === "container" && !entry.created ? [entry.volume] : []);
+  inputs.record.modelGateway = { ...rest, ...(codexOnboarding === undefined || gone.includes(plan.codexLb.name) ? {} : { codexOnboarding }),
+    resources: gateway.resources.filter((entry) => !dropped.includes(entry))
+      .map((entry) => entry.kind === "volume" && ownersVolumes.includes(entry.name) ? { ...entry, created: false } : entry),
+    unfinished: MODEL_BALANCER_IDS.filter((kind) => starting.includes(kind) || gateway.unfinished?.includes(kind)) };
   await inputs.persist();
 }
 
@@ -634,13 +644,13 @@ async function prepareModelGatewayInstall(inputs: GatewayPreflightInputs, select
   }
   const inspected = await inspectPlannedContainers(inputs, selected);
   if ("reason" in inspected) return inspected;
-  const { plan, adding, existingContainers } = inspected;
+  const { plan, starting, existingContainers } = inspected;
   const claude = plan.balancers.includes("claude");
   const caPathProblem = claude ? await checkCaPath(plan.publicCaPath, recordedCaPath === plan.publicCaPath) : undefined;
   if (caPathProblem !== undefined) return { reason: caPathProblem };
   const pinProblem = await preparePinnedImages(inputs.adapter, plan, existingContainers, check);
   if (pinProblem !== undefined) return { reason: pinProblem };
-  if (!claude) return { plan, adding, existingContainers, accountState: undefined };
+  if (!claude) return { plan, starting, existingContainers, accountState: undefined };
   const loginOwnershipProblem = unownedLoginHelperProblem(inputs.record, plan.teamClaudeLogin,
     existingContainers.get(plan.teamClaudeLogin.name));
   if (loginOwnershipProblem !== undefined) return { reason: loginOwnershipProblem };
@@ -649,7 +659,7 @@ async function prepareModelGatewayInstall(inputs: GatewayPreflightInputs, select
   const accountPreflight = await prepareTeamClaudeBeforeProvisioning(inputs, plan, existingContainers,
     volumes.get(plan.teamClaude.volume) === true, check);
   if ("reason" in accountPreflight) return { reason: accountPreflight.reason };
-  return { plan, adding, existingContainers, ...accountPreflight };
+  return { plan, starting, existingContainers, ...accountPreflight };
 }
 
 /** Pulls each absent pin this run may start a container from. With Claude, the account preflight decides which digests to verify. */
@@ -1301,7 +1311,7 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
     if ("reason" in compared) return unavailable;
     if (compared.onlyLegacyRestart) return { state: "absent" };
     if (compared.differences.length > 0) return { state: "conflicting", reason: "Gateway container settings differ." };
-    if (!observed.running || observed.settings.restarting) return { state: "absent" };
+    if (!observed.running || observed.settings.restarting || inputs.record.modelGateway?.unfinished?.includes(inputs.balancer)) return { state: "absent" };
     if (inputs.balancer === "gemini") return await inspectGeminiPool(inputs, adapter, container.name);
     return await inspectGatewayAccounts(inputs, adapter, plan, observed.settings.id);
   } catch { inputs.signal.throwIfAborted(); return unavailable; }
@@ -1417,8 +1427,8 @@ async function containerCarriesLabel(adapter: ModelGatewayDockerAdapter, id: str
   return !("reason" in result) && result.stdout.trim() === `${id} ${value}`;
 }
 
-type InspectedPlan = Readonly<{ plan: ModelGatewayPlan; adding: readonly ModelBalancerId[]; existingContainers: ReadonlyMap<string, ExistingContainer> }>;
-type ContainerInputs = Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "record">;
+type InspectedPlan = Pick<ModelGatewayInstallPreflight, "plan" | "starting" | "existingContainers">;
+type ContainerInputs = Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "everyKind" | "record">;
 
 async function inspectPlannedContainers(inputs: ContainerInputs, plan: ModelGatewayPlan): Promise<InspectedPlan | Readonly<{ reason: string }>> {
   const existingContainers = new Map<string, ExistingContainer>();
@@ -1431,32 +1441,35 @@ async function inspectPlannedContainers(inputs: ContainerInputs, plan: ModelGate
       upsertResource(inputs.record, containerRecord(container, false, inspected.id), plan.publicCaPath);
     }
   }
-  const { balancers, adding } = balancersToProvision(inputs.record, plan, existingContainers);
+  const { balancers, starting } = balancersToProvision(inputs, plan, existingContainers);
   if (balancers.includes("claude")) {
     const helper = await inspectPlannedContainer(inputs, plan.teamClaudeLogin);
     if ("reason" in helper) return helper;
     existingContainers.set(plan.teamClaudeLogin.name, helper);
   }
-  return { plan: { ...plan, balancers }, adding, existingContainers };
+  return { plan: { ...plan, balancers }, starting, existingContainers };
 }
 
 /**
  * While a kind is missing or its setup is unfinished, a run leaves alone every other kind that is recorded and running.
- * `adding` names the missing ones. The saved list of selected kinds cannot decide this: it is written early.
+ * The saved list of selected kinds cannot decide this: it is written early.
  */
-function balancersToProvision(record: InstallRecord, plan: ModelGatewayPlan, existingContainers: ReadonlyMap<string, ExistingContainer>): Pick<InspectedPlan, "adding"> & Pick<ModelGatewayPlan, "balancers"> {
+function balancersToProvision({ record, everyKind }: ContainerInputs, plan: ModelGatewayPlan, existingContainers: ReadonlyMap<string, ExistingContainer>): Pick<InspectedPlan, "starting"> & Pick<ModelGatewayPlan, "balancers"> {
   const unfinished = plan.balancers.filter((kind) => record.modelGateway?.unfinished?.includes(kind));
-  const servers = selectedContainers(plan).map((container) => ({ kind: BALANCER_OF[container.kind], live: existingContainers.get(container.name),
-    recorded: findResource(record, "container", container.name) !== undefined }));
-  const adding = servers.filter(({ live, recorded }) => !recorded || !live?.exists).map(({ kind }) => kind);
-  if (adding.length === 0 && unfinished.length === 0) return { balancers: plan.balancers, adding };
-  const leftAlone = servers.filter(({ kind, live, recorded }) => !unfinished.includes(kind) && recorded && live?.exists && live.running && !live.restarting).map(({ kind }) => kind);
-  return { balancers: plan.balancers.filter((kind) => !leftAlone.includes(kind)), adding };
+  const servers = selectedContainers(plan).map((container) => {
+    const live = existingContainers.get(container.name);
+    const installed = findResource(record, "container", container.name) !== undefined && live?.exists === true;
+    return { kind: BALANCER_OF[container.kind], installed, running: installed && live.running && !live.restarting };
+  });
+  const starting = servers.filter(({ running }) => !running).map(({ kind }) => kind);
+  if (everyKind || unfinished.length === 0 && servers.every(({ installed }) => installed)) return { balancers: plan.balancers, starting };
+  // A member's retry command is this install, so an owed Codex sign-in has no other way to finish.
+  const needed = [...starting, ...unfinished, ...(record.member !== undefined && codexSignInOwed(record) ? ["codex"] : [])];
+  return { balancers: plan.balancers.filter((kind) => needed.includes(kind)), starting };
 }
 
-/** Read after a run that succeeded: it confirmed the Codex sign-in unless it left codex-lb alone. */
 function codexSignInOwed({ modelGateway }: InstallRecord): boolean {
-  return modelGateway?.balancers?.includes("codex") === true && modelGateway.codexOnboarding === undefined;
+  return modelGateway !== undefined && (modelGateway.balancers ?? DEFAULT_MODEL_BALANCER_IDS).includes("codex") && modelGateway.codexOnboarding === undefined;
 }
 
 async function inspectPlannedContainer(inputs: ContainerInputs, container: ContainerPlan): Promise<ExistingContainer | Readonly<{ reason: string }>> {
@@ -1507,7 +1520,8 @@ async function ensureGatewayVolumes(inputs: ModelGatewayResourceInputs, plan: Mo
 async function ensureGatewayVolume(inputs: ModelGatewayResourceInputs, name: string, publicCaPath: string, requireOwned: boolean): Promise<string | undefined> {
   const volume = await inspectVolume(inputs.adapter, name);
   if ("reason" in volume) return volume.reason;
-  let created = findResource(inputs.record, "volume", name)?.created ?? false;
+  const recorded = findResource(inputs.record, "volume", name);
+  let created = recorded?.created ?? false;
   if (!volume.exists) {
     const result = await runDiscardingOutput(inputs.adapter, ["volume", "create", name, "--label", CAIRN_CREATED_LABEL]);
     if (result !== undefined) return `Docker could not create named volume ${name}.`;
@@ -1515,7 +1529,8 @@ async function ensureGatewayVolume(inputs: ModelGatewayResourceInputs, name: str
     created = true;
   } else {
     if (requireOwned && !await volumeCarriesLabel(inputs.adapter, name)) return "CLIProxyAPI volume is not Cairn-owned.";
-    created ||= requireOwned || await volumeCarriesLabel(inputs.adapter, name);
+    // The label only says who made the volume; the record also knows when its data became an owner's.
+    created ||= requireOwned || recorded === undefined && await volumeCarriesLabel(inputs.adapter, name);
     if (inputs.receipt !== undefined) await recordInstallWrite(inputs.receipt, { kind: "docker", object: "volume", name }, created ? "created" : "pre-existing");
   }
   upsertResource(inputs.record, { kind: "volume", name, created }, publicCaPath);

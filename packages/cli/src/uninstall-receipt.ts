@@ -19,7 +19,7 @@ import { contains, directoryNames, entryAt, qualifyPath } from "./uninstall-file
 import { removeLineInPlace, withoutLastCopy } from "./uninstall-lines.ts";
 import { applyState, planState, removalGuard, type RetainedOwnership, type KeptPath, type StatePlan } from "./uninstall-state.ts";
 import { planTrust, previewTrust, undoTrust, type TrustUndo } from "./uninstall-trust.ts";
-import type { ModelGatewayContainerRecord } from "./model-gateway-record.ts";
+import type { ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { dockerServerUnreachable, leftoverDockerLine } from "./uninstall-docker.ts";
 import { WSL_HOLDER_TASK } from "./setup-readiness-runtime.ts";
@@ -53,8 +53,8 @@ export type ReplayBase = Readonly<{
   protectedRoots: readonly string[]; retained?: RetainedOwnership | undefined; kept: readonly KeptPath[]; planned: readonly string[]; roots: readonly string[];
   deletedKeyIds: readonly number[]; corpusRemote: string | undefined; host: boolean;
   retainedDeployKeyIds?: readonly number[] | undefined;
-  /** The install record's containers. Its owner and ID outrank the receipt and the label, which a copied container carries too. */
-  recordedContainers?: readonly ModelGatewayContainerRecord[];
+  /** The install record's containers and volumes. Its owner and ID outrank the receipt and the label, which a copied container carries too. */
+  recordedDocker?: readonly ModelGatewayResourceRecord[];
   /** The known_hosts line today's uninstall removes from its own record, which the replay leaves to it. */
   knownHostsLine: Readonly<{ path: string; line: string }> | undefined;
   /** Services the install record lists, which today's uninstall removes; `bootstrapRoot` holds the Path entries it removes. */
@@ -143,18 +143,18 @@ async function planDocker(entries: readonly ReceiptEntry[], base: ReplayBase, co
   const docker: (Entry<"docker"> & Readonly<{ target: string }>)[] = [];
   const reported = new Set(context.reportedDockerLeftovers);
   // Named by the balancer removal, which reads the same record.
-  const keptVolumes = new Set(base.recordedContainers?.flatMap(({ created: byCairn, volume }) => byCairn ? [] : [volume]));
+  const keptVolumes = new Set(base.recordedDocker?.flatMap((resource) => resource.kind === "container" && !resource.created ? [resource.volume] : []));
   const planned = created<Entry<"docker">>(entries, ["docker"]);
   // A container left here also keeps its volume, so containers go first.
   for (const entry of [...planned.filter(({ object }) => object === "container"), ...planned.filter(({ object }) => object !== "container")]) {
     if (entry.object === "volume" && keptVolumes.has(entry.name)) continue;
-    const recorded = entry.object === "container" ? base.recordedContainers?.find(({ name }) => name === entry.name) : undefined;
+    const recorded = base.recordedDocker?.find(({ kind, name }) => kind === entry.object && name === entry.name);
     const leftover = leftoverDockerLine(entry.object, entry.name);
     if (reported.has(leftover)) continue;
-    if (recorded?.created === false) { named.push(`Left Docker container ${entry.name}: Cairn did not create it.`); continue; }
+    if (recorded?.created === false) { named.push(`Left Docker ${entry.object} ${entry.name}: Cairn did not create it.`); continue; }
     if (entry.object === "image" && entry.id === undefined) { named.push(`Kept image ${entry.name}: the install receipt has no ID for it; remove it with: docker image rm ${entry.name}`); continue; }
     const { found, target } = await dockerOwnership(context.docker, entry);
-    if ((found === "cairn" || found === "theirs") && recorded?.containerId !== undefined && target !== recorded.containerId) {
+    if ((found === "cairn" || found === "theirs") && recorded?.kind === "container" && recorded.containerId !== undefined && target !== recorded.containerId) {
       // The balancer removal compares the ID as well and names this container.
       keptVolumes.add(recorded.volume);
     } else if (found === "cairn") docker.push({ ...entry, target });

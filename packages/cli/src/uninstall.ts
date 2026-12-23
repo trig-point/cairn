@@ -119,7 +119,7 @@ async function printPreview(plan: UninstallPlan, context: UninstallContext, repl
   (await previewHerdrSockets(plan.herdrSockets ?? [])).forEach(print);
   previewMcp(plan.mcp).forEach(print);
   previewHerdrSigning(plan.herdrSigning).forEach(print);
-  previewGateway(plan.gateway).forEach(print);
+  (await previewGateway(plan.gateway, context.docker)).forEach(print);
   previewBootstrap(plan.bootstrap).forEach(print);
   previewKnownHosts(plan.knownHosts).forEach(print);
   const recorded = [...plan.producerKeys.map((link) => link.path), ...removablePaths(plan)];
@@ -435,7 +435,7 @@ async function replayBase(plan: UninstallPlan, context: UninstallContext): Promi
     roots: replayRoots(plan.paths.home, plan.paths.configHome, plan.paths.stateHome, bootstrapRoot(context.environment, context.platform)),
     deletedKeyIds: plan.deployKeys.map((key) => key.id), retainedDeployKeyIds: plan.retainedDeployKeyIds, corpusRemote: plan.corpusRemote,
     host: plan.record.member === undefined, knownHostsLine: plan.knownHosts === undefined ? undefined : { path: plan.knownHosts.path, line: plan.knownHosts.line },
-    recordedContainers: (plan.gateway?.resources ?? []).filter((resource) => resource.kind === "container"),
+    recordedDocker: plan.gateway?.resources ?? [],
     knownServices: [...Object.keys(plan.record.services), ...plan.record.corpusSyncService === undefined ? [] : [serviceName(plan.record.corpusSyncService.target)]],
     bootstrapRoot: bootstrapRoot(context.environment, context.platform),
     launchers: bootstrap === undefined ? undefined : { folder: bootstrap.bin, owned: await ownedLaunchers(bootstrap.tools, context.platform) } };

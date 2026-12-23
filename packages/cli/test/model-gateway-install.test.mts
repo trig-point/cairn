@@ -2092,6 +2092,8 @@ const gatewayInspectionCases: readonly [string, "claude" | "codex", (adapter: Fa
   ["missing Codex account", "codex", (adapter) => { adapter.codexPresence = { exitCode: 0, stdout: "0\n" }; }, "absent"],
   ["unconfigured dashboard", "codex", (adapter) => { adapter.sessionState = { bootstrapRequired: true, localPasswordConfigured: false }; }, "absent"],
   ["configured Codex", "codex", () => undefined, "done-and-ours"],
+  ["configured Codex whose setup is unfinished", "codex", (_adapter, record) => { record.modelGateway = { ...record.modelGateway!, unfinished: ["codex"] }; }, "absent"],
+  ["changed identity while setup is unfinished", "codex", (adapter, record) => { record.modelGateway = { ...record.modelGateway!, unfinished: ["codex"] }; adapter.containers.get("codex-lb")!.containerId = "f".repeat(64); }, "conflicting"],
 ];
 
 void test("gateway readiness resumes login after interruption before the owned container exports its CA", async () => withTemporaryDirectory(async (directory) => {
@@ -2104,7 +2106,7 @@ void test("gateway readiness resumes login after interruption before the owned c
       await writeInstallRecord(paths.recordPath, record);
       if (record.modelGateway?.resources.some((resource) => resource.kind === "container" && resource.name === "teamclaude")) throw new Error("interrupted before CA export");
     } }), /interrupted before CA export/u);
-  const inspect = () => inspectGatewayBalancer({ adapter, stateDirectory: paths.cairnState, record, balancer: "claude", signal: new AbortController().signal });
+  const inspect = async () => inspectGatewayBalancer({ adapter, stateDirectory: paths.cairnState, record: await readInstallRecord(paths.recordPath, []), balancer: "claude", signal: new AbortController().signal });
   await assert.rejects(readFile(record.modelGateway!.publicCaPath, "utf8"), { code: "ENOENT" });
   assert.equal(adapter.containers.get("teamclaude")?.running, true);
   assert.equal((await inspect()).state, "absent");
@@ -2683,14 +2685,17 @@ for (const interrupted of ["", "after a failed add", "after CLIProxyAPI started 
     const questions: string[] = [];
     const ask = (question: string) => () => { questions.push(question); return Promise.resolve(true); };
     const output: string[] = [];
+    const recordPath = join(directory, "install-record.json");
+    await writeInstallRecord(recordPath, record);
     let saved: InstallRecord | undefined;
-    const run = (used: ModelGatewayDockerAdapter = adapter) => installModelGatewayProduction({ adapter: used, record, codexGatewayImage: OWN_CODEX_IMAGE, balancers: ["claude", "codex", "gemini"],
+    // Each run starts from the record on disk, as a later process does.
+    const run = async (used: ModelGatewayDockerAdapter = adapter) => { const current = await readInstallRecord(recordPath, []); const problem = await installModelGatewayProduction({ adapter: used, record: current, codexGatewayImage: OWN_CODEX_IMAGE, balancers: ["claude", "codex", "gemini"],
       platform: "darwin", stateDirectory: directory, rerunCommand: "unused", clock: new SteppedAdmissionClock(), stdoutIsTerminal: true,
-      persist: () => { saved = structuredClone(record); return Promise.resolve(); }, print: (line) => { output.push(line); },
+      persist: () => writeInstallRecord(recordPath, current), print: (line) => { output.push(line); },
       confirmTeamClaudeLogin: ask("TeamClaude"), confirmTeamClaudeCompany: ask("company"), confirmCodexLogin: ask("codex-lb"),
       confirmExistingCodexLogin: ask("codex-lb"), loginPrompt: (question) => { questions.push(question); return Promise.resolve("yes"); },
       dashboardSessionTransport: (url) => { questions.push(url.href); return Promise.resolve(docker.sessionState); },
-      dashboardBrowser: recordingBrowser(questions, true) });
+      dashboardBrowser: recordingBrowser(questions, true) }); saved = await readInstallRecord(recordPath, []); return problem; };
     if (interrupted !== "") {
       state.interrupt = interrupted === "after a failed add";
       state.malformed = interrupted === "after CLIProxyAPI started and then failed";
@@ -2758,6 +2763,66 @@ void test("an add beside a codex-lb whose sign-in is owed names it instead of re
     rerunCommand: "unused", clock: new SteppedAdmissionClock(), persist: async () => {}, print: (line) => { output.push(line); } }), undefined);
   assert.equal(output.at(-1), "codex-lb sign-in is not confirmed. Finish it with: cairn model-gateway login");
   assert.equal(output.includes("Gateway sign-in complete."), false);
+}));
+
+void test("an add that fails after starting a stopped TeamClaude goes on with it on the retry", async () => withTemporaryDirectory(async (directory) => {
+  const { adapter, docker, record } = ownedGateway(directory);
+  docker.containers.get("teamclaude")!.running = false;
+  docker.caFileExists = true;
+  const helper = fakeContainerId("teamclaude-login");
+  const keepingHelper = Object.create(adapter, { run: { value: (...args: Parameters<ModelGatewayDockerAdapter["run"]>) =>
+    args[0][1] === "rm" && args[0].at(-1) === helper ? Promise.resolve({ exitCode: 1, stdout: "" }) : adapter.run(...args) } }) as ModelGatewayDockerAdapter;
+  const run = (used: ModelGatewayDockerAdapter) => installModelGatewayProduction({ adapter: used, record, codexGatewayImage: OWN_CODEX_IMAGE, balancers: ["claude", "codex", "gemini"],
+    platform: "darwin", stateDirectory: directory, rerunCommand: "unused", clock: new SteppedAdmissionClock(), persist: async () => {}, print: () => {}, confirmTeamClaudeCompany: () => Promise.resolve(false) });
+  assert.equal(await run(keepingHelper), "Docker could not remove TeamClaude login container teamclaude-login.");
+  assert.equal(docker.containers.get("teamclaude")?.running, true);
+  assert.equal(await run(adapter), undefined);
+  assert.equal(docker.containers.has("teamclaude-login"), false, "the retry left TeamClaude's setup unfinished");
+  assert.equal(record.modelGateway?.unfinished, undefined);
+}));
+
+for (const how of ["the sign-in command", "a member's install"] as const) {
+  void test(`${how} finishes an owed Codex sign-in although Gemini keeps failing`, async () => withTemporaryDirectory(async (directory) => {
+    const environment = { HOME: directory, XDG_CONFIG_HOME: join(directory, "config"), XDG_STATE_HOME: join(directory, "state") };
+    const paths = resolveHostInstallPaths(environment, "host");
+    const { adapter, docker, state, record } = ownedGateway(paths.cairnState);
+    docker.caFileExists = true;
+    record.modelGateway = { ...record.modelGateway!, balancers: ["claude", "codex", "gemini"], unfinished: ["gemini"] };
+    delete (record.modelGateway as { codexOnboarding?: unknown }).codexOnboarding;
+    await writeInstallRecord(paths.recordPath, record);
+    await mkdir(dirname(paths.configPath), { recursive: true });
+    const config = buildInstallConfig({ role: "member", nodeId: "host", uplinkUrl: "wss://localhost/connector", environment });
+    await writeFile(paths.configPath, JSON.stringify({ ...config, connector: { ...config.connector, codexGatewayImage: OWN_CODEX_IMAGE } }));
+    const output: string[] = [];
+    const session = { print: (line: string) => { output.push(line); }, stdoutIsTerminal: true, loginPrompt: (question: string) => Promise.resolve(question.startsWith("Finished codex-lb") ? "yes" : "no"),
+      dashboardBrowser: recordingBrowser([], true), dashboardSessionTransport: () => Promise.resolve({ bootstrapRequired: false, localPasswordConfigured: true }) };
+    const saved = async () => (await readInstallRecord(paths.recordPath, [])).modelGateway;
+    const run = async () => {
+      if (how === "the sign-in command") return await runModelGatewayLoginCommand(["login"], { ...session, adapter, environment, platform: "darwin" }) === 0;
+      const current = { ...await readInstallRecord(paths.recordPath, []), member: { nodeId: "member-node" } } as InstallRecord;
+      return await installModelGatewayProduction({ ...session, adapter, record: current, codexGatewayImage: OWN_CODEX_IMAGE, platform: "darwin", stateDirectory: paths.cairnState,
+        rerunCommand: "unused", clock: new SteppedAdmissionClock(), persist: () => writeInstallRecord(paths.recordPath, { ...current, member: undefined } as unknown as InstallRecord) }) === undefined;
+    };
+    state.interrupt = true;
+    assert.equal(await run(), false);
+    assert.deepEqual((await saved())?.codexOnboarding, { confirmed: true, containerId: fakeContainerId("codex-lb", 2) }, output.join("\n"));
+    assert.deepEqual((await saved())?.unfinished, ["gemini"]);
+    state.interrupt = false;
+    assert.equal(await run(), true, output.join("\n"));
+    assert.equal((await saved())?.unfinished, undefined);
+    assert.equal(output.at(-1), "Gateway sign-in complete.");
+  }));
+}
+
+void test("a failed create in place of an owner's container leaves the volume recorded as the owner's", async () => withTemporaryDirectory(async (directory) => {
+  const { adapter, docker, record } = ownedGateway(directory);
+  docker.containers.delete("codex-lb");
+  docker.volumeLabels.set("codex-lb-data", CAIRN_CREATED_LABEL);
+  const failing = Object.create(adapter, { run: { value: (...args: Parameters<ModelGatewayDockerAdapter["run"]>) =>
+    args[0][0] === "run" ? Promise.resolve({ exitCode: 1, stdout: "" }) : adapter.run(...args) } }) as ModelGatewayDockerAdapter;
+  assert.match(await installModelGatewayProduction({ adapter: failing, record, balancers: ["codex"], platform: "darwin", stateDirectory: directory,
+    rerunCommand: "unused", clock: new SteppedAdmissionClock(), persist: async () => {}, print: () => {} }) ?? "", /could not create container/u);
+  assert.deepEqual(record.modelGateway?.resources.filter((entry) => entry.name.startsWith("codex-lb")), [{ kind: "volume", name: "codex-lb-data", created: false }]);
 }));
 
 void test("a container Cairn makes in place of the owner's stays Cairn's when Docker's create reply is lost", async () => withTemporaryDirectory(async (directory) => {
@@ -2912,6 +2977,11 @@ void test("setup's check reads the Gemini container itself", async () => withTem
   assert.deepEqual(await inspect(), { state: "absent" });
   assert.deepEqual(lines, ["CLIProxyAPI management helper failed."]);
   state.readsFailFrom = Infinity;
+  const recordPath = join(directory, "install-record.json");
+  const finished = await saved();
+  await writeInstallRecord(recordPath, { ...finished, modelGateway: { ...finished.modelGateway!, unfinished: ["gemini"] } });
+  assert.deepEqual(await inspect(), { state: "absent" });
+  await writeInstallRecord(recordPath, finished);
   docker.containers.get("cliproxyapi")!.running = false;
   assert.deepEqual(await inspect(), { state: "absent" });
 }));

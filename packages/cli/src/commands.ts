@@ -89,7 +89,7 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
     const writeOperations = context.writeOperations ?? (context.platform === "win32" ? createWindowsConfigWriteOperations() : undefined);
     const problem = await installModelGateway({
       progress, adapter: context.adapter, stateDirectory: paths.cairnState,
-      codexGatewayImage: configuredCodexGatewayImage(context.environment),
+      codexGatewayImage: configuredCodexGatewayImage(context.environment), everyKind: true,
       ...(context.signal === undefined ? {} : { signal: context.signal }),
       rerunCommand: "cairn model-gateway login", platform: context.platform, record, receipt: receiptSite(context.environment, context.platform, "model-gateway"),
       persist: () => writeInstallRecord(paths.recordPath, record, writeOperations),
