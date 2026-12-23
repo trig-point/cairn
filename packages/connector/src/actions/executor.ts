@@ -3649,7 +3649,7 @@ export class ActionExecutor {
   private async agyHasEnded(entry: PendingAction, paneId: string): Promise<boolean> {
     const info = asOptionalRecord((await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId },
       "pane_process_info", undefined, { readOnly: true })).process_info);
-    if (!isShellAlone(info) || this.processTable === undefined) return false;
+    if (foregroundShellVerdict(info) !== "qualified" || this.processTable === undefined) return false;
     const table = await this.readTable(entry, this.processTable);
     return table.kind === "ok" && table.rows.some(row => row.pid === info?.shell_pid)
       && !table.rows.some(row => row.parentPid === info?.shell_pid && (row.kind !== "valid" || programName(row.basename) === "agy"));
