@@ -238,7 +238,7 @@ function unobserved(
   return { status: "unobserved", reason, diagnostic };
 }
 
-export const REUSED_PARENT_MARGIN_MS = 5 * 60_000;
+const REUSED_PARENT_MARGIN_MS = 5 * 60_000;
 
 /** Herdr lists a Windows shell alone while its command runs, so only the table shows the command. */
 export function windowsShellState(read: ProcessTableRead, shellPid: number):

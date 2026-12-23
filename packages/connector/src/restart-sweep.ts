@@ -258,19 +258,27 @@ export class RestartSweep {
     }
     const assessed = await this.assess(record, records, lists);
     if (assessed.kind === "reason") return entry(assessed.reason, assessed.paneId);
-    const { paneId, terminalId } = assessed.pane;
+    return await this.startWhenEmpty(record, assessed.pane, attempt, epoch);
+  }
+
+  /** The last conditions, with the process read behind the ones that cost nothing. */
+  private async startWhenEmpty(record: AgentIdentityRecord, pane: ListedPane, attempt: Attempt | undefined,
+    epoch: number): Promise<RestartEntry | undefined> {
+    const { cairnAgentId } = record;
+    const { paneId, terminalId } = pane;
+    const entry = (reason: RestartReason): RestartEntry => ({ cairnAgentId, paneId, reason });
     const paused = attempt?.phase === "paused" && this.options.now() < attempt.until;
-    if (paused || !this.options.ready() || this.inFlight >= STARTS_AT_ONCE) return entry("waiting", paneId);
+    if (paused || !this.options.ready() || this.inFlight >= STARTS_AT_ONCE) return entry("waiting");
     const shell = await this.shellState(paneId);
     // A new connection during any read above: these lists no longer describe anything.
     if (epoch !== this.epoch) return undefined;
     if (shell !== "empty") {
       if (shell === "not proved empty") this.attempts.set(cairnAgentId, this.pause(cairnAgentId, terminalId));
-      return entry("waiting", paneId);
+      return entry("waiting");
     }
     this.attempts.set(cairnAgentId, { terminalId, phase: "starting" });
     this.inFlight += 1;
-    const started: Promise<void> = this.start(record, assessed.pane)
+    const started: Promise<void> = this.start(record, pane)
       .catch((error: unknown) => this.options.log("restart sweep: start failed", error))
       .finally(() => {
         this.inFlight -= 1;
@@ -278,7 +286,7 @@ export class RestartSweep {
         this.run();
       });
     this.starts.add(started);
-    return entry("restarting", paneId);
+    return entry("restarting");
   }
 
   /** An entry left from before the restart can list the session, so the process has to name it too. */
