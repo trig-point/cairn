@@ -161,7 +161,9 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
 - [ ] 6.34 `cairn director` refuses a session whose pane is not its own, by the same rule (CAI-6719)
   Tests: a session on a shared process is refused and nothing is sent; a Codex session that Cairn started is accepted.
 - [ ] 6.35 OPS (no PR): on the operator's Windows host, the installed Cairn accepts the director and refuses a Claude background session (CAI-6720)
-  The first tool that cannot be undone waits for it.
+  The first tool that cannot be undone waits for it and for 6.36.
+- [ ] 6.36 A session moved to another workspace is refused once another pane has its old pane ID (CAI-6734)
+  Herdr gives a moved pane a new ID, and the session keeps sending the old one. After a live Herdr update that ID can belong to another pane, and the moved session would count as the agent there. It applies to Claude and Codex. Needs an approach review. Tests: the moved session is refused by name and nothing is sent; a session that never moved is accepted after the same update.
   6.11 to 6.21, 6.24 and 6.27 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
@@ -282,6 +284,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.33", "ticket": "CAI-6718", "noPr": null, "dependsOn": ["6.31"], "complexity": "judgment", "gate": "none" },
     { "task": "6.34", "ticket": "CAI-6719", "noPr": null, "dependsOn": ["6.32", "6.33"], "complexity": "judgment", "gate": "none" },
     { "task": "6.35", "ticket": "CAI-6720", "noPr": "OPS", "dependsOn": ["6.33"], "complexity": "standard", "gate": "none" },
+    { "task": "6.36", "ticket": "CAI-6734", "noPr": null, "dependsOn": ["6.34"], "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
