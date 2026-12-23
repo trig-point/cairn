@@ -11,7 +11,7 @@ import { writeInstallJson, type InstallPlatform, type InstallStage } from "../pa
 import { publishNtfy } from "../packages/notify/src/delivery.ts";
 import type { NotificationPublish } from "../packages/notify/src/event.ts";
 import { RELEASE_DOWNLOADS, bootstrapKeys, publicKeys } from "../scripts/archive-names.mts";
-import { downloadInstallJson, findInstallRun, findSlotBuild, installResult, listInstallArtifacts, readInstallEvidence, readPublisherListing, buildRepository, runRepository, sha, stageName, workflow, type Evidence, type Result, type Run } from "./install-watch-evidence.mts";
+import { downloadInstallJson, findInstallRun, findSlotBuild, findSlotBuilds, installResult, listInstallArtifacts, readInstallEvidence, readPublisherListing, buildRepository, runRepository, sha, stageName, workflow, type Evidence, type Result, type Run } from "./install-watch-evidence.mts";
 import { confirmedAbsent, outside, record, unknownRead } from "./outside-read.mts";
 
 const platforms: readonly InstallPlatform[] = ["macos", "windows"];
@@ -20,6 +20,8 @@ const easternDate = new Intl.DateTimeFormat("en-CA", eastern);
 const easternHour = new Intl.DateTimeFormat("en-US", { ...eastern, hour: "numeric", hourCycle: "h23" });
 const minute = 60_000;
 const timeouts = { publication: 30, dispatch: 40, run: 45, resultHour: 5 };
+/** How many of main's newest commits, the newest included, a night may look through for a published build. */
+export const newestBuildsLimit = 20;
 
 const causes = ["BUILD_UNPUBLISHED", "RUN_MISSING", "RESULT_MISSING", "RESULT_INVALID", "EVIDENCE_UNAVAILABLE", "SLOT_PIN_MISSING"] as const;
 const dispatchRefused = "DISPATCH_REFUSED";
@@ -29,12 +31,16 @@ type Alert = "queued" | "not sent" | "delivered";
 type Final = Outcome & { alert?: Alert; cause?: Cause };
 type Slot = {
   date: string; build?: string; published: boolean; run?: Run;
+  /** Main's newest commit, when `build` is an older one because that commit had no published build. */
+  newestWithoutBuild?: string;
   dispatchIntent?: true; dispatchRefusal?: number; results: Partial<Record<InstallPlatform, Final>>;
 };
 
 export type Watcher = {
   head: (start: number) => Promise<string>;
-  published: (build: string, deadline: number) => Promise<boolean>;
+  /** "pending" while a publisher may still deliver the build, false when none will. */
+  published: (build: string, deadline: number) => Promise<boolean | "pending">;
+  earlier: (build: string, start: number) => Promise<string[]>;
   findRun: (date: string, deadline: number) => Promise<Run | typeof confirmedAbsent>;
   dispatch: (date: string, build: string, budget: number) => Promise<number | undefined>;
   readRun: (run: Run) => Promise<(platform: InstallPlatform, build: string, deadline: number, expired: boolean) => Promise<Evidence>>;
@@ -83,7 +89,8 @@ async function readSlot(path: string, date: string): Promise<Slot | typeof confi
   const info = metadata.value;
   if (!info.isFile() || !await privateMode(path, "file", info.mode) || info.size > 4096) throw new Error("SLOT_STATE_INVALID");
   const slot: unknown = JSON.parse(await readFile(path, "utf8"));
-  if (!record(slot) || !keysWithin(slot, "date build published run dispatchIntent dispatchRefusal results") || slot.date !== date
+  if (!record(slot) || !keysWithin(slot, "date build published run dispatchIntent dispatchRefusal results newestWithoutBuild") || slot.date !== date
+    || (slot.newestWithoutBuild !== undefined && (!sha(slot.newestWithoutBuild) || slot.published !== true))
     || typeof slot.published !== "boolean" || !record(slot.results) || !keysWithin(slot.results, "macos windows") || !Object.values(slot.results).every(validFinal)
     || (slot.dispatchIntent !== undefined && slot.dispatchIntent !== true) || (slot.dispatchRefusal !== undefined && !refused(slot.dispatchRefusal)))
     throw new Error("SLOT_STATE_INVALID");
@@ -179,14 +186,27 @@ async function recordInstallSlot(directory: string, date: string, io: Watcher, c
   };
   const intent = join(directory, `${date}.intent`);
   return followSlot({ slot, build: slot.build, io, clock, publication, dispatch: start + timeouts.dispatch * minute,
-    run: start + timeouts.run * minute, result: easternInstant(date, timeouts.resultHour), save, finish, intent, history });
+    run: start + timeouts.run * minute, start, result: easternInstant(date, timeouts.resultHour), save, finish, intent, history });
 }
 
-type Tick = { slot: Slot; build: string; io: Watcher; clock: () => number; publication: number; dispatch: number; run: number; result: number;
+type Tick = { slot: Slot; build: string; io: Watcher; clock: () => number; publication: number; dispatch: number; run: number; start: number; result: number;
   save: () => Promise<void>; finish: (outcome: Final) => Promise<Slot>; intent: string; history: SlotHistory };
 
+async function newestPublished({ io, start, publication }: Tick, newest: string): Promise<{ build?: string; unread: boolean }> {
+  const listed = await outside(() => io.earlier(newest, start));
+  if (listed.kind !== "found") return { unread: true };
+  let unread = false;
+  for (const build of listed.value) {
+    const state = await outside(() => io.published(build, publication));
+    if (state.kind === "unknown") unread = true;
+    else if (state.kind === "found" && state.value === true) return { build, unread };
+  }
+  return { unread };
+}
+
 async function followSlot(tick: Tick): Promise<Slot> {
-  const { slot, build, io, clock, publication, save, finish } = tick;
+  const { slot, io, clock, publication, save, finish } = tick;
+  let { build } = tick;
   if (!slot.published) {
     io.step?.("Check build publication");
     const due = clock() >= publication;
@@ -194,12 +214,19 @@ async function followSlot(tick: Tick): Promise<Slot> {
       const value = await io.published(build, publication);
       return value === false ? confirmedAbsent : value;
     });
-    if (published.kind !== "found") return due
-      ? finish(final({ outcome: "not tested" }, published.kind === "unknown" ? "EVIDENCE_UNAVAILABLE" : "BUILD_UNPUBLISHED")) : slot;
+    if (published.kind !== "found" || published.value !== true) {
+      // A publisher still at work, or an unreadable one, keeps the newest commit until the deadline.
+      if (!due && published.kind !== "absent") return slot;
+      const older = await newestPublished(tick, build);
+      if (!older.build) return due
+        ? finish(final({ outcome: "not tested" }, published.kind === "unknown" || older.unread ? "EVIDENCE_UNAVAILABLE" : "BUILD_UNPUBLISHED")) : slot;
+      slot.newestWithoutBuild = build;
+      slot.build = build = older.build;
+    }
     slot.published = true;
     await save();
   }
-  return slot.run ? reconcile(tick, slot.run) : adoptRun(tick);
+  return slot.run ? reconcile({ ...tick, build }, slot.run) : adoptRun({ ...tick, build });
 }
 
 async function adoptRun(tick: Tick, mayDispatch = true): Promise<Slot> {
@@ -286,7 +313,8 @@ const failureReasons = new Map([
 ]);
 
 function alertMessage(slot: Slot, result: Final): string {
-  if (result.outcome === "passed") return "Install check recovered";
+  const older = slot.newestWithoutBuild ? ", newest main has no build" : "";
+  if (result.outcome === "passed") return `Install check recovered${older}`;
   const stage = !result.stage ? (slot.run ? "before the first stage" : "before the run")
     : result.stage === "before the first stage" ? result.stage : `at ${result.stage}`;
   const reason = result.errorCode === dispatchRefused ? "dispatch refused"
@@ -294,7 +322,7 @@ function alertMessage(slot: Slot, result: Final): string {
     : result.outcome === "failed" ? failureReasons.get(result.errorCode ?? "") ?? "see the run"
     : "check" in result && result.check ? `${result.check} proof missing` : "stage proof missing";
   const outcome = result.outcome === "failed" ? "Failed" : result.outcome === "missing" ? "Missing" : "Not tested";
-  return `${outcome} ${stage} (${reason})`;
+  return `${outcome} ${stage} (${reason})${older}`;
 }
 
 function installAlert(slot: Slot, platform: InstallPlatform, result: Final): NotificationPublish {
@@ -369,6 +397,11 @@ export function github(args: string[], timeout = 30_000): Promise<string> {
   finally { process.stderr.write = stderr; }
 }
 
+export function buildPublication(missing: string, publisher: Awaited<ReturnType<typeof publisherState>>): boolean | "pending" {
+  if (publisher === "verified" && !missing) return true;
+  return publisher !== "unavailable" && "pending";
+}
+
 /**
  * The first build file `downloads` does not serve yet, or "" when all are served. Only a release download may redirect,
  * once, to a GitHub asset host; any other status or redirect throws. The downloads host gets a nonce past cached 404s.
@@ -396,8 +429,12 @@ const githubWatcher = (downloads: string, token: string, step: Watcher["step"]):
     const until = Date.now() + 15_000, signal = AbortSignal.timeout(15_000);
     const keys = [...Object.values(publicKeys(build)), ...Object.values(bootstrapKeys(build))];
     const missing = await unpublishedBuildFile(downloads, keys, signal, String(Date.now()));
-    return !missing && await publisherState(build, { repository: buildRepository, apiUrl: GITHUB_API_ORIGIN, token, downloads }, signal, fetch,
-      url => readPublisherListing(args => api(args, Math.max(1, until - Date.now())), url, deadline)) === "verified";
+    return buildPublication(missing, await publisherState(build, { repository: buildRepository, apiUrl: GITHUB_API_ORIGIN, token, downloads }, signal, fetch,
+      url => readPublisherListing(args => api(args, Math.max(1, until - Date.now())), url, deadline)));
+  },
+  earlier: async (build, start) => {
+    const builds = await findSlotBuilds(api, start, newestBuildsLimit);
+    return builds.slice(builds.indexOf(build) + 1);
   },
   dispatch: async (date, build, budget) => {
     try {

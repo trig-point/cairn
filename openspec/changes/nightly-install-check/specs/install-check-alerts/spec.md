@@ -12,11 +12,15 @@ A watcher on a fleet machine, outside GitHub Actions, SHALL be the only thing th
 - **THEN** the second run ends as a duplicate before any machine starts, and the watcher keeps the first
 
 ### Requirement: Each platform gets exactly one final outcome per night
-For each night and platform the watcher SHALL record exactly one final outcome, decided in this order: "not tested" when main's head has no published build by 2:30 AM Eastern time, naming the missing build, with no run started against an older build; "missing" when a build was selected and no run exists for the slot at 2:45 AM; "missing" when the run has no final result for the platform at 5:00 AM, naming the last stage that wrote a receipt, or "before the first stage" when none did; otherwise the result the run computed. The watcher SHALL write a final outcome and its queued alert in one durable write, so an outcome that needs an alert is never recorded without one. The three times are stored in one place and tuned from measured runs. A record without a final outcome for every platform is not a complete record.
+For each night and platform the watcher SHALL record exactly one final outcome, decided in this order: "not tested" when no commit within that limit has a published build by 2:30 AM Eastern time; "missing" when a build was selected and no run exists for the slot at 2:45 AM; "missing" when the run has no final result for the platform at 5:00 AM, naming the last stage that wrote a receipt, or "before the first stage" when none did; otherwise the result the run computed. The watcher SHALL write a final outcome and its queued alert in one durable write, so an outcome that needs an alert is never recorded without one. The three times are stored in one place and tuned from measured runs. A record without a final outcome for every platform is not a complete record.
 
 #### Scenario: The build is not published in time
-- **WHEN** main's head has no published build by 2:30 AM Eastern time
+- **WHEN** neither main's head nor an older commit within the limit has a published build by 2:30 AM Eastern time
 - **THEN** each platform's final outcome is "not tested", and the 2:45 AM rule does not apply
+
+#### Scenario: The newest commit has no build
+- **WHEN** main's head has no published build and an older commit within the limit has one
+- **THEN** the run installs that older build, and every phone message about the night says that the newest main has no build
 
 #### Scenario: The run never starts
 - **WHEN** a build was selected and a complete listing confirms no run for the slot at 2:45 AM ET
