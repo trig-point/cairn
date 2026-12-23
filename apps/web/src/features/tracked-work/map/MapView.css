@@ -150,6 +150,8 @@ main:has(.tracked-map__canvas),
   flex: none;
 }
 
+/* A ticket's own state can be long too, and an event chip may follow it. */
+.tracked-map .diagram-chip[data-tone="neutral"][title],
 .tracked-map .diagram-chip:last-child {
   flex: 0 1 auto;
   min-width: 0;

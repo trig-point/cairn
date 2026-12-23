@@ -287,6 +287,7 @@ void test("a clean fleet passes the gates, and each condition the operator used 
     ["a live review round", { processes: ["node /x/run-and-notify.mts --pane w0C:p1"] }, /1 review rounds/u],
     ["a lane mid-push", { processes: ["git -C /w push origin agent/x"] }, /1 pushes/u],
     ["an agent the host cannot resume", { agents: [{ ...idle, sessionId: undefined }] }, /darkroom on w01:p1 is not allowed/u],
+    ["an unnamed agent the host cannot resume", { agents: [{ ...idle, name: null, sessionId: undefined }] }, /agent unnamed on w01:p1 is not allowed/u],
     ["a working agent", { agents: [{ ...idle, status: "working" }] }, /darkroom on w01:p1 is working/u],
     ["clock skew", { skewMs: -31_000 }, /clock is -31 s off/u],
     ["a changed runner", { runnerSha256: "e".repeat(64) }, /installed runner differs/u],
@@ -366,11 +367,12 @@ void test("the go file the M5 writes for each track is one the runner's own pars
     const go = buildGo({
       mode: "dry", track, nodeId: "host-a", now, target, targetStage: "cairn-stage-a226ca4a-ci-20261209", digest, watchdog, rollbackArchiveSha256: "4".repeat(64),
       kit: [{ path: "cairn-stage-a226ca4a-ci-20261209/desktop-receipts/launch-host-rollback.ps1", sha256: "5".repeat(64) }],
-      agents: [idle, { ...idle, name: "fresh", pane: "w02:p1", sessionId: undefined }], tasks: { "cairn.sidecar": "Running", "cairn.herdr": "Running", "cairn.old": "Disabled" }, runnerSha256: "d".repeat(64),
+      agents: [idle, { ...idle, name: "fresh", pane: "w02:p1", sessionId: undefined },
+        { ...idle, name: null, pane: "w03:p1" }, { ...idle, name: null, pane: "w04:p1", sessionId: undefined }], tasks: { "cairn.sidecar": "Running", "cairn.herdr": "Running", "cairn.old": "Disabled" }, runnerSha256: "d".repeat(64),
     });
     assert.deepEqual(parseGo(Buffer.from(JSON.stringify(go)), now + 1000), go, track);
     assert.deepEqual({ track: go.track, rollback: [go.rollback.sha, go.rollback.stage], tasks: go.expectedTasks, herdr: Object.hasOwn(go, "herdr") }, { track, rollback: [live, "cairn-stage-1642a099-20261208"], tasks: ["cairn.herdr", "cairn.sidecar"], herdr: false }, track);
-    assert.deepEqual(go.allow.map((entry) => entry.name), track === "herdr" ? ["darkroom"] : [], track);
+    assert.deepEqual(go.allow.map((entry) => [entry.name, entry.pane]), track === "herdr" ? [["darkroom", "w01:p1"], [null, "w03:p1"]] : [], track);
   }
 });
 

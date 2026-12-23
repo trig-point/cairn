@@ -10,7 +10,7 @@ type ReviewVerdict = "SHIP" | "HOLD";
 type ToolCapability = "full" | "degraded" | "undetermined";
 type Billing = "work" | "personal";
 interface SeatRoute {
-  readonly kind: "gateway" | "direct" | "host";
+  readonly kind: "gateway" | "direct" | "host" | "pool";
   readonly baseUrl?: string | undefined;
 }
 

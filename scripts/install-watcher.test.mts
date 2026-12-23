@@ -3,9 +3,9 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { findInstallRun, readInstallEvidence, readPublisherListing, buildRepository, runRepository } from "../ci/install-watch-evidence.mts";
+import { findInstallRun, findSlotBuilds, readInstallEvidence, readPublisherListing, buildRepository, runRepository } from "../ci/install-watch-evidence.mts";
 import { BACKUP_GITHUB_HTTPS_ORIGIN } from "../packages/contract/src/config.ts";
-import { runInstallTick, unpublishedBuildFile, watchInstallSlot, type Watcher } from "../ci/install-watcher.mts";
+import { buildPublication, newestBuildsLimit, runInstallTick, unpublishedBuildFile, watchInstallSlot, type Watcher } from "../ci/install-watcher.mts";
 import { confirmedAbsent, outside } from "../ci/outside-read.mts";
 import { publisherState } from "../packages/journeys/support/install-build.mts";
 import { RELEASE_ASSET_HOSTS } from "../packages/journeys/support/install-download.mts";
@@ -13,7 +13,7 @@ import { RELEASE_DOWNLOADS } from "./archive-names.mts";
 const build = "b".repeat(40), run = { id: "42", harness: "a".repeat(40) };
 const unavailable = () => Promise.reject(new Error("HTTP 429"));
 const peer = (extra: Partial<Watcher> = {}): Watcher => ({ head: start => Promise.resolve(new Date(start).toISOString().endsWith("T07:00:00.000Z") ? build : run.harness),
-  published: () => Promise.resolve(true), findRun: () => Promise.resolve(confirmedAbsent), dispatch: () => Promise.resolve(undefined), readRun: unavailable, ...extra });
+  earlier: () => Promise.resolve([]), published: () => Promise.resolve(true), findRun: () => Promise.resolve(confirmedAbsent), dispatch: () => Promise.resolve(undefined), readRun: unavailable, ...extra });
 async function slot(work: (tick: (time: string, io: Watcher) => ReturnType<typeof watchInstallSlot>, path: string, directory: string) => Promise<void>, date = "2026-11-26") {
   const directory = await mkdtemp(join(tmpdir(), "install-watch-test-"));
   try { await work((time, io) => watchInstallSlot(directory, io, () => Date.parse(`${date}T${time.length === 5 ? `${time}:00` : time}Z`)), join(directory, `${date}.json`), directory); }
@@ -241,4 +241,78 @@ void test("the watcher's build check follows one release redirect to a GitHub as
     const outcome = await check(downloads, answer);
     assert.match("rejected" in outcome ? outcome.rejected : "resolved", message, name);
   }
+});
+
+const older = ["c".repeat(40), "d".repeat(40)];
+const publishedOnly = (states: Record<string, boolean | "pending">) => (commit: string) => Promise.resolve(states[commit] ?? false);
+
+void test("a newest commit with no build coming gives way to the newest published one", () => slot(async (tick, path) => {
+  const dispatched: string[] = [], messages: string[] = [];
+  const io = peer({ earlier: () => Promise.resolve(older), published: publishedOnly({ [older[1]!]: true }),
+    dispatch: (_date, commit) => { dispatched.push(commit); return Promise.resolve(403); },
+    sendAlert: payload => { messages.push(payload.message); return Promise.resolve(true); } });
+  await tick("07:00", io);
+  await tick("07:45", io);
+  assert.deepEqual(dispatched, [older[1]]);
+  assert.partialDeepStrictEqual(JSON.parse(await readFile(path, "utf8")), { build: older[1], newestWithoutBuild: build });
+  assert.deepEqual(messages, Array(2).fill("Missing before the run (dispatch refused), newest main has no build"));
+}));
+
+void test("a newest build still on its way is waited for until the publication deadline", () => slot(async tick => {
+  const io = peer({ earlier: () => Promise.resolve(older), published: publishedOnly({ [build]: "pending", [older[0]!]: true }) });
+  const waiting = await tick("07:29", io);
+  assert.deepEqual([waiting?.build, waiting?.published], [build, false]);
+  const taken = await tick("07:30", io);
+  assert.deepEqual([taken?.build, taken?.published, taken?.results], [older[0], true, {}]);
+}));
+
+void test("the newest commits are read in one listing up to the named limit", async () => {
+  const asked: string[] = [];
+  const builds = await findSlotBuilds(args => { asked.push(args[1]!);
+    return Promise.resolve([build, ...older].map(commit => `${commit}\t2026-11-26T06:00:00Z`).join("\n")); },
+  Date.parse("2026-11-26T07:00:00Z"), newestBuildsLimit);
+  assert.deepEqual(builds, [build, ...older]);
+  assert.match(asked[0]!, new RegExp(`per_page=${newestBuildsLimit}$`, "u"));
+});
+
+void test("a build counts as published only when its files are served and its publisher succeeded", () => {
+  assert.deepEqual([["", "verified"], ["", "pending"], ["HTTP 404", "pending"], ["HTTP 404", "verified"], ["HTTP 404", "unavailable"], ["", "unavailable"]]
+    .map(([missing, state]) => buildPublication(missing!, state as Parameters<typeof buildPublication>[1])),
+  [true, "pending", "pending", "pending", false, false]);
+});
+
+const stated = (states: Record<string, boolean | "pending" | "unread">) => (commit: string) => {
+  const state = states[commit] ?? false;
+  return state === "unread" ? unavailable() : Promise.resolve(state);
+};
+
+void test("an older commit that is unread or still building is waited for until the deadline", async () => {
+  for (const first of ["unread", "pending"] as const) await slot(async tick => {
+    const io = peer({ earlier: () => Promise.resolve(older), published: stated({ [older[0]!]: first, [older[1]!]: true }) });
+    const waiting = await tick("07:29", io);
+    assert.deepEqual([waiting?.build, waiting?.published], [build, false], first);
+    const taken = await tick("07:30", io);
+    assert.deepEqual([taken?.build, taken?.published, taken?.newestWithoutBuild], [older[1], true, build], first);
+  });
+});
+
+void test("an unread newest commit gives way at the deadline without being called unbuilt", () => slot(async (tick, path) => {
+  const messages: string[] = [];
+  const io = peer({ earlier: () => Promise.resolve(older), published: stated({ [build]: "unread", [older[0]!]: true }),
+    dispatch: () => Promise.resolve(403), sendAlert: payload => { messages.push(payload.message); return Promise.resolve(true); } });
+  await tick("07:00", io);
+  await tick("07:30", io);
+  await tick("07:45", io);
+  assert.deepEqual(messages, Array(2).fill("Missing before the run (dispatch refused)"));
+  assert.doesNotMatch(await readFile(path, "utf8"), /newestWithoutBuild/u);
+}));
+
+void test("nothing published beside an unread commit or listing is unavailable evidence", async () => {
+  for (const [name, io] of [
+    ["older commit", { earlier: () => Promise.resolve(older), published: stated({ [older[0]!]: "unread" }) }],
+    ["listing", { earlier: unavailable, published: stated({}) }],
+  ] as const) await slot(async tick => {
+    assert.deepEqual((await tick("07:00", peer(io)))?.results, {}, name);
+    assert.equal((await tick("07:30", peer(io)))?.results.macos?.cause, "EVIDENCE_UNAVAILABLE", name);
+  });
 });

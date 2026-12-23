@@ -7,6 +7,7 @@ export const setupCommandFiles = [
   "packages/cli/src/uninstall.ts", "packages/cli/src/uninstall-*.ts",
   "packages/cli/src/install-host.ts", "packages/cli/src/install-member.ts",
   "packages/cli/src/host-install-*.ts", "packages/cli/src/member-install-*.ts",
+  "packages/host-service/src/plane-client.ts",
 ];
 
 const runners = new Set(["runOutsideCommand", "withOutsideCommands", "captureLoggedToolProcess", "createSetupCommandRunner"]);

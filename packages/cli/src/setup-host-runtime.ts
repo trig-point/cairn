@@ -1,3 +1,4 @@
+import type { HerdrResumeIssue } from "./install-shared-types.ts";
 import { join, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { lookup } from "node:dns/promises";
@@ -140,7 +141,7 @@ export async function checkSetupHostConfig(request: HostInstallRequest, context:
   } catch (error) { return legacyConflict(error) ? conflict(LEGACY_CORPUS_CHANGED) : { state: "unknown", reason: publicSetupFailureReason(error, "Cannot verify the host config.") }; }
 }
 
-type HostSetupContext = SetupDockerContext & Readonly<{ deferLauncher?: boolean }>;
+type HostSetupContext = SetupDockerContext & Readonly<{ deferLauncher?: boolean; herdrResume?: HerdrResumeIssue[] }>;
 
 async function checkInstalledLauncher(services: Promise<SetupCheck>, { platform, environment, repositoryRoot, deferLauncher }: HostSetupContext, nodeId: string): Promise<SetupCheck> {
   const reading = await services;
@@ -248,7 +249,7 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
     return { hostAdmission: { command: async (program, args, input) => {
       const result = await captureLoggedToolProcess(toolContext, program, args, context.environment, input === undefined ? {} : { input });
       return { code: result.exitCode, stdout: result.stdout, stderr: result.stderr };
-    } }, host: { ...installContext.host, runTool, resolveCli: createSetupCliResolver(toolContext, context.answers.agents), windowsTokenRunner: runTool,
+    } }, host: { ...installContext.host, signal, ...(context.herdrResume === undefined ? {} : { herdrResume: context.herdrResume }), runTool, resolveCli: createSetupCliResolver(toolContext, context.answers.agents), windowsTokenRunner: runTool,
       keyRunner: args => runTool("ssh-keygen", args) } };
   };
   const install: SetupHostRuntime["install"] = async (request, ready, signal, phases) => {

@@ -49,6 +49,8 @@ export interface ReviewSeatLaunch {
   readonly signal?: AbortSignal;
   readonly processGate?: SeatProcessGate;
   readonly preparationGate?: SeatProcessGate;
+  /** Runs the seat's Git off the caller's event loop, without the calibration limits a preparation gate brings. */
+  readonly gitGate?: SeatProcessGate;
   readonly gitCommand?: string;
 }
 
@@ -258,7 +260,7 @@ async function runHarness(
   let scratch: string | undefined;
   let closeSemantic: (() => Promise<void>) | undefined;
   let usage: UsageRecord | null = null;
-  const preparation = reviewPreparation(input.preparationGate, signal);
+  const preparation = reviewPreparation(input.preparationGate ?? input.gitGate, signal);
   try {
     scratch = mkdtempSync(join(scratchRoot, "cairn-review-seat-"));
     let promptFile: string | undefined;
@@ -325,7 +327,7 @@ export async function launchReviewSeat(input: ReviewSeatLaunch): Promise<ReviewS
   const validTimeout = Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 2_147_483_647;
   const timeout = AbortSignal.timeout(validTimeout ? timeoutMs : 0);
   const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
-  const preparation = reviewPreparation(input.preparationGate, signal);
+  const preparation = reviewPreparation(input.preparationGate ?? input.gitGate, signal);
   let repo: string;
   let endpoint: URL;
   let baseCommit: string | undefined;
@@ -334,7 +336,7 @@ export async function launchReviewSeat(input: ReviewSeatLaunch): Promise<ReviewS
   let windowsTransport: ReturnType<typeof prepareWindowsApiSeat> | undefined;
   try {
     if (!validTimeout) throw new Error("Invalid seat timeout");
-    if (preparation && input.tools) throw new Error("Calibration cannot supervise optional review tools");
+    if (input.preparationGate && input.tools) throw new Error("Calibration cannot supervise optional review tools");
     if (process.platform === "win32") windowsTransport = prepareWindowsApiSeat(input, deadlineAt);
     repo = await resolveRepository(input, deadlineAt, preparation, windowsTransport?.gitCommand);
     externalToolPath(repo, input.route.credentialHeaderFile, "Seat credential file");
@@ -360,7 +362,7 @@ export async function launchReviewSeat(input: ReviewSeatLaunch): Promise<ReviewS
     let drainVerified = true;
     try {
       fetchProvider = openSeatTransport(input.route, endpoint, attemptSignal, input.processGate,
-        () => { drainVerified = false; }, preparation !== undefined, () => activity("provider"), windowsTransport,
+        () => { drainVerified = false; }, input.preparationGate !== undefined, () => activity("provider"), windowsTransport,
         { ownerCeilingMs: input.ownerCeilingMs });
     } catch (error: unknown) {
       const reason = error instanceof SeatRouteUnavailable ? error.message : "Seat credential is inaccessible";

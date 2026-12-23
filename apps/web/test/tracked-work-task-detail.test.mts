@@ -157,3 +157,20 @@ void test("CAI-6069: the panel shows the event a task waits for, and no such fie
   assert.match(renderToStaticMarkup(createElement(TaskDetailBody, { view })), /<dt[^>]*>Waits for<\/dt><dd[^>]*>three green nights<\/dd>/u);
   assert.doesNotMatch(body("1.1"), /Waits for/u);
 });
+
+void test("CAI-6188: the panel names a ticket outside the project and points at its project instead of a lane, and only a tracked one is a control", () => {
+  const tracked = { where: "tracked", identifier: "ACME-7", itemId: "billing", projectName: "Billing", category: "started", workflowStateName: "In Review", url: detail.members![0]!.url } as const;
+  const panel = (ticket: NonNullable<ProjectDetail["keel"]>["tasks"][number]["ticket"], onOpenProjectTicket?: () => void) => {
+    const tasks = detail.keel!.tasks.map((task) => (task.task === "10.13" ? { ...task, ticket } : task));
+    const view = taskDetail({ ...detail, keel: { ...detail.keel!, tasks } }, { kind: "task", task: "10.13" }) ?? assert.fail("no task 10.13");
+    const markup = renderToStaticMarkup(createElement(TaskDetailBody, { view, onOpenProjectTicket }));
+    const field = (name: string) => new RegExp(`<dt[^>]*>${name}</dt><dd[^>]*>(.*?)</dd>`, "u").exec(markup)?.[1] ?? assert.fail(`no ${name}`);
+    const ticketField = field("Ticket");
+    return [field("Lane"), ticketField.replace(/<[^>]+>/gu, " ").replace(/\s+/gu, " ").trim(), /<button[^>]*title="([^"]*)"/u.exec(ticketField)?.[1], /href="([^"]*)"/u.exec(ticketField)?.[1]];
+  };
+  const open = () => undefined;
+  assert.deepEqual(panel(tracked, open), ["See Billing", "ACME-7 Billing In Review Linear", "Open ACME-7 in Billing", tracked.url]);
+  assert.deepEqual(panel(tracked), ["See Billing", "ACME-7 Billing In Review Linear", undefined, tracked.url]);
+  assert.deepEqual(panel({ where: "external", identifier: "EXT-3" }, open), ["Unknown", "EXT-3 External", undefined, undefined]);
+  assert.deepEqual(panel(undefined, open), ["Unknown", "Unknown", undefined, undefined]);
+});
