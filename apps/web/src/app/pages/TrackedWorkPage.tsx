@@ -16,7 +16,7 @@ import { mapInputOf, mapUnavailable } from "../../features/tracked-work/map/mapI
 import { MapView } from "../../features/tracked-work/map/MapView.tsx";
 import { answersSelection, TRACKED_WORK_LIST_KEY, useProjectLists, type Paging } from "../../features/tracked-work/pagedLists.ts";
 import type { OpenProjectTicket } from "../../features/tracked-work/OtherProjectTicket.tsx";
-import { projectNoteLines, sectionsNotSetUp } from "../../features/tracked-work/railText.ts";
+import { projectNoteLines, recordText, sectionsNotSetUp } from "../../features/tracked-work/railText.ts";
 import { requestFromSearch, ticketLookup, validateTrackedWorkSearch, withoutKeys } from "../../features/tracked-work/search.ts";
 import { pageFromSummary, withCompleted } from "../../features/tracked-work/summaryPage.ts";
 import { listenForPageWake, trackedWorkAccess, type SliceReader, type TrackedWorkAccess, type TrackedWorkFailure, type TrackedWorkReading, type TrackedWorkRegisterOutcome } from "../../features/transport/index.ts";
@@ -193,6 +193,7 @@ function ProjectTabs({ entry, orchestrators, detail, notSetUp, paging, fleetAgen
       orchestrators={orchestrators}
       notSetUp={notSetUp}
       notes={notes}
+      record={recordText(detail)}
       mapUnavailable={mapUnavailable(detail, notSetUp)}
       issues={projectIssues(detail, setRequest, notSetUp, paging, fleetAgents, entry.namedOrchestrator?.name, openElsewhere)}
       map={input === null ? null : <MapView input={input} notInKeel={paging?.summary.keelNotes.notInKeel ?? detail.keelNotes.notInKeel.length} freeLanes={freeLanes} onOpenTask={(task) => { setRequest({ kind: "task", task }); }} />}
