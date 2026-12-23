@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { access, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { fetchPublished } from "../support/install-download.mts";
-import { ELEVATED_REFUSAL, STAGE_MINUTES, checkResult, followRedirects, hostAnswers, hostedMachine, refusedElevated, runStage, stageDecision, type DriverStage, type PlanState } from "../support/install-hosted.mts";
+import { ELEVATED_REFUSAL, STAGE_BODIES, STAGE_MINUTES, checkResult, followRedirects, hostAnswers, hostedMachine, plant, probeGui, refusedElevated, run, runStage, sidecarReady, stageDecision, type DriverStage, type PlanState } from "../support/install-hosted.mts";
 import type { HostedOutcome, HostedStage } from "../support/install-hosted-result.mts";
 import { isInstallMachine } from "../support/install-stage-receipts.mts";
 
@@ -100,4 +103,108 @@ void test("hosted downloads follow a release's https redirect", async context =>
   const root = await fetchPublished("bootstrap", { build, downloads: "https://localhost/releases/download" }, directory, followRedirects(read),
     async (_archive, into) => { await mkdir(join(into, `cairn-bootstrap-${build}`)); });
   assert.equal(root, join(directory, `bootstrap-${build}`, `cairn-bootstrap-${build}`));
+});
+
+type Recorded = [HostedStage, HostedOutcome, string | undefined];
+const recording = (state: object, recorded: Recorded[]) => ({ state, selected: { build, downloads: "https://localhost" }, work: "", home: "", launcher: "/nonexistent/cairn",
+  record: (stage: HostedStage, outcome: HostedOutcome, reason?: string) => { recorded.push([stage, outcome, reason]); return Promise.resolve(); } });
+const temporary = async (context: { after: (cleanup: () => Promise<void>) => void }) => {
+  const directory = await mkdtemp(join(tmpdir(), "install-hosted-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+};
+
+void test("only a missing gui domain reads as absent; any other probe failure keeps its reason", async () => {
+  const answered = (code: number, output: string) => probeGui(() => Promise.resolve({ code, output }));
+  assert.deepEqual(await answered(0, ""), { guiDomain: true });
+  assert.deepEqual(await answered(112, "Bad request.\nCould not find domain for user gui: 501\n"), { guiDomain: false });
+  assert.deepEqual(await answered(1, "Operation not permitted\n"), { guiError: "launchctl print exited 1: Operation not permitted" });
+  assert.deepEqual(await probeGui(() => Promise.reject(new Error("/bin/launchctl stopped at its time limit"))), { guiError: "/bin/launchctl stopped at its time limit" });
+});
+
+void test("setup and health-local fail with the reason when the gui probe failed", async () => {
+  const recorded: Recorded[] = [];
+  const state = { installStarted: true, guiError: "launchctl print exited 1: no", outcomes: { fetch: "passed", install: "passed" } };
+  for (const stage of ["setup", "health-local"] as const) await runStage("macos", stage, recording(state, recorded) as never, () => Promise.resolve());
+  assert.deepEqual(recorded, ["setup", "health-local"].map(stage => [stage, "failed", "gui probe failed: launchctl print exited 1: no"]));
+});
+
+void test("without a gui domain the checks that depend on setup are not tested", async () => {
+  const recorded: Recorded[] = [];
+  await runStage("macos", "checks", recording({ installStarted: true, guiDomain: false, outcomes: {} }, recorded) as never, () => Promise.resolve());
+  assert.deepEqual(recorded.map(([stage, outcome, reason]) => [stage, outcome, reason || ""]),
+    [["nothing-running", "not tested", "setup did not run"], ["keys-removed", "not tested", "setup did not run"], ["owned-files-unchanged", "passed", ""]]);
+});
+
+void test("an expired limit starts no process", async context => {
+  const marker = join(await temporary(context), "started");
+  await assert.rejects(run(process.execPath, ["-e", "require('node:fs').writeFileSync(process.argv[1], '')", marker], { signal: AbortSignal.abort() }), /time limit/u);
+  await assert.rejects(access(marker), { code: "ENOENT" });
+});
+
+void test("a command without its own limit gets no default one", async context => {
+  const timeout = context.mock.method(AbortSignal, "timeout");
+  await run(process.execPath, ["-e", ""], { signal: new AbortController().signal });
+  assert.equal(timeout.mock.callCount(), 0);
+});
+
+/** Runs a parent that starts one long-lived child, hits the limit once the child exists, then waits for the child to be gone. */
+async function stopsChildAtLimit(context: TestContext, detached: boolean, beforeLimit = () => {}) {
+  const marker = join(await temporary(context), "pid"), limit = new AbortController();
+  const parent = `const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: ${String(detached)}, stdio: 'ignore' });`
+    + "require('node:fs').writeFileSync(process.argv[1], `${child.pid}\\n`); setInterval(() => {}, 1000);";
+  const stopped = assert.rejects(run(process.execPath, ["-e", parent, marker], { signal: limit.signal }), /time limit/u);
+  let written = "";
+  while (!written.endsWith("\n") && !context.signal.aborted) { written = await readFile(marker, "utf8").catch(() => ""); await nextTurn(); }
+  // Signalling 0, which an unfinished file reads as, would end the test runner's own process group.
+  const pid = Number(written), started = written.endsWith("\n") && Number.isInteger(pid) && pid > 0;
+  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  context.after(() => { if (started && alive()) process.kill(pid, "SIGKILL"); });
+  // Printed too: after a test timeout the runner drops the assertion below.
+  const missing = "the child never started: no pid was written";
+  if (!started) console.error(missing);
+  beforeLimit();
+  limit.abort();
+  await stopped;
+  assert.ok(started, missing);
+  while (alive() && !context.signal.aborted) await nextTurn();
+}
+
+void test("a stage limit stops a descendant that leads its own process group", { skip: process.platform === "win32" },
+  context => stopsChildAtLimit(context, true));
+
+void test("a stage limit still ends the process group when the process listing fails", { skip: process.platform === "win32" }, async context => {
+  const restore = () => { context.mock.restoreAll(); syncBuiltinESMExports(); };
+  context.after(restore);
+  await stopsChildAtLimit(context, false, () => {
+    context.mock.method(childProcess, "spawnSync", () => ({ status: null }));
+    syncBuiltinESMExports();
+  });
+});
+
+void test("the health poll ends at the stage limit", async () => {
+  const limit = new AbortController();
+  let asked = 0;
+  const request = () => {
+    if (asked++ > 0) return Promise.resolve(new Response(JSON.stringify({ ready: true, build })));
+    limit.abort();
+    return Promise.reject(new Error("refused"));
+  };
+  await assert.rejects(sidecarReady(1, build, limit.signal, request), /Loopback health did not pass: refused/u);
+  assert.equal(asked, 1);
+});
+
+void test("health-local and checks run their commands under the stage limit", async () => {
+  const recorded: Recorded[] = [], expired = { signal: AbortSignal.abort() };
+  const state = { installStarted: true, guiDomain: true, machine: { build }, nodeId: "hosted", runningBefore: [], keysBefore: [], outcomes: {} };
+  await assert.rejects(STAGE_BODIES["health-local"]({ ...recording(state, recorded), ...expired } as never), /stopped at its time limit/u);
+  await assert.rejects(STAGE_BODIES.checks({ ...recording(state, recorded), ...expired } as never), /stopped at its time limit/u);
+  for (const [, outcome, reason] of recorded.slice(0, 2)) assert.match(`${outcome} ${reason}`, /^failed .*stopped at its time limit/u);
+});
+
+void test("plant records a baseline as unavailable once its limit passes", async context => {
+  const home = await temporary(context);
+  const environment = { GITHUB_RUN_ID: "9001", GITHUB_RUN_ATTEMPT: "1", ImageOS: "macos15", ImageVersion: "1" };
+  const state = await plant("macos", build, join(home, "receipts"), home, environment, AbortSignal.abort());
+  for (const check of ["nothing-running", "keys-removed"] as const) assert.match(state.unavailable?.[check] ?? "", /stopped at its time limit/u);
 });

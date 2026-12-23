@@ -8,7 +8,7 @@ import { REVISION, record, type GitHubMergeReader } from "./tracked-work-github.
 export const MAP_CALL_CAPS = { files: 50, bytes: 2 * 1024 * 1024 } as const;
 
 type Fields = Record<string, unknown>;
-type CouldNotRead = Readonly<{ kind: "could-not-check"; reason: string }>;
+type CouldNotRead = Readonly<{ kind: "could-not-check"; reason: string; overLimit?: true }>;
 type Blob = Readonly<{ path: string; bytes: number }>;
 
 /** A fork's pull request can carry the branch name too, so more than one is asked for. */
@@ -66,7 +66,7 @@ export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall" | "re
         if (typeof bytes !== "number") return couldNot("malformed-response");
         if (entry.isBinary !== false) return couldNot("a file is binary");
         total += bytes;
-        if (bytes > MAP_READ_CAPS.fileBytes || total > MAP_READ_CAPS.totalBytes) return couldNot("the files are over the byte limit");
+        if (bytes > MAP_READ_CAPS.fileBytes || total > MAP_READ_CAPS.totalBytes) return { ...couldNot("the files are over the byte limit"), overLimit: true as const };
         blobs.push({ path: batch[index]!, bytes });
       }
     }

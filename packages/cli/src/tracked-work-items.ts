@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { TRACKED_WORK_SLICES_CAPABILITY } from "@cairn/contract";
 import {
   decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
-  type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
+  type NamedOrchestrator, type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
 } from "@cairn/contract/tracked-work-page";
 import { admissionClock } from "./admission-probe.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
@@ -67,8 +67,18 @@ function sourceText(source: SourceStatus): string {
 
 const nameOf = (entry: RailEntry) => printable(entry.project?.name ?? entry.words);
 
+export const ORCHESTRATOR_STATES = {
+  ambiguous: "more than one running", unknown: "status unknown", "not-running": "not running",
+} as const satisfies Record<Exclude<NamedOrchestrator["state"], "running">, string>;
+
+/** A stored name comes first, so the lanes' guess is never printed as the operator's choice. */
+function orchestratorText({ namedOrchestrator: named, orchestrator }: RailEntry): string {
+  if (named !== undefined && named.state !== "running") return `${printable(named.name)}, ${ORCHESTRATOR_STATES[named.state]}`;
+  if (orchestrator === null) return "none";
+  return `${printable(orchestrator.name)} on ${printable(orchestrator.node)}${named === undefined ? " (from lanes)" : ""}`;
+}
+
 function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: SummaryDetail): string[] {
-  const { orchestrator } = entry;
   const members = (detail.members ?? []).map(member =>
     `  ${printable(member.identifier)}  ${printable(member.workflowStateName)}  ${member.stage}  ${printable(member.title)}`);
   return [
@@ -76,7 +86,7 @@ function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: Summar
     `${nameOf(entry)} (${printable(entry.tier)})`,
     `Linear: ${sourceText(summary.sources.linear)}. GitHub: ${sourceText(summary.sources.github)}.`,
     ...(detail.noAccess ?? []).map(owner => `No access to ${printable(owner)} on GitHub`),
-    `Orchestrator: ${orchestrator === null ? "none" : `${printable(orchestrator.name)} on ${printable(orchestrator.node)}`}`,
+    `Orchestrator: ${orchestratorText(entry)}`,
     ...(detail.nextStep === null ? [] : [`Next: ${printable(detail.nextStep.identifier)}`]),
     ...(detail.members === null ? ["Members: not read yet"] : [`Members shown: ${detail.members.length}`, ...members]),
     ...(detail.completed === null ? [] : [`Completed: ${detail.completed.count}`]),

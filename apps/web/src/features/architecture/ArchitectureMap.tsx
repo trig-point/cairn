@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { Diagram, type DiagramNode } from "../../shared/diagram/index.tsx";
 import { toNode, useArchitecturePreset } from "./architectureDiagram.ts";
 import { ArchitectureSections } from "./ArchitectureSections.tsx";
-import { DetailsPanel } from "./DetailsPanel.tsx";
+import { DetailsPanel, type OutdatedLinks } from "./DetailsPanel.tsx";
 import { crumbSearch, hasChildren, layoutLevel, openParts, searchOf, selectBox, trail, viewOf, type ArchitectureSearch } from "./levels.ts";
 import type { GroupedArchitectureModel } from "@cairn/contract/architecture";
 import type { RepositoryLayout } from "@cairn/contract";
@@ -13,13 +13,14 @@ export interface ArchitectureMapProps {
   readonly search: ArchitectureSearch;
   readonly onNavigate: (search: ArchitectureSearch) => void;
   readonly fileHref: (path: string) => string;
+  readonly outdated?: OutdatedLinks | undefined;
   readonly layout: RepositoryLayout;
   /** Drawn at the end of the map's header. */
   readonly controls: React.ReactNode;
 }
 
 /** One level of the model on the shared diagram, as one screen or as scrolling sections, a breadcrumb above it and the shown box's details beside it. */
-export function ArchitectureMap({ model, search, onNavigate, fileHref, layout: setting, controls }: ArchitectureMapProps): React.JSX.Element {
+export function ArchitectureMap({ model, search, onNavigate, fileHref, outdated, layout: setting, controls }: ArchitectureMapProps): React.JSX.Element {
   const view = useMemo(() => viewOf(model, search), [model, search]);
   const { level, selected } = view;
   const preset = useArchitecturePreset(setting);
@@ -76,7 +77,7 @@ export function ArchitectureMap({ model, search, onNavigate, fileHref, layout: s
             ? <Diagram key={`${level?.id ?? "system"} ${setting}`} nodes={nodes} edges={layout.drawn.lines} preset={preset} refit label="Architecture map" onOpen={select} onAction={open} />
             : <ArchitectureSections key={level?.id} model={model} sections={layout.sections} layout={setting} onSelect={select} onViewParts={open} />}
         </div>
-        {shown === undefined ? null : <DetailsPanel model={model} box={shown} fileHref={fileHref} onViewParts={shown.id !== level?.id && hasChildren(model, shown.id) ? open : undefined} />}
+        {shown === undefined ? null : <DetailsPanel model={model} box={shown} fileHref={fileHref} outdated={outdated} onViewParts={shown.id !== level?.id && hasChildren(model, shown.id) ? open : undefined} />}
       </div>
     </div>
   );

@@ -26,6 +26,7 @@ import {
   type TrackedWorkSummary,
   type PageClassChanges,
 } from "@cairn/contract/tracked-work-page";
+import { findOrchestrator, type FleetReading } from "./tracked-work-owners.ts";
 import { checkKeel, currentKeelReads, currentKeelSnapshot } from "./tracked-work-keel-notes.ts";
 import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention } from "./tracked-work-attention.ts";
 import { deriveTrackedWork, isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
@@ -61,6 +62,8 @@ export type PageInput = Readonly<{
   policyFor: (connectionId: string) => ConnectionPolicy;
   neglectWindowMs: ReadonlyMap<string, number>;
   claims: readonly AssignmentClaim[];
+  /** The fleet a stored orchestrator name is looked up in; undefined when it could not be read. */
+  fleet?: FleetReading | undefined;
   /** True when at least one machine reports lanes; Lanes and Assignments leave Not set up. The others are named in `notReporting`. */
   fleetReporting?: boolean;
   /** The machines that gave no lanes, shown as lines under the page header. */
@@ -179,7 +182,7 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
       readAt: new Date(evaluatedAt).toISOString(),
       sources: deriveSourceStatuses(sourceEvidence(inScope, input.policyFor, input.lostAttempts), { now: evaluatedAt, staleAfterMs: { project: null, membership: null, links: null, merge: null, keel: null } }),
       tiers,
-      rail: inScope.map(railEntry),
+      rail: inScope.map((entry) => railEntry(entry, input.fleet)),
       selection: { kind: request.project === null ? "none" : "missing" },
       notSetUp: request.directors.scope === "director" ? [...waiting, "directors"] : waiting,
       ...(input.notReporting === undefined || input.notReporting.length === 0 ? {} : { notReporting: [...input.notReporting].sort((left, right) => compareText(left.machine, right.machine)) }),
@@ -212,7 +215,14 @@ function withAsks(attention: Attention, evidence: ItemEvidence, joined: readonly
   return { attention: { ...attention, assignments }, asks, needYou: new Set([...asked, ...questions]).size };
 }
 
-function railEntry({ item, evidence, result, attention, needYou }: Derived): RailEntry {
+/** A stored name decides alone: its agent while exactly one runs, and never the guess from the lanes. */
+function orchestratorFields(name: string | undefined, guess: RailEntry["orchestrator"], fleet: FleetReading | undefined): Pick<RailEntry, "orchestrator" | "namedOrchestrator"> {
+  if (name === undefined) return { orchestrator: guess };
+  const found = findOrchestrator(name, fleet);
+  return { orchestrator: found.state === "running" ? found.ref : null, namedOrchestrator: { name, state: found.state } };
+}
+
+function railEntry({ item, evidence, result, attention, needYou }: Derived, fleet: FleetReading | undefined): RailEntry {
   const project = newestConfirmed(evidence.project);
   return {
     itemId: item.itemId,
@@ -221,7 +231,7 @@ function railEntry({ item, evidence, result, attention, needYou }: Derived): Rai
     project: project?.outcome === "read" ? { name: project.snapshot.name, url: project.snapshot.url } : null,
     ...(item.initiative === undefined ? {} : { initiative: { id: item.initiative.initiativeId, name: item.initiative.name } }),
     status: projectStatus(result, attention, evidence, needYou),
-    orchestrator: attention.lanes.orchestrator,
+    ...orchestratorFields(item.orchestratorName, attention.lanes.orchestrator, fleet),
     lanes: { inUse: attention.lanes.inUse, limit: null, openSlots: null },
     priority: null,
     staleness: attention.staleness,
@@ -488,7 +498,7 @@ function sharedDetail(selected: Selected) {
   return {
     itemId: item.itemId,
     assignments: derived.attention.assignments.map(({ issueRef, claim }): ProjectDetail["assignments"][number] =>
-      ({ issueRef, task: null, lane: claim.lane, rowState: claim.rowState, since: null })),
+      ({ issueRef, task: null, lane: claim.lane, ...(claim.orchestrator === null ? {} : { orchestrator: claim.orchestrator }), rowState: claim.rowState, since: null })),
     nextStep: next === null ? null : { issueRef: next.issueRef, identifier: next.identifier },
     keel: selected.keel,
     ...selected.keelNotMerged === undefined ? {} : { keelNotMerged: selected.keelNotMerged },

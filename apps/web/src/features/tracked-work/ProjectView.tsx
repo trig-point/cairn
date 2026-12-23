@@ -3,12 +3,15 @@ import { TRACKED_WORK_SECTIONS, type RailEntry, type TrackedWorkSection } from "
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../shared/ui/tabs.tsx";
 import { Badge } from "../fleet/index.ts";
+import { OrchestratorPicker, type OrchestratorChoice } from "./OrchestratorPicker.tsx";
 import { StatusLine } from "./ProjectRail.tsx";
 import { lanesText, orchestratorText, projectName, SECTION_LABELS, statusText } from "./railText.ts";
 import "./TrackedWork.css";
 
 export interface ProjectViewProps {
   readonly entry: RailEntry;
+  /** Lets the operator name the project's orchestrator; without it the header only shows it. */
+  readonly orchestrators?: OrchestratorChoice | undefined;
   /** The Issues view, mounted by the page. */
   readonly issues?: ReactNode;
   /** The Map view, mounted by the page; it shows only while `mapUnavailable` is null. */
@@ -53,7 +56,7 @@ function NoteList({ title, lines, collapsible = false }: {
 export const shownView = (chosen: View, mapUnavailable: string | null): View => (mapUnavailable === null ? chosen : "issues");
 
 /** The selected project: its name, status, orchestrator and lanes, and the Issues and Map switch. */
-export function ProjectView({ entry, issues, map, mapUnavailable = "No keel", taskPanel, notSetUp = new Set(), notes = NO_NOTES }: ProjectViewProps): React.JSX.Element {
+export function ProjectView({ entry, orchestrators, issues, map, mapUnavailable = "No keel", taskPanel, notSetUp = new Set(), notes = NO_NOTES }: ProjectViewProps): React.JSX.Element {
   const name = projectName(entry);
   const waiting = TRACKED_WORK_SECTIONS.filter((section) => section !== "lanes" && notSetUp.has(section));
   const [chosen, setChosen] = useState<View>("issues");
@@ -68,9 +71,9 @@ export function ProjectView({ entry, issues, map, mapUnavailable = "No keel", ta
           </h2>
           <Badge className="tracked-work-project__status"><StatusLine status={statusText(entry.status, entry.staleness)} /></Badge>
         </div>
-        <p className="tracked-work-project__meta">
-          {orchestratorText(entry.orchestrator)} · {lanesText(entry.lanes, !notSetUp.has("lanes"))}
-        </p>
+        <div className="tracked-work-project__meta">
+          {orchestrators === undefined ? orchestratorText(entry) : <OrchestratorPicker key={entry.itemId} entry={entry} choice={orchestrators} />} · {lanesText(entry.lanes, !notSetUp.has("lanes"))}
+        </div>
         {waiting.length === 0 ? null : (
           <p className="tracked-work-project__meta" data-not-set-up>
             Not set up: {waiting.map((section) => SECTION_LABELS[section]).join(", ")}

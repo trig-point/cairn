@@ -7,7 +7,7 @@ another. A row with no parent goes in the `no orchestrator` group.
 ## What counts as an orchestrator
 
 An agent is an orchestrator when its name has `orch` as a whole word, split off by `-` or `_`, like
-`claude-cairn-orch` or `orch-web` (`roleForAgentName` in `packages/connector/src/dispatch-roster.ts`).
+`claude-cairn-orch` or `orch-web` (`roleForAgentName` in `packages/contract/src/agent-role.ts`).
 Every other agent is a lane. A row with no parent that has lanes under it heads a group too.
 
 A director sits one level above orchestrators. The operator picks one live agent as the director on
