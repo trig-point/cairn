@@ -501,6 +501,10 @@ void test("legacy TeamClaude retry material is retained before deletion and both
   }
 });
 
+function recordHelper(helpers: string[], args: readonly string[], input: string | undefined): void {
+  if (args[0] === "run" && args[1] === "--rm") helpers.push(args.includes("--entrypoint") ? "volume" : input?.includes('request = "PUT"') ? "PUT" : "GET");
+}
+
 async function geminiFixture(context: TestContext, replace: typeof durableReplaceFile | undefined = scratchReplace) {
   const fixture = await setup(context, replace);
   const record = join(fixture.root, "install-record.json");
@@ -527,7 +531,7 @@ async function geminiFixture(context: TestContext, replace: typeof durableReplac
     resources: [{ kind: "container", name, volume, image: MODEL_GATEWAY_IMAGES.gemini.repoDigest, containerId: id, created: true, ports: [8317] }] } }));
   const docker: DockerRunner = async (args, input, timeout, signal) => {
     if (signal === undefined) return await fixture.balancers.docker(args, input, timeout);
-    if (args[0] === "run" && args[1] === "--rm") helpers.push(args.includes("--entrypoint") ? "volume" : input?.includes('request = "PUT"') ? "PUT" : "GET");
+    recordHelper(helpers, args, input);
     const ok = (stdout: string) => ({ exitCode: 0, stdout });
     if (args[0] === "image") return ok(image);
     if (args[0] === "container") {
