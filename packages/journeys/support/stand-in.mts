@@ -72,6 +72,10 @@ function report(state: "idle" | "working" | "blocked"): void {
   const result = spawnSync(herdr!, ["pane", "report-agent", pane!, "--source", `herdr:${kind}`, "--agent", kind, "--state", state, "--seq", String(Date.now()), "--agent-session-id", sessionId!, "--agent-session-path", path], { env: process.env, windowsHide: true });
   if (result.status !== 0) throw new Error(`Stand-in report failed: ${result.stderr.toString()}`);
 }
+// The connector counts a prompt as submitted only once Claude shows it as a turn.
+function drawTurn(text: string, sender: string | undefined): void {
+  console.log(sender === undefined ? `❯ ${text}` : `❯ ${sender}\n  ${text}`);
+}
 async function reply(text = "Journey stand-in reply"): Promise<void> {
   await appendFile(path, `${JSON.stringify({ type: "assistant", uuid: randomUUID(), parentUuid: null, isSidechain: false, sessionId, timestamp: new Date().toISOString(), message: { id: randomUUID(), role: "assistant", content: [{ type: "text", text }] } })}\n`);
   const prompt = codex
@@ -149,13 +153,16 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else if (line.startsWith(`${gatewayPrompt} `)) {
       const marker = line.trim().slice(gatewayPrompt.length + 1);
       if (!/^[a-f0-9]{12}$/u.test(marker)) throw new Error("Stand-in gateway marker is invalid");
-      if (!codex) console.log(previousSender === undefined ? `❯ ${line.trim()}` : `❯ ${previousSender}\n  ${line.trim()}`);
+      if (!codex) drawTurn(line.trim(), previousSender);
       await requestGatewayModel(process.argv.slice(2), marker, AbortSignal.timeout(WORK_CEILING_MS));
       await reply(gatewayReply);
     } else if (/\p{Cc}/u.test(line)) {
       await reply("Journey prompt carried a control byte");
+    } else if (process.env.JOURNEY_ECHO_PROMPTS === "1") {
+      drawTurn(line.trim(), previousSender);
+      await reply(`RECEIVED ${line.trim()}`);
     } else {
-      await reply(process.env.JOURNEY_ECHO_PROMPTS === "1" ? `RECEIVED ${line.trim()}` : "Journey prompted reply");
+      await reply("Journey prompted reply");
     }
   }
 }
