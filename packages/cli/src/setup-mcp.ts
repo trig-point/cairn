@@ -4,7 +4,6 @@ import { dirname, join, posix, win32 } from "node:path";
 import { readOptionalText } from "./optional-text.ts";
 import { isDeepStrictEqual } from "node:util";
 import { parseExistingConfig, resolveConfigFilePath, type ConfigEnvironment } from "@cairn/contract/config";
-import { CODEX_ENV_VARS, configFile, passPaneToCodexServer } from "./mcp-registration-codex.ts";
 import { readClaudeCorpusDefinition } from "./mcp-install.ts";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { claudeTarget, readRegistrationRecord } from "./mcp-registration-record.ts";
@@ -75,10 +74,7 @@ function namedEntries(value: unknown): Record<string, unknown>[] {
 }
 function plainStdio(actual: Record<string, unknown>): boolean {
   return (actual.type === undefined || actual.type === "stdio") && (actual.cwd === undefined || actual.cwd === null)
-    && (actual.env_vars === undefined || isDeepStrictEqual(actual.env_vars, []) || passesPane(actual));
-}
-function passesPane(value: unknown): boolean {
-  return isDeepStrictEqual(record(value).env_vars, CODEX_ENV_VARS);
+    && (actual.env_vars === undefined || isDeepStrictEqual(actual.env_vars, []));
 }
 /** Drops an `XDG_CONFIG_HOME` that names the same config file the omitted variable resolves to. */
 function withoutDefaultConfigHome<Env>(env: Env, context: ConfigScope): Env {
@@ -156,18 +152,14 @@ async function inProjectFile(start: string): Promise<boolean> {
   }
 }
 
-function agentConfigFile(agent: Agent, context: McpContext): string {
-  const environment: NodeJS.ProcessEnv = context.environment;
-  const { platform } = context;
-  const home = platform === "win32" ? environment.USERPROFILE : environment.HOME;
-  if (home === undefined || !(platform === "win32" ? win32 : posix).isAbsolute(home)) throw new Error("Agent profile missing");
-  return configFile(agent, environment, home);
-}
-
 type ClaudeSaved = Readonly<{ scope: "local" | "project" | "user"; registration: unknown } | { scope: "none" }>;
 /** Reads the saved entry Claude would resolve (local, then user, then project, as Claude Code 2.1.327 reports it) without starting the server. */
 async function claudeRegistration(context: McpContext): Promise<ClaudeSaved> {
-  const text = await readOptionalText(agentConfigFile("claude", context));
+  const environment: NodeJS.ProcessEnv = context.environment;
+  const home = environment.CLAUDE_CONFIG_DIR ?? (context.platform === "win32" ? environment.USERPROFILE : environment.HOME);
+  const paths = context.platform === "win32" ? win32 : posix;
+  if (home === undefined || !paths.isAbsolute(home)) throw new Error("Claude profile missing");
+  const text = await readOptionalText(paths.join(home, ".claude.json"));
   const user = text === undefined ? {} : record(JSON.parse(text));
   // The agent CLI runs in this process's working directory, so Claude resolves the same project.
   const key = await claudeProjectKey(process.cwd());
@@ -208,7 +200,7 @@ function registrations(run: Execute, keepSpelling = false) {
     // A stale registration reads as absent, so the action repoints it.
     const matching = async (context: McpContext, value: unknown, expected: SetupMcpInvocation): Promise<Reading> => {
       // The mux definition carries its scope in its arguments, so its env must match exactly.
-      if (!matches(value, expected, agent === "claude" && await viaMux(context, agent) ? undefined : context) || (agent === "codex" && !passesPane(value))) {
+      if (!matches(value, expected, agent === "claude" && await viaMux(context, agent) ? undefined : context)) {
         const ours = stale(value, expected, context) || (agent === "claude" && await earlierMux(value, context));
         return ours ? { check: { state: "absent" }, stale: true } : { check: conflict };
       }
@@ -245,23 +237,16 @@ function registrations(run: Execute, keepSpelling = false) {
         return recorded(context);
       }
       const args = addArgs(agent, await desired(context, agent, keepSpelling));
-      const passPane = () => agent === "codex" ? passPaneToCodexServer(agentConfigFile(agent, context)) : Promise.resolve(undefined);
       for (const write of before.stale === true ? [removeArgs(agent), args] : [args]) {
         const restoring = before.stale === true && write === args;
         let result: ToolProcessResult | undefined;
         try { result = await run(context, agent, write, signal); }
-        catch (error) {
-          // The add may have landed although its reply was lost; completing it lets the read-back accept it.
-          await passPane();
-          if (!restoring || error instanceof SetupCancelled) throw error;
-        }
+        catch (error) { if (!restoring || error instanceof SetupCancelled) throw error; }
         if (result?.exitCode === 0) continue;
         throw restoring
           ? new SetupStepFailed(`${agent} MCP ${NAME} was removed and not added back. Run: ${shellCommandLine(context.platform, [agent, ...args])}`)
           : new Error("MCP registration unconfirmed");
       }
-      const paneProblem = await passPane();
-      if (paneProblem !== undefined) throw new SetupStepFailed(`Registered codex MCP ${NAME} without the pane ID: ${paneProblem}. Run setup again.`);
       await recorded(context);
     };
     return { agent, inspect, apply };

@@ -145,25 +145,23 @@ void test("uninstall runs the Codex shim with the login shell PATH", { skip: pro
   assert.equal(result, 0);
 });
 
-void test("uninstall owns a direct MCP entry with either XDG_CONFIG_HOME spelling and with the pane ID passed on, and not one for another scope or with another name passed on", async (context) => {
+void test("uninstall owns a direct MCP entry whether it spells the default XDG_CONFIG_HOME or omits it, and not one for another config scope", async (context) => {
   const home = await mkdtemp(join(tmpdir(), "cairn-mcp-scope-"));
   context.after(() => rm(home, { recursive: true, force: true }));
   const platform = process.platform === "win32" ? "win32" : "linux";
   const [defaultHome, custom] = [join(home, ".config"), join(home, "elsewhere")];
-  for (const [configured, entryEnv, state, passed] of [
-    [defaultHome, {}, "owned", ["HERDR_PANE_ID"]], [defaultHome, {}, "foreign", ["HERDR_PANE_ID", "OTHER_NAME"]],
+  for (const [configured, entryEnv, state] of [
     [defaultHome, {}, "owned"], [undefined, { XDG_CONFIG_HOME: defaultHome }, "owned"], [defaultHome, { XDG_CONFIG_HOME: defaultHome }, "owned"],
     [custom, {}, "foreign"], [defaultHome, { XDG_CONFIG_HOME: custom }, "foreign"], [defaultHome, { AIDB_ROOT: "other" }, "foreign"],
-  ] as [string | undefined, Record<string, string>, string, string[]?][]) {
+  ] as const) {
     const lines = ["[mcp_servers.cairn-corpus]", `command = ${JSON.stringify(join(home, "tools", "node"))}`,
-      `args = [${JSON.stringify(join(home, "old-release", "packages", "mcp", "dist", "server.mjs"))}]`,
-      ...passed === undefined ? [] : [`env_vars = ${JSON.stringify(passed)}`], "[mcp_servers.cairn-corpus.env]",
+      `args = [${JSON.stringify(join(home, "old-release", "packages", "mcp", "dist", "server.mjs"))}]`, "[mcp_servers.cairn-corpus.env]",
       ...Object.entries(entryEnv).map(([name, value]) => `${name} = ${JSON.stringify(value)}`)];
     await mkdir(join(home, ".codex"), { recursive: true });
     await writeFile(join(home, ".codex", "config.toml"), `${lines.join("\n")}\n`);
     const environment = configured === undefined ? {} : { XDG_CONFIG_HOME: configured };
     const plan = await readMcp(environment, platform, home, undefined);
-    assert.equal(plan.readings.find((reading) => reading.cli === "codex")?.state, state, JSON.stringify({ configured, entryEnv, passed }));
+    assert.equal(plan.readings.find((reading) => reading.cli === "codex")?.state, state, JSON.stringify({ configured, entryEnv }));
   }
 });
 

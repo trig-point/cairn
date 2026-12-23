@@ -19,7 +19,7 @@ import { createWindowsTaskServiceManager, launcherLineValue, readTaskJobProcesse
 import { readInstallRecord } from "../src/host-install-record.ts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { readReleaseLink } from "../src/release-link.ts";
-import { configFile } from "../src/mcp-registration-codex.ts";
+import { configFile } from "../src/uninstall-mcp.ts";
 import { CORPUS_SYNC_WINDOWS_PREFIX, createCorpusSyncWindowsServiceManager } from "../src/uninstall-legacy-corpus.ts";
 
 const RELEASE_NAME = /^cairn-[0-9a-f]{40}$/u;

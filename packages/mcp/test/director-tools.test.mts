@@ -72,7 +72,8 @@ void test("each call sends the pane ID and the contract's operation over the lan
 	}
 });
 
-void test("every failure reaches the caller by name, without the host's address, a path or the secret", async context => {
+void test("every failure reaches the caller by name, and neither the answer nor the log has the host's address, a path or the secret", async context => {
+	const logged = context.mock.method(console, "error", () => undefined);
 	const refused = (code: string): [string, FakeOptions, Record<string, unknown>] => [code, {}, result({kind: "error", code})];
 	for (const [code, options, reply] of [
 		...["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address",
@@ -83,6 +84,8 @@ void test("every failure reaches the caller by name, without the host's address,
 		["refused", {helloAnswer: {type: "error", code: "unauthorized", message: "secret detail"}}, {}],
 		["unconfirmed", {}, {type: "error", code: "internal", message: "secret detail"}],
 		["unconfirmed", {closeOnRequest: 1011}, {}],
+		// A frame over the client's limit fails the open connection with an error that names the address and the credential file.
+		["unconfirmed", {}, {type: "error", code: "internal", message: "x".repeat(300 * 1024)}],
 		["host-unreachable", {startingConnections: Number.POSITIVE_INFINITY}, {}],
 	] as [string, FakeOptions, Record<string, unknown>][]) {
 		const sidecar = await host(context, () => reply, options);
@@ -90,7 +93,7 @@ void test("every failure reaches the caller by name, without the host's address,
 		const answer = await call(ADD);
 		assert.equal(answer.isError, true, code);
 		assert.match(answer.text, new RegExp(`^\\[${code}\\] [^\\n]+\\.$`, "u"));
-		for (const hidden of [String(sidecar.port), LOOPBACK_HOST, credentialPath, SIDECAR_AUTH_TOKEN, "secret detail"]) assert.equal(answer.text.includes(hidden), false, code);
+		for (const hidden of [String(sidecar.port), LOOPBACK_HOST, credentialPath, SIDECAR_AUTH_TOKEN, "secret detail"]) assert.equal(`${answer.text}${JSON.stringify(logged.mock.calls.map(({arguments: line}) => line))}`.includes(hidden), false, `${code}: ${hidden}`);
 		if (code === "unconfirmed") assert.match(answer.text, /may have been made.*safe to send again/u);
 	}
 });

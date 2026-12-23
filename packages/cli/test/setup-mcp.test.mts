@@ -1,10 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
-import { chmod, lstat, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
-import { parse, stringify } from "smol-toml";
 import { loginShellAgent } from "../../../test-support/agent-cli.mts";
 import { launchFixture } from "./support/corpus-launch-fixture.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS as ceiling } from "./support/backup-hang-ceiling.mts";
@@ -48,20 +47,6 @@ async function fixture(platform: NodeJS.Platform = "darwin") {
   return { ...sample, context };
 }
 
-type Launch = { command: string; args: readonly string[]; env: Record<string, string>; env_vars?: readonly string[] };
-const PASSED = { env_vars: ["HERDR_PANE_ID"] };
-const passedBy = (agent: "claude" | "codex") => agent === "codex" ? PASSED : {};
-/** Codex's own config file; its `mcp add` replaces the whole table, so an earlier `env_vars` is gone. */
-function codexFile(home: string) {
-  const path = join(home, ".codex", "config.toml");
-  return { path,
-    read: () => existsSync(path) ? (JSON.parse(JSON.stringify(parse(readFileSync(path, "utf8")))) as { mcp_servers?: Record<string, Launch> }).mcp_servers?.["cairn-corpus"] : undefined,
-    write: (value: Launch | undefined) => {
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, value === undefined ? "" : `${stringify({ mcp_servers: { "cairn-corpus": value } })}\n`);
-    } };
-}
-
 void test("MCP check retains a public config parse failure without raw config", options, async context => {
   const sample = await fixture();
   context.after(sample.cleanup);
@@ -78,24 +63,21 @@ void test("MCP check retains a public config parse failure without raw config", 
 void test("MCP registration adopts a matching definition, adds only when absent and adopts an uncertain write", options, async context => {
   const sample = await fixture(process.platform === "win32" ? "win32" : "darwin");
   context.after(sample.cleanup);
-  const file = codexFile(sample.home);
-  const selected = { ...sample.context, environment: { ...sample.context.environment, USERPROFILE: sample.home } };
   for (const uncertain of [false, true]) {
-    file.write(undefined);
+    let entries: unknown[] = [];
     let writes = 0;
     const progress: string[] = [];
     const steps = setupMcpSteps((_context, agent, args) => {
       assert.equal(agent, "codex");
-      if (args[1] === "list") return Promise.resolve(response(JSON.stringify([file.read()].flatMap(launch => launch === undefined ? [] : [{ ...capturedCodex, transport: { ...capturedCodex!.transport, ...launch } }]))));
-      if (args[1] === "remove") { file.write(undefined); return Promise.resolve(response("")); }
+      if (args[1] === "list") return Promise.resolve(response(JSON.stringify(entries)));
       assert.deepEqual(args, ["mcp", "add", "cairn-corpus", "--env", `XDG_CONFIG_HOME=${sample.context.environment.XDG_CONFIG_HOME}`, "--", process.execPath, sample.serverPath]);
       writes++;
-      file.write({ command: args[6]!, args: args.slice(7), env: { XDG_CONFIG_HOME: sample.context.environment.XDG_CONFIG_HOME! } });
+      entries = [{ ...capturedCodex, transport: { ...capturedCodex!.transport, command: args[6], args: args.slice(7), env: { XDG_CONFIG_HOME: sample.context.environment.XDG_CONFIG_HOME } } }];
       if (uncertain) throw new Error("reply lost");
       return Promise.resolve(response(""));
     }, { isTerminal: false, write: text => { progress.push(text); } });
-    assert.equal((await runSetupSteps(steps, selected, { print: () => undefined })).exitCode, 0);
-    assert.equal((await runSetupSteps(steps, selected, { print: () => undefined })).exitCode, 0);
+    assert.equal((await runSetupSteps(steps, sample.context, { print: () => undefined })).exitCode, 0);
+    assert.equal((await runSetupSteps(steps, sample.context, { print: () => undefined })).exitCode, 0);
     assert.equal(writes, 1);
     assert.deepEqual(progress, ["checking codex MCP", "registering codex MCP", "checking codex MCP", "checking codex MCP"].flatMap(label => [`cairn: ${label}\n`, `cairn: ${label}: done\n`]));
   }
@@ -130,7 +112,6 @@ void test("Windows Claude and Codex use the installed absolute Node and bundle, 
     const step = setupMcpSteps((_context, _agent, args) => {
       if (args[1] === "list") return Promise.resolve(response("[]"));
       observed = args;
-      if (agent === "codex") codexFile(sample.home).write({ command: command.nodePath, args: [command.serverPath], env: {} });
       return Promise.resolve(response(""));
     }).find(candidate => candidate.id === `setup-mcp-${agent}`)!;
     assert.equal((await step.check(selected, signal)).state, "absent");
@@ -187,6 +168,7 @@ void test("the default registration observer dispatches argv and wraps a Windows
   }
 });
 
+type Launch = { command: string; args: readonly string[]; env: Record<string, string> };
 const NEW_POSIX = { nodePath: "/new/node/bin/node", serverPath: "/new/release/packages/mcp/dist/server.mjs" };
 const NEW_WINDOWS = { nodePath: "C:\\tools\\node-v22.23.4\\node.exe", serverPath: "D:\\cairn\\release new\\packages\\mcp\\dist\\server.mjs" };
 
@@ -196,13 +178,11 @@ while (!existsSync(join(claudeProject, ".git")) && dirname(claudeProject) !== cl
 async function registrationFixture(platform: "linux" | "win32" | "darwin", agent: "claude" | "codex", host: typeof NEW_POSIX) {
   const sample = await fixture();
   await writeFile(sample.paths.configPath, JSON.stringify({ ...sample.raw, connector: { ...sample.raw.connector, corpusMcpHost: host } }));
-  const selected = { ...sample.context, platform, environment: { ...sample.context.environment, USERPROFILE: sample.home }, answers: { ...sample.context.answers, agents: [agent] } };
+  const selected = { ...sample.context, platform, answers: { ...sample.context.answers, agents: [agent] } };
   const environment = selected.environment.XDG_CONFIG_HOME === undefined ? {} : { XDG_CONFIG_HOME: selected.environment.XDG_CONFIG_HOME };
-  const file = codexFile(sample.home);
   let registered: Launch | undefined;
-  const state = { scope: "user" as "user" | "local", calls: [] as (readonly string[])[], failAdd: false, get registered() { return agent === "codex" ? file.read() : registered; }, set registered(value: Launch | undefined) {
+  const state = { scope: "user" as "user" | "local", calls: [] as (readonly string[])[], failAdd: false, get registered() { return registered; }, set registered(value: Launch | undefined) {
     registered = value;
-    if (agent === "codex") { file.write(value); return; }
     const servers = value === undefined ? {} : { "cairn-corpus": value };
     writeFileSync(join(sample.home, ".claude.json"), JSON.stringify(state.scope === "user" ? { mcpServers: servers } : { projects: { [claudeProject]: { mcpServers: servers } } }));
   } };
@@ -238,7 +218,7 @@ void test("a registration naming an earlier release or Node is repointed to the 
     state.registered = { ...stale, env: environment };
     const outcome = await runSetupSteps([step], selected, { print: () => undefined });
     assert.equal(outcome.exitCode, 0, outcome.reason);
-    assert.deepEqual(state.registered, { command: host.nodePath, args: [host.serverPath], env: environment, ...passedBy(agent) });
+    assert.deepEqual(state.registered, { command: host.nodePath, args: [host.serverPath], env: environment });
     const writes = state.calls.filter(args => args[1] === "remove" || args[1] === "add").map(args => args.slice(0, agent === "codex" ? 3 : 5));
     assert.deepEqual(writes, agent === "codex" ? [["mcp", "remove", "cairn-corpus"], ["mcp", "add", "cairn-corpus"]]
       : [["mcp", "remove", "--scope", "user", "cairn-corpus"], ["mcp", "add", "--scope", "user", "cairn-corpus"]]);
@@ -249,12 +229,12 @@ void test("an upgrade repoints only a stale registration and leaves macOS Claude
   const oldPosix = { command: NEW_POSIX.nodePath, args: ["/cairn-release-98c9cd44/packages/mcp/dist/server.mjs"] };
   const oldWindows = { command: NEW_WINDOWS.nodePath, args: ["C:\\cairn-release-98c9cd44\\packages\\mcp\\dist\\server.mjs"] };
   for (const [platform, agent, host, registered, repointed] of [["linux", "claude", NEW_POSIX, oldPosix, ["claude"]], ["win32", "codex", NEW_WINDOWS, oldWindows, ["codex"]],
-    ["linux", "codex", NEW_POSIX, { command: NEW_POSIX.nodePath, args: [NEW_POSIX.serverPath], ...PASSED }, []], ["darwin", "claude", NEW_POSIX, oldPosix, []]] as const) {
+    ["linux", "codex", NEW_POSIX, { command: NEW_POSIX.nodePath, args: [NEW_POSIX.serverPath] }, []], ["darwin", "claude", NEW_POSIX, oldPosix, []]] as const) {
     const { sample, selected, environment, state, run } = await registrationFixture(platform, agent, host);
     context.after(sample.cleanup);
     state.registered = { ...registered, env: environment };
     assert.deepEqual(await repointStaleMcpRegistrations(selected, signal, run), repointed);
-    assert.deepEqual(state.registered, repointed.length === 0 ? { ...registered, env: environment } : { command: host.nodePath, args: [host.serverPath], env: environment, ...passedBy(agent) });
+    assert.deepEqual(state.registered, repointed.length === 0 ? { ...registered, env: environment } : { command: host.nodePath, args: [host.serverPath], env: environment });
     // Install runs the repoint in its own process; the receipt run its record opens ends there too (CAI-3781).
     const receipt = await readReceipt(receiptPath(selected.environment, platform)!);
     assert.deepEqual([receipt?.runs.length ?? 0, receipt?.runs.filter((entry) => !entry.ended).length ?? 0], [repointed.length, 0]);
@@ -350,7 +330,7 @@ async function scopedRegistration(platform: "linux" | "win32", agent: "claude" |
   const scopeEnv: Record<string, string> = configured === "omitted" ? {} : { XDG_CONFIG_HOME: spelled.get(configured)! };
   const env = Object.fromEntries(Object.entries(registeredEnv).map(([name, value]) => [name, name === "XDG_CONFIG_HOME" ? spelled.get(value)! : value]));
   const oldServer = platform === "win32" ? "D:\\cairn\\release old\\packages\\mcp\\dist\\server.mjs" : "/old/release/packages/mcp/dist/server.mjs";
-  const registered = { command: host.nodePath, args: [serverPath === "new" ? host.serverPath : oldServer], env, ...(serverPath === "new" ? passedBy(agent) : {}) };
+  const registered = { command: host.nodePath, args: [serverPath === "new" ? host.serverPath : oldServer], env };
   state.registered = registered;
   return { sample, host, scoped: { ...selected, environment: { ...withoutConfigHome, ...scopeEnv } }, scopeEnv, registered, state, run, step };
 }
@@ -378,60 +358,11 @@ void test("setup writes no default XDG_CONFIG_HOME, a Windows install repoint ke
     // The fake CLI also mirrors every registration into `.claude.json`, so only this agent's result is asserted.
     else assert.deepEqual((await repointStaleMcpRegistrations(scoped, signal, run)).filter(name => name === agent), written === "conflict" ? [] : [agent], label);
     const rewritten = written === "omitted" || written === "default";
-    assert.deepEqual(state.registered, rewritten ? { command: host.nodePath, args: [host.serverPath], env: written === "default" ? scopeEnv : {}, ...passedBy(agent) } : registered, label);
+    assert.deepEqual(state.registered, rewritten ? { command: host.nodePath, args: [host.serverPath], env: written === "default" ? scopeEnv : {} } : registered, label);
     assert.equal((await step.check(scoped, signal)).state, written === "conflict" ? "conflicting" : "done-and-ours", label);
     // A release before CAI-6057 compares env exactly, so only a write that keeps the scope's spelling can be repointed by its rollback.
     if (platform === "win32" && rewritten) assert.equal(cairnShaped(state.registered, scopeEnv, win32), via === "repoint", label);
   }
-});
-
-void test("a Codex registration without the pane ID gets it, a second run changes nothing, and the rest of config.toml stays", { ...options, skip: process.platform === "win32" ? "file modes and links are POSIX here" : false }, async context => {
-  const { sample, selected, environment, state, run, step } = await registrationFixture("linux", "codex", NEW_POSIX);
-  context.after(sample.cleanup);
-  const file = codexFile(sample.home);
-  const launch = { command: NEW_POSIX.nodePath, args: [NEW_POSIX.serverPath], env: environment };
-  state.registered = { ...launch, env_vars: [] };
-  const [before, after] = ["# kept  \r\nmodel = 'fixture'\n\n", "\n[mcp_servers.other]\ncommand = \"kept\" # kept\n"];
-  const real = join(sample.home, "linked.toml");
-  // The fake `mcp add` is followed by the neighbours, a narrower mode and a link, as a real file can have.
-  const surrounded = setupMcpSteps(async (called, agent, args, ran) => {
-    const reply = await run(called, agent, args, ran);
-    if (args[1] === "add") {
-      await writeFile(real, `${before}${await readFile(file.path, "utf8")}${after}`);
-      await chmod(real, 0o600);
-      await rm(file.path);
-      await symlink(real, file.path);
-    }
-    return reply;
-  }).find(({ id }) => id === step.id)!;
-  assert.equal((await runSetupSteps([surrounded], selected, { print: () => undefined })).exitCode, 0);
-  assert.deepEqual(state.registered, { ...launch, ...PASSED });
-  const written = await readFile(real, "utf8");
-  assert.deepEqual([written.startsWith(before), written.endsWith(after)], [true, true]);
-  assert.deepEqual([(await lstat(file.path)).isSymbolicLink(), (await lstat(real)).mode & 0o777], [true, 0o600]);
-  const writes = state.calls.length;
-  assert.equal((await runSetupSteps([surrounded], selected, { print: () => undefined })).exitCode, 0);
-  assert.deepEqual(state.calls.slice(writes).map(args => args[1]), ["list"]);
-  assert.equal(await readFile(real, "utf8"), written);
-});
-
-void test("a Codex config the pane ID cannot be added to is named without its contents", options, async context => {
-  const { sample, selected, state, run, step } = await registrationFixture("linux", "codex", NEW_POSIX);
-  context.after(sample.cleanup);
-  state.registered = undefined;
-  // Valid for Codex's `mcp list`, but not for an edit of one table: a string holds a second header.
-  const notes = '[notes]\nkey = """\n[mcp_servers.cairn-corpus]\nfixture-secret"""\n';
-  let text = "";
-  const broken = setupMcpSteps(async (called, agent, args, ran) => {
-    const reply = await run(called, agent, args, ran);
-    if (args[1] === "add") await writeFile(codexFile(sample.home).path, text = `${await readFile(codexFile(sample.home).path, "utf8")}${notes}`);
-    return reply;
-  }).find(({ id }) => id === step.id)!;
-  const lines: string[] = [];
-  const outcome = await runSetupSteps([broken], selected, { print: line => lines.push(line) });
-  assert.equal(outcome.reason, "Registered codex MCP cairn-corpus without the pane ID: its table was not found. Run setup again.");
-  assert.doesNotMatch(JSON.stringify({ outcome, lines }), /fixture-secret/u);
-  assert.equal(await readFile(codexFile(sample.home).path, "utf8"), text);
 });
 
 void test("a macOS host brings an mcp-mux registration that an earlier Cairn recorded up to date", options, async context => {

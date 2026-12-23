@@ -75,13 +75,13 @@ async function readUndoSource(entry: TrustEntry, expected: TrustUndo["folder"]):
 }
 
 /** Replaces or removes only a regular file whose contents still match the source of the edit. */
-export async function replaceText(path: string, expected: string, replacement: string, remove: boolean): Promise<string | undefined> {
+async function replaceText(path: string, expected: string, replacement: string, remove: boolean): Promise<string | undefined> {
   const staging = `${path}.cairn-uninstall-${randomUUID()}.tmp`;
   try {
     const target = await lstat(path);
     if (!target.isFile()) return "it is no longer a regular file";
     if (!remove) await writeFile(staging, replacement, { flag: "wx", mode: target.mode & 0o777 });
-    if (await readFile(path, "utf8") !== expected) return "it changed while Cairn was editing it";
+    if (await readFile(path, "utf8") !== expected) return "it changed while uninstall was editing it";
     if (remove) await rm(path);
     else await rename(staging, path);
     return undefined;

@@ -91,7 +91,7 @@ async function askHost(operation: Operation, {environment, clock}: DirectorToolO
 	try {
 		return answer(await sendAndWait(connection, {type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation}, signal));
 	} catch (error) {
-		console.error("[cairn-mcp] no answer to a tracked work request:", error instanceof Error ? error.message : typeof error);
+		console.error("[cairn-mcp] no answer to a tracked work request:", error instanceof Error ? error.name : typeof error);
 		return failure("unconfirmed");
 	} finally { connection.close("terminate"); }
 }
