@@ -60,11 +60,12 @@ async function world(context: TestContext, { screen = TRUST_SCREEN, feedScreen =
   /** Calls that fail until taken out again; `failing` fails a call once. */
   const down = new Set<Failure>();
   const fails = (call: Failure): void => { if (failing.delete(call) || down.has(call)) throw new Error("disk full"); };
+  const writes: string[] = [];
   const store = { ...asks,
     openStartupAsks: () => { fails("load"); return asks.openStartupAsks(); },
-    postStartupAsk: (post: Parameters<typeof asks.postStartupAsk>[0]) => { fails("post"); return asks.postStartupAsk(post); },
-    withdrawStartupAsk: (id: string) => { fails("withdraw"); asks.withdrawStartupAsk(id); },
-    moveStartupAsk: (id: string, occurrenceId: string) => { fails("move"); asks.moveStartupAsk(id, occurrenceId); },
+    postStartupAsk: (post: Parameters<typeof asks.postStartupAsk>[0]) => { writes.push("post"); fails("post"); return asks.postStartupAsk(post); },
+    withdrawStartupAsk: (id: string) => { writes.push("withdraw"); fails("withdraw"); asks.withdrawStartupAsk(id); },
+    moveStartupAsk: (id: string, occurrenceId: string) => { writes.push("move"); fails("move"); asks.moveStartupAsk(id, occurrenceId); },
   };
   let reads = 0;
   const departed = new Set<string>();
@@ -89,7 +90,7 @@ async function world(context: TestContext, { screen = TRUST_SCREEN, feedScreen =
   };
   return {
     state: () => feed.getRoster().find(entry => entry.nodeId === "lanes")?.message.state,
-    directory, down, lanes: () => lanes, clock, asks, errors, request, detail, reads: () => reads,
+    directory, down, writes, lanes: () => lanes, clock, asks, errors, request, detail, reads: () => reads,
     show: (next: string | Error) => { shown = next; },
     list: (agent: RawAgentSnapshot | undefined, started = true) =>
       lanes.emit(agent === undefined ? agentList([]) : stamped(agent, started)),
@@ -457,4 +458,57 @@ void test("no client can answer, change, withdraw or take over a start-up ask", 
   assert.equal(read.type, "operator.ask.result");
   assert.equal(storedOwner(), owner);
   assert.equal((await live.detail(id)).status, "open");
+});
+
+void test("a withdrawal that failed is made at the next list, though the agent asks a question by then", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  live.down.add("withdraw");
+  live.list(rawAgent("lane"));
+  live.down.clear();
+  live.list(asking());
+  await live.pass(0);
+  assert.equal(live.state(), "question");
+  assert.equal(live.open().length, 0);
+});
+
+void test("an absence proven while the asks cannot be read is remembered after its machine goes offline", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  live.down.add("load");
+  live.restartSidecar();
+  live.list(undefined);
+  live.lanes().close("feed lost");
+  live.down.clear();
+  live.listParent();
+  assert.equal(live.open().length, 0);
+});
+
+void test("a new stuck start after an end proven while unread withdraws the old ask and runs a new clock", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  const first = live.open()[0]!.id;
+  live.down.add("load");
+  live.restartSidecar();
+  live.list(undefined);
+  live.list(stuck());
+  live.down.clear();
+  live.listParent();
+  assert.equal(live.open().length, 0);
+  await live.pass(120_000);
+  assert.equal(live.open().length, 1);
+  assert.notEqual(live.open()[0]!.id, first);
+});
+
+void test("a list in which nothing changed writes nothing", async context => {
+  const live = await world(context);
+  live.list(stuck());
+  await live.pass(120_000);
+  live.list(stuck());
+  live.list(stuck());
+  live.listParent();
+  assert.deepEqual(live.writes, ["post"]);
 });

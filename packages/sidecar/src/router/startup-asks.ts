@@ -34,7 +34,7 @@ type Row = { nodeId: string; message: State; cancel: (() => void) | undefined; d
 type Screen = Readonly<{ kind: "known"; words: string } | { kind: "unknown" | "ready" | "unread" }>;
 
 type Options = Readonly<{
-  feed: Pick<FeedConsumer, "subscribe" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "lookupKillTarget">;
+  feed: Pick<FeedConsumer, "subscribe" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "agentsOn">;
   asks: Readonly<{
     openStartupAsks: () => readonly StartupAsk[];
     /** A refusal comes back as words. */
@@ -87,8 +87,15 @@ export class StartupAsks {
   private readonly timer: FenceReadinessTimer;
   private readonly subscriptions: readonly (() => void)[];
   private closed = false;
-  /** False until the open asks have been read once. Until then a post could be a terminal's second ask. */
-  private loaded = false;
+  /** Asks whose end is proven and whose withdrawal the store has not recorded, by ask ID. */
+  private readonly withdrawing = new Set<string>();
+  /**
+   * What was proven before the open asks could be read, which says nothing yet about which asks it ends.
+   * `listed` holds, for each machine, the agents no complete list has lacked. Undefined once the asks are read:
+   * until then a post could be a terminal's second ask.
+   */
+  private unread: { ended: Set<string>; listed: Map<string, ReadonlySet<string>>; left: Set<string> } | undefined =
+    { ended: new Set(), listed: new Map(), left: new Set() };
   /** Occurrences seen working or waiting: a later screen of theirs is never a start-up screen. */
   private readonly worked = new Set<string>();
 
@@ -115,25 +122,36 @@ export class StartupAsks {
   }
 
   public removeMachine(nodeId: string): void {
+    this.unread?.left.add(nodeId);
     this.endWhere(node => node === nodeId);
   }
 
   // The sidecar starts even when its ask database cannot be opened.
-  private load(): boolean {
+  private load(): void {
+    let asks: readonly StartupAsk[];
     try {
-      for (const ask of this.options.asks.openStartupAsks()) {
-        this.open.set(key(ask.nodeId, ask.agentId), ask);
-        // A clock started while unloaded would post a second ask for this terminal.
-        this.drop(key(ask.nodeId, ask.agentId));
-      }
+      asks = this.options.asks.openStartupAsks();
     } catch (error: unknown) {
       const cause = error instanceof Error ? error.message : String(error);
       this.options.onError(new Error(`Start-up asks not loaded: ${cause}`, { cause: error }));
-      return false;
+      return;
     }
-    this.loaded = true;
-    this.endWhere(nodeId => !this.options.inFleet(nodeId));
-    return true;
+    const proven = this.unread!;
+    this.unread = undefined;
+    for (const ask of asks) {
+      const terminal = key(ask.nodeId, ask.agentId);
+      if (proven.ended.has(terminal) || proven.left.has(ask.nodeId) || proven.listed.get(ask.nodeId)?.has(ask.agentId) === false
+        || !this.options.inFleet(ask.nodeId)) {
+        this.withdraw(ask.id);
+        continue;
+      }
+      // A withdrawal lost with an earlier process can leave the terminal two asks.
+      const twin = this.open.get(terminal);
+      if (twin !== undefined) this.withdraw(twin.id);
+      this.open.set(terminal, ask);
+      // A clock started while unread would post a second ask for this terminal.
+      this.drop(terminal);
+    }
   }
 
   // A departure, a feed gap or a new dial says nothing certain about the agent: the next complete list decides.
@@ -189,7 +207,7 @@ export class StartupAsks {
     // Unlisted means the feed is down or the agent left; the next word about it decides.
     if (!this.listed(row) || !this.stuck(row.nodeId, row.message)) return;
     if (needsMatchedScreen(row.message) && row.settled) return;
-    if (!this.loaded) {
+    if (this.unread !== undefined) {
       this.arm(row, RETRY_MS);
       return;
     }
@@ -264,7 +282,8 @@ export class StartupAsks {
   }
 
   private rosterComplete(nodeId: string): void {
-    if (!this.loaded) this.load();
+    if (this.unread !== undefined) this.load();
+    for (const id of this.withdrawing) this.withdraw(id);
     for (const row of this.rows.values()) {
       if (row.nodeId !== nodeId || !row.retry) continue;
       row.retry = false;
@@ -272,22 +291,25 @@ export class StartupAsks {
     }
     this.settle(nodeId);
     if (!this.options.feed.absenceProvenFor(nodeId)) return;
-    // A listed agent can have no roster row, so the feed's record says whether it is there.
-    this.endWhere((node, agentId) => node === nodeId && this.options.feed.lookupKillTarget(node, agentId) === undefined);
+    // A listed agent can have no roster row, so the feed's records say whether it is there.
+    const listed = this.options.feed.agentsOn(nodeId);
+    if (this.unread !== undefined) {
+      const earlier = this.unread.listed.get(nodeId);
+      this.unread.listed.set(nodeId, new Set([...listed.keys()].filter(agentId => earlier?.has(agentId) !== false)));
+    }
+    this.endWhere((node, agentId) => node === nodeId && !listed.has(agentId));
   }
 
-  // An unchanged state is not published again, so each list retries what a failed write left behind.
+  // An unchanged state is not published again, so each list retries a move that a failed write left behind.
   private settle(nodeId: string): void {
-    let listed: ReadonlyMap<string, AgentFeedMessage> | undefined;
+    let listed: ReturnType<FeedConsumer["agentsOn"]> | undefined;
     for (const ask of this.open.values()) {
       // A machine that left sends no list of its own.
       if (!this.options.inFleet(ask.nodeId)) {
         this.end(key(ask.nodeId, ask.agentId));
       } else if (ask.nodeId === nodeId) {
-        listed ??= new Map(this.options.feed.getRoster({ completedOnly: true })
-          .filter(entry => entry.nodeId === nodeId).map(entry => [entry.message.agentId, entry]));
-        const entry = listed.get(ask.agentId);
-        if (entry !== undefined) this.received(entry);
+        const message = (listed ??= this.options.feed.agentsOn(nodeId)).get(ask.agentId);
+        if (message !== undefined) this.received({ nodeId, message });
       }
     }
   }
@@ -302,11 +324,20 @@ export class StartupAsks {
     this.rows.delete(terminal);
   }
 
-  /** Drops the terminal's clock and withdraws its ask. A store that fails keeps the ask for the next message or list. */
+  /** For a proven end: whatever starts in this terminal next is a new start. */
   private end(terminal: string): void {
     this.drop(terminal);
+    this.unread?.ended.add(terminal);
     const ask = this.open.get(terminal);
-    if (ask !== undefined && this.stored("withdrawn", () => this.options.asks.withdrawStartupAsk(ask.id))) this.open.delete(terminal);
+    if (ask === undefined) return;
+    this.open.delete(terminal);
+    this.withdraw(ask.id);
+  }
+
+  /** A store that fails leaves the ask here, for every later complete list of any machine. */
+  private withdraw(id: string): void {
+    if (this.stored("withdrawn", () => this.options.asks.withdrawStartupAsk(id))) this.withdrawing.delete(id);
+    else this.withdrawing.add(id);
   }
 
   private move(ask: StartupAsk, occurrenceId: string): void {

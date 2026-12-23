@@ -784,6 +784,14 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return roster;
   }
 
+  /** One machine's retained agents by ID, each with its row where its roster is complete. */
+  public agentsOn(nodeId: string): ReadonlyMap<string, AgentStateMessage | undefined> {
+    const machine = this.machines.get(nodeId);
+    const complete = machine?.available === true && machine.rosterComplete;
+    return new Map(Array.from(machine?.agents ?? [], ([agentId, record]) =>
+      [agentId, complete && !record.absenceObserved ? record.message : undefined]));
+  }
+
   private readonly managedOccupancy = new ManagedOccupancy();
   private reservations: LaneReservations | undefined;
 
