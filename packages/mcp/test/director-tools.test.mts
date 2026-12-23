@@ -5,7 +5,7 @@ import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {CORPUS_READER_MCP_CLIENT_NAME} from "@cairn/contract";
-import {LANE_UPLINK_PATH, machineSubprotocols} from "@cairn/contract/fleet";
+import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -19,6 +19,13 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
+const USAGE = {name: "account_usage_read", arguments: {}};
+const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: 60_000, providers: {
+	claude: {status: "fresh", observedAt: "2026-09-21T14:13:20.000Z", accounts: [{provider: "claude", displayLabel: "Personal", observedAt: "2026-09-21T14:13:20.000Z",
+		fiveHour: {status: "available", percentUsed: 42, resetAt: null, measuredAt: null, stale: false}, weekly: {status: "unavailable"}}]},
+	codex: {status: "unconfigured"},
+}} satisfies UsageSnapshot;
+const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join("."), snapshot});
 type FakeOptions = Parameters<typeof fakeSidecar>[1];
 
 /** A machine with a lane credential for `port`, and a client on the two tools in this process. */
@@ -41,7 +48,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	await server.connect(far);
 	await client.connect(near);
 	context.after(() => client.close());
-	const call = async (request: typeof ADD | ReturnType<typeof setTo>) => {
+	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE) => {
 		const {content, isError} = await client.callTool(request);
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
@@ -110,18 +117,51 @@ void test("a call that cannot start says why and never connects", async context 
 	assert.equal(sidecar.connections.length, 0);
 });
 
-void test("an agent session lists both director tools, and the publisher child and the corpus reader list neither", async context => {
+void test("the usage read sends no pane ID and returns a snapshot with an unread provider whole", async context => {
+	const sidecar = await host(context, () => usageReply(JSON.stringify(SNAPSHOT)));
+	const {call} = await machine(context, sidecar.port, {});
+	const answer = await call(USAGE);
+	assert.equal(answer.isError, false);
+	assert.deepEqual(JSON.parse(answer.text), SNAPSHOT);
+	const request = sidecar.connections[0]?.frames.at(-1);
+	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION});
+	assert.equal(Object.hasOwn(request!, "paneId"), false);
+});
+
+void test("a usage read with no readable snapshot fails by name and never says a change was made", async context => {
+	context.mock.method(console, "error", () => undefined);
+	for (const [code, options, reply] of [
+		["host-unreachable", {startingConnections: Number.POSITIVE_INFINITY}, {}],
+		["invalid-reply", {}, usageReply("{}")],
+		["invalid-reply", {}, result({kind: "orchestrator-cleared", itemId: "item-1"})],
+		["usage-version-mismatch", {}, {type: "error", code: "unknown-message-type", message: "Usage version unsupported"}],
+		["usage-version-mismatch", {}, {type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}],
+		["refused", {}, {type: "error", code: "not-implemented", message: "Usage unavailable"}],
+		["usage-unreadable", {}, {type: "error", code: "internal", message: "detail"}],
+		["no-answer", {closeOnRequest: 1011}, {}],
+	] as [string, FakeOptions, Record<string, unknown>][]) {
+		const sidecar = await host(context, () => reply, options);
+		const {call} = await machine(context, sidecar.port, {});
+		const answer = await call(USAGE);
+		assert.equal(answer.isError, true, code);
+		assert.match(answer.text, new RegExp(`^\\[${code}\\] [^\\n]+\\.$`, "u"));
+		assert.doesNotMatch(answer.text, /may have been made/u);
+	}
+});
+
+void test("an agent session lists the director tools, and the publisher child and the corpus reader list none", async context => {
 	const home = await configHome();
 	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
 	const environment = {HOME: home.XDG_CONFIG_HOME, USERPROFILE: home.XDG_CONFIG_HOME, PATH: process.env.PATH ?? "", CAIRN_DISABLE_DENSE: "1", XDG_CONFIG_HOME: home.XDG_CONFIG_HOME};
-	for (const [name, extra, offered] of [["an-agent", {}, 2], ["an-agent", {CAIRN_PUBLISHER_LIFETIME_FD: "3"}, 0], [CORPUS_READER_MCP_CLIENT_NAME, {}, 0]] as const) {
+	for (const [name, extra, offered] of [["an-agent", {}, 3], ["an-agent", {CAIRN_PUBLISHER_LIFETIME_FD: "3"}, 0], [CORPUS_READER_MCP_CLIENT_NAME, {}, 0]] as const) {
 		const client = new Client({name, version: "1"});
 		context.after(() => client.close());
 		await client.connect(new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "ignore"}));
 		const {tools} = await client.listTools();
 		const marked = tools.filter(tool => tool.description?.startsWith("[director] ") === true).map(tool => tool.name);
-		assert.deepEqual(marked, offered === 2 ? ["tracked_work_add_project", "tracked_work_set_orchestrator"] : []);
-		assert.equal(tools.some(tool => tool.name.startsWith("tracked_work_")), offered === 2);
+		assert.deepEqual(marked, offered === 3 ? ["tracked_work_add_project", "tracked_work_set_orchestrator", "account_usage_read"] : []);
+		assert.equal(tools.filter(tool => tool.name.startsWith("tracked_work_") || tool.name === "account_usage_read").length, offered);
+		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === 3 ? true : undefined);
 		assert.ok(tools.some(tool => tool.name === "aidb_get"));
 	}
 });

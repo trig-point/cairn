@@ -11,6 +11,7 @@ import {cairnConfig} from "../test/support.mts";
 import {connectBundle, report, scratchPublisher} from "./smoke-support.mts";
 
 const EXPECTED: readonly [string, readonly string[]][] = [
+	["account_usage_read", []],
 	["aidb_backlinks", ["relative_path"]],
 	["aidb_conventions", []],
 	["aidb_disposition_lookup", ["dedupe_key"]],

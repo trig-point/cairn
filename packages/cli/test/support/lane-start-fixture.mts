@@ -73,6 +73,7 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
     reply: { ...facts, outcome: "started" } as SpawnRelayReply,
     onRelay: (): void => { clock.step(2_100); assert.match(progress.join(""), /starting lane \(2s\)/u); },
     fenceSettled: false,
+    resumeNotice: undefined as "launch-settings-unavailable" | undefined,
     onFenceRead: (): void => undefined,
     refuseFeed: false,
     unauthorized: false,
@@ -96,7 +97,7 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
       startOnlyReady: () => hooks.canarySupported ? "ready" : "start-only-unsupported",
       resumeInPane: target => {
         resumes.push(target);
-        return Promise.resolve();
+        return Promise.resolve(hooks.resumeNotice);
       },
       resumeReady: () => { hooks.onFenceRead(); return hooks.fenceSettled; },
     });
