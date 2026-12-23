@@ -6,7 +6,7 @@ import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, GITHUB_WEB_ORIGIN, LINEAR_T
 import { chromium, type Browser, type Page } from "playwright";
 import type { AskReply, DirectorRow } from "../src/app/pages/OperatorAsksPage.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
-import { closeDashboardPage, openDashboardPage, type DashboardPageOptions } from "./support/fleet-dashboard-page.mts";
+import { closeDashboardPage, openDashboardPage, storyFleet, type DashboardPageOptions } from "./support/fleet-dashboard-page.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 let renderReply: typeof AskReply;
@@ -310,5 +310,137 @@ void test("an ask and an answer without a repository keep bare numbers and hashe
   });
   await withPage({ route: "/operator-answers/answer_HOVER", answers: [{ ...storedAnswer, body: REFERENCES }] }, async (page) => {
     assert.deepEqual(await textLinks(page), [NAMED]);
+  });
+});
+
+const RUN_ASK = "ask_HOVER";
+const RUN_ID = "11111111-1111-4111-8111-111111111111";
+const TERMINAL = "22222222-2222-4222-8222-222222222222";
+// Spaces in a row, a letter outside ASCII and one written right to left.
+const COMMAND = "git   push  origin a\u18aa\u05d0b";
+const commandAsk: OperatorAsk = { ...storedAsk, body: "Push it.", command: { nodeId: "mac", folder: "/work/a  folder", text: COMMAND } };
+const ran = (state: NonNullable<OperatorAsk["run"]>["state"], rest: Partial<NonNullable<OperatorAsk["run"]>> = {}): OperatorAsk =>
+  ({ ...commandAsk, run: { id: RUN_ID, state, terminalId: TERMINAL, ...rest } });
+
+const withCommand = (ask: OperatorAsk, body: (page: Page) => Promise<void>) =>
+  withPage({ route: `/operator-asks/${RUN_ASK}`, askDetails: [ask] }, async (page) => {
+    await card(page).waitFor();
+    await body(page);
+  });
+const card = (page: Page) => page.getByRole("region", { name: "Command" });
+const runButton = (page: Page) => card(page).getByRole("button", { name: "Run", exact: true });
+const stored = (page: Page, ask: OperatorAsk) => page.evaluate((next) => window.storyAsks!.replace(next), ask);
+const sentFrames = (page: Page, type: string) => page.evaluate((wanted) => window.storyAsks!.sent.filter(frame => frame.type === wanted), type);
+async function nextFrame(page: Page, type: string, after = 0) {
+  await page.waitForFunction(([wanted, count]) => window.storyAsks!.sent.filter(frame => frame.type === wanted).length > Number(count), [type, after] as const);
+  return (await sentFrames(page, type))[after]!;
+}
+const receive = (page: Page, frame: Record<string, unknown>) => page.evaluate((reply) => window.storyAsks!.receive(reply), frame);
+
+void test("the card shows a command in full with its spaces, left to right, and marks each character outside ASCII", () =>
+  withCommand(commandAsk, async (page) => {
+    const field = (name: string) => card(page).locator(`[data-field="${name}"] bdo[dir="ltr"]`);
+    assert.equal((await field("Command").innerText()).replaceAll(/U\+[0-9A-F]{4}/gu, ""), COMMAND);
+    assert.deepEqual(await field("Command").locator("[data-marked]").allInnerTexts().then(marks => marks.map(mark => mark.replace(/\s/gu, ""))),
+      ["\u18aaU+18AA", "\u05d0U+05D0"]);
+    assert.equal(await field("Folder").innerText(), "/work/a  folder");
+    assert.equal(await field("Machine").innerText(), "mac");
+    assert.equal(await field("Posted from").innerText(), "mac");
+  }));
+
+void test("a card for a changed ask offers no Run until it was read again", () =>
+  withCommand(ran("running"), async (page) => {
+    await stored(page, { ...ran("exited", { exitCode: 7 }), updatedAt: "2026-12-22T12:05:00.000Z" });
+    await card(page).getByText("Exited with code 7").waitFor();
+    assert.equal(await runButton(page).count(), 0);
+    await page.getByRole("button", { name: "Review updated ask" }).click();
+    await runButton(page).waitFor();
+  }));
+
+void test("a click after an end names that run, a click without an end names none, and the answered run shows", () =>
+  withCommand(commandAsk, async (page) => {
+    await runButton(page).click();
+    const first = await nextFrame(page, "operator.ask.run");
+    assert.equal("endedRunId" in first, false);
+    await card(page).getByRole("button", { name: "Starting" }).waitFor();
+    // The host answers with a run that already ended and starts nothing.
+    await stored(page, ran("exited", { exitCode: 7 }));
+    await receive(page, { type: "operator.ask.result", requestId: first.requestId,
+      result: { kind: "run", askId: RUN_ASK, run: ran("exited", { exitCode: 7 }).run } });
+    await card(page).getByText("Exited with code 7").waitFor();
+    assert.equal((await sentFrames(page, "operator.ask.run")).length, 1);
+    await runButton(page).click();
+    const second = await nextFrame(page, "operator.ask.run", 1);
+    assert.equal((second as { endedRunId?: string }).endedRunId, RUN_ID);
+    assert.notEqual((second as { runId?: string }).runId, (first as { runId?: string }).runId);
+    await receive(page, { type: "error", requestId: second.requestId, code: "unauthorized", message: "Operator sign-in required" });
+    await card(page).getByText("Sign in again").waitFor();
+    assert.equal((await sentFrames(page, "operator.ask.run")).length, 2);
+  }));
+
+void test("a refresh keeps a half-written answer and Send, and a failed one keeps the card", () =>
+  withCommand(ran("running"), async (page) => {
+    const reply = page.getByRole("textbox", { name: "Reply" });
+    const send = page.getByRole("button", { name: "Send reply" });
+    await reply.fill("Half an answer");
+    await page.evaluate(() => window.storyAsks!.reads("hold"));
+    await page.waitForFunction(() => window.storyAsks!.unanswered() > 0);
+    assert.equal(await send.isDisabled(), false);
+    await page.evaluate(() => window.storyAsks!.reads("fail"));
+    // The held read fails now, and so does each one after it.
+    await page.waitForFunction(() => window.storyAsks!.unanswered() > 1);
+    // Counted first: a blanked page would leave the reads below waiting for elements that are gone.
+    assert.equal(await card(page).getByText("No exit code yet").count(), 1);
+    assert.equal(await send.isDisabled(), false);
+    assert.equal(await reply.inputValue(), "Half an answer");
+  }));
+
+void test("a going run links its terminal and Close closes that terminal", () =>
+  withCommand(ran("running"), async (page) => {
+    assert.equal(await runButton(page).count(), 0);
+    assert.equal(await card(page).getByRole("link", { name: "Open terminal" }).getAttribute("href"), `/terminals/${TERMINAL}`);
+    await card(page).getByRole("button", { name: "Close" }).click();
+    const close = await nextFrame(page, "terminal.close");
+    assert.equal((close as { id?: string }).id, TERMINAL);
+    await card(page).getByRole("button", { name: "Closing" }).waitFor();
+    await stored(page, ran("ended", { note: "Terminal closed" }));
+    await receive(page, { type: "terminal.closed", requestId: close.requestId, id: TERMINAL });
+    await card(page).getByText("Ended with no exit code").waitFor();
+    await card(page).getByText("Terminal closed").waitFor();
+    await runButton(page).waitFor();
+  }));
+
+void test("the output is folded plain text and the prepared answer is sent only by the operator", () =>
+  withCommand(ran("exited", { exitCode: 0 }), async (page) => {
+    const output = await nextFrame(page, "operator.ask.output");
+    await receive(page, { type: "operator.ask.result", requestId: output.requestId,
+      result: { kind: "output", askId: RUN_ASK, runId: RUN_ID, exitCode: 0, output: "**done**\n  two  spaces" } });
+    assert.equal(await card(page).locator("pre").isVisible(), false);
+    await card(page).getByText("Output", { exact: true }).click();
+    assert.equal(await card(page).locator("pre").innerText(), "**done**\n  two  spaces");
+    const prepared = page.getByRole("button", { name: "Ran on mac: exit 0" });
+    const send = page.getByRole("button", { name: "Send reply" });
+    assert.equal(await prepared.count(), 1);
+    assert.equal(await prepared.getAttribute("aria-pressed"), "false");
+    assert.equal(await send.isDisabled(), true);
+    await prepared.click();
+    assert.equal(await prepared.getAttribute("aria-pressed"), "true");
+    assert.equal(await send.isDisabled(), false);
+  }));
+
+void test("a settled ask shows how its command ended, with no Run and no output", () =>
+  withCommand({ ...ran("exited", { exitCode: 7 }), status: "answered", answer: "Done", delivery: "delivered" }, async (page) => {
+    await card(page).getByText("Exited with code 7").waitFor();
+    assert.equal(await runButton(page).count(), 0);
+    assert.equal(await card(page).getByText("Output", { exact: true }).count(), 0);
+    assert.deepEqual(await sentFrames(page, "operator.ask.output"), []);
+  }));
+
+void test("a command for a machine that is away says so and cannot be run", () => {
+  const fleet = storyFleet(rows => rows);
+  const feeds = fleet.feeds.map(feed => feed.machine === "mac" ? { ...feed, feed: "dropped" as const } : feed);
+  return withPage({ route: `/operator-asks/${RUN_ASK}`, askDetails: [commandAsk], snapshot: { ...fleet, feeds } }, async (page) => {
+    await card(page).getByText("mac is offline").waitFor();
+    assert.equal(await runButton(page).isDisabled(), true);
   });
 });

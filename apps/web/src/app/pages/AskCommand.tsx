@@ -1,0 +1,114 @@
+import { useEffect } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import type { AskResult, OperatorAsk } from "@cairn/contract";
+import { useFleetSnapshot } from "../../features/fleet/index.ts";
+import { AskRefusal } from "../../features/transport/index.ts";
+import { useTerminalClient } from "../../shared/fleet/terminals.ts";
+import { Button } from "../../shared/ui/button.tsx";
+import { askQueryKey, useAskSession } from "../operator-asks.tsx";
+import { endedRunId, markedParts, runEnded, runLine, type AskRunReading } from "./askCommandModel.ts";
+
+const SIGN_IN_AGAIN = "Sign in again";
+type Detail = Extract<AskResult, { kind: "detail" }>;
+
+/** Drawn left to right whatever it holds, because a right-to-left letter would reorder what the operator reads. */
+function Exact({ text }: { text: string }): React.JSX.Element {
+  return <bdo dir="ltr" className="whitespace-pre-wrap font-mono wrap-anywhere">
+    {markedParts(text).map((part, index) => part.code === undefined ? <span key={index}>{part.text}</span>
+      : <span key={index} data-marked={part.code} className="rounded border border-caution text-caution">
+        <span className="inline-block">{part.text}</span><span className="px-0.5 text-step--1">{part.code}</span>
+      </span>)}
+  </bdo>;
+}
+
+function Field({ name, text }: { name: string; text: string }): React.JSX.Element {
+  return <div className="min-w-0">
+    <dt className="text-step--1 text-ink-2">{name}</dt>
+    <dd className="m-0" data-field={name}><Exact text={text} /></dd>
+  </div>;
+}
+
+function RunOutput({ askId, runId }: { askId: string; runId: string }): React.JSX.Element | null {
+  const { client, connection } = useAskSession();
+  const output = useQuery({ queryKey: [...askQueryKey(connection), "output", askId, runId], retry: false,
+    enabled: connection !== 0 && client !== undefined, queryFn: async () => {
+      const result = await client?.output(askId);
+      if (result?.kind !== "output") throw new Error("Output unavailable");
+      return result;
+    } });
+  if (output.data === undefined) return output.error === null ? null : <p className="m-0" role="status">{output.error.message}</p>;
+  // Another run's output can arrive after a click in another tab.
+  if (output.data.runId !== runId) return null;
+  return <details>
+    <summary className="cursor-pointer">Output</summary>
+    <pre className="m-0 mt-2 whitespace-pre-wrap font-mono text-step--1 wrap-anywhere">{output.data.output}</pre>
+  </details>;
+}
+
+function CloseRun({ askId, terminalId }: { askId: string; terminalId: string }): React.JSX.Element | null {
+  const terminals = useTerminalClient();
+  const { connection } = useAskSession();
+  const queryClient = useQueryClient();
+  const close = useMutation({ mutationFn: async () => await terminals?.close(terminalId) ?? null,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: [...askQueryKey(connection), "detail", askId] }) });
+  if (terminals === undefined) return null;
+  return <>
+    <Button variant="outline" disabled={close.isPending} onClick={() => close.mutate()}>{close.isPending ? "Closing" : "Close"}</Button>
+    {close.data != null && <p className="m-0" role="alert">{close.data === "Operator sign-in required" ? SIGN_IN_AGAIN : close.data}</p>}
+  </>;
+}
+
+/** The one command an ask offers: what runs, the Run button, and how the latest run stands. */
+export function AskCommand({ ask, changed = false }: { ask: OperatorAsk; changed?: boolean }): React.JSX.Element | null {
+  const { client, connection } = useAskSession();
+  const queryClient = useQueryClient();
+  const fleet = useFleetSnapshot();
+  const { command, run } = ask;
+  const detailKey = [...askQueryKey(connection), "detail", ask.id];
+  const click = useMutation({
+    mutationFn: async () => {
+      const result = await client?.run(ask.id, ask.updatedAt, endedRunId(run));
+      if (result?.kind !== "run") throw new Error("Run unconfirmed");
+      return result.run;
+    },
+    onSuccess: async (started: AskRunReading) => {
+      // A refresh that left before the click would put the earlier run back.
+      await queryClient.cancelQueries({ queryKey: detailKey });
+      queryClient.setQueryData<Detail>(detailKey, detail => detail && { ...detail, ask: { ...detail.ask, run: started } });
+      void queryClient.invalidateQueries({ queryKey: detailKey });
+    },
+    onError: () => queryClient.invalidateQueries({ queryKey: detailKey }),
+  });
+  const { reset } = click;
+  // A refusal is stale once another run shows or the ask has been read again.
+  useEffect(() => { reset(); }, [run?.id, ask.updatedAt, reset]);
+  if (command === undefined) return null;
+  const going = run !== undefined && !runEnded(run);
+  const feed = fleet.data?.feeds.find(candidate => candidate.machine === command.nodeId);
+  const away = feed !== undefined && feed.feed !== "live";
+  const open = ask.status === "open";
+  return <section className="grid min-w-0 gap-3 rounded border border-border p-3" aria-label="Command">
+    <dl className="m-0 grid gap-2">
+      <Field name="Machine" text={command.nodeId} />
+      <Field name="Folder" text={command.folder} />
+      <Field name="Command" text={command.text} />
+      <Field name="Posted from" text={ask.machine} />
+    </dl>
+    {run !== undefined && <p className="m-0 font-semibold" role="status">{runLine(run)}</p>}
+    {run?.note !== undefined && <p className="m-0 wrap-anywhere">{run.note}</p>}
+    <div className="flex flex-wrap items-center gap-3">
+      {open && !changed && !going && <Button disabled={click.isPending || away || connection === 0}
+        onClick={() => click.mutate()}>{click.isPending ? "Starting" : "Run"}</Button>}
+      {(run?.state === "sending" || run?.state === "running") && run.terminalId !== undefined && <>
+        <Link className="underline" to="/terminals/$terminalId" params={{ terminalId: run.terminalId }}>Open terminal</Link>
+        <CloseRun key={run.id} askId={ask.id} terminalId={run.terminalId} />
+      </>}
+    </div>
+    {open && away && <p className="m-0" role="status">{command.nodeId} is offline</p>}
+    {click.error !== null && <p className="m-0" role="alert">
+      {click.error instanceof AskRefusal && click.error.code === "unauthorized" ? SIGN_IN_AGAIN : click.error.message}
+    </p>}
+    {open && run?.state === "exited" && <RunOutput askId={ask.id} runId={run.id} />}
+  </section>;
+}

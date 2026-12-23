@@ -54,6 +54,7 @@ import {
 import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.js";
 import type { FleetHealthReader, OperatorAskClient, TrackedWorkReader } from "../../features/transport/index.ts";
 import { OperatorAskProvider } from "../operator-asks.tsx";
+import { TerminalProvider, type TerminalClient } from "../../shared/fleet/terminals.ts";
 import { AuthProvider } from "../auth.js";
 import { StuckStartsProvider } from "../../features/fleet/index.ts";
 import type { StuckStartsClient } from "../../shared/fleet/stuck-starts.ts";
@@ -63,6 +64,7 @@ export interface PageStoryOptions {
   readonly fleetHealth?: FleetHealthReader;
   readonly trackedWork?: TrackedWorkReader;
   readonly operatorAsks?: OperatorAskClient;
+  readonly terminals?: TerminalClient;
   readonly stuckStarts?: StuckStartsClient;
   readonly killTransport?: KillTransportContextValue;
   readonly forgetTransport?: ForgetTransportContextValue;
@@ -219,12 +221,14 @@ export function createPageStory(
                         <PaneRecentProvider value={paneRecentTransport}>
                           <FleetSourceProvider source={source}>
                             <OperatorAskProvider client={options.operatorAsks}>
-                              <StuckStartsProvider value={options.stuckStarts}>
-                                <RouterProvider
-                                  router={storyRouter}
-                                  context={{ auth, fleetHealth: options.fleetHealth, trackedWork: options.trackedWork }}
-                                />
-                              </StuckStartsProvider>
+                              <TerminalProvider value={options.terminals}>
+                                <StuckStartsProvider value={options.stuckStarts}>
+                                  <RouterProvider
+                                    router={storyRouter}
+                                    context={{ auth, fleetHealth: options.fleetHealth, trackedWork: options.trackedWork }}
+                                  />
+                                </StuckStartsProvider>
+                              </TerminalProvider>
                             </OperatorAskProvider>
                           </FleetSourceProvider>
                         </PaneRecentProvider>
