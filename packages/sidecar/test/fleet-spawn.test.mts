@@ -587,6 +587,7 @@ void test("pre-start refusals close the empty pane and return their own error", 
     ["agent-presence-unavailable", "Agent CLI presence is unavailable", undefined],
     ["codex-signed-out", `Codex is not signed in on ${SPAWN_NODE_ID}; run codex login`, undefined],
     ["claude-signed-out", `Claude Code is not signed in on ${SPAWN_NODE_ID}; run claude auth login`, undefined],
+    ["gemini-signed-out", `Gemini is not signed in on ${SPAWN_NODE_ID}; run agy and sign in`, undefined],
     ["claude-home-folder", "Claude lanes can't start in the home folder. Use a project folder.", undefined],
     ["codex-version-mismatch", "Codex 0.175.0 or newer required, found 0.174.0.", undefined],
   ] as const) {
@@ -1512,4 +1513,20 @@ void test("browser router accepts direct agent.spawn for gemini without reading 
   assert.equal(spawn.kind, "handler");
   await spawn.handle({ type: "agent.spawn", requestId: "web-gemini", nodeId: SPAWN_NODE_ID, name: "neon-web", kind: "gemini", workingDirectory: WORKING_DIRECTORY, parentAgentId: null }, browser);
   assert.equal(replies.at(-1)?.type, "agent.spawned", JSON.stringify(replies));
+});
+
+void test("a pane closes while another agent's lease is held, and not while its own agent's is", async () => {
+  for (const [held, closes] of [["another-session", true], ["own-session", false]] as const) {
+    const harness = spawnHarness();
+    const leases = new LeaseRegistry({ ttlMs: 60_000, schedule: () => () => undefined });
+    harness.authority.observeLeases(leases);
+    const pane = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, SPAWN_REQUESTER);
+    harness.records.emit(harness.observation({ agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "own-session" } }));
+    leases.claim({ nodeId: SPAWN_NODE_ID, sessionId: held }, "operator", "claim");
+    harness.authority.fenceAcknowledged(SPAWN_NODE_ID, harness.currentLeg(), { type: "connector.fence.ack",
+      fence: harness.authority.inspect(SPAWN_NODE_ID).fence, legId: "spawn-leg", daemonGeneration: 1 });
+    const close = harness.port.closePane(SPAWN_NODE_ID, pane, SPAWN_REQUESTER);
+    if (closes) await close;
+    else await assert.rejects(close, /not-authorized/u, held);
+  }
 });

@@ -1,4 +1,5 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor } from "@cairn/contract";
+import { occurrenceLeaseKey } from "../lease/index.ts";
 import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
 import type { LaunchKey, LaunchTarget } from "./launches.ts";
@@ -785,7 +786,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       }
       sent = false;
       return this.#authority.dispatch(entry.nodeId, entry.caller, action, payload as never, {
-        deadline, mutation, ...(beforeSend === undefined ? {} : { beforeDispatch: beforeSend }),
+        deadline, mutation, ...(closing ? { holderKeys: this.paneLeaseKeys(entry) } : {}), ...(beforeSend === undefined ? {} : { beforeDispatch: beforeSend }),
         onSent: (requestId) => { sent = true; onSent?.(requestId); },
       });
     };
@@ -1070,6 +1071,14 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
   }
 
   /** The feed's retained record for a terminal now: subscribing replays the retained records synchronously. */
+  /** Every lease key the pane's agent can be held on. A pane with no agent has none, so nothing can hold it. */
+  private paneLeaseKeys(entry: RemoteEntry): readonly string[] {
+    const observed = this.currentRecord(entry.nodeId, entry.terminalId);
+    if (observed === undefined) return [];
+    const sessionId = usableSessionId(observed.record);
+    return [occurrenceLeaseKey(entry.nodeId, observed.occurrenceId).sessionId, ...(sessionId === undefined ? [] : [sessionId])];
+  }
+
   private currentRecord(nodeId: string, terminalId: string): RawRecordObservation | undefined {
     const rows: RawRecordObservation[] = [];
     let replaying = true;

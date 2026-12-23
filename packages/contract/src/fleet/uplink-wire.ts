@@ -440,6 +440,7 @@ export const UPLINK_REFUSAL_CODES = [
   "claude-signed-out",
   "codex-signed-out",
   "muse-signed-out",
+  "gemini-signed-out",
   // A Claude start in the home folder, whose trust Claude Code never saves, refused before Claude launches.
   "claude-home-folder",
   // A Codex start whose pane runs a different Codex than the release requires, refused before the launch write.

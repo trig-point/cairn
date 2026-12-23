@@ -60,6 +60,7 @@ import { once } from "node:events";
 import { createServer, type Socket } from "node:net";
 import { freePort, portOf, StepClock, until } from "./support/relay-harness.mts";
 import { GeminiGatewayAcpRefusal, geminiChildEnvironment } from "../src/gemini-launch-env.ts";
+import { MuseSessionError } from "../src/muse-session.ts";
 import { codexCorpusMcpFlags, codexMcpRegistrationReader, resolveCorpusMcpFlags } from "../src/actions/launch-flags.ts";
 import { readWritableDispatchRoster, setDispatchRosterParent } from "../src/roster-mutation.ts";
 import { deleteAgentIdentity, readAgentIdentities, recordAgentIdentity, relaunchAgentIdentity, resolveAgentIdentitiesPath } from "../src/agent-identities.ts";
@@ -4603,6 +4604,43 @@ void test("a managed Gemini start passes its admitted route to ACP session creat
     assert.deepEqual(refusalReason(world.link), { code: "launch-precondition-failed", cause: "Gemini gateway ACP unavailable" });
     assert.deepEqual(client.calls.map(call => call.method), ["pane.get"]);
   });
+});
+
+void test("a Gemini conversation refused for want of a sign-in is named so, and any other refusal stays internal", async context => {
+  for (const [rpcCode, reason] of [[-32000, { code: "gemini-signed-out" }], [-32603, { code: "internal" }]] as const) {
+  const root = mkdtempSync(join(tmpdir(), "cairn-gateway-acp-"));
+  const store = new StartAttempts(root, NODE_ID);
+  context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const attempt = { id: "create-session", terminalId: "term-a" };
+  const pane = { pane_id: "pane-a", workspace_id: "work-a", terminal_id: attempt.terminalId };
+  store.consumeCreate(attempt.id, DAEMON_GENERATION);
+  store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, workspaceId: pane.workspace_id, terminalId: pane.terminal_id });
+  const route = { accepted: true, flags: ["--settings", join(root, "agy.json")],
+    childEnv: geminiChildEnvironment("http://127.0.0.1:18470"),
+    managedRoute: { label: "Gemini gateway", revision: "fixture" },
+    verify: () => Promise.resolve(undefined) } as const;
+  const unexpected = () => assert.fail("unexpected identity operation");
+  const client = new FakeDaemonClient();
+  client.enqueue("pane.get", { result: { pane } });
+  const world = actionWorld(client, {
+    startAttempts: store,
+    isAdmittedLink: () => true,
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
+    githubLane: { supportsStartRefusalCause: () => true },
+    launchRoute: () => route,
+    identities: {
+      herdrSession: "default", read: () => Promise.resolve({ kind: "ok", records: [] }),
+      record: unexpected, relaunch: unexpected, forget: unexpected, newClaudeSessionId: unexpected,
+      openCodexThread: unexpected, openMuseSession: unexpected, archiveCodexThread: unexpected,
+      openGeminiSession: () => Promise.reject(new MuseSessionError("rpc-error", "agy refused the request", rpcCode)),
+    },
+  });
+  world.executor.receive(actionRequest("agent.start", { kind: "gemini", name: "lane", paneId: pane.pane_id,
+    args: [], attempt, workingDirectory: root, cairnAgentId: "22222222-2222-4222-8222-222222222222" }, "create-acp"), world.link);
+  await until(() => replies(world.link).length > 0);
+  assert.partialDeepStrictEqual(refusalReason(world.link), reason, String(rpcCode));
+  assert.deepEqual(client.calls.map(call => call.method), ["pane.get"], String(rpcCode));
+  }
 });
 
 function geminiResumeFixture(context: TestContext) {

@@ -6761,6 +6761,10 @@ function museSessionRefusal(error: unknown, kind: "muse" | "gemini" = "muse"): A
     return error;
   }
   if (error instanceof GeminiGatewayAcpRefusal) return geminiLaunchRefused(error.refusal);
+  // agy has no status command; its "Authentication required" reply to session/new is the signed-out answer.
+  if (kind === "gemini" && error instanceof MuseSessionError && error.rpcCode === -32000) {
+    return new ActionRefusalError("gemini-signed-out", "gemini is not signed in");
+  }
   const reason = error instanceof MuseSessionError ? error.reason : "malformed-reply";
   // Category only: provider and child text never reach the log.
   const message = `${kind} session was not created: ${reason}`;
