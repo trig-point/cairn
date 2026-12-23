@@ -76,6 +76,7 @@ export function TaskDetailBody({ view, onOpen, renderTitle = (title) => <h2>{tit
         <Field name="Section">{view.section}</Field>
         <Field name="Wave">{view.wave}</Field>
         <Field name="State">{view.state}</Field>
+        <Field name="Waits for">{view.waitsFor}</Field>
         <Field name="Complexity">{view.complexity}</Field>
         <Field name="Lane">{view.lane}</Field>
         <Field name="Prerequisites">{tasks(view.prerequisites)}</Field>

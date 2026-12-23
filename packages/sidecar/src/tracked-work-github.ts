@@ -648,7 +648,9 @@ function interpretKeel(source: KeelSource, entry: unknown, errors: readonly Fiel
   if (read.status !== "read") return fail(read.status === "rejected" ? `keel-rejected:${read.reason}` : `keel-${read.status}`);
   const parsed = sourceSnapshotSchemas.keel.safeParse({
     sections: read.sections,
-    tasks: read.tasks.map(({ task, section, title, text, checked, ticket, noPr, dependsOn, complexity }) => ({ task, section, title, text, checked, ticket, noPr, dependsOn, complexity })),
+    tasks: read.tasks.map(({ task, section, title, text, checked, ticket, noPr, dependsOn, complexity, waitsFor }) => ({
+      task, section, title, text, checked, ticket, noPr, dependsOn, complexity, ...(waitsFor === undefined ? {} : { waitsFor }),
+    })),
   });
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: null } : fail("keel-out-of-limits");
 }

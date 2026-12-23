@@ -12,6 +12,7 @@ import {
   KEEL_TASK_NUMBER_MAX,
   KEEL_TASK_TEXT_MAX,
   KEEL_TASK_TITLE_MAX,
+  KEEL_WAITS_FOR_MAX,
   mergeSnapshotSchema,
   registrationSchema,
   scopeKey,
@@ -246,6 +247,8 @@ const keelSchema = zod.object({
     complexity: label(64).nullable(),
     dependsOn: zod.array(taskNumber),
     state: zod.enum(["done", "in-flight", "ready", "waiting"]),
+    /** The outside event a waiting or in-flight task waits for. Absent on a done task and when there is none. */
+    waitsFor: label(KEEL_WAITS_FOR_MAX).optional(),
     /** Null for a task with no ticket. Absent when membership is unread and the key could not be resolved. */
     ticket: keelTicketSchema.nullable().optional(),
     /** The part of a wave split by free lanes: A, B, ..., Z, AA. Absent on done, in-flight and unsplit tasks. */

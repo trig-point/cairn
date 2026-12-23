@@ -351,6 +351,19 @@ void test("CAI-5426: a keel source shows its tasks, mapping and the members outs
   assert.equal(encodeTrackedWorkPage(page([{ item: keeled, evidence: withKeel(members) }])).ok, true);
 });
 
+void test("CAI-6069: the page and the summary show a wait on a waiting or in-flight task and never on a done one", () => {
+  const waitsFor = "three green nights";
+  const keel = [row(keelScope, { ...KEEL_SNAPSHOT, tasks: KEEL_SNAPSHOT.tasks.map((task) => ({ ...task, waitsFor })) })];
+  const input = { ...crossInput([{ item: keeled, evidence: withKeel([member("CAI-1", "done"), member("CAI-2", "doing"), member("CAI-3", "todo")], keel) }]) };
+  const full = buildTrackedWorkPage(input);
+  assert.equal(encodeTrackedWorkPage(full).ok, true);
+  assert.equal(encodeTrackedWorkSummary(buildTrackedWorkSummary(input)).ok, true);
+  for (const { keel: shown } of [detail(full), pickedSummary(input)]) {
+    assert.deepEqual(shown?.tasks.map((task) => [task.task, task.state, task.waitsFor]),
+      [["1.1", "done", undefined], ["1.2", "in-flight", waitsFor], ["1.3", "waiting", waitsFor], ["1.4", "waiting", waitsFor]]);
+  }
+});
+
 const laneOn = (ticketKey: string): AssignmentClaim => ({
   lane: { agentId: "lane-1", name: "lane-1", node: "m1" }, orchestrator: null, connectionId: "linear", ticketKey, live: true, startedAt: iso(0), rowState: "working",
 });

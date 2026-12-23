@@ -273,7 +273,7 @@ For Linear progress, use the current workflow category and workflow transition h
 
 ### Requirement: Cairn derives staleness, owner, and next step
 
-Cairn SHALL compute staleness from the source change time of the last observed progress, explicit evaluation time, and the configured neglect window for the importance tier. Before the first progress event, count the neglect window from registration. After that, use the source change time of the latest start, move into review, completion, reopening, or merge. Cancellation, description edits, and repeated reads leave the window unchanged. Retrieval time and edits unrelated to progress, such as a description change, SHALL leave the progress time unchanged. It SHALL derive ownership from current lane or orchestrator assignment evidence, except that an orchestrator the operator named leads the project whatever the assignments show, and select the first open member by issue priority with a deterministic tie-break. It SHALL mark an open member blocked while a blocked-by relation in the current membership read names an issue that is neither completed nor canceled, and show each blocking issue. Blocked members do not change the item state. The same inputs SHALL produce the same outputs.
+Cairn SHALL compute staleness from the source change time of the last observed progress, explicit evaluation time, and the configured neglect window for the importance tier. Before the first progress event, count the neglect window from registration. After that, use the source change time of the latest start, move into review, completion, reopening, or merge. Cancellation, description edits, and repeated reads leave the window unchanged. Retrieval time and edits unrelated to progress, such as a description change, SHALL leave the progress time unchanged. It SHALL derive ownership from current lane or orchestrator assignment evidence, except that an orchestrator the operator named leads the project whatever the assignments show, and select the first open member by issue priority with a deterministic tie-break. That selection SHALL skip a member that has not started while its task in the last accepted keel waits for an outside event, and SHALL give no next step when it skips every open member. It SHALL mark an open member blocked while a blocked-by relation in the current membership read names an issue that is neither completed nor canceled, and show each blocking issue. Blocked members do not change the item state. The same inputs SHALL produce the same outputs.
 
 #### Scenario: Fetching unchanged work leaves it stale
 
@@ -291,6 +291,35 @@ Cairn SHALL compute staleness from the source change time of the last observed p
 - **WHEN** the highest-priority open member closes and the current owner assignment disappears
 - **THEN** the next open member by priority becomes the next step and the item shows Unowned
 - **AND** an item with no open members has no next step
+
+### Requirement: A keel task can wait for an outside event
+
+A row of the keel block MAY carry `waitsFor`, the outside event the task waits for, as one line of 1 to 200 characters after trimming. Cairn SHALL read null as no wait and SHALL reject the whole keel for any other value. An open task with `waitsFor` SHALL NOT be ready until an accepted keel read no longer has the field; Cairn SHALL NOT decide by itself that the event happened. The field SHALL leave dependencies and waves unchanged, and SHALL NOT refuse a start. Such a task SHALL take no part of a wave split by free lanes, and SHALL NOT be reported as a task without a ticket.
+
+The page SHALL show the event on waiting and in-flight tasks and never on done ones, and `cairn tracked-work show` SHALL print it for each waiting task.
+
+#### Scenario: A task records a wait
+
+- **WHEN** an open task's prerequisites are finished and its row says `"waitsFor": "three green nights"`
+- **THEN** the task is waiting, not ready, and the page shows "Waits for: three green nights"
+- **AND** its ticket, while not started, is not the next step
+
+#### Scenario: A task waits for an event and a prerequisite
+
+- **WHEN** a task with `waitsFor` also has a prerequisite that is not finished
+- **THEN** the page shows both the open prerequisite and the event
+- **AND** the task stays waiting after the prerequisite finishes
+
+#### Scenario: Somebody clears the wait
+
+- **WHEN** `waitsFor` is removed from the row, the keel is read again and the prerequisites are finished
+- **THEN** the task is ready and the page no longer shows the event
+
+#### Scenario: Work started or finished before the wait was cleared
+
+- **WHEN** the ticket of a task with `waitsFor` is started
+- **THEN** the task is in flight and still shows the event
+- **AND** once the ticket is completed or canceled the task is done and shows no event
 
 ### Requirement: The operator names a project's orchestrator
 

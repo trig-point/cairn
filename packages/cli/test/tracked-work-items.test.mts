@@ -7,7 +7,7 @@ import test, { type TestContext } from "node:test";
 import { TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage } from "@cairn/contract";
 import { configSchema, resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
-import { encodeTrackedWorkSummary, type RailEntry } from "@cairn/contract/tracked-work-page";
+import { encodeTrackedWorkSummary, type RailEntry, type SummaryDetail } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
 import { buildHostInstallConfig, buildInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { composeSidecar, TrackedWorkStore, trackedWorkStorePath } from "@cairn/sidecar";
@@ -123,7 +123,7 @@ const HOSTILE_ESCAPED = "\\u001b[2J\\u009b31m\\u202e\\udb40\\udc41\\u2028end";
 const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 /** The sample tracker project as a summary, with a hostile string in every field the CLI prints. */
-function hostileSummary(orchestrator: Partial<RailEntry> = {}): string {
+function hostileSummary(orchestrator: Partial<RailEntry> = {}, keel: SummaryDetail["keel"] = null): string {
   const page = trackedWorkSamplePage("tracker");
   if (page.selection.kind !== "project") return assert.fail("no sample project");
   const { pullRequests, keelNotes, members, ...rest } = page.selection.detail;
@@ -131,7 +131,7 @@ function hostileSummary(orchestrator: Partial<RailEntry> = {}): string {
   const first = members?.[0];
   if (entry === undefined || entry.project === null || entry.orchestrator === null || first === undefined || rest.nextStep === null) return assert.fail("the sample project changed");
   assert.ok(pullRequests.length > 0 && keelNotes !== undefined);
-  const detail = { ...rest, nextStep: { ...rest.nextStep, identifier: HOSTILE },
+  const detail = { ...rest, keel, nextStep: { ...rest.nextStep, identifier: HOSTILE },
     members: [{ ...first, identifier: HOSTILE, title: HOSTILE, workflowStateName: HOSTILE, classChanges: { earlier: 0, unreadableComments: 1,
       records: [{ record: "matched" as const, changedAt: "2026-12-07T01:44:33.544Z", from: "standard", to: "judgment", actor: HOSTILE, reason: HOSTILE }] } }], notes: [], keelNotes: { notInKeel: 0 },
     completed: { count: 0, list: { rows: 0, revision: "A".repeat(22) }, latest: null }, pullRequests: { distinct: 0, list: { rows: 0, revision: "B".repeat(22) } } };
@@ -187,6 +187,19 @@ void test("CAI-5428: tracked-work show prints the stored orchestrator and its st
     "Orchestrator: providers-orch, status unknown", `Orchestrator: ${HOSTILE_ESCAPED}, not running`,
   ]);
   assert.deepEqual(await line({ orchestrator: null }), ["Orchestrator: none"]);
+});
+
+// Purpose: an agent reading show sees which tasks nobody may start and why, one escaped line each.
+void test("CAI-6069: tracked-work show prints one escaped line for each waiting task that waits for an event", SOCKET, async context => {
+  const secret = randomBytes(32).toString("base64url");
+  const row = (task: string, state: "waiting" | "in-flight" | "ready", waitsFor?: string) =>
+    ({ task, section: 1, wave: 1, line: task, title: task, flag: null, complexity: null, dependsOn: [], state, ticket: null, ...(waitsFor === undefined ? {} : { waitsFor }) });
+  const tasks = [row("1.1", "waiting", "three green nights"), row("1.2", "in-flight", "a vendor reply"), row("1.3", "waiting"), row("1.4", "waiting", HOSTILE), row("1.5", "ready")];
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary({}, { sections: [], tasks, criticalPath: [] }) }] });
+  context.after(plane.close);
+  const cairn = await member(context, plane.endpoint.url, secret);
+  assert.deepEqual((await cairn("show", "tracker")).out.filter(line => line.includes("Waits for")), ["Task 1.1  Waits for: three green nights", `Task 1.4  Waits for: ${HOSTILE_ESCAPED}`]);
 });
 
 // Purpose: a state added later cannot print without its own words.

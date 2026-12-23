@@ -3,6 +3,7 @@ import type { PageMember, ProjectDetail, TrackedWorkSection } from "@cairn/contr
 
 import { Panel } from "../../shared/components/Panel.tsx";
 import { formatEastern } from "../../shared/easternTime.ts";
+import { MAP_STYLE } from "../../shared/keel-map/mapStyle.ts";
 import {
   blockedMembers, latestCompletion, MERGE_WORDS, outsideKeel, refKey, sectionGroups, stagesByTask, STAGE_WORDS, ticketNames, type KeelTask, type TaskGroup,
 } from "./issuesBottomModel.ts";
@@ -66,6 +67,11 @@ function Stage({ stage }: { stage: PageMember["stage"] | undefined }): React.JSX
   return stage === undefined || stage === "not-done" ? null : <span className="tw-stage" data-stage={stage}>{STAGE_WORDS[stage]}</span>;
 }
 
+/** The outside event a task waits for, on its own line; nothing when there is none. */
+function WaitsFor({ task }: { task: KeelTask }): React.JSX.Element | null {
+  return task.waitsFor === undefined ? null : <span className="tw-muted tw-waits">{MAP_STYLE.waitsFor(task.waitsFor)}</span>;
+}
+
 function TaskGroups({ groups, onOpenTask, lane, askOf, stages }: {
   groups: readonly TaskGroup[]; onOpenTask: IssuesSectionProps["onOpenTask"]; lane: boolean; askOf?: AskOf<KeelTask>; stages?: ReadonlyMap<string, PageMember["stage"]>;
 }) {
@@ -79,6 +85,7 @@ function TaskGroups({ groups, onOpenTask, lane, askOf, stages }: {
             {lane && <span className="tw-muted">No lane</span>}
             <Stage stage={stages?.get(task.task)} />
             <AskChip askId={askOf?.(task)} />
+            <WaitsFor task={task} />
           </li>
         ))}
       </ul>
@@ -171,7 +178,7 @@ function SectionHeading({ title, count }: { title: string; count?: string | unde
   return <div className="tw-heading"><h3>{title}</h3>{count !== undefined && <span className="tw-count">{count}</span>}</div>;
 }
 
-/** Project asks, open tickets with open blockers, and keel tasks waiting on prerequisites. */
+/** Project asks, open tickets with open blockers, and keel tasks waiting on prerequisites or an outside event. */
 export function BlockedBy({ detail, onOpenTask, notSetUp }: IssuesSectionProps): React.JSX.Element {
   const { asks, assignments } = detail;
   const asksSetUp = notSetUp?.has("asks") !== true;
@@ -181,6 +188,7 @@ export function BlockedBy({ detail, onOpenTask, notSetUp }: IssuesSectionProps):
   const blocked = detail.members === null ? null : blockedMembers(detail.members);
   const waiting = detail.keel?.tasks.filter((task) => task.state === "waiting") ?? [];
   const done = new Set(detail.keel?.tasks.filter((task) => task.state === "done").map((task) => task.task));
+  const openPrerequisites = (task: KeelTask) => task.dependsOn.filter((prerequisite) => !done.has(prerequisite)).join(", ");
   return (
     <div className="tw-section"><Panel>
       <SectionHeading title="Blocked by" />
@@ -215,13 +223,14 @@ export function BlockedBy({ detail, onOpenTask, notSetUp }: IssuesSectionProps):
         </ul>
       )}
       {waiting.length > 0 && (
-        <Fold summary={`${waiting.length} tasks waiting on prerequisites`}>
+        <Fold summary={`${waiting.length} ${waiting.length === 1 ? "task" : "tasks"} waiting`}>
           <ul className="tw-rows">
             {waiting.map((task) => (
               <li key={task.task}>
                 <TaskRef task={task} onOpenTask={onOpenTask} />
                 <Title title={task.title} request={{ kind: "task", task: task.task }} onOpenTask={onOpenTask} />
-                <span className="tw-muted">waits for {task.dependsOn.filter((prerequisite) => !done.has(prerequisite)).join(", ")}</span>
+                {openPrerequisites(task) !== "" && <span className="tw-muted">waits for {openPrerequisites(task)}</span>}
+                <WaitsFor task={task} />
               </li>
             ))}
           </ul>
