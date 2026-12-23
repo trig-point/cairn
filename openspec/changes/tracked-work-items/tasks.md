@@ -136,6 +136,8 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Same accept and reject cases as 3.26; the two may land in either order. The keel skills say: `dependsOn` for a row in the same plan, `waitsFor` for everything else.
 - [ ] 6.25 Cairn's plans record what a task waits for in `waitsFor` instead of stand-in rows and prose (CAI-6657)
   First a proof on a throwaway branch: the running host and the installed project pass accept such a row, leave it out and still offer a ready neighbour. Only stand-in blockers leave Linear.
+- [ ] 6.26 The director adds a Linear project to the board and sets its orchestrator from the cairn CLI (CAI-6660)
+  Only the operator and the director named on the Operator asks page may do it, and the board records who did. Removing a project stays with the operator alone. Needs an approach review first: it changes who may write.
   6.11 to 6.21 and 6.24 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
@@ -243,6 +245,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.23", "ticket": "CAI-4714", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.24", "ticket": "CAI-6655", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.25", "ticket": "CAI-6657", "noPr": null, "dependsOn": ["3.26", "6.24"], "complexity": "standard", "gate": "none" },
+    { "task": "6.26", "ticket": "CAI-6660", "noPr": null, "dependsOn": ["6.4"], "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
