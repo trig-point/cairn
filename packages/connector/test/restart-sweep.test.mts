@@ -58,7 +58,8 @@ const resumed = (session: string) => ({
 type Rig = Awaited<ReturnType<typeof rig>>;
 
 async function rig(t: TestContext, records: readonly AgentIdentityRecord[], changes: Partial<RestartSweepOptions> = {},
-  config = "[session]\nresume_agents_on_restore = false\n") {
+  config = "[session]\nresume_agents_on_restore = false\n",
+  check: () => Promise<boolean> = () => Promise.resolve(true)) {
   const root = await mkdtemp(join(tmpdir(), "cairn-sweep-"));
   t.after(async () => await rm(root, { recursive: true, force: true }));
   const path = join(root, "agent-identities.json");
@@ -72,7 +73,7 @@ async function rig(t: TestContext, records: readonly AgentIdentityRecord[], chan
     answer: (): Promise<unknown> => Promise.resolve(undefined),
   };
   const sweep = new RestartSweep({
-    gate: new HerdrRestoreGate(() => ({ executable: join(root, "herdr"), configPath, installConfigDirectory: root }), () => Promise.resolve(true)),
+    gate: new HerdrRestoreGate(() => ({ executable: join(root, "herdr"), configPath, installConfigDirectory: root }), check),
     herdrSession: "default",
     read: async () => await readAgentIdentities(path),
     write: (decision) => writer.write([decision]),
@@ -347,6 +348,44 @@ void test("a pane whose processes cannot be read holds back no other pane and is
   await made.list([pane(1), pane(2)], [agent(2)]);
   assert.deepEqual(made.state.started.map((target) => target.paneId), ["w1:p2"]);
   assert.equal(made.state.lines.filter((line) => line.endsWith("processes unread")).length, 1);
+});
+
+void test("a list with no missing agent asks the gate, the folder and the processes for nothing", async (t) => {
+  const asked: string[] = [];
+  const made = await rig(t, [record(1)], {
+    gate: {
+      generationChanged: () => { asked.push("generation"); },
+      verify: () => { asked.push("verify"); return Promise.resolve(undefined); },
+    },
+    folderExists: () => { asked.push("folder"); return Promise.resolve(true); },
+    processInfo: () => { asked.push("processes"); return Promise.resolve(SHELL); },
+  });
+  for (const generation of [1, 1, 2]) await made.list([pane(1, { terminalId: "old-1", agent: "claude" })], [agent(1, "old-1")], generation);
+  assert.deepEqual(asked, []);
+});
+
+void test("lists of one connection with a missing agent run the Herdr config check once", async (t) => {
+  let checks = 0;
+  const made = await rig(t, [record(1)], {}, undefined, () => {
+    checks += 1;
+    return Promise.resolve(true);
+  });
+  made.state.ready = false;
+  await made.list([pane(1)]);
+  await made.list([pane(1)]);
+  assert.deepEqual(made.reasons(), ["waiting"]);
+  assert.equal(checks, 1);
+});
+
+void test("an upgrade that begins between two lists stops every later start", async (t) => {
+  const made = await rig(t, [record(1)]);
+  made.state.ready = false;
+  await made.list([pane(1)]);
+  await writeFile(join(made.root, "config.toml.cairn-member-restore.json"), "{}");
+  made.state.ready = true;
+  await made.list([pane(1)]);
+  await made.list([pane(1)]);
+  assert.deepEqual(made.state.started, []);
 });
 
 void test("on Windows a pane is started in only while its shell alone is in front", async (t) => {

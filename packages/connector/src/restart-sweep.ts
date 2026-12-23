@@ -75,6 +75,7 @@ type Assessment =
 export class RestartSweep {
   private readonly options: RestartSweepOptions;
   private lists: RestartLists | undefined;
+  private gateGeneration: number | undefined;
   private epoch = 0;
   private running: Promise<void> | undefined;
   private again = false;
@@ -146,14 +147,20 @@ export class RestartSweep {
     const lists = this.lists;
     const epoch = this.epoch;
     if (lists === undefined) return;
-    this.options.gate.generationChanged(lists.generation);
-    if (await this.options.gate.verify() !== undefined) return;
-    await this.options.idle();
-    const store = await this.options.read();
+    let store = await this.readWritten();
     if (store.kind !== "ok" || epoch !== this.epoch) return;
+    const missing = (record: AgentIdentityRecord) =>
+      record.herdrSession === this.options.herdrSession && this.isMissing(record, lists);
+    // Asking the gate runs Herdr's config check in a new process, so only a missing agent asks.
+    if (store.records.some(missing)) {
+      if (!await this.restoreOff(lists.generation)) return;
+      // The check takes long enough for the records to have moved.
+      store = await this.readWritten();
+      if (store.kind !== "ok" || epoch !== this.epoch) return;
+    }
     const seen = new Set<string>();
     for (const record of store.records) {
-      if (record.herdrSession !== this.options.herdrSession || !this.isMissing(record, lists)) continue;
+      if (!missing(record)) continue;
       const entry = await this.consider(record, store.records, lists);
       if (epoch !== this.epoch) return;
       if (entry === undefined) continue;
@@ -161,6 +168,20 @@ export class RestartSweep {
       this.report(entry);
     }
     for (const cairnAgentId of this.current.keys()) if (!seen.has(cairnAgentId)) this.current.delete(cairnAgentId);
+  }
+
+  private async readWritten(): Promise<AgentIdentityStoreRead> {
+    await this.options.idle();
+    return await this.options.read();
+  }
+
+  /** The gate forgets its answer when told of a generation, so it is told of each one only once. */
+  private async restoreOff(generation: number): Promise<boolean> {
+    if (this.gateGeneration !== generation) {
+      this.gateGeneration = generation;
+      this.options.gate.generationChanged(generation);
+    }
+    return await this.options.gate.verify() === undefined;
   }
 
   /** Marked, and its terminal is gone, or it was reported missing and nothing has proved it back. */
