@@ -522,6 +522,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   if (configRefusal !== undefined) return configRefusal;
   const readback = await readOptionalBytes(plan.paths.configPath);
   if (readback === undefined || decodeConfigBytes(readback) !== text) return { status: "refused", reason: `member-config-readback-failed: ${plan.paths.configPath} does not hold the planned config; rerun the same member install` };
+  context.onMemberConfigured?.();
   plan.record.releaseRoot = plan.releaseRoot;
   plan.movedLines.forEach((line) => context.print?.(line));
   await mkdir(plan.paths.logDirectory, { recursive: true, mode: 0o700 });

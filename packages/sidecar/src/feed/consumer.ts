@@ -43,7 +43,7 @@ import {
 } from "./mapping.ts";
 import type { LaunchRecordStore } from "./launch-records.ts";
 import type { TurnCheckpointStore } from "./turn-checkpoint.ts";
-import { agentKey, TurnCompletions, type AuthoritativeListListener, type TurnRow } from "./turn-completions.ts";
+import { agentKey, turnKey, TurnCompletions, type AuthoritativeListListener, type TurnRow } from "./turn-completions.ts";
 import { inventoryIsFresh, type InventoryActivity, type LaneCountInventory, type OccupancyInventory } from "./lane-counts.ts";
 import {
   QUESTION_DISCOVERY_SCHEDULE_MS,
@@ -1319,8 +1319,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         return;
       case "pane.agent_status_changed":
         this.applyInventoryActivity(machine, event.data, inventory);
-        for (const record of machine.agents.values()) {
-          if (record.paneId === event.data.pane_id) this.turns.statusChanged(machine.source.nodeId, agentKey(record), event.data.agent_status, record.sessionId != null);
+        for (const [terminalId, record] of machine.agents) {
+          if (record.paneId === event.data.pane_id) this.turns.statusChanged(machine.source.nodeId, turnKey(record, terminalId), event.data.agent_status, record.sessionId != null);
         }
         this.applyStatusChanged(machine, event.data.pane_id, event.data.agent_status, receivedAt);
         return;
@@ -1446,10 +1446,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private publishTurns(machine: MachineState, snapshots: readonly RawAgentSnapshot[], receivedAt: string): void {
     const listed = snapshots.flatMap((snapshot) => {
       const record = machine.agents.get(snapshot.terminal_id);
-      return record === undefined ? [] : [{ record, snapshot, key: agentKey(record) }];
+      return record === undefined ? [] : [{ record, snapshot, key: turnKey(record, snapshot.terminal_id) }];
     });
     const rows: TurnRow[] = listed.map(({ key, record, snapshot }) => ({
-      key, terminalId: snapshot.terminal_id, status: snapshot.agent_status, completionSeq: snapshot.completion_seq, stateSeq: snapshot.state_change_seq, hasSession: record.sessionId != null,
+      key, sessionKey: agentKey(record), status: snapshot.agent_status, completionSeq: snapshot.completion_seq, stateSeq: snapshot.state_change_seq, hasSession: record.sessionId != null,
       delivered: record.message !== undefined,
     }));
     const complete = this.absenceProven(machine);
@@ -1460,9 +1460,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const turns = listed.flatMap(({ record: { message }, snapshot, key }) => message === undefined ? [] : [{
       lane: { occurrenceId: message.occurrenceId, sessionId: message.sessionId, name: message.name, agentName: message.agentName,
         role: message.role, parentRef: message.parentRef },
-      status: snapshot.agent_status, sessionStatus: snapshot.claude_session_status, completed: completed.has(key), recovered: recovered.has(key),
+      terminalId: snapshot.terminal_id, status: snapshot.agent_status, sessionStatus: snapshot.claude_session_status, completed: completed.has(key), recovered: recovered.has(key),
     }]);
-    const keys = new Set(listed.map(({ key }) => key));
+    const keys = new Set(listed.map(({ record }) => agentKey(record)));
     for (const listener of [...this.listListeners.values()]) {
       listener({ nodeId: machine.source.nodeId, receivedAt, turns, listed: keys, complete });
     }
