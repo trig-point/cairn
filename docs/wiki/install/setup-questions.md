@@ -17,6 +17,8 @@ flowchart TD
   member --> check["Host: run cairn setup check once every member has joined"]
 ```
 
+To check one member alone, run `cairn setup check --machine <node ID>` on the host.
+
 ## Node ID
 
 The node ID is this machine's permanent name in your fleet. It defaults to the machine's short host name. Use up to 64 letters, digits, dots, dashes and underscores, starting with a letter or digit. You can't change it later, and don't rename the machine afterwards either.

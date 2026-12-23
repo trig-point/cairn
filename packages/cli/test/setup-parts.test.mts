@@ -81,7 +81,7 @@ await test("recording a finished part stops the step on a refused or unconfirmed
 
 await test("CAI-3910 a part that cannot start refuses in one line and changes nothing", options, async context => withWindowsFixturePowerShell(async () => {
   const member: SetupAnswers = { version: 1, role: "member", nodeId: "member", agents: ["codex"], gatewayKinds: [], destination: host.destination };
-  for (const [argumentsList, answers, record, line] of [[["agents"], host, undefined, "agents: Run cairn setup install first."], [["check"], host, undefined, "check takes only --machine-only."],
+  for (const [argumentsList, answers, record, line] of [[["agents"], host, undefined, "agents: Run cairn setup install first."], [["check"], host, undefined, "check takes only --machine and --machine-only."],
     [["connect"], member, seeded("install"), "connect: Run this on the host."], [[], host, "{", "Cannot read PATH."],
     [["install"], host, JSON.stringify({ version: 1, parts: { install: { ...finished, extra: 1 } } }), "Cannot read PATH."]] as const) {
     const setup = await machine(context, answers, record);
@@ -106,11 +106,12 @@ await test("CAI-3910 a failed or cancelled run leaves its parts unrecorded, even
 
 // The probe prints lane-start's own sign-in refusal; check adds no second sign-in test.
 const REFUSAL = "spawn not started on host: Codex is not signed in on host; run codex login", SIGNED_OUT = `host codex start: ${REFUSAL}`;
-function probe(ok: boolean) {
+function probe(ok: boolean, nodeId = "host") {
   let runs = 0;
-  const report: SetupPlaneReport = { version: 1, ok, machines: [{ nodeId: "host", kinds: ["codex"] }], ...(ok ? {} : { failure: { machine: "host", kind: "codex", stage: "start", reason: REFUSAL } }),
-    results: [{ machine: "host", kind: "codex", ok, stage: ok ? "gone" : "start", cleanup: ok ? "gone" : "not-needed", evidence: [{}], ...(ok ? {} : { reason: SIGNED_OUT }) }] };
-  return { runs: () => runs, finalCheck: { runtime: () => ({ plane: () => { runs += 1; return Promise.resolve(report); }, save: () => Promise.resolve("/evidence.json") }) } };
+  const asked: (string | undefined)[] = [];
+  const report: SetupPlaneReport = { version: 1, ok, machines: [{ nodeId, kinds: ["codex"] }], ...(ok ? {} : { failure: { machine: "host", kind: "codex", stage: "start", reason: REFUSAL } }),
+    results: [{ machine: nodeId, kind: "codex", ok, stage: ok ? "gone" : "start", cleanup: ok ? "gone" : "not-needed", evidence: [{}], ...(ok ? {} : { reason: SIGNED_OUT }) }] };
+  return { runs: () => runs, asked, finalCheck: { runtime: () => ({ plane: (_signal?: AbortSignal, only?: string) => { runs += 1; asked.push(only); return Promise.resolve(report); }, save: () => Promise.resolve("/evidence.json") }) } };
 }
 
 async function legacyCheckFixture(context: TestContext, canonical: boolean, snapshot?: "store" | "marker") {
@@ -179,6 +180,24 @@ await test("CAI-3918 only a person's yes on an unchanged setup records check wit
   const rerun = JSON.stringify({ version: 1, parts: { install: { ...finished, finishedAt: "2026-11-12T05:00:00.000Z" }, connect: finished, agents: finished } });
   assert.equal(await setup.run(["check"], undefined, undefined, { finalCheck: probe(true).finalCheck, isTTY: true, prompt: () => writeFile(setup.path, rerun).then(() => "yes") }), 1);
   assert.deepEqual([(await setup.parts() as Record<string, unknown>).check, setup.lines.at(-1)], [undefined, "check: Setup ran during the check; run it again."]);
+}));
+
+await test("a named check is unattended, names the machine and saves no confirmation", options, async context => withWindowsFixturePowerShell(async () => {
+  const setup = await machine(context, host, seeded("install", "agents"), true), before = await setup.tree();
+  for (const extra of [[], ["--machine-only"]]) {
+    const written: string[] = [], fake = probe(true, "member");
+    const finalCheck = { ...fake.finalCheck, progress: { isTerminal: false, write: (text: string) => { written.push(text); } }, clock: { now: () => 0, schedule: () => () => {} } };
+    assert.equal(await setup.run(["check", "--machine", "member", ...extra], undefined, undefined, { finalCheck, isTTY: true, prompt: () => assert.fail("must not ask") }), 0, setup.lines.join("\n"));
+    assert.deepEqual([fake.asked, setup.lines.at(-1), await setup.tree()], [["member"], "check: member passed (codex).", before]);
+    assert.deepEqual(written.filter(text => text.startsWith("cairn:")), extra.length > 0 ? []
+      : ["cairn: reading setup state (0s)\n", "cairn: checking plane agents (0s)\n", "cairn: saving check output (0s)\n"]);
+  }
+  for (const argumentsList of [["check", "--machine"], ["check", "--machine="], ["agents", "--machine", "member"]]) {
+    const fake = probe(true);
+    assert.equal(await setup.run(argumentsList, undefined, undefined, { finalCheck: fake.finalCheck }), 1);
+    assert.equal(fake.runs(), 0);
+    assert.match(setup.lines.at(-1)!, /--machine/u);
+  }
 }));
 
 await test("CAI-3918 a refused, failed, declined or machine-only check starts no agent it cannot finish and changes no file", options, async context => withWindowsFixturePowerShell(async () => {

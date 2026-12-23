@@ -2257,6 +2257,17 @@ void test("parent assignment, explicit null and an unreadable dispatch roster su
   assert.throws(() => parseConnectorFrame(JSON.stringify({ ...hello, agentParentSet: "yes" })));
 });
 
+void test("a ticket change crosses the connector wire with its pane, occupant and key, and a malformed key is refused", () => {
+  const payload = { paneId: "pane-1", occupant: { terminalId: "term-1", sessionId: null }, ticket: "CAI-2" };
+  const frame = { type: "connector.action.request", requestId: "ticket-1", nodeId: "node-a", budgetMs: 1000, fence: 1, daemonGeneration: 1, action: "agent.ticket.set", payload };
+  assert.deepEqual(parseSidecarFrame(JSON.stringify(frame)), frame);
+  assert.throws(() => parseSidecarFrame(JSON.stringify({ ...frame, payload: { ...payload, ticket: "cai-2" } })), UplinkWireError);
+  const reply = { type: "connector.action.reply", requestId: "ticket-1", action: "agent.ticket.set", outcome: "ok", result: {} };
+  assert.deepEqual(parseConnectorFrame(JSON.stringify(reply)), reply);
+  const hello = { type: "connector.hello", protocolVersion: 30, forkCommit: "test", daemonProtocolVersion: 20, agentTicketSet: true };
+  assert.deepEqual(parseConnectorFrame(JSON.stringify(hello)), hello);
+});
+
 void test("join answers and results validate public handles and fixed outcomes", async () => {
   const { clientMessageSchema, serverMessageSchema, wireMessageTable } = await import("../src/index.ts");
   assert.deepEqual(wireMessageTable["fleet.join.answer"], {

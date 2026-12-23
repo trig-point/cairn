@@ -1,4 +1,6 @@
+import { readdirSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { answerCodexVersionProbe, answerWindowsCodexVersionProbe } from "../../../test-support/codex-version-probe.mts";
 import { tmpdir } from "node:os";
@@ -31,6 +33,7 @@ import type {
   FeedSourceLifecycle,
   RawAgentSnapshot,
   RawFeedEvent,
+  UplinkActionName,
 } from "@cairn/contract/fleet";
 import { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
@@ -67,6 +70,9 @@ class IdentityWorld implements DaemonFeedSource {
   public readonly startModes: StartMode[] = [];
   public generation: number | undefined;
   public onOpen: (() => void) | undefined;
+  /** What a requested list does; tests stop here to act between a committed write and its reply. */
+  public onRefresh: () => void = () => this.publish();
+  public readonly roles = new Map<string, RawAgentSnapshot["role"]>();
   /** Each process's start time, as `ps` would read it; a pid absent here has gone. */
   public readonly startTimes = new Map<number, number>();
   /** Panes with an agent answer process info with an error; a bare shell still answers. */
@@ -99,6 +105,7 @@ class IdentityWorld implements DaemonFeedSource {
       agent: pane.agent.kind,
       interactive_ready: true,
       name: pane.agent.name,
+      ...(this.roles.has(pane.paneId) ? { role: this.roles.get(pane.paneId) } : {}),
       ...(pane.agent.session === null
         ? {}
         : { agent_session: { agent: pane.agent.kind, source: `herdr:${pane.agent.kind}`, kind: "id", value: pane.agent.session } }),
@@ -108,6 +115,10 @@ class IdentityWorld implements DaemonFeedSource {
   /** One complete list, as the heartbeat or a detection would trigger. */
   public publish(): void {
     this.listener?.({ event: "agent.list", agents: this.agents() });
+  }
+
+  public refresh(): void {
+    this.onRefresh();
   }
 
   public emit(event: RawFeedEvent): void {
@@ -321,6 +332,10 @@ export type IdentityHarness = Readonly<{
   consumer: FeedConsumer;
   states: AgentStateMessage[];
   threadOpens: string[];
+  authority: MachineAuthorityRegistry;
+  dropUplink(): boolean;
+  capabilitiesFor(nodeId: string): readonly UplinkActionName[];
+  changedTickets(): Record<string, string>;
   records(): Promise<readonly AgentIdentityRecord[]>;
   bypassFor(nodeId: string): "allowed" | "not-allowed" | undefined;
   resumeFor(nodeId: string): boolean;
@@ -328,7 +343,7 @@ export type IdentityHarness = Readonly<{
 }>;
 
 export async function identityHarness(
-  options: Readonly<{ allowBypass?: boolean; recordFails?: Error; sessionFind?: (sessionId: string) => boolean }> = {},
+  options: Readonly<{ laneTickets?: true; allowBypass?: boolean; recordFails?: Error; sessionFind?: (sessionId: string) => boolean }> = {},
 ): Promise<IdentityHarness> {
   const directory = await mkdtemp(join(tmpdir(), "cairn-identity-harness-"));
   const storePath = resolveAgentIdentitiesPath(join(directory, "dispatch-roster.json"));
@@ -407,6 +422,7 @@ export async function identityHarness(
     reconnectMaxDelayMs: 5,
     socketFactory: uplink.connectorSocketFactory,
     agentIdentities,
+    ...(options.laneTickets === undefined ? {} : { startAttemptStateRoot: directory }),
     ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
     ...(options.sessionFind === undefined
       ? {}
@@ -453,6 +469,16 @@ export async function identityHarness(
     consumer,
     states,
     threadOpens,
+    authority,
+    dropUplink: () => uplink.dropControlLink(),
+    capabilitiesFor: (nodeId) => server.actionCapabilitiesFor(nodeId),
+    changedTickets: () => {
+      const [file] = readdirSync(directory).filter((name) => /^start-attempts-.*\.sqlite$/u.test(name));
+      if (file === undefined) return {};
+      const store = new DatabaseSync(join(directory, file), { readOnly: true });
+      try { return Object.fromEntries(store.prepare("SELECT agent, ticket FROM lane_ticket_changes").all().map((row) => [String(row.agent), String(row.ticket)])); }
+      finally { store.close(); }
+    },
     records: async () => {
       const read = await readAgentIdentities(storePath);
       return read.kind === "ok" ? read.records : [];
