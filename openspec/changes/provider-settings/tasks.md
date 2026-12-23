@@ -12,7 +12,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   CAI-4206's Antigravity check recorded `agy` 1.5.15, exit 0, JSON `SUCCESS`, the expected answer and `gemini-4-neon` in the CLI log. This was a direct run with a clean home and no Google sign-in. M1 reachability receipt `ad16979f-42cf-4094-b8a4-50bdeb495b9b`.
 
-- [ ] 1.2 Specify CLIProxyAPI as the Gemini balancer (CAI-5972)
+- [x] 1.2 Specify CLIProxyAPI as the Gemini balancer (CAI-5972)
 
   Record the operator's choice, credential boundaries, parser-first rollout, rollback and installed qualification in OpenSpec.
 
@@ -90,15 +90,15 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   Tests: prove an installed Codex API call and exact continuation with approved billing, a route outage without direct fallback, and no provider key on the member. Revoke the grant during an upgraded Codex session and repeat with a key generation change. Verify closure and no further messages reach the upstream. Properties: the adapter forwards only Codex requests while the grant and key generation are current.
 
-- [ ] 4.6 Register gemini as a model-gateway balancer id with the CLIProxyAPI image pin and port (CAI-5968)
+- [x] 4.6 Register gemini as a model-gateway balancer id with the CLIProxyAPI image pin and port (CAI-5968)
 
   Defaults remain Claude and Codex.
 
-- [ ] 4.7 Add the Gemini route contract with parser-first rollout (CAI-5977)
+- [x] 4.7 Add the Gemini route contract with parser-first rollout (CAI-5977)
 
   Extend the existing managed route and capability declarations to cover Gemini. Include health and key-receipt parsing in the fleet gate. Keep the Own-login route readable and keep Gemini gateway values off the live wire until all enrolled members declare support. Cover missing, malformed and stale capability declarations and the old-parser rollback refusal.
 
-- [ ] 4.8 Install CLIProxyAPI using the existing balancer lifecycle (CAI-5973)
+- [x] 4.8 Install CLIProxyAPI using the existing balancer lifecycle (CAI-5973)
 
   Run digest-pinned v8.1.23 on the gateway machine through its configured Docker endpoint (WSL Docker on Windows). Before starting the listener, initialize a named volume with the configuration from 4.14. Keep the plaintext management secret in a separate owner-only file on the gateway. On reinstall, validate the configuration and keep existing keys. Refuse live Gemini configuration until Migration M and the fleet parser gate pass.
 
@@ -110,15 +110,15 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   Tests from the Dec 12 image probe: with an upstream key configured, keyless `GET /v1beta/models` returns HTTP 401 after the last machine key is revoked. Verify an enrolled key grants inference, a revoked key fails and a client key has no management access. Verify client key PUTs apply without restart and preserve unrelated open streams. Run live probes in an isolated harness before Migration M.
 
-- [ ] 4.10 Carry Gemini inference through the existing relay and probes (CAI-5975)
+- [x] 4.10 Carry Gemini inference through the existing relay and probes (CAI-5975)
 
   Add the Gemini inference listener, its authenticated relay path and its reachability probe. Keep the probe free of inference requests and preserve the existing Claude and Codex routes. Widen health reporting only under the parser-first rollout. Before Migration M test with a separate relay state and the isolated harness.
 
-- [ ] 4.11 Report gateway-local Gemini usage by upstream credential (CAI-5976)
+- [x] 4.11 Report gateway-local Gemini usage by upstream credential (CAI-5976)
 
   Read pinned CLIProxyAPI usage on the gateway. Replace credential-bearing response identifiers with safe labels before output or logging. Distinguish empty or unavailable data from recorded usage. Cover two machine keys sharing an upstream credential without adding per-machine usage. Run live probes in an isolated harness before Migration M.
 
-- [ ] 4.12 Admit Gemini gateway lanes through the existing managed ingress (CAI-5242)
+- [x] 4.12 Admit Gemini gateway lanes through the existing managed ingress (CAI-5242)
 
   Reuse the managed offer and member launch path. Admit a Gemini gateway selection only with a current member route, machine client key and reachable listener. Keep Own login available in CLI mode on qualified members without a Gemini gateway route. Leave provider pool keys and administration outside lane ingress. Run live probes in an isolated harness before Migration M.
 
@@ -126,17 +126,17 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   Use `GOOGLE_GEMINI_BASE_URL` when set and retain the direct URL when unset. The implementation landed in agent-config. Live routing waits for Migration M.
 
-- [ ] 4.14 Manage the CLIProxyAPI Gemini upstream pool (CAI-5978)
+- [x] 4.14 Manage the CLIProxyAPI Gemini upstream pool (CAI-5978)
 
   Use a digest-pinned helper in the verified container's network namespace. Pass the management secret and request bodies on stdin. Use ETags to guard pool writes and expose only fingerprints to operators. Give each key the explicit list of Gemini models Cairn calls. Generate first-start configuration with an unissued random client key. Disable remote management, the control panel, request logging, and quota-exceeded model switching. Enable usage statistics.
 
   Tests: cover native and WSL Docker with fakes, management refusals, malformed responses, stale ETags, secret redaction, pool operations, and the exact model list.
 
-- [ ] 4.15 Manage the CLIProxyAPI client key list (CAI-5990)
+- [x] 4.15 Manage the CLIProxyAPI client key list (CAI-5990)
 
   Share the existing management transport between the installer and gateway connector. Check the installed identity, preserve the placeholder and foreign entries, and verify writes by reading back the client list. In the isolated harness, prove that revoking one key leaves a stream authorized by another key running.
 
-- [ ] 4.16 Accept Gemini gateway key receipts before enrollment (CAI-5989)
+- [x] 4.16 Accept Gemini gateway key receipts before enrollment (CAI-5989)
 
   Read Gemini receipts, persisted revoke confirmations and cleanup observations. Require evidence for a Gemini cleanup verdict. Keep existing emitters compatible with older parsers.
 
@@ -172,7 +172,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   The small callers alone. The Gemini seats stay out.
 
-- [ ] 4.25 Revoking a machine's Gemini key works while Gemini is deselected but still running, with fewer helper containers (CAI-6596)
+- [x] 4.25 Revoking a machine's Gemini key works while Gemini is deselected but still running, with fewer helper containers (CAI-6596, cairn #296 merged, 35060e870)
 
   Lands before 4.19. A machine's Gemini key revoke confirms within its time limit.
 
@@ -192,7 +192,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 - [ ] 5.3 Qualify managed Muse CLI mode
 
-  Requires CAI-2684 session binding. Reuse native sign-in, session creation and input readiness. Keep `muse-unqualified` until an installed managed start, first prompt and exact native resume prove the binding and approved billing. Properties: exact continuation preserves the bound session and account.
+  Requires CAI-2684 session binding. Reuse native sign-in, session creation and input readiness. Keep one active Muse account for the fleet: a start under a different account is refused until the operator replaces it (design decision 2). Keep `muse-unqualified` until an installed managed start, first prompt and exact native resume prove the binding and approved billing. Properties: exact continuation preserves the bound session and account.
 
 - [ ] 5.4 Qualify the Muse gateway adapter
 
@@ -204,7 +204,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   The typed path registration shipped for launchd and systemd. Windows registration remains guarded pending 6.2.
 
-- [ ] 6.2 Qualify native Windows Antigravity path lookup (CAI-4770, Cairn PR #2602, in review)
+- [x] 6.2 Qualify native Windows Antigravity path lookup (CAI-4770, Cairn PR #2602)
 
   Use the packaged Windows Limited task and existing ownership and recovery adapters. Prove the verified path pair under the actual registration identity with harmless stand-ins. Tests: exact native lookup, stale or wrong-attempt evidence, collision, clear and owned recovery. Properties: none, native service integration.
 
@@ -212,7 +212,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   Reuse `agent-cli-lookup.ts` and the Limited-task lookup for verified Windows host and member paths. Record the chosen paths in install state. Tests: repeat apply, missing optional binary, wrong path and lookup under the actual service identities. Properties: none, Windows setup integration.
 
-- [ ] 6.3.1 Register Antigravity during macOS and Linux setup (CAI-5235)
+- [x] 6.3.1 Register Antigravity during macOS and Linux setup (CAI-5235)
 
   Reuse `agent-cli-lookup.ts` and the launchd and systemd service adapters for verified host and member paths. Record the paths in install state. Tests: repeat apply, missing optional binary, wrong path and lookup under both installed service identities. Properties: none, macOS and Linux setup integration.
 
@@ -224,7 +224,7 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
   Use profile-free placement and the existing relay's occurrence and lease checks. CLI selects the target member's qualified Own login. API reuses the launch path from 6.6 and the installed CLIProxyAPI route qualified in 4.3. Tests: both modes in a private managed run on a macOS member after Migration M, first-prompt delivery after current readiness, exact resume on the bound route and reuse of the API route on continuation. Include an Own-login conversation created before gateway activation. Properties: first prompt can be sent once to the matching ready occurrence.
 
-- [ ] 6.6 Launch the Antigravity CLI through the connector (CAI-5233)
+- [x] 6.6 Launch the Antigravity CLI through the connector (CAI-5233)
 
   Use the CAI-5242 lane ingress and CAI-5977 route contract with the existing Gemini kind and registered `agy`. Apply `GOOGLE_GEMINI_BASE_URL` and the machine client key in the child's `GEMINI_API_KEY` only for gateway start and resume. Use the Gemini CLI/API mode in Providers for new launches. Keep an Own-login conversation bound to its original member, login and workspace on resume. Prove CLI-to-connector launch against a recording gateway on a macOS member. Tests: exact kind and path, missing executable or route, no direct fallback on gateway failure, and the independent totality test for all nine models in design decision 3. That test lists the six Antigravity wire models and Cairn's three tooling models (`gemini-4-hydrogen`, `gemini-3.8-flash`, and `gemini-helium`, which the review judge and the prose checker use). Confirm quota exhaustion preserves the requested model.
 
