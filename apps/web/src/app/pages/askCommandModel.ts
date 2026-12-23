@@ -12,7 +12,7 @@ export const endedRunId = (run: AskRunReading | undefined): string | undefined =
 export function runLine({ state, exitCode }: AskRunReading): string {
   switch (state) {
     case "opening": return "Opening a terminal";
-    case "sending":
+    case "sending": return "Sending";
     case "running": return "No exit code yet";
     case "exited": return exitCode === undefined ? "Ended with no exit code" : `Exited with code ${String(exitCode)}`;
     case "ended": return "Ended with no exit code";
