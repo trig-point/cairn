@@ -699,7 +699,9 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
   paths: HostPaths, record: InstallRecord, config: CairnConfig): Promise<InstallOutcome> {
   if (readiness.status !== "written") return readiness;
   if (request.modelGateway !== true) {
-    for (const line of await earlierGatewayPinLines(context.docker, record, context.clock ?? admissionClock)) context.print?.(line);
+    const clock = context.clock ?? admissionClock;
+    const lines = await installWait(context, "checking gateway versions", clock, () => earlierGatewayPinLines(context.docker, record, clock));
+    for (const line of lines) context.print?.(line);
     return readiness;
   }
   // Flag validation pairs --model-gateway with --model-gateway-machine, which needs --relay-hostname.

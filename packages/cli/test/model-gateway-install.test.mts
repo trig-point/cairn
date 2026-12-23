@@ -3732,29 +3732,46 @@ void test("setup reads the accounts of an earlier pin's codex-lb on the old rest
 }));
 
 type EarlierClaude = ReturnType<typeof earlierTeamClaude>;
-const earlierClaudeSignIns: readonly Readonly<{ label: string; change: (gateway: EarlierClaude) => void; signIn: boolean; appears?: boolean;
+/** The account is there once the login command has run, not when the person agrees to it. */
+function signingInSaves(adapter: FakeDockerAdapter): void {
+  const run = adapter.run.bind(adapter);
+  adapter.run = (argumentsList, outputMode) => {
+    if (argumentsList.includes("login") && adapter.loginResult instanceof Error === false && (adapter.loginResult as DockerCommandResult).exitCode === 0) {
+      adapter.accountFileExists = true;
+      adapter.teamClaudeStatus = TEAMCLAUDE_SERVING_STATUS;
+    }
+    return run(argumentsList, outputMode);
+  };
+}
+
+const earlierClaudeSignIns: readonly Readonly<{ label: string; change: (gateway: EarlierClaude) => void; signIn: boolean; atConsent?: (adapter: FakeDockerAdapter) => void;
   outcome?: string; server: readonly string[] }>[] = [
   { label: "without an account", change: ({ adapter, server }) => { adapter.accountFileExists = false; server.restart = "unless-stopped"; }, signIn: true, server: ["stop", "start"] },
   { label: "restarting without an account", change: ({ adapter, server }) => { adapter.accountFileExists = false; server.restarting = true; }, signIn: true, server: ["stop", "start"] },
   { label: "whose account is rejected", change: ({ adapter }) => { adapter.teamClaudeStatus = TEAMCLAUDE_REJECTED_STATUS; }, signIn: true, server: ["stop", "start"] },
-  { label: "whose sign-in is cancelled", change: ({ adapter, server }) => { adapter.accountFileExists = false; server.restart = "unless-stopped"; }, signIn: false,
+  { label: "whose sign-in is declined", change: ({ adapter, server }) => { adapter.accountFileExists = false; server.restart = "unless-stopped"; }, signIn: false,
+    outcome: "TeamClaude login incomplete.", server: [] },
+  { label: "whose sign-in fails", change: ({ adapter }) => { adapter.accountFileExists = false; adapter.loginResult = { exitCode: 1, stdout: "" }; }, signIn: true,
     outcome: "TeamClaude login incomplete.", server: ["stop", "start"] },
   { label: "whose account cannot be read", change: ({ adapter }) => { adapter.accountConfig = "not readable"; }, signIn: true, server: [] },
   { label: "with a company account", change: ({ adapter }) => { adapter.accountConfig = JSON.stringify({ accounts: [{ type: "apikey", apiKey: "fixture-company-key" }] }); }, signIn: true, server: [] },
-  { label: "whose account appears before the stop", change: ({ adapter }) => { adapter.accountFileExists = false; }, signIn: true, appears: true, server: [] },
+  { label: "whose account appears before the stop", change: ({ adapter }) => { adapter.accountFileExists = false; }, signIn: true,
+    atConsent: (adapter) => { adapter.accountFileExists = true; }, server: [] },
+  { label: "whose account cannot be read before the stop", change: ({ adapter }) => { adapter.accountFileExists = false; }, signIn: true,
+    atConsent: (adapter) => { adapter.accountFileExists = true; adapter.accountConfig = "not readable"; }, outcome: "TeamClaude account state could not be checked.", server: [] },
 ];
 
-for (const { label, change, signIn, appears, outcome, server: expected } of earlierClaudeSignIns) {
+for (const { label, change, signIn, atConsent, outcome, server: expected } of earlierClaudeSignIns) {
   void test(`a member's rerun on a TeamClaude ${label} on an earlier pin keeps the same server`, async (t) => withTemporaryDirectory(async (directory) => {
     const gateway = earlierTeamClaude(t, directory);
     const { pin, adapter, server, record } = gateway;
     record.member = { nodeId: "test-member" } as NonNullable<InstallRecord["member"]>;
     adapter.caFileExists = true;
     change(gateway);
+    signingInSaves(adapter);
     const problem = await installModelGateway({ adapter, record, stateDirectory: directory, platform: "darwin", rerunCommand: "rerun", stdoutIsTerminal: true,
-      persist: () => Promise.resolve(), print: () => undefined, clock: new SteppedAdmissionClock(),
-      confirmTeamClaudeCompany: () => { if (appears) adapter.accountFileExists = true; return Promise.resolve(false); },
-      confirmTeamClaudeLogin: () => { if (signIn) { adapter.accountFileExists = true; adapter.teamClaudeStatus = TEAMCLAUDE_SERVING_STATUS; } return Promise.resolve(signIn); } });
+      persist: () => Promise.resolve(), print: () => undefined, clock: new SteppedAdmissionClock(), confirmTeamClaudeCompany: () => Promise.resolve(false),
+      confirmTeamClaudeLogin: () => { atConsent?.(adapter); return Promise.resolve(signIn); } });
     assert.equal(problem, outcome);
     const onServer = adapter.calls.map((call) => call.argumentsList).filter(([command, verb, ...rest]) => command === "container"
       && ["start", "stop", "update", "rm"].includes(verb!) && rest.includes(server.containerId));
@@ -3765,3 +3782,58 @@ for (const { label, change, signIn, appears, outcome, server: expected } of earl
     assert.equal(saved?.kind === "container" && saved.image, pin.reference);
   }));
 }
+
+void test("a TeamClaude that would not start again after a sign-in is started by the next run", async (t) => withTemporaryDirectory(async (directory) => {
+  const { adapter, server, record } = earlierTeamClaude(t, directory);
+  record.member = { nodeId: "test-member" } as NonNullable<InstallRecord["member"]>;
+  adapter.caFileExists = true;
+  adapter.accountFileExists = false;
+  adapter.loginResult = { exitCode: 1, stdout: "" };
+  const run = adapter.run.bind(adapter);
+  let startFails = true;
+  adapter.run = (argumentsList, outputMode) => startFails && argumentsList[1] === "start" && argumentsList.includes(server.containerId)
+    ? Promise.resolve({ exitCode: 1, stdout: "" }) : run(argumentsList, outputMode);
+  const attempt = (signIn: boolean) => installModelGateway({ adapter, record, stateDirectory: directory, platform: "darwin", rerunCommand: "rerun", stdoutIsTerminal: true,
+    persist: () => Promise.resolve(), print: () => undefined, clock: new SteppedAdmissionClock(), confirmTeamClaudeCompany: () => Promise.resolve(false),
+    confirmTeamClaudeLogin: () => Promise.resolve(signIn) }, adapter);
+  assert.equal(await attempt(true), "TeamClaude login incomplete.");
+  assert.deepEqual([server.running, record.modelGateway?.unfinished], [false, ["claude"]]);
+  startFails = false;
+  assert.equal(await attempt(false), "TeamClaude login incomplete.");
+  assert.equal(server.running, true);
+}));
+
+void test("a failed recreation keeps the earlier pin for the next run", async (t) => withTemporaryDirectory(async (directory) => {
+  const { pin, adapter, record } = earlierTeamClaude(t, directory);
+  adapter.containers.clear();
+  adapter.caFileExists = true;
+  const run = adapter.run.bind(adapter);
+  let createFails = true;
+  adapter.run = (argumentsList, outputMode) => createFails && argumentsList[0] === "run" && !argumentsList.includes("--rm")
+    ? Promise.resolve({ exitCode: 1, stdout: "" }) : run(argumentsList, outputMode);
+  assert.match(await install(adapter, directory, record, []) ?? "", /could not create container/u);
+  createFails = false;
+  adapter.calls.length = 0;
+  assert.equal(await install(adapter, directory, record, []), undefined);
+  const created = adapter.calls.filter((call) => call.argumentsList[0] === "run" && !call.argumentsList.includes("--rm"));
+  assert.deepEqual(created.map((call) => call.argumentsList.includes(pin.reference)), [true, true]);
+}));
+
+void test("a kept codex-lb stays stopped while another kind is added, and the retry names its start", async (t) => withTemporaryDirectory(async (directory) => {
+  const { adapter, server, record } = earlierCodex(t, directory, false);
+  server.running = false;
+  record.modelGateway = { ...record.modelGateway!, balancers: ["claude", "codex"] };
+  const output: string[] = [];
+  await installModelGatewayProduction({ adapter, record, balancers: ["claude", "codex"], stateDirectory: directory, platform: "darwin", rerunCommand: "rerun",
+    stdoutIsTerminal: true, persist: () => Promise.resolve(), print: (line) => output.push(line), clock: new SteppedAdmissionClock(),
+    confirmTeamClaudeLogin: () => Promise.resolve(true) });
+  assert.equal(server.running, false);
+  assert.ok(output.includes("Start it first: docker container start codex-lb"), output.join("\n"));
+}));
+
+void test("an added kind is not refused over the port of a kept, stopped balancer", async (t) => withTemporaryDirectory(async (directory) => {
+  const { adapter, server, record } = earlierTeamClaude(t, directory);
+  server.running = false;
+  assert.equal(await checkModelGatewayResources({ adapter, record, balancers: ["claude", "codex"], stateDirectory: directory,
+    portProblem: (kind) => Promise.resolve(kind === "claude" ? "in use" : undefined) }), undefined);
+}));

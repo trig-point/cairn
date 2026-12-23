@@ -11,7 +11,7 @@ import type { ModelBalancerId } from "../model-balancer-ids.ts";
 export const MODEL_GATEWAY_CONTAINER_NAMES = { claude: "teamclaude", codex: "codex-lb", gemini: "cliproxyapi" } as const;
 
 type GatewayImage = Readonly<{ reference: string; repoDigest: string }>;
-/** A pin an earlier release named; `keys` says whether Cairn may still work on the keys of a balancer that runs it. */
+/** A pin an earlier release named; `keys` says whether Cairn may still work on machines' client keys there, not on the owner's Gemini keys. */
 export type EarlierGatewayPin = GatewayImage & Readonly<{ keys: boolean }>;
 
 /** Registry tags and manifest digests for the model gateway balancers. A release that changes a pin moves the old one to `earlier`. */
