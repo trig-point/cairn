@@ -12,7 +12,7 @@ const refusal = /^(?:curl: \(\d+\) |setup: |Cannot run setup\.$|cairn: (?:No (?:
 const credential = new RegExp(`(?<![A-Za-z0-9])(?:eyJ[A-Za-z0-9_-]+\\.|(?:gh[pousr]_|${["github", "pat_"].join("_")}|${["s", "k-"].join("")})[A-Za-z0-9_-]+)`, "u");
 
 /** The first error a Mac install log names, uncleaned, or nothing when no known shape is in it. */
-export function firstInstallError(log: string): string | undefined {
+function firstInstallError(log: string): string | undefined {
   const lines = stripVTControlCharacters(log).split(/\r?\n/u);
   let started = 0;
   for (const [index, line] of lines.entries()) {
@@ -34,7 +34,7 @@ export function firstInstallError(log: string): string | undefined {
 }
 
 /** Keeps hosts, paths and commits; returns nothing for a line that cannot be shown. */
-export function cleanInstallLine(text: string, secrets: readonly string[]): string | undefined {
+function cleanInstallLine(text: string, secrets: readonly string[]): string | undefined {
   const line = redactKnownText(stripVTControlCharacters(text).replaceAll("\t", " ").trim(), secrets);
   if ([...line].some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127) || credential.test(line)) return undefined;
   const mask = (part: string) => part.replace(/[A-Za-z0-9+/_=-]{32,}/gu, run => /^(?:[a-z]+-)?[a-f0-9]{40}$/u.test(run) ? run : "[redacted]");
