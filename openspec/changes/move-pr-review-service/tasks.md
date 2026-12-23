@@ -134,7 +134,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 ## 10. Open tickets added to the keel on Dec 19
 
 - [ ] 10.1 Cairn's review panel adds an opt-in Codex seat on the M1 test Mac and records its verdict, route and pins like a local seat (CAI-5598 PR 2b) (CAI-6191)
-- [ ] 10.2 The Muse review seat runs on native Windows with the installed Muse from a lowest version up, after a measurement there (CAI-6199)
+- [x] 10.2 The Muse review seat runs on native Windows with the installed Muse from a lowest version up, after a measurement there (CAI-6199, #354 merged, 8c6e073e4; the approach seat stays refused on Windows)
 - [x] 10.3 A Windows member's LOCALAPPDATA Cairn folder is left protected and user-only by install and repair, so native review jobs can stage on the Windows test machine (CAI-6221, trig-point/cairn-private-archive#3165 merged, 5565e95d1)
 - [x] 10.4 The panel runner's driver writes one stage lifecycle record, and the restage guard refuses to remove a stage only while that record says the round is live (CAI-6211) (container, closed when 10.5 to 10.7 finished)
 - [x] 10.5 One shared process identity check, the stage lifecycle record module, and the restage guard with its mark-ended way out (CAI-6211 PR 1) (CAI-6226, agent-config #606 merged, c43fbae5d)
@@ -218,12 +218,13 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.63 SPIKE (no PR): which accounts the review judge used for the rounds of work repositories, and what each request contained (CAI-6661)
 - [ ] 10.64 OPS (no PR): the host Mac judges the review rounds of work repositories itself, on the Claude login approved for that work (CAI-6662)
   - Judge rounds of work repositories stay stopped until one judged round of a public repository shows which login is used, and until 10.65 and 10.66 are installed there.
-- [ ] 10.65 agent-config: a machine can be set to never use the paid Google judge, so a missing or broken judge setup refuses instead of sending findings to Google (CAI-6666)
+- [x] 10.65 agent-config: a machine can be set to never use the paid Google judge, so a missing or broken judge setup refuses instead of sending findings to Google (CAI-6666, agent-config #698 merged, cbdcf37)
 - [ ] 10.66 The subscription judge judges only on the Claude account its setting names, and the stored run says which account judged (CAI-6667)
   - Judgment, with an approach round.
 - [ ] 10.67 A paid judge round survives a short drop of the machine's connection to the data host, instead of being lost and blocking that round's judge for up to an hour (CAI-6671)
   - Waits for a trigger: judge rounds lost this way on three days of one week, or a merge that waited for one.
 - [ ] 10.68 The bot-round sweep reads a repository's review history in pages that fit the reply limit, and names the store's reason when a read fails (CAI-6675)
+- [ ] 10.69 The daily bot-round sweep reads many pull requests per GitHub request, so a two-day window of 435 pull requests finishes within its limits (CAI-6678)
 
 Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 blocks CAI-6191). Blockers outside this keel: CAI-4171 blocks 10.1, and so do CAI-6190 and CAI-6182, both Done (CAI-6182 is in Web V1 fast follows). Task 10.4 (CAI-6211) is a container with no PR of its own; its children 10.5 to 10.7 are each one PR or OPS item, and 10.6 waits on 10.5 and 10.7 on 10.6 as their Linear blocks relations say. Task 10.3 (CAI-6221) blocks CAI-5066 in Linear, so 7.5 now waits on 10.3. Task 10.12 waits on 10.6 (CAI-6227 blocks CAI-6245 in Linear). Task 10.18 waits on 10.24 (CAI-6559 blocks CAI-6479 in Linear). Tasks 10.26 to 10.32 move the review judge from Gemini to the Claude and Codex subscriptions (operator decision, Dec 22, 2026). 10.32 waits on 10.26, 10.28 waits on 10.26, 10.27, 10.31 and 10.32, 10.29 on 10.28, and 10.30 on 10.29. 10.30 also needs the Codex usage numbers (CAI-4333, in Web V1 fast follows).
 
@@ -382,7 +383,8 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.65", "ticket": "CAI-6666", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.66", "ticket": "CAI-6667", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "10.67", "ticket": "CAI-6671", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
-    {"task": "10.68", "ticket": "CAI-6675", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
+    {"task": "10.68", "ticket": "CAI-6675", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.69", "ticket": "CAI-6678", "noPr": null, "dependsOn": ["10.68"], "complexity": "standard", "gate": "none"}
   ]
 }
 ```
