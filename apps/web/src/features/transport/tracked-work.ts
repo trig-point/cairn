@@ -1,6 +1,8 @@
 import {
   errorSchema,
   MAX_TRACKED_WORK_REPLY_BYTES,
+  parseLinearTarget,
+  projectRegistrationInput,
   TRACKED_WORK_REQUEST_DEADLINE_MS,
   trackedWorkOrchestratorSavedSchema,
   trackedWorkPageSnapshotSchema,
@@ -16,7 +18,6 @@ import {
   type TrackedWorkSliceGetMessage,
   type TrackedWorkSummaryGetMessage,
 } from "@cairn/contract";
-import { LINEAR_WEB_ORIGIN } from "@cairn/contract";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import {
   decodeTrackedWorkPageTolerant,
@@ -121,27 +122,6 @@ function encodeRequest(request: TrackedWorkPageRequest): string {
 
 function frameFits(text: string, limit = MAX_TRACKED_WORK_REPLY_BYTES): boolean {
   return text.length <= limit && encoder.encode(text).byteLength <= limit;
-}
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-
-/**
- * The slug ID of the project or initiative, plus its workspace when given a URL, from a linear.app project or initiative URL
- * (any subpath, query or fragment) or, for a project, a bare slug; or null. A UUID is refused: the store keys on the exact
- * ref, so the same one pasted both ways would make two items.
- */
-function linearTargetFrom(text: string): Readonly<{ kind: "project" | "initiative"; slug: string; workspace?: string }> | null {
-  const trimmed = text.trim();
-  const url = URL.canParse(trimmed) ? new URL(trimmed) : null;
-  const path = url === null
-    ? [undefined, undefined, undefined, trimmed]
-    : url.protocol === "https:" && url.hostname === new URL(LINEAR_WEB_ORIGIN).hostname ? /^\/([^/]+)\/(project|initiative)\/([^/]+)/u.exec(url.pathname) : null;
-  const slug = path?.[3]?.toLowerCase();
-  if (slug === undefined || UUID.test(slug)) return null;
-  const id = /^(?:[a-z0-9]+-)*([0-9a-f]{12})$/u.exec(slug)?.[1];
-  if (id === undefined) return null;
-  const kind = path?.[2] === "initiative" ? "initiative" : "project";
-  return path?.[1] === undefined ? { kind, slug: id } : { kind, slug: id, workspace: path[1].toLowerCase() };
 }
 
 const directorsOf = (requestJson: string) => JSON.stringify((JSON.parse(requestJson) as TrackedWorkPageRequest).directors);
@@ -430,7 +410,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     },
     register: (project) => {
       if (registering !== undefined) return registering.outcome;
-      const pasted = linearTargetFrom(project);
+      const pasted = parseLinearTarget(project);
       if (pasted === null) return Promise.resolve({ kind: "invalid-input" });
       if (connection !== "connected") return Promise.resolve({ kind: "failed" });
       const requestId = createClientRequestId(registerPrefix);
@@ -440,7 +420,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
         version: "1",
         registration: JSON.stringify(pasted.kind === "initiative"
           ? { initiativeRef: { externalId: pasted.slug }, tier: "now", workspace: pasted.workspace }
-          : { projectRef: { externalId: pasted.slug }, words: pasted.slug, tier: "now", doneCheck: { kind: "merged-prs" }, workspace: pasted.workspace }),
+          : projectRegistrationInput(pasted)),
       };
       let resolve: (outcome: TrackedWorkRegisterOutcome) => void = () => undefined;
       const outcome = new Promise<TrackedWorkRegisterOutcome>((settle) => { resolve = settle; });
