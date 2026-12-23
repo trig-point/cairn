@@ -459,11 +459,14 @@ void test("smoke: the socket source reaches a live daemon socket and reports its
   }
 });
 
-void test("a pane list gives every pane's IDs, or nothing when one is missing", () => {
-  const response = (panes: unknown[]) => ({ id: "panes", result: { type: "pane_list", panes } });
-  const whole = { pane_id: "w1:p1", terminal_id: "term-1" };
-  assert.deepEqual(parseHerdrListedPanes(response([whole])), [{ paneId: "w1:p1", terminalId: "term-1" }]);
-  assert.equal(parseHerdrListedPanes(response([whole, { pane_id: "w1:p2" }])), undefined);
+void test("a pane list gives every pane's IDs, or nothing when one is missing", async () => {
+  const captured = JSON.parse(await readFile(new URL("./fixtures/read-345-r2-pane-list.json", import.meta.url), "utf8")) as
+    { result: { panes: Record<string, unknown>[] } };
+  const ids = captured.result.panes.map((pane) => ({ paneId: pane.pane_id, terminalId: pane.terminal_id }));
+  assert.ok(ids.length > 1);
+  assert.deepEqual(parseHerdrListedPanes(captured), ids);
+  delete captured.result.panes[1]!.terminal_id;
+  assert.equal(parseHerdrListedPanes(captured), undefined);
 });
 
 void test("the internal event stream receiver dispatches acknowledgement, blank line, and event in one chunk", () => {

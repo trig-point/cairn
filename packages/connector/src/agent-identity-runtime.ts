@@ -20,7 +20,7 @@ import type { AgentIdentityPort } from "./actions/executor.ts";
 import type { UplinkTimer } from "./uplink/socket.ts";
 import type { codexAppServerFromConfig } from "./transcript/codex/app-server.ts";
 
-/** Persists store updates off the feed path, one write at a time, keeping only the newest batch. */
+/** Persists store updates off the feed path, one write at a time. Waiting batches join, in order, so none is lost. */
 export class IdentityHintWriter<Update = IdentityUpdate> {
   readonly #rewrite: (updates: readonly Update[]) => Promise<void>;
   readonly #onDiagnostic: (message: string, error?: unknown) => void;
@@ -36,7 +36,7 @@ export class IdentityHintWriter<Update = IdentityUpdate> {
   }
 
   public write(updates: readonly Update[]): void {
-    this.#next = updates;
+    this.#next = [...(this.#next ?? []), ...updates];
     this.#writing ??= this.#drain().finally(() => {
       this.#writing = undefined;
     });

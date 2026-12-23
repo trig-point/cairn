@@ -218,7 +218,7 @@ void test("a record whose launch terminal is not text makes the store unreadable
   }
 });
 
-void test("a Windows rename refused once is written again, flushed, under the same store", async (t) => {
+void test("a Windows rename refused once is tried again and lands in the same store", async (t) => {
   const path = await scratchStore(t);
   await recordAgentIdentity(path, claudeRecord(FIRST_ID, "session-1"), []);
   const { tuple } = claudeRecord(FIRST_ID, "session-1");

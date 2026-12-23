@@ -278,7 +278,7 @@ export type ListedPane = Readonly<{ paneId: string; terminalId: string }>;
 export type GoneSince = ReadonlyMap<string, number>;
 
 /** Everything ends within this in a shutdown or a power cut, so the mark survives one. */
-export const ATTACHED_GONE_MS = 60_000;
+const ATTACHED_GONE_MS = 60_000;
 
 /** What the connector knows about one fresh complete list beyond its agents. */
 export type AttachmentView = Readonly<{ panes: readonly ListedPane[]; goneSince: GoneSince; nowMs: number }>;
@@ -287,7 +287,7 @@ export type AttachmentView = Readonly<{ panes: readonly ListedPane[]; goneSince:
  * The attached marks a complete list changes. A mark is set where the record is bound. It goes at
  * once when another record binds on its pane, and after ATTACHED_GONE_MS with its agent gone.
  */
-export function attachmentUpdates(
+function attachmentUpdates(
   agents: readonly RawAgentSnapshot[],
   records: readonly AgentIdentityRecord[],
   stamps: readonly AgentIdentityStamp[],

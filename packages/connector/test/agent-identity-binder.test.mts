@@ -452,6 +452,8 @@ const ROWS: readonly Row[] = [
     steps: [SEEN, { expect: [FOLDER] }, GONE, "status-event", { wait: 60_000 }, "status-event", GONE], marks: [undefined] },
   { name: "an unreadable store keeps the count",
     steps: [SEEN, GONE, { wait: 60_000 }, "break-store", GONE, "mend-store", GONE], marks: [undefined] },
+  { name: "a marked agent listed in another folder gets the new folder",
+    steps: [SEEN, { list: [{ ...running(), cwd: "/work/other" }] }], marks: ["/work/other"] },
   { name: "a dropped removal is made by the next list",
     steps: [SEEN, GONE, { wait: 60_000 }, "drop-next-write", GONE, GONE], marks: [undefined] },
   { name: "every agent and pane vanishing for 50 seconds before the connector stops keeps every mark",

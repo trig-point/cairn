@@ -2094,7 +2094,7 @@ export class FleetConnector {
       panes === undefined ? undefined : { panes, goneSince: this.goneSince, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
     );
     this.goneSince = stamped.goneSince ?? this.goneSince;
-    // One batch, because the writer keeps only the newest one waiting.
+    // One batch, so hints, marks and launch processes land in one store write.
     const updates = [...stamped.hints, ...stamped.attachments, ...(processes === undefined ? [] : stamped.launchProcesses)];
     if (updates.length > 0) {
       identities.hintWriter.write(updates);

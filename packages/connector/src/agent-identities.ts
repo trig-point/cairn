@@ -58,7 +58,7 @@ export type AgentIdentityRecord = Readonly<{
   attached?: AttachedMark;
 }>;
 
-export type AttachedMark = Readonly<{ cwd: string }>;
+type AttachedMark = Readonly<{ cwd: string }>;
 
 /** A null mark removes it. */
 export type AttachmentUpdate = Readonly<{ cairnAgentId: string; attached: AttachedMark | null }>;
@@ -345,10 +345,6 @@ export async function recordSessionRotations(
     }
     return changed;
   }, () => undefined);
-}
-
-export async function recordLaunchProcesses(identitiesPath: string, updates: readonly LaunchProcessUpdate[]): Promise<void> {
-  await rewriteIdentityHints(identitiesPath, updates);
 }
 
 /**
