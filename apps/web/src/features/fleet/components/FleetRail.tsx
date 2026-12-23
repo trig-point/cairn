@@ -118,7 +118,7 @@ function renderStuckSentence(row: AgentRow | null): React.JSX.Element | null {
   }
   return (
     <span className="fleet-rail__stuck-copy">
-      {stuckStartingText(row)}
+      {stuckStartingText}
     </span>
   );
 }

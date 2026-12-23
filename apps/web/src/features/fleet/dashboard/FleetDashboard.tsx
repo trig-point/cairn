@@ -169,7 +169,7 @@ function RoleLine({ head, laneCount }: { readonly head: DashboardCard; readonly 
 
 function StuckLine({ card }: { readonly card: DashboardCard }): React.JSX.Element | null {
   return cardStatus(card).stuck
-    ? <span className="fleet-dashboard__stuck" data-card-stuck="">{stuckStartingText(card.row)}</span>
+    ? <span className="fleet-dashboard__stuck" data-card-stuck="">{stuckStartingText}</span>
     : null;
 }
 

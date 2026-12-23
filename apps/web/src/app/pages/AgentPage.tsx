@@ -603,11 +603,10 @@ interface PreSessionAgentCenterInput {
   stopControl: StopControl;
   canAct: boolean;
   occurrenceSendRecords: NonNullable<AgentSurfaceProps["sends"]>;
-  onBackToBoard: () => void;
   phoneBack: PhoneBack;
 }
 
-function renderPreSessionAgentCenter({
+export function renderPreSessionAgentCenter({
   agent,
   kill,
   onKill,
@@ -622,23 +621,9 @@ function renderPreSessionAgentCenter({
   stopControl,
   canAct,
   occurrenceSendRecords,
-  onBackToBoard,
   phoneBack,
 }: PreSessionAgentCenterInput): AgentCenter {
-  if (isStartingAgentStuck(agent)) {
-    return { fullScreen: false, element: (
-      <AgentStuck
-        agent={agent}
-        startingSeconds={agent.startingSeconds}
-        kill={kill}
-        onKill={onKill}
-        forget={forget}
-        onForget={onForget}
-        processPanel={<KillProcessReport occurrenceId={agent.occurrenceId ?? null} />}
-        onBackToBoard={onBackToBoard}
-      />
-    ) };
-  }
+  const stuck = isStartingAgentStuck(agent);
   const agentSurface = (
     <AgentSurface
       {...phoneBack}
@@ -668,6 +653,8 @@ function renderPreSessionAgentCenter({
         ? undefined
         : "agent is starting"}
       {...killSurfaceForConfirmation(normalKill, agent, leaseState)}
+      // The age warning carries Kill for a stuck agent.
+      {...(stuck ? { killAvailable: false } : {})}
       sends={occurrenceSendRecords}
       onSendPrompt={(prompt, attachments) => (
         sendPromptForStartingAgent(agent, agent.feed, leaseState, sendTransport, prompt, attachments)
@@ -676,14 +663,30 @@ function renderPreSessionAgentCenter({
       takeoverAvailable={sendTransport.takeoverAvailable?.() === true}
     />
   );
-  if (!isRunningWithoutSession(agent)) {
-    return { fullScreen: true, element: agentSurface };
-  }
-  return { fullScreen: true, element: (
-    <div className="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-3">
+  let warning: React.JSX.Element | null = null;
+  if (stuck) {
+    warning = (
+      <AgentStuck
+        agent={agent}
+        startingSeconds={agent.startingSeconds}
+        kill={kill}
+        onKill={onKill}
+        forget={forget}
+        onForget={onForget}
+        processPanel={<KillProcessReport occurrenceId={agent.occurrenceId ?? null} />}
+      />
+    );
+  } else if (isRunningWithoutSession(agent)) {
+    warning = (
       <p className="m-0 border border-border bg-bg-sunk px-3 py-2 text-step--1 text-caution" role="status">
         herdr reports no session for this agent, so Cairn can't open it, stop it or show its chat.
       </p>
+    );
+  }
+  // One wrapper in every state: the surface keeps its terminal and draft when the warning appears.
+  return { fullScreen: true, element: (
+    <div className={warning === null ? "contents" : "grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-3"}>
+      {warning}
       {agentSurface}
     </div>
   ) };
@@ -989,7 +992,6 @@ export function PreSessionAgentPage(): React.JSX.Element {
     stopControl,
     canAct,
     occurrenceSendRecords,
-    onBackToBoard: () => void navigate({ to: "/" }),
     phoneBack: phoneBackFor(navigate, needsYouItems(fleetQuery.data), null),
   });
   return (
