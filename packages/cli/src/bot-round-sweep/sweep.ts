@@ -1,3 +1,4 @@
+import {BATCH_SIZE, type Entry} from './github.ts';
 import {prepare, type PullRequestEvidence, type Comparison, type Round} from './recorder.ts';
 export interface Options {since: string; until?: string; repos: string[]; operator: string; dryRun: boolean}
 const DEFAULT_REPOS: readonly string[] = ['trig-point/cairn', 'trig-point/agent-config'];
@@ -62,8 +63,9 @@ export function parseArgs(args: string[], now = new Date()): Options {
 }
 
 interface Source {
-  inventory(repo: string, since: string, until?: string): Promise<{repo: string; number: number}[]>;
-  detail(entry: {repo: string; number: number}): Promise<PullRequestEvidence>;
+  inventory(repo: string, since: string, until?: string): Promise<Entry[]>;
+  batch?(entries: Entry[]): Promise<(PullRequestEvidence | Error | null)[]>;
+  detail(entry: Entry): Promise<PullRequestEvidence>;
   comparison(pr: PullRequestEvidence, base: string): Promise<Comparison>;
 }
 interface Store {
@@ -71,7 +73,7 @@ interface Store {
   record(round: Round): Promise<{status: string}>;
 }
 export interface SweepResult {prs: number; candidates: number; written: number; rounds: Round[]; unreachable: {repo: string; error: string}[]}
-async function readInventory(repo: string, options: Options, source: Source, result: SweepResult, log: (value: unknown) => void): Promise<{repo: string; number: number}[] | undefined> {
+async function readInventory(repo: string, options: Options, source: Source, result: SweepResult, log: (value: unknown) => void): Promise<Entry[] | undefined> {
   try {return await source.inventory(repo, options.since, options.until);}
   catch (error) {
     result.unreachable.push({repo, error: String(error)});
@@ -79,11 +81,21 @@ async function readInventory(repo: string, options: Options, source: Source, res
     return undefined;
   }
 }
-async function sweepPull(entry: {repo: string; number: number}, options: Options, source: Source, store: Store, result: SweepResult, log: (value: unknown) => void): Promise<string | undefined> {
+// The GitHub client refuses every request after a STOP, so the run ends at the first one.
+function stopsRun(error: unknown): boolean { return error instanceof Error && error.message.startsWith('STOP:'); }
+async function readBatch(entries: Entry[], source: Source): Promise<(PullRequestEvidence | Error | null)[]> {
+  try {return await source.batch?.(entries) ?? entries.map(() => null);}
+  catch (error) {
+    const failure = error instanceof Error ? error : new Error(String(error), {cause: error});
+    return entries.map(() => failure);
+  }
+}
+async function sweepPull(entry: Entry, read: PullRequestEvidence | Error | null, options: Options, source: Source, store: Store, result: SweepResult, log: (value: unknown) => void): Promise<string | undefined> {
   const repo = entry.repo;
   let step = 'detail';
   try {
-    const pr = await source.detail(entry);
+    if (read instanceof Error) throw read;
+    const pr = read ?? await source.detail(entry);
     step = 'prior';
     const existing = await store.prior(pr);
     step = 'assessment';
@@ -102,24 +114,45 @@ async function sweepPull(entry: {repo: string; number: number}, options: Options
     }
     return undefined;
   } catch (error) {
+    if (stopsRun(error)) throw error;
     log({event: 'failed', repo, pr: entry.number, step, error: String(error)});
     return `${repo}#${entry.number} ${step}: ${String(error)}`;
   }
 }
-/** A repo whose inventory cannot be read is named in `unreachable` and the other repos still record; a PR failure still fails the run. */
-export async function runSweep(options: Options, source: Source, store: Store, log: (value: unknown) => void = () => {}): Promise<SweepResult> {
-  const result: SweepResult = {prs: 0, candidates: 0, written: 0, rounds: [], unreachable: []};
+/** Oldest merge first, so what a stopped run misses is first in the next one. `unreached` counts down per repo. Returns the failures. */
+async function sweepQueue(queue: Entry[], options: Options, source: Source, store: Store, result: SweepResult, log: (value: unknown) => void, unreached: Record<string, number>): Promise<string[]> {
+  queue.sort((left, right) => Date.parse(left.mergedAt ?? '') - Date.parse(right.mergedAt ?? '') || 0);
   const failures: string[] = [];
+  try {
+    for (let start = 0; start < queue.length; start += BATCH_SIZE) {
+      const entries = queue.slice(start, start + BATCH_SIZE);
+      const reads = await readBatch(entries, source);
+      for (const [index, entry] of entries.entries()) {
+        const failure = await sweepPull(entry, reads[index] ?? null, options, source, store, result, log);
+        if (failure) failures.push(failure);
+        unreached[entry.repo] = (unreached[entry.repo] ?? 0) - 1;
+      }
+    }
+  } catch (error) {
+    if (!stopsRun(error)) throw error;
+    failures.push(`${String(error)}; pull requests not reached: ${JSON.stringify(unreached)}`);
+  }
+  log({event: 'unreached', prs: unreached});
+  return failures;
+}
+/** A repo whose inventory cannot be read is named in `unreachable` and the other repos still record; a PR failure still fails the run. */
+export async function runSweep(options: Options, source: Source, store: Store, log: (value: unknown) => void = () => {}, unreached: Record<string, number> = {}): Promise<SweepResult> {
+  const result: SweepResult = {prs: 0, candidates: 0, written: 0, rounds: [], unreachable: []};
+  const queue: Entry[] = [];
   for (const repo of options.repos) {
     const inventory = await readInventory(repo, options, source, result, log);
     if (!inventory) continue;
     log({event: 'inventory', repo, prs: inventory.length});
-    for (const entry of inventory) {
-      const failure = await sweepPull(entry, options, source, store, result, log);
-      if (failure) failures.push(failure);
-    }
+    unreached[repo] = inventory.length;
+    queue.push(...inventory);
   }
   if (result.unreachable.length === options.repos.length) throw new Error(`No repo could be read: ${result.unreachable.map(entry => `${entry.repo} (${entry.error})`).join('; ')}`);
+  const failures = await sweepQueue(queue, options, source, store, result, log, unreached);
   if (failures.length) throw new Error(failures.join('\n'));
   log({event: 'complete', prs: result.prs, candidates: result.candidates, written: result.written, unreachable: result.unreachable.map(entry => entry.repo), dryRun: options.dryRun});
   return result;
