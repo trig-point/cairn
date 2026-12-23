@@ -4,6 +4,7 @@ import type { MemberInstallRequest } from "./member-install-types.ts";
 import { parseEffectiveMemberConfigText } from "./member-config-render.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
+import { SETUP_RESTART_STEP_CEILING_MS } from "./setup-restart-ceiling.ts";
 import { createSetupReadinessSteps, setupReadinessSelection } from "./setup-readiness.ts";
 import { createSetupGatewaySignIn } from "./setup-gateway-sign-in.ts";
 import { createSetupMemberRuntime, type SetupMemberRuntime } from "./setup-member-runtime.ts";
@@ -69,7 +70,7 @@ export function setupMemberSteps(options: {
   const printed = new Set<string>();
   const once = (line: string) => { if (!printed.has(line)) { printed.add(line); options.print(line); } };
   const install: SetupStep<SetupAnswers> = {
-    id: "member-install", applies,
+    id: "member-install", applies, ...(options.restartHerdr === true ? { actionCeilingMs: () => SETUP_RESTART_STEP_CEILING_MS } : {}),
     check: async (context, signal) => {
       const result = await runtime(context).check(requestFor(context.answers), signal);
       if (result.state !== "done-and-ours") return result;

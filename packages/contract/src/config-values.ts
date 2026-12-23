@@ -65,3 +65,6 @@ export const WEBHOOK_LISTENER_LIMITS = Object.freeze({
   connections: 16,
   requestMilliseconds: 5_000,
 });
+
+/** `cairn install` and `cairn setup` installed everything but left agents to resume by hand; the bootstrap counts it as installed. */
+export const HERDR_MANUAL_RESUME_EXIT_CODE = 5;
