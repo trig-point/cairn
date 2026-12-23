@@ -428,7 +428,7 @@ function recordedGemini(record: InstallRecord, plan: ModelGatewayPlan) {
   };
 }
 
-/** Runs after the record without Gemini is saved, so an interrupted removal keeps the entries the next run finishes from. */
+/** Runs after the record without Gemini is saved, so an interrupted removal leaves the entries for the next run to finish. */
 async function removeDeselectedGemini(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan): Promise<string | undefined> {
   const named = recordedGemini(inputs.record, plan);
   if (plan.balancers.includes("gemini") || named.container === undefined && named.volume === undefined) return undefined;
