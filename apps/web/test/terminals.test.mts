@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test, { after, before, type TestContext } from "node:test";
+import test, { after, before } from "node:test";
 import { createElement, type ComponentType, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { chromium, type Browser, type Page } from "playwright";
@@ -1167,47 +1167,10 @@ const fingerStart = (page: Page) => page.getByLabel("Terminal output").evaluate(
   return { x: own.x + own.width / 2, y: from + (to - from) / 4, height: to - from };
 });
 
-/** What a swipe on this page meets, to read a run on a machine whose layout differs. */
-const swipeValues = async (page: Page) => JSON.stringify(await page.getByLabel("Terminal output").evaluate((screen, reach) => {
-  const round = (value: number) => Math.round(value * 10) / 10;
-  const name = (element: Element | null | undefined) => element === null || element === undefined ? null
-    : [element.tagName.toLowerCase(), ...element.classList].slice(0, 3).join(".")
-      + [...element.attributes].filter((attribute) => attribute.name.startsWith("data-") || attribute.name === "aria-label")
-        .map((attribute) => `[${attribute.name}=${attribute.value}]`).join("").slice(0, 80);
-  const rect = (element: Element | null) => {
-    const found = element?.getBoundingClientRect();
-    return found === undefined ? null : { top: round(found.top), bottom: round(found.bottom), left: round(found.left), width: round(found.width) };
-  };
-  const scroll = (element: Element | null) => element === null ? null
-    : { top: round(element.scrollTop), room: element.scrollHeight - element.clientHeight };
-  const at = (x: number, y: number) => {
-    const element = document.elementFromPoint(x, y);
-    return { x: round(x), y: round(y), element: name(element), inTerminal: element !== null && screen.contains(element) };
-  };
-  const box = screen.closest("[data-soft-keyboard] > *");
-  let outer = (box ?? screen).parentElement;
-  while (outer !== null && !(outer.scrollHeight > outer.clientHeight && /auto|scroll/u.test(getComputedStyle(outer).overflowY))) {
-    outer = outer.parentElement;
-  }
-  const own = screen.getBoundingClientRect();
-  const bar = document.querySelector("[data-terminal-key-row]");
-  const rows = screen.querySelectorAll(".xterm-rows > div").length;
-  return {
-    old: at(own.x + own.width / 2, own.y + own.height / 4),
-    new: { ...at(reach.x, reach.y), reachable: round(reach.height) },
-    window: [window.innerWidth, window.innerHeight],
-    box: scroll(box), screen: scroll(screen), page: { element: name(outer), ...scroll(outer) }, document: scroll(document.scrollingElement),
-    terminalRect: rect(screen), boxRect: rect(box), keyBarRect: rect(bar),
-    connected: screen.isConnected, attaches: window.terminalPage.sent.filter((message) => message.type.endsWith(".attach")).length,
-    backToLive: document.querySelector("[data-terminal-back-to-live]") !== null,
-    rowHeight: round((screen.querySelector(".xterm-screen")?.getBoundingClientRect().height ?? 0) / rows), rows,
-  };
-}, await fingerStart(page)));
-
 /** One finger down the terminal, or a tap where `by` is zero. */
 async function swipe(page: Page, by: number): Promise<void> {
   const { x: middle, y: top, height } = await fingerStart(page);
-  assert.ok(height > 0, `no part of the terminal is in reach: ${await swipeValues(page)}`);
+  assert.ok(height > 0, "no part of the terminal is in reach of a finger");
   const finger = await page.context().newCDPSession(page);
   // Stamped here: a slow page would else stretch the gap to the first move into a long press.
   const down = Date.now() / 1_000;
@@ -1219,7 +1182,7 @@ async function swipe(page: Page, by: number): Promise<void> {
   await finger.detach();
 }
 
-async function assertSwipeReadsOlderRows(context: TestContext, path: string): Promise<void> {
+async function assertSwipeReadsOlderRows(path: string): Promise<void> {
   const page = await mountTerminalPage(undefined, { path, touch: true });
   let shownPane = "";
   let shownGeometry: unknown;
@@ -1304,31 +1267,15 @@ async function assertSwipeReadsOlderRows(context: TestContext, path: string): Pr
   await page.getByLabel("Terminal output").evaluate((screen) => { screen.scrollTop = screen.scrollHeight; });
   await page.locator("[data-soft-keyboard] > *").first().evaluate((box) => { box.scrollTop = 0; });
   const atLive = await reads();
-  const beforeSwipe = await swipeValues(page);
-  context.diagnostic(`${path} before the swipe towards live: ${beforeSwipe}`);
-  await page.evaluate(() => {
-    document.documentElement.dataset.swipeSeen = "";
-    for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) {
-      window.addEventListener(type, (event) => {
-        const target = event.target as Element;
-        document.documentElement.dataset.swipeSeen += `, ${type} ${target.tagName}.${target.classList[0] ?? ""} prevented=${String(event.defaultPrevented)}`;
-      }, { passive: true });
-    }
-  });
   await swipe(page, -100);
-  try {
-    await page.waitForFunction(() => (document.querySelector("[data-soft-keyboard] > *")?.scrollTop ?? 0) > 0);
-  } catch (error) {
-    const seen = await page.evaluate(() => document.documentElement.dataset.swipeSeen);
-    throw new Error(`${path}: the box did not move. Before: ${beforeSwipe}. After: ${await swipeValues(page)}. Touches: ${seen}`, { cause: error });
-  }
+  await page.waitForFunction(() => (document.querySelector("[data-soft-keyboard] > *")?.scrollTop ?? 0) > 0);
   assert.equal(await reads(), atLive, `${path}: a swipe towards live reads nothing`);
   await page.close();
 }
 
-void test("a finger swipe down a terminal reads older output once on both pages, and a tap reads none", async (context) => {
-  await assertSwipeReadsOlderRows(context, "/terminals/one");
-  await assertSwipeReadsOlderRows(context, "/agents/session-invoice-retry");
+void test("a finger swipe down a terminal reads older output once on both pages, and a tap reads none", async () => {
+  await assertSwipeReadsOlderRows("/terminals/one");
+  await assertSwipeReadsOlderRows("/agents/session-invoice-retry");
 });
 
 void test("the kill dialog names no terminal while the only other terminal is still opening", async () => {
