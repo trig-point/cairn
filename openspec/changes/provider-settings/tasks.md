@@ -2,9 +2,9 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 ## Order of work
 
-1. **Finish the Gemini balancer:** 4.36, before Gemini is turned on in the live gateway. Then 4.37.
+1. **Finish the Gemini balancer:** 4.38, 4.39 and 4.40, before Gemini is turned on in the live gateway. Then 4.41.
 2. **Antigravity starts on each machine's own login:** 6.3. The rest was already delivered.
-3. **Subscription accounts in Settings:** 7.1, then 7.23, 7.2, 7.4, 7.3 and 7.5.
+3. **Subscription accounts in Settings:** 7.2, 7.24, 7.4, 7.3 and 7.5. 7.25 fits in anywhere.
 4. **The gateway's local ports and machine defaults:** 4.28, 4.29, 4.33.
 5. **Other OpenAI-compatible endpoints:** 9.1 and 9.2.
 
@@ -192,13 +192,33 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Comes before Gemini is turned on in the live fleet. The pinned image is for arm64 only, so Gemini setup fails on jetragon. Pin a digest that lists both.
 
-- [ ] 4.36 Setup finishes a Gemini gateway that an install left half done, and accepts a gateway with only Gemini (CAI-6713)
+- [x] 4.36 Setup finishes a Gemini gateway that an install left half done, and accepts a gateway with only Gemini (CAI-6713, cairn #440 merged, 7e9ea8820)
 
   Starts after 4.22, and comes before Gemini is turned on in the live fleet. Both cases stop setup today. Nothing is lost, and running the host install again finishes the first one.
 
-- [x] 4.37 Remove the host's record of which members can parse Gemini (CAI-6714)
+- [x] 4.37 Remove the host's record of which members can parse Gemini (CAI-6714, cairn #458 merged, f018a0e8a)
 
   Starts after 4.22, which left it without a reader. Takes out the record and the members' Gemini gateway declaration from 4.7.
+
+- [ ] 4.38 The gateway accepts a codex-lb image that its owner named, so keys can be given and deleted there (CAI-6726)
+
+  The live codex-lb runs an image built by hand, so the key admin answers `gateway-container-mismatch`. A removed machine kept its Codex key. Adds the setting `connector.codexGatewayImage`, one image rule and the key admin. The approach gate of Dec 23 moved the installer to 4.39.
+
+- [ ] 4.39 Adding Gemini to a running gateway leaves Claude and Codex alone (CAI-6732)
+
+  Starts after 4.36 and 4.38, and comes before Gemini is turned on in the live gateway. The installer uses the image rule of 4.38 and touches no balancer that already runs.
+
+- [ ] 4.40 OPS (no PR): the live TeamClaude runs as its own user again, not as root (CAI-6729)
+
+  Its config file belongs to root, so Cairn cannot read or delete Claude keys there. It restarts the live balancer, so the operator says yes first. Comes before Gemini is turned on, because the installer reads the same file.
+
+- [ ] 4.41 A person and the director see when the gateway cannot manage its keys (CAI-6730)
+
+  The state was written once a minute for six days, and nothing showed it. One line per failing balancer on the gateway machine's page, and the same state in a tool.
+
+- [ ] 4.42 Later: setup does not count a gateway container that Docker is still removing as installed (CAI-6731)
+
+  Starts when a setup reports a gateway kind that is not there afterwards. Found in the review of 4.36.
 
 ## 5. Muse lanes
 
@@ -258,7 +278,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 ## 7. Balancer account management
 
-- [ ] 7.1 The Usage page says when a gateway account needs a new sign-in, is refused or is turned off (CAI-5010)
+- [x] 7.1 The Usage page says when a gateway account needs a new sign-in, is refused or is turned off (CAI-5010, cairn #438 merged, 23fbbd991)
 
   Starts after 4.22 and 7.22. Adds one state per account from a closed list to both readers, the plane's snapshot (wire version 2, no acceptance of 1), `cairn usage` and the page. The approach gate of Dec 23 set the list and the mapping; both are on the ticket. The account list in Settings is 7.23.
 
@@ -270,9 +290,9 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Reuse the operator action path from 7.2 and the native TeamClaude admin API. Add via dashboard sign-in with agent-browser where qualified. Enable remove and re-login after the owner API can target and verify the exact account. TeamClaude 1.1.33 and later sign one named account in again and refuse a different one (CAI-5013), so 7.4 comes first. Tests: disposable add, exact-target remove and re-login, mismatched login leaves the account intact and a client key cannot manage accounts. Operator check: exercise the qualified actions on a disposable gateway. Properties: a targeted flow may change only the selected account.
 
-- [ ] 7.4 Move the gateway's TeamClaude to 1.1.33 or later (CAI-5015)
+- [ ] 7.4 Move the gateway's TeamClaude to 1.1.37 (CAI-5015)
 
-  Starts after 4.22. A failed upgrade puts the previous container back. The install sets the quota probe interval. Restarting the live balancer is a separate operator step.
+  Only the pin. Starts after 7.24, which can replace the container. The quota probe is 7.25. Restarting the live balancer is a separate operator step.
 
 - [ ] 7.5 OPS (no PR): on the live gateway, the operator sees every account and signs one Claude and one Codex account in again from the web app (CAI-4482)
 
@@ -346,9 +366,17 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   One read-only tool returns the same snapshot as `cairn usage --json`. It comes before 7.1, so that the sign-in state ships with a tool.
 
-- [ ] 7.23 Settings lists the gateway's Claude and Codex accounts on their provider rows (CAI-6700)
+- [x] 7.23 Settings lists the gateway's Claude and Codex accounts on their provider rows (CAI-6700, cairn #451 merged, 499b7e524)
 
   Starts after 7.1. Uses the snapshot and the account row of the Usage page. View only; 7.2 and 7.3 add the actions.
+
+- [ ] 7.24 Setup moves a gateway balancer to the newly pinned version, and a failed move puts the previous container back (CAI-6727)
+
+  Cairn cannot replace a balancer container today, so a new pin stops an existing gateway until somebody replaces it by hand. One command does it after a yes; an upgrade of Cairn never does.
+
+- [ ] 7.25 A new gateway install turns on TeamClaude's quota probe (CAI-6728)
+
+  Without it, accounts that nobody uses show old or missing usage. A value that is already set stays.
 
 ## 9. Other OpenAI-compatible endpoints
 
@@ -442,6 +470,11 @@ Their numbers are not used again.
     { "task": "4.35", "ticket": "CAI-6696", "noPr": null, "dependsOn": ["4.19"], "complexity": "standard", "gate": "none" },
     { "task": "4.36", "ticket": "CAI-6713", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "4.37", "ticket": "CAI-6714", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
+    { "task": "4.38", "ticket": "CAI-6726", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.39", "ticket": "CAI-6732", "noPr": null, "dependsOn": ["4.36", "4.38"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.40", "ticket": "CAI-6729", "noPr": "OPS", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
+    { "task": "4.41", "ticket": "CAI-6730", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
+    { "task": "4.42", "ticket": "CAI-6731", "noPr": null, "dependsOn": ["10.2"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
@@ -458,7 +491,7 @@ Their numbers are not used again.
     { "task": "7.1", "ticket": "CAI-5010", "noPr": null, "dependsOn": ["2.1", "4.22", "7.18", "7.22"], "complexity": "judgment", "gate": null },
     { "task": "7.2", "ticket": "CAI-5012", "noPr": null, "dependsOn": ["7.23"], "complexity": "judgment", "gate": null },
     { "task": "7.3", "ticket": "CAI-5014", "noPr": null, "dependsOn": ["7.2", "7.4", "7.23"], "complexity": "judgment", "gate": null },
-    { "task": "7.4", "ticket": "CAI-5015", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
+    { "task": "7.4", "ticket": "CAI-5015", "noPr": null, "dependsOn": ["4.22", "7.24"], "complexity": "standard", "gate": "none" },
     { "task": "7.5", "ticket": "CAI-4482", "noPr": "OPS", "dependsOn": ["7.2", "7.3"], "complexity": "judgment", "gate": "none" },
     { "task": "7.6", "ticket": "CAI-4440", "noPr": null, "dependsOn": ["7.3"], "complexity": "judgment", "gate": "none" },
     { "task": "7.7", "ticket": "CAI-4524", "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
@@ -478,6 +511,8 @@ Their numbers are not used again.
     { "task": "7.21", "ticket": "CAI-6673", "noPr": null, "dependsOn": ["10.2"], "complexity": "standard", "gate": "none" },
     { "task": "7.22", "ticket": "CAI-6699", "noPr": null, "dependsOn": ["7.18"], "complexity": "standard", "gate": "none" },
     { "task": "7.23", "ticket": "CAI-6700", "noPr": null, "dependsOn": ["7.1"], "complexity": "standard", "gate": "none" },
+    { "task": "7.24", "ticket": "CAI-6727", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.25", "ticket": "CAI-6728", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
