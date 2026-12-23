@@ -392,11 +392,11 @@ declare global {
 
 /** The terminal's page over the real list transport, with the pane socket replaced by a recording one. */
 async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: true, actionCapabilities: ["pane.input"] },
-  { path = "/terminals/one", touch = false }: Readonly<{ path?: string; touch?: boolean }> = {}): Promise<Page> {
+  { path = "/terminals/one", touch = false, paneless = false }: Readonly<{ path?: string; touch?: boolean; paneless?: boolean }> = {}): Promise<Page> {
   const page = await browser.newPage({ hasTouch: touch, isMobile: touch, ...(touch ? { viewport: { width: 390, height: 844 } } : {}) });
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ origin, feedFields, path }) => {
+  await page.evaluate(async ({ origin, feedFields, path, paneless }) => {
     const load = (path: string) => import(/* @vite-ignore */ `${origin}${path}`);
     const { createElement, createRoot, createPageStory, LeaseStateStore } = await load("/kill-confirmation-hook-harness.js") as Readonly<{
       LeaseStateStore: typeof import("../src/features/lease/index.ts").LeaseStateStore;
@@ -446,7 +446,8 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
     const source = path.startsWith("/terminals/") ? new FixtureFleetSource("allLive", fleetWith(feedFields)) : new FixtureFleetSource("allLive", {
       ...createFixtureSnapshot("allLive"),
       // Kill names the launch it ends, so the agent needs one.
-      agents: createFixtureSnapshot("allLive").agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}` })),
+      agents: createFixtureSnapshot("allLive").agents.map(({ paneId, ...row }) =>
+        ({ ...row, ...(paneless ? {} : { paneId }), occurrenceId: `occurrence-${row.id}` }) as typeof row & { paneId: string }),
     });
     window.terminalPage = {
       reconnect: () => { transport.disconnect(); transport.connect(); },
@@ -478,7 +479,7 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
     createRoot(host).render(createElement(TerminalProvider, { value: transport.client }, createPageStory(path, "allLive", {
       fleetSource: source, leaseTransport: { store: leases, claimLease: () => false, releaseLease: () => false },
     })));
-  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path });
+  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, paneless });
   // The page asks for the list once it has rendered; an answer before that is ignored.
   await page.waitForFunction(() => window.terminalPage.asked());
   return page;
@@ -845,6 +846,19 @@ void test("a touch screen has the key row, and the page fits above the on-screen
     window.visualViewport?.dispatchEvent(new Event("resize"));
   });
   await page.waitForFunction(() => document.querySelector('[aria-label="Terminal"]')?.getBoundingClientRect().height === 400);
+  await page.close();
+});
+
+void test("the kill dialog names no terminal for an agent without a pane, while another terminal is still opening", async () => {
+  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry", paneless: true });
+  const { paneId, terminalId, ...opening } = { ...ROW, nodeId: "orbit", state: "pending" };
+  assert.ok(paneId !== undefined && terminalId !== undefined);
+  await page.evaluate((row) => window.terminalPage.list(row), opening);
+  await page.locator('[data-walk="agent-kill"]').click();
+  const dialog = page.getByLabel("Kill confirmation");
+  await dialog.waitFor();
+  await page.getByRole("complementary", { name: "Fleet" }).getByText("build").first().waitFor();
+  assert.equal(await dialog.getByText(/closes terminal/u).count(), 0);
   await page.close();
 });
 
