@@ -174,7 +174,9 @@ void test("invalid bodies fail before opening the plane connection", { timeout }
 });
 
 void test("a session whose pane is not certain is refused by name and never connects", { timeout }, async context => {
-  const host = await plane(context, ({ requestId }) => [{ type: "director.inbox.result", requestId, result: { kind: "unread", entries: [], hasMore: false } }]);
+  const host = await plane(context, ({ requestId }) => [{
+    type: "director.inbox.result", requestId, result: { kind: "unread", entries: [], hasMore: false },
+  }]);
   const { environment } = await member(context, "member-director", host.endpoint.url);
   const { HERDR_PANE_ID: paneId, ...withoutPane } = environment;
   const background = { ...environment, CLAUDE_JOB_DIR: "/jobs/a1b2" };
