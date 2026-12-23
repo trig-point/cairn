@@ -268,21 +268,29 @@ async function withOpenBrief(options: Partial<FakePlaneOptions>, body: (world: W
   });
 }
 
-for (const [title, options, state, unknownReason, expected] of [
-  ["an agent that stays blocked ends the check with what it waits for", {}, "blocked", undefined, "the agent waits for an answer on its screen"],
-  ["a blocked agent at the usage limit is named with the reset time on its screen", { output: LIMIT_SCREEN }, "question", undefined,
-    `Claude Code has reached its usage limit on ${INPUT.machine}; it resets Dec 27, 1am (America/New_York)`],
-  ["a blocked agent at another screen is not called a usage limit", { output: "Do you trust the files in this folder?\n" }, "unknown", "screen-unparsed",
-    "the agent waits for an answer on its screen"],
-] as const) void test(title, SOCKET_TEST, async () => withOpenBrief(options, async ({ plane, pending, clock, armed, say }) => {
-  say(state, unknownReason);
-  await armed;
-  clock.advance(BLOCK_WAIT);
-  const result = await pending;
-  assert.equal(result.reason, `${INPUT.machine} claude brief: ${expected}`);
-  assert.equal(result.cleanup, "gone", result.cleanupReason); assert.equal(kills(plane).length, 1);
-  assert.equal(plane.received.filter(message => message.type === "session.prompt").length, 1);
-}));
+async function endsBlocked(options: Partial<FakePlaneOptions>, state: AgentStateMessage["state"],
+  unknownReason: AgentStateMessage["unknownReason"], expected: string): Promise<void> {
+  await withOpenBrief(options, async ({ plane, pending, clock, armed, say }) => {
+    say(state, unknownReason);
+    await armed;
+    clock.advance(BLOCK_WAIT);
+    const result = await pending;
+    assert.equal(result.reason, `${INPUT.machine} claude brief: ${expected}`);
+    assert.equal(result.cleanup, "gone", result.cleanupReason); assert.equal(kills(plane).length, 1);
+    assert.equal(plane.received.filter(message => message.type === "session.prompt").length, 1);
+  });
+}
+
+void test("an agent that stays blocked ends the check with what it waits for", SOCKET_TEST, async () =>
+  endsBlocked({}, "blocked", undefined, "the agent waits for an answer on its screen"));
+
+void test("a blocked agent at the usage limit is named with the reset time on its screen", SOCKET_TEST, async () =>
+  endsBlocked({ output: LIMIT_SCREEN }, "question", undefined,
+    `Claude Code has reached its usage limit on ${INPUT.machine}; it resets Dec 27, 1am (America/New_York)`));
+
+void test("a blocked agent at another screen is not called a usage limit", SOCKET_TEST, async () =>
+  endsBlocked({ output: "Do you trust the files in this folder?\n" }, "unknown", "screen-unparsed",
+    "the agent waits for an answer on its screen"));
 
 void test("a block that clears before the limit changes nothing", SOCKET_TEST, async () => withOpenBrief({}, async ({ pending, clock, armed, disarmed, say, answer }) => {
   say("blocked");
