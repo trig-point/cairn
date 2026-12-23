@@ -8,7 +8,7 @@ import { runScript, withWindowsScriptSignal } from "./windows-powershell.ts";
 
 const run = promisify(execFile);
 
-/** The longest that one check may take: the question to Herdr and the read of the parents together. */
+/** The longest one check may take: the Herdr query and reading the parents together. */
 export const PANE_CHECK_MILLISECONDS = 5_000;
 
 type PaneRefusal = Readonly<{ refusal: "not-in-pane" }> | Readonly<{ refusal: "pane-unchecked"; cause: string }>;
@@ -60,7 +60,7 @@ async function posixParent(pid: number, signal: AbortSignal): Promise<number> {
 }
 
 async function readWindowsParents(): Promise<Parents> {
-  // Standalone, so that no PowerShell helper stays for as long as the server runs.
+  // Standalone, so no PowerShell helper stays running as long as the server does.
   const outcome = await runScript(undefined, "read-parents", PARENTS_SCRIPT, undefined, [], undefined, true);
   if ("failure" in outcome) throw new Error(outcome.failure.message);
   return windowsParents(outcome.answer.rows as readonly WindowsProcess[], process.pid);

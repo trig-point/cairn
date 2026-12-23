@@ -23,7 +23,7 @@ const body = { ticket: "CAI-6097", need: "Select a release", evidence: "#3057" }
 const timestamp = "2026-12-17T14:00:00.000Z";
 const status = { ticket: body.ticket, whatChanged: "CLI verified", timestamp };
 
-/** A Herdr whose every pane has this process as its shell, so a command that this process starts is in its pane. */
+/** A Herdr whose every pane has this process as its shell, so a command it starts is in its pane. */
 async function herdr(context: TestContext, root: string) {
   const path = process.platform === "win32" ? `//./pipe/cairn-director-${randomUUID()}` : join(root, "herdr.sock");
   const server = createServer(socket => socket.setEncoding("utf8").on("error", () => undefined).once("data", (frame: string) => {
