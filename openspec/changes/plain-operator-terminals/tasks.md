@@ -63,7 +63,7 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
   Waits for its trigger: one report by the operator, or one seen case, of text that never arrived. The sidecar skips input that still waits when the browser's connection closes, on the agent page too.
 - [ ] 3.16 CAI-6682 The terminal's page and an ask's card can share one terminal panel, with no change to the page
   Tests: none new; the existing cases of the terminal page prove the move.
-- [ ] 3.17 CAI-6688 Flake: the web test "the key bar stays above an open keyboard" still times out sometimes
+- [x] 3.17 CAI-6688 Flake: the web test "the key bar stays above an open keyboard" still times out sometimes
   Tests: the same test waits on something the page shows.
 
 ## Keel
