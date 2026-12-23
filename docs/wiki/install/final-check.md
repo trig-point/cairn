@@ -20,7 +20,7 @@ An agent doing the install for you can run this half on its own, with no browser
 cairn setup check --machine-only
 ```
 
-This half needs the install and agents parts finished; it doesn't need connect. It exits 0 when every machine passes and the output is saved.
+This half needs only an installed host, not finished setup parts. It exits 0 when every machine passes and the output is saved.
 
 ## The browser
 

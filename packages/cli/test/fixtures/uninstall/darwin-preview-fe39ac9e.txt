@@ -23,7 +23,9 @@ Would remove <SCRATCH>/state/cairn/credentials.
 Would remove <SCRATCH>/state/cairn/keys.
 Would remove <SCRATCH>/state/cairn/connector.
 Would remove <SCRATCH>/state/cairn/logs.
+Would remove <HOME>/.cairn/setup-check.
 Would remove <HOME>/.config/aidb-corpus.
 Would remove <SCRATCH>/config/cairn.
+Would remove <HOME>/.cairn.
 Uninstall requires --yes; no changes made.
 Command log: none (no commands ran)
