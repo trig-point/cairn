@@ -2318,6 +2318,22 @@
       "arguments": "launch",
       "reason": "scanProblems: hands out a PowerShell value; a parameter reaches a PowerShell launch"
     },
+    "scripts/deploy-watchdog.mts#readHost": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readHost: a parameter reaches hostJson"
+    },
+    "scripts/host-deploy-go.mts#hostJson": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "hostJson: a parameter reaches encodedInvocation"
+    },
     "scripts/host-deploy-runner.mts#agentLister": {
       "value": [
         ""
@@ -3295,6 +3311,10 @@
     "scripts/check-setup-prerequisites.mts": {
       "count": 7,
       "reason": "createAgentCliResolver in module scope (2); createAgentCliResolver in tool; runResolvedAgentCli in runAgent; runResolvedAgentCli in tool; tool in module scope (2)"
+    },
+    "scripts/deploy-watchdog.mts": {
+      "count": 4,
+      "reason": "hostJson in readHost (3); readHost in readHost"
     },
     "scripts/hide-windows-ci-runner.mts": {
       "count": 1,

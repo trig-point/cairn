@@ -14,14 +14,29 @@ An install or upgrade that restarts Herdr SHALL wait until Herdr has rebuilt its
 - **WHEN** an attached agent cannot be resumed
 - **THEN** the command names the agent and exits non-zero
 
-### Requirement: A host update can go back by itself
+### Requirement: A failed host update is seen at once
 
-When an update leaves the host unhealthy, the deploy watchdog SHALL alert the operator at once and SHALL go back by running the previous release's own install. It SHALL run on a machine that is always on and that the update does not touch at that moment.
+When a host update fails or the host stops working, the deploy watchdog SHALL alert the operator at once, once per incident, and SHALL name the way back. It SHALL change nothing on the host. It SHALL run on a machine that is always on and that the update does not touch at that moment.
 
-#### Scenario: The update ends with FAILED
+#### Scenario: The update ends with an outcome that is not good
 
-- **WHEN** the update tool writes a FAILED receipt
-- **THEN** the watchdog alerts the operator and starts counting failed health checks immediately
+- **WHEN** the update tool writes a FAILED receipt or holds the update, also inside the time an update may run
+- **THEN** the watchdog alerts with that outcome and the way back
+
+#### Scenario: The update runner dies
+
+- **WHEN** the update was claimed, the runner's task is not running and there is no receipt
+- **THEN** the watchdog alerts that the runner died
+
+#### Scenario: The host answers and Cairn does not work
+
+- **WHEN** the host answers over ssh, and its Cairn does not answer, is unhealthy or serves the wrong build outside an update
+- **THEN** the watchdog alerts that Cairn is not working
+
+#### Scenario: The host cannot be reached
+
+- **WHEN** the host does not answer over ssh
+- **THEN** the watchdog alerts that it cannot reach the host, and does not say that Cairn is broken
 
 ### Requirement: Old copies are deleted after a good update
 
