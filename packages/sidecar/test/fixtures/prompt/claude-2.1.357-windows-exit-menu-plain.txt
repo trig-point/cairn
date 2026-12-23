@@ -1,0 +1,9 @@
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ /exit
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ❯ /exit                    Exit the CLI
+    /context                 Show what fills the context
+    /compact                 Clear conversation history but keep a summary in context. Optional: instructions for
+                             summarization
+    /clear                   Start a new session with empty context; previous session stays on disk
+    /status                  Show Claude Code status including version, model, account, API connectivity, and…

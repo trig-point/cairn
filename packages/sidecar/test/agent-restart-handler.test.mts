@@ -1231,6 +1231,26 @@ void test("a stop timer after acknowledged exit text admits a later restart", as
   assert.match(aborted.message, /\/exit may still be in the input box/);
 });
 
+void test("a switch whose typed command shows the command menu presses Enter once and ends restarted", async (context) => {
+  const database = new DatabaseSync(":memory:");
+  context.after(() => database.close());
+  const moves = new BulkMoveStore(database);
+  const target = world({ admitRestart: (nodeId, restartTarget) => moves.restarts.start(nodeId, restartTarget, () => true) });
+  target.port.startStep = { kind: "done", replacement: { agentId: TERMINAL, paneId: PANE, sessionId: SESSION_ID, cairnAgentId: CAIRN_AGENT_ID } };
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "type"), "exit text was sent");
+  target.port.screen = readPromptFixture("claude-2.1.355-mac-exit-menu-ansi.txt");
+  target.feed.roster();
+  await until(() => hasWrite(target.port, "keys"), "the exit is entered");
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the relaunch is sent");
+  target.port.process = { ...target.port.process, pid: 175, startedAtMs: 2_000 };
+  target.port.screen = BYPASS_BOX;
+  target.feed.apply(agent({ permission_mode: "bypass", state_change_seq: 14, interactive_ready: true }), "occurrence-2");
+  assert.equal(resultOf(await pending).outcome, "restarted");
+  assert.deepEqual(target.port.writes().filter(call => call.write === "keys"), [{ write: "keys", keys: ["Enter"] }]);
+});
+
 const restartRefusalPhases = ["before-send", "receipt-failure", "text", "enter", "relaunch", "relaunch-unsent"] as const;
 
 async function checkRestartRefusal(phase: (typeof restartRefusalPhases)[number]): Promise<void> {
