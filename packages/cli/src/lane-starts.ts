@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { isResumeSessionId, type AgentSpawnReleaseMessage, type AgentSpawnStuckListMessage, type ServerMessage } from "@cairn/contract";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installProgressClock, installWait, type InstallProgress } from "./install-progress.ts";
-import { loadLanePlaneEndpoint, openPlaneConnection, type PlaneConnection } from "./setup-plane-client.ts";
+import { loadLanePlaneEndpoint, openPlaneConnection, sendAndWait, type PlaneConnection } from "@cairn/host-service/plane-client";
 
 export const LANE_STARTS_USAGE = "  cairn lane starts list --machine <node>\n  cairn lane starts clear <attempt-id> --machine <node>";
 
@@ -21,10 +21,7 @@ type Context = Readonly<{
 type ManagementRequest = AgentSpawnStuckListMessage | AgentSpawnReleaseMessage;
 
 async function requestStartManagement(plane: PlaneConnection, request: ManagementRequest, signal: AbortSignal): Promise<ServerMessage> {
-  const fromIndex = plane.history().length;
-  plane.send(request);
-  const reply = await plane.waitFor(message =>
-    "requestId" in message && message.requestId === request.requestId ? message : undefined, signal, fromIndex);
+  const reply = await sendAndWait(plane, request, signal);
   if (reply.type === "error") throw new Error(reply.message ?? "Plane refused request");
   return reply;
 }

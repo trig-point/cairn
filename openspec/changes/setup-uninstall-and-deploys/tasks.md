@@ -14,7 +14,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - Reproduce first: the check refuses only processes whose program path it cannot read.
 - [ ] 1.5 CAI-5025 A Windows member upgrade replaces a Herdr that still runs under the old packaged launcher (depends on: 1.4)
   - The launcher that starts Herdr directly works. Only the old one still refuses.
-- [ ] 1.6 CAI-4997 A Windows member upgrade repairs its own setup-check folder when that folder has an extra access entry
+- [x] 1.6 CAI-4997 A Windows member upgrade repairs its own setup-check folder when that folder has an extra access entry
 
 ## 2. Host updates finish and can go back
 

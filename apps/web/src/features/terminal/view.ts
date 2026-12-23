@@ -20,16 +20,12 @@ export interface TerminalPaneContentProps {
   /** What the history above could not cover, drawn while the viewer is at its top. */
   readonly scrollbackLabel?: string | undefined;
   readonly noticesApart?: boolean | undefined;
-  /** Present on a touch screen: the keys its soft keyboard lacks, drawn under the terminal. */
-  readonly keyRow?: TerminalKeyRowProps | undefined;
 }
 
 export interface TerminalKeyRowProps {
   readonly keys: readonly TerminalRowKey[];
   readonly ctrlHeld: boolean;
   readonly onKey: (key: TerminalRowKey) => void;
-  /** The phone's row below the composer keeps every key 44 px wide and scrolls sideways when they do not fit. */
-  readonly scrolls?: boolean;
 }
 
 // Taking focus would close the soft keyboard; the key is still clicked.
@@ -37,43 +33,46 @@ const keepFocusWhereItIs = (pointerEvent: PointerEvent<HTMLButtonElement>): void
   pointerEvent.preventDefault();
 };
 
-/** The touch key row. The phone draws it under the composer; wider screens draw it under the terminal. */
-export function TerminalKeyRow({ keys, ctrlHeld, onKey, scrolls = false }: TerminalKeyRowProps): JSX.Element {
+function keyButton(key: TerminalRowKey, ctrlHeld: boolean, onKey: (key: TerminalRowKey) => void): JSX.Element {
+  const face = TERMINAL_ROW_KEY_FACES[key];
+  const held = key === "ctrl" && ctrlHeld;
+  return createElement(
+    "button",
+    {
+      key,
+      type: "button",
+      className: [
+        "inline-flex min-h-[44px] min-w-[44px] flex-1 shrink-0 items-center justify-center !p-0 !font-mono !text-step-0",
+        held ? "!border-accent !bg-accent !font-semibold !text-surface" : "!border-border-strong !bg-bg !text-ink",
+        face.startsGroup ? "ml-1" : "",
+      ].join(" ").trim(),
+      "aria-label": face.accessibleName,
+      ...(key === "ctrl" ? { "aria-pressed": ctrlHeld } : {}),
+      "data-terminal-key": key,
+      onPointerDown: keepFocusWhereItIs,
+      onMouseDown: keepFocusWhereItIs,
+      onClick: () => onKey(key),
+    },
+    face.label,
+  );
+}
+
+/** The touch key row. Enter stands outside the part that scrolls, so it is in sight at every width. */
+export function TerminalKeyRow({ keys, ctrlHeld, onKey }: TerminalKeyRowProps): JSX.Element {
   return createElement(
     "div",
     {
       role: "toolbar",
       "aria-label": "Terminal keys",
-      className: scrolls
-        ? "flex gap-1 overflow-x-auto border-t border-border bg-surface px-2 py-1"
-        : "flex gap-1 border-t border-border bg-surface px-2 py-1",
+      className: "flex gap-1 border-t border-border bg-surface px-2 py-1",
       "data-terminal-key-row": true,
     },
-    ...keys.map((key) => {
-      const face = TERMINAL_ROW_KEY_FACES[key];
-      const held = key === "ctrl" && ctrlHeld;
-      return createElement(
-        "button",
-        {
-          key,
-          type: "button",
-          className: [
-            scrolls
-              ? "inline-flex min-h-[44px] min-w-[44px] flex-1 shrink-0 items-center justify-center !p-0 !font-mono !text-step-0"
-              : "inline-flex min-h-[44px] min-w-0 flex-1 items-center justify-center !p-0 !font-mono !text-step-0 pointer-coarse:min-w-[44px]",
-            held ? "!border-accent !bg-accent !font-semibold !text-surface" : "!border-border-strong !bg-bg !text-ink",
-            face.startsGroup ? "ml-1" : "",
-          ].join(" ").trim(),
-          "aria-label": face.accessibleName,
-          ...(key === "ctrl" ? { "aria-pressed": ctrlHeld } : {}),
-          "data-terminal-key": key,
-          onPointerDown: keepFocusWhereItIs,
-          onMouseDown: keepFocusWhereItIs,
-          onClick: () => onKey(key),
-        },
-        face.label,
-      );
-    }),
+    createElement(
+      "div",
+      { className: "flex min-w-0 flex-1 gap-1 overflow-x-auto", "data-terminal-key-scroller": true },
+      ...keys.filter((key) => key !== "enter").map((key) => keyButton(key, ctrlHeld, onKey)),
+    ),
+    keys.includes("enter") ? createElement("div", { className: "flex w-14 shrink-0" }, keyButton("enter", ctrlHeld, onKey)) : null,
   );
 }
 
@@ -86,7 +85,6 @@ export function TerminalPaneContent({
   onBackToLive,
   scrollbackLabel,
   noticesApart = false,
-  keyRow,
 }: TerminalPaneContentProps): JSX.Element {
   const epochReason = noticesApart ? undefined : resetReason;
   const epochReasonElement = createElement(
@@ -101,8 +99,7 @@ export function TerminalPaneContent({
     "div",
     {
       className: [
-        "relative grid h-full min-h-0",
-        keyRow === undefined ? "grid-rows-[auto_minmax(0,1fr)]" : "grid-rows-[auto_minmax(0,1fr)_auto]",
+        "relative grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)]",
         epochReason === undefined ? "" : "gap-1",
       ].join(" ").trim(),
     },
@@ -130,7 +127,7 @@ export function TerminalPaneContent({
           },
           scrollbackLabel,
         ),
-    // Laid over the terminal's own grid area, out of flow, so showing it never refits the pane or covers the key row.
+    // Laid over the terminal's own grid area, out of flow, so showing it never refits the pane.
     onBackToLive === undefined
       ? null
       : createElement(
@@ -143,8 +140,5 @@ export function TerminalPaneContent({
           },
           "Back to live",
         ),
-    keyRow === undefined
-      ? null
-      : createElement("div", { className: "col-start-1 row-start-3" }, createElement(TerminalKeyRow, keyRow)),
   );
 }

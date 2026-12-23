@@ -59,7 +59,7 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
 - [x] 4.3 Show a pull request's and a commit's live facts on their links
   Landed in #283, merged as `0f7d62211`.
   Two more bodies on the hover from 4.2, with the page's side of the requests from 3.2 and 3.3, in Chat View and on the Asks and Answers pages. Tests: checks and reviews show for an open pull request, in both boxes; a commit shows the first line of its message, its author and date; the offline state leaves both links working.
-- [ ] 4.4 Link an agent's name to its page, with what it is doing on hover
+- [x] 4.4 Link an agent's name to its page, with what it is doing on hover (merged: #338)
   One more entry in the list and one more hover body, from the live agents the page already holds and passes in, in Chat View and on the Asks and Answers pages. Tests: one live match links and shows its machine and state; two matches or none stay plain text; an agent that has left stays plain text.
 - [x] 4.5 Show the definition and ticket hovers on the Asks and Answers pages
   Landed in #239, merged as `889c89e13`.
@@ -75,7 +75,7 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
 
 Older tickets of the project, checked against the code on Dec 22 and placed in this order: first what loses a prompt or the reader's place, then what reads wrong, then what is new.
 
-- [ ] 5.1 Deliver a prompt that was sent while its machine was offline (CAI-3553)
+- [x] 5.1 Deliver a prompt that was sent while its machine was offline (CAI-3553) (merged: #350)
   The prompt names the lane's run from before the reconnect, and the lookup refuses the new one. The host follows the old run to the new one when both have the same terminal and same session. Tests: a prompt sent during the gap arrives once after the reconnect; a session in a new terminal, another session in the same terminal and a session in two panes still refuse it, and so does a lane restarted after the reconnect.
 - [ ] 5.2 Keep the reader's place when an older page of messages loads (CAI-2215)
   The cause is not proven; a long history in a real browser comes first. Tests: the message being read stays where it was; one scroll to the top loads one page.
@@ -95,10 +95,12 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Tests: a recorded transcript gives the same kinds of rows as a Claude lane.
 - [ ] 5.10 Keep an image that was sent with a prompt viewable in the chat (CAI-3253)
   The files are deleted after a day today, so storage is part of it. Needs an approach review.
-- [ ] 5.11 Settle the echo model comparison that failed on a resent prompt (CAI-3443)
+- [x] 5.11 Settle the echo model comparison that failed on a resent prompt (CAI-3443) (closed without a change: it does not fail any more)
   Replay the recorded seeds first; if the store is wrong, the case joins the property.
 - [ ] 5.12 Open a Markdown file from an agent's machine in the reader (CAI-2444)
   Waits for the operator: part of it was built and taken out again on Oct 26 (docs/archive/markdown-file-read.md).
+- [ ] 5.13 Keep the keyboard focus on an agent's name when that agent is cleared (CAI-6674)
+  Its box closes then, and the focus drops to the top of the page. Start it with the next change to the link or its box. Tests: the focus is on the name after its address changed.
 
 ## Keel
 
@@ -137,7 +139,8 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.9", "ticket": "CAI-5687", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.10", "ticket": "CAI-3253", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.11", "ticket": "CAI-3443", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.12", "ticket": "CAI-2444", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
+    { "task": "5.12", "ticket": "CAI-2444", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.13", "ticket": "CAI-6674", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

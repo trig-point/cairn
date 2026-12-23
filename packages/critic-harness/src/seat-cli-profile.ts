@@ -87,7 +87,7 @@ interface CliProfile {
 export const codexFeaturesOff = [
   "hooks", "plugins", "remote_plugin", "plugin_sharing", "apps", "tool_suggest", "tool_search",
   "shell_tool", "unified_exec", "view_image", "image_generation", "in_app_browser", "multi_agent", "multi_agent_v2",
-  "skill_search", "skill_mcp_dependency_install", "sleep_tool", "realtime_conversation", "code_mode", "code_mode_only",
+  "skill_search", "skill_mcp_dependency_install", "sleep_tool", "realtime_conversation", "code_mode", "code_mode_only", "goals",
 ];
 export const claudeSettings = JSON.stringify({ disableAllHooks: true, enableAllProjectMcpServers: false, enabledPlugins: {
   "cc-plugin-agents-md@builtin": false,
@@ -327,6 +327,8 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
     return { ...base, ...(codexStore && { codexStore }), ...(gateway && { gateway }), review: (model, effort, input, useTools = true) => ({ command, cwd, env, input, args: [
       "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check",
       ...codexFeaturesOff.flatMap((feature) => ["--disable", feature]),
+      // A model catalog entry can turn helper agents back on despite the multi_agent features; this key cannot be overridden by it.
+      "-c", "agents.enabled=false",
       "-c", 'approval_policy="never"', "-c", 'web_search="disabled"', "-c", view === undefined || !useTools ? "mcp_servers={}" :
         `mcp_servers={${committedServerName}={command=${JSON.stringify(process.execPath)},args=${JSON.stringify(viewArgs)},required=true,enabled_tools=${JSON.stringify(toolNames(offered))},default_tools_approval_mode="approve"}}`,
       "-c", "project_doc_max_bytes=0", "-c", "check_for_update_on_startup=false", "-c", 'history.persistence="none"',
