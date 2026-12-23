@@ -1278,7 +1278,7 @@ void test("a seat process that fails unverified is named as the stop and keeps i
   });
   const stop = "Seat exit unverified for seat qwen3.8-gw";
   assertStopped(round, stop, { "qwen3.8-gw": "Seat exit unverified" });
-  // The round's signal is what admission checks, so no request starts once it is aborted.
+  // Admission checks the round's signal, so no request starts once it is aborted.
   assert.equal(stoppedAtExit, true);
 });
 
