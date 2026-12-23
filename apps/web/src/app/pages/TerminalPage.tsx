@@ -122,7 +122,7 @@ function TerminalBody({ pane, notice, pageRef, onArea }: Readonly<{
   return (
     // Laid over the terminal: a line that took height would resize the shell.
     <div className="relative min-h-0 flex-1" ref={regionRef}>
-      <div className="h-full overflow-y-auto overscroll-contain">
+      <div className="absolute inset-0 overflow-y-auto overscroll-contain">
         <div className="h-full" ref={paneBoxRef}>{pane}</div>
       </div>
       {notice}
@@ -188,7 +188,8 @@ function TerminalScreen({ id }: Readonly<{ id: string }>): React.JSX.Element {
         notice={<TerminalNotice line={line ?? pane.scrollbackLabel} onRetry={retry} />}
         onArea={setVisibleArea}
       />
-      {started ? pane.keyRow : null}
+      {/* From the first frame: a bar that arrived later would leave the held box its height too tall. */}
+      {pane.keyRow}
     </section>
   );
 

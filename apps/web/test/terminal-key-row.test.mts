@@ -162,7 +162,7 @@ void test("the harness key table holds exactly the checked Claude and Codex sets
   for (const [harness, keys] of Object.entries(requiredSets)) {
     assert.deepEqual([...HARNESS_TERMINAL_KEYS[harness as keyof typeof HARNESS_TERMINAL_KEYS]], keys, harness);
   }
-  assert.deepEqual([...COMMON_TERMINAL_KEYS], ["escape", "tab", "ctrl", "left", "up", "down", "right", "ctrl-c"]);
+  assert.deepEqual([...COMMON_TERMINAL_KEYS], ["escape", "tab", "ctrl", "left", "up", "down", "right", "ctrl-c", "ctrl-d", "ctrl-u", "ctrl-l", "ctrl-r", "enter"]);
 });
 
 void test("a harness without a checked set, or none recorded, gets the common row", () => {

@@ -502,7 +502,7 @@ async function answerAttach(page: Page, nth: number, text = "ready", width = 80,
   await emit(page, { type: "pane.attached", requestId: attach.requestId, operatorTerminalId: "one", sequence: 1 });
   await emit(page, { type: "pane.snapshot", requestId: attach.requestId, operatorTerminalId: "one", epoch: nth, sequence: 1,
     truncated: false, full: true, epochReason: "resubscribe", geometry: { width, height }, data: Buffer.from(text).toString("base64") });
-  await page.getByText(text).first().waitFor();
+  await page.getByText(text.split("\r\n").at(-1) as string).first().waitFor();
   return attach;
 }
 
@@ -947,11 +947,12 @@ void test("the key bar stays above an open keyboard, on both pages and both Fold
       const page = await mountTerminalPage(undefined, { path, touch: true, viewport: { width, height } });
       if (path === "/terminals/one") await page.evaluate((row) => window.terminalPage.list(row), ROW);
       else await page.getByRole("tab", { name: "Terminal" }).click();
-      const attach = await nthSent(page, "pane.attach", 1);
-      const { type, requestId, ...target } = attach;
-      await emit(page, { type: "pane.attached", requestId, ...target, sequence: 1 });
-      await emit(page, { type: "pane.snapshot", requestId, ...target, epoch: 1, sequence: 1, truncated: false, full: true,
-        epochReason: "resubscribe", geometry: { width: 40, height: 24 }, data: Buffer.from(lines).toString("base64") });
+      if (path === "/terminals/one") await answerAttach(page, 1, lines, 40, 24);
+      else {
+        const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
+        await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
+          epochReason: "resubscribe", geometry, data: Buffer.from(lines).toString("base64") });
+      }
       await page.getByText("last-line").first().waitFor();
       await page.locator(".xterm-helper-textarea").focus();
       for (const windowShrinks of [false, true]) {
