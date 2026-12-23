@@ -26,14 +26,14 @@ const EVIDENCE = `fragment Evidence on PullRequest{mergedAt headRefOid
 files(first:100){pageInfo{hasNextPage} nodes{path}}
 comments(first:50){pageInfo{hasNextPage} nodes{${WHO} createdAt body}}
 reviews(first:50){pageInfo{hasNextPage} nodes{${WHO} submittedAt body commit{oid}}}
-reviewThreads(first:50){pageInfo{hasNextPage} nodes{comments(first:20){pageInfo{hasNextPage} nodes{fullDatabaseId ${WHO} body path line originalLine createdAt originalCommit{oid} commit{oid} replyTo{fullDatabaseId} reactionGroups{reactors{totalCount}}}}}}
+reviewThreads(first:50){pageInfo{hasNextPage} nodes{comments(first:20){pageInfo{hasNextPage} nodes{fullDatabaseId state ${WHO} body path line originalLine createdAt originalCommit{oid} commit{oid} replyTo{fullDatabaseId} reactionGroups{reactors{totalCount}}}}}}
 commits(first:100){pageInfo{hasNextPage} nodes{commit{oid committedDate}}}
 head:commits(last:1){nodes{commit{oid checkSuites(first:30){pageInfo{hasNextPage} nodes{app{slug} checkRuns(first:50,filterBy:{checkType:LATEST}){pageInfo{hasNextPage} nodes{conclusion startedAt completedAt}}}}}}}}`;
 interface List<Node> {pageInfo: {hasNextPage: boolean}; nodes: Node[]}
 type Author = {__typename: string; login: string} | null;
 interface Oid {oid: string}
 interface ThreadNode {
-  fullDatabaseId: string; author: Author; body: string; path: string; line: number | null; originalLine: number | null; createdAt: string;
+  fullDatabaseId: string; state: string; author: Author; body: string; path: string; line: number | null; originalLine: number | null; createdAt: string;
   originalCommit: Oid | null; commit: Oid | null; replyTo: {fullDatabaseId: string} | null; reactionGroups: {reactors: {totalCount: number}}[];
 }
 interface SuiteNode {app: {slug: string} | null; checkRuns: List<{conclusion: string | null; startedAt: string | null; completedAt: string | null}>}
@@ -73,7 +73,8 @@ function restLists(pr: PullNode): Lists | undefined {
   return {
     reviews: pr.reviews.nodes.map(review => ({user: restUser(review.author), body: review.body, submitted_at: review.submittedAt, commit_id: review.commit?.oid}) as RestComment),
     // REST lists inline comments by id, across threads; the recorded finding order follows it.
-    inline: pr.reviewThreads.nodes.flatMap(thread => thread.comments.nodes.map(restInline)).sort((left, right) => left.id - right.id),
+    // REST does not list the token owner's unsent drafts.
+    inline: pr.reviewThreads.nodes.flatMap(thread => thread.comments.nodes.filter(node => node.state !== 'PENDING').map(restInline)).sort((left, right) => left.id - right.id),
     issues: pr.comments.nodes.map(comment => ({user: restUser(comment.author), body: comment.body, created_at: comment.createdAt}) as RestComment),
     files: pr.files.nodes.map(file => ({filename: file.path})),
     commits: pr.commits.nodes.map(({commit}) => ({sha: commit.oid, commit: {committer: {date: commit.committedDate}}})),
@@ -249,9 +250,10 @@ export class GithubClient {
       return `p${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){pullRequest(number:${entry.number}){...Evidence}}`;
     });
     const {data, errors = []} = object(await this.request('graphql', `${EVIDENCE} query{${aliases.join(' ')}}`)) as GraphqlAnswer;
-    const limited = errors.find(error => error.type === 'RATE_LIMITED');
-    if (limited) {this.stopped = true; throw new Error(`STOP: GitHub rate limit: ${limited.message}`);}
     const unplaced = errors.filter(error => !/^p\d+$/.test(String(error.path?.[0])));
+    // A secondary limit can arrive without the type.
+    const limited = errors.find(error => error.type === 'RATE_LIMITED') ?? unplaced.find(error => /rate limit/i.test(error.message));
+    if (limited) {this.stopped = true; throw new Error(`STOP: GitHub rate limit: ${limited.message}`);}
     if (!data || unplaced.length) throw new Error(`GitHub GraphQL failed: ${errors.map(error => error.message).join('; ') || 'no data'}`);
     const results: (PullRequestEvidence | Error | null)[] = [];
     for (const [index, entry] of entries.entries()) {

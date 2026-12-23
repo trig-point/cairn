@@ -119,7 +119,7 @@ async function sweepPull(entry: Entry, read: PullRequestEvidence | Error | null,
     return `${repo}#${entry.number} ${step}: ${String(error)}`;
   }
 }
-/** Oldest merge first, so what a stopped run misses is first in the next one. `unreached` counts down per repo. Returns the failures. */
+/** Oldest merge first, so a stopped run leaves the newest, which are still inside the next run's window. `unreached` counts down per repo. Returns the failures. */
 async function sweepQueue(queue: Entry[], options: Options, source: Source, store: Store, result: SweepResult, log: (value: unknown) => void, unreached: Record<string, number>): Promise<string[]> {
   queue.sort((left, right) => Date.parse(left.mergedAt ?? '') - Date.parse(right.mergedAt ?? '') || 0);
   const failures: string[] = [];

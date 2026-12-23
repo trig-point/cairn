@@ -76,10 +76,10 @@ const more = {hasNextPage: false};
 function list(...nodes: unknown[]) { return {pageInfo: more, nodes}; }
 function graphqlPull(reactors = 0, filesHaveMore = false) {
   const author = {__typename: 'Bot', login};
-  const comment = {fullDatabaseId: '5', author, body: 'finding', path: 'a.ts', line: 2, originalLine: 2, createdAt: times.created, originalCommit: {oid: 'head'}, commit: {oid: 'head'}, replyTo: null, reactionGroups: [{reactors: {totalCount: reactors}}]};
+  const inline = (id: string, replyTo: string | null, state = 'SUBMITTED') => ({fullDatabaseId: id, state, author, body: 'finding', path: 'a.ts', line: 2, originalLine: 2, createdAt: times.created, originalCommit: {oid: 'head'}, commit: {oid: 'head'}, replyTo: replyTo ? {fullDatabaseId: replyTo} : null, reactionGroups: [{reactors: {totalCount: reactors}}]});
   return {mergedAt: times.merged, headRefOid: 'head', files: {pageInfo: {hasNextPage: filesHaveMore}, nodes: [{path: 'a.ts'}]},
     comments: list({author: null, createdAt: times.created, body: 'note'}), reviews: list({author, submittedAt: times.created, body: 'review', commit: {oid: 'head'}}),
-    reviewThreads: list({comments: list(comment)}), commits: list({commit: {oid: 'head', committedDate: times.created}}),
+    reviewThreads: list({comments: list(inline('7', null))}, {comments: list(inline('5', null), inline('9', '5'), inline('11', '5', 'PENDING'))}), commits: list({commit: {oid: 'head', committedDate: times.created}}),
     head: {nodes: [{commit: {oid: 'head', checkSuites: list({app: {slug: login}, checkRuns: list({conclusion: 'SUCCESS', startedAt: times.created, completedAt: times.merged})})}}]}};
 }
 function restAnswer(endpoint: string): unknown {
@@ -89,7 +89,7 @@ function restAnswer(endpoint: string): unknown {
   if (endpoint.includes('/issues/')) return [{user: {login: 'ghost'}, body: 'note', created_at: times.created}];
   if (endpoint.includes('/files')) return [{filename: 'a.ts'}];
   if (endpoint.includes('/commits')) return [{sha: 'head', commit: {committer: {date: times.created}}}];
-  if (endpoint.includes('/comments')) return [{id: 5, user, body: 'finding', path: 'a.ts', line: 2, original_line: 2, created_at: times.created, original_commit_id: 'head', commit_id: 'head'}];
+  if (endpoint.includes('/comments')) return [5, 7, 9].map(id => ({id, user, body: 'finding', path: 'a.ts', line: 2, original_line: 2, created_at: times.created, original_commit_id: 'head', commit_id: 'head', ...(id === 9 ? {in_reply_to_id: 5} : {})}));
   return {number: 7, merged_at: times.merged, head: {sha: 'head'}};
 }
 const entry = {repo: 'owner/repo', number: 7};
@@ -102,6 +102,10 @@ void test('a batch gives the same evidence as the seven calls', async () => {
 void test('a further page or a reaction leaves the pull request to detail()', async () => {
   const client = fixture({request: async () => ({data: {p0: {pullRequest: graphqlPull(0, true)}, p1: {pullRequest: graphqlPull(1)}}})});
   assert.deepEqual(await client.batch([entry, {...entry, number: 8}]), [null, null]);
+});
+void test('a last commit that is not the head leaves the pull request to detail()', async () => {
+  const client = fixture({request: async () => ({data: {p0: {pullRequest: {...graphqlPull(), headRefOid: 'moved'}}}})});
+  assert.deepEqual(await client.batch([entry]), [null]);
 });
 void test('a refused pull request fails alone when gh exits non-zero', async () => {
   const answer = {data: {p0: {pullRequest: graphqlPull()}, p1: {pullRequest: graphqlPull()}, p2: {pullRequest: null}}, errors: [{type: 'FORBIDDEN', message: 'Resource not accessible', path: ['p1', 'pullRequest']}]};
@@ -116,6 +120,8 @@ void test('a GraphQL rate limit stops every later request', async () => {
   const client = fixture({request: async () => ({errors: [{type: 'RATE_LIMITED', message: 'API rate limit exceeded'}]})});
   await assert.rejects(client.batch([entry]), /^Error: STOP: GitHub rate limit/);
   await assert.rejects(client.request('repos/owner/repo'), /^Error: STOP:.*stopped/);
+  const secondary = fixture({request: async () => ({errors: [{message: 'You have exceeded a secondary rate limit'}]})});
+  await assert.rejects(secondary.batch([entry]), /^Error: STOP: GitHub rate limit/);
 });
 void test('inventory carries each merge time', async () => {
   const client = fixture({request: async () => ({total_count: 1, items: [{number: 7, pull_request: {merged_at: times.merged}}]})});
