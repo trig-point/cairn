@@ -156,7 +156,7 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
       "connect-finished", "setup-mcp-codex", "agents-finished"]
       : [...START, "setup-probe-directory", "tool-herdr", ...readiness, "member-install", "member-corpus-read", "member-legacy-snapshots", "install-finished", "setup-mcp-codex", "agents-finished"]);
     if (role === "member") {
-      assert.ok(lines.includes("Run cairn setup check --machine test-member on the host to finish."));
+      assert.deepEqual(lines.slice(-2), ["To finish, run this on the host:", "cairn setup check --machine test-member"]);
       delete answers.destination.corpusRepository;
       await writeFile(file, JSON.stringify({ answers, confirmed: true }), { mode: 0o600 });
       assert.equal(await runSetupCommand(["--answers", file], options), 0, lines.join("\n"));

@@ -8,9 +8,9 @@ import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 
 export type SetupCheckOptions = Readonly<{
-  /** The unattended form: the machine probe only, with no browser, question or confirmation. */
+  /** --machine-only: the unattended form with no progress: the probe only, with no browser, question or confirmation. */
   machineOnly: boolean;
-  /** Checks only this machine; the caller sets machineOnly with it. */
+  /** Checks only this machine, unattended, and still shows progress unless machineOnly. */
   machine?: string;
   interactive: boolean;
   answers: SetupAnswers | undefined;
@@ -30,20 +30,21 @@ export type SetupCheckOptions = Readonly<{
 export async function runSetupCheck(options: SetupCheckOptions): Promise<number> {
   const { answers, print, signal } = options;
   const progress = options.machineOnly || options.finalCheck?.progress === false ? undefined : options.finalCheck?.progress ?? bindInstallProgress();
+  const unattended = options.machineOnly || options.machine !== undefined;
   const wait = <Result>(label: string, operation: (endLine: () => void) => Promise<Result>) => installWait({ progress, signal }, label, options.finalCheck?.clock ?? admissionClock, operation);
-  requireSetup(options.machineOnly || options.interactive, "check: Run this in a terminal, or add --machine-only.");
+  requireSetup(unattended || options.interactive, "check: Run this in a terminal, or add --machine-only.");
   requireSetup(answers?.role !== "member", "check: Run this on the host.");
   const checked = (await wait("reading setup state", () => readSetupParts(options))).parts;
-  let missing = missingPrerequisite(options.machineOnly ? "machine-check" : "check", checked);
+  let missing = missingPrerequisite(unattended ? "machine-check" : "check", checked);
   if (missing === undefined && answers === undefined) missing = "install";
-  if (missing === undefined && !options.machineOnly && answers?.cloudflare === undefined) missing = "connect";
+  if (missing === undefined && !unattended && answers?.cloudflare === undefined) missing = "connect";
   requireSetup(missing === undefined && answers !== undefined, `check: Run cairn setup ${missing ?? "install"} first.`);
   const report = await runSetupPlaneProbe({ answers, environment: options.environment, platform: options.platform, repositoryRoot: options.repositoryRoot },
     { ...options.finalCheck, ...(options.machineOnly ? { progress: false as const } : {}), ...(options.machine === undefined ? {} : { machine: options.machine }), print }, signal);
   signal.throwIfAborted();
   if (report === undefined) return 1;
   if (options.machine !== undefined) print(`check: ${options.machine} passed (${report.machines.flatMap(machine => machine.kinds).join(", ")}).`);
-  if (options.machineOnly) return 0;
+  if (unattended) return 0;
   const origin = `https://${answers.cloudflare!.browserHostname}`;
   await wait("opening Cairn", endLine => showBrowserPage({ name: "Cairn", address: origin, open: true }, options.browser,
     line => { endLine(); print(line); }, signal));

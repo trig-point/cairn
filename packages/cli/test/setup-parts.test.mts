@@ -184,12 +184,15 @@ await test("CAI-3918 only a person's yes on an unchanged setup records check wit
 await test("a named check is unattended, names the machine and saves no confirmation", options, async context => withWindowsFixturePowerShell(async () => {
   const setup = await machine(context, host, seeded("install", "agents"), true), before = await setup.tree();
   for (const extra of [[], ["--machine-only"]]) {
-    const asked: (string | undefined)[] = [];
+    const asked: (string | undefined)[] = [], written: string[] = [];
     const report: SetupPlaneReport = { version: 1, ok: true, machines: [{ nodeId: "member", kinds: ["codex"] }],
       results: [{ machine: "member", kind: "codex", ok: true, stage: "gone", cleanup: "gone", evidence: [{}] }] };
-    const finalCheck = { runtime: () => ({ plane: (_signal: AbortSignal, only?: string) => { asked.push(only); return Promise.resolve(report); }, save: () => Promise.resolve("/evidence.json") }) };
+    const finalCheck = { runtime: () => ({ plane: (_signal: AbortSignal, only?: string) => { asked.push(only); return Promise.resolve(report); }, save: () => Promise.resolve("/evidence.json") }),
+      progress: { isTerminal: true, write: (text: string) => { written.push(text); } }, clock: { now: () => 0, schedule: () => () => {} } };
     assert.equal(await setup.run(["check", "--machine", "member", ...extra], undefined, undefined, { finalCheck, isTTY: true, prompt: () => assert.fail("must not ask") }), 0, setup.lines.join("\n"));
     assert.deepEqual([asked, setup.lines.at(-1), await setup.tree()], [["member"], "check: member passed (codex).", before]);
+    assert.deepEqual(written.filter(text => text.startsWith("cairn:")), extra.length > 0 ? []
+      : ["cairn: reading setup state (0s)", "cairn: checking plane agents (0s)", "cairn: saving check output (0s)"]);
   }
   for (const argumentsList of [["check", "--machine"], ["check", "--machine="], ["agents", "--machine", "member"]]) {
     const fake = probe(true);

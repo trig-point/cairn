@@ -104,7 +104,7 @@ function printSetupCleanup(cleanup: Readonly<{ instruction: string; page: string
 }
 function printSetupResult(exitCode: number, answers: SetupAnswers, print: (line: string) => void, part: RunnablePart | undefined, printJoin: (answers: SetupAnswers) => void): void {
   if (exitCode !== 0 || part === "connect") return;
-  if (answers.role === "member") { if (part !== "agents") print(`Run cairn setup check --machine ${answers.nodeId} on the host to finish.`); return; }
+  if (answers.role === "member") { if (part !== "agents") { print("To finish, run this on the host:"); print(`cairn setup check --machine ${answers.nodeId}`); } return; }
   // Every setup run clears the check entry, so a completed setup still needs confirmation.
   if (part !== "install") { print("check: not run"); print("next: cairn setup check"); }
   if (part !== "agents") { print("Setup answers checked."); printJoin(answers); }
@@ -356,7 +356,7 @@ async function runWithoutSteps(part: SetupPart | undefined, values: SetupValues,
 function checkWithLock(values: SetupValues, previous: SetupAnswers | undefined, options: SetupCommandOptions,
   prompt: SetupPrompt, signal: AbortSignal, heldLock: NonNullable<SetupOptions["heldLock"]>): Promise<number> {
   requireSetup([values.join, values.answers, values["machine-name"], values["cloudflare-token-file"]].every(value => value === undefined), "check takes only --machine and --machine-only.");
-  return withOutsideCommands(options, () => runSetupCheck({ ...options, machineOnly: values["machine-only"] === true || values.machine !== undefined,
+  return withOutsideCommands(options, () => runSetupCheck({ ...options, machineOnly: values["machine-only"] === true,
     ...(values.machine === undefined ? {} : { machine: values.machine }), interactive: setupTTY(options), answers: previous, signal, heldLock: heldLock.lock,
     confirm: question => askYesNo(prompt, question, false, signal), stamp: partStamp(options), ...(options.browser === undefined ? {} : { browser: options.browser }),
     ...(options.finalCheck === undefined ? {} : { finalCheck: options.finalCheck }) }), { recordReceipt: false });
