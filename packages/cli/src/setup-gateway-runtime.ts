@@ -39,7 +39,7 @@ export function setupGatewayTools(context: SetupDockerContext, signal: AbortSign
 export type SetupRuntimeChoice<Runtime> = Readonly<{ runtime: (context: SetupContext<SetupAnswers>) => Runtime; docker?: undefined }>
   | Readonly<{ docker: ModelGatewayDockerAdapter; runtime?: undefined }>;
 
-export async function checkSetupGateway(context: SetupDockerContext, request: HostInstallRequest, signal: AbortSignal,
+export async function checkSetupGateway(context: SetupDockerContext, request: Pick<HostInstallRequest, "nodeId">, signal: AbortSignal,
   print?: (line: string) => void): Promise<SetupCheck> {
   try {
     signal.throwIfAborted();
@@ -49,7 +49,9 @@ export async function checkSetupGateway(context: SetupDockerContext, request: Ho
     if (problems.length > 0) return { state: "unknown", reason: "Cannot read the gateway install record." };
     const nodeId = context.answers.destination.modelGatewayMachine;
     if (nodeId === null) return { state: "conflicting", reason: "No gateway was selected." };
-    const selection = { nodeId, balancers: context.answers.gatewayKinds };
+    // A member's answers name no kinds; its gateway record does.
+    const balancers = context.answers.gatewayKinds.length > 0 ? context.answers.gatewayKinds : record.modelGateway?.balancers ?? [];
+    const selection = { nodeId, balancers };
     const codexGatewayImage = configuredCodexGatewayImage(context.environment);
     if (nodeId === request.nodeId) return await checkLocalSetupGateway({ selection, record: record.modelGateway,
       installedHost: { state: "done-and-ours" }, signal,

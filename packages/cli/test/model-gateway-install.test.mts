@@ -40,7 +40,7 @@ import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/con
 import { readInstallRecord, writeInstallRecord } from "../src/host-install-record.ts";
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
 import { setupMemberSteps } from "../src/setup-member.ts";
-import { checkSetupMember } from "../src/setup-member-runtime.ts";
+import { checkSetupMember, createSetupMemberRuntime } from "../src/setup-member-runtime.ts";
 import { runSetupSteps } from "../src/setup-runner.ts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { companyUrl } from "../src/teamclaude-company-account.ts";
@@ -1805,6 +1805,39 @@ for (const [kind, dashboardFailure] of [["claude", false], ["codex", false], ["c
     } finally { await fixture.close(); }
   });
 }
+
+void test("a member's setup reads the accounts itself after an install that left kinds unchecked", async () => {
+  for (const accounts of [true, false]) {
+    const fixture = await memberFixture();
+    try {
+      const { adapter, docker } = fakeGemini(fixture.context.platform === "win32" ? "win32" : "darwin");
+      const supplied = { ...fixture.context, docker: adapter };
+      const admit = (balancers: readonly ("claude" | "gemini")[]) => {
+        fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: { mode: "gateway", gatewayNodeId: "member-node", relayUrl: "wss://localhost", balancers } };
+      };
+      const request = { ...memberRequest, modelGateway: true };
+      admit(["claude"]);
+      assert.equal((await runMemberInstall(request, supplied)).status, "written");
+      admit(["claude", "gemini"]);
+      docker.accountFileExists = accounts;
+      const answers: SetupAnswers = { version: 1, role: "member", nodeId: "member-node", agents: ["claude"], gatewayKinds: [],
+        destination: { hostNodeId: "host", uplinkUrl: memberRequest.uplinkUrl!, reviewResearchHost: "research-node",
+          corpusRepository: `git@${BACKUP_GITHUB_SSH_HOST}:tester/corpus.git`, modelGatewayMachine: "member-node" } };
+      const context = { ...fixture.context, answers };
+      const real = createSetupMemberRuntime({ ...context, docker: adapter }, false);
+      const lines: string[] = [];
+      let installs = 0;
+      const step = setupMemberSteps({ print: (line) => { lines.push(line); }, interactive: true, runtime: () => ({ ...real,
+        check: (_request, signal) => checkSetupMember(request, supplied, signal),
+        install: (_request, _signal, print) => { installs += 1; return runMemberInstall(request, { ...supplied, print, warn: print }); },
+      }) }).find((candidate) => candidate.id === "gateway-sign-in")!;
+      const signal = new AbortController().signal;
+      await step.action(context, {} as Parameters<typeof step.action>[1], signal);
+      assert.ok(lines.some((line) => line.startsWith("Ready: Gemini. Not checked: Claude.")), lines.join("\n"));
+      assert.deepEqual([installs, (await step.check(context, signal)).state], [1, accounts ? "done-and-ours" : "absent"]);
+    } finally { await fixture.close(); }
+  }
+});
 
 /** A gateway-machine member installed once, then its config given a saved Docker endpoint before the rerun. */
 async function withSavedDockerHost(body: (rerun: () => Promise<InstallOutcome>, supplied: Parameters<typeof runMemberInstall>[1], configPath: string) => Promise<void>): Promise<void> {

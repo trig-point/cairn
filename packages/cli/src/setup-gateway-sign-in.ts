@@ -14,16 +14,21 @@ export function createSetupGatewaySignIn<Answers>(options: {
   suspendQuestions?: () => () => void;
   applies: (context: SetupContext<Answers>) => boolean;
   check: (context: SetupContext<Answers>, signal: AbortSignal) => Promise<SetupCheck>;
+  /** Reads every recorded kind's accounts, for an install that left some unchecked. */
+  accounts?: (context: SetupContext<Answers>, signal: AbortSignal) => Promise<SetupCheck>;
   install: (context: SetupContext<Answers>, signal: AbortSignal, print: (line: string) => void, handoffs?: SetupHandoffs) => Promise<InstallOutcome>;
 }) {
   let completed = false;
+  let partly = false;
   const run = async (context: SetupContext<Answers>, signal: AbortSignal, handoffs?: SetupHandoffs): Promise<InstallOutcome> => {
     completed = false;
+    partly = false;
     signal.throwIfAborted();
     let observed = false;
     const restore = options.suspendQuestions?.();
     try {
       const install = () => options.install(context, signal, line => {
+        if (isGatewayPartlyCheckedLine(line)) partly = true;
         if (line === GATEWAY_SIGN_IN_COMPLETE || isGatewayPartlyCheckedLine(line)) observed = true;
         options.print(line);
       }, handoffs);
@@ -41,7 +46,8 @@ export function createSetupGatewaySignIn<Answers>(options: {
     check: async (context, signal) => {
       const installed = await options.check(context, signal);
       if (installed.state !== "done-and-ours") return installed;
-      // Without this run's final line from the installer, the account check above proves nothing about it.
+      // options.check need not read any account; without this run's final line from the installer nothing proves them.
+      if (completed && partly) return await options.accounts?.(context, signal) ?? { state: "absent" };
       return { state: completed ? "done-and-ours" : "absent" };
     },
     action: async (context, handoffs, signal) => {

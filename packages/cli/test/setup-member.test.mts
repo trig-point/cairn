@@ -554,19 +554,6 @@ await test("gateway sign-in refusal names the command that accepts restart conse
   }
 });
 
-await test("a member's setup reads the accounts itself after an install that left kinds unchecked", options, async () => {
-  for (const accounts of ["done-and-ours", "absent"] as const) {
-    const input = runtimeFixture(); input.admit();
-    let installs = 0;
-    const gateway = createSetupGatewaySignIn<SetupAnswers>({ print: () => undefined, interactive: true, applies: () => true,
-      check: () => Promise.resolve({ state: accounts }),
-      install: async (_context, _signal, print) => { installs += 1; print("Ready: Gemini. Not checked: Claude. Check with: cairn setup"); return input.runtime.install(memberRequest, signal(), print); },
-    });
-    await gateway.step.action(input.context, handoffs(), signal());
-    assert.deepEqual([installs, (await gateway.step.check(input.context, signal())).state], [1, accounts]);
-  }
-});
-
 await test("gateway sign-in requires the install completion line, restores the terminal and never treats Enter as proof", options, async () => {
   for (const completion of ["", "Gateway sign-in complete.", "Gateway sign-in complete. extra"]) {
     const events: string[] = [];

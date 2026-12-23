@@ -22,7 +22,7 @@ import type { SetupCheck, SetupContext } from "./setup-runner.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { CorpusInvocation } from "./corpus-launch.ts";
 import { MuxSession, systemRestartClock } from "./corpus-restart-control.ts";
-import type { SetupDockerContext } from "./setup-gateway-runtime.ts";
+import { checkSetupGateway, type SetupDockerContext } from "./setup-gateway-runtime.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { publicSetupFailureReason, SetupStepFailed } from "./setup-types.ts";
 import { checkLegacySnapshots, removeLegacySnapshots } from "./member-legacy-snapshots.ts";
@@ -31,6 +31,7 @@ import { runOutsideCommand, withOutsideCommands } from "./outside-command.ts";
 
 export interface SetupMemberRuntime {
   readCorpus(signal: AbortSignal): Promise<SetupCheck>;
+  readGatewayAccounts?(signal: AbortSignal): Promise<SetupCheck>;
   check(request: MemberInstallRequest, signal: AbortSignal): Promise<SetupCheck>;
   withAdmissionWait?<Value>(this: void, request: MemberInstallRequest, signal: AbortSignal, wait: () => Promise<Value>): Promise<Value>;
   admission(request: MemberInstallRequest, signal: AbortSignal): Promise<SetupCheck>;
@@ -242,6 +243,7 @@ export function createSetupMemberRuntime(context: SetupDockerContext, interactiv
       resolveCli: createSetupCliResolver(tool, context.answers.agents) } };
   };
   return {
+    readGatewayAccounts: signal => installWait({ ...supplied, signal }, "checking gateway accounts", admissionClock, () => checkSetupGateway(context, { nodeId: context.answers.nodeId }, signal)),
     readCorpus: signal => installWait({ ...supplied, signal }, "checking member corpus connection", admissionClock, () => checkSetupMemberCorpus(context, signal)),
     check: (request, signal) => installWait({ ...supplied, signal }, "checking member installation", admissionClock, () => checkSetupMember(request, suppliedFor(signal), signal)),
     async withAdmissionWait(request, signal, wait) {
