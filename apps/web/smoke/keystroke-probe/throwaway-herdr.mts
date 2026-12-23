@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -72,7 +72,14 @@ export async function startThrowawayHerdr(): Promise<ThrowawayHerdr> {
     server.once("exit", () => resolveExit());
     server.once("error", () => resolveExit());
   });
+  // A killed run never reaches stop, and a Herdr left behind keeps running until somebody finds it.
+  const abandon = (): void => {
+    server.kill("SIGKILL");
+    rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
+  };
+  process.once("exit", abandon);
   const stop = async (): Promise<void> => {
+    process.off("exit", abandon);
     server.kill("SIGTERM");
     await exited;
     await rm(scratch, { recursive: true, force: true });

@@ -206,7 +206,14 @@ async function startLocalPlane(logDirectory: string): Promise<LocalPlane> {
   const frameTapPath = join(scratch, "client-tap");
   const taps: SocketTap[] = [];
   const processes: ChildProcessWithoutNullStreams[] = [];
+  const abandon = (): void => {
+    for (const childProcess of processes) {
+      childProcess.kill("SIGKILL");
+    }
+  };
+  process.once("exit", abandon);
   const stop = async (): Promise<void> => {
+    process.off("exit", abandon);
     await Promise.all(processes.map((childProcess) => stopProcess(childProcess)));
     await Promise.all(taps.map((tap) => tap.close()));
     await herdr.stop();
@@ -393,6 +400,9 @@ async function main(): Promise<void> {
     console.log(HELP);
     return;
   }
+  // Without a handler a signal ends the process with no exit event, so nothing it started would be stopped.
+  process.once("SIGINT", () => process.exit(130));
+  process.once("SIGTERM", () => process.exit(143));
   console.log(await runProbe(options));
 }
 
