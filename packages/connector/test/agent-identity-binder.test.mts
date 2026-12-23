@@ -406,7 +406,8 @@ type Step =
   | Readonly<{ list: readonly RawAgentSnapshot[]; panes?: readonly ReturnType<typeof paneOf>[] | null }>
   | Readonly<{ wait: number }>
   | Readonly<{ generation: number | undefined }>
-  | "drop-next-write" | "stop";
+  | Readonly<{ expect: readonly (string | undefined)[] }>
+  | "drop-next-write" | "stop" | "status-event" | "break-store" | "mend-store";
 
 const SEEN: Step = { list: [running()] };
 const GONE: Step = { list: [] };
@@ -447,6 +448,10 @@ const ROWS: readonly Row[] = [
     steps: [SEEN, GONE, { generation: undefined }, { wait: 60_000 }, { generation: 1 }, GONE], marks: [FOLDER] },
   { name: "a new Herdr instance takes no count from the old one",
     steps: [SEEN, GONE, { wait: 60_000 }, { generation: 2 }, GONE], marks: [FOLDER] },
+  { name: "status events of another agent between the lists do not start the count again",
+    steps: [SEEN, { expect: [FOLDER] }, GONE, "status-event", { wait: 60_000 }, "status-event", GONE], marks: [undefined] },
+  { name: "an unreadable store keeps the count",
+    steps: [SEEN, GONE, { wait: 60_000 }, "break-store", GONE, "mend-store", GONE], marks: [undefined] },
   { name: "a dropped removal is made by the next list",
     steps: [SEEN, GONE, { wait: 60_000 }, "drop-next-write", GONE, GONE], marks: [undefined] },
   { name: "every agent and pane vanishing for 50 seconds before the connector stops keeps every mark",
@@ -477,7 +482,7 @@ for (const row of ROWS) {
     const sockets = fakeSockets();
     const timer = new ManualTimer();
     const identities = createAgentIdentities({
-      path, herdrSession: "default", timer, onDiagnostic: assert.fail,
+      path, herdrSession: "default", timer, onDiagnostic: (message) => assert.match(message, /is unreadable/u),
       startCodexThreadServer: () => assert.fail("unexpected Codex process"),
       startMuseSessionServer: () => assert.fail("unexpected Muse process"),
     });
@@ -496,8 +501,22 @@ for (const row of ROWS) {
     sockets.latest().receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: "gateway", fence: 0 }));
     connector.daemonGenerationChanged(1);
 
+    const marksNow = async () => {
+      const read = await readAgentIdentities(path);
+      assert.ok(read.kind === "ok");
+      return read.records.map((entry) => entry.attached?.cwd);
+    };
+    let mended = "";
     for (const step of row.steps) {
       if (step === "stop") await connector.stop();
+      else if (step === "status-event") {
+        assert.ok(listener, "the feed subscribed");
+        listener({ event: "pane.agent_status_changed", data: { pane_id: "w9:p1", workspace_id: "w9", agent_status: "working" } });
+      } else if (step === "break-store") {
+        mended = await readFile(path, "utf8");
+        await writeFile(path, "{ broken");
+      } else if (step === "mend-store") await writeFile(path, mended);
+      else if (typeof step === "object" && "expect" in step) assert.deepEqual(await marksNow(), step.expect);
       else if (step === "drop-next-write") drop = true;
       else if ("wait" in step) now += step.wait;
       else if ("generation" in step) connector.daemonGenerationChanged(step.generation);

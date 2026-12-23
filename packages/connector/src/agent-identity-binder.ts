@@ -345,10 +345,11 @@ export function stampFeedEvent(
   launchProcesses: readonly LaunchProcessUpdate[];
   sessionRotations: readonly SessionRotation[];
   attachments: readonly AttachmentUpdate[];
-  goneSince: GoneSince;
+  /** Absent when this event could not be judged, so the counts stay as they are. */
+  goneSince?: GoneSince;
 }> {
   if (event.event !== "agent.list") {
-    return { event, hints: [], launchProcesses: [], sessionRotations: [], attachments: [], goneSince: new Map() };
+    return { event, hints: [], launchProcesses: [], sessionRotations: [], attachments: [] };
   }
   if (store.kind === "unreadable") {
     return {
@@ -360,7 +361,6 @@ export function stampFeedEvent(
       launchProcesses: [],
       sessionRotations: [],
       attachments: [],
-      goneSince: new Map(),
     };
   }
   // Muse records cannot bind rows or show Bypass until session binding lands.
@@ -370,8 +370,7 @@ export function stampFeedEvent(
   const marks = bypassMarks(event.agents, records, readings);
   const recordsById = new Map(records.map((record) => [record.cairnAgentId, record]));
   // Without a pane list nothing can be told gone, so no count runs.
-  const attachment = view === undefined ? { updates: [], goneSince: new Map<string, number>() }
-    : attachmentUpdates(event.agents, records, stamps, view);
+  const attachment = view === undefined ? undefined : attachmentUpdates(event.agents, records, stamps, view);
   return {
     event: {
       ...event,
@@ -393,7 +392,7 @@ export function stampFeedEvent(
     hints: hintUpdates(event.agents, records, stamps),
     launchProcesses: launchProcessUpdates(event.agents, records, readings, herdrSession),
     sessionRotations: sessionRotations(event.agents, records, readings),
-    attachments: attachment.updates,
-    goneSince: attachment.goneSince,
+    attachments: attachment?.updates ?? [],
+    ...(attachment === undefined ? {} : { goneSince: attachment.goneSince }),
   };
 }

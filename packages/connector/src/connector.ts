@@ -2073,7 +2073,7 @@ export class FleetConnector {
       (terminalId) => processes?.reader.readingFor(terminalId),
       panes === undefined ? undefined : { panes, goneSince: this.goneSince, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
     );
-    if (panes !== undefined) this.goneSince = stamped.goneSince;
+    this.goneSince = stamped.goneSince ?? this.goneSince;
     // One batch, because the writer keeps only the newest one waiting.
     const updates = [...stamped.hints, ...stamped.attachments, ...(processes === undefined ? [] : stamped.launchProcesses)];
     if (updates.length > 0) {
