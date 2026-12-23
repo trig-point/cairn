@@ -53,7 +53,7 @@ type Row = { nodeId: string; message: State; cancel: (() => void) | undefined; d
 type OpenAsk = StartupAsk & Readonly<{ screen?: string | undefined; said?: LostBrief | undefined }>;
 /** One start in one terminal, under each occurrence ID it has had. */
 type Start = { readonly nodeId: string; readonly ids: Set<string>; row: State; brief: LostBrief | undefined;
-  seenReady: boolean; worked: boolean; noticed: boolean };
+  worked: boolean; noticed: boolean; /** A screen read for the notice is under way, or too recent. */ checking: boolean };
 type Screen = Readonly<{ kind: "known"; words: string } | { kind: "unknown"; letters: string } | { kind: "ready" | "unread" }>;
 
 type Options = Readonly<{
@@ -97,9 +97,10 @@ const askingAtStart = (message: State): boolean => needsMatchedScreen(message) &
 const ready = (message: State): boolean => message.inputReady === true || message.hasWorked === true
   || (message.sessionId != null && (message.state === "running" || message.state === "waiting"));
 
-// A reconnect gives a start a new occurrence ID. With no session, only its pane, kind and name can tie the two.
+// A reconnect gives a start a new occurrence ID. Until a start has a session, which can first appear after
+// the reconnect, only its pane, kind and name can tie the two.
 const sameStart = (previous: State, next: State): boolean => previous.occurrenceId === next.occurrenceId
-  || previous.sessionId === next.sessionId && (next.sessionId != null || previous.paneId === next.paneId
+  || (previous.sessionId != null ? previous.sessionId === next.sessionId : previous.paneId === next.paneId
     && previous.agentKind === next.agentKind && (previous.agentName ?? previous.name) === (next.agentName ?? next.name));
 
 /** Only a host with a fleet uplink watches for stuck starts. */
@@ -161,7 +162,6 @@ export class StartupAsks {
       Object.assign(start, { brief, noticed: false });
       const ask = this.open.get(terminal);
       if (ask !== undefined) this.tell(ask);
-      this.remind(start);
       return;
     }
     this.early.set(key(nodeId, occurrenceId), brief);
@@ -208,10 +208,9 @@ export class StartupAsks {
     const { agentId, occurrenceId } = message;
     const terminal = key(nodeId, agentId);
     if (message.state === "running" || message.state === "waiting") this.worked.add(key(nodeId, occurrenceId));
-    const start = this.track(terminal, nodeId, message);
+    this.track(terminal, nodeId, message);
     if (ready(message)) {
       this.end(terminal);
-      this.remind(start);
       return;
     }
     let row = this.rows.get(terminal);
@@ -251,10 +250,10 @@ export class StartupAsks {
     return () => { early(); limit(); };
   }
 
-  private track(terminal: string, nodeId: string, message: State): Start {
+  private track(terminal: string, nodeId: string, message: State): void {
     let start = this.starts.get(terminal);
     if (start === undefined || !sameStart(start.row, message)) {
-      start = { nodeId, ids: new Set(), row: message, brief: undefined, seenReady: false, worked: false, noticed: false };
+      start = { nodeId, ids: new Set(), row: message, brief: undefined, worked: false, noticed: false, checking: false };
       this.starts.set(terminal, start);
     }
     start.ids.add(message.occurrenceId);
@@ -262,11 +261,9 @@ export class StartupAsks {
     const reported = key(nodeId, message.occurrenceId);
     if (this.early.has(reported)) Object.assign(start, { brief: this.early.get(reported), noticed: false });
     this.early.delete(reported);
-    start.seenReady ||= ready(message);
     // Herdr calls a finished turn done; a prompt answered in an unfocused pane goes to idle.
     start.worked ||= message.state === "running" || message.hasWorked === true
       || this.options.feed.locateOccurrence(nodeId, message.occurrenceId)?.agentStatus === "done";
-    return start;
   }
 
   private arm(row: Row, delay: number): void {
@@ -275,7 +272,7 @@ export class StartupAsks {
   }
 
   private async earlyLetters(row: Row): Promise<string | undefined> {
-    const screen = await this.readStartupScreen(row);
+    const screen = await this.readStartupScreen(row.nodeId, row.message.paneId);
     return screen.kind === "unknown" ? screen.letters : undefined;
   }
 
@@ -300,7 +297,7 @@ export class StartupAsks {
       return;
     }
     row.raising = true;
-    const screen = await this.readStartupScreen(row);
+    const screen = await this.readStartupScreen(row.nodeId, row.message.paneId);
     const early = await row.early;
     row.raising = false;
     if (this.closed || this.rows.get(terminal) !== row || !this.listed(row) || !this.stuck(row.nodeId, row.message)) return;
@@ -342,16 +339,16 @@ export class StartupAsks {
     row.cancel = this.timer(() => { row.retry = true; }, RETRY_MS * 2 ** (row.failedReads - 1));
   }
 
-  private async readStartupScreen(row: Row): Promise<Screen> {
+  private async readStartupScreen(nodeId: string, paneId: string): Promise<Screen> {
     try {
-      const text = await this.options.readScreen(row.nodeId, row.message.paneId, STARTUP_SCREEN_LINES);
+      const text = await this.options.readScreen(nodeId, paneId, STARTUP_SCREEN_LINES);
       if (readComposer(text) === "ready") return { kind: "ready" };
       const code = startupClassifiers.find(classifier => classifier.matches(text))?.code;
       const words = code === undefined ? undefined : SCREEN_WORDS.get(code);
       return words === undefined ? { kind: "unknown", letters: stripAnsi(text).replace(/[^\p{L}]/gu, "") } : { kind: "known", words };
     } catch (error: unknown) {
       const cause = error instanceof Error ? error.message : String(error);
-      this.options.onError(new Error(`Start-up screen not read on ${row.nodeId}: ${cause}`, { cause: error }));
+      this.options.onError(new Error(`Start-up screen not read on ${nodeId}: ${cause}`, { cause: error }));
       return { kind: "unread" };
     }
   }
@@ -408,7 +405,7 @@ export class StartupAsks {
   // Any machine's list can be the one that lets a parent be judged.
   private remindAll(): void {
     for (const [terminal, start] of this.starts) {
-      if (this.options.inFleet(start.nodeId)) this.remind(start);
+      if (this.options.inFleet(start.nodeId)) void this.remind(terminal, start);
       else this.starts.delete(terminal);
     }
   }
@@ -473,15 +470,32 @@ export class StartupAsks {
     }
   }
 
-  /** Owed once a lost brief's lane was seen ready and has not worked; a parent not yet judged leaves it owed. */
-  private remind(start: Start): void {
-    if (start.brief !== "started-not-delivered" || !start.seenReady || start.worked || start.noticed) return;
-    const parent = LaneFinishedNotices.parentOf(this.options.feed, start.row);
-    if (parent.kind === "wait") return;
+  /** Who to tell, from what is true now. A lane with no parent is settled; anything unproven stays owed. */
+  private owedTo(terminal: string, start: Start) {
+    if (this.closed || this.starts.get(terminal) !== start || start.brief !== "started-not-delivered" || start.worked || start.noticed) return;
+    const row = this.options.feed.agentsOn(start.nodeId).get(start.row.agentId);
+    if (row === undefined || !ready(row)) return;
+    const parent = LaneFinishedNotices.parentOf(this.options.feed, row);
+    if (parent.kind === "none") start.noticed = true;
+    return parent.kind === "found" ? { row, target: parent.target } : undefined;
+  }
+
+  private async remind(terminal: string, start: Start): Promise<void> {
+    const owed = this.owedTo(terminal, start);
+    if (owed === undefined || start.checking) return;
+    // A ready reading can sit under a start-up dialog, except Codex's, which the feed takes from the screen.
+    if (owed.row.agentKind !== "codex" || owed.row.inputReady !== true) {
+      start.checking = true;
+      const pause = new Promise<void>(resolve => { this.timer(resolve, RETRY_MS); });
+      const screen = await this.readStartupScreen(start.nodeId, owed.row.paneId);
+      void pause.then(() => { start.checking = false; });
+      if (screen.kind === "known" || screen.kind === "unread") return;
+    }
+    const still = this.owedTo(terminal, start);
+    if (still === undefined) return;
     start.noticed = true;
-    if (parent.kind === "none") return;
-    this.options.reports.submitNotice(parent.target,
-      `Automated notice: lane ${start.row.agentName ?? start.row.name} on ${start.nodeId} is ready and still needs its brief.`);
+    this.options.reports.submitNotice(still.target,
+      `Automated notice: lane ${still.row.agentName ?? still.row.name} on ${start.nodeId} is ready and still needs its brief.`);
   }
 
   private stored(change: string, write: () => void): boolean {
