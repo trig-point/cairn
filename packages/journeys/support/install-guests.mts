@@ -24,11 +24,11 @@ export function safeName(kind: string, value: string): string {
 export const taskName = (path: string): string => safeName("task file name", basename(path));
 const sha256 = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
 
-const XML_ENTITIES: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'", "&amp;": "&" };
+const XML_ENTITIES = new Map([["&lt;", "<"], ["&gt;", ">"], ["&quot;", '"'], ["&apos;", "'"], ["&amp;", "&"]]);
 
 /** Short, redacted reason from a failed command; PowerShell sends errors as CLIXML, whose first error line is the message. */
 export function errorTail(text: string): string {
-  const errors = [...text.matchAll(/<S S="Error">([^<]*)<\/S>/gu)].map((match) => match[1]!.replace(/_x000D__x000A_/gu, "\n").replace(/&[a-z]+;/gu, (entity) => XML_ENTITIES[entity] ?? entity));
+  const errors = [...text.matchAll(/<S S="Error">([^<]*)<\/S>/gu)].map((match) => match[1]!.replace(/_x000D__x000A_/gu, "\n").replace(/&[a-z]+;/gu, (entity) => XML_ENTITIES.get(entity) ?? entity));
   const lines = (errors.length ? errors.join("") : text.replace(/#< CLIXML[\s\S]*?<\/Objs>/gu, "")).split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
   return (errors.length ? lines.slice(0, 1) : lines.slice(-2)).join(" | ").replace(/[A-Za-z0-9+/=]{24,}/gu, (run) => (/\d/u.test(run) && /[A-Za-z]/u.test(run) ? "<redacted>" : run)).slice(0, 200);
 }
@@ -363,6 +363,16 @@ const macCarryFiles = (config: MacCarryConfig) => [
   { name: "codex-auth.json", path: join(config.home, ".codex/auth.json") },
 ];
 
+function macCarriedOut(name: string, response: string): Buffer {
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(response)) throw new GuestError("Mac carry response unreadable");
+  const content = Buffer.from(response, "base64");
+  if (content.length === 0 || content.length > CARRY_MAX_BYTES) throw new GuestError(`Mac carry guest file empty or too large: ${name}; stored copy kept`);
+  if (name.endsWith(".json")) {
+    try { JSON.parse(content.toString("utf8")); } catch { throw new GuestError("Mac carry guest JSON unreadable; stored copy kept"); }
+  }
+  return content;
+}
+
 export async function macCarry(host: MacHost, config: MacCarryConfig, store: MacCarryStore, mode: "in" | "out"): Promise<boolean> {
   if (!isRunGuest(host, config.guest) || !(await tartList(host)).some(guest => guest.Name === config.guest && guest.Running)) throw new GuestError("Mac carry needs its running clone");
   const pending: { name: string; content: Buffer }[] = [];
@@ -378,13 +388,7 @@ export async function macCarry(host: MacHost, config: MacCarryConfig, store: Mac
     if (mode === "in") {
       if (result.stdout !== sha256(saved!)) throw new GuestError(`Mac carry readback differs: ${entry.name}`);
     } else {
-      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(result.stdout)) throw new GuestError("Mac carry response unreadable");
-      const content = Buffer.from(result.stdout, "base64");
-      if (content.length === 0 || content.length > CARRY_MAX_BYTES) throw new GuestError(`Mac carry guest file empty or too large: ${entry.name}; stored copy kept`);
-      if (entry.name.endsWith(".json")) {
-        try { JSON.parse(content.toString("utf8")); } catch { throw new GuestError("Mac carry guest JSON unreadable; stored copy kept"); }
-      }
-      pending.push({ name: entry.name, content });
+      pending.push({ name: entry.name, content: macCarriedOut(entry.name, result.stdout) });
     }
   }
   for (const entry of pending) store.replace(entry.name, entry.content);
@@ -837,6 +841,18 @@ export async function windowsCarryIn(ops: WindowsOps, config: GuestConfig, store
   return passed;
 }
 
+/** The file the guest sent, or the reason it was not taken. */
+function windowsCarriedOut(name: string, value: string, stored: boolean): Buffer | string {
+  if (value === "MISSING") return `${name} missing in the guest; ${stored ? "stored copy kept" : "nothing stored"}`;
+  if (value === "LINK" || !value.startsWith("DATA:")) return `${name} not read: ${value === "LINK" ? "the guest path is a link" : "unreadable"}`;
+  const content = Buffer.from(value.slice("DATA:".length), "base64");
+  if (content.length === 0 || content.length > CARRY_MAX_BYTES) return `${name} in the guest is empty or over ${CARRY_MAX_BYTES} bytes; stored copy kept`;
+  if (name.endsWith(".json")) {
+    try { JSON.parse(content.toString("utf8")); } catch { return `${name} in the guest is not valid JSON; stored copy kept`; }
+  }
+  return content;
+}
+
 /** Copies back what changed: every writeBack entry, and any entry the store does not hold yet (the first capture). */
 export async function windowsCarryOut(ops: WindowsOps, config: GuestConfig, store: CarryStore, say: Say, checkpoint = "base"): Promise<boolean> {
   if (!(await carryGate(ops, config, checkpoint, "install-guests windows carry-out gate", say))) return false;
@@ -845,13 +861,8 @@ export async function windowsCarryOut(ops: WindowsOps, config: GuestConfig, stor
     const held = store.read(entry.name);
     if (held !== undefined && !entry.writeBack) continue;
     const { value } = await ops.guest(config.vm, config.secrets, CARRY_READ, entry.guest);
-    if (value === "MISSING") { say(`STOP: ${entry.name} missing in the guest; ${held === undefined ? "nothing stored" : "stored copy kept"}`); passed = false; continue; }
-    if (value === "LINK" || !value.startsWith("DATA:")) { say(`STOP: ${entry.name} not read: ${value === "LINK" ? "the guest path is a link" : "unreadable"}`); passed = false; continue; }
-    const content = Buffer.from(value.slice("DATA:".length), "base64");
-    if (content.length === 0 || content.length > CARRY_MAX_BYTES) { say(`STOP: ${entry.name} in the guest is empty or over ${CARRY_MAX_BYTES} bytes; stored copy kept`); passed = false; continue; }
-    if (entry.name.endsWith(".json")) {
-      try { JSON.parse(content.toString("utf8")); } catch { say(`STOP: ${entry.name} in the guest is not valid JSON; stored copy kept`); passed = false; continue; }
-    }
+    const content = windowsCarriedOut(entry.name, value, held !== undefined);
+    if (typeof content === "string") { say(`STOP: ${content}`); passed = false; continue; }
     if (held !== undefined && held.equals(content)) { say(`CARRY_OUT ${entry.name} unchanged`); continue; }
     store.replace(entry.name, content);
     say(`CARRY_OUT ${entry.name} ${held === undefined ? "stored" : "updated; previous copy kept"} (${content.length} bytes)`);
@@ -1083,6 +1094,21 @@ function reclaimMacLock(lock: string, stat: BigIntStats, contents: string, probe
   }
 }
 
+/** True when no guest operation of this user runs. Detached Tart runs outlive their installer by design. */
+async function noGuestOperation({ run, owner }: Pick<MacHost, "run" | "owner">): Promise<boolean> {
+  const processes = await tartProcesses(run).catch((error: unknown) => {
+    if (!(error instanceof GuestError)) throw error;
+  });
+  return processes !== undefined && !processes.some(({ owner: tartOwner, command }) => tartOwner === owner && command !== "run");
+}
+
+function lockOwnerIsDead(lock: string, { stat, contents }: NonNullable<ReturnType<typeof lockSnapshot>>, now: () => number, probe: (pid: number) => void): boolean {
+  const pid = lockOwnerPid(contents);
+  if (pid !== undefined) return lockPidIsDead(pid, probe);
+  if (now() - Number(stat.mtimeMs) < LOCK_OWNER_GRACE_MS) return false;
+  throw new GuestError(`Guest operation lock owner is unreadable at ${lock}. Check the file before retrying.`);
+}
+
 /** Serialize count-and-start across nightly jobs. Leave unreadable owners in place for an operator to check. */
 export async function macLocked(work: () => Promise<boolean>, {
   root = process.env.CAIRN_TART_ROOT,
@@ -1103,21 +1129,8 @@ export async function macLocked(work: () => Promise<boolean>, {
       const snapshot = lockSnapshot(lock);
       if (!snapshot) continue;
       const { stat, contents } = snapshot;
-      const pid = lockOwnerPid(contents);
-      if (pid === undefined) {
-        if (now() - Number(stat.mtimeMs) >= LOCK_OWNER_GRACE_MS) {
-          throw new GuestError(`Guest operation lock owner is unreadable at ${lock}. Check the file before retrying.`);
-        }
-      } else if (lockPidIsDead(pid, probe)) {
-        host ??= { run: localRun(process.env), owner: userInfo().username };
-        const { run, owner } = host;
-        // Detached Tart runs outlive their installer by design.
-        const processes = await tartProcesses(run).catch((error: unknown) => {
-          if (!(error instanceof GuestError)) throw error;
-        });
-        const active = processes?.some(({ owner: tartOwner, command }) => tartOwner === owner && command !== "run");
-        if (active === false && now() < deadline && reclaimMacLock(lock, stat, contents, probe)) continue;
-      }
+      if (lockOwnerIsDead(lock, snapshot, now, probe) && await noGuestOperation(host ?? { run: localRun(process.env), owner: userInfo().username })
+        && now() < deadline && reclaimMacLock(lock, stat, contents, probe)) continue;
       await wait(LOCK_RETRY_MS);
     }
   }

@@ -411,6 +411,9 @@ function macHost(options: Options = {}) {
     if (program === "/usr/bin/memory_pressure") return ok(`System-wide memory free percentage: ${options.freePercent ?? "90"}%`);
     if (program === "/usr/sbin/sysctl") return ok(String(32 * 1073741824));
     if (program === "/bin/df") return ok(`Filesystem 1024-blocks Used Available\n/dev/disk3 999 1 ${options.diskKb ?? String(400 * 1048576)}`);
+    return answerTart(args, input);
+  }
+  function answerTart(args: readonly string[], input?: string | Buffer): Result {
     const [verb, ...rest] = args;
     const name = verb === "exec" ? rest.filter((value) => !value.startsWith("-"))[0]! : rest.at(-1)!;
     if (verb === "list") return ok(JSON.stringify(options.list ?? [...guests].map(([Name, guest]) => ({ Name, Running: guest.running }))));
