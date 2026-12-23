@@ -1210,7 +1210,7 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
     if (hasOnlyLegacyRestartPolicy(container, observed.settings, defaults, inactiveOwned)) return { state: "absent" };
     if (containerDifferences(container, observed.settings, defaults, inactiveOwned).length > 0) return { state: "conflicting", reason: "Gateway container settings differ." };
     if (!observed.running || observed.settings.restarting) return { state: "absent" };
-    // Gemini has no sign-in that setup runs; its keys are added with `model-gateway login gemini`.
+    // Setup has no Gemini sign-in step; add keys with `model-gateway login gemini`.
     if (inputs.balancer === "gemini") return { state: "done-and-ours" };
     return await inspectGatewayAccounts(inputs, adapter, plan, observed.settings.id);
   } catch { inputs.signal.throwIfAborted(); return unavailable; }
