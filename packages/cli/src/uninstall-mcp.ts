@@ -1,6 +1,5 @@
 import { join, posix, win32 } from "node:path";
-import { parse as parseToml } from "smol-toml";
-import { readOptionalText } from "./optional-text.ts";
+import { configFile, registeredEntry } from "./mcp-registration-record.ts";
 import { cairnShaped, type ConfigScope } from "./setup-mcp.ts";
 import { contains } from "./uninstall-files.ts";
 import type { RetainedOwnership, StatePlan } from "./uninstall-state.ts";
@@ -20,24 +19,6 @@ const REMOVE: Readonly<Record<AgentCli, readonly string[]>> = { claude: ["mcp", 
 /** The MCP registration record and the mux namespaces under the home `.cm` folder go once no Claude entry may still use them. */
 export const MCP_REGISTRATION_FILE = "mcp-registration.json";
 export const MCP_NAMESPACE = /^[0-9a-f]{8}$/u;
-
-/** Where Claude or Codex keeps its user config, honouring CLAUDE_CONFIG_DIR and CODEX_HOME. */
-export function configFile(cli: AgentCli, environment: Readonly<{ CLAUDE_CONFIG_DIR?: string; CODEX_HOME?: string }>, home: string): string {
-  return cli === "claude" ? join(environment.CLAUDE_CONFIG_DIR ?? home, ".claude.json") : join(environment.CODEX_HOME ?? join(home, ".codex"), "config.toml");
-}
-
-function field(value: unknown, key: string): unknown {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("not a table");
-  return Object.hasOwn(value, key) ? (value as Record<string, unknown>)[key] : undefined;
-}
-
-/** The entry, or nothing when the file or the entry is absent; throws when the file cannot be read or parsed. */
-export async function registeredEntry(cli: AgentCli, file: string): Promise<unknown> {
-  const text = await readOptionalText(file);
-  if (text === undefined) return undefined;
-  const servers = field(cli === "claude" ? JSON.parse(text) : parseToml(text), cli === "claude" ? "mcpServers" : "mcp_servers");
-  return servers === undefined ? undefined : field(servers, NAME);
-}
 
 function setupShaped(entry: unknown, scope: ConfigScope): boolean {
   const { environment, platform } = scope;
