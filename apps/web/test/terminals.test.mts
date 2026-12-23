@@ -407,7 +407,7 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
       createRoot: typeof import("react-dom/client").createRoot;
       createPageStory: typeof import("../src/app/pages/storySupport.tsx").createPageStory;
     }>;
-    const { storySendTransport } = await load("/src/app/pages/storySupport.tsx") as typeof import("../src/app/pages/storySupport.tsx");
+    const { storySendTransport, answeringRecentTransport } = await load("/src/app/pages/storySupport.tsx") as typeof import("../src/app/pages/storySupport.tsx");
     const { createTerminalTransport } = await load("/src/features/transport/terminals.ts") as typeof import("../src/features/transport/terminals.ts");
     const { FixtureFleetSource, createFixtureSnapshot } = await load("/src/shared/fleet/fixtureSource.ts") as typeof import("../src/shared/fleet/fixtureSource.ts");
     const { TerminalProvider } = await load("/src/shared/fleet/terminals.ts") as typeof import("../src/shared/fleet/terminals.ts");
@@ -441,6 +441,11 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
     const transport = createTerminalTransport((text: string) => {
       const message = JSON.parse(text) as Wire;
       if (message.type === "terminal.list.subscribe") listRequestId = message.requestId;
+      if (message.type === "terminal.recent.read") {
+        sent.push(message);
+        const text = Array.from({ length: 80 }, (_, row) => `older-${String(row)}`).join("\n");
+        queueMicrotask(() => transport.receive({ type: "terminal.recent", requestId: message.requestId, id: "one", text, truncated: false }));
+      }
       return true;
     });
     transport.connect();
@@ -482,6 +487,10 @@ async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: tr
     leases.receive({ type: "lease.granted", ...key, requestId: "claim-1", ownerId: "operator", epoch: 1, expiresAt: "2099-01-01T00:00:00.000Z" });
     createRoot(host).render(createElement(TerminalProvider, { value: transport.client }, createPageStory(path, "allLive", {
       fleetSource: source, leaseTransport: { store: leases, claimLease: () => false, releaseLease: () => false },
+      paneRecentTransport: answeringRecentTransport(() => {
+        sent.push({ type: "agent.recent", requestId: "" });
+        return { kind: "rows", text: Array.from({ length: 80 }, (_, row) => `older-${String(row)}`).join("\n"), truncated: false };
+      }),
       // An agent's keys leave through the send path, not the pane's socket.
       sendTransport: { ...storySendTransport(), sendKeys: (...keys: unknown[]) => {
         sent.push({ type: "agent.keys", requestId: "", keys });
@@ -1146,6 +1155,127 @@ async function assertKeyFollowsComposedText(path: string): Promise<void> {
 void test("a key of the bar follows the text a phone keyboard is still composing, which goes out once", async () => {
   await assertKeyFollowsComposedText("/terminals/one");
   await assertKeyFollowsComposedText("/agents/session-invoice-retry");
+});
+
+/** A point of the terminal that a finger can reach: inside the held box and the window, above the key bar. */
+const fingerStart = (page: Page) => page.getByLabel("Terminal output").evaluate((screen) => {
+  const own = screen.getBoundingClientRect();
+  const held = screen.closest("[data-soft-keyboard] > *")?.getBoundingClientRect();
+  const bar = document.querySelector("[data-terminal-key-row]")?.getBoundingClientRect();
+  const from = Math.max(0, own.top, held?.top ?? 0);
+  const to = Math.min(window.innerHeight, own.bottom, held?.bottom ?? window.innerHeight, bar?.top ?? window.innerHeight);
+  return { x: own.x + own.width / 2, y: from + (to - from) / 4, height: to - from };
+});
+
+/** One finger down the terminal, or a tap where `by` is zero. */
+async function swipe(page: Page, by: number): Promise<void> {
+  const { x: middle, y: top, height } = await fingerStart(page);
+  assert.ok(height > 0, "no part of the terminal is in reach of a finger");
+  const finger = await page.context().newCDPSession(page);
+  // Stamped here: a slow page would else stretch the gap to the first move into a long press.
+  const down = Date.now() / 1_000;
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", y: number | undefined, step: number) =>
+    finger.send("Input.dispatchTouchEvent", { type, touchPoints: y === undefined ? [] : [{ x: middle, y }], timestamp: down + step / 100 });
+  await touch("touchStart", top, 0);
+  for (let step = 1; by !== 0 && step <= 4; step += 1) await touch("touchMove", top + by * step / 4, step);
+  await touch("touchEnd", undefined, 5);
+  await finger.detach();
+}
+
+async function assertSwipeReadsOlderRows(path: string): Promise<void> {
+  const page = await mountTerminalPage(undefined, { path, touch: true });
+  let shownPane = "";
+  let shownGeometry: unknown;
+  if (path === "/terminals/one") {
+    await page.evaluate((row) => window.terminalPage.list(row), ROW);
+    await answerAttach(page, 1);
+  } else {
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
+    await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
+      epochReason: "resubscribe", geometry, data: Buffer.from("ready").toString("base64") });
+    shownPane = paneId as string;
+    shownGeometry = geometry;
+    await page.getByText("ready").first().waitFor();
+  }
+  const reads = () => page.evaluate(() => window.terminalPage.sent.filter((message) => message.type.includes(".recent")).length);
+  const field = page.locator(".xterm-helper-textarea");
+  const focused = () => field.evaluate((textarea) => textarea === document.activeElement);
+  await field.evaluate((textarea: HTMLTextAreaElement) => textarea.blur());
+  const before = await reads();
+  await swipe(page, 200);
+  await page.waitForFunction((count) => window.terminalPage.sent.filter((message) => message.type.includes(".recent")).length > count, before);
+  assert.equal(await reads(), before + 1, path);
+  await page.getByText(/^older-\d+/u).first().waitFor();
+  const back = page.getByRole("button", { name: "Back to live" });
+  // How far the button's foot stands above the pane's foot: its own margin, unless it is raised.
+  const footGap = () => page.evaluate(() => {
+    const button = document.querySelector("[data-terminal-back-to-live]")!.getBoundingClientRect();
+    const pane = document.querySelector("[data-soft-keyboard] > * > *")!.getBoundingClientRect();
+    return Math.round(pane.bottom - button.bottom);
+  });
+  await back.waitFor();
+  const restingGap = await footGap();
+  const fullSize = page.viewportSize()!;
+  assert.equal(await focused(), false, `${path}: a swipe opens no keyboard`);
+  assert.deepEqual(await textSent(page), [], path);
+  await swipe(page, 0);
+  await page.waitForFunction(() => document.activeElement?.classList.contains("xterm-helper-textarea") === true);
+  assert.equal(await reads(), before + 1, `${path}: a tap reads nothing`);
+  // With the keyboard open over a screen whose cursor stands high, the way back stays in sight.
+  await page.setViewportSize({ width: 390, height: 424 });
+  const inSight = () => page.waitForFunction(() => {
+    const button = document.querySelector("[data-terminal-back-to-live]")?.getBoundingClientRect();
+    const box = document.querySelector("[data-soft-keyboard] > *")?.getBoundingClientRect();
+    return button !== undefined && box !== undefined && button.bottom <= box.bottom + 1 && button.top >= box.top;
+  });
+  await inSight();
+  // Output that arrives while the reader is up in history moves neither the box nor the reader.
+  const boxTop = () => page.locator("[data-soft-keyboard] > *").first().evaluate((box) => box.scrollTop);
+  await page.locator("[data-soft-keyboard] > *").first().evaluate((box) => { box.scrollTop = 0; });
+  await inSight();
+  // The keyboard closes under a reader, with no output and no scroll to place the button again.
+  await page.setViewportSize(fullSize);
+  await page.waitForFunction((gap) => {
+    const button = document.querySelector("[data-terminal-back-to-live]")!.getBoundingClientRect();
+    const pane = document.querySelector("[data-soft-keyboard] > * > *")!.getBoundingClientRect();
+    return Math.abs(pane.bottom - button.bottom - gap) <= 1;
+  }, restingGap);
+  await page.setViewportSize({ width: 390, height: 424 });
+  await inSight();
+  // The output ends by turning mouse reporting on, which xterm marks once it has parsed all of it.
+  const mouseReporting = page.locator(".xterm.enable-mouse-events");
+  assert.equal(await mouseReporting.count(), 0);
+  await emit(page, path === "/terminals/one"
+    ? { type: "pane.output", operatorTerminalId: "one", epoch: 1, sequence: 2, full: false, epochReason: "resubscribe",
+      geometry: { width: 80, height: 24 }, data: Buffer.from("\r\n".repeat(30) + "later-line\u001b[?1000h").toString("base64") }
+    : { type: "pane.output", paneId: shownPane, epoch: 1, sequence: 1, full: false, epochReason: "resubscribe",
+      geometry: shownGeometry, data: Buffer.from("\r\n".repeat(30) + "later-line\u001b[?1000h").toString("base64") });
+  await mouseReporting.waitFor();
+  // A keyboard that changes height runs the hold again, which must leave a reader where they are.
+  await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
+  assert.equal(await boxTop(), 0, `${path}: the box moved under a reader`);
+  await back.tap();
+  await back.waitFor({ state: "detached" });
+  await page.waitForFunction(() => {
+    const line = [...document.querySelectorAll(".xterm-rows > div")].findLast((row) => row.textContent?.includes("later-line"))
+      ?.getBoundingClientRect();
+    const box = document.querySelector("[data-soft-keyboard] > *")?.getBoundingClientRect();
+    return line !== undefined && box !== undefined && line.bottom <= box.bottom + 1 && line.top >= box.top - 1;
+  });
+  // Towards live with the screen at its foot, the held box takes the whole swipe.
+  await page.getByLabel("Terminal output").evaluate((screen) => { screen.scrollTop = screen.scrollHeight; });
+  await page.locator("[data-soft-keyboard] > *").first().evaluate((box) => { box.scrollTop = 0; });
+  const atLive = await reads();
+  await swipe(page, -100);
+  await page.waitForFunction(() => (document.querySelector("[data-soft-keyboard] > *")?.scrollTop ?? 0) > 0);
+  assert.equal(await reads(), atLive, `${path}: a swipe towards live reads nothing`);
+  await page.close();
+}
+
+void test("a finger swipe down a terminal reads older output once on both pages, and a tap reads none", async () => {
+  await assertSwipeReadsOlderRows("/terminals/one");
+  await assertSwipeReadsOlderRows("/agents/session-invoice-retry");
 });
 
 void test("the kill dialog names no terminal while the only other terminal is still opening", async () => {
