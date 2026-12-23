@@ -30,7 +30,6 @@ function MachineStarts({ nodeId, request }: { nodeId: string; request: StuckStar
     setBusy(true);
     setError(undefined);
     setPreview(undefined);
-    if (command.type === "agent.spawn.stuck.list") setStarts(undefined);
     try {
       const reply = await request(command);
       if (command.type === "agent.spawn.stuck.list" && reply.type === "agent.spawn.stuck.listed") {

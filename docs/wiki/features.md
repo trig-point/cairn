@@ -173,10 +173,10 @@ including `--template` for saved spawn templates.
 - When a start fails, **Retry start** tries again and **Edit request** goes back to the form.
 
 The home page has a collapsed **Stuck starts** section. **Check starts** lists starts that never
-finished on each machine, with **Check pane**, **Release** and **Cancel** for each. A start that
-still holds the machine's launch slot reads `Launch slot is still held` and has no buttons. From a
-terminal, `cairn lane starts list --machine <node>` lists them and
-`cairn lane starts clear <attempt-id> --machine <node>` clears one.
+finished on each machine, with **Check pane**, **Release** and **Cancel** for each. If a released
+start still holds the machine's launch slot, its row reads `Launch slot is still held` and has no
+buttons until the slot can be freed. From a terminal, `cairn lane starts list --machine <node>`
+lists them and `cairn lane starts clear <attempt-id> --machine <node>` clears one.
 
 ## Corpus and agent documents
 

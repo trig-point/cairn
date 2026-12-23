@@ -18,7 +18,7 @@ let browser: Browser;
 before(async () => { browser = await chromium.launch({ headless: true }); }, { timeout: WEB_TEST_HANG_CEILING_MS });
 after(async () => { await browser.close(); });
 
-/** The fake plane holds one stuck start; a release that keeps the slot lists it as held on the next list only. */
+/** The fake plane holds one stuck start; after a release that keeps the slot it lists it as held, fails once, then has freed it. */
 async function mountPanel(releaseKeepsSlot: boolean): Promise<{ page: Page; panel: Locator }> {
   const page = await browser.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
@@ -28,13 +28,14 @@ async function mountPanel(releaseKeepsSlot: boolean): Promise<{ page: Page; pane
     const harness = await import(`${harnessOrigin}/session-replacement-browser-harness.js`) as unknown as MountHarnessModule;
     const start = { startAttemptId: "attempt", name: "director" };
     let listed: (typeof start & { held?: boolean })[] = [start];
+    let heldLists = 0;
     const answer = (command: Parameters<StuckStartsClient>[0]): Awaited<ReturnType<StuckStartsClient>> => {
       const reply = { requestId: "request", nodeId: command.nodeId };
       if (command.type === "agent.spawn.stuck.list") {
-        const starts = listed;
-        // By the list after this one, the plane has freed the held slot.
-        listed = listed.filter(({ held }) => held !== true);
-        return { ...reply, type: "agent.spawn.stuck.listed", starts };
+        if (listed[0]?.held === true) heldLists += 1;
+        if (heldLists === 2) throw new Error("Start list unavailable");
+        if (heldLists > 2) listed = [];
+        return { ...reply, type: "agent.spawn.stuck.listed", starts: listed };
       }
       const result = { ...reply, type: "agent.spawn.release.result" as const, startAttemptId: command.startAttemptId };
       if (!command.confirmed) return { ...result, outcome: "confirm", confirmationToken: "token", message: "Release this start?" };
@@ -44,7 +45,7 @@ async function mountPanel(releaseKeepsSlot: boolean): Promise<{ page: Page; pane
     const container = document.createElement("div");
     document.body.append(container);
     harness.act(() => harness.createRoot(container).render(harness.createPageStory("/", "allLive", {
-      stuckStarts: (command) => Promise.resolve(answer(command)),
+      stuckStarts: (command) => new Promise((resolve) => { resolve(answer(command)); }),
     })));
   }, { harnessOrigin: sharedWebTestServerUrl(), releaseKeepsSlot, message: HELD });
   await page.getByText("Stuck starts", { exact: true }).first().click();
@@ -72,6 +73,11 @@ void test("a release that keeps the slot held leaves the row marked until the pl
 
   await panel.getByRole("button", { name: "Refresh" }).click();
   await replied(panel);
+  assert.equal(await row.getByText(HELD).count(), 1);
+
+  await panel.getByRole("button", { name: "Refresh" }).click();
+  await replied(panel);
+  assert.equal(await panel.getByRole("alert").textContent(), "Start list unavailable");
   assert.equal(await row.getByText(HELD).count(), 1);
 
   await panel.getByRole("button", { name: "Refresh" }).click();
