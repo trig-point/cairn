@@ -974,3 +974,19 @@ void test("CAI-5428: naming an orchestrator leaves the item version, null clears
   assert.equal(store.item(id)?.orchestratorName, undefined);
   store.close();
 });
+
+void test("a store of the version before says nothing about who made its changes, and a recorded name change is kept after a clear and a reopen", (context) => {
+  const path = versionOneCopy(context, MIGRATIONS.length);
+  const raw = new DatabaseSync(path);
+  raw.exec("UPDATE tracked_items SET orchestrator_name = 'providers-orch' WHERE item_id = 'item-1'");
+  raw.close();
+  let store = openStore(path);
+  const recorded = () => store.listItems().map(({ orchestratorName, addedBy, orchestratorSetBy }) => [orchestratorName, addedBy, orchestratorSetBy]);
+  assert.deepEqual(recorded(), [["providers-orch", undefined, undefined], [undefined, undefined, undefined]]);
+  const setBy = { kind: "director", ref: { kind: "cairn", node: "member-a", value: "director" }, name: "two\nlines" } as const;
+  assert.deepEqual(store.setOrchestratorName("item-1", null, setBy), { kind: "saved" });
+  store.close();
+  store = openStore(path);
+  assert.deepEqual(recorded(), [[undefined, undefined, { ...setBy, name: null }], [undefined, undefined, undefined]], "a name the page could not show is stored as none");
+  store.close();
+});

@@ -20,6 +20,8 @@ export interface ProjectViewProps {
   readonly mapUnavailable?: string | null;
   /** The task panel both views open, kept above the tabs so a task opens from either. */
   readonly taskPanel?: ReactNode;
+  /** Who added the project and set its orchestrator. */
+  readonly record?: string;
   /** Sections shown as not set up instead of empty. */
   readonly notSetUp?: ReadonlySet<TrackedWorkSection>;
   /** The selected project's owners without access, failed reads and notes, under the header's meta lines. */
@@ -56,7 +58,7 @@ function NoteList({ title, lines, collapsible = false }: {
 export const shownView = (chosen: View, mapUnavailable: string | null): View => (mapUnavailable === null ? chosen : "issues");
 
 /** The selected project: its name, status, orchestrator and lanes, and the Issues and Map switch. */
-export function ProjectView({ entry, orchestrators, issues, map, mapUnavailable = "No keel", taskPanel, notSetUp = new Set(), notes = NO_NOTES }: ProjectViewProps): React.JSX.Element {
+export function ProjectView({ entry, orchestrators, issues, map, mapUnavailable = "No keel", taskPanel, record, notSetUp = new Set(), notes = NO_NOTES }: ProjectViewProps): React.JSX.Element {
   const name = projectName(entry);
   const waiting = TRACKED_WORK_SECTIONS.filter((section) => section !== "lanes" && notSetUp.has(section));
   const [chosen, setChosen] = useState<View>("issues");
@@ -74,6 +76,7 @@ export function ProjectView({ entry, orchestrators, issues, map, mapUnavailable 
         <div className="tracked-work-project__meta">
           {orchestrators === undefined ? orchestratorText(entry) : <OrchestratorPicker key={entry.itemId} entry={entry} choice={orchestrators} />} · {lanesText(entry.lanes, !notSetUp.has("lanes"))}
         </div>
+        {record === undefined ? null : <p className="tracked-work-project__meta">{record}</p>}
         {waiting.length === 0 ? null : (
           <p className="tracked-work-project__meta" data-not-set-up>
             Not set up: {waiting.map((section) => SECTION_LABELS[section]).join(", ")}
