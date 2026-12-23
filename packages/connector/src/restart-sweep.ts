@@ -6,7 +6,7 @@ import type { ListedPane } from "@cairn/herdr-client";
 import type { AgentIdentityRecord, AgentIdentityStoreRead, IdentityDecision } from "./agent-identities.ts";
 import { listedTuple } from "./agent-identity-binder.ts";
 import { foregroundShellVerdict } from "./environment-probe.ts";
-import { harnessArgv } from "./launch-readback.ts";
+import { argvNamesSession } from "./launch-readback.ts";
 import { LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
 import type { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
 import { windowsShellState } from "./process-capture.ts";
@@ -243,20 +243,22 @@ export class RestartSweep {
     if (attempt?.phase === "starting") return entry("restarting", pane?.paneId);
     // A refused one is looked at too: a person may have resumed it by hand.
     if ((attempt?.phase === "started" || attempt?.phase === "refused") && pane !== undefined) {
-      if (!await this.isBack(record, pane, lists)) {
-        return entry(attempt.phase === "refused" ? attempt.reason : "started but not seen", pane.paneId);
-      }
-      if (epoch === this.epoch) this.attempts.set(cairnAgentId, { terminalId: pane.terminalId, phase: "back" });
+      const back = await this.isBack(record, pane, lists);
+      if (epoch !== this.epoch) return undefined;
+      if (!back) return entry(attempt.phase === "refused" ? attempt.reason : "started but not seen", pane.paneId);
+      this.attempts.set(cairnAgentId, { terminalId: pane.terminalId, phase: "back" });
       return undefined;
     }
     // The list can put the old session on an agent that never resumed it, which the binder then follows.
     const bound = lists.panes.find((candidate) => candidate.terminalId === record.lastBoundTerminalId);
     if (bound !== undefined) {
-      if (await this.isBack(record, bound, lists)) return undefined;
+      const back = await this.isBack(record, bound, lists);
+      if (epoch !== this.epoch || back) return undefined;
       const occupied = lists.agents.some((agent) => agent.terminal_id === bound.terminalId);
       return entry(occupied ? "another session" : this.current.get(cairnAgentId)!.reason, bound.paneId);
     }
     const assessed = await this.assess(record, records, lists);
+    if (epoch !== this.epoch) return undefined;
     if (assessed.kind === "reason") return entry(assessed.reason, assessed.paneId);
     return await this.startWhenEmpty(record, assessed.pane, attempt, epoch);
   }
@@ -293,9 +295,7 @@ export class RestartSweep {
   private async isBack(record: AgentIdentityRecord, pane: ListedPane, lists: RestartLists): Promise<boolean> {
     if (!lists.agents.some((agent) => agent.terminal_id === pane.terminalId)) return false;
     try {
-      const argv = harnessArgv(await this.options.processInfo(pane.paneId)) ?? [];
-      const flag = argv.indexOf("--resume");
-      return flag >= 0 && argv[flag + 1] === record.tuple.value;
+      return argvNamesSession("claude", await this.options.processInfo(pane.paneId), record.tuple.value);
     } catch (error) {
       this.logOnce(`restart sweep: pane ${pane.paneId}: processes unread`, error);
       return false;
@@ -317,7 +317,8 @@ export class RestartSweep {
     if (record.agentKind !== "claude") return reason("not supported yet");
     const held = heldElsewhere(record, records, pane, lists);
     if (held !== undefined) return reason(held);
-    if (record.attached?.tried === pane.terminalId) return reason("started but not seen");
+    // The record's own launch terminal means someone started it here; a refused start puts the old one back.
+    if (record.attached?.tried === pane.terminalId || record.launchTerminalId === pane.terminalId) return reason("started but not seen");
     if (!await this.options.folderExists(record.attached!.cwd)) return reason("folder gone");
     // A pane fact that did not read is left out of the list, which says nothing either way.
     if (pane.cwd === undefined) return reason("waiting");
@@ -358,8 +359,11 @@ export class RestartSweep {
         this.options.log(`restart sweep: pane ${paneId}: the attempt could not be recorded`);
         next = this.pause(cairnAgentId, terminalId);
       } else {
-        // A connection that changed during the write leaves a mark for a terminal that is gone.
-        if (epoch !== this.epoch) return;
+        // Nothing is typed after a changed connection, and the terminal may live on, so the mark is taken back.
+        if (epoch !== this.epoch) {
+          await this.markTried(cairnAgentId, undefined, terminalId);
+          return;
+        }
         await this.options.resume({ type: "session.resume", kind: "claude", name: record.lastName!, paneId, terminalId,
           cwd: record.attached!.cwd, sessionId: record.tuple.value });
         next = { terminalId, phase: "started" };

@@ -11,6 +11,7 @@ import { HerdrDaemonClientError, HerdrDaemonResponseError, type DaemonRequestOpt
 
 import {
   deleteAgentIdentity,
+  rewriteIdentityHints,
   readAgentIdentities,
   recordAgentIdentity,
   relaunchAgentIdentity,
@@ -29,6 +30,7 @@ import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
 import { LocalResumeRefusal, requestLocalResume } from "../src/local-resume.ts";
+import { RestartSweep } from "../src/restart-sweep.ts";
 import { deriveLaneStartKey } from "../src/local-socket.ts";
 import { launchArgsWith } from "../src/model-gateway/index.ts";
 import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.ts";
@@ -1939,4 +1941,63 @@ void test("a resume in a pane with no saved settings starts as before and says n
     assert.equal(await resumeInPane(harness), "launch-settings-unavailable", `${record}: ${harness.diagnostics.join("\n")}`);
     assert.equal(harness.daemon.starts.length, 1, record);
   }
+});
+
+void test("a local resume Herdr refused without effect counts as unwritten and puts the recorded launch back", async (context) => {
+  for (const [daemonCode, code] of [
+    ["agent_pane_busy", "busy"], ["agent_name_taken", "name-taken"], ["invalid_agent_name", "invalid-name"],
+    ["unsupported_agent_kind", "daemon-refused"], ["invalid_agent_argument", "daemon-refused"], ["invalid_agent_timeout", "daemon-refused"],
+  ] as const) {
+    const harness = await world(context, { ownLogins: true, trustWorkspace: true });
+    harness.daemon.cwd = harness.directory;
+    await recordAgentIdentity(harness.path, keptIdentity("claude", previousPane), []);
+    const before = await harness.records();
+    harness.daemon.runStart = () => Promise.reject(new HerdrDaemonResponseError(daemonCode, "refused"));
+    await assert.rejects(harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION }, 0),
+      (error: unknown) => {
+        assert.ok(error instanceof LocalResumeRefusal, daemonCode);
+        assert.deepEqual([error.code, error.unwritten], [code, true], daemonCode);
+        return true;
+      });
+    assert.deepEqual(await harness.records(), before, daemonCode);
+  }
+});
+
+void test("a restart start refused as busy once is made again and succeeds", async (context) => {
+  const harness = await world(context, { ownLogins: true, trustWorkspace: true });
+    harness.daemon.cwd = harness.directory;
+  await recordAgentIdentity(harness.path, {
+    ...keptIdentity("claude", previousPane), lastBoundTerminalId: "term-gone", lastBoundPaneId: "w1:p1",
+    lastName: "resume-claude", launchSettings: { permissionMode: "default" }, attached: { cwd: harness.directory },
+  }, []);
+  let writes = Promise.resolve();
+  let now = 0;
+  let asked = 0;
+  harness.daemon.runStart = () => ++asked === 1
+    ? Promise.reject(new HerdrDaemonResponseError("agent_pane_busy", "busy")) : Promise.resolve();
+  const sweep = new RestartSweep({
+    gate: { generationChanged: () => undefined, verify: () => Promise.resolve(undefined) },
+    herdrSession: "default",
+    read: async () => await readAgentIdentities(harness.path),
+    write: (decision) => { writes = writes.then(async () => { await rewriteIdentityHints(harness.path, [decision]); }); },
+    idle: async () => await writes,
+    ready: () => true,
+    resume: async (target) => await harness.resume(target, 0),
+    processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 10, foreground_processes: [{ pid: 10, name: "zsh" }] }),
+    processTable: () => assert.fail("not Windows"),
+    checkProfile: () => Promise.resolve(),
+    folderExists: () => Promise.resolve(true),
+    allowBypass: false,
+    platform: "darwin",
+    now: () => now,
+    log: () => undefined,
+  });
+  const lists = { generation: 1, panes: [{ paneId: "w1:p1", terminalId: "term-w1:p1", cwd: harness.directory }], agents: [] };
+  for (const at of [0, 2_000]) {
+    now = at;
+    sweep.listed(lists);
+    await sweep.settled();
+  }
+  assert.equal(asked, 2);
+  assert.equal(harness.daemon.starts.length, 1);
 });

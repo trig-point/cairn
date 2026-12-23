@@ -329,6 +329,12 @@ function legacyArgv(kind: LegacyKind, argv: readonly string[], start: number, se
   return session === sessionId ? { selected, permissionMode } : undefined;
 }
 
+/** Whether the harness was launched on this session, in any spelling of its session flag. */
+export function argvNamesSession(kind: LegacyKind, processInfo: unknown, sessionId: string): boolean {
+  const argv = harnessArgv(processInfo);
+  return argv !== undefined && legacyArgv(kind, argv, harnessArgsStart(argv), sessionId) !== undefined;
+}
+
 export function readLegacyLaunchSettings(kind: LegacyKind, processInfo: unknown, target: { paneId: string; sessionId: string }): SavedLaunchSettings | undefined {
   if (typeof processInfo !== "object" || processInfo === null || !("pane_id" in processInfo) || processInfo.pane_id !== target.paneId) return undefined;
   const argv = harnessArgv(processInfo);

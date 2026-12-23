@@ -769,6 +769,8 @@ type LocalResumeAttempt = {
   permissionNotice?: "permission-defaulted" | "bypass-denied";
   reply: (result: ConnectorActionReplyFrame) => void;
   settledUnwritten?: Promise<boolean>;
+  /** Herdr refused the typed start without effect, so nothing of it is in the pane. */
+  startRefused?: true;
   /** The write of this launch into the saved record failed. */
   identityWriteFailed?: true;
   /** Undoing that write failed, so the saved record may still name this launch. */
@@ -1206,7 +1208,7 @@ export class ActionExecutor {
     this.armDeadline(entry);
     const running = this.run(entry);
     const local = this.localResumes.get(request.requestId);
-    if (local !== undefined) local.settledUnwritten = running.then(() => !entry.sent
+    if (local !== undefined) local.settledUnwritten = running.then(() => (!entry.sent || local.startRefused === true)
       && local.identityWriteFailed !== true && local.identityRestoreFailed !== true);
   }
 
@@ -5318,7 +5320,11 @@ export class ActionExecutor {
   private async restoreRefusedLaunch(entry: PendingAction, launch: LaunchProgress, identity: LaunchIdentity,
     undoable: boolean, mayHaveStarted: boolean): Promise<void> {
     // A pinned or resumed start that had no effect puts back what it wrote.
-    if (undoable && !mayHaveStarted) launch.written = false;
+    if (undoable && !mayHaveStarted) {
+      const local = this.localResumes.get(entry.request.requestId);
+      if (local !== undefined && launch.written) local.startRefused = true;
+      launch.written = false;
+    }
     if (!launch.written) await this.restoreUnwrittenStart(entry, identity);
   }
 
