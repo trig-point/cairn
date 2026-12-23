@@ -11,13 +11,17 @@ import type { RawAgentSnapshot } from "../src/feed/types.ts";
 import { operatorAskDisposition } from "../src/operator-asks.ts";
 import { StartupAsks } from "../src/router/startup-asks.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
-import { agentList, paneClosed, rawAgent, ScriptedFeedSource } from "./feed-question-harness.mts";
+import { agentList, CLAUDE_APPROVAL_SCREEN, paneClosed, rawAgent, RecordingQuestionObserver, ScriptedFeedSource, ScriptedPaneReader } from "./feed-question-harness.mts";
 import { SteppedClock } from "./spawn-stages-harness.mts";
 
 const orchestrator = rawAgent("orch", { role: "orchestrator" });
 const stuck = (overrides: Partial<RawAgentSnapshot> = {}): RawAgentSnapshot => rawAgent("lane", {
   agent_session: undefined, agent_status: "blocked", role: "lane", parent_node: "parent", parent_name: "agent-orch",
   cairn_agent_id: "0f8b0b52-9a9e-4f0e-9d0a-0b5a4c6f7d11", cairn_agent_id_status: "bound", ...overrides,
+});
+/** A row with a session that reads as a question, as Claude's trust screen does. */
+const asking = (overrides: Partial<RawAgentSnapshot> = {}): RawAgentSnapshot => stuck({
+  agent_session: rawAgent("lane").agent_session, ...overrides,
 });
 const SECRET = "sk-test-not-a-real-key";
 const OPERATOR = { operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Number.MAX_SAFE_INTEGER } };
@@ -28,7 +32,11 @@ async function world(context: TestContext, { screen = TRUST_SCREEN }: { screen?:
   function connect() {
     const lanes = new ScriptedFeedSource("lanes");
     const parents = new ScriptedFeedSource("parent");
-    const feed = new FeedConsumer([lanes, parents], { heartbeatSilenceMs: 3_600_000 });
+    // The feed reads a blocked pane itself; that read is what makes a row say "question".
+    const reader = new ScriptedPaneReader();
+    reader.screens.set("pane-lane", CLAUDE_APPROVAL_SCREEN);
+    const feed = new FeedConsumer([lanes, parents], { heartbeatSilenceMs: 3_600_000,
+      question: { observer: new RecordingQuestionObserver(), reader, paneReadLines: 80 } });
     lanes.open(1);
     parents.open(1);
     parents.emit(agentList([orchestrator]));
@@ -39,9 +47,10 @@ async function world(context: TestContext, { screen = TRUST_SCREEN }: { screen?:
   const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true);
   const errors: string[] = [];
   let reads = 0;
+  let shown = screen;
   const start = (): StartupAsks => new StartupAsks({
     feed, asks, timer: clock.timer, onError: error => errors.push(error.message),
-    readScreen: () => { reads += 1; return screen instanceof Error ? Promise.reject(screen) : Promise.resolve(screen); },
+    readScreen: () => { reads += 1; return shown instanceof Error ? Promise.reject(shown) : Promise.resolve(shown); },
     owner: nodeId => `owner-${nodeId}`, crew: () => "build", directorNode: () => undefined, inFleet: () => true,
   });
   let watcher = start();
@@ -59,6 +68,7 @@ async function world(context: TestContext, { screen = TRUST_SCREEN }: { screen?:
   };
   return {
     directory, lanes: () => lanes, clock, asks, errors, request, detail, reads: () => reads,
+    show: (next: string | Error) => { shown = next; },
     list: (agent: RawAgentSnapshot | undefined) => lanes.emit(agentList(agent === undefined ? [] : [agent])),
     restartSidecar: () => { watcher.close(); feed.close(); ({ lanes, feed } = connect()); watcher = start(); },
     removeMachine: (nodeId: string) => watcher.removeMachine(nodeId),
@@ -92,7 +102,7 @@ void test("an agent still stuck after 120 seconds raises one ask that names the 
 
 void test("an agent that is ready in time, or that Cairn did not start, raises no ask", async context => {
   for (const [name, agent] of [
-    ["a session", rawAgent("lane", { cairn_agent_id: "0f8b0b52-9a9e-4f0e-9d0a-0b5a4c6f7d11", cairn_agent_id_status: "bound", agent_status: "idle" })],
+    ["a session", rawAgent("lane", { cairn_agent_id: "0f8b0b52-9a9e-4f0e-9d0a-0b5a4c6f7d11", cairn_agent_id_status: "bound", agent_status: "working" })],
     ["ready without a session", stuck({ agent_status: "idle", interactive_ready: true })],
     ["no Cairn agent ID", stuck({ cairn_agent_id: undefined, cairn_agent_id_status: undefined })],
     ["a setup check", stuck({ name: `setup-check-${"0".repeat(20)}` })],
@@ -117,6 +127,79 @@ void test("the ask words a shell prompt, an unknown screen and a failed read", a
     await live.pass(120_000);
     assert.equal((await live.detail(live.open()[0]!.id)).body, words);
   }
+});
+
+void test("a trust screen on a row that reads as a question raises one ask, closed once it waits", async context => {
+  const live = await world(context);
+  live.list(asking());
+  await live.pass(0);
+  await live.pass(119_999);
+  assert.equal(live.open().length, 0);
+  await live.pass(1);
+  live.list(asking());
+  await live.pass(600_000);
+  const [ask, ...others] = live.open();
+  assert.equal(others.length, 0);
+  assert.equal((await live.detail(ask!.id)).body, "Asking to trust its folder");
+  live.list(asking({ agent_status: "working" }));
+  assert.equal((await live.detail(ask!.id)).status, "withdrawn");
+});
+
+void test("an ordinary question on a row never seen working raises none, after one read", async context => {
+  const live = await world(context, { screen: "Which database should I use?\n\u276f 1. Postgres\n  2. SQLite" });
+  live.list(asking());
+  await live.pass(0);
+  await live.pass(120_000);
+  live.list(asking());
+  await live.pass(600_000);
+  live.list(asking());
+  await live.pass(0);
+  assert.equal(live.reads(), 1);
+  assert.equal(live.open().length, 0);
+});
+
+void test("a row that worked before is never read, whatever its screen shows", async context => {
+  const live = await world(context);
+  live.list(asking({ agent_status: "working" }));
+  live.list(asking());
+  await live.pass(0);
+  await live.pass(600_000);
+  live.list(asking());
+  await live.pass(0);
+  assert.equal(live.reads(), 0);
+  assert.equal(live.open().length, 0);
+});
+
+void test("a failed read of a question's screen waits for a later list, then raises on a match", async context => {
+  const live = await world(context, { screen: new Error("pane-read-unavailable") });
+  live.list(asking());
+  await live.pass(0);
+  await live.pass(120_000);
+  // A changed row before the pause is over, which must not read the screen again.
+  live.list(asking({ name: "agent-renamed" }));
+  await live.pass(0);
+  assert.equal(live.reads(), 1);
+  assert.equal(live.open().length, 0);
+  live.show(TRUST_SCREEN);
+  await live.pass(30_000);
+  assert.equal(live.reads(), 1);
+  live.list(asking());
+  await live.pass(0);
+  assert.equal(live.open().length, 1);
+});
+
+void test("reads of a screen that keeps failing end after five", async context => {
+  const live = await world(context, { screen: new Error("pane-read-unavailable") });
+  live.list(asking());
+  await live.pass(0);
+  await live.pass(120_000);
+  for (let list = 0; list < 8; list += 1) {
+    await live.pass(600_000);
+    live.list(asking());
+    await live.pass(0);
+  }
+  assert.equal(live.reads(), 5);
+  assert.equal(live.open().length, 0);
 });
 
 void test("an empty prompt on the screen raises no ask, even below a start-up screen's words", async context => {

@@ -8,6 +8,7 @@ import { startupClassifiers } from "../spawn-relay.ts";
 
 const RETRY_MS = 30_000;
 const SCREEN_LINES = 80;
+const SCREEN_READS = 5;
 
 const NOT_READY = "Not ready after 2 minutes";
 
@@ -27,7 +28,10 @@ const SCREEN_WORDS: ReadonlyMap<string, string> = new Map([
 
 type State = AttributedAgentStateMessage["message"];
 
-type Row = { nodeId: string; message: State; cancel: (() => void) | undefined; due: boolean; raising: boolean; lost: boolean };
+type Row = { nodeId: string; message: State; cancel: (() => void) | undefined; due: boolean; raising: boolean; lost: boolean;
+  /** For a row asking a question: the screen needs no further read. */ settled: boolean;
+  failedReads: number; retry: boolean };
+type Screen = Readonly<{ kind: "known"; words: string } | { kind: "unknown" | "ready" | "unread" }>;
 
 type Options = Readonly<{
   feed: Pick<FeedConsumer, "subscribe" | "onRosterComplete" | "getRoster" | "absenceProvenFor">;
@@ -49,11 +53,20 @@ type Options = Readonly<{
 
 const key = (nodeId: string, occurrenceId: string): string => `${nodeId}\0${occurrenceId}`;
 
-/** A start Cairn made, setup checks aside, whose row the card would call stuck once it is old enough. */
-const slowStart = (message: State): boolean => message.state === "starting" && typeof message.cairnAgentId === "string"
-  && !isSetupCheckAgentName(message.agentName ?? message.name)
+/** A start Cairn made, setup checks aside. */
+const cairnStart = (message: State): boolean => typeof message.cairnAgentId === "string"
+  && !isSetupCheckAgentName(message.agentName ?? message.name);
+
+/** A row the card and the rail would call stuck once it is old enough. */
+const slowStart = (message: State): boolean => message.state === "starting" && cairnStart(message)
   && isStartingAgentStuck({ liveness: "starting", inputReady: message.inputReady, hasWorked: message.hasWorked,
     startingSeconds: startingStuckThresholdSeconds });
+
+// Claude's trust screen reads as a question with a session, so the screen has to say which it is.
+const askingAtStart = (message: State): boolean => message.state === "question" && cairnStart(message)
+  && message.inputReady !== true && message.hasWorked !== true;
+
+const launchKey = (nodeId: string, { agentId, cairnAgentId }: State): string => `${nodeId}\0${agentId}\0${cairnAgentId ?? ""}`;
 
 const ready = (message: State): boolean => message.inputReady === true
   || (message.sessionId != null && (message.state === "running" || message.state === "waiting"));
@@ -63,14 +76,16 @@ export const startupAsksFor = (fleet: boolean, options: Options): StartupAsks | 
   fleet ? new StartupAsks(options) : undefined;
 
 /**
- * One operator ask for each agent that stays stuck while starting, and its withdrawal once the agent
- * is ready or gone. Only the 120-second clocks live here; open asks are matched by their stored row.
+ * One operator ask for each agent that stays stuck while starting or at a start-up screen, and its
+ * withdrawal once the agent is ready or gone. Only the 120-second clocks live here; open asks are matched by their stored row.
  */
 export class StartupAsks {
   private readonly rows = new Map<string, Row>();
   private readonly timer: FenceReadinessTimer;
   private readonly subscriptions: readonly (() => void)[];
   private closed = false;
+  /** Starts seen working or waiting: a later question of theirs is never a start-up screen. */
+  private readonly worked = new Set<string>();
   /** Asks from before a restart or a feed gap, not yet matched to a row again. */
   private readonly unmatched: Set<string>;
 
@@ -111,6 +126,9 @@ export class StartupAsks {
       this.endWhere(ask => ask.nodeId === nodeId && ask.occurrenceId === message.occurrenceId);
       return;
     }
+    if (message.state === "running" || message.state === "waiting" || message.hasWorked === true) {
+      this.worked.add(launchKey(nodeId, message));
+    }
     this.adopt(nodeId, message);
     const { agentId, occurrenceId, cairnAgentId } = message;
     this.endWhere(ask => ask.nodeId === nodeId && ask.agentId === agentId
@@ -126,8 +144,8 @@ export class StartupAsks {
       if (known.due) void this.raise(known);
       return;
     }
-    if (!slowStart(message) || this.askFor(nodeId, message) !== undefined) return;
-    const row: Row = { nodeId, message, cancel: undefined, due: false, raising: false, lost: false };
+    if (!this.stuck(nodeId, message) || this.askFor(nodeId, message) !== undefined) return;
+    const row: Row = { nodeId, message, cancel: undefined, due: false, raising: false, lost: false, settled: false, failedReads: 0, retry: false };
     this.rows.set(rowKey, row);
     this.arm(row, startingStuckThresholdSeconds * 1_000);
   }
@@ -158,6 +176,10 @@ export class StartupAsks {
     row.cancel = this.timer(() => { void this.raise(row); }, delay);
   }
 
+  private stuck(nodeId: string, message: State): boolean {
+    return slowStart(message) || askingAtStart(message) && !this.worked.has(launchKey(nodeId, message));
+  }
+
   private askFor(nodeId: string, { agentId, occurrenceId }: State): StartupAsk | undefined {
     return this.options.asks.openStartupAsks()
       .find(ask => ask.nodeId === nodeId && ask.agentId === agentId && ask.occurrenceId === occurrenceId);
@@ -173,13 +195,20 @@ export class StartupAsks {
     row.due = true;
     if (row.raising) return;
     // Unlisted means the feed is down or the agent left; the next word about it decides.
-    if (!this.listed(row) || !slowStart(row.message)) return;
+    if (!this.listed(row) || !this.stuck(row.nodeId, row.message)) return;
+    if (row.message.state === "question" && row.settled) return;
     row.raising = true;
-    const screen = await this.screenWords(row);
+    const screen = await this.readStartupScreen(row);
     row.raising = false;
-    if (this.closed || this.rows.get(rowKey()) !== row || !this.listed(row) || !slowStart(row.message)) return;
+    if (this.closed || this.rows.get(rowKey()) !== row || !this.listed(row) || !this.stuck(row.nodeId, row.message)) return;
+    const asking = row.message.state === "question";
+    if (asking && screen.kind !== "known") {
+      this.leaveQuestion(row, screen.kind === "unread");
+      return;
+    }
     // At an empty prompt the agent is ready, whatever older words are above it. Its next state starts a new clock.
-    const refusal = screen === undefined ? undefined : this.post(row, screen);
+    const refusal = screen.kind === "ready" ? undefined : this.post(row,
+      screen.kind === "known" ? screen.words : screen.kind === "unread" ? "Screen not read" : NOT_READY);
     if (refusal === undefined) {
       row.cancel?.();
       this.rows.delete(rowKey());
@@ -189,15 +218,27 @@ export class StartupAsks {
     this.arm(row, RETRY_MS);
   }
 
-  private async screenWords(row: Row): Promise<string | undefined> {
+  /** Without a matched screen nothing is raised. A failed read is tried again with a later complete list. */
+  private leaveQuestion(row: Row, unread: boolean): void {
+    row.due = false;
+    row.failedReads += 1;
+    if (!unread || row.failedReads >= SCREEN_READS) {
+      row.settled = true;
+      return;
+    }
+    row.cancel = this.timer(() => { row.retry = true; }, RETRY_MS * 2 ** (row.failedReads - 1));
+  }
+
+  private async readStartupScreen(row: Row): Promise<Screen> {
     try {
       const text = await this.options.readScreen(row.nodeId, row.message.paneId, SCREEN_LINES);
-      if (readComposer(text) === "ready") return undefined;
+      if (readComposer(text) === "ready") return { kind: "ready" };
       const code = startupClassifiers.find(classifier => classifier.matches(text))?.code;
-      return (code === undefined ? undefined : SCREEN_WORDS.get(code)) ?? NOT_READY;
+      const words = code === undefined ? undefined : SCREEN_WORDS.get(code);
+      return words === undefined ? { kind: "unknown" } : { kind: "known", words };
     } catch (error: unknown) {
       this.options.onError(new Error("Start-up screen not read", { cause: error }));
-      return "Screen not read";
+      return { kind: "unread" };
     }
   }
 
@@ -220,6 +261,11 @@ export class StartupAsks {
   }
 
   private rosterComplete(nodeId: string): void {
+    for (const row of this.rows.values()) {
+      if (row.nodeId !== nodeId || !row.retry) continue;
+      row.retry = false;
+      void this.raise(row);
+    }
     if (!this.options.feed.absenceProvenFor(nodeId)) return;
     const present = new Set(this.options.feed.getRoster({ completedOnly: true })
       .filter(entry => entry.nodeId === nodeId).map(entry => entry.message.occurrenceId));
