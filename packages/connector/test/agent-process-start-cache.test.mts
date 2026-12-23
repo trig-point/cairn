@@ -71,8 +71,8 @@ void test("a resubscribed feed uses only process readings from the new subscript
     onDiagnostic: assert.fail,
   });
   const launchUpdates: LaunchProcessUpdate[] = [];
-  const writer = new IdentityHintWriter<LaunchProcessUpdate>((updates) => {
-    launchUpdates.push(...updates);
+  const writer = new IdentityHintWriter((updates) => {
+    launchUpdates.push(...updates.filter((update) => "launchProcess" in update));
     return Promise.resolve();
   }, assert.fail);
   const sockets = fakeSockets();
@@ -87,8 +87,8 @@ void test("a resubscribed feed uses only process readings from the new subscript
     } },
     agentIdentities: {
       ...identities,
-      hintWriter: new IdentityHintWriter(() => Promise.resolve(), assert.fail),
-      processes: { reader, writer, rotations: new IdentityHintWriter(() => Promise.resolve(), assert.fail) },
+      hintWriter: writer,
+      processes: { reader, rotations: new IdentityHintWriter(() => Promise.resolve(), assert.fail) },
     },
   });
   const admit = () => {

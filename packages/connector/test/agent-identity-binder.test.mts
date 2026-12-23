@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { RawAgentSnapshot } from "@cairn/contract/fleet";
+import { CONNECTOR_PROTOCOL_VERSION, serializeFrame, type FeedEventListener, type RawAgentSnapshot } from "@cairn/contract/fleet";
 
 import {
   readAgentIdentities,
@@ -12,7 +12,12 @@ import {
   type AgentIdentityRecord,
 } from "../src/agent-identities.ts";
 import { label, sessionRotations, stamp, stampFeedEvent } from "../src/agent-identity-binder.ts";
+import { createAgentIdentities, IdentityHintWriter } from "../src/agent-identity-runtime.ts";
 import { mergeDispatchRoster } from "../src/dispatch-roster.ts";
+import { fakeSockets } from "./support/fake-socket.mts";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
+import { ManualTimer } from "./support/manual-timer.mts";
+import { shutdownFixture } from "./support/shutdown-fixture.mts";
 
 const CLAUDE_ID = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
 const CODEX_ID = "0d1c2b3a-4e5f-4061-a728-39404a5b6c7d";
@@ -388,3 +393,125 @@ void test("only the agent still in its verified launch carries that launch's rep
     assert.deepEqual(repositories(listed, records, readings), [expected], label);
   }
 });
+
+const OTHER_SESSION = "9a0f6c1e-2b3d-4c5e-8f70-1a2b3c4d5e6f";
+const UNFOLLOWED_SESSION = "5c4b3a29-1807-4f6e-9d8c-7b6a59483726";
+const FOLDER = "/work/repo";
+
+const running = (terminal = "term-1", pane = "w1:p1", session = CLAUDE_SESSION): RawAgentSnapshot =>
+  ({ ...agent(terminal, pane, "claude", session), cwd: FOLDER });
+const paneOf = (paneId = "w1:p1", terminalId = "term-1") => ({ paneId, terminalId });
+
+type Step =
+  | Readonly<{ list: readonly RawAgentSnapshot[]; panes?: readonly ReturnType<typeof paneOf>[] | null }>
+  | Readonly<{ wait: number }>
+  | Readonly<{ generation: number | undefined }>
+  | "drop-next-write" | "stop";
+
+const SEEN: Step = { list: [running()] };
+const GONE: Step = { list: [] };
+const goneFor = (milliseconds: number): readonly Step[] => [GONE, { wait: milliseconds }, GONE];
+
+type Row = Readonly<{
+  name: string;
+  steps: readonly Step[];
+  marks: readonly (string | undefined)[];
+  stored?: readonly Record<string, unknown>[];
+}>;
+
+const marked = { attached: { cwd: FOLDER }, lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" };
+
+const ROWS: readonly Row[] = [
+  { name: "a listed agent marks its record with its folder", steps: [SEEN], marks: [FOLDER] },
+  { name: "a stop shorter than 60 seconds keeps the mark, and a return starts the count again",
+    steps: [SEEN, ...goneFor(59_999), SEEN, ...goneFor(59_999)], marks: [FOLDER] },
+  { name: "60 seconds gone removes the mark", steps: [SEEN, ...goneFor(60_000)], marks: [undefined] },
+  { name: "a pane with a new terminal keeps the mark",
+    steps: [SEEN, { list: [], panes: [paneOf("w1:p1", "term-2")] }, { wait: 60_000 }, { list: [], panes: [paneOf("w1:p1", "term-2")] }],
+    marks: [FOLDER] },
+  { name: "a closed pane removes the mark only after 60 seconds",
+    steps: [SEEN, { list: [], panes: [] }, { wait: 59_999 }, { list: [], panes: [] }], marks: [FOLDER] },
+  { name: "a pane closed for 60 seconds removes the mark",
+    steps: [SEEN, { list: [], panes: [] }, { wait: 60_000 }, { list: [], panes: [] }], marks: [undefined] },
+  { name: "another record bound on the pane takes the mark at once",
+    steps: [SEEN, { list: [running("term-1", "w1:p1", OTHER_SESSION)] }], marks: [undefined, FOLDER] },
+  { name: "an unproven record on the pane takes no mark away",
+    steps: [SEEN, { list: [running("term-1", "w1:p1", OTHER_SESSION), running("term-9", "w9:p1", OTHER_SESSION)],
+      panes: [paneOf(), paneOf("w9:p1", "term-9")] }], marks: [FOLDER, undefined] },
+  { name: "a new session the record did not follow keeps the mark",
+    steps: [SEEN, { list: [running("term-1", "w1:p1", UNFOLLOWED_SESSION)] }, { wait: 60_000 }, { list: [running("term-1", "w1:p1", UNFOLLOWED_SESSION)] }],
+    marks: [FOLDER] },
+  { name: "a list without a whole pane list removes nothing",
+    steps: [SEEN, { list: [], panes: null }, { wait: 60_000 }, { list: [], panes: null }], marks: [FOLDER] },
+  { name: "a feed gap removes nothing and starts the count again",
+    steps: [SEEN, GONE, { generation: undefined }, { wait: 60_000 }, { generation: 1 }, GONE], marks: [FOLDER] },
+  { name: "a new Herdr instance takes no count from the old one",
+    steps: [SEEN, GONE, { wait: 60_000 }, { generation: 2 }, GONE], marks: [FOLDER] },
+  { name: "a dropped removal is made by the next list",
+    steps: [SEEN, GONE, { wait: 60_000 }, "drop-next-write", GONE, GONE], marks: [undefined] },
+  { name: "every agent and pane vanishing for 50 seconds before the connector stops keeps every mark",
+    stored: [marked, { ...marked, lastBoundTerminalId: "term-2", lastBoundPaneId: "w2:p1" }],
+    steps: [{ list: [], panes: [] }, { wait: 50_000 }, { list: [], panes: [] }, "stop"], marks: [FOLDER, FOLDER] },
+  { name: "a record stored without the mark reads as before and gains none while unlisted",
+    stored: [{ lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" }], steps: [...goneFor(60_000)], marks: [undefined] },
+  { name: "a malformed mark is dropped alone and the next list writes it again",
+    stored: [{ attached: { cwd: 7 } }], steps: [SEEN], marks: [FOLDER] },
+];
+
+for (const row of ROWS) {
+  void test(`attached mark: ${row.name}`, { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "cairn-attached-"));
+    t.after(async () => await rm(directory, { recursive: true, force: true }));
+    const path = join(directory, "agent-identities.json");
+    const stored = row.stored ?? [];
+    const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION), record(CODEX_ID, "claude", OTHER_SESSION)]
+      .slice(0, row.stored?.length ?? row.marks.length)
+      .map(({ cairnAgentId, ...rest }, index) => [cairnAgentId, { ...rest, ...stored[index] }] as const);
+    await writeFile(path, JSON.stringify({ version: 1, records: Object.fromEntries(records) }));
+    const before = await readAgentIdentities(path);
+    assert.equal(before.kind, "ok");
+
+    let now = 0;
+    let drop = false;
+    let listener: FeedEventListener | undefined;
+    const sockets = fakeSockets();
+    const timer = new ManualTimer();
+    const identities = createAgentIdentities({
+      path, herdrSession: "default", timer, onDiagnostic: assert.fail,
+      startCodexThreadServer: () => assert.fail("unexpected Codex process"),
+      startMuseSessionServer: () => assert.fail("unexpected Muse process"),
+    });
+    const hintWriter = new IdentityHintWriter(async (updates) => {
+      if (drop) { drop = false; throw new Error("dropped"); }
+      await rewriteIdentityHints(path, updates);
+    }, () => undefined);
+    const connector = shutdownFixture({
+      socketFactory: sockets.factory, reconnectDelayTimer: timer, actionClock: () => now,
+      feedSource: { nodeId: "gateway", subscribe: (subscribed) => { listener = subscribed; return () => { listener = undefined; }; } },
+      agentIdentities: { ...identities, hintWriter },
+    });
+    t.after(async () => await connector.stop());
+    connector.start();
+    sockets.latest().open();
+    sockets.latest().receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: "gateway", fence: 0 }));
+    connector.daemonGenerationChanged(1);
+
+    for (const step of row.steps) {
+      if (step === "stop") await connector.stop();
+      else if (step === "drop-next-write") drop = true;
+      else if ("wait" in step) now += step.wait;
+      else if ("generation" in step) connector.daemonGenerationChanged(step.generation);
+      else {
+        assert.ok(listener, "the feed subscribed");
+        connector.panesListed(step.panes === null ? undefined : step.panes ?? [paneOf()]);
+        listener({ event: "agent.list", agents: step.list });
+        await hintWriter.idle();
+      }
+    }
+
+    const after = await readAgentIdentities(path);
+    assert.ok(after.kind === "ok");
+    assert.deepEqual(after.records.map((entry) => entry.attached?.cwd), row.marks);
+    assert.equal((await readFile(path, "utf8")).includes('"cwd": 7'), false);
+  });
+}

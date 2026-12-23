@@ -674,6 +674,7 @@ export async function buildConnector(
         config.feed.heartbeatSilenceMilliseconds - config.feed.heartbeatIntervalMilliseconds,
       retryForProcessLifetime: true,
       onDiagnostic,
+      onPaneList: (panes) => connectorHolder.connector?.panesListed(panes),
       onConnectionGenerationChange: (generation) => {
         // Both readers take the same value from the same event: the generation the fence
         // acknowledges upstream is the one the client will stamp on the next daemon write.
