@@ -15,7 +15,6 @@ import type { HostInstallRequest, ParsedHostInstallRequest, HostInstallContext }
 import { serviceName } from "@cairn/host-service";
 import { readInstallRecord } from "./host-install-record.ts";
 import { readOptionalText } from "./optional-text.ts";
-import { GEMINI_GATEWAY_ROLLOUT_REFUSAL } from "./gateway-kind-selection.ts";
 import { LEGACY_CORPUS_CHANGED, recheckLegacyCorpus, verifyLegacyCorpusRoot, type InstalledLegacyCorpus } from "./corpus-older-install.ts";
 import { preflightLegacyCorpus } from "./corpus-preflight.ts";
 import { definitionRoot } from "./definition-root.ts";
@@ -308,10 +307,6 @@ function validateCorpusDataPaths(request: HostInstallRequest, existing: CairnCon
 function planAndApplyHostFleetGateway(request: HostInstallRequest, existing: CairnConfigInput | undefined, config: CairnConfigInput, paths: HostPaths, problems: string[]): FleetModelGatewayMode | undefined {
   const previousBalancers = existing?.modelRelay === undefined ? undefined : existing.modelRelay.balancers ?? DEFAULT_MODEL_BALANCER_IDS;
   const balancers = request.modelGatewayKinds ?? previousBalancers ?? DEFAULT_MODEL_BALANCER_IDS;
-  if (balancers.includes("gemini")) {
-    problems.push(GEMINI_GATEWAY_ROLLOUT_REFUSAL);
-    return undefined;
-  }
   const fleet = planHostFleetGateway(request, existing, readFleetModelGatewayMode(paths.recordPath), problems,
     (asked) => existing !== undefined && gatewayAlreadyApplied(existing, asked, request, paths.cairnState, balancers));
   if (previousBalancers !== undefined && request.modelGatewayKinds !== undefined && !request.overwrite

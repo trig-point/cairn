@@ -1,7 +1,8 @@
 import { createInterface } from "node:readline/promises";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 
-export const GEMINI_GATEWAY_ROLLOUT_REFUSAL = "gemini-gateway-parser-rollout-pending: Gemini gateway waits for fleet parser rollout (CAI-5977) and Migration M";
+const GEMINI_KIND_NOTE = "Gateway gemini serves small apps and the judge; Antigravity lanes keep their own login.\n"
+  + "Add gemini to the list to install it; drop it with --overwrite, which deletes its Google keys.";
 
 export function parseGatewayKinds(value: string): readonly ModelBalancerId[] {
   const kinds = value.split(",");
@@ -18,7 +19,7 @@ export async function chooseGatewayKinds(recorded: readonly ModelBalancerId[] | 
   if (prompt === undefined && !(process.stdin.isTTY === true && process.stdout.isTTY === true)) return parseGatewayKinds(recorded.join(","));
   const terminal = prompt === undefined ? createInterface({ input: process.stdin, output: process.stdout }) : undefined;
   try {
-    const question = `Fleet agent kinds (claude,codex; gemini pending rollout) [${recorded.join(",")}]: `;
+    const question = `${GEMINI_KIND_NOTE}\nFleet agent kinds (claude,codex,gemini) [${recorded.join(",")}]: `;
     const answer = await (prompt === undefined ? terminal!.question(question) : prompt(question));
     return parseGatewayKinds(answer === "" ? recorded.join(",") : answer.trim());
   } finally { terminal?.close(); }

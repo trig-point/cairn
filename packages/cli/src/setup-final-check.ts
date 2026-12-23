@@ -15,6 +15,8 @@ import { bindInstallProgress, installWait, type InstallProgress } from "./instal
 export interface SetupFinalOptions {
   print: (line: string) => void;
   runtime?: (context: SetupContext<SetupAnswers>) => SetupFinalRuntime;
+  /** The one machine to check; the whole fleet without it. */
+  machine?: string;
   progress?: InstallProgress | false;
   clock?: Pick<AdmissionClock, "now" | "schedule">;
 }
@@ -67,9 +69,10 @@ export async function runSetupPlaneProbe(context: SetupContext<SetupAnswers>, op
   let report: SetupPlaneReport | undefined;
   let failure: string | undefined;
   const progress = options.progress === false ? undefined : options.progress ?? bindInstallProgress();
-  const wait = <Result>(label: string, operation: () => Promise<Result>) => installWait({ progress, signal }, label, options.clock ?? admissionClock, operation);
+  const wait = <Result>(label: string, operation: () => Promise<Result>) => installWait({ progress, signal, heartbeat: options.machine !== undefined }, label, options.clock ?? admissionClock, operation);
   try {
-    report = parseSetupPlaneReport(await wait("checking plane agents", () => runtime.plane(signal)), [context.answers.nodeId, context.answers.destination.hostNodeId]);
+    report = parseSetupPlaneReport(await wait("checking plane agents", () => runtime.plane(signal, options.machine)),
+      options.machine === undefined ? [context.answers.nodeId, context.answers.destination.hostNodeId] : [options.machine]);
     if (!report.ok) {
       failure = report.failure === undefined ? "Final check failed without a reason." : `${report.failure.machine} ${report.failure.kind} ${report.failure.stage}: ${report.failure.reason}`;
       options.print(failure);
@@ -79,7 +82,7 @@ export async function runSetupPlaneProbe(context: SetupContext<SetupAnswers>, op
   } catch (error) {
     const detail = error instanceof Error ? error.message : "Cannot run final check.";
     if (failure !== undefined) options.print(`Check output not saved: ${detail}`);
-    else { failure = `${context.answers.nodeId} unknown start: ${report?.ok === true ? "Check output not saved: " : ""}${detail}`; options.print(failure); }
+    else { failure = `${options.machine ?? context.answers.nodeId} unknown start: ${report?.ok === true ? "Check output not saved: " : ""}${detail}`; options.print(failure); }
   }
   return failure === undefined && report?.ok === true ? report : undefined;
 }

@@ -17,7 +17,6 @@ import { LEGACY_CORPUS_CHANGED, recheckLegacyCorpus } from "./corpus-older-insta
 
 import type { HostInstallRequest, InstallRequest, ParsedInstallRequest, InstallContext, InstallOutcome } from "./install-types.ts";
 import { narrowedFoldersRecords, printNarrowedSince, recordNames } from "./narrowed-folders.ts";
-import { GEMINI_GATEWAY_ROLLOUT_REFUSAL } from "./gateway-kind-selection.ts";
 export type { InstallRequest, ParsedInstallRequest, InstallContext, InstallOutcome } from "./install-types.ts";
 
 export const HOST_INSTALL_CHECK_USAGE = "  cairn install --role host --check  Plan without writing or stopping services.";
@@ -39,7 +38,6 @@ export async function prepareHostInstallConfig(request: HostInstallRequest, cont
 
 async function installPreflight(parsed: ParsedInstallRequest, context: InstallContext): Promise<InstallOutcome | undefined> {
   if (parsed.launchDaemon === true && context.platform !== "darwin") return { status: "refused", reason: "--launch-daemon requires macOS.", usage: true };
-  if (parsed.role === "host" && parsed.modelGatewayKinds?.includes("gemini")) return refused(GEMINI_GATEWAY_ROLLOUT_REFUSAL);
   if (parsed.role === "host" && context.host?.legacySetup !== undefined) {
     try { await recheckLegacyCorpus(context.environment, context.host.legacySetup.expected); }
     catch (error) { return refused(error instanceof Error ? error.message : LEGACY_CORPUS_CHANGED); }

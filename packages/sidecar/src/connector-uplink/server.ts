@@ -374,14 +374,6 @@ type GeminiGatewayCapability = Readonly<{ nodeId: string } & (
   { state: "unknown" } | { state: "capable" | "not-capable"; declaredAt: string }
 )>;
 
-function projectGateway(gateway: GatewayChoice, geminiGateway: boolean): GatewayChoice {
-  if (geminiGateway || !gateway.balancers?.includes("gemini")) return gateway;
-  const { balancers, ...legacy } = gateway;
-  const supported = balancers.filter(kind => kind !== "gemini");
-  if (supported.length > 0) return { ...gateway, balancers: supported };
-  return { ...legacy, balancersUnavailable: true };
-}
-
 type AdmittedLeg = {
   knowledgeRecord: boolean;
   knowledgeRead: boolean;
@@ -1016,7 +1008,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     AdmittedLeg["gatewayHealth"] | "waiting" {
     const leg = this.connections.get(nodeId)?.leg;
     if (leg === undefined || leg.credentialGeneration !== credentialGeneration) return undefined;
-    const binding = gatewayHealthBinding(projectGateway(gateway, leg.geminiGateway?.supported === true));
+    const binding = gatewayHealthBinding(gateway);
     const sample = leg.gatewayHealth;
     return typeof sample === "string" ? sample : sample !== undefined && sample.binding === binding ? sample : "waiting";
   }
@@ -1287,8 +1279,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private qualifyMember(nodeId: string, credentialGeneration: number, launch: MemberLaunchExpectation | null): MemberQualification | undefined {
     if (this.closing || this.incarnation === undefined || this.localNodeId === undefined) return undefined;
     const leg = this.currentControlLeg(nodeId, credentialGeneration);
-    // The request has no parser declaration, even when the member's connector has one.
-    const modelGateway = this.modelGatewayForPeer(false);
+    const modelGateway = this.modelGatewayFor?.();
     return {
       type: MEMBER_QUALIFICATION_REPLY, nodeId, hostNodeId: this.localNodeId, incarnation: this.incarnation,
       controlLegId: leg?.id ?? null,
@@ -1698,13 +1689,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     if (declaration !== undefined) this.geminiGatewayRegistry?.store.record(leg.nodeId, leg.credentialGeneration, declaration);
   }
 
-  private modelGatewayForPeer(geminiGateway: boolean): ConnectorHelloAckFrame["modelGateway"] {
-    const gateway = this.modelGatewayFor?.();
-    return gateway?.mode === "gateway" ? projectGateway(gateway, geminiGateway) : gateway;
-  }
-
   private sendHelloAck(leg: AdmittedLeg): void {
-    const modelGateway = this.modelGatewayForPeer(leg.geminiGateway?.supported === true);
+    const modelGateway = this.modelGatewayFor?.();
     leg.gatewayHealthBinding = modelGateway?.mode === "gateway" ? gatewayHealthBinding(modelGateway) : undefined;
     leg.geminiGatewayAcknowledged = modelGateway?.mode === "gateway" && modelGateway.balancers?.includes("gemini") === true;
     const judgeHistory = leg.judgeHistory !== undefined && leg.role === "control" && this.connections.get(leg.nodeId)?.leg === leg;

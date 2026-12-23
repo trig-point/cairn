@@ -165,11 +165,14 @@ await test("runtime crosses a real child process and retains raw output with the
 
 await test("Windows final runtime opts into EOF cancellation", TEST, async context => {
   const world = await fixture(context);
+  const member: SetupPlaneReport = { ...report(), machines: [{ nodeId: "member", kinds: ["codex"] }],
+    results: [{ machine: "member", kind: "codex", ok: true, stage: "gone", cleanup: "gone", evidence: [{}] }] };
   await mkdir(join(world.root, "packages/cli/dist"), { recursive: true });
-  await writeFile(join(world.root, "packages/cli/dist/setup-plane-check.js"), `import assert from 'node:assert/strict'; assert.deepEqual(process.argv.slice(2), ['--machine','host','--host','host','--cancel-via-stdin']); console.log(${JSON.stringify(JSON.stringify(report()))});`);
+  await writeFile(join(world.root, "packages/cli/dist/setup-plane-check.js"), `import assert from 'node:assert/strict'; assert.deepEqual(process.argv.slice(2), ['--machine','host','--host','host','--only','member','--cancel-via-stdin']); console.log(${JSON.stringify(JSON.stringify(member))});`);
   const environment = { ...world.context.environment, SystemRoot: "C:\\Windows", ...windowsChildVariables(process.env) };
   const runtime = createSetupFinalRuntime({ ...world.context, platform: "win32", environment });
-  assert.equal((await runtime.plane(new AbortController().signal)).ok, true);
+  const passed = await runSetupPlaneProbe(world.context, { ...world.options, runtime: () => runtime, progress: false, machine: "member" }, new AbortController().signal);
+  assert.deepEqual(passed, member, world.lines.join("\n"));
 });
 
 const SETUP_USER = "S-1-5-21-1-2-3-1001";

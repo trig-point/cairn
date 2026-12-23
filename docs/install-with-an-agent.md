@@ -65,7 +65,7 @@ For any failure or unexpected output, stop. Report the step, the exit code and t
 
 For each step, report the step, the command or the person's action, the exit code, and the non-secret result. Mark any check you didn't run as not run.
 
-Once every member has joined, run `cairn setup check --machine-only` on the host yourself. With own logins, have the person sign in to their agents on every machine first. Then hand `cairn setup check` to the person, in their own terminal on the host, because its question is theirs to answer ([final check](wiki/install/final-check.md)). You're done only when it prints `check: confirmed`. List any checks that still need another machine, and don't call the install complete while any remain.
+Once every member has joined, run `cairn setup check --machine-only` on the host yourself. With own logins, have the person sign in to their agents on every machine first. Then hand `cairn setup check` to the person, in their own terminal on the host, because its question is theirs to answer ([final check](wiki/install/final-check.md)). You're done only when it prints `check: confirmed`. To check one member added or reinstalled later, run `cairn setup check --machine <node ID>` on the host. List any checks that still need another machine, and don't call the install complete while any remain.
 
 ## Start a lane on another machine
 
