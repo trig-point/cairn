@@ -235,7 +235,7 @@ Start-up screens:
   - Done (cairn #3150 merged, 5dd8417f7).
 - [x] 4.12 CAI-5196 A managed Claude lane in bypass mode opens without the bypass warning (depends on: 3.1)
   - Done (cairn #3160 merged, 3d27ec255).
-- [ ] 4.13 CAI-5199 A lane stuck on a start-up screen Cairn can't answer becomes an operator ask
+- [ ] 4.13 CAI-5199 A lane stuck on a start-up screen Cairn can't answer becomes an operator ask (depends on: 12.2)
   - Still gets its approach gate before a lane starts.
 - [x] 4.14 CAI-5127 agent-config: name the Codex SessionStart and Stop hooks that print "Failed" in a codex exec run on the M5, and fix the cause
 
@@ -299,8 +299,10 @@ Lane GitHub access:
   - Standard. Done (cairn #228 merged, e27102149). Found while CAI-6511 was measured; it builds on that fix.
 - [ ] 4.40 CAI-6642 An agent whose page nobody has open is not held by a browser, so `cairn lane stop` closes it
   - Standard. On Dec 22 a stop was refused for minutes after the operator had left the agent's page.
-- [ ] 4.41 CAI-6643 A Gemini start on a machine without a sign-in says "gemini is not signed in" and closes its pane
+- [ ] 4.41 CAI-6643 A Gemini start on a machine without a sign-in says "gemini is not signed in" and closes its pane (depends on: 4.40)
   - Standard. Today it says "internal" and leaves the pane open. Seen on the M5; the M1 and UM870 have no sign-in either.
+- [ ] 4.42 CAI-6652 Every Claude session that Cairn starts compacts at the number in the settings
+  - Standard. Today Cairn sets 650,000 tokens for a lane and 520,000 for an orchestrator, and that beats the operator's settings.
 
 ## 5. Wave 5: after the prompt-handling tickets
 
@@ -419,7 +421,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Same resume path as 12.3.
 - [ ] 12.6 CAI-5273 After a machine reboot, attached lanes come back through the connector, with the gateway, model and permission mode (depends on: 12.4)
   - Holds CAI-5708 too: Herdr's own restore of agy lanes.
-- [ ] 12.7 CAI-6529 `cairn lane start` without a ticket says "started, not grouped" when the parent link was not stored
+- [ ] 12.7 CAI-6529 `cairn lane start` without a ticket says "started, not grouped" when the parent link was not stored (depends on: 12.3)
 - [ ] 12.8 CAI-5310 A lane start with no reply settles as failed after its deadline, and one written rule decides when its slot is released
   - Holds CAI-5095, CAI-4773, CAI-4579 and CAI-4301. The rule has to cover an agent that exited while its shell pane stays open.
 - [ ] 12.9 CAI-5926 A real lane of every kind closes itself within a minute of its DONE report and reopens for a fix round, then the close is turned on (depends on: 1.66, 1.69, 1.70)
@@ -544,7 +546,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "4.10", "ticket": "CAI-5193", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.11", "ticket": "CAI-5197", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.12", "ticket": "CAI-5196", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
-    { "task": "4.13", "ticket": "CAI-5199", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "4.13", "ticket": "CAI-5199", "noPr": null, "dependsOn": ["12.2"], "complexity": "judgment", "gate": "none" },
     { "task": "4.14", "ticket": "CAI-5127", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.15", "ticket": "CAI-5200", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.16", "ticket": "CAI-5622", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
@@ -571,7 +573,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "4.38", "ticket": "CAI-6332", "noPr": null, "dependsOn": ["4.34"], "complexity": "standard", "gate": "none" },
     { "task": "4.39", "ticket": "CAI-6520", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.40", "ticket": "CAI-6642", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "4.41", "ticket": "CAI-6643", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.41", "ticket": "CAI-6643", "noPr": null, "dependsOn": ["4.40"], "complexity": "standard", "gate": "none" },
+    { "task": "4.42", "ticket": "CAI-6652", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-5731", "noPr": null, "dependsOn": ["1.3", "1.4", "2.1", "2.6", "4.9", "4.10", "4.11", "4.12", "4.13", "6.1"], "complexity": "standard", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-5407", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.2", "ticket": "CAI-6216", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
@@ -613,7 +616,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.4", "ticket": "CAI-5336", "noPr": null, "dependsOn": ["12.3"], "complexity": "judgment", "gate": "none" },
     { "task": "12.5", "ticket": "CAI-5318", "noPr": null, "dependsOn": ["12.3"], "complexity": "judgment", "gate": "none" },
     { "task": "12.6", "ticket": "CAI-5273", "noPr": null, "dependsOn": ["12.4"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.7", "ticket": "CAI-6529", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.7", "ticket": "CAI-6529", "noPr": null, "dependsOn": ["12.3"], "complexity": "standard", "gate": "none" },
     { "task": "12.8", "ticket": "CAI-5310", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.9", "ticket": "CAI-5926", "noPr": null, "dependsOn": ["1.66", "1.69", "1.70"], "complexity": "standard", "gate": "none" },
     { "task": "12.10", "ticket": "CAI-5253", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
