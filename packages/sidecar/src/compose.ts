@@ -1069,14 +1069,7 @@ async function composeStartedSidecar(
     readDesignatedDirector: () => readDesignatedDirector(),
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
-  const sentImages = new SentImageStore({
-    directory: `${statePath}.sent-images`,
-    index: senderIdentity,
-    notKeptOn: config.sidecar.sentImages?.notKeptOn,
-    onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : String(error)}`),
-  });
-  // In the background, so a slow access list on Windows does not delay startup or the first image.
-  if (configuredUplink !== undefined) void sentImages.open();
+  const sentImages = composedSentImages(config, statePath, senderIdentity, configuredUplink !== undefined, diagnostics);
   const terminalRecord = new TerminalRecord({ path: `${statePath}.terminals.sqlite`, diagnostics });
   const terminals: { current?: TerminalProtection } = {};
   let loggedDirectorReadFailure = false;
@@ -1939,6 +1932,20 @@ async function composeStartedSidecar(
       return closePromise;
     },
   };
+}
+
+function composedSentImages(
+  config: CairnConfig, statePath: string, index: SenderIdentityStore, takesPrompts: boolean, diagnostics: (message: unknown) => void,
+): SentImageStore {
+  const sentImages = new SentImageStore({
+    directory: `${statePath}.sent-images`,
+    index,
+    notKeptOn: config.sidecar.sentImages?.notKeptOn,
+    onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : String(error)}`),
+  });
+  // In the background, so a slow access list on Windows does not delay startup or the first image.
+  if (takesPrompts) void sentImages.open();
+  return sentImages;
 }
 
 /**
