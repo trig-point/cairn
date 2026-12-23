@@ -8,12 +8,18 @@ import {
 import react from "@vitejs/plugin-react";
 import { defineConfig, mergeConfig, type Plugin } from "vite";
 
+import { bootstrapDownloads, bootstrapKeys } from "../../scripts/archive-names.mts";
 import sharedViteConfig from "./vite.shared.ts";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const sourceRevisionPath = resolve(repositoryRoot, SOURCE_REVISION_INPUT_FILE_NAME);
 // A staged SHA prevents the page from prompting against its own release asset.
 const buildRevision = readBuildRevision(sourceRevisionPath);
+
+// The fleet page fills in the host's commit; the address comes from the archive job's own rule.
+const anyCommit = "0".repeat(40);
+const bootstrapUrl = `${bootstrapDownloads(process.env).url}/${bootstrapKeys(anyCommit).archive}`
+  .replaceAll(anyCommit, "{build}");
 
 const buildRevisionPlugin: Plugin = {
   name: "cairn-build-revision",
@@ -34,6 +40,7 @@ export default defineConfig(
   mergeConfig(sharedViteConfig, {
     define: {
       __CAIRN_BUILD_REVISION__: JSON.stringify(buildRevision),
+      __CAIRN_BOOTSTRAP_URL__: JSON.stringify(bootstrapUrl),
     },
     plugins: [buildRevisionPlugin, react()],
     appType: "spa",
