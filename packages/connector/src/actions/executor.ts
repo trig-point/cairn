@@ -292,6 +292,8 @@ export type ActionExecutorOptions = Readonly<{
   probeAgentCliPresence?: (kind: SupportedAgentKind) => Promise<"present" | "missing" | undefined>;
   /** Resolves true only on a clear signed-out answer; anything unreadable lets the start go on. */
   probeAgentSignedOut?: (kind: "claude" | "codex" | "muse", waitMs: number) => Promise<boolean>;
+  /** Resolves true only when Claude would stop at its first-start screens. */
+  probeClaudeNeverOpened?: () => Promise<boolean>;
   client: ActionDaemonRequestClient;
   directoryListing?: ConfiguredDirectoryListingPort;
   directoryResolver?: ConfiguredDirectoryResolverPort;
@@ -824,6 +826,7 @@ export class ActionExecutor {
   private readonly agentCliPresence: ActionExecutorOptions["agentCliPresence"];
   private readonly probeAgentCliPresence: ActionExecutorOptions["probeAgentCliPresence"];
   private readonly probeAgentSignedOut: ActionExecutorOptions["probeAgentSignedOut"];
+  private readonly probeClaudeNeverOpened: ActionExecutorOptions["probeClaudeNeverOpened"];
   private readonly workspaceEnvironment: typeof prepareWindowsLaneEnvironment;
   private readonly githubLaneCommands: ActionExecutorOptions["githubLaneCommands"];
   private readonly githubLaneReady: ActionExecutorOptions["githubLaneReady"];
@@ -923,6 +926,7 @@ export class ActionExecutor {
     this.agentCliPresence = options.agentCliPresence;
     this.probeAgentCliPresence = options.probeAgentCliPresence;
     this.probeAgentSignedOut = options.probeAgentSignedOut;
+    this.probeClaudeNeverOpened = options.probeClaudeNeverOpened;
     this.identities = options.identities;
     this.startProcessReader = options.startProcessReader;
     this.hasGeminiChildEnvironment = options.hasGeminiChildEnvironment ?? hasGeminiChildEnvironment;
@@ -3576,11 +3580,14 @@ export class ActionExecutor {
   }
 
   private async checkAgentSignedOut(entry: PendingAction, kind: "claude" | "codex" | "muse" | "gemini"): Promise<void> {
-    if (kind === "gemini") return;
-    if (this.isAdmittedLink?.(entry.link) === true
-      && await this.probeAgentSignedOut?.(kind, Math.floor(entry.deadline.remainingMs() / 2)) === true) {
+    if (kind === "gemini" || this.isAdmittedLink?.(entry.link) !== true) return;
+    if (await this.probeAgentSignedOut?.(kind, Math.floor(entry.deadline.remainingMs() / 2)) === true) {
       this.onDiagnostic(`agent.start refused: ${kind} is not signed in`);
       throw new ActionRefusalError(`${kind}-signed-out`, `${kind} is not signed in`);
+    }
+    if (kind === "claude" && await this.probeClaudeNeverOpened?.() === true) {
+      this.onDiagnostic("agent.start refused: claude was never opened");
+      throw new ActionRefusalError("claude-never-opened", "claude was never opened");
     }
   }
 

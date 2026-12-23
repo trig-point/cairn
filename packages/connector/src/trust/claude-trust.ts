@@ -27,6 +27,7 @@ export type ClaudeTrustSeedOptions = Readonly<{
 type TrustWriteOptions = Pick<ClaudeTrustSeedOptions, "completeOnboarding" | "acceptBypass" | "record">;
 
 const TRUSTED_AGENT_KIND = "claude";
+const claudeStatePath = (configDirectory: string | undefined, homeDirectory: string) => join(configDirectory || homeDirectory, ".claude.json");
 const TRUST_FIELD = "hasTrustDialogAccepted";
 
 /**
@@ -53,7 +54,23 @@ export async function seedClaudeTrust(
   if (isInsideRoot(trustKey, options.homeDirectory)) return "not-applicable";
   if (!isInsideRoot(spawnRoot, trustKey)) return "outside-spawn-root";
   const settingsDirectory = options.configDirectory ?? join(options.homeDirectory, DEFAULT_CLAUDE_HOME_RELATIVE_PATH);
-  return await seedTrustEntry(join(options.configDirectory ?? options.homeDirectory, ".claude.json"), trustKey, settingsDirectory, options);
+  return await seedTrustEntry(claudeStatePath(options.configDirectory, options.homeDirectory), trustKey, settingsDirectory, options);
+}
+
+/** Claude shows its first-start screens until it records this; a file that cannot be read proves nothing. */
+export async function claudeNeverOpened(
+  configDirectory: string | undefined, homeDirectory: string, onDiagnostic?: (message: string) => void,
+): Promise<boolean> {
+  try {
+    // Claude reads an older `.config.json` in its config folder instead of `.claude.json` when one exists.
+    const older = join(configDirectory || join(homeDirectory, DEFAULT_CLAUDE_HOME_RELATIVE_PATH), ".config.json");
+    const path = await entryKindAt(older) === "absent" ? claudeStatePath(configDirectory, homeDirectory) : older;
+    return (await readConfiguration(path)).hasCompletedOnboarding !== true;
+  } catch (error: unknown) {
+    // Only the code is named: a parse error quotes the file, which holds account details.
+    onDiagnostic?.(`agent.start: claude first-start state unread (${error instanceof Error && "code" in error ? String(error.code) : "not JSON"}); starting anyway`);
+    return false;
+  }
 }
 
 export async function seedPinnedClaudeTrust(

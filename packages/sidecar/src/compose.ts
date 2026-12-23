@@ -27,9 +27,11 @@ import { isLiveOperator } from "./access/index.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
+import { startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, type DirectorDesignation } from "./operator-asks.ts";
 import { createAgentRolesDisposition, SenderIdentityStore, storedRoleLookup } from "./sender-identity.ts";
+import { SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
@@ -928,6 +930,7 @@ async function composeStartedSidecar(
   const gatewayKeys = composeGatewayKeys({
     ...await composeGatewayCleanupStatus(statePath, config.modelRelay?.gatewayNodeId, sidecarIncarnation, fleetStateReadable, diagnostics),
     gatewayNodeId: config.modelRelay?.gatewayNodeId,
+    balancers: config.modelRelay?.balancers,
     uplinkConfigured: configuredUplink !== undefined,
     fleetStateReadable,
     authority: () => machineAuthority,
@@ -1068,6 +1071,7 @@ async function composeStartedSidecar(
     readDesignatedDirector: () => readDesignatedDirector(),
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
+  const sentImages = composedSentImages(config, statePath, senderIdentity, configuredUplink !== undefined, diagnostics);
   const terminalRecord = new TerminalRecord({ path: `${statePath}.terminals.sqlite`, diagnostics });
   const terminals: { current?: TerminalProtection } = {};
   let loggedDirectorReadFailure = false;
@@ -1152,9 +1156,11 @@ async function composeStartedSidecar(
   // across a restart, so the startup reconciliation can compute the removal of a machine that was
   // never live here; tearing down feed state it never built is what the consumer refuses (F5).
   const locallyRegisteredMachines = new Set<string>();
+  const startupAsks: { current?: StartupAsks | undefined } = {};
   const fleetReloadEffects: FleetReloadEffects = {
     reconcileLaunches: reconcileRegistryLaunches,
     removeMachine: (nodeId) => {
+      startupAsks.current?.removeMachine(nodeId);
       if (!locallyRegisteredMachines.delete(nodeId)) {
         // Revoked before this process registered it: only its saved turn state is left to delete. The local
         // daemon's feed is never registered here and keeps its turns.
@@ -1338,6 +1344,7 @@ async function composeStartedSidecar(
     questionNeedsOpen: (nodeId, sessionId, agentId) => consumer.questionNeedsOpen(nodeId, sessionId, agentId),
     onFollowUpWritten: (nodeId, occurrenceId, startedAfterWrite) => laneAutoClose?.inputWritten(nodeId, occurrenceId, startedAfterWrite),
     promptSender: senderIdentity,
+    sentImages,
     leases,
     locator: { locate: (nodeId, sessionId) => {
       const located = consumer.locateSession(nodeId, sessionId);
@@ -1639,6 +1646,16 @@ async function composeStartedSidecar(
     onError: error => diagnostics(error),
   });
   readDesignatedDirector = () => asks.readDirectorDesignation();
+  startupAsks.current = startupAsksFor(configuredUplink !== undefined, {
+    feed: consumer, asks, timer: options.fenceReadinessTimer,
+    readScreen: (nodeId, paneId, lines) => answerPort.readPane(nodeId, paneId, lines),
+    owner: currentAskOwner,
+    crew: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
+    directorNode: () => asks.readDirectorDesignation()?.ref.node,
+    inFleet: nodeId => !fleetStateReadable || nodeId === config.daemon.nodeId
+      || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId),
+    onError: error => diagnostics(error.message),
+  });
   const railGroups = createRailGroupsDisposition(asks.openDatabase, consumer,
     configuredUplink !== undefined, diagnostics);
   const agentRoles = createAgentRolesDisposition(senderIdentity);
@@ -1718,6 +1735,7 @@ async function composeStartedSidecar(
       gateway: fleetModelGateway.modelGatewayFor,
       gatewayEvidence: (nodeId, gateway) => uplink?.gatewayHealthFor(nodeId, admittedGeneration(nodeId), gateway),
     }),
+    readGatewayKeyFailures: () => gatewayKeys?.failures(),
     readReviewCredentials: () => fleetReviewCredentials(
       new Set([hostNodeId, ...machineRegistry.admittedGenerations().keys()]),
       nodeId => uplink?.reviewCredentialsFor(nodeId, admittedGeneration(nodeId)),
@@ -1822,6 +1840,7 @@ async function composeStartedSidecar(
       saveRepositoryLayout: async (repository, layout) => await repositoryMaps?.setLayout(repository, layout) ?? "unavailable",
       onboardingStarts,
       linearTickets: { lookUp: trackedWork.lookUpTicket, diagnostics },
+      sentImages: { read: async imageId => await sentImages?.read(imageId), diagnostics },
       githubPullRequests: { lookUp: lookUpPullRequest, diagnostics },
       githubCommits: { lookUp: lookUpCommit, diagnostics },
       onConnection: (connection) => router.onConnection(connection),
@@ -1852,6 +1871,9 @@ async function composeStartedSidecar(
     throw error;
   }
 
+  // Only once the start has succeeded, since a refused start closes no store. In the background, so a slow access list on
+  // Windows does not delay the host.
+  void sentImages?.open();
   void hostPushChecks.refresh();
   const recoverLaunches = composeLaunchRecovery(reservations, consumer, machineRegistry, launchGeneration, checkStartPane, () => acceptingUsage);
   const recoverLaneReservations = () => { void recoverReservations().then(recoverLaunches).catch(diagnostics); };
@@ -1887,6 +1909,7 @@ async function composeStartedSidecar(
         // The checkpoint freezes first, so a list arriving after the notices close cannot consume a finish that will not be delivered.
         consumer.freezeTurnCheckpoint();
         laneFinishedNotices.close();
+        startupAsks.current?.close();
         reportPrompts.close();
         // After the queues close, so a report cut off here is logged as a shutdown rather than a sender leaving.
         router.closeConnections();
@@ -1918,6 +1941,7 @@ async function composeStartedSidecar(
           fleetDefaultsSource?.close();
           consumer.close();
           turnCheckpoint.close();
+          await sentImages?.close();
           // Last, so the lock outlives every other shutdown step: a second sidecar starting the
           // instant this one released would otherwise meet a half-closed uplink.
           await closeRevocationStore();
@@ -1926,6 +1950,17 @@ async function composeStartedSidecar(
       return closePromise;
     },
   };
+}
+
+function composedSentImages(
+  config: CairnConfig, statePath: string, index: SenderIdentityStore, takesPrompts: boolean, diagnostics: (message: unknown) => void,
+): SentImageStore | undefined {
+  return takesPrompts ? new SentImageStore({
+    directory: `${statePath}.sent-images`,
+    index,
+    notKeptOn: config.sidecar.sentImages?.notKeptOn,
+    onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : String(error)}`),
+  }) : undefined;
 }
 
 /**
@@ -1949,7 +1984,8 @@ function composedTranscriptReader(options: Readonly<{
       consumer.getRoster().some((entry) => entry.nodeId === nodeId && entry.message.sessionId === sessionId),
     departedSessionGraceMs: config.sidecar.transcript.departedSessionGraceMilliseconds,
     callDeadlineMs: config.input.recentReadDeadlineMilliseconds,
-    annotateItems: (nodeId, sessionId, items, direction) => options.senderIdentity.annotateTranscriptItems(nodeId, sessionId, items, direction),
+    annotateItems: (nodeId, sessionId, items, direction, operator) =>
+      options.senderIdentity.annotateTranscriptItems(nodeId, sessionId, items, direction, operator),
   });
   const removeSubscription = consumer.subscribe((observation) => {
     const message = observation.message;

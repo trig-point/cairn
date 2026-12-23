@@ -38,6 +38,11 @@ messages instead of a terminal picture (`apps/web/src/features/chat/`).
 
 The composer under the terminal or chat sends a prompt to the agent.
 
+The host keeps its own copy of each image you send, up to 2 GB total. When it needs room, the images of
+the oldest message go first. To keep none from a machine, list its node ID in the host's machine config
+and restart Cairn: `"sidecar": { "sentImages": { "notKeptOn": ["<node ID>"] } }`. The agent still gets
+the images.
+
 - Type `/` at the start of an empty composer to open a command picker headed `<kind> commands`. It
   lists the agent's built-in and custom commands that match what you type. Use the arrow keys and
   Enter to pick one, or Esc to close it.
@@ -271,7 +276,11 @@ repository's **Releases** on GitHub.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the
   evidence is. A live inference gateway reads **Reachable**. An unhealthy service has a **Troubleshoot**
-  section with a link to the relevant settings or service page.
+  section with a link to the relevant settings or service page. When the
+  inference gateway cannot manage a balancer's keys for some minutes, its row also says **Cannot
+  manage keys**, **Key left:** with a removed machine's name, or **No key:** with a machine that has
+  no working key; select the line to read why. **Keys not checked** means that the host has not
+  checked them.
 - Under **Members**, each machine lists its seats. A **Claude Code lane** or **Codex lane** seat
   shows the CLI version, launch policy, auth mode and local sign-in. A review seat
   (**Codex review**, **Sonnet review**, **Conventions review**, **Muse review**) shows the same for

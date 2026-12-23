@@ -151,7 +151,7 @@ void test("Settings adds, replaces and removes a Linear connection over a real l
   assert.equal((await send({ operation: "remove", name: "spare" })).status, 200);
   assert.equal((await send({ operation: "add", name: "work", workspace: "other", key: NEW_KEY })).status, 409, "the name is taken");
 
-  for (let spent = 0; spent < 800; spent += 1) {
+  for (let spent = 0; spent < 1_050; spent += 1) {
     const admission = quota.admit();
     if ("spend" in admission) quota.settle(admission.spend, 1);
   }

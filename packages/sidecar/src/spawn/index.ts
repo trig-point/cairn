@@ -2463,6 +2463,7 @@ function describePaneOccupancy(occupancy: PaneOccupancy): string {
 function agentCliRefusalLine(code: string | undefined, nodeId: string): string {
   switch (code) {
     case "claude-signed-out": return `Claude Code is not signed in on ${nodeId}; run claude auth login`;
+    case "claude-never-opened": return `Claude Code was never opened on ${nodeId}; run claude once`;
     case "codex-signed-out": return `Codex is not signed in on ${nodeId}; run codex login`;
     case "muse-signed-out": return `Muse sign-in required on ${nodeId}`;
     case "gemini-signed-out": return `Gemini is not signed in on ${nodeId}; run agy and sign in`;

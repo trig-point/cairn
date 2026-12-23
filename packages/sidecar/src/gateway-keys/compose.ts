@@ -1,5 +1,5 @@
 import type { MachineAuthorityRegistry } from "../connector-uplink/machine-authority.ts";
-import type { GatewayCleanupPass } from "@cairn/contract/fleet";
+import type { GatewayCleanupPass, ModelBalancerId } from "@cairn/contract/fleet";
 import type { RevocableMachineRegistry } from "../connector-uplink/registry.ts";
 import { GatewayKeyCoordinator } from "./coordinator.ts";
 import { admittedNodeIds, dispatchGatewayKeyAction, type CapabilitySource } from "./dispatch.ts";
@@ -7,6 +7,7 @@ import { admittedNodeIds, dispatchGatewayKeyAction, type CapabilitySource } from
 export type GatewayKeyComposition = Readonly<{
   /** Absent when no model relay is configured, which turns gateway keys off. */
   gatewayNodeId: string | undefined;
+  balancers: readonly ModelBalancerId[] | undefined;
   uplinkConfigured: boolean;
   fleetStateReadable: boolean;
   /** Read only once a leg is ready, so the authority and uplink may be built after this. */
@@ -22,6 +23,7 @@ export function composeGatewayKeys(options: GatewayKeyComposition): GatewayKeyCo
   if (options.gatewayNodeId === undefined || !options.uplinkConfigured || !options.fleetStateReadable) return undefined;
   return new GatewayKeyCoordinator({
     gatewayNodeId: options.gatewayNodeId,
+    balancers: options.balancers,
     dispatch: async (nodeId, action, payload) => await dispatchGatewayKeyAction(options.authority(), options.uplink(), nodeId, action, payload),
     admittedNodeIds: () => admittedNodeIds(options.registry),
     admissionSnapshot: () => {
