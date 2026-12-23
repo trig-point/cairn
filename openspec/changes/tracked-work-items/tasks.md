@@ -158,12 +158,14 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Whoever starts a session supplies its pane; a session ID cannot prove it. Cairn starts its Codex sessions with a process of their own and passes the pane. It follows 6.33, because one change at a time touches the MCP server, and 6.36, because a moved Codex session would otherwise be worse off than today. Tests: each session that Cairn started reaches the host as its own pane; a session on the shared server is refused by name; an existing registration keeps the user's settings.
 - [x] 6.33 Cairn's MCP server refuses a Claude background session by name (CAI-6718) (merged: #447)
   Such a session has the pane of the session that started Claude's background process, so it can count as the director. Tests: a background session is refused and nothing is sent; a normal session in the same pane is accepted.
-- [ ] 6.34 `cairn director` refuses a session whose pane is not its own, by the same rule (CAI-6719)
-  It does not wait for 6.32. Tests: a session on a shared process is refused and nothing is sent; a Codex session in a process of its own is accepted as before.
+- [ ] 6.34 `cairn director` refuses a Claude background session by the same rule (CAI-6719)
+  It does not wait for 6.32. A Codex session on a shared process is refused by 6.36. Tests: a background session is refused and nothing is sent; a normal session is accepted as before.
 - [ ] 6.35 OPS (no PR): on the operator's Windows host, the installed Cairn accepts the director and refuses a Claude background session (CAI-6720)
   The first tool that cannot be undone waits for it and for 6.36.
 - [ ] 6.36 A session moved to another workspace is refused once another pane has its old pane ID (CAI-6734)
-  Herdr gives a moved pane a new ID, and the session keeps sending the old one. After a live Herdr update that ID can belong to another pane, and the moved session would count as the agent there. It applies to Claude and Codex. Needs an approach review. Tests: the moved session is refused by name and nothing is sent; a session that never moved is accepted after the same update.
+  Herdr gives a moved pane a new ID, and the session keeps sending the old one. After a live Herdr update that ID can belong to another pane, and the moved session would count as the agent there. It applies to Claude and Codex, in the MCP server and in `cairn director`. Before anything is sent, the shell that Herdr names for the pane must be a parent of the session; if the check gets no answer, it refuses too. A Codex session on a shared process is refused by the same check. Tests: the moved session is refused by name and nothing is sent; a session that never moved is accepted after the same update.
+- [ ] 6.37 The same check on a Mac that is Cairn's host, where Claude's tools run behind a shared process (CAI-6735)
+  Until then such a host keeps the pane ID as its rule, and tools that start an agent or cannot be undone refuse there by name. Tests: two sessions behind the shared process, one of them moved; the moved one is refused and the other is accepted.
   6.11 to 6.21, 6.24 and 6.27 ship in trig-point/agent-config. 6.21 goes off when 4.2 runs.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
@@ -283,8 +285,9 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
     { "task": "6.32", "ticket": "CAI-6698", "noPr": null, "dependsOn": ["6.31", "6.33", "6.36"], "complexity": "judgment", "gate": "none" },
     { "task": "6.33", "ticket": "CAI-6718", "noPr": null, "dependsOn": ["6.31"], "complexity": "judgment", "gate": "none" },
     { "task": "6.34", "ticket": "CAI-6719", "noPr": null, "dependsOn": ["6.33"], "complexity": "judgment", "gate": "none" },
-    { "task": "6.35", "ticket": "CAI-6720", "noPr": "OPS", "dependsOn": ["6.33"], "complexity": "standard", "gate": "none" },
-    { "task": "6.36", "ticket": "CAI-6734", "noPr": null, "dependsOn": ["6.33"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.35", "ticket": "CAI-6720", "noPr": "OPS", "dependsOn": ["6.33", "6.36"], "complexity": "standard", "gate": "none" },
+    { "task": "6.36", "ticket": "CAI-6734", "noPr": null, "dependsOn": ["6.33", "6.34"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.37", "ticket": "CAI-6735", "noPr": null, "dependsOn": ["6.36"], "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
