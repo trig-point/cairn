@@ -8,8 +8,8 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import WebSocket from "ws";
 import {
-  DIRECTOR_INBOX_PROTOCOL_VERSION_MIN as version, fleetParentRefFromWire, fleetParentRefKey, parseServerMessage,
-  type AskOperation, type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorReport,
+  DIRECTOR_INBOX_PROTOCOL_VERSION_MIN as version, fleetParentRefFromWire, fleetParentRefKey, LINEAR_WEB_ORIGIN, parseServerMessage,
+  type AskOperation, type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorReport, type TrackedWorkDirectorRequestMessage,
 } from "@cairn/contract";
 import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
 import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
@@ -21,8 +21,11 @@ import { LeaseRegistry } from "../src/lease/index.ts";
 import { askOwner, operatorAskDisposition } from "../src/operator-asks.ts";
 import { FeedLeaseRouterController } from "../src/router/feed-lease.ts";
 import { MessageRouter, type RouterHandlerContext } from "../src/router/router.ts";
+import { checkNamedDirector } from "../src/named-director.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { serveBrowserSocket } from "../src/sidecar.ts";
+import { createTrackedWorkDispositions } from "../src/tracked-work-read.ts";
+import { TrackedWorkStore } from "../src/tracked-work-store.ts";
 import { agentList, rawAgent, ScriptedFeedSource } from "./feed-question-harness.mts";
 import { TEST_HANG_CEILING_MILLISECONDS as timeout } from "./helpers.mts";
 
@@ -59,9 +62,16 @@ async function fixture(context: TestContext) {
     asks, crewFor: node => crews.get(node), now: () => new Date(now), onError: error => { failures.push(error); },
   });
   let inbox = openInbox();
+  const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"));
+  assert.equal(opened.kind, "opened");
+  const tracked = opened.store;
+  const trackedRoutes = createTrackedWorkDispositions({ store: () => tracked, connections: [{ connectionId: "linear" }], policyFor: () => assert.fail("no page is read"),
+    refreshItem: () => undefined, refreshInitiative: () => undefined, cancelItem: () => undefined,
+  }, { checkDirector: (caller, paneId) => checkNamedDirector(caller, paneId, { feed, identities: roles, asks }) });
   const router = new MessageRouter({ nodeIdDefault: host, dispositions: {
     ...controller.createDispositionTable({ kind: "handler", handle: (message, caller) => inbox.handle(message, caller) }),
     "operator.ask.request": asks,
+    ...trackedRoutes,
   } });
   const reopen = () => { inbox.close(); inbox = openInbox(); };
   const credential = (nodeId: string, secret = nodeId + "-test-secret", credentialGeneration = 1) =>
@@ -81,6 +91,7 @@ async function fixture(context: TestContext) {
     router.close();
     feed.close();
     inbox.close();
+    tracked.close();
     roles.close();
     asks.close();
     await uplink.close();
@@ -117,6 +128,11 @@ async function fixture(context: TestContext) {
     if (reply.type !== "director.inbox.result" || reply.result.kind !== kind) assert.fail(JSON.stringify(reply));
     return reply.result as Extract<Result, { kind: Kind }>;
   }
+  async function write(operation: TrackedWorkDirectorRequestMessage["operation"], node = member, pane = "director") {
+    const reply = await laneRequest(node, { type: "tracked-work.director.request", paneId: `pane-${pane}`, operation });
+    assert.equal(reply.type, "tracked-work.director.result", JSON.stringify(reply));
+    return reply.result;
+  }
   const operatorAsk = async (operation: AskOperation) => {
     const replies: Parameters<RouterHandlerContext["send"]>[0][] = [];
     await asks.handle({ type: "operator.ask.request", requestId: "asks", operation }, {
@@ -134,7 +150,7 @@ async function fixture(context: TestContext) {
     assert.equal(frame.result.kind, "list");
     return frame.result.asks;
   };
-  return { request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential };
+  return { request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write };
 }
 
 void test("an inbox post survives reopening and a retry returns the saved entry", { timeout }, async context => {
@@ -453,4 +469,61 @@ void test("an unreadable alias table falls back to the live keys and reports the
   assert.deepEqual(await request({ action: "read" }, "unread", member), { kind: "unread", entries: [], hasMore: false });
   assert.ok(failures.length > 0);
   assert.match(String(failures.at(-1)), /alias/u);
+});
+
+const address = (slug: string) => `${LINEAR_WEB_ORIGIN}/example/project/board-${slug}`;
+
+void test("the director's tracked-work writes are refused to everyone else, with nothing stored", { timeout }, async context => {
+  const { write, tracked, trackedRoutes, memberFeed, roles, asks } = await fixture(context);
+  const added = tracked.register({ projectRef: { connectionId: "linear", externalId: "0123456789ab" }, words: "Board", tier: "now", doneCheck: { kind: "merged-prs" } });
+  assert.equal(added.kind, "registered");
+  const before = tracked.listItems();
+  const writes = [{ action: "add", url: address("8a3f2c1b9d0e") }, { action: "set-orchestrator", itemId: added.itemId, name: "build-orch" }] as const;
+  const refused = async (who: string, code: string, node: string, pane: string) => {
+    for (const operation of writes) assert.deepEqual(await write(operation, node, pane), { kind: "error", code }, `${who}: ${operation.action}`);
+  };
+  const other = { ...director, value: JSON.stringify(["claude", "session-other"]) };
+  roles.setRole(other, "lane");
+  await refused("an orchestrator", "not-the-director", host, "orch");
+  await refused("a lane", "not-the-director", member, "other");
+  roles.setRole(other, "director");
+  await refused("the director role without the name", "not-the-director", member, "other");
+  await refused("an unknown pane", "pane-not-found", member, "gone");
+  await refused("a pane of another machine", "pane-not-found", host, "other");
+  memberFeed.emit(agentList([rawAgent("director"), rawAgent("other", { pane_id: "pane-director" })]));
+  await refused("a pane found twice", "pane-not-found", member, "director");
+  memberFeed.emit(agentList([rawAgent("director"), rawAgent("other")]));
+  const route = trackedRoutes["tracked-work.director.request"];
+  assert.equal(route.kind, "handler");
+  for (const current of [false, true]) {
+    const replies: unknown[] = [];
+    const lane = { laneNodeId: member, laneAskOwner: "owner", laneCredentialCurrent: () => current, revoked: current ? AbortSignal.abort() : new AbortController().signal,
+      send: (reply: unknown) => { replies.push(reply); } } as unknown as RouterHandlerContext;
+    void route.handle({ type: "tracked-work.director.request", requestId: "revoked", paneId: "pane-director", operation: writes[0] }, lane);
+    assert.partialDeepStrictEqual(replies, [{ result: { kind: "error", code: "not-signed-in-as-lane" } }]);
+  }
+  asks.openDatabase()!.exec("DELETE FROM director_designation");
+  await refused("no named director", "no-director-named", member, "director");
+  assert.deepEqual(tracked.listItems(), before);
+});
+
+void test("the named director adds a project and sets its orchestrator but cannot remove it, and a new director counts from the next message", { timeout }, async context => {
+  const { write, tracked, laneRequest, asks, designation } = await fixture(context);
+  const name = (ref: object, label: string) => asks.openDatabase()!.prepare("UPDATE director_designation SET record = ?").run(JSON.stringify({ ...designation, ref, label }));
+  name(director, "first-director");
+  const added = await write({ action: "add", url: address("8a3f2c1b9d0e") });
+  assert.equal(added.kind, "added", JSON.stringify(added));
+  const { itemId } = added;
+  const set = { action: "set-orchestrator", itemId, name: "build-orch" } as const;
+  assert.deepEqual(await write(set), { kind: "orchestrator-set", itemId, state: "unknown" });
+  const first = { kind: "director", ref: director, name: "first-director" };
+  assert.partialDeepStrictEqual(tracked.item(itemId), { orchestratorName: "build-orch", addedBy: first, orchestratorSetBy: first });
+  const removal = await laneRequest(member, { type: "tracked-work.remove", version: "1", itemId });
+  assert.equal(removal.type === "error" && removal.code, "unauthorized");
+  const next = { ...director, value: JSON.stringify(["claude", "session-other"]) };
+  name(next, "second-director");
+  assert.deepEqual(await write(set), { kind: "error", code: "not-the-director" });
+  assert.deepEqual(await write({ ...set, name: null }, member, "other"), { kind: "orchestrator-cleared", itemId });
+  assert.deepEqual([tracked.item(itemId)?.orchestratorName, tracked.item(itemId)?.addedBy, tracked.item(itemId)?.orchestratorSetBy],
+    [undefined, first, { kind: "director", ref: next, name: "second-director" }]);
 });

@@ -9,7 +9,7 @@ import { chooseView, mapKeel, mapViews, type MapInput } from "../src/shared/keel
 import type { MapView as MapViewComponent, viewKey as ViewKey } from "../src/features/tracked-work/map/MapView.tsx";
 import type { mapInputOf as MapInputOf, mapUnavailable as MapUnavailable } from "../src/features/tracked-work/map/mapInput.ts";
 import type { ProjectView as ProjectViewComponent, shownView as ShownView } from "../src/features/tracked-work/ProjectView.tsx";
-import { projectNoteLines } from "../src/features/tracked-work/railText.ts";
+import { projectNoteLines, recordText } from "../src/features/tracked-work/railText.ts";
 import { mapFixture } from "./support/keel-map-sample.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
@@ -73,6 +73,19 @@ void test("CAI-6641: the header shows one line for each owner without access, ap
   const notes = projectNoteLines({ ...detail, noAccess: ["acme", "example-org"], failedReads: [{ read: "merge", subject: "other/app#1", failure: "rate-limited" }], notes: [] }, null);
   const shown = visibleText(renderToStaticMarkup(createElement(ProjectView, { entry, notes })));
   assert.match(shown, /No access to acme on GitHub No access to example-org on GitHub Failed reads in this project PR other\/app#1 not read: rate-limited/u);
+});
+
+void test("the header says who added the project and who set its orchestrator, and not recorded for a project from before", () => {
+  const entry = trackedWorkSamplePage().rail[0] ?? assert.fail("the sample has a project");
+  const director = { kind: "director", name: "example-director" } as const;
+  const shown = (record: Parameters<typeof recordText>[0]) => /Added by[^<]*/u.exec(renderToStaticMarkup(createElement(ProjectView, { entry, record: recordText(record) })))?.[0];
+  assert.deepEqual([
+    shown({}), shown({ addedBy: { kind: "operator" } }), shown({ addedBy: { kind: "initiative" }, orchestratorSetBy: director }),
+    shown({ addedBy: director, orchestratorSetBy: { kind: "operator" } }), shown({ orchestratorSetBy: { kind: "director", name: null } }),
+  ], [
+    "Added by: not recorded · Orchestrator set by: not recorded", "Added by: operator", "Added by: initiative · Orchestrator set by: example-director",
+    "Added by: example-director · Orchestrator set by: operator", "Added by: not recorded · Orchestrator set by: director",
+  ]);
 });
 
 const mapMarkup = (input: Parameters<typeof MapViewComponent>[0]["input"], notInKeel = 0) =>

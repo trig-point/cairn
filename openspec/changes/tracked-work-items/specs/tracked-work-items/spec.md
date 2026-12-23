@@ -8,6 +8,27 @@ V1 SHALL accept only the typed done check that every PR linked to a completed me
 
 Registration SHALL atomically enforce uniqueness on the project ref and return the existing item ID on conflict.
 
+The operator SHALL be able to add and remove a project. The director named on the Operator asks page SHALL be able to add a project by its full Linear address and set its orchestrator, and nothing else on the board; Cairn SHALL refuse every other agent. Cairn SHALL check the director's machine credential, the pane and the named director in the same synchronous step as the write. A program that the director's own session starts counts as the director. Removal SHALL stay with the operator.
+
+The director's add SHALL use the page's defaults, SHALL refuse a bare slug, an initiative address and a workspace that is not connected, and SHALL answer before Linear is read. When the project is tracked already it SHALL write nothing. It can start a write to Linear only for a project that the mirror settings already list.
+
+Cairn SHALL record who added each project: the operator, the director by ref and name, or the initiative it came with. The project's detail SHALL show it, with "not recorded" for a project added before Cairn kept this.
+
+#### Scenario: The named director adds a project
+
+- **WHEN** the named director sends the full address of a project that is not tracked, in a connected workspace
+- **THEN** Cairn stores it with the page's defaults, records the director, and answers that Linear is not read yet
+
+#### Scenario: The named director adds a tracked project again
+
+- **WHEN** the named director adds a project that is tracked already
+- **THEN** the answer says so and its initiative, its plan and who added it stay the same
+
+#### Scenario: The operator names another director
+
+- **WHEN** another agent becomes the named director
+- **THEN** its next write is accepted and the next write of the previous director is refused
+
 #### Scenario: Registration is retried or concurrent
 
 - **WHEN** orchestrators register the same keel project ref concurrently or retry registration
@@ -294,7 +315,7 @@ Cairn SHALL compute staleness from the source change time of the last observed p
 
 ### Requirement: The operator names a project's orchestrator
 
-Cairn SHALL let the operator name the orchestrator of a tracked project, or none. It SHALL store the exact agent name, never a machine, without changing the item version. It SHALL refuse the write from a lane, a setup host, automation, and a revoked or expired connection. Agents SHALL be able to read the name and its state.
+Cairn SHALL let the operator and the director named on the Operator asks page name the orchestrator of a tracked project, or none. It SHALL store the exact agent name, never a machine, without changing the item version. It SHALL refuse the write from every other lane, a setup host, automation, and a revoked or expired connection. The answer to the director SHALL give the name's state. Agents SHALL be able to read the name and its state. Cairn SHALL record who last set or cleared the name, keep that record when the name is cleared, and show it in the project's detail.
 
 Everything that asks which orchestrator a project has SHALL use the stored name first and the orchestrator of the running lanes only while no name is stored. Cairn SHALL look the name up among the agents of every machine, by an agent's name or, after a restart cleared it, by its restored name, whatever the agent's role, and report one state:
 
@@ -307,7 +328,7 @@ Everything that asks which orchestrator a project has SHALL use the stored name 
 
 A notice about the project SHALL go to the named orchestrator while it runs, wait while its state is unknown or it has no session, and go to the director when it is not running or ambiguous, naming it and the reason. A lane that another orchestrator leads SHALL be shown with that orchestrator's name and SHALL NOT change the stored name.
 
-The name SHALL stay until the operator clears it or the project is removed. An initiative sync that drops a project forgets its name; the project has none if it returns.
+The name SHALL stay until the operator or the named director clears it or the project is removed. An initiative sync that drops a project forgets its name; the project has none if it returns.
 
 #### Scenario: A named orchestrator is not running
 
@@ -322,8 +343,13 @@ The name SHALL stay until the operator clears it or the project is removed. An i
 
 #### Scenario: A lane tries to name the orchestrator
 
-- **WHEN** a lane sends the write
+- **WHEN** a lane or an orchestrator that is not the named director sends the write
 - **THEN** Cairn refuses it and the stored name is unchanged
+
+#### Scenario: The named director clears the orchestrator
+
+- **WHEN** the named director sets the orchestrator to none
+- **THEN** the project has no stored name and its detail says that the director set it last
 
 #### Scenario: A machine's roster is out of date
 
@@ -355,7 +381,7 @@ Each mirror write SHALL carry the derived result version. The driver SHALL seria
 
 ### Requirement: Operator and orchestrators share a tracked-work view
 
-The static web client SHALL show the tracked projects, operator wording, importance, state, owner, staleness, next step, blocked members with their blocking issues, evidence, and mirror status through the sidecar. Before a Linear mirror exists for an item, its mirror status SHALL read "Mirror: not set up". Interface messages SHALL use one short clause. The CLI and API SHALL expose the same reads and let an orchestrator register a project and update item inputs without a director, except the project's named orchestrator, which only the operator sets. The item update path SHALL accept an explicit operator abandonment input. Updates SHALL validate the ref, tier, and done check before writing and refuse direct edits to derived fields.
+The static web client SHALL show the tracked projects, operator wording, importance, state, owner, staleness, next step, blocked members with their blocking issues, evidence, and mirror status through the sidecar. Before a Linear mirror exists for an item, its mirror status SHALL read "Mirror: not set up". Interface messages SHALL use one short clause. The CLI and API SHALL expose the same reads and let an orchestrator register a project and update item inputs without a director, except the project's named orchestrator, which only the operator and the named director set. The item update path SHALL accept an explicit operator abandonment input. Updates SHALL validate the ref, tier, and done check before writing and refuse direct edits to derived fields.
 
 The project ref SHALL be immutable after registration. Cairn SHALL refuse an update that changes the ref before writing. Tracking a different project requires registering a new item.
 

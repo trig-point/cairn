@@ -93,15 +93,23 @@ const agentRefSchema = zod.object({ agentId: label(200), name: zod.string().rege
 /** The one bound on a named orchestrator, for the frame, the store, the rail and the picker. */
 export const orchestratorNameSchema = agentRefSchema.shape.name;
 
+export const NAMED_ORCHESTRATOR_STATES = ["running", "ambiguous", "unknown", "not-running"] as const;
 /**
- * Whether the orchestrator the operator named runs. `unknown` means the fleet could not be read, or a connected machine
+ * Whether the orchestrator the operator or the director named runs. `unknown` means the fleet could not be read, or a connected machine
  * that may hold it has no current roster; an offline machine's agents count as not running.
  */
 const namedOrchestratorSchema = zod.object({
   name: orchestratorNameSchema,
-  state: zod.enum(["running", "ambiguous", "unknown", "not-running"]),
+  state: zod.enum(NAMED_ORCHESTRATOR_STATES),
 }).strict();
 export type NamedOrchestrator = zod.output<typeof namedOrchestratorSchema>;
+/** Who made a recorded change, without the director's ref, which the page does not need. */
+const pageActorSchema = zod.discriminatedUnion("kind", [
+  zod.object({ kind: zod.literal("operator") }).strict(),
+  zod.object({ kind: zod.literal("initiative") }).strict(),
+  zod.object({ kind: zod.literal("director"), name: label(200).nullable() }).strict(),
+]);
+export type PageActor = zod.output<typeof pageActorSchema>;
 const directorRefSchema = zod.object({ name: label(200), node: label(200) }).strict();
 
 const directorsSchema = zod.discriminatedUnion("scope", [
@@ -175,7 +183,7 @@ export const railEntrySchema = zod.object({
   status: projectStatusSchema,
   /** The named orchestrator while exactly one agent of that name runs; with no name stored, the one leading most of the project's lanes. */
   orchestrator: agentRefSchema.nullable(),
-  /** The operator's choice. Absent while none is stored. */
+  /** The operator's or the director's choice. Absent while none is stored. */
   namedOrchestrator: namedOrchestratorSchema.optional(),
   lanes: zod.object({ inUse: count, limit: count.nullable(), openSlots: count.nullable() }).strict(),
   /** Order within the tier; null keeps the server's stable order. */
@@ -280,6 +288,9 @@ const pullRequestSchema = zod.object({
  */
 export const projectDetailSchema = zod.object({
   itemId: itemIdSchema,
+  /** Who added the project, and who last set or cleared its orchestrator. Absent when not recorded. */
+  addedBy: pageActorSchema.optional(),
+  orchestratorSetBy: pageActorSchema.optional(),
   /** Null until a membership read is confirmed, and once a read confirms the project gone. */
   members: zod.array(memberSchema).nullable(),
   /** A lane's work: a member ticket, a keel task with no ticket, or both. */

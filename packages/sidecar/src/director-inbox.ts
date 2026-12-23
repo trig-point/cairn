@@ -9,8 +9,9 @@ import {
   type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorReport,
 } from "@cairn/contract";
 import type { FeedConsumer } from "./feed/index.ts";
+import { checkNamedDirector, type DirectorRefusal } from "./named-director.ts";
 import { isCurrentLane, type operatorAskDisposition } from "./operator-asks.ts";
-import type { RouterDispositionTable } from "./router/router.ts";
+import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { AgentRoleRef, SenderIdentityStore } from "./sender-identity.ts";
 
 type Operation = DirectorInboxRequestMessage["operation"];
@@ -40,6 +41,12 @@ const refKey = (ref: AgentRoleRef) => fleetParentRefKey(fleetParentRefFromWire(r
 const refuse = (code: Refusal["code"], detail: string): Refusal => ({ kind: "error", code, detail });
 const entryResult = (entry: Entry): Result => ({ kind: "entry", entry });
 const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+const directorRefusals: Readonly<Record<DirectorRefusal, Refusal>> = {
+  "not-signed-in-as-lane": refuse("unauthenticated", "Current lane credential required"),
+  "pane-not-found": refuse("not-found", "Agent pane unavailable"),
+  "no-director-named": refuse("unavailable", "No director designated"),
+  "not-the-director": refuse("unauthorized", "Addressed director required"),
+};
 const inKeys = "director IN (SELECT value FROM json_each(?))";
 
 function openInbox(path: string): DatabaseSync {
@@ -182,47 +189,57 @@ export function directorInboxDisposition(options: Options): Handler & { close():
   const now = options.now ?? (() => new Date());
   const store = () => db ??= openInbox(options.path);
 
-  function dispatch(operation: Operation, node: string, owner: string, paneId: string): Result {
-    const roster = options.feed.getRoster({ completedOnly: true });
-    const caller = options.identities.resolvePaneIdentity(node, paneId, roster);
-    if (caller === undefined) return refuse("not-found", "Agent pane unavailable");
-    const posting = operation.action === "post" || operation.action === "status-put";
-    if (posting) {
-      const role = options.identities.roleForRef(caller.ref, { explicitOnly: true });
-      if (role === undefined) return refuse("unauthorized", "Set the agent's role on the Fleet page");
-      if (role === "lane") return refuse("unauthorized", "Orchestrator or director role required");
-    }
+  /** Posting goes by the sender's role, never by who the named director is. */
+  function checkPoster(node: string, paneId: string): Refusal | { kind: "poster"; ref: AgentRoleRef; director: AgentRoleRef; crew: string | undefined } {
+    const caller = options.identities.resolvePaneIdentity(node, paneId, options.feed.getRoster({ completedOnly: true }));
+    if (caller === undefined) return directorRefusals["pane-not-found"];
+    const role = options.identities.roleForRef(caller.ref, { explicitOnly: true });
+    if (role === undefined) return refuse("unauthorized", "Set the agent's role on the Fleet page");
+    if (role === "lane") return refuse("unauthorized", "Orchestrator or director role required");
     const director = options.asks.readDirectorDesignation()?.ref;
-    if (director === undefined) return refuse("unavailable", "No director designated");
-    const crew = posting ? options.crewFor(node) : undefined;
-    if (posting) {
-      if (crew !== undefined && crew !== options.crewFor(director.node)) return refuse("unauthorized", "Director belongs to another crew");
-    } else if (!caller.matches(director)) {
-      return refuse("unauthorized", "Addressed director required");
-    }
-    const database = store();
-    const keys = directorKeys(database, director, options.identities.alternateRef(director, roster), error => { options.onError(error); });
-    if (operation.action === "read") return readUnread(database, keys);
-    if (operation.action === "status-read") {
-      const rows = database.prepare(`SELECT record FROM snapshots WHERE ${inKeys} ORDER BY sender`).all(JSON.stringify(keys));
-      return { kind: "status", snapshots: rows.map(row => snapshotSchema.parse(JSON.parse(String(row.record)))) };
-    }
-    if (operation.action === "status-put") {
-      const snapshot: Snapshot = { sender: caller.ref, body: operation.body };
-      database.prepare(`INSERT INTO snapshots VALUES (?, ?, ?)
-        ON CONFLICT(sender) DO UPDATE SET director = excluded.director, record = excluded.record`)
-        .run(refKey(caller.ref), keys[0], JSON.stringify(snapshot));
-      return { kind: "status-saved" };
-    }
+    if (director === undefined) return directorRefusals["no-director-named"];
+    const crew = options.crewFor(node);
+    if (crew !== undefined && crew !== options.crewFor(director.node)) return refuse("unauthorized", "Director belongs to another crew");
+    return { kind: "poster", ref: caller.ref, director, crew };
+  }
+
+  const keysOf = (database: DatabaseSync, director: AgentRoleRef) => directorKeys(database, director,
+    options.identities.alternateRef(director, options.feed.getRoster({ completedOnly: true })), error => { options.onError(error); });
+
+  function inTransaction(database: DatabaseSync, write: () => Result): Result {
     database.exec("BEGIN IMMEDIATE");
     try {
-      const result = operation.action === "post" ? post(database, operation, caller.ref, director, keys, crew, now())
-        : updateEntry(database, operation, keys, { node, owner, paneId }, options, now);
+      const result = write();
       database.exec("COMMIT");
       return result;
     } finally {
       if (database.isTransaction) database.exec("ROLLBACK");
     }
+  }
+
+  function dispatch(operation: Operation, context: RouterHandlerContext, node: string, owner: string, paneId: string): Result {
+    if (operation.action === "post" || operation.action === "status-put") {
+      const poster = checkPoster(node, paneId);
+      if (poster.kind === "error") return poster;
+      const database = store();
+      const keys = keysOf(database, poster.director);
+      if (operation.action === "post") return inTransaction(database, () => post(database, operation, poster.ref, poster.director, keys, poster.crew, now()));
+      const snapshot: Snapshot = { sender: poster.ref, body: operation.body };
+      database.prepare(`INSERT INTO snapshots VALUES (?, ?, ?)
+        ON CONFLICT(sender) DO UPDATE SET director = excluded.director, record = excluded.record`)
+        .run(refKey(poster.ref), keys[0], JSON.stringify(snapshot));
+      return { kind: "status-saved" };
+    }
+    const director = checkNamedDirector(context, paneId, options);
+    if ("refused" in director) return directorRefusals[director.refused];
+    const database = store();
+    const keys = keysOf(database, director.ref);
+    if (operation.action === "read") return readUnread(database, keys);
+    if (operation.action === "status-read") {
+      const rows = database.prepare(`SELECT record FROM snapshots WHERE ${inKeys} ORDER BY sender`).all(JSON.stringify(keys));
+      return { kind: "status", snapshots: rows.map(row => snapshotSchema.parse(JSON.parse(String(row.record)))) };
+    }
+    return inTransaction(database, () => updateEntry(database, operation, keys, { node, owner, paneId }, options, now));
   }
 
   return {
@@ -231,8 +248,8 @@ export function directorInboxDisposition(options: Options): Handler & { close():
       let result: Result;
       try {
         result = closed ? refuse("unavailable", "Director inbox unavailable")
-          : context.laneNodeId === undefined || !isCurrentLane(context) ? refuse("unauthenticated", "Current lane credential required")
-          : dispatch(operation, context.laneNodeId, context.laneAskOwner, paneId);
+          : context.laneNodeId === undefined || !isCurrentLane(context) ? directorRefusals["not-signed-in-as-lane"]
+          : dispatch(operation, context, context.laneNodeId, context.laneAskOwner, paneId);
       } catch (error) {
         options.onError(error);
         result = refuse("unavailable", "Director inbox unavailable");

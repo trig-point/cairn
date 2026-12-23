@@ -75,6 +75,8 @@ Use the sidecar to serve the new static web page and the host's trusted operatio
 
 The director report reads the board data, with evidence, owner, state, stale items, next steps, and any outstanding asks relevant to those items. The operator chooses when the report runs.
 
+The director named on the Operator asks page may add a project and set its orchestrator through the sidecar, and nothing else. Both go in one lane message with the sender's pane. The sidecar checks the machine's credential, the pane and the named director, then writes in the same synchronous step. That check is enough for a visible, recorded change that the operator can undo in one step, and for nothing stronger. It cannot tell the director from a program that the director's own session starts, so such a program counts as the director. A director's add can start a write to Linear only for a project that the mirror settings already list.
+
 ### Use the existing message channel
 
 Agent-to-agent observations, staleness alerts, next-step notices, and director reports use the CAI-5051 and CAI-5128 store-first channel and its read path. The receiver reads the stored message when ready and delivery is confirmable through that channel. The tracked-work store holds domain evidence. It adds no message store, pane prompts, or other delivery path. Local source collection, evaluation, and board reads can land before the channel is ready.
