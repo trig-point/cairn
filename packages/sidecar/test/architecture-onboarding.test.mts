@@ -42,7 +42,7 @@ async function world(context: TestContext) {
   context.after(async () => { pool.close(); await rm(directory, { recursive: true, force: true }); });
   const route = (revision: string) => ({ label: "Own login", revision: revision.repeat(64) });
   const seen = { map: undefined as string | undefined, headFails: false, pulls: NO_PULLS, access: true, connected: true, operator: true,
-    accepts: true, protocol: CONNECTOR_PROTOCOL_VERSION, startRefusal: undefined as string | undefined, lane: "waiting" as AgentStateMessage["state"], routes: [route("a")], gate: Promise.resolve(), prompts: [] as string[] };
+    accepts: true, protocol: CONNECTOR_PROTOCOL_VERSION as number | undefined, startRefusal: undefined as string | undefined, lane: "waiting" as AgentStateMessage["state"], routes: [route("a")], gate: Promise.resolve(), prompts: [] as string[] };
   const machine = spawnHarness(MACHINE, { managedRouteFor: () => seen.routes[0], protocolFor: () => seen.protocol });
   machine.capabilities.add("agent.start.attempt");
   const names = new Set<string>();
@@ -165,12 +165,15 @@ void test("a retry after a closed pull request starts while the first lane's pan
   assert.deepEqual([(await row()).startFailure, await step(), seen.prompts.length], [undefined, "Lane waiting", 2]);
 });
 
-void test("a machine whose Cairn is too old says to upgrade it", options, async context => {
+void test("a machine whose Cairn is too old says to upgrade it, and one whose version is not known does not", options, async context => {
   const { seen, machine, start, row, settled } = await world(context);
-  seen.protocol = 60;
-  await start();
-  await settled();
-  assert.deepEqual([(await row()).startFailure, machine.dispatcher.actions], [{ code: "upgrade-needed", message: `Upgrade Cairn on ${MACHINE}` }, []]);
+  for (const [protocol, failure] of [[60, { code: "upgrade-needed", message: `Upgrade Cairn on ${MACHINE}` }],
+    [undefined, { code: "start-failed", message: "The lane did not start" }]] as const) {
+    seen.protocol = protocol;
+    assert.equal(await start(), "started");
+    await settled();
+    assert.deepEqual([(await row()).startFailure, machine.dispatcher.actions], [failure, []]);
+  }
 });
 
 void test("a start made under the old name holds the repository under its new one", options, async context => {
