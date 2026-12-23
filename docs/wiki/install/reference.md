@@ -109,7 +109,7 @@ and the gateway member repeats `--model-gateway`.
 | `--herdr <absolute path>` | both | Use a different herdr binary. |
 | `--cloudflared <absolute path>` | host | Use a different cloudflared binary. |
 | `--restart-herdr` | both | Allow an install that would restart herdr, which ends its panes. Without the flag, an install that would restart herdr refuses with `Herdr would restart (<cause>), which ends its panes.` |
-| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Adding a gateway to a host that has none doesn't need it. |
+| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Dropping `gemini` deletes its Google keys. Adding a gateway to a host that has none doesn't need it. |
 
 A member refuses host flags with `host options cannot be given to a member; a member runs no
 tunnel`. A host refuses `--uplink-url`, `--print-admit-line`,
@@ -224,8 +224,13 @@ hostname flags. If the gateway is a member, rerun its install with `--model-gate
 balancers you already have keep their containers, account volumes and logins. Members don't pick
 up the new kind on their own, so rerun each member's install after that.
 
-Removing a kind needs `--overwrite`. The installer leaves that kind's balancer container as it is
-and names each one it left. A running container keeps running, and keeps its account volume.
+Removing a kind needs `--overwrite`. For `claude` or `codex`, the installer leaves that kind's
+balancer container as it is and names each one it left. A running container keeps running, and keeps
+its account volume.
+
+Removing `gemini` deletes its container, its volume, your Google keys and Gemini access for every
+machine. If the removal stops partway, run the same install again to finish it. If it names
+something to remove by hand, remove that first, then run the same install again.
 
 If a member has an agent kind installed that the gateway doesn't run, agents of that kind refuse
 to start before anything launches on the member. The member install prints
