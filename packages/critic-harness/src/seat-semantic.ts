@@ -62,12 +62,13 @@ interface SearchOutput {
   readonly confirmedExit: boolean;
 }
 
-function runSearch(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<SearchOutput> {
+function runSearch(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
+  inSeatSession: boolean): Promise<SearchOutput> {
   return new Promise((resolve) => {
     signal.throwIfAborted();
     const script = isNodeScript(command);
     const child = spawn(script ? process.execPath : command, script ? [command, ...args] : args, {
-      cwd, env, stdio: ["ignore", "pipe", "ignore"], detached: process.platform !== "win32", windowsHide: true,
+      cwd, env, stdio: ["ignore", "pipe", "ignore"], detached: process.platform !== "win32" && !inSeatSession, windowsHide: true,
     });
     let stopped = false;
     let stopTimer: NodeJS.Timeout | undefined;
@@ -87,7 +88,7 @@ function runSearch(command: string, args: string[], cwd: string, env: NodeJS.Pro
     const stop = () => {
       if (stopped) return;
       stopped = true;
-      if (child.exitCode === null && child.signalCode === null) killToolProcess(child, env);
+      if (child.exitCode === null && child.signalCode === null) killToolProcess(child, env, inSeatSession);
       boundCloseWait();
     };
     const deadline = setTimeout(stop, SEARCH_TIMEOUT_MS);
@@ -172,7 +173,7 @@ function formatHits(stdout: string, repo: string, scope: SearchScope, budget: nu
 }
 
 export function createSemanticSearch(
-  backend: ReviewSeatSemanticSearch | undefined, scratchRoot: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
+  backend: ReviewSeatSemanticSearch | undefined, scratchRoot: string, env: NodeJS.ProcessEnv, signal: AbortSignal, inSeatSession = false,
 ) {
   let scratch: string | undefined;
   let staged = false;
@@ -213,7 +214,7 @@ export function createSemanticSearch(
         "--ssl-verify", "--rerank-ssl-verify", "--page-size", String(budget),
         ...(scope.filter === undefined ? [] : [`--path-filter=${scope.filter}`]),
         "--", query.trim(), project,
-      ], project, backendEnvironment(scratch, env, backend.caBundle), signal);
+      ], project, backendEnvironment(scratch, env, backend.caBundle), signal, inSeatSession);
       safeToRemove = result.confirmedExit;
       return result.stdout === undefined ? FALLBACK : formatHits(result.stdout, repo, scope, budget);
     } catch { return FALLBACK; }

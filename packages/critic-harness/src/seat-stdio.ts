@@ -5,17 +5,18 @@ import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, releaseReviewProcess, reviewProcessCommand } from "./seat-cli-process.ts";
-import { rememberReviewPreparation } from "./seat-process-ownership.ts";
 
 export const MESSAGE_LIMIT = 1_048_576;
 
-export function killToolProcess(child: ChildProcess, env: NodeJS.ProcessEnv): void {
+export function killToolProcess(child: ChildProcess, env: NodeJS.ProcessEnv, inSeatSession = false): void {
   if (child.pid === undefined) return;
   try {
     if (process.platform === "win32") {
       execFileSync(join(env.SystemRoot ?? env.SYSTEMROOT ?? "", "System32", "taskkill.exe"), [
         "/PID", String(child.pid), "/T", "/F",
       ], { env, stdio: "ignore", timeout: 3_000, windowsHide: true });
+    } else if (inSeatSession) {
+      child.kill("SIGKILL");
     } else {
       process.kill(-child.pid, "SIGKILL");
     }
@@ -29,6 +30,8 @@ type ToolProcessOptions = {
   /** On Windows, a tool given the seat's deadline runs in its own job that ends then; the others keep the plain spawn. */
   deadlineAt?: number | undefined;
   record?: ((pid: number | undefined) => void) | undefined;
+  /** Leaves the tool in the seat's session, so the seat's exit proof finds it, and stops it by its own PID only. */
+  inSeatSession?: boolean | undefined;
   receive(chunk: Buffer): void; disconnected(reason?: Error): void;
 };
 
@@ -87,7 +90,7 @@ export function startToolProcess(options: ToolProcessOptions) {
   const launch = reviewProcessCommand(options.command, options.args, permit);
   const child = spawn(launch.command, launch.args, {
     cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "ignore", permit ? "pipe" : "ignore"],
-    detached: process.platform !== "win32", windowsHide: true,
+    detached: process.platform !== "win32" && !options.inSeatSession, windowsHide: true,
   }) as ChildProcessByStdio<Writable, Readable, null>;
   const { stdin, stdout } = child;
   let closed = false;
@@ -109,7 +112,7 @@ export function startToolProcess(options: ToolProcessOptions) {
     failure = disconnection(reason);
     options.signal.removeEventListener("abort", abort);
     try {
-      killToolProcess(child, options.env);
+      killToolProcess(child, options.env, options.inSeatSession);
     } catch (error) {
       failure ??= new Error("Could not stop tool process", { cause: error });
     } finally {
@@ -139,8 +142,6 @@ export function startToolProcess(options: ToolProcessOptions) {
     try {
       options.record?.(child.pid);
       options.signal.throwIfAborted();
-      try { rememberReviewPreparation(child.pid); }
-      catch { /* The gate already owns the launch if peer inspection is unavailable. */ }
       releaseReviewProcess(child, permit, close);
     } catch (error) { close(error); }
   }

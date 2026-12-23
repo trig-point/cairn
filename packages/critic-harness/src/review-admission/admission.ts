@@ -15,6 +15,7 @@ import { IncompleteReviewProcessCensus, inspectCalibrationLaunch, observeCalibra
   type CalibrationLaunch, type ProcessBaseline, type ReviewProcessRows } from "./calibration-processes.ts";
 import { checkPaidReviewTime, withPaidReviewPermit, type PaidReviewPermit, type PaidReviewWindow } from "./paid-admission.ts";
 import { readRecoveryPlan, recoveredHost, type RecoveryProbe } from "./calibration-recovery.ts";
+import { ReviewCapacityUnavailable } from "../judge-seat-supervisor.ts";
 
 const databaseName = "admission.sqlite";
 const lockName = "launch.lock";
@@ -380,7 +381,7 @@ export class ReviewAdmission {
       if (unknown) throw new Error(unknownOwnership);
       this.database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES (?,?,?,?,?,'queued')")
         .run(id, owner.boot, owner.pid, owner.birth, profile);
-      if (!this.eligible(this.panel(id))) throw new AdmissionRefusal("Review capacity unavailable");
+      if (!this.eligible(this.panel(id))) throw new ReviewCapacityUnavailable();
       this.setPhase(id, "reserved");
       checkPaidReviewTime(window, signal);
     }, false, this.observe(remaining));
@@ -413,7 +414,7 @@ export class ReviewAdmission {
 
   private checkPaidCapacity(panel: Panel): void {
     if (panel.phase === "reserved" && !this.eligible(panel)) {
-      throw new AdmissionRefusal("Review capacity unavailable");
+      throw new ReviewCapacityUnavailable();
     }
   }
 
@@ -754,18 +755,12 @@ export class ReviewAdmission {
     return { step, launches, identity: JSON.stringify([step, panels, launches]) };
   }
 
-  private calibrationProcessesExited({ step, launches }: StoppedCalibration, id: string): boolean {
+  private calibrationProcessesExited({ step, launches }: StoppedCalibration): boolean {
     if (this.evidence(step) !== "dead") return false;
     // The launch gate commits intent before releasing a worker.
     if (step.boot !== this.host.boot || launches.every(launch => launch.pid === 0)) return true;
     try {
-      const waiting = this.panel(id);
-      const regular = new Set<string>();
-      if (waiting.phase === "queued" && waiting.step === null && waiting.pid === process.pid && this.evidence(waiting) === "alive") {
-        const birth = (this.host.launchIdentity ?? inspectCalibrationLaunch)(waiting.pid);
-        if (birth !== "unknown") regular.add(birth);
-      }
-      const census = (this.host.observeLaunches ?? observeCalibrationProcesses)(launches, new Map(), undefined, regular);
+      const census = (this.host.observeLaunches ?? observeCalibrationProcesses)(launches, new Map());
       return census.complete && census.live.length === 0;
     } catch (error) {
       if (error instanceof IncompleteReviewProcessCensus) throw error;
@@ -793,7 +788,7 @@ export class ReviewAdmission {
     const now = this.host.now();
     let window = prior?.identity === stopped.identity ? prior : undefined;
     if (!window) {
-      if (!this.retryCalibrationCensus(() => this.calibrationProcessesExited(stopped, id), signal)) return undefined;
+      if (!this.retryCalibrationCensus(() => this.calibrationProcessesExited(stopped), signal)) return undefined;
       const plan = readRecoveryPlan(this.install.path, this.node, stopped.step);
       if (!plan) return undefined;
       window = { identity: stopped.identity, plan, next: now };
@@ -812,7 +807,7 @@ export class ReviewAdmission {
     const planIdentity = window.plan.identity;
     this.retryCalibrationCensus(deadline => this.locked(() => {
       if (performance.now() >= deadline) return;
-      if (!this.calibrationProcessesExited(stopped, id) ||
+      if (!this.calibrationProcessesExited(stopped) ||
         readRecoveryPlan(this.install.path, this.node, stopped.step)?.identity !== planIdentity) return;
       signal.throwIfAborted();
       transaction(this.database, () => {

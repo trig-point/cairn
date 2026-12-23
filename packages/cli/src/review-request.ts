@@ -136,6 +136,10 @@ function writeJudgeRefusal(io: RequestIO, reply: JudgeReply, invocationId: strin
       ? writeJudgeFailure(io, "JUDGE_ALREADY_COMPLETED", `Round is already complete. ${outcome.message}`, cost, claim)
       : writeJudgeFailure(io, "JUDGE_ALREADY_CLAIMED", `Round already has an active judge. ${outcome.message}`, cost, claim);
   }
+  // A subscription failure with no run and no receipt was refused before its claim.
+  if (outcome.status === "failed" && !paid && !skip && reply.receipt === undefined && outcome.judgeRunId === null) {
+    return writeJudgeFailure(io, outcome.code, outcome.message, unsent);
+  }
   // A paid failure without a terminal receipt (refused before a claim, or replayed from its run) still names its cause.
   if (outcome.status === "failed" && (paid || (skip && (outcome.code === "JUDGE_ROUND_NOT_FOUND" || outcome.code === "JUDGE_LEASE_NOT_HELD")))) {
     io.write(JSON.stringify(outcome));

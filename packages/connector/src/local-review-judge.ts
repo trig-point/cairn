@@ -7,7 +7,7 @@ import type { SubscriptionJudgeResult } from "@cairn/review-store/judge-round";
 import type { LocalReviewJudgeTier } from "@cairn/contract/fleet";
 import type { ReviewJudgeRoundResult } from "@cairn/contract/judge-history";
 import {
-  JudgeBudgetExhaustedError, JudgeRoundBudget, JudgeRoundTooLargeError, skipJudgeShares, subscriptionJudgeShares, type JudgeClock,
+  JudgeBudgetExhaustedError, JudgeRoundBudget, JudgeRoundTooLargeError, ReviewCapacityUnavailable, skipJudgeShares, subscriptionJudgeShares, type JudgeClock,
 } from "@cairn/critic-harness/judge-execution";
 import type { OwnedSocket } from "./uplink/socket.ts";
 
@@ -168,6 +168,7 @@ export class LocalReviewJudge {
       detail = error instanceof Error ? error.message : String(error);
       return unavailable(invocationId, entry.wrote ? "in-doubt"
         : error instanceof LocalJudgeRefusal ? error.reason
+          : error instanceof ReviewCapacityUnavailable ? "busy"
           : error instanceof JudgeRoundTooLargeError ? "round-too-large"
             : error instanceof JudgeBudgetExhaustedError ? "deadline" : "runner-failed");
     }).then((reply) => {

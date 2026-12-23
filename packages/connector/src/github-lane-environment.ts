@@ -449,7 +449,6 @@ export type AgentStartEnvironment = Readonly<{
 
 /**
  * Claude Code compaction windows, in tokens: a director or orchestrator compacts sooner than a lane.
- * agent-config's lane-start.mts owns the lane's value (CAI-6302) and sets the same one until it is deleted.
  */
 const LEADER_COMPACT_WINDOW = "520000";
 const LANE_COMPACT_WINDOW = "650000";

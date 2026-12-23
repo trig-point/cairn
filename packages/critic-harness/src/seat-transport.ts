@@ -211,8 +211,6 @@ function sendSeatRequest(
     let attempted = false;
     let started = false;
     let guarded = false;
-    let owned: { finish(): void } | undefined;
-    const release = () => { owned?.finish(); owned = undefined; };
     // A paid launch must not run before its receipt commits, whatever the caller supervises.
     const held = supervised || record.paid === true;
     try {
@@ -236,7 +234,6 @@ function sendSeatRequest(
         if (child.pid === undefined) return failed();
         if (drainTimer !== undefined) return;
         drainTimer = setTimeout(() => {
-          release();
           removeSocket();
           unverifiedDrain?.();
           child.stdout?.destroy();
@@ -265,7 +262,6 @@ function sendSeatRequest(
       child.stdin?.end(body);
       activity?.();
       child.once("close", (code) => {
-        release();
         removeSocket();
         clearTimeout(idleTimer);
         clearTimeout(drainTimer);
@@ -284,7 +280,7 @@ function sendSeatRequest(
         }
       });
       try {
-        owned = bindPaidLaunch(record, bind, child.pid);
+        bindPaidLaunch(record, bind, child.pid);
         requestSignal.throwIfAborted();
         if (held) releaseReviewProcess(child, 4, () => { child.kill("SIGKILL"); waitForClose(); });
       }

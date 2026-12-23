@@ -9,7 +9,7 @@ Read this to see which checks a pull request starts, what a failing check ran, o
 - Windows and macOS jobs run on a PR only when it touches paths that can behave differently there, or a test that is listed for nightly.
 - The `Guardrails` workflow runs beside CI and checks the PR itself: workflow layout, the `Tests:` lines in the PR body, and sibling test files.
 - Slow and real-process tests run in `.github/workflows/nightly.yml`. Install checks on clean machines run in separate scheduled workflows.
-- Every PR workflow runs on GitHub-hosted runners. `scripts/ci-runner-workflows.test.mts` fails if a pull request workflow uses a self-hosted runner, `pull_request_target` or `issue_comment`.
+- Every workflow runs on GitHub-hosted runners. `scripts/ci-runner-workflows.test.mts` fails if any workflow uses a self-hosted runner or a `runs-on` expression, or triggers on `pull_request_target` or `issue_comment`.
 
 CI uses Node 22.23.4 and pnpm 11.2.2.
 
@@ -21,9 +21,9 @@ CI uses Node 22.23.4 and pnpm 11.2.2.
 | `ci.yml`, `windows` and `macos` | GitHub-hosted `windows-latest` and `macos-latest` | Ready PRs that touch platform paths (see the trigger map); never on a push to main | Package tests on the native OS; typecheck on macOS only |
 | `ci-result` and `platform-result` | `ubuntu-latest` | Every ready PR and every push; `ci-result` also runs on a draft PR and fails there | One pass or fail answer for the Linux jobs, and one for the platform jobs |
 | `guardrails.yml` | `ubuntu-latest` | Every ready PR and every push to main; also when the PR body or labels change | Rules about the PR and about CI itself |
-| `install-route-guard.yml`, `openspec.yml`, `powershell-choke-point.yml` | `ubuntu-latest` | Install route guard: PRs that touch the install workflows or `ci/install-route-jobs.*`, and daily. OpenSpec: PRs that touch `openspec/`. PowerShell choke point: every PR and push to main | Narrow checks on their own files |
-| `nightly.yml` | Linux, Windows, macOS, plus one self-hosted Windows test machine | Daily, or by hand | The slow suites below |
-| `install-hosted.yml`, `install-runs.yml` | Hosted runners; self-hosted test machines | Daily, or by hand | Installing a published build on clean machines |
+| `install-route-guard.yml`, `openspec.yml`, `powershell-choke-point.yml` | `ubuntu-latest` | Install route guard: lints the hosted install, build and guard workflows on PRs that touch them or `ci/install-route-jobs.*`, and daily. OpenSpec: PRs that touch `openspec/`. PowerShell choke point: every PR and push to main | Narrow checks on their own files |
+| `nightly.yml` | Linux, Windows, macOS | Daily, or by hand | The slow suites below |
+| `install-hosted.yml` | Hosted runners | Daily, or by hand | Installing a published build on clean machines |
 
 Two repository settings change this table, and neither is visible in the code. `STORYBOOK_CI=off` skips the `storybook` job. `CI_PILOT=on` runs `fast-ci.yml` beside CI and drops the `checks` job from PRs; `ci-result` then waits up to 40 minutes for the Fast CI run on the same head commit to pass.
 
@@ -135,14 +135,13 @@ The macOS job does not filter by package. It typechecks every package and tests 
 |---|---|---|
 | Linux package tests | Affected packages and their dependents; all packages on a push to main | Nothing extra |
 | Windows package tests | Affected packages in six shards, only when a Windows path is touched, 12 minute step | Every package except `web` and `journeys`, listed nightly-only files included, in twelve parallel legs with a 15 minute job limit and a 12 minute test step each; one leg also runs the gateway supervisor tests |
-| Windows connector restart | Not run | `windows-restart`, scheduled runs only, on a self-hosted Windows test machine |
 | macOS package tests | Every package, only when a macOS path is touched, 7 minutes per package | Every package, 10 minutes per package |
 | Journeys | Mocked-networking browser journeys and the supervisor and hosted-install unit tests | Real-process `@smoke`, `@regression` and gateway journeys |
 | Repository checks | ESLint on changed files, dependency baselines, strict TypeScript, secret scan, root script tests | Full type-aware ESLint, config guard, dependency and unused-code baselines, strict TypeScript, test reference scan, repository guardrails (the `guard-checks` job, which does not fail the run) |
 | Architecture model | Not run | `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json`, in the `checks` job |
-| Installs | Not run | Install runs and the hosted install check |
+| Installs | Not run | The hosted install check, and the replica installs in `trig-point/cairn-install-ops` |
 
-Nightly starts with a `select` job. A scheduled or manual run is skipped when the last completed Nightly run on that branch passed on the same commit, so an idle main is not retested. `nightly-result` fails if `windows`, `macos`, `checks` or `journeys` did not pass (and `windows-restart` on scheduled runs). Run it by hand with `windows-only` to run only the Windows legs, or with `journey-tag` set to `smoke` or `regression`.
+Nightly starts with a `select` job. A scheduled or manual run is skipped when the last completed Nightly run on that branch passed on the same commit, so an idle main is not retested. `nightly-result` fails if `windows`, `macos`, `checks` or `journeys` did not pass. Run it by hand with `windows-only` to run only the Windows legs, or with `journey-tag` set to `smoke` or `regression`.
 
 The nightly Windows tests run in the `windows-legs` matrix, listed as `windows (<leg>)`: six shards of `@cairn/cli` (two test files at a time), two each of `@cairn/sidecar` and `@cairn/connector`, one for `@cairn/corpus-core` with `@cairn/review-store`, and `rest`. `rest` is defined by exclusion, so a new package runs there. `@cairn/web` and `@cairn/journeys` run in no leg, and nightly Windows runs no typecheck. The `windows` job runs no tests: it fails unless every leg passed, and it is the job the release deploy gate and the timing report read.
 
@@ -166,7 +165,7 @@ A PR pulls them into Windows when it changes a listed file, or a source file in 
 
 `install-hosted.yml` runs daily and by hand. It picks the newest published build and installs it on a fresh GitHub-hosted macOS machine and a fresh GitHub-hosted Windows machine, with no secrets. The macOS run fetches the published bootstrap and runtime, installs with the public installer, sets up, checks local health, uninstalls and checks that nothing is left. The Windows runner is elevated, so it runs only the fetch and a check that the installer refuses an elevated session; the other stages are reported as not tested. A last job writes one line per stage.
 
-`install-runs.yml` runs daily and by hand on self-hosted test machines that GitHub-hosted runners cannot replace: a Windows machine with a Hyper-V guest and a Mac with a guest virtual machine. Each installs the published build into a clean guest, sets up, checks the result and uninstalls, and writes a per-stage result through `install-stage-result.yml`. A pull request cannot start these runs.
+The private repository `trig-point/cairn-install-ops` runs the replica installs: a Windows machine with a Hyper-V guest and a Mac with a guest virtual machine. Each installs the published build into a clean guest, sets up, checks the result and uninstalls.
 
 ## What each package tests
 

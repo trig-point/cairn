@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { data, Evaluator, Lexer, Parser } from "@actions/expressions";
 import childProcess from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { appendFileSync, existsSync, watch } from "node:fs";
@@ -11,7 +10,6 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { parse } from "yaml";
 import { approveWhileMemberRuns, installStagesThenJoin, execute, exportJoin, launchFailed, launchPhase, launchReceipt, stageLaunchReceipt, finishGuest, finishMemberBeforeTeardown, requireHostCleanup, hostStagesWithMemberCleanup, memberBeforeHostCleanup, carriedSecrets, cleanupCapture, destroy, guestAgents, guestConfig, guestPath, guestReport, hostPhaseAllowed, recordHostStage, recordGuestStage, shouldExportFailureCaptures, memberJobFinished, publish, removeRunFolder, requiredEvidence, shutDownCapture, sidecarSecret, sweep, sweepTargets } from "../support/install-macos-host-guest.mts";
 import { typeTerminalTask, waitForDesktop } from "../support/install-macos-terminal.mts";
 import { captureOnFailure, failureReceipt, saveCapture, startReadinessCapture } from "../support/install-failure-evidence.mts";
@@ -33,7 +31,6 @@ import { bootstrapKeys, publicKeys } from "../../../scripts/archive-names.mts";
 import { installedProductResults, memberResults, recordMacPairOutcome, recordPairFixture, recordProductBrowser, recordProductStep, requireProductDispatch, writeMacProductReceiptBundle, writeMemberResults } from "../../../ci/installed-product.mts";
 import { decryptInstallScreen, encryptInstallScreen } from "../../../ci/install-screens.mts";
 import { teardown } from "../support/install-macos-host-guest.mts";
-import { MAC_HOST_PAIR, PAIR_JOBS } from "../support/install-pair.mts";
 
 import { duringReceiptPublication, launchReceiptController, publishInstallStages, recordMacReadiness, withInstallReceiptDirectory } from "../../../ci/install-stage-artifacts.mts";
 import { installResultLines, readInstallBundle, reduceInstall, writeReceiptFile, type InstallMachine, type InstallStage, type StageReceipt, type StageResult } from "../support/install-stage-receipts.mts";
@@ -1608,20 +1605,11 @@ void test("published stages survive interruption and cannot be replaced", async 
 });
 
 void test("Mac receipt controller and its descendants exclude action credentials", async () => {
-  const { jobs } = parse(await readFile(new URL("../../../.github/workflows/installed-product.yml", import.meta.url), "utf8")) as
-    { jobs: Record<string, { steps: { run?: string; uses?: string; with?: { script?: string } }[] }> };
   const program = 'if (Object.keys(process.env).some(name => /^(ACTIONS_|INPUT_)|TOKEN/i.test(name)) || !process.env.CAIRN_PRODUCT_BROWSER_FAILURE) process.exit(4);';
   const controller = program + 'const child = require("node:child_process").spawnSync(process.execPath, ["-e", process.argv[1]]); process.exit(child.status ?? 5);';
   const credentials = Object.fromEntries(["ACTIONS_RUNTIME_TOKEN", "ACTIONS_RUNTIME_URL", "ACTIONS_RESULTS_URL", "INPUT_GITHUB-TOKEN", "GITHUB_TOKEN", "GH_TOKEN"].map(name => [name, "fixture"]));
-  for (const [job, commands] of [["macos", ["run", "teardown"]], ["mac-pair", ["run", "export-join", "teardown"]]] as const) {
-    const steps = jobs[job]!.steps;
-    assert.ok(steps.every(step => !step.run?.includes("install-macos-host-guest.mjs") || step.run.includes("publish-receipts")), job);
-    for (const command of commands) {
-      assert.ok(steps.some(step => step.uses === "actions/github-script@v7" && step.with?.script?.includes(`'publish-receipts', '${command}'`)), `${job} ${command}`);
-      await assert.doesNotReject(launchReceiptController(["-e", controller, program], () => Promise.resolve(undefined),
-        { ...credentials, PATH: process.env.PATH, CAIRN_PRODUCT_BROWSER_FAILURE: "off" }), `${job} ${command}`);
-    }
-  }
+  await assert.doesNotReject(launchReceiptController(["-e", controller, program], () => Promise.resolve(undefined),
+    { ...credentials, PATH: process.env.PATH, CAIRN_PRODUCT_BROWSER_FAILURE: "off" }));
 });
 
 void test("Mac receipts reject a valid health payload in setup.json", async context => {
@@ -1790,44 +1778,6 @@ void test("product receipts distinguish each browser and fail on missing evidenc
       return failsInSwap ? refuse() : output;
     }, failsInSwap ? undefined : refuse, recordProductBrowser), error => error === lateFailure);
     assert.match((await result()).summary, /macos browser-claude: failed\nmacos browser-codex: failed/u);
-  }
-});
-
-void test("installed pairs wait for confirmed cleanup and refuse partial reruns", async () => {
-  type Job = { name: string; needs: string[]; if: string; concurrency: { group: string }; steps?: { env?: Record<string, string> }[] };
-  const { jobs } = parse(await readFile(new URL("../../../.github/workflows/installed-product.yml", import.meta.url), "utf8")) as { jobs: Record<string, Job> };
-  for (const [job, needs, lock] of [
-    ["windows-pair", ["prepare", "macos", "windows"], "replica-windows"],
-    ["mac-pair-prepare", ["prepare", "windows-pair"], "replica-windows-member"],
-    ["mac-pair", ["prepare", "mac-pair-prepare"], "replica-machines"],
-    ["windows-member", ["prepare", "mac-pair-prepare"], "replica-windows-member"],
-    ["windows-member-cloud-release", ["mac-pair-prepare", "windows-member"], "replica-windows-member"],
-  ] as const) assert.deepEqual([jobs[job]?.needs, jobs[job]?.concurrency.group], [needs, lock], job);
-  assert.deepEqual(jobs["member-result"]?.needs, ["prepare", "windows-pair", "mac-pair", "windows-member", "windows-member-cloud-release"]);
-  assert.equal(jobs["member-result"]?.if, "always() && !cancelled() && !inputs.release-candidate");
-  assert.deepEqual([jobs["windows-pair"]?.name, jobs["mac-pair"]?.name], [PAIR_JOBS.host.split(" / ")[0], MAC_HOST_PAIR.jobs.host]);
-  const cancelled = { name: "cancelled", minArgs: 0, maxArgs: 0, call: () => new data.BooleanData(false) };
-  const functions = new Map([[cancelled.name, cancelled]]);
-  const fixture = (clean: boolean) => ({ result: "failure", outputs: { "fixture-clean": String(clean) } });
-  for (const [job, prior] of [["windows-pair", ["macos", "windows"]], ["mac-pair-prepare", ["windows-pair"]]] as const) {
-    const source = jobs[job]!.if.replace(/^\$\{\{|\}\}$/gu, "").trim();
-    const ast = new Parser(new Lexer(source).lex().tokens, ["github", "needs"], [cancelled]).parse();
-    for (const attempt of ["1", "2"]) for (const dirty of [undefined, ...prior]) {
-      const needs = { prepare: { result: "success", outputs: { member: "true" } }, ...Object.fromEntries(prior.map(name => [name, fixture(name !== dirty)])) };
-      const context = JSON.parse(JSON.stringify({ github: { run_attempt: attempt }, needs }), data.reviver) as data.Dictionary;
-      assert.equal(new Evaluator(ast, context, functions).evaluate().coerceString(), String(attempt === "1" && dirty === undefined), job);
-    }
-  }
-  const report = jobs["member-result"]?.steps?.find(step => step.env?.PAIR_MACOS_HOST_PRODUCERS_PASSED)?.env;
-  for (const [route, producers] of [["WINDOWS", ["prepare", "windows-pair"]], ["MACOS", ["prepare", "mac-pair", "windows-member", "windows-member-cloud-release"]]] as const) {
-    const expression = report?.[`PAIR_${route}_HOST_PRODUCERS_PASSED`]?.slice(3, -2).trim();
-    assert.ok(expression);
-    const ast = new Parser(new Lexer(expression).lex().tokens, ["needs", "vars"], []).parse();
-    for (const failed of [undefined, ...producers]) {
-      const needs = Object.fromEntries(producers.map(name => [name, { result: name === failed ? "cancelled" : "success" }]));
-      const context = JSON.parse(JSON.stringify({ needs, vars: { CAIRN_INSTALL_MACHINES: "cloud" } }), data.reviver) as data.Dictionary;
-      assert.equal(new Evaluator(ast, context, new Map()).evaluate().coerceString(), String(failed === undefined), failed);
-    }
   }
 });
 

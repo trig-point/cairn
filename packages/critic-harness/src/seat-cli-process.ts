@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { Writable } from "node:stream";
 import type { SeatOutcome } from "@cairn/contract/review-panel";
-import { rememberReviewPreparation, reviewProcessBaseline } from "./seat-process-ownership.ts";
+import { reviewProcessBaseline } from "./seat-process-ownership.ts";
 import { inspectReviewProcess, retryIncompleteCensus, reviewProcessCensus, signalCalibrationProcess, type ReviewProcessRows } from "./review-admission/calibration-processes.ts";
 import { runWindowsReviewJob } from "./review-job-windows.ts";
 
@@ -175,8 +175,6 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
     let bind: ReturnType<typeof paidLaunchBinding>;
     try { bind = paidLaunchBinding(record, signal); }
     catch (error) { record(0, null); throw error; }
-    let owned: { finish(): void } | undefined;
-    const release = () => { owned?.finish(); owned = undefined; };
     const launch = reviewProcessCommand(options.command, options.args, 3);
     const child = spawn(launch.command, launch.args, {
       cwd: options.cwd, env: options.env, detached: true, stdio: ["pipe", "pipe", "pipe", "pipe"], windowsHide: true,
@@ -201,7 +199,6 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
         try { if (child.pid !== undefined) cancelEscalation = stopReviewGroup(child.pid); }
         catch { /* Drain still needs proof. */ }
         drainTimer = setTimeout(() => {
-          release();
           signal.removeEventListener("abort", stop);
           clearTimeout(drainPoll);
           cancelEscalation?.();
@@ -235,7 +232,6 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
         drainPoll = setTimeout(finish, DRAIN_PROBE_MS, code);
         return;
       }
-      release();
       signal.removeEventListener("abort", stop);
       clearTimeout(drainTimer);
       cancelEscalation?.();
@@ -252,12 +248,8 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
     });
     signal.addEventListener("abort", stop, { once: true });
     try {
-      owned = bindPaidLaunch(record, bind, child.pid);
+      bindPaidLaunch(record, bind, child.pid);
       signal.throwIfAborted();
-      if (!owned) {
-        try { rememberReviewPreparation(child.pid); }
-        catch { /* A failed peer check must leave ownership uncertain. */ }
-      }
       releaseReviewProcess(child, 3, failed);
     }
     catch (error) { failed(error); }
@@ -331,20 +323,11 @@ export function recordNoLaunch(record: SeatLaunchRecord): void {
   else record(undefined);
 }
 
-/** Records a launched PID, with its bound birth when the permit is paid; the caller finishes the returned binding at exit. */
+/** Records a launched PID, with its bound birth when the permit is paid. */
 export function bindPaidLaunch(record: SeatLaunchRecord, bind: ReturnType<typeof paidLaunchBinding>, pid: number | undefined) {
-  if (pid === undefined) {
-    recordNoLaunch(record);
-    return undefined;
-  }
-  if (bind === undefined) {
-    record(pid);
-    return undefined;
-  }
-  const ownership = bind(pid);
-  try { record(pid, ownership.birth); }
-  catch (error) { ownership.finish(); throw error; }
-  return ownership;
+  if (pid === undefined) recordNoLaunch(record);
+  else if (bind === undefined) record(pid);
+  else record(pid, bind(pid).birth);
 }
 
 function seatProcessBinder(options: Pick<CliSeatCommand, "readProcessRows">, signal: AbortSignal, remaining?: (phase: "launch" | "drain") => number) {
@@ -472,7 +455,6 @@ export function runSeatCli(options: CliSeatCommand, signal: AbortSignal, capture
       if (settled) return;
       settled = true;
       cancelDrain?.();
-      ownership?.finish();
       signal.removeEventListener("abort", stop);
       resolve({ outcome, canRemoveScratch, timedOut: signal.reason instanceof DOMException && signal.reason.name === "TimeoutError" });
     }
@@ -484,7 +466,7 @@ export function runSeatCli(options: CliSeatCommand, signal: AbortSignal, capture
         signalCalibrationProcess(member, remaining);
       }
       // The leader can still reap members of its group during an incomplete census.
-      if (census.complete && descendants.length === 0 && !census.otherGroupMembers) killChild();
+      if (census.complete && descendants.length === 0) killChild();
     }
 
     function verifyStop(): boolean {
@@ -494,7 +476,7 @@ export function runSeatCli(options: CliSeatCommand, signal: AbortSignal, capture
       try {
         const inspect = ownership.inspect;
         const census = stoppedAt === undefined ? inspect() : retryIncompleteCensus(inspect, stoppedAt + DRAIN_MS, clock.now);
-        if (signal.aborted && stoppedAt !== undefined) {
+        if (stoppedAt !== undefined) {
           const deadline = stoppedAt + DRAIN_MS;
           signalOwnedProcesses(census, () => deadline - clock.now());
         }
@@ -518,8 +500,7 @@ export function runSeatCli(options: CliSeatCommand, signal: AbortSignal, capture
       try {
         const census = ownership.inspect();
         if (stoppedAt !== undefined) signalOwnedProcesses(census, remaining);
-        return census.complete && census.live.length === 0 && preparationGroupGone(child.pid) &&
-          remaining() > 0;
+        return census.complete && census.live.length === 0 && remaining() > 0;
       } catch { return false; }
     }
 

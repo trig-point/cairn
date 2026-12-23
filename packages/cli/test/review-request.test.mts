@@ -471,3 +471,23 @@ void test("a skip an old connector refuses prints unknown cost under a caller's 
     callerId: [4, "INVALID_REQUEST", null, "unknown"], freshId: [4, "INVALID_REQUEST", 0, "known"],
   });
 });
+
+void test("a subscription seat refused before its claim prints its own text, and a reply naming a run stays unconfirmed", async () => {
+  const message = "Subscription judge needs Claude Code 2.1.330 or later, found 2.1.320";
+  const run = async (judgeRunId: string | null, operationId: string | undefined) => {
+    const output: string[] = [];
+    const warnings: string[] = [];
+    const exitCode = await runReviewRequest([], {
+      input: Readable.from([JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId })]),
+      write: value => output.push(value), warn: line => warnings.push(line), dispatch: () => assert.fail("Judge reached generic dispatch"),
+      judgeUnenrolled: () => Promise.resolve(false), judge: request => Promise.resolve({ kind: "judge", invocationId: request.invocationId,
+        result: { ok: false, status: "failed", code: "transport_failed", message, judgeRunId, costUsd: 0, costStatus: "known" } }),
+    });
+    return { exitCode, printed: output.map(line => JSON.parse(line) as unknown) };
+  };
+  const printed = (cost: object) => ({ exitCode: 4,
+    printed: [{ ok: false, status: "failed", code: "transport_failed", message, judgeRunId: null, ...cost }] });
+  assert.deepEqual(await run(null, "caller-id"), printed({ costUsd: null, costStatus: "unknown" }));
+  assert.deepEqual(await run(null, undefined), printed({ costUsd: 0, costStatus: "known" }));
+  assert.deepEqual(await run("run", undefined), { exitCode: 3, printed: [] });
+});

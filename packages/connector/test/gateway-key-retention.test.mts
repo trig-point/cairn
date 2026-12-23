@@ -501,6 +501,10 @@ void test("legacy TeamClaude retry material is retained before deletion and both
   }
 });
 
+function recordHelper(helpers: string[], args: readonly string[], input: string | undefined): void {
+  if (args[0] === "run" && args[1] === "--rm") helpers.push(args.includes("--entrypoint") ? "volume" : input?.includes('request = "PUT"') ? "PUT" : "GET");
+}
+
 async function geminiFixture(context: TestContext, replace: typeof durableReplaceFile | undefined = scratchReplace) {
   const fixture = await setup(context, replace);
   const record = join(fixture.root, "install-record.json");
@@ -521,11 +525,13 @@ async function geminiFixture(context: TestContext, replace: typeof durableReplac
   const polled = Promise.withResolvers<boolean>();
   const active = new Set([placeholder]);
   const verdicts: string[] = [];
+  const helpers: string[] = [];
   let version = 1;
   writeFileSync(record, JSON.stringify({ version: 1, modelGateway: { balancers: ["gemini"],
     resources: [{ kind: "container", name, volume, image: MODEL_GATEWAY_IMAGES.gemini.repoDigest, containerId: id, created: true, ports: [8317] }] } }));
   const docker: DockerRunner = async (args, input, timeout, signal) => {
     if (signal === undefined) return await fixture.balancers.docker(args, input, timeout);
+    recordHelper(helpers, args, input);
     const ok = (stdout: string) => ({ exitCode: 0, stdout });
     if (args[0] === "image") return ok(image);
     if (args[0] === "container") {
@@ -586,7 +592,7 @@ async function geminiFixture(context: TestContext, replace: typeof durableReplac
       return Promise.resolve(accepted ? "accepted" as const : "rejected" as const);
     } },
   };
-  return { ...fixture, record, settings, state, active, verdicts, placeholder, foreign, secret,
+  return { ...fixture, record, settings, state, active, verdicts, helpers, placeholder, foreign, secret,
     managementStarted: managementStarted.promise, finishManagement: finishManagement.resolve, polled: polled.promise };
 }
 
@@ -650,6 +656,26 @@ void test("Gemini cleanup needs a retained owner and a live kept-key control", o
     storeAbsent: false, liveRejected: false, reason: "key-present" }]);
 });
 
+void test("a Gemini revoke runs only the Docker helpers it needs", options, async context => {
+  const fixture = await geminiFixture(context);
+  const admin = new BalancerKeyAdmin({ ...fixture.settings, ports: {} });
+  assert.ok((await admin.issue("alpha")).kind === "ok" && (await admin.issue("departed")).kind === "ok");
+  const revoke = async (admitted: readonly string[]) => {
+    fixture.helpers.length = 0;
+    const result = await admin.reconcile(admitted, "gateway", 41);
+    assert.ok(result.kind === "ok" && result.value.gemini?.available);
+    assert.equal(result.value.gemini.cleanup?.every(removal => removal.liveRejected), true);
+    return fixture.helpers.join(" ");
+  };
+  assert.equal(await revoke(["gateway", "alpha"]), "volume GET PUT GET");
+  assert.ok((await admin.issue("second")).kind === "ok");
+  fixture.state.conflict = true;
+  assert.equal(await revoke(["gateway", "alpha"]), "volume GET PUT GET PUT GET");
+  assert.equal(await revoke(["gateway"]), "volume GET PUT GET");
+  fixture.seed(raw);
+  assert.equal(await revoke(["gateway"]), "volume GET");
+});
+
 void test("Claude and Codex issue and rotate while installed Gemini is down", options, async context => {
   const fixture = await geminiFixture(context);
   fixture.state.down = true;
@@ -674,10 +700,13 @@ void test("Claude and Codex issue and rotate while installed Gemini is down", op
   assert.ok(!fixture.active.has(rotation.value) && fixture.active.has(activeRotation.value));
   const record = readFileSync(fixture.record, "utf8");
   writeFileSync(fixture.record, record.replace('"balancers":["gemini"]', '"balancers":["claude","codex"]'));
+  // Test contract corrected because: a deselected container that still runs must confirm a revoke.
+  assert.deepEqual(await admin.issue("bravo", undefined, undefined, "gemini"), { kind: "refused", code: "not-gateway" });
   const residual = await admin.reconcile(["gateway"], "gateway", 42);
   assert.ok(residual.kind === "ok" && residual.value.expected?.includes("gemini"));
-  assert.equal(residual.value.gemini?.available, false);
-  assert.ok(fixture.active.has(activeRotation.value));
+  assert.equal(residual.value.gemini?.available, true);
+  assert.equal(residual.value.gemini?.cleanup?.every(removal => removal.liveRejected), true);
+  assert.equal(fixture.active.has(activeRotation.value), false);
   rmSync(fixture.record);
   const absent = await admin.reconcile(["gateway", "alpha"], "gateway", 42);
   assert.ok(absent.kind === "ok");

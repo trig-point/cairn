@@ -45,7 +45,7 @@ const { discovery, scratch } = payload === undefined
   : JSON.parse(payload) as { discovery: SeatToolDiscovery; scratch: string };
 registerWorkerView(root, scratch);
 const stopped = new AbortController();
-const dependencies = seatToolDependencies(discovery, scratch, stopped.signal, scratch);
+const dependencies = seatToolDependencies(discovery, scratch, stopped.signal, scratch, true);
 const runtime = dependencies.buildToolRuntime(root, false);
 const offered = seatToolList(discovery, false);
 const offeredNames = new Set(offered.map(({ function: tool }) => tool.name));
