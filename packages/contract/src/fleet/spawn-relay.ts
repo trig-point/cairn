@@ -120,6 +120,7 @@ const promptRelaySchema = schema.union([
 ]).refine(validLaunch);
 const requestSchema = schema.union([startOnlyRelaySchema, promptRelaySchema]);
 const startedFacts = schema.object({ nodeId: identifier, agentId: identifier, occurrenceId: identifier, paneId: identifier, trustSeeded: agentSpawnedSchema.shape.trustSeeded,
+  groupingStatus: schema.enum(["grouped", "ungrouped"]).optional(), groupingReason: schema.string().min(1).max(4096).optional(),
   model: identifier.optional(), effort: identifier.optional() }).strict();
 const replySchema = schema.union([
   schema.strictObject({

@@ -26,9 +26,9 @@ export interface AgentStuckProps {
   onForget: () => void;
   /** The kill's process report, rendered by the page; absent when the kill promised none. */
   processPanel?: React.ReactNode;
-  onBackToBoard?: (() => void) | undefined;
 }
 
+/** The age warning shown above a slow agent's terminal. */
 export function AgentStuck({
   agent,
   startingSeconds,
@@ -37,46 +37,31 @@ export function AgentStuck({
   forget,
   onForget,
   processPanel = null,
-  onBackToBoard,
 }: AgentStuckProps): React.JSX.Element {
   return (
-    <section
-      aria-label="Agent stuck"
-      className="flex min-h-full min-w-0 items-start justify-center p-4 sm:p-6"
-    >
-      <div className="grid w-full max-w-5xl gap-4">
-        <header className="flex flex-wrap items-baseline gap-3 border-b border-border pb-3">
-          <h1 className="m-0 text-step-2 font-semibold text-ink">{agent.name}</h1>
-          <span className="text-step--1 text-ink-2">on {agent.machine}</span>
-          <span className="font-mono text-step--1 text-caution">{startingAgeText(startingSeconds)}</span>
-        </header>
-        <p className="m-0 border border-border bg-bg-sunk px-3 py-2 text-step-1 text-caution" role="status">
-          No terminal for this agent on {agent.machine}; it may have been closed outside Cairn.
-        </p>
-        {processPanel}
-        <div className="flex flex-wrap items-baseline gap-3 border border-border bg-surface p-3">
-          <StuckAgentControls key={agent.occurrenceId} kill={kill} onKill={onKill} forget={forget} onForget={onForget} />
-          {kill.notice === null
-            ? null
-            : (
-              <p className="m-0 basis-full text-step--1 text-caution" role="status" aria-live="polite">
-                {kill.notice}
-              </p>
-            )}
-          {forget.notice === null
-            ? null
-            : (
-              <p className="m-0 basis-full text-step--1 text-ink-2" role="status" aria-live="polite">
-                {forget.notice}
-              </p>
-            )}
-        </div>
-        <div>
-          <button type="button" onClick={onBackToBoard}>
-            back to the board
-          </button>
-        </div>
+    <section aria-label="Agent stuck" className="grid min-w-0 gap-2">
+      <div className="flex flex-wrap items-baseline gap-3 border border-border bg-bg-sunk px-3 py-2">
+        <span className="font-mono text-step--1 text-caution" role="status">{startingAgeText(startingSeconds)}</span>
+        <StuckAgentControls key={agent.occurrenceId} kill={kill} onKill={onKill} forget={forget} onForget={onForget} />
+        {kill.notice === null
+          ? null
+          : (
+            <p className="m-0 basis-full text-step--1 text-caution" role="status" aria-live="polite">
+              {kill.notice}
+            </p>
+          )}
+        {forget.notice === null
+          ? null
+          : (
+            <p className="m-0 basis-full text-step--1 text-ink-2" role="status" aria-live="polite">
+              {forget.notice}
+            </p>
+          )}
       </div>
+      {processPanel === null ? null : (
+        // A long report scrolls here, so it cannot push the terminal off a short screen.
+        <div className="max-h-[20dvh] overflow-y-auto">{processPanel}</div>
+      )}
     </section>
   );
 }
