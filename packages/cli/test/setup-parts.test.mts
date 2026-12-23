@@ -211,8 +211,8 @@ await test("a named check is unattended, names the machine and saves no confirma
     const finalCheck = { ...fake.finalCheck, progress: { isTerminal: false, write: (text: string) => { written.push(text); } }, clock: { now: () => 0, schedule: () => () => {} } };
     assert.equal(await setup.run(["check", "--machine", "member", ...extra], undefined, undefined, { finalCheck, isTTY: true, prompt: () => assert.fail("must not ask") }), 0, setup.lines.join("\n"));
     assert.deepEqual([fake.asked, setup.lines.at(-1), await setup.tree()], [["member"], "check: member passed (codex).", before]);
-    assert.deepEqual(written.filter(text => text.startsWith("cairn:")), extra.length > 0 ? []
-      : ["cairn: reading setup state (0s)\n", "cairn: checking plane agents (0s)\n", "cairn: saving check output (0s)\n"]);
+    assert.deepEqual(written.filter(text => text.startsWith("cairn:")),
+      ["cairn: reading setup state (0s)\n", "cairn: checking plane agents (0s)\n", "cairn: saving check output (0s)\n"]);
   }
   for (const argumentsList of [["check", "--machine"], ["check", "--machine="], ["agents", "--machine", "member"]]) {
     const fake = probe(true);
