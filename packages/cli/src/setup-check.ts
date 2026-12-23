@@ -1,8 +1,9 @@
 import type { RunLock } from "@cairn/host-service";
-import type { ConfigEnvironment } from "@cairn/contract/config";
+import { ConfigResolutionError, loadConfig, resolveConfigFilePath, type ConfigEnvironment } from "@cairn/contract/config";
 import { requireSetup, type SetupAnswers } from "./setup-answer-schema.ts";
 import { showBrowserPage, type DashboardBrowser } from "./dashboard-browser.ts";
 import { runSetupPlaneProbe, type SetupFinalOptions } from "./setup-final-check.ts";
+import type { SetupCheckMachines } from "./setup-final-types.ts";
 import { missingPrerequisite, readSetupParts, recordCheckConfirmation, type PartStamp } from "./setup-parts.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
@@ -26,6 +27,16 @@ export type SetupCheckOptions = Readonly<{
   finalCheck?: Omit<SetupFinalOptions, "print">;
 }>;
 
+/** For a host that `cairn setup` never set up: only a host's config has a fleet, and there this machine is the host. */
+async function installedHostMachines(environment: ConfigEnvironment): Promise<SetupCheckMachines> {
+  const config = await loadConfig({ environment }).catch((error: unknown) => {
+    requireSetup(!(error instanceof ConfigResolutionError && error.failure === "missing"), `check: No installed host config at ${resolveConfigFilePath(environment)}. Run cairn setup install first.`);
+    throw error;
+  });
+  requireSetup(config.sidecar.fleet !== undefined, "check: Run this on the host.");
+  return { nodeId: config.daemon.nodeId, destination: { hostNodeId: config.daemon.nodeId } };
+}
+
 /** `cairn setup check`: refuses before starting any agent if it cannot finish, runs the plane probe, then asks the person. */
 export async function runSetupCheck(options: SetupCheckOptions): Promise<number> {
   const { answers, print, signal } = options;
@@ -34,18 +45,21 @@ export async function runSetupCheck(options: SetupCheckOptions): Promise<number>
   const wait = <Result>(label: string, operation: (endLine: () => void) => Promise<Result>) => installWait({ progress, signal, heartbeat: options.machine !== undefined }, label, options.finalCheck?.clock ?? admissionClock, operation);
   requireSetup(unattended || options.interactive, "check: Run this in a terminal, or add --machine-only.");
   requireSetup(answers?.role !== "member", "check: Run this on the host.");
-  const checked = (await wait("reading setup state", () => readSetupParts(options))).parts;
-  let missing = missingPrerequisite(unattended ? "machine-check" : "check", checked);
-  if (missing === undefined && answers === undefined) missing = "install";
-  if (missing === undefined && !unattended && answers?.cloudflare === undefined) missing = "connect";
-  requireSetup(missing === undefined && answers !== undefined, `check: Run cairn setup ${missing ?? "install"} first.`);
-  const report = await runSetupPlaneProbe({ answers, environment: options.environment, platform: options.platform, repositoryRoot: options.repositoryRoot },
+  // The unattended forms record no confirmation, so they need neither setup's parts record nor its answers.
+  const { checked, machines } = await wait("reading setup state", async () => ({
+    checked: unattended ? {} : (await readSetupParts(options)).parts,
+    machines: answers ?? (unattended ? await installedHostMachines(options.environment) : undefined),
+  }));
+  const missing = unattended ? undefined : missingPrerequisite("check", checked)
+    ?? (answers === undefined ? "install" : answers.cloudflare === undefined ? "connect" : undefined);
+  requireSetup(missing === undefined && machines !== undefined, `check: Run cairn setup ${missing ?? "install"} first.`);
+  const report = await runSetupPlaneProbe({ answers: machines, environment: options.environment, platform: options.platform, repositoryRoot: options.repositoryRoot },
     { ...options.finalCheck, ...(options.machineOnly ? { progress: false as const } : {}), ...(options.machine === undefined ? {} : { machine: options.machine }), print }, signal);
   signal.throwIfAborted();
   if (report === undefined) return 1;
   if (options.machine !== undefined) print(`check: ${options.machine} passed (${report.machines.flatMap(machine => machine.kinds).join(", ")}).`);
   if (unattended) return 0;
-  const origin = `https://${answers.cloudflare!.browserHostname}`;
+  const origin = `https://${answers!.cloudflare!.browserHostname}`;
   await wait("opening Cairn", endLine => showBrowserPage({ name: "Cairn", address: origin, open: true }, options.browser,
     line => { endLine(); print(line); }, signal));
   print("Sign in through Access.");
