@@ -117,6 +117,6 @@ void test("the fleet connection lists roles after hello and hands the reply to t
   assert.deepEqual(list?.operation, { action: "list" });
   receive({ type: "agent.roles.snapshot", requestId: list!.requestId, entries: [] });
   assert.deepEqual(bridge.agentRoles.view(), { kind: "ready", entries: [] });
-  bridge.callbacks.onClose({});
+  bridge.callbacks.onClose(new Event("close") as CloseEvent);
   assert.deepEqual(bridge.agentRoles.view(), { kind: "unavailable" });
 });
