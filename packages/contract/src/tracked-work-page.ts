@@ -163,7 +163,7 @@ export const projectStatusSchema = zod.discriminatedUnion("word", [
 export type ProjectStatus = zod.output<typeof projectStatusSchema>;
 
 /** Ticket row states in precedence order. */
-export const rowStateSchema = zod.enum(["needs-you", "blocked", "unknown", "in-review", "working", "idle"]);
+export const rowStateSchema = zod.enum(["needs-you", "blocked", "unknown", "in-review", "working", "waiting-on-run", "idle"]);
 export type RowState = zod.output<typeof rowStateSchema>;
 
 const stalenessSchema = zod.object({
