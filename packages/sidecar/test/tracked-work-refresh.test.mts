@@ -1803,7 +1803,7 @@ function signalSetup(options: { projects?: number; requests?: number } = {}) {
       const readAt = steer.clock.toISOString();
       const failed = { outcome: "failed", failure: failure ?? "", readAt } as const;
       return { cost: { requests, points: requests }, ...failure !== undefined ? { project: failed, membership: failed } : {
-        project: { outcome: "read", snapshot: { name: "Board", url: "https://example.com/project/board" }, readAt, sourceChangedAt: null },
+        project: { outcome: "read", snapshot: BUSY_READ.project, readAt, sourceChangedAt: null },
         membership: { outcome: "read", snapshot: { members: [] }, readAt, sourceChangedAt: null } } };
     },
     readLinks: () => Promise.resolve(linkReads()),
