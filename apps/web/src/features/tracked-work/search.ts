@@ -42,7 +42,7 @@ export function validateTrackedWorkSearch(search: Record<string, unknown>): Trac
   };
 }
 
-/** The search without some keys, the others kept. */
+/** The search with the given keys removed. */
 export const withoutKeys = (search: object, ...keys: string[]) => Object.fromEntries(Object.entries(search).filter(([key]) => !keys.includes(key)));
 
 export type TicketLookup = Readonly<{ kind: "wait" | "show" | "more" | "absent" }> | Readonly<{ kind: "open"; request: TaskOpenRequest }>;

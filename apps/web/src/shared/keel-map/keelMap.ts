@@ -11,7 +11,7 @@ export type MapTask = Readonly<{
   task: string;
   /** The key of the ticket proven to map to this task or known to be elsewhere; null when none is. */
   ticket: string | null;
-  /** Present when the ticket is outside this project: who holds it, and its live state when that is known. */
+  /** Present when the ticket is outside this project: who holds it, and its live state when known. */
   elsewhere?: Readonly<{ owner: string; state: string | null }>;
   dependsOn: readonly string[];
   wave: number;
@@ -136,7 +136,7 @@ function taskShape(drawn: readonly MapTask[], links: readonly Link[], tasks: Rea
   const state = (task: MapTask) => MAP_STYLE.states[task.state];
   const nodes = visible.map((task): DiagramNode => ({
     id: nodeId(task.task),
-    // The owner sits with the key, because the card has room for one line of chips.
+    // The owner sits with the key because the card has room for one line of chips.
     label: [task.task, task.ticket, task.elsewhere && `· ${task.elsewhere.owner}`].filter(Boolean).join(" "),
     ariaLabel: `Task ${task.task}${task.ticket === null ? "" : `, ${task.ticket}`}${task.elsewhere === undefined ? "" : `, ${task.elsewhere.owner}`}, ${state(task).label.toLowerCase()}${ticketState(task) === null ? "" : `, ${ticketState(task)}`}${task.warning === undefined ? "" : `, ${MAP_STYLE.stalled.label.toLowerCase()}: ${MAP_STYLE.stalledReason(task.warning)}`}, ${MAP_STYLE.waveLabel(task.wave, task.part).toLowerCase()}`,
     column: task.wave,
