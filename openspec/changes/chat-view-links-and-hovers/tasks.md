@@ -96,7 +96,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
 - [x] 5.9 Show tool calls and step results of an agy lane (CAI-5687) (merged: #368)
   Tests: a recorded transcript gives the same kinds of rows as a Claude lane.
 - [ ] 5.10 Keep an image that was sent with a prompt viewable in the chat (CAI-3253)
-  The page part: a small picture in its message that opens in full size, and "Image not available" when it is gone. It follows 5.16, which keeps the images, and 5.2, which changes the same file. Tests: the picture is there after a reload and after switching agents; loading one does not move the reader.
+  The page part: a small picture in its message that opens in full size, and "Image not available" when it is gone. It follows 5.16, which keeps the images, and 5.2, which changes the same file. Tests: the picture is there after a reload and after switching agents; loading one does not shift the scroll position.
 - [x] 5.11 Settle the echo model comparison that failed on a resent prompt (CAI-3443) (closed without a change: it does not fail any more)
   Replay the recorded seeds first; if the store is wrong, the case joins the property.
 - [ ] 5.12 Open a Markdown file from an agent's machine in the reader (CAI-2444)
@@ -108,7 +108,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
 - [ ] 5.15 Send no message while the agent's own input holds a half-typed line (CAI-6724)
   Both go out as one message today, and the chat says "Sent". Start it when that happens to the operator. Tests: the message is refused by name and the line stays; an empty input sends as today.
 - [ ] 5.16 Keep each image the operator sends on the host, and serve it to his browser only (CAI-6733)
-  The agents' own histories hold only the image's path. The host keeps a copy, 2 GB in all, the oldest message's images out first; a full store never stops a message. A setting leaves a machine out. Tests: saved before typing; refused to every other reader; uninstall removes the folder.
+  The agents' own histories hold only the image's path. The host keeps a copy, capped at 2 GB, dropping the oldest message's images first; a full store never blocks a message. A setting leaves a machine out. Tests: saved before typing; refused to every other reader; uninstall removes the folder.
 
 ## Keel
 
