@@ -52,13 +52,13 @@ const LITERAL = "'((?:[^']|'')*)'";
 export class Refused extends Error {}
 type Release = { sha: string; stage: string; archiveSha256: string };
 type KitFile = { path: string; sha256: string };
-export type Allowed = { name: string; pane: string; session_id: string };
+export type Allowed = { name: string | null; pane: string; session_id: string };
 export type Track = "cairn" | "herdr";
 export type Go = {
   mode: "dry" | "run"; nodeId: string; issuedAt: string; notAfter: string; target: Release; rollback: Release & { kit: KitFile[] };
   allow: Allowed[]; expectedTasks: string[]; runnerSha256: string; track: Track;
 };
-export type Agent = { name: string; pane: string; sessionId: string | undefined; status: string; terminalId: string | undefined };
+export type Agent = { name: string | null; pane: string; sessionId: string | undefined; status: string; terminalId: string | undefined };
 /** Cairn's Herdr process and its panes at one moment; `createdAt` is the process CreationDate in UTC. */
 type PaneTerminal = { pane: string; terminalId: string };
 export type HerdrSnapshot = { pid: number; createdAt: string; agents: Agent[]; panes?: PaneTerminal[] };
@@ -125,7 +125,7 @@ export function parseGo(bytes: Buffer, now: number): Go {
   });
   const allow = list(fields.allow, 32, "go.allow", (entry, at) => {
     const agent = object(entry, ["name", "pane", "session_id"], at);
-    return { name: text(agent.name, LABEL, `${at}.name`), pane: text(agent.pane, LABEL, `${at}.pane`), session_id: text(agent.session_id, SESSION_ID, `${at}.session_id`) };
+    return { name: agent.name === null ? null : text(agent.name, LABEL, `${at}.name`), pane: text(agent.pane, LABEL, `${at}.pane`), session_id: text(agent.session_id, SESSION_ID, `${at}.session_id`) };
   });
   const expectedTasks = list(fields.expectedTasks, 16, "go.expectedTasks", (entry, at) => text(entry, PRODUCT_TASK, at));
   if (!expectedTasks.includes("cairn.herdr")) throw new Refused("go.expectedTasks must include cairn.herdr");
@@ -150,18 +150,18 @@ export function hostProblems(go: Go, facts: HostFacts): string[] {
   return problems;
 }
 
-/** Every agent on Cairn's Herdr must be named in the go file, by name, pane and session, and be idle or done. */
+/** Every agent on Cairn's Herdr must be in the go file, by name (null when unnamed), pane and session, and be idle or done. */
 export function agentProblems(allow: Allowed[], agents: Agent[]): string[] {
   return agents.flatMap((agent) => {
     const named = allow.some((entry) => entry.name === agent.name && entry.pane === agent.pane && entry.session_id === agent.sessionId);
-    if (!named) return [`agent ${agent.name} on ${agent.pane} is not allowed`];
-    return agent.status === "idle" || agent.status === "done" ? [] : [`agent ${agent.name} on ${agent.pane} is ${agent.status}`];
+    if (!named) return [`agent ${agent.name ?? "unnamed"} on ${agent.pane} is not allowed`];
+    return agent.status === "idle" || agent.status === "done" ? [] : [`agent ${agent.name ?? "unnamed"} on ${agent.pane} is ${agent.status}`];
   });
 }
 
 type AgentRow = { name?: unknown; pane_id?: unknown; agent_status?: unknown; agent_session?: { value?: unknown } | null; terminal_id?: unknown } | null;
 
-/** Every row needs a string name and pane id, and no pane id may repeat; an empty list is a valid reading. */
+/** Every row needs a pane id, not a name, and no pane id may repeat; an empty list is a valid reading. */
 export function parseAgents(output: string): Agent[] {
   let listing: { result?: { agents?: unknown } } | null;
   try { listing = JSON.parse(output) as typeof listing; } catch { throw new Refused("Herdr agent list is not JSON"); }
@@ -169,11 +169,13 @@ export function parseAgents(output: string): Agent[] {
   if (!Array.isArray(rows)) throw new Refused("Herdr agent list is unreadable");
   const panes = new Set<string>();
   return (rows as AgentRow[]).map((entry, index) => {
-    if (typeof entry?.name !== "string" || typeof entry.pane_id !== "string") throw new Refused(`Herdr agent row ${String(index)} has no name or pane id`);
+    if (typeof entry?.pane_id !== "string") throw new Refused(`Herdr agent row ${String(index)} has no pane id`);
+    const name = entry.name ?? null;
+    if (name !== null && typeof name !== "string") throw new Refused(`Herdr agent row ${String(index)} has an unreadable name`);
     if (panes.has(entry.pane_id)) throw new Refused(`Herdr agent list names pane ${entry.pane_id} twice`);
     panes.add(entry.pane_id);
     return {
-      name: entry.name, pane: entry.pane_id, status: String(entry.agent_status),
+      name, pane: entry.pane_id, status: String(entry.agent_status),
       sessionId: typeof entry.agent_session?.value === "string" ? entry.agent_session.value : undefined,
       terminalId: typeof entry.terminal_id === "string" ? entry.terminal_id : undefined,
     };
@@ -328,12 +330,12 @@ export function herdrDrift(before: HerdrSnapshot, after: HerdrRead): { failures:
   const changes: string[] = [];
   for (const pane of before.agents) {
     const now = after.agents.find((agent) => agent.pane === pane.pane && (pane.terminalId === undefined || agent.terminalId === pane.terminalId));
-    if (now === undefined) { failures.push(`pane ${pane.pane} (${pane.name}) is gone after the switch`); continue; }
+    if (now === undefined) { failures.push(`pane ${pane.pane} (${pane.name ?? "unnamed"}) is gone after the switch`); continue; }
     if (now.status !== pane.status) changes.push(`pane ${pane.pane} status ${pane.status} -> ${now.status}`);
-    if (now.name !== pane.name) changes.push(`pane ${pane.pane} name ${pane.name} -> ${now.name}`);
+    if (now.name !== pane.name) changes.push(`pane ${pane.pane} name ${pane.name ?? "unnamed"} -> ${now.name ?? "unnamed"}`);
     if (now.sessionId !== pane.sessionId) changes.push(`pane ${pane.pane} session ${pane.sessionId ?? "none"} -> ${now.sessionId ?? "none"}`);
   }
-  for (const agent of after.agents) if (!before.agents.some((pane) => pane.pane === agent.pane)) changes.push(`new pane ${agent.pane} (${agent.name})`);
+  for (const agent of after.agents) if (!before.agents.some((pane) => pane.pane === agent.pane)) changes.push(`new pane ${agent.pane} (${agent.name ?? "unnamed"})`);
   return { failures, changes };
 }
 
@@ -1330,7 +1332,7 @@ function resumeProblems(allow: Allowed[], before: HerdrSnapshot, after: HerdrRea
     const agent = after.agents.find(candidate => candidate.name === entry.name && candidate.pane === entry.pane && candidate.sessionId === entry.session_id);
     const prior = before.panes?.find(candidate => candidate.pane === entry.pane)?.terminalId;
     const current = after.panes?.find(candidate => candidate.pane === entry.pane)?.terminalId;
-    if (agent === undefined) return [`Resume unconfirmed for ${entry.name} on ${entry.pane}`];
+    if (agent === undefined) return [`Resume unconfirmed for ${entry.name ?? "unnamed"} on ${entry.pane}`];
     if (prior === undefined || current === undefined || agent.terminalId !== current || (prior !== current) !== restarted) {
       return [`Terminal identity unconfirmed on ${entry.pane}`];
     }
