@@ -1,7 +1,7 @@
 import type { LocalProviderUsage } from "@cairn/contract/config";
 import {
   MAX_PROVIDER_USAGE_ACCOUNTS, PROVIDER_USAGE_VERSION,
-  type ProviderUsageAccount, type ProviderUsageUpdate, type ProviderUsageWindow,
+  type ProviderAccountState, type ProviderUsageAccount, type ProviderUsageUpdate, type ProviderUsageWindow,
 } from "@cairn/contract/fleet";
 import { readPrivateClientKey } from "../model-gateway/client-key.ts";
 import {
@@ -13,6 +13,31 @@ const MAX_MEASUREMENT_SKEW_MS = 30_000;
 const header = { provider: "claude", version: PROVIDER_USAGE_VERSION } as const;
 const unavailableWindow = { status: "unavailable" } as const;
 type Failure = Extract<ProviderUsageUpdate, { status: "unavailable" }>;
+
+const SIGN_IN_CODES = new Set<unknown>(["refresh_rejected", "credential_rejected"]);
+const REFUSAL_CODES = new Set<unknown>([
+  "verification_required", "account_on_hold", "organization_on_hold", "organization_disabled",
+  "restricted_regime_endpoint", "ip_not_in_allowed_range",
+]);
+const SERVING_STATUSES = new Set<unknown>(["active", "throttled", "exhausted"]);
+const HOLD_FIELDS = ["credentialRejectedUntil", "entitlementDeniedUntil", "billingRejectedUntil"] as const;
+
+function accountState(account: Record<string, unknown>): ProviderAccountState {
+  if (account.disabled === true) return "off";
+  if (account.status === "error") {
+    const code = record(account.errorReason)?.code;
+    if (SIGN_IN_CODES.has(code)) return "sign-in-required";
+    return REFUSAL_CODES.has(code) ? "refused" : "unknown";
+  }
+  for (const field of HOLD_FIELDS) {
+    const until = account[field];
+    if (typeof until === "string") return "refused";
+    if (until !== undefined && until !== null) return "unknown";
+  }
+  if (account.cordoned === true) return "off";
+  if (account.cordoned !== false && account.cordoned !== undefined) return "unknown";
+  return SERVING_STATUSES.has(account.status) ? "active" : "unknown";
+}
 
 function unavailable(reason: Failure["reason"]): Failure {
   return { ...header, status: "unavailable", reason };
@@ -52,7 +77,7 @@ export function normalizeTeamClaudeUsage(body: unknown, now: number, key?: strin
     if (accounts.length === MAX_PROVIDER_USAGE_ACCOUNTS) return unavailable("too-large");
     const quota = account.disabled ? undefined : record(account.quota);
     const identities = [account.id, account.accountId, account.accountUuid, account.orgUuid, account.email];
-    accounts.push({ provider: header.provider, observedAt,
+    accounts.push({ provider: header.provider, observedAt, accountState: accountState(account),
       displayLabel: usageDisplayLabel(account.name, identities, [key]),
       fiveHour: window(quota, "unified5h", now), weekly: window(quota, "unified7d", now) });
   }

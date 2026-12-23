@@ -17,17 +17,19 @@ void test("usage validates a correlated machine snapshot before choosing output 
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
   const secret = randomBytes(32).toString("base64url");
   const protocols = machineSubprotocols(secret);
-  const clean = { version: 1, evaluatedAt: "2026-11-22T00:00:00.000Z", nextFreshnessInMs: null,
+  const clean = { version: 2, evaluatedAt: "2026-11-22T00:00:00.000Z", nextFreshnessInMs: null,
     providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } } satisfies UsageSnapshot;
   const degraded = { ...clean, providers: { ...clean.providers, claude: { status: "unavailable", reason: "stale", lastObservedAt: null } } } satisfies UsageSnapshot;
   const partial = { ...clean, nextFreshnessInMs: 100, providers: { claude: { status: "fresh", observedAt: clean.evaluatedAt, accounts: [{
-    provider: "claude", displayLabel: "Plan", observedAt: clean.evaluatedAt, fiveHour: { status: "unavailable" },
+    provider: "claude", displayLabel: "Plan", observedAt: clean.evaluatedAt, accountState: "active", fiveHour: { status: "unavailable" },
     weekly: { status: "available", percentUsed: 15, resetAt: null, measuredAt: null, stale: false },
   }] }, codex: clean.providers.codex } } satisfies UsageSnapshot;
+  const signedOut = { ...partial, providers: { ...partial.providers, claude: { ...partial.providers.claude,
+    accounts: partial.providers.claude.accounts.map(row => ({ ...row, accountState: "sign-in-required" as const })) } } } satisfies UsageSnapshot;
   let payload: unknown = clean;
   const plane = await startFakePlane({ statuses: [], protocols, path: "/lane", usageReplies: (requestId, version) => [
     { type: "usage.snapshot", requestId: "unrelated", snapshot: JSON.stringify(degraded) },
-    version === 1 && payload !== null ? { type: "usage.snapshot", requestId, snapshot: JSON.stringify(payload) }
+    version === 2 && payload !== null ? { type: "usage.snapshot", requestId, snapshot: JSON.stringify(payload) }
       : { type: "error", requestId, code: "unauthorized", message: `${secret}\nprivate response` },
   ] });
   context.after(plane.close);
@@ -38,7 +40,7 @@ void test("usage validates a correlated machine snapshot before choosing output 
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, JSON.stringify(value), { mode: 0o600 });
   }
-  for (const [args, input, exit, output] of [[[], clean, 0, clean], [["--json"], partial, 0, partial], [[], degraded, 2, degraded],
+  for (const [args, input, exit, output] of [[[], clean, 0, clean], [["--json"], partial, 0, partial], [["--json"], signedOut, 0, signedOut], [[], degraded, 2, degraded],
     [["--json", "--json"], null, 64, undefined], [[], { ...clean, private: secret }, 1, undefined], [[], null, 1, undefined]] as const) {
     payload = input;
     const stdout: string[] = [], stderr: string[] = [];

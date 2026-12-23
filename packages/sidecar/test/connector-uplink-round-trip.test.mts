@@ -220,7 +220,7 @@ void test("the admitted connector publishes review capacity after its probe and 
     replay.send();
     await waitForUplinkCondition(() => echoes === 2, "duplicate usage heartbeat echoed");
     assert.deepEqual(usage.read().providers.claude, { status: "unavailable", reason: "waiting-for-observation", lastObservedAt: null });
-    reading.resolve({ version: 1, status: "available", provider: "claude", observedAt, accounts: [] });
+    reading.resolve({ version: 2, status: "available", provider: "claude", observedAt, accounts: [] });
     await waitForUplinkCondition(() => usage.read().providers.claude.status === "fresh", "fresh managed Claude observation received");
     assert.deepEqual(usage.read().providers.claude, { status: "fresh", observedAt, accounts: [] }, "a successful empty pool is fresh");
     assert.equal(usage.read().nextFreshnessInMs, 179_950);

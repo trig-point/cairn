@@ -24,7 +24,7 @@ export function inputUnknownLabel(reason: InputUnknownReason | undefined): strin
 }
 
 /**
- * One sentence naming why the input state is unknown. Every reading says it came from the screen,
+ * One short clause naming why the input state is unknown. It stands beside the label, so it never repeats it,
  * and a layout Cairn does not recognize is stated as that, never as a proved CLI upgrade.
  */
 export function inputUnknownDetail(
@@ -33,24 +33,24 @@ export function inputUnknownDetail(
 ): string {
   switch (reason) {
     case "screen-pending":
-      return "Cairn is reading the screen to see whether the agent is waiting.";
+      return "To see whether the agent is waiting.";
     case "screen-unreadable":
-      return "Input state unknown, the screen could not be read.";
+      return "The screen could not be read.";
     case "screen-unparsed":
-      return "Input state unknown, herdr reports blocked and the screen could not be understood.";
+      return "The agent is blocked, but its screen was not understood.";
     case "prompt-unrecognized":
-      return `Input state unknown, Cairn does not recognize this ${agentKind === undefined ? "agent's" : KIND_NAMES[agentKind]} prompt layout.`;
+      return `Cairn does not recognize this ${agentKind === undefined ? "agent's" : KIND_NAMES[agentKind]} prompt.`;
     case "record-unreadable":
     case "record-unrecognized":
     case "record-gap":
     case "not-observed":
-      return "Cairn does not read this agent's screen, so its input state is unknown.";
+      return "Cairn does not read this agent's screen.";
     case "inference-unavailable":
-      return "Input state unknown, the page is not connected.";
+      return "The page is not connected.";
     case "background-unread":
-      return "Activity unknown, Claude Code's session file could not be read.";
+      return "Claude Code's session file could not be read.";
     case undefined:
-      return "Input state unknown.";
+      return "No reason was given.";
   }
 }
 
@@ -84,4 +84,4 @@ export const INPUT_UNKNOWN_COMPOSER_NOTICE = "What you send may answer a prompt 
 
 /** How a parsed question or a blocked reading is labelled wherever it is shown. */
 export const READ_FROM_SCREEN_LABEL = "read from the screen";
-export const QUESTION_FROM_SCREEN_DETAIL = "Read from the agent's screen: it is waiting for an operator decision.";
+export const QUESTION_FROM_SCREEN_DETAIL = "The agent asked a question.";

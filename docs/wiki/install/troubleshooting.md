@@ -6,10 +6,8 @@
 
 These apply to the first step on the [macOS](macos.md#get-the-bootstrap) and [Windows](windows.md#get-the-bootstrap) pages.
 
-- **The check can't find the checksum file.** Some browsers save it with `.txt` added. Rename it to end in `.sha256`.
 - **The checksum doesn't match.** Download both files again.
 - **Edge shows the bundle's name ending in `.tar`, with the type Compressed Archive Folder.** Leave it as is; the saved file keeps its full `.tar.gz` name.
-- **Unpacking fails on Windows.** The bundle's paths can exceed Windows path limits. Use a new empty folder with a short path, such as `%USERPROFILE%\cz`, and unpack again.
 
 ## Windows file ownership
 
