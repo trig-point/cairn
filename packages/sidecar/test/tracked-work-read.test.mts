@@ -30,7 +30,7 @@ import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { newestConfirmed } from "../src/tracked-work-state.ts";
 import { allowsRepository, createTrackedWorkDispositions, LANE_READ_BUDGET_MS, LANE_READ_WINDOW_MS, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
 import { TrackedWorkStore, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
-import { agent } from "./tracked-work-fleet-fixture.mts";
+import { agent, DEFAULT_NODE } from "./tracked-work-fleet-fixture.mts";
 
 const policy: ConnectionPolicy = { derive: { refreshIntervalMs: { project: 60_000, membership: 60_000 }, reviewStates: new Map() }, staleAfterMs: 60_000 };
 const operator = { operatorAuthenticated: true };
@@ -1052,7 +1052,7 @@ void test("a pull request link left from an earlier completion of a ticket does 
 });
 
 void test("CAI-5428: a stored name leads the page and the summary over the lanes' orchestrator, whose lanes keep it, and clearing the name brings the lanes' back", (t) => {
-  let fleet: () => FleetReading = () => ({ roster: [agent({ id: "boss", role: "orchestrator" }), agent({ id: "builder", ticket: "CAI-1", parent: "boss" })], stamping: new Set(["m5"]), notReporting: new Map() });
+  let fleet: () => FleetReading = () => ({ roster: [agent({ id: "boss", role: "orchestrator" }), agent({ id: "builder", ticket: "CAI-1", parent: "boss" })], stamping: new Set([DEFAULT_NODE]), notReporting: new Map() });
   const { register, name, call, store } = harness(t, { ...SEEDED, fleet: () => fleet() });
   const registered = register(registration());
   assert.ok(registered.type === "tracked-work.registered");

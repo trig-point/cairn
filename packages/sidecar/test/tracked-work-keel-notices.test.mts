@@ -16,7 +16,7 @@ import { loadItemEvidence } from "../src/tracked-work-read.ts";
 import { SWEEP_TICKS_PER_INTERVAL } from "../src/tracked-work-limits.ts";
 import { TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
-import { agent } from "./tracked-work-fleet-fixture.mts";
+import { agent, restoredAgent } from "./tracked-work-fleet-fixture.mts";
 import { KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 
 const NOW = Date.parse("2026-12-18T12:00:00.000Z");
@@ -613,13 +613,13 @@ void test("CAI-6167: in one poll pass, a ticket the second item's read brings in
 });
 
 void test("CAI-5428: the page and the notices read a stored name the same way, and the director is told when it is not running or not unique", async (context) => {
-  const named = (id: string, fields: Partial<Parameters<typeof agent>[0]> = {}) => withOccurrence(agent({ id, node: "mini", ...fields }), `occ-${id}`);
+  const named = (id: string) => withOccurrence(agent({ id, node: "mini" }), `occ-${id}`);
   const target = (id: string): NoticeTarget => ({ nodeId: "mini", sessionId: "s", occurrenceId: `occ-${id}` });
-  const silent = (reason: NotReportingMachine["reason"]) => new Map([["m1", { machine: "m1", reason }]]);
+  const silent = (reason: NotReportingMachine["reason"]) => new Map([["quiet", { machine: "quiet", reason }]]);
   const noSession = named("providers-orch");
   const cases: readonly Readonly<{ name: string; fleet: Partial<FleetReading>; state: string; to: NoticeTarget | null; why?: string }>[] = [
     { name: "running, beside the lanes' own orchestrator", fleet: { roster: [BOSS, BUILDER, named("providers-orch")] }, state: "running", to: target("providers-orch") },
-    { name: "running under its restored name", fleet: { roster: [BOSS, BUILDER, named("pane-4", { restored: "providers-orch" })] }, state: "running", to: target("pane-4") },
+    { name: "running under its restored name", fleet: { roster: [BOSS, BUILDER, withOccurrence(restoredAgent({ id: "pane-4", node: "mini" }, "providers-orch"), "occ-pane-4")] }, state: "running", to: target("pane-4") },
     { name: "running with no session yet", fleet: { roster: [BOSS, BUILDER, { ...noSession, message: { ...noSession.message, sessionId: null } }] }, state: "running", to: null },
     { name: "two agents of that name", fleet: { roster: [BOSS, BUILDER, named("providers-orch"), agent({ id: "providers-orch" })] }, state: "ambiguous", to: DIRECTOR, why: "More than one agent is named providers-orch, its orchestrator." },
     { name: "none, with its machine offline", fleet: { notReporting: silent("offline") }, state: "not-running", to: DIRECTOR, why: "Its orchestrator providers-orch is not running." },
