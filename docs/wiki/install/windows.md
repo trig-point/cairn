@@ -2,9 +2,15 @@
 
 [Install overview](../onboarding.md)
 
-The installer supports Windows x64. Windows ARM64 is unsupported. Stay signed in as the Windows user who ran setup so Cairn?s tasks can run in that session.
+The installer supports Windows x64. Windows ARM64 is unsupported. Stay signed in as the Windows user who ran setup so Cairn's tasks can run in that session.
 
 ## Get the bootstrap
+
+Once [Git](../onboarding.md#before-you-start) is installed, let it use long paths. Setup stops without this:
+
+```powershell
+git config --global core.longpaths true
+```
 
 Download **Installer bundle** and **Installer SHA-256 checksum** from the [Cairn downloads page][downloads] into the same folder. Open a non-elevated PowerShell window in that folder, verify and unpack the bundle with the block below, then follow the Host or Member section.
 If checking or unpacking fails, see [Download and unpack problems](troubleshooting.md#download-and-unpack-problems).
@@ -38,7 +44,7 @@ After downloading and verifying the archive, it prints the Cairn commit it insta
 1. The Windows OpenSSH Client. If it's missing, setup says `Install Windows OpenSSH Client`. Add it from Optional features in Settings, and setup goes on once it sees it.
 2. Docker, only if this machine runs the gateway. Setup says `Start Docker with a running server`. Docker must already be installed before setup; if it is missing, setup lists it and exits. Start Docker Desktop and leave it running. If Docker runs inside WSL, setup adds the WSL task it needs itself.
 3. The host install. If this machine runs the gateway, setup also stops here for [gateway sign-in](reference.md#gateway-sign-in), and the TeamClaude code goes into a Notepad file the same way.
-4. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If a member runs the gateway, setup then says `Wait for the gateway member to sign in.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
+4. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If Windows Firewall asks about cloudflared, choose Cancel: the tunnel only connects out. If a member runs the gateway, setup then says `Wait for the gateway member to sign in.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
 
 Setup makes the [corpus](corpus.md) by itself just before the host install, and prints `Setup complete.` when it's done. Once every member has joined, run the [final check](final-check.md).
 

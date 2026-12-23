@@ -33,6 +33,7 @@ function failure(result: Awaited<ReturnType<typeof checkPlaneAgent>>, stage: str
   assert.ok(result.reason?.startsWith(`${INPUT.machine} ${INPUT.kind} ${stage}:`), result.reason); assert.ok(result.reason?.includes(reason), result.reason);
 }
 function kills(plane: FakePlane): Extract<ClientMessage, { type: "agent.kill" }>[] { return plane.received.filter(message => message.type === "agent.kill"); }
+function releases(plane: FakePlane): ClientMessage[] { return plane.received.filter(message => message.type === "lease.release" && message.requestId.startsWith("check-release")); }
 function markers(plane: FakePlane): ClientMessage[] { return plane.received.filter(message => message.type === "session.prompt" && message.requestId === "setup-check-prompt"); }
 
 
@@ -129,6 +130,7 @@ void test("same-machine check stays on the plane and requires one exact assistan
   };
   const result = await checkPlaneAgent(INPUT, {}, { ...runtime, openPlane });
   assert.equal(result.ok, true, result.reason); assert.equal(result.cleanup, "gone");
+  assert.equal(result.cleanupReason, undefined); assert.equal(releases(plane).length, 0);
   assert.deepEqual(result.evidence.map(frame => frame.type), ["agent.spawned", "agent.state", "transcript.page", "transcript.page", "agent.kill.ack", "agent.gone"]);
   assert.equal(plane.received.filter(frame => frame.type === "agent.spawn").length, 1);
   assert.equal(plane.received.filter(frame => frame.type === "session.prompt").length, 2); assert.equal(kills(plane).length, 1);
@@ -152,6 +154,7 @@ for (const [stage, options, reason] of [
   void test(`${stage} failure names machine, kind and stage`, SOCKET_TEST, async () => withPlane(options, async ({ plane, runtime }) => {
     const result = await checkPlaneAgent(INPUT, {}, runtime);
     failure(result, stage, reason);
+    if (stage === "kill") assert.equal(releases(plane).length, 1);
     if (stage === "reply" || stage === "kill") assert.ok(result.evidence.some(frame => frame.type === "error" && frame.code === "not-found"));
     if (stage === "prompt") {
       assert.equal(result.reason, `${INPUT.machine} ${INPUT.kind} prompt: ${reason}`);

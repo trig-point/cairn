@@ -185,7 +185,7 @@ function validateEnvelope(value: unknown): Fields {
     reject("unsupported-version", `review envelope version ${describe(value.version)} is unsupported; expected version ${currentEnvelopeVersion}`,
       { field: "version", supportedVersion: currentEnvelopeVersion, receivedVersion: value.version });
   }
-  const extra = extraFields(value, ["version", ...envelopeFields, ...dispositionFields])[0];
+  const extra = extraFields(value, ["version", ...envelopeFields, ...dispositionFields, "stopReason"])[0];
   if (extra !== undefined) reject("unknown-envelope-field", `review envelope contains unknown field '${extra}'`, { field: extra });
   requireFields(value, envelopeFields.slice(0, -1), "", "missing-envelope-field",
     name => `review envelope must declare '${name}' as an own property`);
@@ -202,6 +202,10 @@ function validateEnvelope(value: unknown): Fields {
     ["sidecarRunDir", nullable(nonBlank), "sidecarRunDir must be null or a non-empty string"],
   ], "", "invalid-envelope-field");
   validateBilling(value.billing);
+  checkOwn(value, "stopReason", "stopReason");
+  if (own(value, "stopReason") && !nonBlank(value.stopReason)) {
+    reject("invalid-envelope-field", "stopReason must be a non-empty string", { field: "stopReason" });
+  }
   list(value.selectedSeatIds, "selectedSeatIds", "invalid-envelope-field", (entry, field) => {
     if (!nonBlank(entry)) reject("invalid-envelope-field", "selectedSeatIds must contain non-empty strings", { field });
   });

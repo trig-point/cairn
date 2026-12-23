@@ -100,3 +100,8 @@ void test("reads a serialized stall through the review adapter", () => {
   assert.deepEqual(serialized.seats[0]?.outcome.idleStalls, ["tool", "provider"]);
   assert.equal(parsed.value.inventory.unavailable[0]?.seat, seat.id);
 });
+
+void test("reads a stopped round's envelope and refuses a blank stop reason", () => {
+  assert.deepEqual(adaptReviewEnvelope({ ...envelope, stopReason: "Review budget expired" }, transcripts), accepted);
+  assert.equal(adaptReviewEnvelope({ ...envelope, stopReason: " " }, transcripts).ok, false);
+});

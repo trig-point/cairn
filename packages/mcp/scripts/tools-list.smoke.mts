@@ -36,6 +36,9 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["tracked_work_set_orchestrator", ["itemId", "name"]],
 ];
 
+/** Every other tool in EXPECTED is a corpus tool, which each session lists. */
+const HIDDEN_FROM_LANES = ["account_usage_read", "tracked_work_add_project", "tracked_work_set_orchestrator"];
+
 const REPORT_PREFIX = "_global/personal/cairn/reports";
 const INDEXED_REPORT = `${REPORT_PREFIX}/2026-09-22-fleet-rollout-report.md`;
 const LEGACY_REPORT = "_global/personal/cairn/2026-09-22-fleet-rollout-report.md";
@@ -52,8 +55,15 @@ await writeFile(join(configHome, "cairn", "config.json"), JSON.stringify({
 await mkdir(join(publisher.authoringRoot, REPORT_PREFIX), {recursive: true});
 await writeFile(join(publisher.authoringRoot, INDEXED_REPORT), REPORT_CONTENT);
 await writeFile(join(publisher.authoringRoot, LEGACY_REPORT), "# Fleet rollout\n");
-const client = await connectBundle({PATH: process.env.PATH ?? "", XDG_CONFIG_HOME: configHome, ...publisher.environment});
+const environment = {PATH: process.env.PATH ?? "", XDG_CONFIG_HOME: configHome, ...publisher.environment};
+const client = await connectBundle(environment);
 try {
+	const lane = await connectBundle({...environment, CAIRN_AGENT_KIND: "lane"});
+	try {
+		const names = (await lane.listTools()).tools.map((tool) => tool.name).sort();
+		report("LANE TOOLS", names);
+		assert.deepEqual(names, EXPECTED.map(([name]) => name).filter((name) => !HIDDEN_FROM_LANES.includes(name)));
+	} finally { await lane.close(); }
 	const {tools} = await client.listTools();
 	const names = tools.map((tool) => tool.name).sort();
 	report("TOOLS", names);

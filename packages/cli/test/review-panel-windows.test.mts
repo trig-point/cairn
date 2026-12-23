@@ -8,6 +8,7 @@ import { activateReviewAdmission } from "../src/review-panel/activate.ts";
 import { runCalibrationCommand } from "../src/review-panel/calibration.ts";
 import { launchSeat, panelPreparationGate, panelSeatGate, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
+import { roundStopReason, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 
 const windows = { skip: process.platform !== "win32" };
 
@@ -36,6 +37,11 @@ void test("A failed Windows seat preparation leaves another seat running", async
   finally { finish.resolve("sonnet still running"); }
   assert.equal(await healthy, "sonnet still running");
   assert.equal(panel.signal.aborted, false);
+  const unsettled = panelPreparationGate(admission, "fixture-round", panel.signal, panel, undefined, "codex");
+  await assert.rejects(unsettled(() => Promise.reject(failed)), error => error === failed);
+  const exit = { status: "harness_error", reason: "Seat exit unverified" } as const;
+  assert.deepEqual([roundStopReason(panel.signal), stoppedSeatOutcome(exit, panel.signal, "codex")],
+    ["Seat preparation failed for seat codex", exit]);
 });
 
 void test("Windows panel defaults to the CLI seats and any direct seat that is not paused", windows, () => {
@@ -65,7 +71,8 @@ void test("Windows seat transport refusal settles only the seat and admission fa
   await assert.rejects(gate(() => { throw refusal; }), error => error === refusal);
   assert.equal(panel.signal.aborted, false);
   await assert.rejects(gate(record => record(42)), error => error === failure);
-  assert.equal(panel.signal.reason, failure);
+  const reason = panel.signal.reason as Error;
+  assert.deepEqual([reason.message, reason.cause], ["Launch refused for seat gemini-4-neon", failure]);
 });
 
 void test("Windows panel names missing owner handoff and the deferred gateway route", windows, async context => {
