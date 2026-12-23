@@ -2,11 +2,10 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
-import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupContext } from "./setup-runner.ts";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
 import type { ToolProcessOptions, ToolProcessResult } from "./setup-tool-process-types.ts";
-import { SETUP_FINAL_CHECK_TIMEOUT_MS, readInterruptedSetupPlaneOutput, readSetupPlaneOutput, type SetupFinalRuntime, type SetupPlaneReport } from "./setup-final-types.ts";
+import { SETUP_FINAL_CHECK_TIMEOUT_MS, readInterruptedSetupPlaneOutput, readSetupPlaneOutput, type SetupCheckMachines, type SetupFinalRuntime, type SetupPlaneReport } from "./setup-final-types.ts";
 
 function readFinalReport(result: ToolProcessResult, machines: readonly string[]): SetupPlaneReport {
   const report = readSetupPlaneOutput(result.stdout, machines);
@@ -15,12 +14,12 @@ function readFinalReport(result: ToolProcessResult, machines: readonly string[])
 }
 
 // A named check expects only that machine; the helper still reads the host's config through --host.
-function checkTarget({ answers }: SetupContext<SetupAnswers>, only: string | undefined): { expected: string[]; flags: string[] } {
+function checkTarget({ answers }: SetupContext<SetupCheckMachines>, only: string | undefined): { expected: string[]; flags: string[] } {
   const host = answers.destination.hostNodeId;
   return only === undefined ? { expected: [answers.nodeId, host], flags: [] } : { expected: [only], flags: ["--only", only] };
 }
 
-export function createSetupFinalRuntime(context: SetupContext<SetupAnswers>, options: Pick<ToolProcessOptions, "clock"> = {}): SetupFinalRuntime {
+export function createSetupFinalRuntime(context: SetupContext<SetupCheckMachines>, options: Pick<ToolProcessOptions, "clock"> = {}): SetupFinalRuntime {
   const path = join(dirname(resolveSetupAnswersPath(context.environment)), "final-check", `${randomUUID()}.json`);
   let output: ToolProcessResult | undefined;
   const save = async (evidence: unknown, signal: AbortSignal): Promise<string> => {

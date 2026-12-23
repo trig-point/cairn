@@ -12,6 +12,8 @@ export interface SetupPlaneReport {
   results: { machine: string; kind: SetupAgent; ok: boolean; stage: string; cleanup: string; evidence: readonly unknown[]; reason?: string; cleanupReason?: string; name?: string }[];
   failure?: { machine: string; kind: SetupAgent | "unknown"; stage: string; reason: string };
 }
+/** The two names the plane check needs: this machine and the host. */
+export type SetupCheckMachines = Readonly<{ nodeId: string; destination: Readonly<{ hostNodeId: string }> }>;
 export interface SetupFinalRuntime {
   plane(signal: AbortSignal, only?: string): Promise<SetupPlaneReport>;
   save(evidence: unknown, signal: AbortSignal): Promise<string>;
