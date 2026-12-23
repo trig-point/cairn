@@ -48,19 +48,28 @@ export async function readSavedSetupAnswers(environment: ConfigEnvironment, plat
 type InstalledGateway = Readonly<{ machine: string; relayHostname: string }>;
 /** Asks where the installed gateway is, for answers that chose none. */
 export type AskInstalledGateway = (answers: SetupAnswers, installed: InstalledGateway) => Promise<SetupAnswers>;
+function readInstalledRelayConfig(environment: ConfigEnvironment): Promise<CairnConfig | Readonly<{ unreadable: unknown }>> {
+  return readFile(resolveConfigFilePath(environment), "utf8").then((text) => configSchema.parse(JSON.parse(text)))
+    .catch((error: unknown) => ({ unreadable: error }));
+}
+/** An unreadable config reads as none; the answers step reports it. */
+export async function hasInstalledGateway(environment: ConfigEnvironment): Promise<boolean> {
+  const config = await readInstalledRelayConfig(environment);
+  return !("unreadable" in config) && config.modelRelay !== undefined;
+}
 /**
  * Setup never asks about Gemini, so the installed host config decides it; an answers file may also add it.
  * An unreadable config changes nothing here, and the answers step reports it.
  */
 export async function followInstalledGemini(answers: SetupAnswers, environment: ConfigEnvironment, fromFile: boolean, ask: AskInstalledGateway): Promise<SetupAnswers> {
   if (answers.role !== "host") return answers;
-  const config = await readFile(resolveConfigFilePath(environment), "utf8").then((text) => configSchema.parse(JSON.parse(text)))
-    .catch((error: unknown) => ({ unreadable: error }));
+  const config = await readInstalledRelayConfig(environment);
   if ("unreadable" in config || config.modelRelay === undefined) return answers;
   const installed = config.modelRelay.balancers ?? DEFAULT_MODEL_BALANCER_IDS;
   if (answers.destination.modelGatewayMachine === null) {
     const relayHostname = config.tunnel.relayHostname;
-    if (!installed.includes("gemini") || relayHostname === undefined) return answers;
+    // Other installed kinds were answered no, and setup removes nothing by itself.
+    if (installed.length !== 1 || installed[0] !== "gemini" || relayHostname === undefined) return answers;
     const gateway = { machine: config.modelRelay.gatewayNodeId, relayHostname };
     if (!fromFile) return ask(answers, gateway);
     return parseSetupAnswers({ ...answers, gatewayKinds: ["gemini"], destination: { ...answers.destination, modelGatewayMachine: gateway.machine },

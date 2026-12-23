@@ -428,6 +428,13 @@ function recordedGemini(record: InstallRecord, plan: ModelGatewayPlan) {
   };
 }
 
+export function recordHoldsGemini(record: InstallRecord, stateDirectory: string, override: ModelGatewayPlanOverride | undefined): boolean {
+  const plan = buildPlan(stateDirectory, override, ["gemini"]);
+  if (plan === undefined) return false;
+  const named = recordedGemini(record, plan);
+  return named.container !== undefined || named.volume !== undefined;
+}
+
 /** `byHand` is set only when no rerun can get past what stopped the removal. */
 type RemovalStop = Readonly<{ what: string; byHand?: Readonly<{ look: string; remove: readonly string[] }> }>;
 
@@ -1438,7 +1445,7 @@ async function ensureGatewayContainer(inputs: ModelGatewayResourceInputs, contai
     if (!creation.needsStart || existing.exists || (error instanceof ConfigPublicationError && error.outcome === "unconfirmed")) throw error;
     if (previous === undefined) delete inputs.record.modelGateway;
     else inputs.record.modelGateway = previous;
-    return { reason: await removeFailedCliproxy(inputs, creation.id, "CLIProxyAPI install record could not be saved.") };
+    return { reason: await removeFailedCliproxy(inputs, container.name, creation.id, "CLIProxyAPI install record could not be saved.") };
   }
   const problem = await startCliproxy(inputs, container.name, creation);
   if (problem !== undefined) return { reason: problem };
@@ -1462,13 +1469,20 @@ async function startCliproxy(inputs: ModelGatewayResourceInputs, name: string, {
   const { cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
   if (await runDiscardingOutput(inputs.adapter, ["container", "start", id], cliproxyDeadline(inputs.signal)) === undefined) return undefined;
   // Docker can keep stale port bindings on a container whose first start failed.
-  return removeFailedCliproxy(inputs, id, `Docker could not start container ${name}.`);
+  return removeFailedCliproxy(inputs, name, id, `Docker could not start container ${name}.`);
 }
 
-async function removeFailedCliproxy(inputs: ModelGatewayResourceInputs, id: string, message: string): Promise<string> {
+async function removeFailedCliproxy(inputs: ModelGatewayResourceInputs, name: string, id: string, message: string): Promise<string> {
   const { cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
   const cleanup = await runDiscardingOutput(inputs.adapter, ["container", "rm", "--force", id], cliproxyDeadline());
-  return `${message} ${cleanup === undefined ? "Rerun install." : "Container removal was not confirmed."}`;
+  if (cleanup !== undefined) return `${message} Container removal was not confirmed.`;
+  const rerun = `${message} Rerun install.`;
+  if (findResource(inputs.record, "container", name) === undefined) return rerun;
+  // Setup reads a recorded container as installed.
+  removeResource(inputs.record, "container", name);
+  try { await inputs.persist(); }
+  catch (error) { return `${rerun} The install record could not be saved: ${error instanceof Error ? error.message : String(error)}`; }
+  return rerun;
 }
 
 async function inspectTeamClaudeAccountState(adapter: ModelGatewayDockerAdapter, loginContainerId: string, clock: AdmissionClock = admissionClock): Promise<

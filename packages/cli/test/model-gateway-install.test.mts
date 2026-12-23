@@ -38,6 +38,7 @@ import { checkSetupMember } from "../src/setup-member-runtime.ts";
 import { runSetupSteps } from "../src/setup-runner.ts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { companyUrl } from "../src/teamclaude-company-account.ts";
+import { gatewayKindCheck } from "../src/setup-host-runtime.ts";
 import { addGeminiLoginKey, openInstalledGeminiPool } from "../src/cliproxy-install.ts";
 import { hash } from "bcryptjs";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
@@ -2209,7 +2210,7 @@ void test("CAI-3286 case 16: install records only the image it pulled, with the 
 
 function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
   const docker = new FakeDockerAdapter();
-  const state = { secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, uncertainWrite: false, owned: true, conflicts: 0, droppedWrites: 0, readsFailFrom: Infinity, onRead: () => {}, reads: 0, writes: 0, deadlines: 0 };
+  const state = { secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, stuckRemoval: false, uncertainWrite: false, owned: true, conflicts: 0, droppedWrites: 0, readsFailFrom: Infinity, onRead: () => {}, reads: 0, writes: 0, deadlines: 0 };
   let etag = `"${"a".repeat(64)}"`;
   const expectedProgram = platform === "win32" ? "wsl.exe" : "docker";
   const run: DockerProgramRunner = (program, raw, mode) => {
@@ -2217,6 +2218,7 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
     const args = program === "wsl.exe" ? raw.slice(2) : raw;
     const format = args[3] ?? "";
     if (state.blockedPort && args[0] === "container" && args[1] === "start") return Promise.resolve({ exitCode: 1, stdout: "" });
+    if (state.stuckRemoval && args[0] === "container" && args[1] === "rm") return Promise.resolve({ exitCode: 1, stdout: "" });
     if (state.blockedPort && args[0] === "run" && args.includes(name)) {
       return docker.run(["create", ...args.slice(1)], mode).then(() => ({ exitCode: 1, stdout: "" }));
     }
@@ -2480,9 +2482,9 @@ void test("Gemini retries install after a failed container record write or start
   failWrite = false;
   state.blockedPort = true;
   assert.match(await install() ?? "", /could not start container/u);
-  const saved = record.modelGateway?.resources.find(entry => entry.kind === "container");
-  assert.equal(saved?.kind === "container" && saved.containerId, fakeContainerId("cliproxyapi"));
+  assert.deepEqual(record.modelGateway?.resources.map(entry => entry.kind), ["volume"]);
   assert.equal(docker.containers.size, 0);
+  assert.equal(hostCheckOf(record)?.state, "absent");
   assert.equal(docker.calls.filter(({ argumentsList: args }) => args.join(" ") === `container rm --force ${fakeContainerId("cliproxyapi")}`).length, 2);
   state.blockedPort = false;
   state.malformed = true;
@@ -2491,6 +2493,34 @@ void test("Gemini retries install after a failed container record write or start
   assert.equal(await install(), undefined);
   assert.equal(docker.containers.get("cliproxyapi")?.running, true);
   assert.equal(state.secret === secret && state.config === config, true);
+});
+
+const hostCheckOf = (record: InstallRecord) => gatewayKindCheck({ role: "host", nodeId: "host-node", overwrite: false,
+  modelGatewayMachine: "host-node", modelGatewayKinds: ["gemini"] }, record, geminiStateDirectory);
+
+void test("a CLIProxyAPI start whose removal is not confirmed keeps the container entry", async () => {
+  const { adapter, docker, state } = fakeGemini("darwin");
+  const record = emptyRecord();
+  state.blockedPort = true;
+  state.stuckRemoval = true;
+  assert.match(await installModelGatewayProduction({ adapter, record, platform: "darwin", stateDirectory: geminiStateDirectory, clock: new SteppedAdmissionClock(),
+    balancers: ["gemini"], rerunCommand: "unused", persist: async () => {}, print: () => {} }) ?? "", /could not start container cliproxyapi\. Container removal was not confirmed\./u);
+  assert.equal(docker.containers.size, 1);
+  assert.deepEqual(record.modelGateway?.resources.map(entry => entry.kind), ["volume", "container"]);
+});
+
+void test("a failed CLIProxyAPI start stays the reported error when its entry cannot be taken out", async () => {
+  const { adapter, docker, state } = fakeGemini("darwin");
+  const record = emptyRecord();
+  state.blockedPort = true;
+  let recorded = false;
+  const problem = await installModelGatewayProduction({ adapter, record, platform: "darwin", stateDirectory: geminiStateDirectory, clock: new SteppedAdmissionClock(),
+    balancers: ["gemini"], rerunCommand: "unused", print: () => {}, persist: () => {
+      if (recorded && docker.containers.size === 0) return Promise.reject(new Error("Disk full"));
+      recorded ||= docker.containers.size > 0;
+      return Promise.resolve();
+    } });
+  assert.match(problem ?? "", /^Docker could not start container cliproxyapi\. Rerun install\. .*Disk full/u);
 });
 
 void test("a refused CLIProxyAPI record write removes the new container and an unconfirmed one keeps it", async () => {

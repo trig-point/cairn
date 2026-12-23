@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { lookup } from "node:dns/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
-import { configSchema, DEFAULT_MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
+import { configSchema, type ModelBalancerId } from "@cairn/contract/config";
 import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { createWindowsTaskServiceManager, resolveAgentCliInLoginShell, createWindowsAgentCliResolver, measureNativeFileReads, serviceName, type NativeFileMeasurements, type ServiceManager } from "@cairn/host-service";
 import { createCairnLaunchdManager } from "./install-launchd.ts";
@@ -16,6 +16,8 @@ import { antigravityRecordMatches } from "./install-antigravity.ts";
 import { requiredHostServices } from "./host-install-services.ts";
 import { checkHostReadiness } from "./host-install-readiness.ts";
 import { runModelGatewayLoginCommand } from "./commands.ts";
+import { recordHoldsGemini } from "./model-gateway-install.ts";
+import type { ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { checkSetupGateway, setupGatewayTools, type SetupDockerContext } from "./setup-gateway-runtime.ts";
 import { GATEWAY_KINDS_DIFFER, gatewaySignInCompletionCheck } from "./setup-gateway.ts";
 import { prepareHostInstallConfig, runInstall } from "./install.ts";
@@ -95,18 +97,17 @@ function holdsContainer(record: InstallRecord, kind: ModelBalancerId): boolean {
     && resource.image.split(/[:@]/u)[0] === repository) === true;
 }
 
-/** A missing kind reruns the install, unless the record also runs a kind outside the plan: setup removes nothing by itself. */
-function gatewayKindCheck(request: HostInstallRequest, record: InstallRecord): SetupCheck | undefined {
+/** A missing kind reruns the install, unless the install would delete something: it deletes only a Gemini gateway outside the plan. */
+export function gatewayKindCheck(request: HostInstallRequest, record: InstallRecord, stateDirectory: string, override?: ModelGatewayPlanOverride): SetupCheck | undefined {
   if (request.modelGatewayMachine !== request.nodeId) return undefined;
   const planned: readonly ModelBalancerId[] = request.modelGatewayKinds ?? [];
-  if (planned.every((kind) => holdsContainer(record, kind))) return undefined;
-  const recorded = record.modelGateway === undefined ? [] : record.modelGateway.balancers ?? DEFAULT_MODEL_BALANCER_IDS;
-  return recorded.every((kind) => planned.includes(kind)) ? { state: "absent" } : conflict(GATEWAY_KINDS_DIFFER);
+  if (!planned.includes("gemini") && recordHoldsGemini(record, stateDirectory, override)) return conflict(GATEWAY_KINDS_DIFFER);
+  return planned.every((kind) => holdsContainer(record, kind)) ? undefined : { state: "absent" };
 }
 
-function checkHostRecord(request: HostInstallRequest, record: InstallRecord, problems: readonly string[]): SetupCheck | undefined {
+function checkHostRecord(request: HostInstallRequest, record: InstallRecord, problems: readonly string[], stateDirectory: string, context: HostInstallContext): SetupCheck | undefined {
   if (problems.length > 0 || record.member !== undefined) return conflict("Host install record is invalid.");
-  return gatewayKindCheck(request, record);
+  return gatewayKindCheck(request, record, stateDirectory, context.modelGatewayRuntime?.plan);
 }
 
 async function checkInstalledHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, configText: string, manager: ServiceManager, signal: AbortSignal): Promise<SetupCheck> {
@@ -117,7 +118,7 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
     if (plan === undefined || problems.length > 0) return conflict(problems.join("; ") || "Host configuration differs from the saved answers.");
   await verifyLegacyHostPlan({ ...context, ...context.host }, plan);
     const record = await readInstallRecord(paths.recordPath, problems);
-    const gateway = checkHostRecord(request, record, problems);
+    const gateway = checkHostRecord(request, record, problems, paths.cairnState, context);
     if (gateway?.state === "conflicting") return gateway;
     const resolver = context.host?.resolveCli ?? (context.platform === "win32" ? createWindowsAgentCliResolver() : resolveAgentCliInLoginShell);
     const herdrLookup = await resolver("herdr");
