@@ -4,14 +4,17 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ProjectDetail, TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
-import type { FleetAgent, IssuesView as IssuesViewComponent, TaskOpenRequest } from "../src/features/tracked-work/index.ts";
+import type { FleetAgent, IssuesView as IssuesViewComponent, orchestratorMenu as orchestratorMenuFunction, orchestratorNames as orchestratorNamesFunction, ProjectView as ProjectViewComponent, TaskOpenRequest } from "../src/features/tracked-work/index.ts";
 import { askOn } from "../src/features/tracked-work/issues/issuesModel.ts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 let IssuesView: typeof IssuesViewComponent;
+let ProjectView: typeof ProjectViewComponent;
+let orchestratorMenu: typeof orchestratorMenuFunction;
+let orchestratorNames: typeof orchestratorNamesFunction;
 before(async () => {
   const [feature] = await loadWebSsrModules(["/src/features/tracked-work/index.ts"]);
-  ({ IssuesView } = feature as { IssuesView: typeof IssuesViewComponent });
+  ({ IssuesView, ProjectView, orchestratorMenu, orchestratorNames } = feature as typeof import("../src/features/tracked-work/index.ts"));
 });
 
 const selected = (page: TrackedWorkPage): ProjectDetail => {
@@ -189,4 +192,41 @@ void test("CAI-6173: a stalled keel task shows Stalled beside its task with the 
   const html = render({ ...detail, keel, taskMapping: [...detail.taskMapping, { task, issueRef }] });
   assert.match(row(html, "CAI-2024"), /<span class="tracked-issues__stalled" title="No lane or PR">Stalled<\/span>/u);
   assert.doesNotMatch(render(detail), /tracked-issues__stalled/u);
+});
+
+void test("CAI-5428: a lane of another orchestrator names it in the lane head, only while the project has a stored name", () => {
+  const sampleDetail = selected(trackedWorkSamplePage());
+  const [mine, theirs] = sampleDetail.assignments;
+  assert.ok(mine && theirs);
+  const leader = (name: string) => ({ agentId: name, name, node: "mini" });
+  const detail = { ...sampleDetail, assignments: [{ ...mine, orchestrator: leader("providers-orch") }, { ...theirs, orchestrator: leader("other-orch") }] };
+  const others = (namedOrchestrator?: string) => [...renderToStaticMarkup(createElement(IssuesView, { detail, namedOrchestrator, fleetAgents: null, onOpenTask: () => undefined }))
+    .matchAll(/data-other-crew="">([^<]*(?:<!-- -->)?[^<]*)</gu)].map((match) => match[1]!.replace("<!-- -->", ""));
+  assert.deepEqual(others("providers-orch"), ["Orchestrator: other-orch"]);
+  assert.deepEqual(others(), []);
+});
+
+void test("CAI-5428: the picker offers each live leader and restored orchestrator once by its real name, and no unnamed, starting, stub or offline row", () => {
+  const live = { feed: "live", liveness: "live" } as const;
+  const named = (name: string, fields: object = {}) => ({ ...live, name, agentName: name, ...fields });
+  const restored = (name: string, fields: object = {}) => ({ ...live, name, agentName: null, publishedName: "unnamed agent (w1:p1)", ...fields });
+  const leaders = [named("web-orch"), named("cairn-director"), named("web-orch"), named("unnamed agent (w1:p2)", { agentName: null }), named("starting-orch", { liveness: "pending" })];
+  const agents = [...leaders, named("build-lane"), restored("providers-orch"), restored("old-lane"), restored("stub-orch", { isParentStub: true }), restored("offline-orch", { feed: "unreachable" })];
+  assert.deepEqual(orchestratorNames(leaders, agents), ["cairn-director", "providers-orch", "web-orch"]);
+});
+
+void test("CAI-5428: the menu holds a choice while it saves, goes back with Could not save on a refusal, and always lists the stored name", () => {
+  const guessed = trackedWorkSamplePage().rail[0]!;
+  const entry = { ...guessed, orchestrator: null, namedOrchestrator: { name: "providers-orch", state: "not-running" as const } };
+  const shown = (...input: Parameters<typeof orchestratorMenu>) => { const { value, state, problem } = orchestratorMenu(...input); return [value, state, problem]; };
+  assert.deepEqual(orchestratorMenu(entry, ["web-orch"], { kind: "none" }),
+    { value: "providers-orch", names: ["providers-orch", "web-orch"], notSet: "Not set", state: "Not running", problem: null });
+  assert.deepEqual(shown(entry, ["web-orch"], { kind: "saving", name: "web-orch" }), ["web-orch", null, null]);
+  assert.deepEqual(shown(entry, ["web-orch"], { kind: "refused" }), ["providers-orch", "Not running", "Could not save"]);
+  assert.deepEqual(shown(entry, ["web-orch"], { kind: "unknown" }), ["providers-orch", "Not running", "Not known if saved"]);
+  assert.deepEqual(shown(entry, ["web-orch"], { kind: "saved", name: null, over: entry }), [null, null, null], "shown until the next page answers");
+  assert.deepEqual(shown({ ...entry }, ["web-orch"], { kind: "saved", name: null, over: entry }), ["providers-orch", "Not running", null], "the next page decides");
+  assert.equal(orchestratorMenu(guessed, [], { kind: "none" }).notSet, `Not set: ${guessed.orchestrator!.name} (from lanes)`);
+  const header = renderToStaticMarkup(createElement(ProjectView, { entry, orchestrators: { names: ["web-orch"], onSet: () => Promise.resolve("saved" as const) } }));
+  assert.match(header, /<option value="providers-orch" selected="">providers-orch<\/option><option value="web-orch">/u);
 });

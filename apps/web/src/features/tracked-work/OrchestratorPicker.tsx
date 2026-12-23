@@ -18,7 +18,7 @@ export function orchestratorNames(leaders: readonly NamedRow[], agents: readonly
     .filter((row) => row.isParentStub !== true && row.liveness !== "pending")
     .flatMap((row) => (row.publishedName === undefined ? row.agentName ?? [] : row.name))
     .filter((name) => orchestratorNameSchema.safeParse(name).success);
-  return [...new Set(names)].sort((left, right) => left.localeCompare(right));
+  return [...new Set(names)].sort(byName);
 }
 
 export interface OrchestratorChoice {
@@ -29,42 +29,51 @@ export interface OrchestratorChoice {
 const SAVE_TEXT = { refused: "Could not save", unknown: "Not known if saved" } as const;
 /** No agent can have an empty name, so this value never hides one. */
 const NOT_SET = "";
+const byName = (left: string, right: string) => left.localeCompare(right);
 
-/** The project's orchestrator as a menu. A saved choice stays shown until the next page answers, and a refused one goes back. */
+/** The last choice made here. `over` is the page it was saved over: the choice stays shown until the next page answers. */
+export type OrchestratorPick =
+  | { readonly kind: "none" }
+  | { readonly kind: "saving"; readonly name: string | null }
+  | { readonly kind: "saved"; readonly name: string | null; readonly over: RailEntry }
+  | { readonly kind: "refused" | "unknown" };
+
+/** What the menu shows; a save that was refused or not confirmed goes back to the stored name. */
+export function orchestratorMenu(entry: RailEntry, names: readonly string[], pick: OrchestratorPick) {
+  const { namedOrchestrator: named, orchestrator } = entry;
+  const stored = named?.name ?? null;
+  const value = pick.kind === "saving" || (pick.kind === "saved" && pick.over === entry) ? pick.name : stored;
+  const running = orchestrator?.node ?? null;
+  return {
+    value,
+    names: [...new Set([...names, ...[stored, value].filter((name) => name !== null)])].sort(byName),
+    notSet: named === undefined && orchestrator !== null ? `Not set: ${orchestrator.name} (from lanes)` : "Not set",
+    state: value !== stored || named === undefined ? null : named.state === "running" ? running : ORCHESTRATOR_STATE_TEXT[named.state],
+    problem: pick.kind === "refused" || pick.kind === "unknown" ? SAVE_TEXT[pick.kind] : null,
+  };
+}
+
+/** The project's orchestrator as a menu, disabled while a choice is being saved. */
 export function OrchestratorPicker({ entry, choice }: { readonly entry: RailEntry; readonly choice: OrchestratorChoice }): React.JSX.Element {
-  const [saving, setSaving] = useState(false);
-  const [problem, setProblem] = useState<keyof typeof SAVE_TEXT | null>(null);
-  const [picked, setPicked] = useState<Readonly<{ name: string | null; over: RailEntry }> | null>(null);
+  const [pick, setPick] = useState<OrchestratorPick>({ kind: "none" });
   const shown = useRef(entry);
   shown.current = entry;
-  const named = entry.namedOrchestrator;
-  const stored = named?.name ?? null;
-  const held = picked !== null && (saving || picked.over === entry) ? picked.name : stored;
-  const guess = named === undefined ? entry.orchestrator : null;
-  const names = [...new Set([...choice.names, ...[stored, held].filter((name) => name !== null)])].sort((left, right) => left.localeCompare(right));
+  const menu = orchestratorMenu(entry, choice.names, pick);
   const save = (name: string | null) => {
-    setSaving(true);
-    setProblem(null);
-    setPicked({ name, over: entry });
-    void choice.onSet(entry.itemId, name).then((outcome) => {
-      setSaving(false);
-      setPicked(outcome === "saved" ? { name, over: shown.current } : null);
-      setProblem(outcome === "saved" ? null : outcome);
-    });
+    setPick({ kind: "saving", name });
+    void choice.onSet(entry.itemId, name).then((outcome) => { setPick(outcome === "saved" ? { kind: "saved", name, over: shown.current } : { kind: outcome }); });
   };
-  const state = held !== stored || named === undefined ? null
-    : named.state === "running" ? entry.orchestrator?.node ?? null : ORCHESTRATOR_STATE_TEXT[named.state];
   return (
     <span className="tracked-work-project__orchestrator">
       <label>
         Orchestrator{" "}
-        <select value={held ?? NOT_SET} disabled={saving} onChange={(event) => { save(event.target.value === NOT_SET ? null : event.target.value); }}>
-          <option value={NOT_SET}>{guess === null ? "Not set" : `Not set: ${guess.name} (from lanes)`}</option>
-          {names.map((name) => <option key={name} value={name}>{name}</option>)}
+        <select value={menu.value ?? NOT_SET} disabled={pick.kind === "saving"} onChange={(event) => { save(event.target.value === NOT_SET ? null : event.target.value); }}>
+          <option value={NOT_SET}>{menu.notSet}</option>
+          {menu.names.map((name) => <option key={name} value={name}>{name}</option>)}
         </select>
       </label>
-      {state === null ? null : <span data-orchestrator-state="">{state}</span>}
-      {problem === null ? null : <span role="status">{SAVE_TEXT[problem]}</span>}
+      {menu.state === null ? null : <span data-orchestrator-state="">{menu.state}</span>}
+      {menu.problem === null ? null : <span role="status">{menu.problem}</span>}
     </span>
   );
 }

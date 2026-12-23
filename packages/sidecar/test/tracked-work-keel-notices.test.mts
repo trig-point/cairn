@@ -611,3 +611,32 @@ void test("CAI-6167: in one poll pass, a ticket the second item's read brings in
   assert.deepEqual(run.sent.map(({ text, target }) => [text.match(/in (Board [a-z-]+)/u)?.[1], target]), [["Board project-a", BOSS_TARGET], ["Board project-b", BOSS_TARGET]]);
   assert.deepEqual([run.counts.fleet, run.counts.director], [1, 0]);
 });
+
+void test("CAI-5428: the page and the notices read a stored name the same way, and the director is told when it is not running or not unique", async (context) => {
+  const named = (id: string, fields: Partial<Parameters<typeof agent>[0]> = {}) => withOccurrence(agent({ id, node: "mini", ...fields }), `occ-${id}`);
+  const target = (id: string): NoticeTarget => ({ nodeId: "mini", sessionId: "s", occurrenceId: `occ-${id}` });
+  const silent = (reason: NotReportingMachine["reason"]) => new Map([["m1", { machine: "m1", reason }]]);
+  const noSession = named("providers-orch");
+  const cases: readonly Readonly<{ name: string; fleet: Partial<FleetReading>; state: string; to: NoticeTarget | null; why?: string }>[] = [
+    { name: "running, beside the lanes' own orchestrator", fleet: { roster: [BOSS, BUILDER, named("providers-orch")] }, state: "running", to: target("providers-orch") },
+    { name: "running under its restored name", fleet: { roster: [BOSS, BUILDER, named("pane-4", { restored: "providers-orch" })] }, state: "running", to: target("pane-4") },
+    { name: "running with no session yet", fleet: { roster: [BOSS, BUILDER, { ...noSession, message: { ...noSession.message, sessionId: null } }] }, state: "running", to: null },
+    { name: "two agents of that name", fleet: { roster: [BOSS, BUILDER, named("providers-orch"), agent({ id: "providers-orch" })] }, state: "ambiguous", to: DIRECTOR, why: "More than one agent is named providers-orch, its orchestrator." },
+    { name: "none, with its machine offline", fleet: { notReporting: silent("offline") }, state: "not-running", to: DIRECTOR, why: "Its orchestrator providers-orch is not running." },
+    { name: "none, with a stale roster", fleet: { notReporting: silent("roster-stale") }, state: "unknown", to: null },
+    { name: "none, and no machine can stamp", fleet: { stamping: new Set() }, state: "not-running", to: null },
+  ];
+  for (const row of cases) await context.test(row.name, (inner) => {
+    const store = storeFor(inner);
+    assert.equal(store.setOrchestratorName(register(store), "providers-orch").kind, "saved");
+    observe(store, "project-1", BOARD);
+    const run = harness(store, row.fleet);
+    const items = store.listItems().map((item) => ({ item, evidence: loadItemEvidence(store, item) }));
+    const page = buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: null }, evaluatedAt: READY, items, policyFor: () => POLICY, neglectWindowMs: new Map(), claims: [], fleet: run.state.fleet });
+    assert.deepEqual(page.rail[0]?.namedOrchestrator, { name: "providers-orch", state: row.state });
+    assert.equal(page.rail[0]?.orchestrator !== null, row.state === "running");
+    run.evaluate();
+    assert.deepEqual(run.sent.map((sent) => sent.target), row.to === null ? [] : [row.to]);
+    if (row.to !== null) assert.ok(run.sent[0]!.text.endsWith(`on the default branch.${row.why === undefined ? "" : ` ${row.why}`}`), run.sent[0]!.text);
+  });
+});

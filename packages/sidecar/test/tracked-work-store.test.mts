@@ -946,3 +946,31 @@ void test("CAI-6167: the membership stamp moves on every confirmed project or me
   moved("removing an item drops its project and membership rows", () => assert.equal(store.remove(first).kind, "removed"), true);
   store.close();
 });
+
+void test("CAI-5428: a store of the version before keeps every item with no orchestrator named, and a name set on it survives a reopen", (context) => {
+  const path = versionOneCopy(context, MIGRATIONS.length);
+  let store = openStore(path);
+  assert.deepEqual(store.listItems().map((item) => [item.itemId, item.words, item.orchestratorName]), [["item-1", "Project project-1", undefined], ["item-2", "Project project-2", undefined]]);
+  assert.deepEqual(store.setOrchestratorName("item-1", " providers-orch "), { kind: "saved" });
+  store.close();
+  store = openStore(path);
+  assert.deepEqual(store.listItems().map((item) => item.orchestratorName), [" providers-orch ", undefined], "the exact name is kept");
+  store.close();
+});
+
+void test("CAI-5428: naming an orchestrator leaves the item version, null clears it, and an unknown item, an initiative or an unusable name stores nothing", (context) => {
+  const store = openStore(scratch(context));
+  const id = itemId(store.register(registration("project-1")));
+  const initiative = store.registerInitiative({ initiativeRef: ref("a1b2c3d4e5f6"), tier: "now" });
+  assert.ok(initiative.kind === "registered");
+  assert.deepEqual(store.setOrchestratorName(id, "providers-orch"), { kind: "saved" });
+  assert.deepEqual([store.item(id)?.orchestratorName, store.item(id)?.version], ["providers-orch", 1]);
+  assert.equal(store.updateInputs(id, 1, { words: "New words" }).kind, "updated", "an update read before the name was set does not conflict");
+  assert.equal(store.updateInputs(id, 2, { orchestratorName: "lane-1" }).kind, "invalid", "an item update cannot set it");
+  for (const name of ["", "  ", "two\nlines", "n".repeat(201)]) assert.equal(store.setOrchestratorName(id, name).kind, "invalid", JSON.stringify(name));
+  assert.deepEqual([store.setOrchestratorName("gone", "x"), store.setOrchestratorName(initiative.initiativeId, "x")], [{ kind: "not-found" }, { kind: "not-found" }]);
+  assert.equal(store.item(id)?.orchestratorName, "providers-orch");
+  assert.deepEqual(store.setOrchestratorName(id, null), { kind: "saved" });
+  assert.equal(store.item(id)?.orchestratorName, undefined);
+  store.close();
+});
