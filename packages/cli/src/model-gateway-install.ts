@@ -1183,7 +1183,7 @@ type GatewayInspectionInputs = {
   adapter: ModelGatewayDockerAdapter; stateDirectory: string; record: InstallRecord;
   balancer: ModelBalancerId; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride;
   dashboardSessionTransport?: DashboardSessionTransport;
-  onError?: (error: unknown) => void;
+  print?: (line: string) => void;
 };
 
 export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): Promise<import("./setup-types.ts").SetupCheck> {
@@ -1219,14 +1219,15 @@ export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): P
 
 // Setup has no Gemini sign-in step, so an answering management API is enough, even with no keys.
 async function inspectGeminiPool(inputs: GatewayInspectionInputs, adapter: ModelGatewayDockerAdapter, name: string): Promise<import("./setup-types.ts").SetupCheck> {
-  const { openInstalledGeminiPool } = await import("./cliproxy-install.ts");
+  const { cliproxyDiagnostic, openInstalledGeminiPool } = await import("./cliproxy-install.ts");
+  const { cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
   try {
-    await withinGatewayReadiness(admissionClock, admissionClock.now() + 5_000, async (signal) =>
-      (await openInstalledGeminiPool(adapter, inputs.record.modelGateway, signal, name)).list(signal), true, inputs.signal);
+    const signal = cliproxyDeadline(inputs.signal);
+    await (await openInstalledGeminiPool(adapter, inputs.record.modelGateway, signal, name)).list(signal);
     return { state: "done-and-ours" };
   } catch (error) {
     inputs.signal.throwIfAborted();
-    inputs.onError?.(error);
+    inputs.print?.(cliproxyDiagnostic(error, "CLIProxyAPI did not answer."));
     return { state: "absent" };
   }
 }

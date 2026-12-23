@@ -2614,10 +2614,14 @@ async function geminiGateway(directory: string, balancers: readonly ("claude" | 
 
 void test("setup's check reads the Gemini container itself", async () => withTemporaryDirectory(async (directory) => {
   const { adapter, docker, state, saved } = await geminiGateway(directory);
-  const inspect = async () => inspectGatewayBalancer({ adapter, stateDirectory: directory, record: await saved(), balancer: "gemini", signal: new AbortController().signal });
+  const lines: string[] = [];
+  const inspect = async () => inspectGatewayBalancer({ adapter, stateDirectory: directory, record: await saved(), balancer: "gemini", signal: new AbortController().signal,
+    print: (line) => { lines.push(line); } });
   assert.deepEqual(await inspect(), { state: "done-and-ours" });
+  assert.deepEqual(lines, []);
   state.readsFailFrom = 0;
   assert.deepEqual(await inspect(), { state: "absent" });
+  assert.deepEqual(lines, ["CLIProxyAPI management helper failed."]);
   state.readsFailFrom = Infinity;
   docker.containers.get("cliproxyapi")!.running = false;
   assert.deepEqual(await inspect(), { state: "absent" });
