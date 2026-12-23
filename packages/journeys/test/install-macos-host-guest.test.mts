@@ -16,7 +16,7 @@ import { captureOnFailure, failureReceipt, saveCapture, startReadinessCapture } 
 import { exportCloudMemberEvidence, readCaptureOutcome, TRANSFER_EVIDENCE, transferErrorSummary } from "../support/install-windows-evidence-export.mts";
 import { forcedBrowserFailureLine, inspectInstalledOutput } from "../support/install-access.mts";
 import { selectInstallBuild } from "../support/install-build.mts";
-import { captureNodeId, captureResults, finishCapture, LEFTOVER_UNRESOLVED, recoverCaptureDns, requireCaptureTool, requireLocalCaptureCommand, TUNNEL_UNCONFIRMED } from "../support/install-macos-capture.mts";
+import { captureNodeId, captureResults, finishCapture, LEFTOVER_UNRESOLVED, recoverCaptureDns, requireLocalCaptureCommand, TUNNEL_UNCONFIRMED } from "../support/install-macos-capture.mts";
 import { bundleInstallDrivers } from "../support/install-bundle.mts";
 import { macInventoryProbes } from "../support/install-inventory.mts";
 import { HANG_CEILING_MS } from "../support/processes.mts";
@@ -37,7 +37,8 @@ import { installResultLines, readInstallBundle, reduceInstall, writeReceiptFile,
 import { privateBootstrap, recordInstallStages, recordMacUninstall, runMacCleanupStages } from "../support/install-macos.mts";
 import { runUninstallChecks } from "../support/install-inventory.mts";
 
-const config = { root: "/tart", tool: "/tools/install-guests.mts", image: "example/macos@sha256:abc", namePrefix: "cai3840-host-", home: "/guest-home",
+const guestTool = fileURLToPath(new URL("../support/install-guests.mts", import.meta.url));
+const config = { root: "/tart", image: "example/macos@sha256:abc", namePrefix: "cai3840-host-", home: "/guest-home",
   workDirectory: "/guest-home/cairn-task", stateDirectory: "/state", node: "/usr/local/bin/node", gh: "/opt/homebrew/bin/gh", codex: "/usr/local/bin/codex",
   claude: "/usr/local/bin/claude", store: "/signins", vncModule: "/tools/vnc.mts", uvx: "/opt/homebrew/bin/uvx", path: "/guest-home/.local/bin:/usr/bin:/bin", provision: [] };
 
@@ -524,18 +525,9 @@ void test("Mac capture requires an explicit build with published runtime and boo
     .flatMap(({ archive, checksum }) => [basename(archive), basename(checksum)]));
 });
 
-void test("Mac capture refuses absent or stale guest tools and unproven stage results", async context => {
+void test("Mac capture refuses unproven stage results", async context => {
   const folder = await mkdtemp(join(await realpath(tmpdir()), "cairn-capture-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
-  const tool = join(folder, "install-guests.mts");
-  await assert.rejects(requireCaptureTool(tool), /verified CAI-4536/u);
-  await writeFile(tool, "export const oldTool = true;\n", { mode: 0o600 });
-  await assert.rejects(requireCaptureTool(tool), /verified CAI-4536/u);
-  const pinned = process.env.CAIRN_PINNED_GUEST_TOOL;
-  if (pinned) {
-    await writeFile(tool, await readFile(pinned));
-    await requireCaptureTool(tool);
-  } else context.diagnostic("Set CAIRN_PINNED_GUEST_TOOL to exercise the deployed bytes");
   const pass = { status: "passed" }, skip = { status: "not-applicable", gatewayKinds: [] };
   const expected = { inventory: pass, save: skip, install: pass, signins: skip, "machine-check": pass };
   const path = (stage: string) => join(folder, `capture-${stage}.json`);
@@ -665,7 +657,7 @@ void test("Mac capture deletes its own exact tunnel and requires a conclusive re
   }
 });
 
-void test("Built Mac capture refuses missing runner inputs", async context => {
+void test("Built Mac capture refuses missing runner inputs, and the built guest tool runs by itself", async context => {
   const folder = await mkdtemp(join(await realpath(tmpdir()), "cairn-capture-refusal-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
   const entry = join(folder, "drivers", "install-macos-host-guest.mjs");
@@ -674,6 +666,11 @@ void test("Built Mac capture refuses missing runner inputs", async context => {
     { env: { ...process.env, CAIRN_MACOS_GUEST_CONFIG: "", CAIRN_TELEMETRY_HELPER: "" }, encoding: "utf8", timeout: HANG_CEILING_MS, windowsHide: true });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, process.platform === "darwin" ? /Missing CAIRN_MACOS_GUEST_CONFIG/u : /requires macOS/u);
+  // The guest tool runs from its own bundle, and stays quiet inside the driver that imports it.
+  assert.doesNotMatch(result.stderr, /Usage:/u);
+  const tool = childProcess.spawnSync(process.execPath, [join(dirname(entry), "install-guests.mjs")], { encoding: "utf8", timeout: HANG_CEILING_MS, windowsHide: true });
+  assert.equal(tool.status, 2, tool.stderr);
+  assert.match(tool.stderr, /Usage:/u);
 });
 
 function mockCaptureCommands(context: TestContext, respond: (program: string, args: string[]) => [string, number | null]) {
@@ -702,7 +699,7 @@ void test("Mac host guest reset gets a 900,000 ms timeout", { skip: process.plat
   mockCaptureCommands(context, (program, args) => {
     if (args[0] === "clone") return ["", 0];
     assert.equal(program, process.execPath);
-    assert.deepEqual(args, [config.tool, "mac", "reset", `${config.namePrefix}base`, `${config.namePrefix}run`]);
+    assert.deepEqual(args, [guestTool, "mac", "reset", `${config.namePrefix}base`, `${config.namePrefix}run`]);
     resetTimeout = currentTimeout;
     return ["", 1];
   });
@@ -937,7 +934,8 @@ void test("run answers use a local corpus on both platforms without a repository
 });
 
 void test("guest settings and the sweep prefix fail closed, the configured path leads PATH, and the sweep selects only this harness's guests and run folders", () => {
-  assert.equal(guestConfig({ ...config }).agent, "codex");
+  // Runner settings from before the guest tool moved here still name a path for it.
+  assert.equal(guestConfig({ ...config, tool: "/tools/install-guests.mts" }).agent, "codex");
   assert.deepEqual(guestAgents(guestConfig({ ...config, agent: "both" })), ["claude", "codex"]);
   assert.equal(guestPath(guestConfig({ ...config }), "/usr/local/bin"), "/guest-home/.local/bin:/usr/bin:/bin:/usr/local/bin");
   for (const path of [undefined, "", "/guest-home/.local/bin:bin"]) assert.throws(() => guestConfig({ ...config, path }), /path/u, String(path));

@@ -45,7 +45,7 @@ for (const failure of ["confirmed-refused", "unconfirmed"] as const) {
       host: { deferLauncher: true, modelRelayDigest: () => "a".repeat(64), tunnelStrays: () => Promise.resolve({ outcomes: [], reported: [] }) },
       docker: { ...ABSENT_DOCKER, run(args) {
         if (args[0] === "image") return Promise.resolve({ exitCode: 0, stdout: args.includes("{{json .RepoDigests}}")
-          ? JSON.stringify([MODEL_GATEWAY_IMAGES.codex.repoDigest]) : '["/app/scripts/docker-entrypoint.sh"]|null' });
+          ? JSON.stringify([MODEL_GATEWAY_IMAGES.codex.repoDigest]) : '["/app/scripts/docker-entrypoint.sh"]|null|[]' });
         if (args[1] === "ls") return Promise.resolve({ exitCode: 0, stdout: "" });
         if (args[0] === "volume" && args[1] === "create") return Promise.resolve({ exitCode: 0, stdout: "codex-lb-data" });
         if (args[0] === "run") {

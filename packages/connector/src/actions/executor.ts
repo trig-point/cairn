@@ -89,6 +89,7 @@ import {
   MANAGED_CODEX_VERSION,
   codexVersionRefusalLine,
   isHarnessVersion,
+  isRefusalLastFolder,
   isSupportedManagedCodexVersion,
   sameAgentProfileIdentity,
   spawnProfileRefusal,
@@ -130,7 +131,7 @@ import {
 } from "@cairn/contract/fleet";
 import type { DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import { OwnedSocket, neverThrows } from "../uplink/socket.ts";
-import { directoryAliases, SessionListRefusal, type SessionLister } from "../sessions/index.ts";
+import { CodexSessionElsewhere, directoryAliases, SessionListRefusal, type SessionLister } from "../sessions/index.ts";
 import type {
   AgentIdentityRecord,
   AgentIdentityStoreRead,
@@ -635,6 +636,24 @@ class CodexVersionRefusalError extends ActionRefusalError {
     super("codex-version-mismatch", codexVersionRefusalLine(MANAGED_CODEX_VERSION, reportedVersion));
     this.reason = { code: "codex-version-mismatch", requiredVersion: MANAGED_CODEX_VERSION, found: reportedVersion };
   }
+}
+
+class RecordedFolderRefusalError extends ActionRefusalError {
+  public readonly lastFolder: string;
+
+  public constructor(lastFolder: string) {
+    super("session-not-found", "The Codex conversation is recorded in another folder");
+    this.lastFolder = lastFolder;
+  }
+}
+
+/** A folder the wire cannot carry falls back to the plain refusal. */
+function sessionFindFailure(error: unknown): unknown {
+  if (error instanceof GeminiGatewayAcpRefusal) return geminiLaunchRefused(error.refusal);
+  if (error instanceof SessionListRefusal) return new ActionRefusalError(error.code, error.message);
+  if (!(error instanceof CodexSessionElsewhere)) return error;
+  return isRefusalLastFolder(error.recordedFolder) ? new RecordedFolderRefusalError(error.recordedFolder)
+    : new ActionRefusalError("session-not-found", error.message);
 }
 
 /** The longest a lane pane's `codex --version` may run before it is interrupted and treated as unreadable. */
@@ -5207,11 +5226,7 @@ export class ActionExecutor {
         ...(kind === "claude" && this.localResumes.has(request.requestId) ? { movedClaude: true as const } : {}),
       });
     } catch (error: unknown) {
-      if (error instanceof GeminiGatewayAcpRefusal) throw geminiLaunchRefused(error.refusal);
-      if (error instanceof SessionListRefusal) {
-        throw new ActionRefusalError(error.code, error.message);
-      }
-      throw error;
+      throw sessionFindFailure(error);
     }
     if (!found) {
       throw new ActionRefusalError("session-not-found", `${kind} conversation ${sessionId} is not held for ${workingDirectory}`);
@@ -5936,6 +5951,7 @@ export class ActionExecutor {
     code: UplinkRefusalCode,
     allowStaleLink = false,
     cause?: string,
+    lastFolder?: string,
   ): void {
     const originalCode = code;
     const busy = entry.fallbackBusy;
@@ -5959,7 +5975,8 @@ export class ActionExecutor {
       requestId: entry.request.requestId,
       action: entry.request.action,
       outcome: "refused",
-      reason: this.actionRefusalReason(entry.request, entry.link, code, code === originalCode ? cause : undefined),
+      reason: this.actionRefusalReason(entry.request, entry.link, code, code === originalCode ? cause : undefined,
+        code === originalCode ? lastFolder : undefined),
       ...this.replyTiming(entry),
     }, allowStaleLink);
   }
@@ -6041,7 +6058,8 @@ export class ActionExecutor {
     if (disposition.kind === "expiry") {
       this.settleForExpiry(entry);
     } else if (disposition.kind === "refused") {
-      this.settleRefused(entry, disposition.code, disposition.allowStaleLink, startRefusalCause(error));
+      this.settleRefused(entry, disposition.code, disposition.allowStaleLink, startRefusalCause(error),
+        error instanceof RecordedFolderRefusalError ? error.lastFolder : undefined);
     } else if (entry.sent) {
       this.settleUnknown(entry);
     } else {
@@ -6360,7 +6378,8 @@ export class ActionExecutor {
     this.sendReply(link, reply, allowStaleLink);
   }
 
-  private actionRefusalReason(request: ConnectorActionRequestFrame, link: ActionControlLink, code: UplinkRefusalCode, detail?: string) {
+  private actionRefusalReason(request: ConnectorActionRequestFrame, link: ActionControlLink, code: UplinkRefusalCode, detail?: string,
+    lastFolder?: string) {
     if (code === "mcp-list-unavailable" && !this.localResumes.has(request.requestId)
       && !this.isAdmittedLink?.(link)) {
       code = "invalid-payload";
@@ -6373,7 +6392,9 @@ export class ActionExecutor {
       : code === "gateway-unreachable" ? GATEWAY_UNAVAILABLE_CAUSE : reason.code);
     const startReason = { ...reason, cause };
     this.onDiagnostic(`agent.start refused: ${JSON.stringify(startReason)}`);
-    return this.localResumes.has(request.requestId) || this.supportsStartRefusalCause?.(link) === true ? startReason : reason;
+    const sent = this.localResumes.has(request.requestId) || this.supportsStartRefusalCause?.(link) === true ? startReason : reason;
+    // Added after the log line, which never holds a path.
+    return lastFolder === undefined ? sent : { ...sent, code: "session-not-found" as const, lastFolder };
   }
 
   private sendUnsupported(request: ConnectorActionRequestFrame, link: ActionControlLink): void {

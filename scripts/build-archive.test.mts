@@ -86,7 +86,7 @@ void test("packing counts a shallow clone's full history, and refuses when it ca
       if (args[0] === "rev-parse") return `${stillShallow}\n`;
       if (args[2] === `origin/main..${commit}`) return onMain ? "0\n" : "2\n";
       if (args[0] === "rev-list") return stillShallow ? "1\n" : count;
-      assert.deepEqual(args, ["fetch", "--quiet", "--unshallow", "--filter=tree:0", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+      assert.deepEqual(args, ["fetch", "--quiet", "--unshallow", "--filter=blob:none", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
       stillShallow = !unshallows;
       return "";
     };

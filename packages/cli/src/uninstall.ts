@@ -119,7 +119,7 @@ async function printPreview(plan: UninstallPlan, context: UninstallContext, repl
   (await previewHerdrSockets(plan.herdrSockets ?? [])).forEach(print);
   previewMcp(plan.mcp).forEach(print);
   previewHerdrSigning(plan.herdrSigning).forEach(print);
-  previewGateway(plan.gateway).forEach(print);
+  (await previewGateway(plan.gateway, context.docker)).forEach(print);
   previewBootstrap(plan.bootstrap).forEach(print);
   previewKnownHosts(plan.knownHosts).forEach(print);
   const recorded = [...plan.producerKeys.map((link) => link.path), ...removablePaths(plan)];
@@ -286,7 +286,7 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
 async function removeBalancers(plan: UninstallPlan, context: UninstallContext, reportedDockerLeftovers: Set<string> | undefined): Promise<void> {
   if (plan.gateway?.resources.some((resource) => resource.created)) {
     const loaded = await loadReceipt(context.environment, context.platform, plan.record.receiptPath, plan.record.retainedReplayComplete);
-    const recorded = new Set(plan.gateway.resources.flatMap((resource) => resource.kind === "container" && resource.containerId !== undefined ? [resource.name] : []));
+    const recorded = new Set(plan.gateway.resources.flatMap((resource) => resource.kind === "container" && (resource.containerId !== undefined || !resource.created) ? [resource.name] : []));
     await removeReceiptContainers(loaded, recorded, context.docker, context.print, (line) => plan.problems.push(line));
   }
   await removeGateway(plan.gateway, context.docker, context.print, plan.problems, reportedDockerLeftovers);
@@ -435,6 +435,7 @@ async function replayBase(plan: UninstallPlan, context: UninstallContext): Promi
     roots: replayRoots(plan.paths.home, plan.paths.configHome, plan.paths.stateHome, bootstrapRoot(context.environment, context.platform)),
     deletedKeyIds: plan.deployKeys.map((key) => key.id), retainedDeployKeyIds: plan.retainedDeployKeyIds, corpusRemote: plan.corpusRemote,
     host: plan.record.member === undefined, knownHostsLine: plan.knownHosts === undefined ? undefined : { path: plan.knownHosts.path, line: plan.knownHosts.line },
+    recordedDocker: plan.gateway?.resources ?? [],
     knownServices: [...Object.keys(plan.record.services), ...plan.record.corpusSyncService === undefined ? [] : [serviceName(plan.record.corpusSyncService.target)]],
     bootstrapRoot: bootstrapRoot(context.environment, context.platform),
     launchers: bootstrap === undefined ? undefined : { folder: bootstrap.bin, owned: await ownedLaunchers(bootstrap.tools, context.platform) } };
