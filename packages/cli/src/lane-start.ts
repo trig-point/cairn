@@ -751,23 +751,22 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
       const connector = config.connector;
       if (connector === undefined) { options.warn("cairn: connector not configured"); return exitCode; }
       const guarded = ticket !== undefined;
-      stage = "parent-unconfirmed";
-      // Only the plane knows stored roles; without it the agent names still decide.
-      const readAgents = async () => {
-        try {
-          const { credential, key } = await loadRelayIdentity();
-          key.fill(0);
-          return await readLocalFleetAgents(connector.uplink, credential, options.signal);
-        } catch (error: unknown) {
-          options.warn(reasonLine("stored roles unavailable", failureDetail(error)));
-          return [];
-        }
-      };
-      const parentName = guarded || standalone === true ? command.parentName
-        : command.parentName ?? await callerParent(config, options.environment, readAgents);
       stage = "spawn-relay-unavailable";
       const { credential, key } = await loadRelayIdentity();
       try {
+        stage = "parent-unconfirmed";
+        // Only the plane knows stored roles; without it the agent names still decide.
+        const readAgents = async () => {
+          try {
+            return await readLocalFleetAgents(connector.uplink, credential, options.signal);
+          } catch (error: unknown) {
+            options.warn(reasonLine("stored roles unavailable", failureDetail(error)));
+            return [];
+          }
+        };
+        const parentName = guarded || standalone === true ? command.parentName
+          : command.parentName ?? await callerParent(config, options.environment, readAgents);
+        stage = "spawn-relay-unavailable";
         const socket = resolveSpawnRelaySocketPath(connector.paths.stateRoot);
         const send = (payload: SpawnRelayRequest, signal?: AbortSignal) =>
           requestSpawnRelay(socket, key, payload, signal === undefined ? undefined : () => signal);
