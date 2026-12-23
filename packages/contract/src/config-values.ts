@@ -41,6 +41,10 @@ export const SPAWN_ACTION_CAPABILITIES = [
   "pane.close",
 ] as const;
 export const DEFAULT_CONNECTOR_RESTART_TIMEOUT_MILLISECONDS = 15_000;
+/** How long a working agent has to finish its step; the operator's switch waits, never interrupts. */
+export const RESTART_WRAP_UP_WAIT_MS = 600_000;
+/** How long an agent has to leave the feed after its exit command, session-end hooks included. */
+export const RESTART_STOP_WAIT_MS = 60_000;
 /** Used when a config has no `connector.supervisor`; each is the name install gives the connector job. */
 export const DEFAULT_CONNECTOR_SUPERVISOR_TARGETS = {
   darwin: { kind: "launchd", label: "cairn.connector" },

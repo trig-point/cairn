@@ -2,9 +2,9 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 
 ## Order of work
 
-1. **Finish the Gemini balancer:** 4.19, 4.21, 4.22.
+1. **Finish the Gemini balancer:** 4.22.
 2. **Antigravity starts on each machine's own login:** 6.3, 6.4, 6.5. First check on a real lane what already works, then build only what is missing.
-3. **Subscription accounts in Settings:** the codex-lb reader (7.18), then 7.1, 7.2, 7.4, 7.3 and 7.5.
+3. **Subscription accounts in Settings:** 7.22, then 7.1, 7.23, 7.2, 7.4, 7.3 and 7.5.
 4. **The gateway's local ports and machine defaults:** 4.28, 4.29, 4.33.
 5. **Other OpenAI-compatible endpoints:** 9.1 and 9.2.
 
@@ -136,7 +136,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Setup gives stored keys the current model list.
 
-- [ ] 4.21 A machine's own Antigravity login keeps working when its gateway serves Gemini (CAI-5997)
+- [x] 4.21 A machine's own Antigravity login keeps working when its gateway serves Gemini (CAI-5997, cairn #321 merged, 328143d0e)
 
   Decision 3 offers both. Today a configured Gemini gateway takes every managed Antigravity start and then refuses it. This lands before the installer accepts Gemini.
 
@@ -188,6 +188,10 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Starts when a gateway machine changes its Docker engine. 4.32 may be that change.
 
+- [x] 4.35 The Gemini gateway's helper image runs on arm64 and x86_64 machines (CAI-6696, cairn #413 merged, d602885b6)
+
+  Comes before Gemini is turned on in the live fleet. The pinned image is for arm64 only, so Gemini setup fails on jetragon. Pin a digest that lists both.
+
 ## 5. Muse lanes
 
 - [x] 5.1 Carry Muse through relay and placement (CAI-4765, Cairn PR #2581)
@@ -224,11 +228,11 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Reuse `agent-cli-lookup.ts` and the launchd and systemd service adapters for verified host and member paths. Record the paths in install state. Tests: repeat apply, missing optional binary, wrong path and lookup under both installed service identities. Properties: none, macOS and Linux setup integration.
 
-- [ ] 6.4 Bind Antigravity start and exact resume (CAI-4676, rescoped)
+- [x] 6.4 Bind Antigravity start and exact resume (CAI-4676, rescoped); already delivered, no PR
 
   Starts after 4.21, which changes the same code. Read `agy --version` from the registered path, bind the observed full conversation ID and canonical workspace, and use `agy --conversation <id>` to resume. Capture the actual exe build after self-update and fresh-home color, terms and trust prompts. Tests: wrong executable, missing binary, malformed or changed version, observed binding, full ID and workspace, an unrecognized model stays unknown, and an Own-login resume keeps the original member, sign-in and workspace. Properties: resume can address only the observed conversation in its bound workspace.
 
-- [ ] 6.5 Send an Antigravity lane's first prompt once, when it is ready (CAI-4678, rescoped)
+- [x] 6.5 Send an Antigravity lane's first prompt once, when it is ready (CAI-4678, rescoped); already delivered, no PR
 
   Use profile-free placement and the existing relay's occurrence and lease checks. The lane runs on the machine's own login. Tests: first-prompt delivery after current readiness on a macOS member, no second delivery, and exact resume, including a conversation created before a gateway was configured. The same proof on the gateway route belongs to 4.3.
 
@@ -246,9 +250,9 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 ## 7. Balancer account management
 
-- [ ] 7.1 List the balancers' accounts in Providers (CAI-5010, rescoped)
+- [ ] 7.1 The Usage page says when a gateway account needs a new sign-in, is refused or is turned off (CAI-5010)
 
-  Starts after 4.22 and 7.18, which delivers the codex-lb reader and its account readings in wire version 1. This task adds the sign-in state, wire version 2 and the page. Reuse CAI-4482's safe usage projection, the TeamClaude status read and codex-lb's account API. Show aliased accounts, plan, sign-in state and available usage on the existing Claude and Codex rows. Preserve the versioned usage read. Tests: signed out without quota, masked or email-shaped alias, unknown response and authorized host-only read. Operator check: compare account rows with both balancers on the gateway host. Properties: only safe display data crosses the gateway account read.
+  Starts after 4.22 and 7.22. Adds one state per account from a closed list to both readers, the plane's snapshot (wire version 2, no acceptance of 1), `cairn usage` and the page. The approach gate of Dec 23 set the list and the mapping; both are on the ticket. The account list in Settings is 7.23.
 
 - [ ] 7.2 Manage codex-lb accounts from Settings (CAI-5012, rescoped)
 
@@ -314,7 +318,7 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
   Task 2.5 of `provider-account-usage`. Merged as agent-config #693: codex-lb's guest login with a password, in place of a second user with the role Viewer.
 
-- [ ] 7.18 The connector reads the Codex accounts from codex-lb with the guest login, and the Usage page shows them (CAI-4532)
+- [x] 7.18 The connector reads the Codex accounts from codex-lb with the guest login, and the Usage page shows them (CAI-4532, cairn #383 merged, 619c85822)
 
   Tasks 2.3 and 2.4 of `provider-account-usage`, in one PR.
 
@@ -328,7 +332,15 @@ Paid API keys for Claude and OpenAI come after 9.1, which checks whether a runni
 
 - [ ] 7.21 Later: the Usage page keeps the other provider's accounts when one provider's reading reaches its cutoff (CAI-6673)
 
-  Waits until somebody sees the page go blank for a moment, or until 7.1 changes the usage snapshot.
+  Waits until somebody sees the page go blank for a moment. The earliest cutoff blanks both providers, whether it is a provider's reading or one quota window. 7.1 changes the snapshot and leaves this as it is.
+
+- [ ] 7.22 The director reads every account's usage through an MCP tool (CAI-6699)
+
+  Waits for CAI-6660, which adds the director's first tools to Cairn's MCP server. One read-only tool returns the same snapshot as `cairn usage --json`. It comes before 7.1, so that the sign-in state ships with a tool.
+
+- [ ] 7.23 Settings lists the gateway's Claude and Codex accounts on their provider rows (CAI-6700)
+
+  Starts after 7.1. Uses the snapshot and the account row of the Usage page. View only; 7.2 and 7.3 add the actions.
 
 ## 9. Other OpenAI-compatible endpoints
 
@@ -419,6 +431,7 @@ Their numbers are not used again.
     { "task": "4.32", "ticket": "CAI-5815", "noPr": null, "dependsOn": ["10.1"], "complexity": "judgment", "gate": "none" },
     { "task": "4.33", "ticket": "CAI-2414", "noPr": "OPS", "dependsOn": ["4.28", "4.29"], "complexity": "judgment", "gate": "none" },
     { "task": "4.34", "ticket": "CAI-6633", "noPr": null, "dependsOn": ["10.2"], "complexity": "standard", "gate": "none" },
+    { "task": "4.35", "ticket": "CAI-6696", "noPr": null, "dependsOn": ["4.19"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
@@ -432,9 +445,9 @@ Their numbers are not used again.
     { "task": "6.6", "ticket": "CAI-5233", "noPr": null, "dependsOn": ["4.7", "4.12", "6.3.1"], "complexity": "judgment", "gate": null },
     { "task": "6.7", "ticket": "CAI-5996", "noPr": null, "dependsOn": ["6.6", "10.2"], "complexity": "judgment", "gate": "none" },
     { "task": "6.8", "ticket": "CAI-6031", "noPr": null, "dependsOn": ["6.7"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.1", "ticket": "CAI-5010", "noPr": null, "dependsOn": ["2.1", "4.22", "7.18"], "complexity": "judgment", "gate": null },
-    { "task": "7.2", "ticket": "CAI-5012", "noPr": null, "dependsOn": ["7.1"], "complexity": "judgment", "gate": null },
-    { "task": "7.3", "ticket": "CAI-5014", "noPr": null, "dependsOn": ["7.1", "7.2", "7.4"], "complexity": "judgment", "gate": null },
+    { "task": "7.1", "ticket": "CAI-5010", "noPr": null, "dependsOn": ["2.1", "4.22", "7.18", "7.22"], "complexity": "judgment", "gate": null },
+    { "task": "7.2", "ticket": "CAI-5012", "noPr": null, "dependsOn": ["7.23"], "complexity": "judgment", "gate": null },
+    { "task": "7.3", "ticket": "CAI-5014", "noPr": null, "dependsOn": ["7.2", "7.4", "7.23"], "complexity": "judgment", "gate": null },
     { "task": "7.4", "ticket": "CAI-5015", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "7.5", "ticket": "CAI-4482", "noPr": "OPS", "dependsOn": ["7.2", "7.3"], "complexity": "judgment", "gate": "none" },
     { "task": "7.6", "ticket": "CAI-4440", "noPr": null, "dependsOn": ["7.3"], "complexity": "judgment", "gate": "none" },
@@ -453,6 +466,8 @@ Their numbers are not used again.
     { "task": "7.19", "ticket": "CAI-4531", "noPr": "OPS", "dependsOn": ["7.17"], "complexity": "judgment", "gate": "none" },
     { "task": "7.20", "ticket": "CAI-4375", "noPr": null, "dependsOn": ["7.10", "7.11"], "complexity": "judgment", "gate": "none" },
     { "task": "7.21", "ticket": "CAI-6673", "noPr": null, "dependsOn": ["10.2"], "complexity": "standard", "gate": "none" },
+    { "task": "7.22", "ticket": "CAI-6699", "noPr": null, "dependsOn": ["7.18"], "complexity": "standard", "gate": "none" },
+    { "task": "7.23", "ticket": "CAI-6700", "noPr": null, "dependsOn": ["7.1"], "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { after, before } from "node:test";
+import { chromium, type Browser, type Page } from "playwright";
 
 import {
   LeaseKeepaliveController,
@@ -7,6 +8,8 @@ import {
   type LeaseKeepaliveCancel,
   type LeaseKeepaliveScheduler,
 } from "../src/features/lease/index.ts";
+import { closeDashboardPage, openDashboardPage } from "./support/fleet-dashboard-page.mts";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 interface ScheduledKeepalive {
   readonly dueAt: number;
@@ -102,6 +105,32 @@ void test("an open agent screen keeps its lease held past the TTL and stops on u
   const renewalsAtUnmount = renewalCount;
   clock.advanceTo(20_000);
   assert.equal(renewalCount, renewalsAtUnmount);
+});
+
+void test("a keepalive with a hold renews until the hold ends and not after", () => {
+  const clock = new ManualKeepaliveClock();
+  const store = new LeaseStateStore({ now: () => new Date(clock.nowMs).toISOString() });
+  store.setConnectionIdentity("operator-a");
+  store.beginClaim(leaseKey, "initial-claim");
+  const grant = (requestId: string) => store.receive({
+    type: "lease.granted", nodeId: leaseKey.nodeId, requestId, sessionId: leaseKey.sessionId, ownerId: "operator-a", epoch: 1,
+    expiresAt: new Date(clock.nowMs + 60_000).toISOString(),
+  });
+  grant("initial-claim");
+  const renewedAt: number[] = [];
+  const keepalive = new LeaseKeepaliveController({
+    key: leaseKey, store, now: () => clock.nowMs, schedule: clock.schedule, holdForMs: 100_000,
+    renewLease: (key, epoch) => {
+      renewedAt.push(clock.nowMs);
+      const requestId = `renew-${String(renewedAt.length)}`;
+      assert.equal(store.beginRenewal(key, requestId, epoch), true);
+      grant(requestId);
+      return true;
+    },
+  });
+  keepalive.start();
+  clock.advanceTo(500_000);
+  assert.deepEqual(renewedAt, [20_000, 40_000, 60_000, 80_000]);
 });
 
 function recurringKeepaliveWithSkew(browserNowMs: number, hasLifetime = true): {
@@ -278,4 +307,81 @@ void test("a page that comes back replaces the renewal timer it throttled while 
   keepalive.controller.resume();
   assert.equal(throttled?.cancelled, true);
   assert.equal(keepalive.clock.tasks.at(-1)?.dueAt, 60_000);
+});
+
+/** The case below renders the app's own restart driver on a stepped clock. */
+let browser: Browser;
+before(async () => {
+  browser = await chromium.launch({ headless: true });
+}, { timeout: WEB_TEST_HANG_CEILING_MS });
+after(async () => {
+  await browser.close();
+});
+
+/** Renders the restart provider with one switch that never gets its answer, and returns when it renewed. */
+async function renewalsOfAnUnansweredRestart(page: Page): Promise<number[]> {
+  return page.evaluate(async () => {
+    const origin = window.location.origin;
+    const harness = await import(`${origin}/session-replacement-browser-harness.js`) as unknown as typeof import("react") &
+      { createRoot: typeof import("react-dom/client").createRoot };
+    const leases = await import(`${origin}/src/features/lease/index.ts`) as typeof import("../src/features/lease/index.ts");
+    const restarts = await import(`${origin}/src/features/restart/index.ts`) as typeof import("../src/features/restart/index.ts");
+    let now = 0;
+    const timers: Array<{ at: number; run: () => void }> = [];
+    const runtime = {
+      now: () => now,
+      schedule: (delay: number, run: () => void) => {
+        const timer = { at: now + delay, run };
+        timers.push(timer);
+        return () => { timers.splice(timers.indexOf(timer) >>> 0, 1); };
+      },
+    };
+    const key = { nodeId: "mac", sessionId: "session-a" };
+    const store = new leases.LeaseStateStore({ now: () => new Date(now).toISOString() });
+    store.setConnectionIdentity("operator-a");
+    const grant = (requestId: string) => store.receive({ type: "lease.granted", ...key, requestId, ownerId: "operator-a", epoch: 1,
+      expiresAt: new Date(now + 60_000).toISOString() });
+    store.beginClaim(key, "claim");
+    grant("claim");
+    const renewedAt: number[] = [];
+    const transport = { store, claimLease: () => false, releaseLease: () => false, renewLease: () => {
+      renewedAt.push(now);
+      store.beginRenewal(key, `renew-${String(renewedAt.length)}`, 1);
+      grant(`renew-${String(renewedAt.length)}`);
+      return true;
+    } };
+    const restartStore = new restarts.RestartStateStore();
+    const target = { nodeId: "mac", agentId: "term-a", occurrenceId: "occurrence-a" };
+    restartStore.begin(target, "default", "claude", "lane", key);
+    restartStore.markSending(target, "restart-1");
+    await harness.act(async () => {
+      const driver = harness.createElement(restarts.RestartProvider, {
+        value: { store: restartStore, sendRestart: () => true, restartAvailable: () => true },
+        children: null,
+      });
+      const timed = harness.createElement(leases.LeaseKeepaliveRuntimeProvider, { value: runtime, children: driver });
+      harness.createRoot(document.createElement("div")).render(
+        harness.createElement(leases.LeaseProvider, { value: transport, children: timed }));
+      await Promise.resolve();
+    });
+    while (now < 1_800_000 && timers.length > 0) {
+      await harness.act(async () => {
+        const timer = timers.sort((first, second) => first.at - second.at).shift()!;
+        now = timer.at;
+        timer.run();
+        await Promise.resolve();
+      });
+    }
+    return renewedAt;
+  });
+}
+
+void test("an unanswered restart stops renewing its lease after the wrap-up and stop waits", async () => {
+  const page = await openDashboardPage(browser, { width: 390, height: 844 });
+  try {
+    const renewedAt = await renewalsOfAnUnansweredRestart(page);
+    assert.deepEqual([renewedAt.length, renewedAt.at(-1)], [32, 640_000]);
+  } finally {
+    await closeDashboardPage(page);
+  }
 });
