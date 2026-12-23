@@ -182,6 +182,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [ ] 10.39 agent-config: a review seat on a Mac cannot read Cairn's machine credential or the sign-in files, instead of being denied only the Linear keys (CAI-6615)
   - Judgment. Native Windows is CAI-6605, in Public open-source cutover.
 - [ ] 10.40 agent-config: the review launcher refuses a pull request on a public repository that our own accounts did not open (CAI-6621)
+  - Waits for its trigger: the first pull request from somebody else on trig-point/cairn, or the public announcement of Cairn, whichever comes first. The pull request (agent-config #680) stays open until then.
   - Standard. 10.39 decides whether the refusal stays.
 - [ ] 10.41 agent-config: a Mac starts `cairn review-panel` with its gateway credential, so the gateway seats run instead of being unavailable (CAI-3073)
   - Judgment. The first full panel on the M5 after the fleet update shows what is missing.
