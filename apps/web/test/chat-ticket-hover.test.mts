@@ -700,7 +700,8 @@ void test("one live agent's name links and shows its machine and state in both b
   assert.deepEqual(await linkedNames(page), ["lane-7"], "a plain word is not a name to link");
   await rest(page, agentLink(page));
   const detailed = await agentBox(page).innerText();
-  for (const expected of ["lane-7", "working", "Studio", "working · 3m"]) assert.ok(detailed.includes(expected), expected);
+  for (const expected of ["lane-7", "Studio", "working · 3m"]) assert.ok(detailed.includes(expected), expected);
+  assert.equal(await agentBox(page).locator("> div:first-child > span:last-child").textContent(), "working");
   assert.doesNotMatch(detailed, /Fetched|Last checked/u);
   assert.deepEqual(await openSize(page), [348, 187]);
   await leave(page);
@@ -738,6 +739,20 @@ void test("an agent that leaves stops being a link and its open box closes, and 
   await page.locator("[role=dialog]").waitFor({ state: "detached" });
   assert.deepEqual(await linkedNames(page), []);
 }, AGENT_MESSAGE, undefined, [BUILDER]));
+
+const SECOND: StoryAgent = { ...BUILDER, name: "lane-8", href: "/agents/session-lane-8?node=studio" };
+
+void test("an open box never moves to another agent when a name before it leaves or joins", () => mount(async (page) => {
+  const detached = () => page.locator("[role=dialog]").waitFor({ state: "detached" });
+  await rest(page, agentLink(page));
+  await setAgents(page, [SECOND]);
+  await detached();
+  await leave(page);
+  await rest(page, agentLink(page, "lane-8"));
+  await agentBox(page).waitFor();
+  await setAgents(page, [BUILDER, SECOND]);
+  assert.equal(await page.locator("[data-agent-popover][data-state=open]", { hasText: "lane-7" }).count(), 0);
+}, "Ask lane-7 and then lane-8.", undefined, [BUILDER, SECOND]));
 
 const AROUND_NAMES = [
   "Ask lane-7, or `lane-7`, about it.",

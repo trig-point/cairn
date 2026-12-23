@@ -2,7 +2,7 @@ import { LiveAgentsProvider, type LiveAgent } from "@cairn/chat-view/agentHover"
 import { useRouter } from "@tanstack/react-router";
 import { useMemo, type ReactNode } from "react";
 
-import { feedAsOfText, groupAgents, startingAgeText, workingLanesStatus } from "../features/fleet/index.ts";
+import { feedAsOfText, groupAgents, groupRows, startingAgeText, workingLanesStatus } from "../features/fleet/index.ts";
 import { formatQuietAge } from "../shared/chromeFormat.ts";
 import type { AgentRow, FleetSnapshot } from "../shared/fleet/model.ts";
 import { selectionForRow } from "../shared/fleet/selection.ts";
@@ -35,7 +35,9 @@ export function LiveAgents({ snapshot, children }: { snapshot: FleetSnapshot | u
   const router = useRouter({ warn: false });
   const agents = useMemo((): readonly LiveAgent[] => {
     if (snapshot === undefined) return [];
-    const lanes = new Map(groupAgents(snapshot.agents).flatMap((group) => (group.orchestrator === null ? [] : [[group.orchestrator, group.lanes] as const])));
+    // Nested as the rail nests them: an orchestrator under a director keeps its own lanes.
+    const groups = groupAgents(snapshot.agents, true).flatMap((group) => [group, ...(group.childGroups ?? [])]);
+    const lanes = new Map(groups.flatMap((group) => (group.orchestrator === null ? [] : [[group.orchestrator, [...group.lanes, ...(group.childGroups ?? []).flatMap(groupRows)]] as const])));
     const machines = new Map(snapshot.feeds.map((feed) => [feed.machine, feed.machineName ?? feed.machine]));
     // A stub stands in for a parent that is not there, so it is not an agent to link.
     return snapshot.agents.filter((row) => row.isParentStub !== true && row.isOrphanedParent !== true).map((row) => ({

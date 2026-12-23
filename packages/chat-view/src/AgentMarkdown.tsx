@@ -85,7 +85,7 @@ function Anchor({ children, href, title, node, ...rest }: ComponentProps<"a"> & 
   };
   if (reference?.kind === "agent") {
     // The rule's address is a placeholder, so without a hover source the name stays text.
-    return source === null ? children : <AgentLink attributes={attributes} name={reference.name} source={source}>{children}</AgentLink>;
+    return source === null ? children : <AgentLink attributes={attributes} key={reference.name} name={reference.name} source={source}>{children}</AgentLink>;
   }
   if (source === null || reference === undefined || href === undefined) return <a {...attributes}>{children}</a>;
   // Keyed on the address, so a link that changes place never takes over another link's facts.
