@@ -233,8 +233,8 @@ Start-up screens:
   - Done (cairn #3150 merged, 5dd8417f7).
 - [x] 4.12 CAI-5196 A managed Claude lane in bypass mode opens without the bypass warning (depends on: 3.1)
   - Done (cairn #3160 merged, 3d27ec255).
-- [ ] 4.13 CAI-5199 A lane stuck on a start-up screen Cairn can't answer becomes an operator ask (depends on: 12.2)
-  - Still gets its approach gate before a lane starts.
+- [ ] 4.13 CAI-5199 An agent stuck at a start-up screen becomes an operator ask that opens its live terminal (depends on: 12.2, 12.24)
+  - Its approach gate is done: the ask follows the feed's "stuck in starting" rule and has no buttons that press keys.
 - [x] 4.14 CAI-5127 agent-config: name the Codex SessionStart and Stop hooks that print "Failed" in a codex exec run on the M5, and fix the cause
 
 Lane start and versions:
@@ -301,7 +301,7 @@ Lane GitHub access:
   - Standard. Today it says "internal" and leaves the pane open. Seen on the M5; the M1 and UM870 have no sign-in either.
 - [x] 4.42 CAI-6652 Every Claude session that Cairn starts compacts at the number in the settings
   - Standard. Today Cairn sets 650,000 tokens for a lane and 520,000 for an orchestrator, and that beats the operator's settings.
-- [ ] 4.43 CAI-6672 An idle Claude agent takes messages while Claude Code shows "until auto-compact" on its own row under the footer
+- [x] 4.43 CAI-6672 An idle Claude agent takes messages while Claude Code shows "until auto-compact" on its own row under the footer
   - Standard. Without it an orchestrator whose context is nearly full refuses every message and lane report.
 
 ## 5. Wave 5: after the prompt-handling tickets
@@ -411,7 +411,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 
 - [x] 12.1 CAI-6628 agent-config: a Gemini recon role lets an agent start a Gemini lane, with a recon ticket or without one
   - Done.
-- [ ] 12.2 CAI-5417 A lane waiting on a permission prompt mid-run alerts its orchestrator with the screen
+- [x] 12.2 CAI-5417 A lane waiting on a permission prompt mid-run alerts its orchestrator with the screen
   - It builds on the finished-turn notice (1.6, 1.11, 1.23), which sends nothing for a waiting lane today. Pressing the key for the lane is not part of it.
 - [x] 12.3 CAI-5289 A Codex lane resumed with `cairn lane start --resume` keeps its model instead of coming back on the machine's default
   - A resume without `--model` also erases the saved model. `cairn lane reopen` is not affected while the lane's saved row exists.
@@ -451,6 +451,14 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Holds CAI-4745 and CAI-6003. An approach gate first. It starts from the close that 12.9 turns on, because replacing the pane's shell with the agent (exec) would cover macOS only.
 - [ ] 12.22 CAI-4790 SPIKE (no PR): prove on macOS that a lane can start by replacing its pane's shell with the agent
   - Starts only if the approach gate of 12.21 chooses that way. Otherwise it is closed as not needed.
+- [ ] 12.23 CAI-6676 A lane's parent also hears of a second prompt that began while the machine's view was lost (depends on: 12.2)
+  - Waits for its trigger: a parent really missed a second prompt after a connection loss, seen once.
+- [ ] 12.24 CAI-6680 The card of an agent that is slow to start keeps its live terminal, instead of "No terminal for this agent"
+- [ ] 12.25 CAI-6681 The director lists open start-up asks through an MCP tool (depends on: 4.13, 12.27)
+- [ ] 12.26 CAI-6683 The operator stops a stuck lane from its start-up ask, and an open one refreshes without a review step (depends on: 4.13)
+- [ ] 12.27 CAI-6684 A start-up ask says whether the brief arrived, the parent hears when the lane is ready without it, and a start that still moves gets more time (depends on: 4.13)
+  - Also waits for CAI-6529. Covered by the approach gate of 4.13.
+- [ ] 12.28 CAI-6685 A lane's parent is woken once when the lane stops without a report, and not for further turns after its report
 
 ## Keel
 
@@ -550,7 +558,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "4.10", "ticket": "CAI-5193", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.11", "ticket": "CAI-5197", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.12", "ticket": "CAI-5196", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
-    { "task": "4.13", "ticket": "CAI-5199", "noPr": null, "dependsOn": ["12.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.13", "ticket": "CAI-5199", "noPr": null, "dependsOn": ["12.2", "12.24"], "complexity": "judgment", "gate": "none" },
     { "task": "4.14", "ticket": "CAI-5127", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.15", "ticket": "CAI-5200", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.16", "ticket": "CAI-5622", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
@@ -636,7 +644,13 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.19", "ticket": "CAI-5035", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.20", "ticket": "CAI-4924", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.21", "ticket": "CAI-5477", "noPr": null, "dependsOn": ["12.9"], "complexity": null, "gate": "none" },
-    { "task": "12.22", "ticket": "CAI-4790", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" }
+    { "task": "12.22", "ticket": "CAI-4790", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "12.23", "ticket": "CAI-6676", "noPr": null, "dependsOn": ["12.2"], "complexity": "standard", "gate": "none" },
+    { "task": "12.24", "ticket": "CAI-6680", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.25", "ticket": "CAI-6681", "noPr": null, "dependsOn": ["4.13", "12.27"], "complexity": "standard", "gate": "none" },
+    { "task": "12.26", "ticket": "CAI-6683", "noPr": null, "dependsOn": ["4.13"], "complexity": "standard", "gate": "none" },
+    { "task": "12.27", "ticket": "CAI-6684", "noPr": null, "dependsOn": ["4.13"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.28", "ticket": "CAI-6685", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

@@ -21,7 +21,7 @@ type ReviewAdmissionPlatform = Readonly<{
 
 export type ProcessEvidence = `darwin:${string}` | `linux:${string}` | `win32pid:${number}` | "dead" | "unknown";
 
-function processSignal(pid: number): "present" | "dead" | "unknown" {
+export function processSignal(pid: number): "present" | "dead" | "unknown" {
   try { process.kill(pid, 0); return "present"; }
   catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH" ? "dead" : "unknown"; }
 }
