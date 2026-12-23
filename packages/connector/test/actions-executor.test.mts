@@ -1960,7 +1960,7 @@ void test("agent.start reports ungrouped when the post-start roster write fails"
   };
   assert.equal(result.groupingStatus, "ungrouped");
   assert.equal(result.groupingReason, "roster locked");
-  assert.match(diagnostics.at(-1) ?? "", /started, not grouped/u);
+  assert.match(diagnostics.at(-1) ?? "", /parent could not be saved or removed/u);
 });
 
 void test("a parentless agent.start clears a same-pane roster link after start", async () => {
